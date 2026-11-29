@@ -796,6 +796,9 @@ test("every product surface names the one shared support address", async () => {
   }
   // One source: the constant in core holds the literal; product code imports it.
   assert.match(read("packages/core/src/constants/contact.ts"), /SUPPORT_EMAIL = "support@yulalab\.com"/);
+  // The SSR harness cannot import core, so UI keeps a mirror; both must be equal.
+  const value = (path) => read(path).match(/SUPPORT_EMAIL = "([^"]+)"/)?.[1];
+  assert.equal(value("packages/ui/lib/contact.ts"), value("packages/core/src/constants/contact.ts"), "UI mirror equals core");
   assert.match(read("packages/ui/app/kvkk/page.tsx") + read("packages/ui/messages/tr.json"), /kvkk@braavolabs\.com/, "KVKK channel untouched");
   assert.match(read("packages/ui/app/gdpr/page.tsx") + read("packages/ui/messages/en.json"), /gdpr@braavolabs\.com/, "GDPR channel untouched");
   assert.match(read("LICENSE"), /^Copyright \(c\) 2026 YULA Lab$/m, "LICENSE names the published holder");

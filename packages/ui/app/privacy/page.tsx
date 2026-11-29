@@ -140,7 +140,6 @@ export default function PrivacyPage() {
               { key: "gdpr", label: "GDPR", href: "/gdpr" },
               { key: "kvkk", label: "KVKK", href: "/kvkk" },
               { key: "account-deletion", label: t("static.common.legalNavigation.accountDeletion"), href: "/legal/account-deletion" },
-              { key: "integrations", label: t("static.legal.integrations.title"), href: "/privacy/integrations" },
             ].map((doc) => (
               <a
                 key={doc.key}
@@ -274,6 +273,14 @@ export default function PrivacyPage() {
               </div>
             );
           })}
+          <p style={{ marginTop: 36, fontSize: 15.5, lineHeight: 1.8 }}>
+            <a
+              href="/privacy/integrations"
+              className="text-primary underline hover:text-primary-fixed transition-colors"
+            >
+              {t("static.legal.integrations.title")}
+            </a>
+          </p>
         </article>
       </main>
 

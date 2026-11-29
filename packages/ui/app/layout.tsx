@@ -1,4 +1,4 @@
-import { SUPPORT_EMAIL } from "@ai-company-os/core";
+import { SUPPORT_EMAIL } from "../lib/contact";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { NextIntlClientProvider } from "next-intl";
@@ -168,7 +168,13 @@ function publicMessagesForPath(messages: IntlMessages, pathname: string): IntlMe
   const { uiCopy, surface, runtime } = publicClientNamespaces(messages, pathname);
 
   if (pathname.startsWith("/privacy")) {
-    selected.legal = { privacy: record(staticMessages.legal).privacy };
+    const legal = record(staticMessages.legal);
+    // /privacy links to /privacy/integrations by its title; the integrations
+    // page itself needs its whole section.
+    selected.legal = {
+      privacy: legal.privacy,
+      integrations: pathname === "/privacy" ? { title: record(legal.integrations).title } : legal.integrations,
+    };
   } else if (pathname.startsWith("/terms")) {
     selected.legal = { terms: record(staticMessages.legal).terms };
   } else if (pathname.startsWith("/cookies")) {

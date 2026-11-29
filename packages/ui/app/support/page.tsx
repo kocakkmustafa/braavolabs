@@ -1,5 +1,5 @@
 
-import { SUPPORT_EMAIL } from "@ai-company-os/core";
+import { SUPPORT_EMAIL } from "../../lib/contact";
 import { useTranslations as useRuntimeTranslations } from "next-intl";
 import { getTranslations as getSeoTranslations } from "next-intl/server";
 

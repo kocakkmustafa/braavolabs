@@ -1,5 +1,4 @@
 "use client";
-import { SUPPORT_EMAIL } from "@ai-company-os/core";
 import LegalOperator from "../../../components/LegalOperator";
 import { useTranslations as useRuntimeTranslations } from "next-intl";
 
@@ -121,10 +120,10 @@ export default function AccountDeletionPage() {
         <>
           <p className="text-[15.5px] leading-[1.8] text-on-surface-variant mb-[18px]">{uiText("mc3704343f072")}{" "}
             <a
-              href={`mailto:${SUPPORT_EMAIL}`}
+              href="mailto:support@yulalab.com"
               className="text-primary underline hover:text-primary-fixed transition-colors"
             >
-              {SUPPORT_EMAIL}
+              support@yulalab.com
             </a>{" "}{uiText("m262a258637ac")}</p>
         </>
       ),

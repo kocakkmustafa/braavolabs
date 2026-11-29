@@ -1,5 +1,5 @@
 "use client";
-import { SUPPORT_EMAIL } from "@ai-company-os/core";
+import { SUPPORT_EMAIL } from "../lib/contact";
 import { useTranslations as useLegacyTranslations } from "next-intl";
 
 
