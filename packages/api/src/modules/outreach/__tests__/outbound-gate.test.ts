@@ -21,6 +21,10 @@ const queueAdd = vi.hoisted(() => vi.fn());
 const suppressionFindFirst = vi.hoisted(() => vi.fn());
 const enrollmentUpdateMany = vi.hoisted(() => vi.fn());
 
+const txFlipLog = vi.hoisted(() => [] as unknown[]);
+const txRolledBack = vi.hoisted(() => vi.fn());
+const txClient = vi.hoisted(() => vi.fn());
+
 vi.mock("../../../lib/db", () => ({
   prisma: {
     company: { findFirst: (...a: unknown[]) => companyFindFirst(...a) },
@@ -29,6 +33,11 @@ vi.mock("../../../lib/db", () => ({
       findUnique: (...a: unknown[]) => sequenceFindUnique(...a),
     },
     contact: { findFirst: (...a: unknown[]) => contactFindFirst(...a) },
+    $transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+      // Minimal rollback model: a throwing callback restores the flip.
+      const snapshot = txFlipLog.length;
+      try { return await fn(txClient()); } catch (e) { txFlipLog.length = snapshot; txRolledBack(); throw e; }
+    },
     outreachEnrollment: {
       count: (...a: unknown[]) => enrollmentCount(...a),
       create: (...a: unknown[]) => enrollmentCreate(...a),
@@ -110,6 +119,11 @@ function activeEnrollment() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  txFlipLog.length = 0;
+  txClient.mockImplementation(() => ({
+    outreachEnrollment: { updateMany: (...a: unknown[]) => enrollmentUpdateMany(...a) },
+    activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
+  }));
   companyFindFirst.mockResolvedValue({ id: "company-1" });
   sequenceCreate.mockResolvedValue({ id: "seq-1" });
   sequenceFindUnique.mockResolvedValue({ id: "seq-1", company: { tenantId: "tenant-1" } });
@@ -353,6 +367,15 @@ describe("reply endpoint: records outreach.reply_received for the spam guard", (
     expect(b.error).toBeUndefined();
     expect(b.json).toHaveBeenCalledWith({ success: true });
     expect(activityLogCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failing log write rolls the transaction back and surfaces the error", async () => {
+    enrollmentUpdateMany.mockResolvedValue({ count: 1 });
+    activityLogCreate.mockRejectedValueOnce(new Error("db down"));
+    const { error, json } = await invoke("/enrollments/:id/reply", {}, { id: "enr-1" });
+    expect(error).toMatchObject({ message: "db down" });
+    expect(json).not.toHaveBeenCalled();
+    expect(txRolledBack).toHaveBeenCalledOnce();
   });
 
   it("spam guard never goes negative (more replies than sends)", async () => {

@@ -193,26 +193,27 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
     }
 
     // Atomic unreplied -> replied transition: only the call that flips it
-    // writes the spam-guard row, so repeats cannot inflate the counter.
-    const flipped = await prisma.outreachEnrollment.updateMany({
-      where: { id: enrollment.id, repliedAt: null },
-      data: { repliedAt: new Date(), status: "COMPLETED" },
-    });
-
-    // Spam guard (rule 6) counts `outreach.reply_received` against
-    // `outreach.email_sent` per address; `contactEmail` is the key it reads.
-    if (flipped.count === 1) {
-      await prisma.activityLog.create({
-        data: {
-          tenantId: req.auth!.tenantId,
-          actor: req.auth!.userId,
-          action: "outreach.reply_received",
-          resource: "outreach_enrollment",
-          resourceId: enrollment.id,
-          details: { contactEmail: enrollment.contact?.email ?? null, contactId: enrollment.contactId },
-        },
+    // writes the spam-guard row, so repeats cannot inflate the counter. Both
+    // writes share one transaction: if the log fails the flip rolls back and a
+    // retry still counts. Spam guard (rule 6) reads `contactEmail`.
+    await prisma.$transaction(async (tx) => {
+      const flipped = await tx.outreachEnrollment.updateMany({
+        where: { id: enrollment.id, repliedAt: null },
+        data: { repliedAt: new Date(), status: "COMPLETED" },
       });
-    }
+      if (flipped.count === 1) {
+        await tx.activityLog.create({
+          data: {
+            tenantId: req.auth!.tenantId,
+            actor: req.auth!.userId,
+            action: "outreach.reply_received",
+            resource: "outreach_enrollment",
+            resourceId: enrollment.id,
+            details: { contactEmail: enrollment.contact?.email ?? null, contactId: enrollment.contactId },
+          },
+        });
+      }
+    });
 
     res.json({ success: true });
   } catch (err) { next(err); }
