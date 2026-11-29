@@ -327,11 +327,12 @@ describe("enroll endpoint: spam guard uses the shared threshold", () => {
 
 describe("reply endpoint: records outreach.reply_received for the spam guard", () => {
   it("marks the enrollment replied and logs contactEmail (the key spam-guard counts)", async () => {
+    enrollmentUpdateMany.mockResolvedValue({ count: 1 });
     const { error, json } = await invoke("/enrollments/:id/reply", {}, { id: "enr-1" });
     expect(error).toBeUndefined();
     expect(json).toHaveBeenCalledWith({ success: true });
-    expect(enrollmentUpdate).toHaveBeenCalledWith({
-      where: { id: "enr-1" },
+    expect(enrollmentUpdateMany).toHaveBeenCalledWith({
+      where: { id: "enr-1", repliedAt: null },
       data: { repliedAt: expect.any(Date), status: "COMPLETED" },
     });
     expect(activityLogCreate).toHaveBeenCalledWith({
@@ -342,6 +343,22 @@ describe("reply endpoint: records outreach.reply_received for the spam guard", (
         details: expect.objectContaining({ contactEmail: "lead@example.test" }),
       }),
     });
+  });
+
+  it("double call: only the call that flips repliedAt writes one record", async () => {
+    enrollmentUpdateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    const a = await invoke("/enrollments/:id/reply", {}, { id: "enr-1" });
+    const b = await invoke("/enrollments/:id/reply", {}, { id: "enr-1" });
+    expect(a.error).toBeUndefined();
+    expect(b.error).toBeUndefined();
+    expect(b.json).toHaveBeenCalledWith({ success: true });
+    expect(activityLogCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("spam guard never goes negative (more replies than sends)", async () => {
+    activityLogCount.mockResolvedValueOnce(1).mockResolvedValueOnce(3);
+    const { countUnansweredSends } = await import("../../../lib/spam-guard");
+    expect(await countUnansweredSends("tenant-1", "lead@example.test")).toBe(0);
   });
 
   it("another tenant's enrollment is 404 and writes nothing", async () => {

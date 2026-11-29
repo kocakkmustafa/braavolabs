@@ -192,24 +192,27 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
       throw new AppError(404, "Enrollment not found");
     }
 
-    await prisma.outreachEnrollment.update({
-      where: { id: enrollment.id },
+    // Atomic unreplied -> replied transition: only the call that flips it
+    // writes the spam-guard row, so repeats cannot inflate the counter.
+    const flipped = await prisma.outreachEnrollment.updateMany({
+      where: { id: enrollment.id, repliedAt: null },
       data: { repliedAt: new Date(), status: "COMPLETED" },
     });
 
     // Spam guard (rule 6) counts `outreach.reply_received` against
-    // `outreach.email_sent` per address; without this row replies never
-    // offset sends. `contactEmail` is the key spam-guard reads.
-    await prisma.activityLog.create({
-      data: {
-        tenantId: req.auth!.tenantId,
-        actor: req.auth!.userId,
-        action: "outreach.reply_received",
-        resource: "outreach_enrollment",
-        resourceId: enrollment.id,
-        details: { contactEmail: enrollment.contact?.email ?? null, contactId: enrollment.contactId },
-      },
-    });
+    // `outreach.email_sent` per address; `contactEmail` is the key it reads.
+    if (flipped.count === 1) {
+      await prisma.activityLog.create({
+        data: {
+          tenantId: req.auth!.tenantId,
+          actor: req.auth!.userId,
+          action: "outreach.reply_received",
+          resource: "outreach_enrollment",
+          resourceId: enrollment.id,
+          details: { contactEmail: enrollment.contact?.email ?? null, contactId: enrollment.contactId },
+        },
+      });
+    }
 
     res.json({ success: true });
   } catch (err) { next(err); }

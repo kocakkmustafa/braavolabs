@@ -30,7 +30,7 @@ export async function countUnansweredSends(tenantId: string, email: string): Pro
       details: { path: ["contactEmail"], equals: email },
     },
   });
-  return sent - replies;
+  return Math.max(0, sent - replies);
 }
 
 export async function countActiveUnansweredEnrollments(tenantId: string, contactId: string): Promise<number> {
