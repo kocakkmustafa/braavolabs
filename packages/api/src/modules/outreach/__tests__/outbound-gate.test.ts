@@ -324,3 +324,30 @@ describe("enroll endpoint: spam guard uses the shared threshold", () => {
     expect(enrollmentCreate).not.toHaveBeenCalled();
   });
 });
+
+describe("reply endpoint: records outreach.reply_received for the spam guard", () => {
+  it("marks the enrollment replied and logs contactEmail (the key spam-guard counts)", async () => {
+    const { error, json } = await invoke("/enrollments/:id/reply", {}, { id: "enr-1" });
+    expect(error).toBeUndefined();
+    expect(json).toHaveBeenCalledWith({ success: true });
+    expect(enrollmentUpdate).toHaveBeenCalledWith({
+      where: { id: "enr-1" },
+      data: { repliedAt: expect.any(Date), status: "COMPLETED" },
+    });
+    expect(activityLogCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        tenantId: "tenant-1",
+        action: "outreach.reply_received",
+        resourceId: "enr-1",
+        details: expect.objectContaining({ contactEmail: "lead@example.test" }),
+      }),
+    });
+  });
+
+  it("another tenant's enrollment is 404 and writes nothing", async () => {
+    enrollmentFindUnique.mockResolvedValue({ ...activeEnrollment(), sequence: { company: { tenantId: "other" } } });
+    const { error } = await invoke("/enrollments/:id/reply", {}, { id: "enr-1" });
+    expect(error).toMatchObject({ statusCode: 404 });
+    expect(activityLogCreate).not.toHaveBeenCalled();
+  });
+});

@@ -1,3 +1,4 @@
+import { SUPPORT_EMAIL } from "@ai-company-os/core";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { NextIntlClientProvider } from "next-intl";
@@ -78,7 +79,7 @@ const SCHEMA_LD = {
       contactPoint: {
         "@type": "ContactPoint",
         contactType: "customer support",
-        email: "support@yulalab.com",
+        email: SUPPORT_EMAIL,
       },
     },
     {

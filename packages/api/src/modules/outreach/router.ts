@@ -186,7 +186,7 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
   try {
     const enrollment = await prisma.outreachEnrollment.findUnique({
       where: { id: req.params.id },
-      include: { sequence: { include: { company: true } } },
+      include: { sequence: { include: { company: true } }, contact: true },
     });
     if (!enrollment || enrollment.sequence.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Enrollment not found");
@@ -195,6 +195,20 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
     await prisma.outreachEnrollment.update({
       where: { id: enrollment.id },
       data: { repliedAt: new Date(), status: "COMPLETED" },
+    });
+
+    // Spam guard (rule 6) counts `outreach.reply_received` against
+    // `outreach.email_sent` per address; without this row replies never
+    // offset sends. `contactEmail` is the key spam-guard reads.
+    await prisma.activityLog.create({
+      data: {
+        tenantId: req.auth!.tenantId,
+        actor: req.auth!.userId,
+        action: "outreach.reply_received",
+        resource: "outreach_enrollment",
+        resourceId: enrollment.id,
+        details: { contactEmail: enrollment.contact?.email ?? null, contactId: enrollment.contactId },
+      },
     });
 
     res.json({ success: true });
