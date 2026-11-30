@@ -186,15 +186,33 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
   try {
     const enrollment = await prisma.outreachEnrollment.findUnique({
       where: { id: req.params.id },
-      include: { sequence: { include: { company: true } } },
+      include: { sequence: { include: { company: true } }, contact: true },
     });
     if (!enrollment || enrollment.sequence.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Enrollment not found");
     }
 
-    await prisma.outreachEnrollment.update({
-      where: { id: enrollment.id },
-      data: { repliedAt: new Date(), status: "COMPLETED" },
+    // Atomic unreplied -> replied transition: only the call that flips it
+    // writes the spam-guard row, so repeats cannot inflate the counter. Both
+    // writes share one transaction: if the log fails the flip rolls back and a
+    // retry still counts. Spam guard (rule 6) reads `contactEmail`.
+    await prisma.$transaction(async (tx) => {
+      const flipped = await tx.outreachEnrollment.updateMany({
+        where: { id: enrollment.id, repliedAt: null },
+        data: { repliedAt: new Date(), status: "COMPLETED" },
+      });
+      if (flipped.count === 1) {
+        await tx.activityLog.create({
+          data: {
+            tenantId: req.auth!.tenantId,
+            actor: req.auth!.userId,
+            action: "outreach.reply_received",
+            resource: "outreach_enrollment",
+            resourceId: enrollment.id,
+            details: { contactEmail: enrollment.contact?.email ?? null, contactId: enrollment.contactId },
+          },
+        });
+      }
     });
 
     res.json({ success: true });

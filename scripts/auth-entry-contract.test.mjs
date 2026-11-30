@@ -520,6 +520,11 @@ for (const locale of LOCALES) {
       const expectedPermalink = escapedText(copy.permalinkTo.replace("{title}", title));
       assert.ok(main.includes(`aria-label="${expectedPermalink}"`), `${locale}/${route}: real ICU title interpolation`);
       assert.doesNotMatch(html, /static\.common\.legalNavigation\.|\{title\}/);
+      assert.doesNotMatch(html, /\bstatic\.legal\.[a-zA-Z0-9_.-]+/, "no unresolved static.legal key");
+      if (route === "privacy") {
+        assert.equal(anchorsIn(main).find((anchor) => anchor.href === "/privacy/integrations")?.content,
+          escapedText(messages.static.legal.integrations.title), `${locale}: /privacy links to /privacy/integrations`);
+      }
       assert.equal([...html.matchAll(/id="main-content"/g)].length, 1);
       assert.match(html, /<main\b[^>]*id="main-content"[^>]*tabindex="-1"/);
       if (route === "kvkk") {

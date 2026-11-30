@@ -1,4 +1,5 @@
 "use client";
+import { SUPPORT_EMAIL } from "../../lib/contact";
 import { useTranslations as useLegacyTranslations } from "next-intl";
 
 
@@ -13,12 +14,12 @@ export default function ContactPage() {
   // resolve at render time so the row copy translates while emails stay
   // the same.
   const channels = [
-    { key: "General", email: "support@yulalab.com", icon: "mail" },
-    { key: "Support", email: "support@yulalab.com", icon: "person" },
-    { key: "Sales", email: "support@yulalab.com", icon: "handshake" },
-    { key: "Privacy", email: "support@yulalab.com", icon: "lock" },
-    { key: "Kvkk", email: "support@yulalab.com", icon: "gavel" },
-    { key: "Security", email: "support@yulalab.com", icon: "shield" },
+    { key: "General", email: SUPPORT_EMAIL, icon: "mail" },
+    { key: "Support", email: SUPPORT_EMAIL, icon: "person" },
+    { key: "Sales", email: SUPPORT_EMAIL, icon: "handshake" },
+    { key: "Privacy", email: SUPPORT_EMAIL, icon: "lock" },
+    { key: "Kvkk", email: SUPPORT_EMAIL, icon: "gavel" },
+    { key: "Security", email: SUPPORT_EMAIL, icon: "shield" },
   ];
 
   const [submitted, setSubmitted] = useState(false);
@@ -27,16 +28,16 @@ export default function ContactPage() {
   // No transactional-mail backend yet, so the form composes a real email
   // in the visitor's mail client instead of pretending to send one.
   const TOPIC_TO_EMAIL: Record<string, string> = {
-    "Sales & pricing": "support@yulalab.com",
-    "Technical support": "support@yulalab.com",
-    "Partnerships": "support@yulalab.com",
-    "Press": "support@yulalab.com",
-    "Something else": "support@yulalab.com",
+    "Sales & pricing": SUPPORT_EMAIL,
+    "Technical support": SUPPORT_EMAIL,
+    "Partnerships": SUPPORT_EMAIL,
+    "Press": SUPPORT_EMAIL,
+    "Something else": SUPPORT_EMAIL,
   };
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const to = TOPIC_TO_EMAIL[form.topic] ?? "support@yulalab.com";
+    const to = TOPIC_TO_EMAIL[form.topic] ?? SUPPORT_EMAIL;
     const subject = encodeURIComponent(`[${form.topic}] ${form.name || "Website inquiry"}`);
     const body = encodeURIComponent(
       `${form.message}\n\n—\n${form.name}${form.email ? ` · ${form.email}` : ""}`

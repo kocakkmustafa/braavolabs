@@ -26,6 +26,7 @@
  * `WEB_RESEARCH_PROVIDER`.
  */
 
+import { SUPPORT_EMAIL } from "@ai-company-os/core";
 import crypto from "node:crypto";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -204,7 +205,7 @@ async function fetchPage(url: string): Promise<{ title: string | null; content: 
       {
         headers: {
           "User-Agent":
-            "Braavolabs-Research/1.0 (+https://braavolabs.com/bot; contact@braavolabs.com)",
+            `Braavolabs-Research/1.0 (+https://braavolabs.com/bot; ${SUPPORT_EMAIL})`,
           Accept: "text/html,application/xhtml+xml,text/plain",
           "Accept-Encoding": "identity",
         },

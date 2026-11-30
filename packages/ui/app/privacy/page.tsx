@@ -273,6 +273,14 @@ export default function PrivacyPage() {
               </div>
             );
           })}
+          <p style={{ marginTop: 36, fontSize: 15.5, lineHeight: 1.8 }}>
+            <a
+              href="/privacy/integrations"
+              className="text-primary underline hover:text-primary-fixed transition-colors"
+            >
+              {t("static.legal.integrations.title")}
+            </a>
+          </p>
         </article>
       </main>
 
