@@ -13,6 +13,21 @@ name: Ops Read-Only Server Probe
 #                 ever reaches the log. docker stderr is discarded. If more than
 #                 one container matches the API name it prints
 #                 "api container: ambiguous" and stops.
+#   rls-readout   BRA-159. READ-ONLY database readout through the postgres
+#                 container (session default_transaction_read_only=on, 5 s
+#                 statement_timeout, fixed query list, no writes). The public
+#                 log gets ONLY fixed-label counts/booleans: whether the API
+#                 container's DATABASE_URL user is the probe role
+#                 (api_db_user_matches_probe_role true|false|unavailable; compared
+#                 on the server, names never printed), probe
+#                 role superuser / bypassrls, app role exists / can login /
+#                 superuser / bypassrls, public table counts (total, owned by the connection
+#                 role, RLS enabled, RLS forced), NULL tenant counts for runs and
+#                 approvals, and migration checksum match / mismatch counts
+#                 (computed on the runner against the checked-out repo). No role
+#                 name, table list, migration name or connection string leaves
+#                 the server; the migration list is written to a private temp
+#                 file and never printed. NULL counts can be affected by FORCE RLS.
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -26,6 +41,7 @@ on:
         options:
           - memory
           - env-inventory
+          - rls-readout
 
 concurrency:
   group: ops-readonly-probe
@@ -42,6 +58,11 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: production
     steps:
+      - name: Checkout (rls-readout only, for migration checksums)
+        if: inputs.mode == 'rls-readout'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Measure (mode from input)
         shell: bash
         env:
@@ -57,9 +78,10 @@ jobs:
           identity_file="$RUNNER_TEMP/probe-identity"
           known_hosts_file="$RUNNER_TEMP/probe-known-hosts"
           probe_out="$RUNNER_TEMP/probe.txt"
-          trap 'rm -f -- "$identity_file" "$known_hosts_file" "$probe_out"' EXIT
+          raw_out="$RUNNER_TEMP/probe-raw.txt"
+          trap 'rm -f -- "$identity_file" "$known_hosts_file" "$probe_out" "$raw_out"' EXIT
           trap 'exit 66' HUP INT TERM
-          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory ]]
+          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory || "$PROBE_MODE" == rls-readout ]]
           printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
           printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
           chmod 0600 "$identity_file" "$known_hosts_file"
@@ -86,7 +108,7 @@ jobs:
           echo "== kernel OOM lines (last 20)"
           (sudo -n journalctl -k --no-pager 2>/dev/null || sudo -n dmesg 2>/dev/null || true) | grep -i -E 'out of memory|oom-kill|killed process' | tail -20 || true
           REMOTE
-          else
+          elif [[ "$PROBE_MODE" == env-inventory ]]; then
             # Public log: ONLY allowlisted flag names with their raw state. Nothing
             # else leaves the server; docker stderr is discarded.
             ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_ENV' | tee "$probe_out"
@@ -115,6 +137,107 @@ jobs:
               for (i = 1; i <= n; i++) print order[i] "=" ((order[i] in seen) ? seen[order[i]] : "unset")
             }'
           REMOTE_ENV
+          else
+            # rls-readout: raw output (including the migration list) goes ONLY to a
+            # private temp file; the public log gets fixed-label counts/booleans.
+            ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_RLS' > "$raw_out"
+          set +x; set -u
+          names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])postgres([-_][0-9]+)?$')"
+          count="$(printf '%s\n' "$names" | grep -c . || true)"
+          if test "$count" -gt 1; then echo "postgres container: ambiguous"; exit 0; fi
+          if test "$count" -lt 1; then echo "postgres container: not found"; exit 0; fi
+          # Does the API container connect as the same role this probe uses? Only
+          # true|false|unavailable leaves the server; role names and URLs are
+          # compared on the server and never printed. The effective value is the
+          # container's DATABASE_URL: compose substitutes RUNTIME_DATABASE_URL from
+          # the host .env into it and does not pass the override itself, so a
+          # separate RUNTIME_DATABASE_URL line would always read "unset" here.
+          api_names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$')"
+          api_count="$(printf '%s\n' "$api_names" | grep -c . || true)"
+          if test "$api_count" -eq 1; then
+            sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$api_names" 2>/dev/null | awk -v probe=aicos '
+              function dbuser(v,   u) {
+                if (!match(v, /^[a-z][a-z0-9+.-]*:\/\/[A-Za-z0-9._-]+(:[^@\/?#]*)?@/)) return ""
+                u = substr(v, RSTART, RLENGTH); sub(/^[^:]*:\/\//, "", u); sub(/[:@].*$/, "", u); return u
+              }
+              {
+                sub(/\r$/, ""); eq = index($0, "="); if (eq < 2) next
+                name = substr($0, 1, eq - 1); v = substr($0, eq + 1)
+                if (name == "DATABASE_URL") { has_db = 1; db_user = dbuser(v) }
+              }
+              END {
+                if (NR == 0 || !has_db || db_user == "") print "api_db_user_matches_probe_role=unavailable"
+                else print "api_db_user_matches_probe_role=" (db_user == probe ? "true" : "false")
+              }' 2>/dev/null
+          else
+            echo "api_db_user_matches_probe_role=unavailable"
+          fi
+          sudo -n docker exec -i \
+            -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000 -c idle_in_transaction_session_timeout=5000' \
+            "$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>/dev/null <<'SQL'
+          begin read only;
+          select 'probe_role_superuser=' || rolsuper::text from pg_roles where rolname = current_user;
+          select 'probe_role_bypassrls=' || rolbypassrls::text from pg_roles where rolname = current_user;
+          select 'app_role_exists=' || (count(*) > 0)::text from pg_roles where rolname = 'aicos_app';
+          select 'app_role_login=' || coalesce(bool_or(rolcanlogin), false)::text from pg_roles where rolname = 'aicos_app';
+          select 'app_role_superuser=' || coalesce(bool_or(rolsuper), false)::text from pg_roles where rolname = 'aicos_app';
+          select 'app_role_bypassrls=' || coalesce(bool_or(rolbypassrls), false)::text from pg_roles where rolname = 'aicos_app';
+          select 'tables_total=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r';
+          select 'tables_owned_by_connection_role=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and pg_get_userbyid(c.relowner) = current_user;
+          select 'tables_rls_enabled=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity;
+          select 'tables_rls_forced=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relforcerowsecurity;
+          select 'runs_null_tenant=' || count(*) from public.runs where tenant_id is null;
+          select 'approvals_null_tenant=' || count(*) from public.approvals where tenant_id is null;
+          select 'MIG|' || migration_name || '|' || checksum from public._prisma_migrations where finished_at is not null and rolled_back_at is null;
+          commit;
+          SQL
+          REMOTE_RLS
+            labels="api_db_user_matches_probe_role probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
+            : > "$probe_out"
+            if grep -E -q '^postgres container: (ambiguous|not found)$' "$raw_out"; then
+              grep -E '^postgres container: (ambiguous|not found)$' "$raw_out" >> "$probe_out"
+            else
+              for label in $labels; do
+                case "$label" in
+                  api_db_user_matches_probe_role) value_re='(true|false|unavailable)' ;;
+                  *) value_re='(true|false|[0-9]+)' ;;
+                esac
+                line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
+                if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
+              done
+              mig_ok=0; mig_bad=0; mig_missing=0
+              while IFS='|' read -r _ mig_name mig_sum; do
+                [[ "$mig_name" =~ ^[0-9A-Za-z_]+$ && "$mig_sum" =~ ^[0-9a-f]{64}$ ]] || continue
+                mig_file="packages/db/prisma/migrations/$mig_name/migration.sql"
+                if test -f "$mig_file"; then
+                  mig_actual="$(sha256sum "$mig_file" 2>/dev/null | cut -d' ' -f1 || true)"
+                  if test "$mig_actual" = "$mig_sum"; then mig_ok=$((mig_ok + 1)); else mig_bad=$((mig_bad + 1)); fi
+                else
+                  mig_missing=$((mig_missing + 1))
+                fi
+              done < <(grep -E '^MIG\|' "$raw_out" || true)
+              repo_total="$(find packages/db/prisma/migrations -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+              if test "$((mig_ok + mig_bad + mig_missing))" -eq 0; then
+                # No migration rows came back (query failed or table empty): do not
+                # present that as "nothing applied".
+                {
+                  echo "migration_checksum_match=unavailable"
+                  echo "migration_checksum_mismatch=unavailable"
+                  echo "migration_applied_not_in_repo=unavailable"
+                  echo "migration_repo_not_applied=unavailable"
+                } >> "$probe_out"
+              else
+                not_applied=$((repo_total - mig_ok - mig_bad))
+                if test "$not_applied" -lt 0; then not_applied=0; fi
+                {
+                  echo "migration_checksum_match=$mig_ok"
+                  echo "migration_checksum_mismatch=$mig_bad"
+                  echo "migration_applied_not_in_repo=$mig_missing"
+                  echo "migration_repo_not_applied=$not_applied"
+                } >> "$probe_out"
+              fi
+            fi
+            cat "$probe_out"
           fi
           {
             echo "### Read-only probe (mode: $PROBE_MODE)"
