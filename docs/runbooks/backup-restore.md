@@ -13,7 +13,7 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
 | A dump loop in its own container: `pg_dump --no-owner --no-acl \| gzip`, then `gzip -t`, written as a `.part` file and renamed. Plain SQL, one database. | `ENV/compose.prod.yaml` `postgres-backup` |
 | One dump when the container starts, then one per loop of dump time plus 86400 s. A restart of the container resets the clock. | same, `sleep 86400` |
 | The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. So a deploy normally takes no dump, neither before nor after its migration. Exception: a release that changes the backup service's definition or environment recreates it, and its first dump then comes after that release's migration. The script's resume path does not start it at all. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
-| Local retention: the loop deletes files older than about 15 days (`-mtime +14`) from the named volume `postgres_backup_data`, i.e. from the same host as the database. This runs every loop **whether or not the dump succeeded**, so 15 days of silent dump failures leave no local file. There is no retention rule on the S3 side. | compose |
+| Local retention: the loop deletes files older than about 15 days (`-mtime +14`) from the named volume `postgres_backup_data`, i.e. from the same host as the database. This runs every loop **whether or not the dump succeeded**, so 15 days of silent dump failures leave no local file. The compose file sets no retention rule on the S3 side (a bucket lifecycle rule may exist; not knowable from the repository). | compose |
 | Off-site copy to S3 only when `BACKUP_S3_BUCKET` and `AWS_ACCESS_KEY_ID` are set (the secret key and a successful `aws-cli` install are needed too; a failed install or upload is only a log line, the local copy stays). Whether it is configured in production is not knowable from the repository (read it from the server: BRA-008). | compose |
 | A failed dump is logged (`ERROR: backup creation failed`) and the loop sleeps until the next day. Nothing alerts on it. | compose |
 | Integrity: the script sets `pipefail`, so a failing `pg_dump` fails the step, and `gzip -t` checks that the file is a valid gzip. Nothing checks that the SQL restores. (That `sh` in the alpine image honours `pipefail` was not verified.) | compose |
@@ -80,9 +80,10 @@ default privileges expect.
 
 1. Pick the dump: newest `aicos_prod_<timestamp>.sql.gz` in the backup volume, or the
    S3 object with the same name. Check it: `gzip -t <file>`.
-2. Create the target on a PostgreSQL 16 server with pgvector available
+2. Create the target on a NEW PostgreSQL 16 server with pgvector available
    (`pgvector/pgvector:pg16`) and name it `aicos_prod` (the migration job and the
-   backup service connect to that name; see step 8 if you use another). The dump
+   backup service connect to that name). On the same server as a live `aicos_prod`
+   use another name and follow step 8 for every connection string. The dump
    runs `CREATE EXTENSION vector`, which the image superuser may do.
 3. Restore in one transaction, stop at the first error:
    `gunzip -c <file> | psql -X -v ON_ERROR_STOP=1 -1 aicos_prod`
@@ -91,8 +92,8 @@ default privileges expect.
    dump) and re-issue its grants and default privileges: `CONNECT`, `USAGE` on the
    schema, DML on all tables, `USAGE, SELECT` on all sequences, and
    `ALTER DEFAULT PRIVILEGES FOR ROLE aicos IN SCHEMA public …`. The block is in
-   `docs/security/tenant-rls-stage2-runbook.md`; it is not part of any migration
-   today (the stage-2 migration only grants to a role that already exists).
+   `docs/security/tenant-rls-stage2-runbook.md`; no migration on `main` creates the
+   role or issues that block.
 6. Check that the schema version matches the application you will run: compare
    `_prisma_migrations` with `packages/db/prisma/migrations`. If the dump predates the
    release, run the previous release's API and UI images (or apply the newer
