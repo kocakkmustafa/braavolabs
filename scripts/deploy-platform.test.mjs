@@ -2260,3 +2260,48 @@ for (const [name, mutate] of [
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
 }));
+
+// ---- K-88 exit-code coverage (test only; the script is unchanged) ----
+
+test("EXIT_LOCK 75: a held deploy lock stops the release before any pull, migration or cutover", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "flock" });
+  assert.equal(result.status, 75, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /pull |run --rm --no-deps api|up -d|postgres-backup/);
+}));
+
+test("a backup-service start that keeps failing after cutover rolls back the images but cannot verify the rollback: 71", () => withHarness((h) => {
+  // Observed behaviour, pinned as a characterisation test: the sticky fake fails the
+  // backup start during the rollback as well, and the script then reports EXIT_ROLLBACK
+  // (71) rather than 69, after restoring the previous images (cutover count 2).
+  const result = runRemote(h, { FAIL_PRIMITIVE: "backup" });
+  assert.equal(result.status, 71, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
+  // initial cutover plus the verified rollback to the previous digests
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "2");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
+}));
+
+function resumeCandidate(h, overrides = {}) {
+  seedSuccessfulJournal(h);
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+  return runRemote(h, overrides);
+}
+
+test("EXIT_MIGRATION 68 on the resume path: a failing migration rolls back and keeps 68", () => withHarness((h) => {
+  const result = resumeCandidate(h, { FAIL_PRIMITIVE: "migrate" });
+  assert.equal(result.status, 68, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
+}));
+
+test("EXIT_HEALTH_ROLLED_BACK 70 on the resume path: unhealthy candidate after the no-op migration rolls back", () => withHarness((h) => {
+  const result = resumeCandidate(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
+}));
