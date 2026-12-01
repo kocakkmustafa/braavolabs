@@ -1,0 +1,93 @@
+name: Ops Restore Drill (production host)
+
+# BRA-007. Restores the NEWEST local backup into a throw-away database INSIDE the production
+# PostgreSQL, compares a few counts with the live database, drops the throw-away database and
+# proves it is gone. Production data never leaves the server: the script is piped over SSH and
+# only fixed `label: value` lines come back (yes/no, counts, seconds, MB). This workflow's log
+# and job summary are PUBLIC, so the output is filtered a second time on the runner (see "Filter").
+#
+# RUN ONLY WITH Braavolabs Orchestration's approval FOR THE EXACT COMMIT: the dispatcher must type
+# that commit's SHA into `approved_sha`; a run on any other commit stops before touching the server.
+# What the remote script does and refuses to do (UTC window 01:00-05:00, free disk >= 3 x live DB +
+# dump, free memory >= 400 MB, no kernel OOM kill in 24 h, dump <= 36 h old, one run at a time, fixed
+# throw-away database name, never drops a database it did not create, HNSW index not rebuilt):
+# scripts/restore-drill-remote.sh. Its tests: scripts/restore-drill.test.mjs.
+#
+# No other write, restart or deploy command exists in this file. Secrets are never printed (set +x;
+# the key only lives in a 0600 temp file that is removed).
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Full 40-character commit SHA that Orchestration approved for this run
+        required: true
+        type: string
+
+concurrency:
+  group: ops-restore-drill
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  drill:
+    name: Restore drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Drill (script is piped over SSH; output filtered)
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          DEPLOY_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          DEPLOY_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          LIGHTSAIL_KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          # The approval names an exact commit. Anything else stops here, before any secret is used.
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_SHA" == "$APPROVED_SHA" ]] || { echo "approved_sha does not match this commit: NOT RUN"; exit 64; }
+          identity_file="$RUNNER_TEMP/drill-identity"
+          known_hosts_file="$RUNNER_TEMP/drill-known-hosts"
+          raw_out="$RUNNER_TEMP/drill-raw.txt"
+          drill_out="$RUNNER_TEMP/drill.txt"
+          trap 'rm -f -- "$identity_file" "$known_hosts_file" "$raw_out" "$drill_out"' EXIT
+          trap 'exit 66' HUP INT TERM
+          printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
+          printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 0600 "$identity_file" "$known_hosts_file"
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
+          [[ "$DEPLOY_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]
+          ssh_args=(-p 22 -i "$identity_file" -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts_file"
+            -o BatchMode=yes -o ConnectTimeout=15
+            -o GlobalKnownHostsFile=/dev/null -o ForwardAgent=no -o ControlPath=none)
+          echo "script sha256: $(sha256sum scripts/restore-drill-remote.sh | cut -d' ' -f1)"
+          # The script is the checked-out file, sent on stdin; no argument carries data. A non-zero
+          # remote exit (10 NOT RUN, 20 FAIL) is reported after the filter, not swallowed.
+          set +e
+          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' < scripts/restore-drill-remote.sh > "$raw_out" 2>/dev/null
+          remote_rc=$?
+          set -e
+          # Filter: only `label: value` lines of the fixed shape (label: lowercase words, value: one
+          # short plain token) reach the public log. Everything else is dropped.
+          grep -E '^[a-z0-9][a-z0-9 <>=()-]{1,46}: [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$drill_out" || true
+          {
+            echo "### Restore drill (remote exit $remote_rc)"
+            echo '```'
+            cat "$drill_out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$drill_out"
+          [[ "$remote_rc" == 0 ]] || { echo "remote exit code: $remote_rc"; exit 1; }
+          grep -qx 'result: PASS' "$drill_out"
