@@ -1131,4 +1131,34 @@ local_main() {
   run_remote_release "$REMOTE_INCOMING"
 }
 
-if test "${1:-}" = --remote; then shift; remote_main "$@"; else local_main "$@"; fi
+# BRA-096: the GitHub variable BRAAVOLABS_PREVIOUS_GOOD_COMMIT is only a floor
+# and nobody updates it after a deploy. Resolve the effective previous release
+# from the single verified source, the server's previous-good.json, and print
+# ONLY the 40-hex commit on stdout (diagnostics go to stderr). Read-only.
+# Accepted when the server release equals the variable, equals the candidate
+# (idempotent retry; the main flow still checks previousRelease), or when ALL of
+# these hold: it is a known commit, the variable is its ancestor, it is an
+# ancestor of the candidate, and a v* release tag points at it.
+resolve_previous_main() {
+  validate_inputs; validate_host_identity; TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"; make_ssh_options
+  ssh "${SSH_OPTIONS[@]}" "$TARGET" true || die "$EXIT_REMOTE" 'remote preflight failed'
+  local json server
+  json="$(ssh "${SSH_OPTIONS[@]}" "$TARGET" sudo cat /opt/braavolabs/releases/previous-good.json)" \
+    || die "$EXIT_REMOTE" 'previous-good read failed'
+  server="$(printf '%s\n' "$json" | sed -n 's/.*"release":"\([0-9a-f]*\)".*/\1/p')"
+  [[ "$server" =~ ^[0-9a-f]{40}$ ]] || die "$EXIT_REMOTE" 'invalid previous-good release'
+  if test "$server" = "$PREVIOUS_RELEASE_COMMIT" || test "$server" = "$RELEASE_COMMIT"; then
+    printf '%s\n' "$PREVIOUS_RELEASE_COMMIT"; return 0
+  fi
+  git rev-parse --verify --quiet "$server^{commit}" >/dev/null || die "$EXIT_MIGRATION" 'previous release drift: server commit unknown'
+  git merge-base --is-ancestor "$PREVIOUS_RELEASE_COMMIT" "$server" || die "$EXIT_MIGRATION" 'previous release drift: variable is not an ancestor of server release'
+  git merge-base --is-ancestor "$server" "$RELEASE_COMMIT" || die "$EXIT_MIGRATION" 'previous release drift: server release is not an ancestor of candidate'
+  test -n "$(git tag --points-at "$server" 'v*')" || die "$EXIT_MIGRATION" 'previous release drift: server release has no v* tag'
+  printf 'deploy-platform: previous release resolved from server record (variable=%s server=%s)\n' \
+    "$PREVIOUS_RELEASE_COMMIT" "$server" >&2
+  printf '%s\n' "$server"
+}
+
+if test "${1:-}" = --remote; then shift; remote_main "$@"
+elif test "${1:-}" = --resolve-previous; then resolve_previous_main
+else local_main "$@"; fi

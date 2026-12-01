@@ -222,4 +222,9 @@ jobs:
           export SSH_KNOWN_HOSTS_FILE="$known_hosts_file"
           export API_IMAGE_REF="${IMAGE_PREFIX,,}/api@${api_digest}"
           export UI_IMAGE_REF="${IMAGE_PREFIX,,}/ui@${ui_digest}"
+          # BRA-096: the variable is only a floor; the effective previous release
+          # comes from the server record under strict ancestry + v* tag checks.
+          resolved_previous="$(./scripts/deploy-platform.sh --resolve-previous)"
+          [[ "$resolved_previous" =~ ^[0-9a-f]{40}$ ]]
+          export PREVIOUS_RELEASE_COMMIT="$resolved_previous"
           ./scripts/deploy-platform.sh

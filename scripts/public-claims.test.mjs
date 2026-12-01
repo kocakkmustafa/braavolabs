@@ -732,7 +732,11 @@ test("deploy workflow delegates one fail-closed release invocation", () => {
   const workflow = read(".github/workflows/deploy.yml");
   assert.match(workflow, /actions\/download-artifact@v4/);
   assert.match(workflow, /scripts\/deploy-platform\.sh/);
-  assert.equal((workflow.match(/scripts\/deploy-platform\.sh/g) ?? []).length, 1);
+  // One release invocation; BRA-096 adds one read-only --resolve-previous call before it.
+  assert.equal((workflow.match(/scripts\/deploy-platform\.sh(?! --resolve-previous)/g) ?? []).length, 1);
+  assert.equal((workflow.match(/scripts\/deploy-platform\.sh --resolve-previous/g) ?? []).length, 1);
+  assert.ok(workflow.indexOf("--resolve-previous") < workflow.search(/scripts\/deploy-platform\.sh(?! --resolve-previous)/),
+    "previous release is resolved before the release invocation");
   assert.match(workflow, /LIGHTSAIL_KNOWN_HOSTS/);
   assert.match(workflow, /LIGHTSAIL_HOST_KEY_SHA256/);
   assert.match(workflow, /SSH_KNOWN_HOSTS_FILE/);
