@@ -162,7 +162,7 @@ test("rls-readout SQL is a fixed read-only list: begin read only, selects, commi
 test("rls-readout never selects role names, table names or connection strings", () => {
   const all = rlsSql().join("\n");
   // Only label-prefixed aggregates/booleans, plus the migration list that stays in a private file.
-  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|migration_rows_|MIG\|)/);
+  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|migration_rows_|prisma_ledger_present=|MIG\|)/);
   assert.doesNotMatch(all, /rolname\s*\|\||relname\s*\|\||tablename|usename|current_user\s*\|\||inet_|pg_get_userbyid\(c\.relowner\)\s*\|\|/i);
 });
 
@@ -357,6 +357,18 @@ test("api db target: true only for the local postgres service and aicos_prod; mi
   assert.equal(full(""), T("unavailable", "unavailable"));
   const out = runApiAwkFull("DATABASE_URL=postgresql://aicos:SECRETPW@evilhost:5432/privdb\nMIGRATE_DATABASE_URL=postgresql://x:y@h2/d2\n");
   for (const bad of ["SECRETPW", "evilhost", "privdb", "h2", "d2"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+test("table counts exclude the Prisma ledger table; its presence is a separate true/false line", () => {
+  const lines = rlsSql();
+  for (const label of ["tables_total=", "tables_owned_by_connection_role=", "tables_rls_enabled=", "tables_rls_forced="]) {
+    const l = lines.find((x) => x.startsWith(`select '${label}`));
+    assert.ok(l, label);
+    assert.match(l, /c\.relname <> '_prisma_migrations'/, `${label} must exclude the ledger`);
+  }
+  assert.ok(lines.some((l) => /^select 'prisma_ledger_present=' \|\| \(count\(\*\) > 0\)::text .*c\.relname = '_prisma_migrations';$/.test(l)));
+  assert.match(runRlsFilter("prisma_ledger_present=true\n", {}), /^prisma_ledger_present=true$/m);
+  assert.match(runRlsFilter("prisma_ledger_present=yes\n", {}), /^prisma_ledger_present=unavailable$/m);
 });
 
 test("migration readout: counter SQL is fixed, runner counts skipped rows instead of dropping them, repo names only from the repo list", () => {

@@ -28,6 +28,8 @@ name: Ops Read-Only Server Probe
 #                 name, table list, migration name or connection string leaves
 #                 the server; the migration list is written to a private temp
 #                 file and never printed. NULL counts can be affected by FORCE RLS.
+#                 Table counts (total, owned, RLS enabled/forced) EXCLUDE Prisma's
+#                 _prisma_migrations ledger; prisma_ledger_present=true|false reports it.
 #                 BRA-165 adds: api_db_target_matches_probe_db and
 #                 migrate_db_target_matches_probe_db (true|false|unavailable: the API's
 #                 DATABASE_URL / MIGRATE_DATABASE_URL point at the local postgres service
@@ -213,10 +215,11 @@ jobs:
           select 'app_role_login=' || coalesce(bool_or(rolcanlogin), false)::text from pg_roles where rolname = 'aicos_app';
           select 'app_role_superuser=' || coalesce(bool_or(rolsuper), false)::text from pg_roles where rolname = 'aicos_app';
           select 'app_role_bypassrls=' || coalesce(bool_or(rolbypassrls), false)::text from pg_roles where rolname = 'aicos_app';
-          select 'tables_total=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r';
-          select 'tables_owned_by_connection_role=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and pg_get_userbyid(c.relowner) = current_user;
-          select 'tables_rls_enabled=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity;
-          select 'tables_rls_forced=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relforcerowsecurity;
+          select 'prisma_ledger_present=' || (count(*) > 0)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname = '_prisma_migrations';
+          select 'tables_total=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations';
+          select 'tables_owned_by_connection_role=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations' and pg_get_userbyid(c.relowner) = current_user;
+          select 'tables_rls_enabled=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations' and c.relrowsecurity;
+          select 'tables_rls_forced=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations' and c.relforcerowsecurity;
           select 'runs_null_tenant=' || count(*) from public.runs where tenant_id is null;
           select 'approvals_null_tenant=' || count(*) from public.approvals where tenant_id is null;
           select 'migration_rows_total=' || count(*) from public._prisma_migrations;
@@ -228,7 +231,7 @@ jobs:
           commit;
           SQL
           REMOTE_RLS
-            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
+            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names prisma_ledger_present probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
             : > "$probe_out"
             if grep -E -q '^postgres container: (ambiguous|not found)$' "$raw_out"; then
               grep -E '^postgres container: (ambiguous|not found)$' "$raw_out" >> "$probe_out"
