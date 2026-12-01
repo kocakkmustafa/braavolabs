@@ -730,7 +730,7 @@ test("UI build keeps the Sentry upload token ephemeral", () => {
 
 test("deploy workflow delegates one fail-closed release invocation", () => {
   const workflow = read(".github/workflows/deploy.yml");
-  assert.match(workflow, /actions\/download-artifact@v4/);
+  assert.match(workflow, /actions\/download-artifact@(?:v4|[0-9a-f]{40} # v4)/);
   assert.match(workflow, /scripts\/deploy-platform\.sh/);
   // One release invocation; BRA-096 adds one read-only --resolve-previous call before it.
   assert.equal((workflow.match(/scripts\/deploy-platform\.sh(?! --resolve-previous)/g) ?? []).length, 1);
