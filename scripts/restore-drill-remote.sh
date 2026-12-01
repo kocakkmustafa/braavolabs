@@ -46,8 +46,9 @@ RESULT_PRINTED=0
 # Only fixed labels with plain values reach stdout.
 emit() {
   local label="$1" value="$2"
-  [[ "$label" =~ ^[a-z0-9][a-z0-9 <>=()-]{1,46}$ ]] || label="invalid label"
-  [[ "$value" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || value="invalid"
+  local label_re='^[a-z0-9][a-z0-9 <>=()-]{1,46}$' value_re='^[A-Za-z0-9._-]{1,40}$'
+  [[ "$label" =~ $label_re ]] || label="invalid label"
+  [[ "$value" =~ $value_re ]] || value="invalid"
   printf '%s: %s\n' "$label" "$value"
 }
 
