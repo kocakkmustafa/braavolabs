@@ -71,10 +71,22 @@ const DELEGATION_CTX = new AsyncLocalStorage<DelegationContext>();
 /** Run statuses that mean "stop now, someone else owns the run" (same set as the sequential runner). */
 const EXTERNAL_STOP_STATUSES: ReadonlySet<string> = new Set(["PAUSED", "CANCELLED", "WAITING_APPROVAL"]);
 
-/** Fresh read: the status an operator / the approval gate put the run in, or null while it is still ours. */
-async function stoppedFromOutside(runId: string): Promise<string | null> {
-  const current = await prisma.run.findUnique({ where: { id: runId }, select: { status: true } });
-  return current && EXTERNAL_STOP_STATUSES.has(current.status) ? current.status : null;
+/**
+ * Fresh read: the status an operator / the approval gate put the run in, or null while it is still ours.
+ * `strict` (before a delegation starts): a failed read REJECTS, so the call is refused/fails exactly like a failed
+ * governance read (fail-closed). Lenient (default, terminal paths): a failed read answers null because the caller
+ * is already finalizing and a DB hiccup must not mask the real outcome (the lifecycle writer's own
+ * compare-and-set still protects a stopped run).
+ */
+async function stoppedFromOutside(runId: string, opts: { strict?: boolean } = {}): Promise<string | null> {
+  try {
+    const current = await prisma.run.findUnique({ where: { id: runId }, select: { status: true } });
+    return current && EXTERNAL_STOP_STATUSES.has(current.status) ? current.status : null;
+  } catch (err) {
+    if (opts.strict) throw err;
+    logger.warn({ runId, err: (err as Error).message }, "external-stop status read failed (non-fatal)");
+    return null;
+  }
 }
 
 /** executeTool's PENDING_APPROVAL surfaces to the loop as this error text (claude.ts executeToolCalls). */
@@ -153,10 +165,10 @@ function ensureDelegateToolRegistered(): void {
         if (ctx.budgetStop.reason !== null) return ctx.budgetStop.reason;
         // BRA-111: "Durdur" — the same external-stop check the sequential runner makes before
         // every order group. A paused / cancelled / approval-waiting run starts no new step.
-        const current = await prisma.run.findUnique({ where: { id: ctx.runId }, select: { status: true } });
-        if (current && EXTERNAL_STOP_STATUSES.has(current.status)) {
-          ctx.runStop.status = current.status;
-          return `Run is ${current.status}`;
+        const stopped = await stoppedFromOutside(ctx.runId, { strict: true });
+        if (stopped !== null) {
+          ctx.runStop.status = stopped;
+          return `Run is ${stopped}`;
         }
         // BRA-111: the full governance engine (job budget + the five risk stops), same call
         // and same audit/push as the sequential runner's per-group check.
@@ -227,16 +239,20 @@ function ensureDelegateToolRegistered(): void {
       } catch (err) {
         if (!isTurnBoundaryInterrupt(err)) {
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
-          await prisma.runStep
-            .update({
+          try {
+            await prisma.runStep.update({
               where: { id: stepRowId },
               data: { status: "FAILED", error: (err instanceof Error ? err.message : String(err)).slice(0, 500), completedAt: new Date() },
-            })
-            .catch(() => undefined);
+            });
+          } catch (markErr) {
+            logger.warn({ runId: ctx.runId, err: (markErr as Error).message }, "failed-worker step mark failed (non-fatal)");
+          }
           throw err;
         }
         // Pause/cancel/handoff caught the worker at a turn boundary: not a failure. The step
-        // goes back to PENDING (re-runnable on resume), and no further delegation starts.
+        // is marked PENDING (not FAILED, not COMPLETED) and no further delegation starts. Known limit: a resumed
+        // run (loadDelegationResumePlan) reuses only COMPLETED rows and opens a NEW row for this delegation; the
+        // PENDING row stays as the record of the interrupted attempt.
         const after = await prisma.run.findUnique({ where: { id: ctx.runId }, select: { status: true } });
         ctx.runStop.status ??= after && EXTERNAL_STOP_STATUSES.has(after.status) ? after.status : "PAUSED";
         await prisma.runStep.update({
@@ -254,8 +270,10 @@ function ensureDelegateToolRegistered(): void {
       ctx.totalCost.value += workerResult.totalCostUsd ?? 0;
 
       // BRA-111: a gated tool call opened an approval and the run is WAITING_APPROVAL. That is a pause,
-      // not a failure: the step goes back to PENDING (re-run after the decision) so it neither poisons the
-      // loop stop's FAILED chain nor looks "successful" to the manager; no further delegation starts.
+      // not a failure: the step is marked PENDING so it neither poisons the loop stop's FAILED chain nor looks
+      // "successful" to the manager; no further delegation starts. Known limit: after the decision the run is
+      // re-enqueued and re-runs the delegation in a NEW row (only COMPLETED rows are reused); with
+      // EXACT_ACTION_APPROVAL off there is no approval memory, so the same gated tool asks again.
       const approvalPause = workerResult.turns.some((t) => t.toolCalls.some((tc) => tc.error && APPROVAL_PAUSE_ERROR.test(tc.error)));
       if (approvalPause) {
         ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId)) ?? "WAITING_APPROVAL";
@@ -399,6 +417,9 @@ export async function processHierarchicalRun(opts: {
   };
 
   let finalOutput: string;
+  // BRA-111: the governed manager loop checkpoints its transcript on the `manager:dispatch` row every turn; the row
+  // is closed in `finally` (like a sequential step) so it neither stays RUNNING nor keeps the whole conversation.
+  let managerOutcome: { status: "COMPLETED" | "FAILED" | "PENDING"; error?: string } = { status: "COMPLETED" };
   try {
     finalOutput = await DELEGATION_CTX.run(ctx, async () => {
       const result = await runAgentLoop({
@@ -424,10 +445,12 @@ export async function processHierarchicalRun(opts: {
     // BRA-111: a turn-boundary interrupt (pause / cancel / handoff) is NOT a failure: leave the run
     // in the status the operator set, exactly like the sequential runner does.
     if (isTurnBoundaryInterrupt(err)) {
+      managerOutcome = { status: "PENDING" };
       const after = await prisma.run.findUnique({ where: { id: runId }, select: { status: true } });
       logger.info({ runId, status: after?.status }, "Hierarchical run interrupted at a turn boundary — exiting without finalize");
       return;
     }
+    managerOutcome = { status: "FAILED", error: (err instanceof Error ? err.message : String(err)).slice(0, 500) };
     // BRA-111: never overwrite a run the operator paused / cancelled (or the approval gate parked).
     const outside = await stoppedFromOutside(runId);
     if (outside !== null) {
@@ -455,6 +478,23 @@ export async function processHierarchicalRun(opts: {
     return;
   } finally {
     clearDelegationCounter(runId);
+    if (managerStepId) {
+      try {
+        await prisma.runStep.update({
+          where: { id: managerStepId },
+          data: {
+            status: managerOutcome.status,
+            error: managerOutcome.error ?? null,
+            // Same as a sequential step: the per-turn checkpoint is only a crash carrier. A resumed
+            // hierarchical run restarts its manager from scratch, so nothing reads it afterwards.
+            transcript: Prisma.DbNull,
+            ...(managerOutcome.status === "PENDING" ? {} : { completedAt: new Date() }),
+          },
+        });
+      } catch (err) {
+        logger.warn({ runId, err: (err as Error).message }, "manager dispatch row close failed (non-fatal)");
+      }
+    }
   }
 
   // BRA-111 ("Durdur"): the run was paused / cancelled / put to WAITING_APPROVAL while the manager was

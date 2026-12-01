@@ -195,7 +195,10 @@ describe("review fixes: never finalize over an external stop; approval waits are
       };
     });
     await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
-    const statuses = prismaMock.runStep.update.mock.calls.map((c) => (c[0] as { data: { status?: string } }).data.status);
+    // worker rows only: the manager:dispatch row ("mgr-step-1") is closed COMPLETED by the runner itself
+    const statuses = prismaMock.runStep.update.mock.calls
+      .filter((c) => (c[0] as { where: { id: string } }).where.id !== "mgr-step-1")
+      .map((c) => (c[0] as { data: { status?: string } }).data.status);
     expect(statuses).toContain("PENDING");
     expect(statuses).not.toContain("FAILED");
     expect(statuses).not.toContain("COMPLETED");
@@ -218,9 +221,49 @@ describe("review fixes: never finalize over an external stop; approval waits are
     expect(failed).toBeTruthy();
   });
 
+  const managerRowUpdate = () =>
+    prismaMock.runStep.update.mock.calls.find((c) => (c[0] as { where: { id: string } }).where.id === "mgr-step-1")?.[0] as
+      | { data: { status?: string; error?: string | null; transcript?: unknown; completedAt?: unknown } }
+      | undefined;
+
+  it("manager:dispatch row is closed COMPLETED with its transcript dropped after a normal run", async () => {
+    await delegations(1);
+    const row = managerRowUpdate();
+    expect(row?.data.status).toBe("COMPLETED");
+    expect(Object.keys(row!.data)).toContain("transcript");
+    expect(row?.data.completedAt).toBeInstanceOf(Date);
+  });
+
+  it("manager:dispatch row is closed FAILED (with the error) when the manager throws, PENDING on a turn-boundary interrupt", async () => {
+    runAgentLoopMock.mockRejectedValue(new Error("boom"));
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(managerRowUpdate()?.data).toMatchObject({ status: "FAILED", error: "boom" });
+
+    prismaMock.runStep.update.mockClear();
+    runAgentLoopMock.mockReset().mockRejectedValue(interrupt());
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    const row = managerRowUpdate();
+    expect(row?.data.status).toBe("PENDING");
+    expect(row?.data.completedAt).toBeUndefined();
+  });
+
+  it("a failing external-stop status read never masks the manager's real error (run still FAILED)", async () => {
+    let n = 0;
+    prismaMock.run.findUnique.mockImplementation(async () => {
+      n++;
+      if (n >= 1) throw new Error("db down");
+    });
+    runAgentLoopMock.mockRejectedValue(new Error("boom"));
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(terminalWrites()).toEqual(["FAILED"]);
+    expect(prismaMock.run.updateMany.mock.calls.map((c) => (c[0] as { data: { error?: string } }).data.error)).toContain("boom");
+  });
+
   it("a COMPLETED worker step drops its crash-carrier transcript, like a sequential step", async () => {
     await delegations(1);
-    const done = prismaMock.runStep.update.mock.calls.find((c) => (c[0] as { data: { status?: string } }).data.status === "COMPLETED");
+    const done = prismaMock.runStep.update.mock.calls.find(
+      (c) => (c[0] as { where: { id: string } }).where.id !== "mgr-step-1" && (c[0] as { data: { status?: string } }).data.status === "COMPLETED",
+    );
     expect(done).toBeTruthy();
     expect(Object.keys((done![0] as { data: object }).data)).toContain("transcript");
   });

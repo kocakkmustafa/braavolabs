@@ -131,7 +131,7 @@ for (const exact of ["false", "true"]) {
       expect(m.approvalCreate).toHaveBeenCalledTimes(1);
       expect(m.approvalCreate.mock.calls[0][0].data).toMatchObject({ runId: "run-1", tenantId: T, type: "SPEND", status: "PENDING" });
       expect(runStatus).toBe("WAITING_APPROVAL");
-      // the worker's gated call is recorded as a tool_calls row on its own delegation step
+      // the approval carries the gated tool's name (the worker's call really reached the executor's gate)
       expect(m.approvalCreate.mock.calls[0][0].data.metadata).toMatchObject({ toolName: "bra111_spend" });
     });
 
@@ -161,13 +161,21 @@ describe("tool allowlist survives governance (the worker may call ONLY the tools
     });
   }
 
+  // The worker's turn really ran (manager, worker, worker-final, manager-final) and the refusal text reached the model.
+  const expectRefusedInWorkerTurn = () => {
+    expect(chat.mock.calls.length).toBe(4);
+    expect(JSON.stringify(chat.mock.calls[2])).toContain("is not in this agent's allowed tool list");
+  };
+
   it("a registered tool outside the worker's list is refused, its handler never runs", async () => {
     await workerCalls("bra111_other");
     expect(otherHandler).not.toHaveBeenCalled();
+    expectRefusedInWorkerTurn();
   });
 
   it("a worker cannot call `delegate` unless it was given it (no nested delegation, no second delegate step)", async () => {
     await workerCalls("delegate");
     expect(delegateRows()).toHaveLength(1);
+    expectRefusedInWorkerTurn();
   });
 });

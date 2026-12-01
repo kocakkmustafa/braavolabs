@@ -303,6 +303,12 @@ async function executeToolCalls(
     // path too (a hierarchical worker used to be protected by this on the ungoverned path and lost it
     // when it became governed). Checked BEFORE any executor work.
     if (ungoverned && !ungoverned.allowedNames.has(call.name)) {
+      // Calling a tool that was never offered is a prompt-injection / hallucination signal; this refusal
+      // writes no tool_calls row (the executor is not reached), so leave a trace in the logs.
+      logger.warn(
+        { tool: call.name, runId: govContext?.runId, tenantId: govContext?.tenantId ?? ungoverned.tenantId },
+        "Tool call refused: not in this agent's allowed tool list",
+      );
       return {
         id: call.id,
         name: call.name,
