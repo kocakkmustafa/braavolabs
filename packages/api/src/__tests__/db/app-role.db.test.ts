@@ -78,6 +78,17 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
   });
 
   describe("1. the role is restricted", () => {
+    // The table is created by the OWNER after the role setup, so it gets the role's default
+    // privileges (DML only, no TRUNCATE). Truncating a probe table keeps this test harmless even
+    // if the role were ever over-privileged or the file were pointed at the wrong database.
+    beforeAll(async () => {
+      await owner.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.zz_app_role_truncate_probe (x int)`);
+    });
+    afterAll(async () => {
+      await owner.$executeRawUnsafe(`DROP TABLE IF EXISTS public.zz_app_role_truncate_probe`);
+      await owner.$executeRawUnsafe(`DROP TABLE IF EXISTS public.zz_app_role_probe`);
+    });
+
     it("is not a superuser, has no BYPASSRLS and owns nothing", async () => {
       const [r] = await app.$queryRaw<{ u: string; s: boolean; b: boolean; owned: bigint }[]>`
         SELECT current_user::text AS u, r.rolsuper AS s, r.rolbypassrls AS b,
@@ -89,7 +100,7 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
     it.each([
       ["reads the migration ledger", `SELECT 1 FROM public._prisma_migrations LIMIT 1`],
       ["creates a table", `CREATE TABLE public.zz_app_role_probe (x int)`],
-      ["truncates a table", `TRUNCATE public.activity_log`],
+      ["truncates a table", `TRUNCATE public.zz_app_role_truncate_probe`],
     ])("cannot: %s (42501)", async (_what, sql) => {
       const err = await app.$executeRawUnsafe(sql).then(() => null, (e: unknown) => e);
       expect(err, "the statement must be refused").not.toBeNull();
@@ -135,39 +146,34 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
     });
   });
 
-  describe("3. flows the switch breaks today (assert the INTENDED behaviour; it.fails until fixed)", () => {
+  describe("3. flows the switch breaks today (two kinds of test: the BROKEN behaviour is pinned, the INTENDED behaviour is it.fails)", () => {
+    // `it.fails` passes on ANY failure, so each flow also has a normal test that pins the exact
+    // broken outcome and its cause. The day a fix lands BOTH turn red: remove the "today" test and
+    // the `.fails` marker together; the intended-behaviour assertions then stay as the regression test.
     const SECRET = "approle-test-secret-at-least-32-chars-long-xx";
     let server: http.Server;
     let baseUrl: string;
+    const tenants: string[] = [];
+    const templates: string[] = [];
+    const codes: string[] = [];
     let referrer: string;
     let redeemer: string;
     let redeemerUser: string;
-    let code: string;
-    let tpl: string;
 
     beforeAll(async () => {
       process.env.JWT_SECRET = SECRET;
       const mk = async (label: string) => {
         const s = await seedTenant(owner, label);
+        tenants.push(s.tenantId);
         const userId = randomUUID();
         await owner.user.create({
           data: { id: userId, tenantId: s.tenantId, email: `${label}-${s.tenantId.slice(0, 8)}@probe.test`, passwordHash: "x", name: label, role: "OWNER" },
         });
         return { tenantId: s.tenantId, userId };
       };
-      const a = await mk("approle-ref-a");
+      referrer = (await mk("approle-ref-a")).tenantId;
       const b = await mk("approle-ref-b");
-      referrer = a.tenantId; redeemer = b.tenantId; redeemerUser = b.userId;
-      code = `AICOS-T${randomUUID().slice(0, 8).toUpperCase()}`;
-      await owner.referral.create({ data: { referrerTenantId: referrer, referralCode: code, status: "PENDING" } });
-
-      const t = await owner.companyTemplate.create({
-        data: { slug: `approle-${randomUUID().slice(0, 8)}`, name: "approle", vendor: "t", description: "d", snapshot: {} },
-      });
-      tpl = t.id;
-      await owner.templateInstall.createMany({ data: [{ templateId: tpl, tenantId: referrer }, { templateId: tpl, tenantId: redeemer }] });
-      await owner.templateRating.create({ data: { templateId: tpl, tenantId: referrer, rating: 5 } });
-      await owner.companyTemplate.update({ where: { id: tpl }, data: { ratingAvg: 5, ratingCount: 1 } });
+      redeemer = b.tenantId; redeemerUser = b.userId;
 
       const { growthRouter } = await import("../../modules/growth/router");
       const app2 = express();
@@ -180,37 +186,75 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     }, 60_000);
     afterAll(async () => {
-      if (server) await new Promise<void>((r) => server.close(() => r()));
-      await owner.companyTemplate.delete({ where: { id: tpl } }).catch(() => undefined);
-      await owner.referral.deleteMany({ where: { referralCode: code } }).catch(() => undefined);
-      await dropTenants(owner, [referrer, redeemer]);
+      if (server) {
+        server.closeAllConnections?.();
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+      for (const id of templates) await owner.companyTemplate.delete({ where: { id } }).catch(() => undefined);
+      for (const c of codes) await owner.referral.deleteMany({ where: { referralCode: c } }).catch(() => undefined);
+      await dropTenants(owner, tenants);
     });
 
-    // BRA-179. Today (as aicos_app): the redeemer's request writes usage_meters and activity_log
-    // rows for the REFERRER while bound to the redeemer -> 42501, and the referral is already
-    // marked CONVERTED (separate statements) = no reward, code burnt.
-    it.fails("BRA-179: redeeming a referral code rewards the referrer and finishes the flow", async () => {
+    async function newReferral(): Promise<string> {
+      const code = `AICOS-T${randomUUID().slice(0, 8).toUpperCase()}`;
+      codes.push(code);
+      await owner.referral.create({ data: { referrerTenantId: referrer, referralCode: code, status: "PENDING" } });
+      return code;
+    }
+    async function redeem(code: string): Promise<number> {
       const token = jwt.sign({ userId: redeemerUser, tenantId: redeemer, role: "OWNER" }, SECRET, { expiresIn: "1h" });
       const res = await fetch(`${baseUrl}/api/v1/growth/referral/redeem`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ code }),
       });
-      expect(res.status).toBe(200);
+      return res.status;
+    }
+    /** A template installed by both tenants, rated 5 by the referrer tenant (so the true average after a 1 is 3 over 2). */
+    async function newRatedTemplate(): Promise<string> {
+      const t = await owner.companyTemplate.create({
+        data: { slug: `approle-${randomUUID().slice(0, 8)}`, name: "approle", vendor: "t", description: "d", snapshot: {} },
+      });
+      templates.push(t.id);
+      await owner.templateInstall.createMany({ data: [{ templateId: t.id, tenantId: referrer }, { templateId: t.id, tenantId: redeemer }] });
+      await owner.templateRating.create({ data: { templateId: t.id, tenantId: referrer, rating: 5 } });
+      await owner.companyTemplate.update({ where: { id: t.id }, data: { ratingAvg: 5, ratingCount: 1 } });
+      return t.id;
+    }
+    async function rateAsRedeemer(templateId: string): Promise<{ avg: number | undefined; count: number | undefined }> {
+      const { rateTemplate } = await import("../../modules/templates/templates.service");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      await runWithTenant(redeemer, () => rateTemplate(templateId, redeemer, 1));
+      const t = await owner.companyTemplate.findUnique({ where: { id: templateId } });
+      return { avg: t?.ratingAvg, count: t?.ratingCount };
+    }
+
+    // BRA-179. As aicos_app the redeemer's request writes usage_meters and activity_log rows for the
+    // REFERRER while bound to the redeemer -> 42501, but the referral was already marked CONVERTED
+    // (separate statements, no transaction): no reward and the code is burnt.
+    it("BRA-179 today: redeem answers 500, the code is burnt (CONVERTED) and nothing is rewarded", async () => {
+      const code = await newReferral();
+      expect(await redeem(code)).toBe(500);
+      const ref = await owner.referral.findUnique({ where: { referralCode: code } });
+      expect({ status: ref?.status, rewardApplied: ref?.rewardApplied }).toEqual({ status: "CONVERTED", rewardApplied: false });
+      expect(await owner.usageMeter.count({ where: { tenantId: referrer, metric: "bonus_runs" } })).toBe(0);
+    });
+    it.fails("BRA-179 intended: redeeming a referral code rewards the referrer and finishes the flow", async () => {
+      const code = await newReferral();
+      expect(await redeem(code)).toBe(200);
       const meter = await owner.usageMeter.findFirst({ where: { tenantId: referrer, metric: "bonus_runs" } });
       expect(meter?.value).toBe(5);
       const ref = await owner.referral.findUnique({ where: { referralCode: code } });
       expect(ref?.rewardApplied).toBe(true);
     });
 
-    // BRA-180. Today (as aicos_app): the average is aggregated over template_ratings under the
-    // rater's tenant binding, so only the rater's own rating is visible -> (5 + 1) / 2 = 3 becomes 1.
-    it.fails("BRA-180: rating a template recomputes the average over ALL tenants' ratings", async () => {
-      const { rateTemplate } = await import("../../modules/templates/templates.service");
-      const { runWithTenant } = await import("../../lib/tenant-context");
-      await runWithTenant(redeemer, () => rateTemplate(tpl, redeemer, 1));
-      const t = await owner.companyTemplate.findUnique({ where: { id: tpl } });
-      expect({ avg: t?.ratingAvg, count: t?.ratingCount }).toEqual({ avg: 3, count: 2 });
+    // BRA-180. As aicos_app the average is aggregated over template_ratings under the rater's tenant
+    // binding, so only the rater's own rating is visible: (5 + 1) / 2 = 3 over 2 becomes 1 over 1.
+    it("BRA-180 today: the average is rewritten from the rater's own rating only (1 over 1)", async () => {
+      expect(await rateAsRedeemer(await newRatedTemplate())).toEqual({ avg: 1, count: 1 });
+    });
+    it.fails("BRA-180 intended: rating a template recomputes the average over ALL tenants' ratings", async () => {
+      expect(await rateAsRedeemer(await newRatedTemplate())).toEqual({ avg: 3, count: 2 });
     });
   });
 });

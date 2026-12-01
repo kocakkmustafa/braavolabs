@@ -7,10 +7,12 @@
  * refuses to take that on faith.
  *
  * It runs against a REAL Postgres with the real schema, the real routers and
- * real HS256 tokens for two tenants — not mocks. RLS itself is still a NO-OP
- * here (STAGE2 is founder-gated and unactivated in production too), which is
- * precisely why this matters: today the application layer is the ONLY
- * isolation boundary, so it is the layer that has to be proven.
+ * real HS256 tokens for two tenants — not mocks. With a superuser connection
+ * (the e2e CI job, `db push`) RLS is a NO-OP and the application layer is the
+ * only isolation boundary, so it is the layer that has to be proven. The
+ * BRA-174 CI step re-runs the same matrix on the migrated schema as the
+ * restricted role `aicos_app` (XTENANT_SEED_DATABASE_URL seeds as the owner),
+ * where the row-level security policies apply as well.
  *
  * Skips itself when no probe database is configured, so the normal unit suite
  * is unaffected.
@@ -67,6 +69,13 @@ it("the isolation matrix must actually run in the dedicated CI gate", () => {
       PROBE_URL,
       "XTENANT_DATABASE_URL is unset in the dedicated CI gate — the cross-tenant matrix would silently skip",
     ).toBeTruthy();
+  }
+  // BRA-174: in the restricted-role step the rows are seeded by the schema owner while the routers
+  // run as aicos_app. A typo in XTENANT_SEED_DATABASE_URL would silently seed as aicos_app instead.
+  if (process.env.REQUIRE_XTENANT_SEED_OWNER === "1") {
+    const seed = process.env.XTENANT_SEED_DATABASE_URL;
+    expect(seed, "XTENANT_SEED_DATABASE_URL is unset in the restricted-role gate").toBeTruthy();
+    expect(seed, "seed URL must be the owner, not the runtime role").not.toBe(PROBE_URL);
   }
 });
 

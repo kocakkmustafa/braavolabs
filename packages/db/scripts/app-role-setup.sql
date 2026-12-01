@@ -16,8 +16,8 @@
 -- another grantor cannot be revoked by the owner on PostgreSQL 16 and later, and shows up as
 -- app_role_memberships > 0).
 --
--- The grants mirror the `rls_phase2_fail_closed_switch` migration (which does the same for a
--- database where it has been applied), so running both in either order is harmless.
+-- The grants mirror the `rls_phase2_fail_closed_switch` migration of PR #281 (not yet on main; it
+-- does the same for a database where it has been applied), so running both in either order is harmless.
 
 \set ON_ERROR_STOP on
 
