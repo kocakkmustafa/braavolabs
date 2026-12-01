@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -125,11 +127,202 @@ test("workflow header describes the real behaviour (memory prints container name
 });
 
 test("probe workflow stays read-only: no write/restart/deploy commands, set +x, main only, dispatch only", () => {
-  assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|exec|compose|pull|prune)|systemctl|reboot|shutdown|rm -rf|kill /);
+  assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|compose|pull|prune)|systemctl|reboot|shutdown|rm -rf|kill /);
+  // BRA-159: the only docker exec is the read-only psql session in the rls-readout block.
+  assert.equal((workflow.match(/docker exec/g) ?? []).length, 1);
+  assert.match(workflow, /docker exec -i \\\n\s+-e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000[^']*' \\\n\s+"\$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null <<'SQL'/);
   assert.doesNotMatch(workflow, /printenv/);
   assert.match(workflow, /set \+x/);
   assert.match(workflow, /github\.ref == 'refs\/heads\/main'/);
   assert.match(workflow, /^on:\n  workflow_dispatch:/m);
   assert.doesNotMatch(workflow, /^\s+(push|pull_request|schedule):/m);
   assert.match(workflow, /permissions:\n  contents: read/);
+});
+
+// ---- BRA-159 rls-readout ----
+const rlsSql = () => {
+  const m = workflow.match(/<<'SQL'\n([\s\S]*?)\n\s+SQL\n/);
+  assert.ok(m, "SQL block present");
+  return m[1].split("\n").map((l) => l.trim()).filter(Boolean);
+};
+
+test("rls-readout SQL is a fixed read-only list: begin read only, selects, commit; no write/DDL/session changes", () => {
+  const lines = rlsSql();
+  assert.equal(lines[0], "begin read only;");
+  assert.equal(lines.at(-1), "commit;");
+  for (const l of lines.slice(1, -1)) {
+    assert.match(l, /^select '/, `non-select statement: ${l}`);
+    assert.ok(l.endsWith(";"));
+  }
+  const all = lines.join("\n");
+  assert.doesNotMatch(all, /\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|vacuum|reindex|call|do|set|reset|lock|listen|notify|prepare|execute)\b/i);
+  assert.doesNotMatch(all, /pg_read_file|pg_ls_dir|lo_import|dblink|pg_stat_activity|current_setting|\bpassword\b|rolpassword|pg_authid|pg_shadow|conninfo|inet_server|inet_client/i);
+});
+
+test("rls-readout never selects role names, table names or connection strings", () => {
+  const all = rlsSql().join("\n");
+  // Only label-prefixed aggregates/booleans, plus the migration list that stays in a private file.
+  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|MIG\|)/);
+  assert.doesNotMatch(all, /rolname\s*\|\||relname\s*\|\||tablename|usename|current_user\s*\|\||inet_|pg_get_userbyid\(c\.relowner\)\s*\|\|/i);
+});
+
+// Run the runner-side filter exactly as shipped, against a hostile raw file.
+function runRlsFilter(raw, migrations) {
+  const m = workflow.match(/( {12}labels="[\s\S]*?)\n {12}cat "\$probe_out"/);
+  assert.ok(m, "runner-side filter present");
+  const dir = mkdtempSync(join(tmpdir(), "rls-readout-"));
+  try {
+    for (const [name, content] of Object.entries(migrations)) {
+      mkdirSync(join(dir, "packages/db/prisma/migrations", name), { recursive: true });
+      writeFileSync(join(dir, "packages/db/prisma/migrations", name, "migration.sql"), content);
+    }
+    mkdirSync(join(dir, "packages/db/prisma/migrations"), { recursive: true });
+    writeFileSync(join(dir, "raw.txt"), raw);
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\nraw_out=raw.txt\nprobe_out=out.txt\n${m[1]}\ncat out.txt`], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+
+test("rls-readout public output is bound to fixed labels; hostile raw lines and names never appear", () => {
+  const raw = [
+    "probe_role_superuser=false", "probe_role_bypassrls=secret_role_name", "app_role_exists=true", "app_role_login=true",
+    "tables_total=67", "tables_owned_by_connection_role=67", "tables_rls_enabled=60", "tables_rls_forced=0",
+    "runs_null_tenant=3", "approvals_null_tenant=0", "postgres://u:pw@host/db", "rolname=aicos_app",
+    `MIG|a_one|${sha("A")}`, `MIG|b_two|${"0".repeat(64)}`, `MIG|zzz_gone|${sha("Z")}`,
+    `MIG|../../etc/passwd|${sha("P")}`, "MIG|c d|nothex", "garbage line",
+  ].join("\n") + "\n";
+  const out = runRlsFilter(raw, { a_one: "A", b_two: "B", c_three: "C" });
+  const lines = out.split("\n").filter(Boolean);
+  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|unavailable)$/, `unsafe line: ${l}`);
+  const get = (k) => lines.find((l) => l.startsWith(`${k}=`));
+  assert.equal(get("probe_role_superuser"), "probe_role_superuser=false");
+  assert.equal(get("probe_role_bypassrls"), "probe_role_bypassrls=unavailable");
+  assert.equal(get("app_role_superuser"), "app_role_superuser=unavailable");
+  assert.equal(get("migration_checksum_match"), "migration_checksum_match=1");
+  assert.equal(get("migration_checksum_mismatch"), "migration_checksum_mismatch=1");
+  assert.equal(get("migration_applied_not_in_repo"), "migration_applied_not_in_repo=1");
+  assert.equal(get("migration_repo_not_applied"), "migration_repo_not_applied=1");
+  for (const bad of ["secret_role_name", "postgres://", "aicos_app", "a_one", "b_two", "zzz_gone", "passwd", "pw@"]) {
+    assert.ok(!out.includes(bad), `leaked: ${bad}`);
+  }
+});
+
+test("rls-readout passes only the fixed container sentinels through and reads nothing else", () => {
+  assert.equal(runRlsFilter("postgres container: ambiguous\n", {}), "postgres container: ambiguous\n");
+  assert.equal(runRlsFilter("postgres container: not found\n", {}), "postgres container: not found\n");
+});
+
+test("rls-readout writes raw output only to a private temp file and removes it", () => {
+  assert.match(workflow, /<<'REMOTE_RLS' > "\$raw_out"/);
+  assert.match(workflow, /rm -f -- "\$identity_file" "\$known_hosts_file" "\$probe_out" "\$raw_out"/);
+  const block = workflow.match(/<<'REMOTE_RLS'[\s\S]*?\n\s+REMOTE_RLS\n/)[0];
+  assert.doesNotMatch(block, /\btee\b/);
+  assert.match(workflow, /if: inputs\.mode == 'rls-readout'\n\s+uses: actions\/checkout@v4\n\s+with:\n\s+persist-credentials: false/);
+});
+
+test("rls-readout SQL uses only allowlisted relations and functions (no pg_*/set_config/nextval/advisory side effects)", () => {
+  const RELATIONS = new Set(["pg_roles", "pg_class", "pg_namespace", "public.runs", "public.approvals", "public._prisma_migrations"]);
+  const FUNCTIONS = new Set(["count", "coalesce", "bool_or", "pg_get_userbyid"]);
+  for (const l of rlsSql().slice(1, -1)) {
+    for (const rel of l.match(/\b(?:from|join)\s+([a-z_.]+)/gi) ?? []) {
+      assert.ok(RELATIONS.has(rel.replace(/^(from|join)\s+/i, "")), `relation not allowlisted: ${rel} in ${l}`);
+    }
+    // strip quoted literals, then look at every identifier followed by "("
+    const bare = l.replace(/'[^']*'/g, "''");
+    for (const fn of bare.match(/\b[a-z_][a-z0-9_]*\s*\(/gi) ?? []) {
+      assert.ok(FUNCTIONS.has(fn.replace(/\s*\($/, "").toLowerCase()), `function not allowlisted: ${fn} in ${l}`);
+    }
+  }
+});
+
+test("rls-readout heredoc terminators sit at column 0 after YAML dedent", () => {
+  const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  assert.match(dedented, /^SQL$/m);
+  assert.match(dedented, /^REMOTE_RLS$/m);
+  assert.match(dedented, /^REMOTE_ENV$/m);
+  assert.match(dedented, /^REMOTE$/m);
+});
+
+test("rls-readout filter: no migration rows is 'unavailable', not 'nothing applied'; strict hex/name; duplicates ok", () => {
+  const empty = runRlsFilter("probe_role_superuser=false\n", { a_one: "A" });
+  for (const k of ["match", "mismatch", "applied_not_in_repo", "repo_not_applied"]) {
+    assert.match(empty, new RegExp(`^migration_${k === "match" || k === "mismatch" ? "checksum_" : ""}${k}=unavailable$`, "m"));
+  }
+  const raw = [
+    `MIG|a_one|${sha("A").toUpperCase()}`, `MIG|a_one|${sha("A").slice(0, 63)}`, `MIG|a_one|${sha("A")}0`, `MIG|a-one|${sha("A")}`,
+    `MIG|a_one|${sha("A")}`, `MIG|a_one|${sha("A")}`, "probe_role_superuser=true", "probe_role_superuser=false",
+  ].join("\n") + "\n";
+  const out = runRlsFilter(raw, { a_one: "A", b_two: "B" });
+  assert.match(out, /^probe_role_superuser=true$/m); // first line of a label wins
+  assert.match(out, /^migration_checksum_match=2$/m); // only the two exact lowercase-hex rows
+  assert.doesNotMatch(out, /=-/);
+  // The clamp really runs: one repo directory, two identical applied rows => 1+1 > 1, clamped to 0.
+  const clamp = runRlsFilter(`MIG|a_one|${sha("A")}\nMIG|a_one|${sha("A")}\n`, { a_one: "A" });
+  assert.match(clamp, /^migration_checksum_match=2$/m);
+  assert.match(clamp, /^migration_repo_not_applied=0$/m);
+  // mismatch and applied-not-in-repo paths are asserted too.
+  const paths = runRlsFilter(`MIG|b_two|${"0".repeat(64)}\nMIG|gone_x|${sha("G")}\n`, { b_two: "B" });
+  assert.match(paths, /^migration_checksum_mismatch=1$/m);
+  assert.match(paths, /^migration_applied_not_in_repo=1$/m);
+  assert.match(paths, /^migration_checksum_match=0$/m);
+});
+
+// ---- API role vs probe role (server-side comparison) ----
+function runApiRoleAwk(input) {
+  const m = workflow.match(/awk -v probe=aicos '([\s\S]*?)' 2>\/dev\/null\n\s+else\n\s+echo "api_db_user_matches_probe_role=unavailable"/);
+  assert.ok(m, "api role awk present");
+  const r = spawnSync("awk", ["-v", "probe=aicos", m[1]], { input, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+const MATCH = (v) => `api_db_user_matches_probe_role=${v}\n`;
+const ROLE_LINE = /^api_db_user_matches_probe_role=(true|false|unavailable)$/;
+
+test("api role comparison: default compose shape (probe/owner role) is true; another role is false", () => {
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod?schema=public\nNODE_ENV=production\n"), MATCH("true"));
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos_app:PW@postgres:5432/aicos_prod\n"), MATCH("false"));
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://AICOS:PW@postgres:5432/x\n"), MATCH("false")); // case-sensitive
+});
+
+test("api role comparison: password edge cases and CRLF never change the answer or leak", () => {
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:p@ss@postgres:5432/x\n"), MATCH("true")); // '@' in password
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos@postgres:5432/x\n"), MATCH("true")); // no password
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@postgres:5432/x\r\n"), MATCH("true")); // CRLF
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://other:PW@h/x\nDATABASE_URL=postgresql://aicos:PW@h/x\n"), MATCH("true")); // last wins, as in docker
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@postgres:5432/x"), MATCH("true")); // no trailing newline
+});
+
+test("api role comparison: the container's RUNTIME_DATABASE_URL is deliberately ignored (compose does not pass it)", () => {
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@h/x\nRUNTIME_DATABASE_URL=postgresql://aicos_app:PW@h/x\n"), MATCH("true"));
+  assert.doesNotMatch(workflow, /runtime_db_user/);
+});
+
+test("api role comparison: unparsable or missing values are unavailable; nothing but the fixed words ever prints", () => {
+  assert.equal(runApiRoleAwk(""), MATCH("unavailable"));
+  assert.equal(runApiRoleAwk("NODE_ENV=production\n"), MATCH("unavailable"));
+  for (const bad of ["DATABASE_URL=host=db password=PW user=aicos", "DATABASE_URL=postgres://dbhost:5432/x", "DATABASE_URL=:pw@h",
+    "XDATABASE_URL=postgres://aicos:pw@h/x", "DATABASE_URL=postgres://aicos%40x:pw@h/x", "DATABASE_URL=postgres://aicos:p/w@h/x"]) {
+    assert.equal(runApiRoleAwk(bad + "\n"), MATCH("unavailable"), bad);
+  }
+  const out = runApiRoleAwk(["DATABASE_URL=host=db password=PW user=aicos", "-----BEGIN PRIVATE KEY-----", "DATABASE_URL=postgres://dbhost:5432/x"].join("\n") + "\n");
+  for (const l of out.split("\n").filter(Boolean)) assert.match(l, ROLE_LINE, `unsafe line: ${l}`);
+  for (const bad of ["PW", "dbhost", "aicos", "PRIVATE"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+test("api role line passes the runner filter only with its own fixed words", () => {
+  assert.match(runRlsFilter("api_db_user_matches_probe_role=true\n", {}), /^api_db_user_matches_probe_role=true$/m);
+  assert.match(runRlsFilter("api_db_user_matches_probe_role=same\n", {}), /^api_db_user_matches_probe_role=unavailable$/m);
+  assert.match(runRlsFilter("api_db_user_matches_probe_role=aicos\n", {}), /^api_db_user_matches_probe_role=unavailable$/m);
+});
+
+test("api role block: awk stderr is discarded and only a single api container is inspected", () => {
+  const block = workflow.match(/api_names="[\s\S]*?\n\s+fi\n/)[0];
+  assert.match(block, /api_count/);
+  assert.match(block, /-eq 1/);
+  assert.match(block, /docker inspect[^\n]*2>\/dev\/null/);
+  assert.match(block, /' 2>\/dev\/null\n/);
 });
