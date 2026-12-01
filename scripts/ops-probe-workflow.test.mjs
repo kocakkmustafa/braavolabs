@@ -261,11 +261,11 @@ test("rls-readout filter: no migration rows is 'unavailable', not 'nothing appli
   assert.match(out, /^migration_checksum_match=2$/m); // only the two exact lowercase-hex rows
   assert.doesNotMatch(out, /=-/);
   // The clamp really runs: one repo directory, two identical applied rows => 1+1 > 1, clamped to 0.
-  const clamp = runRlsFilter(`MIG|a_one|${sha("A")}\\nMIG|a_one|${sha("A")}\\n`, { a_one: "A" });
+  const clamp = runRlsFilter(`MIG|a_one|${sha("A")}\nMIG|a_one|${sha("A")}\n`, { a_one: "A" });
   assert.match(clamp, /^migration_checksum_match=2$/m);
   assert.match(clamp, /^migration_repo_not_applied=0$/m);
   // mismatch and applied-not-in-repo paths are asserted too.
-  const paths = runRlsFilter(`MIG|b_two|${"0".repeat(64)}\\nMIG|gone_x|${sha("G")}\\n`, { b_two: "B" });
+  const paths = runRlsFilter(`MIG|b_two|${"0".repeat(64)}\nMIG|gone_x|${sha("G")}\n`, { b_two: "B" });
   assert.match(paths, /^migration_checksum_mismatch=1$/m);
   assert.match(paths, /^migration_applied_not_in_repo=1$/m);
   assert.match(paths, /^migration_checksum_match=0$/m);
