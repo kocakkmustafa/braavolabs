@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the RLS pgTAP suite (BRA-112) against a DISPOSABLE Postgres that already
+# Runs the RLS pgTAP suite against a DISPOSABLE Postgres that already
 # has every Prisma migration applied.
 #
 #   RLS_TEST_DATABASE_IS_DISPOSABLE=1 \
@@ -22,8 +22,8 @@ if [ "${RLS_TEST_DATABASE_IS_DISPOSABLE:-}" != "1" ]; then
 fi
 
 pgtap="${PGTAP_SQL:-$("$here/install-pgtap.sh")}"
-psql "$conn" -X -q -v ON_ERROR_STOP=1 -c 'DROP SCHEMA IF EXISTS tap CASCADE' -c 'CREATE SCHEMA tap' >/dev/null
-PGOPTIONS='-c search_path=tap' psql "$conn" -X -q -v ON_ERROR_STOP=1 -o /dev/null -f "$pgtap" >/dev/null 2>&1
+PGOPTIONS='-c client_min_messages=warning' psql "$conn" -X -q -v ON_ERROR_STOP=1 -c 'DROP SCHEMA IF EXISTS tap CASCADE' -c 'CREATE SCHEMA tap'
+PGOPTIONS='-c search_path=tap -c client_min_messages=warning' psql "$conn" -X -q -v ON_ERROR_STOP=1 -o /dev/null -f "$pgtap"
 
 fail=0
 total=0
