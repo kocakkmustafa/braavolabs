@@ -12,7 +12,7 @@ import { prisma } from "../../../lib/db";
 import { decrypt } from "../../../lib/encryption";
 import { AppError } from "../../../middleware/error";
 import { logger } from "../../../lib/logger";
-import { assertSafeExternalUrl, SsrfError } from "../../../lib/ssrf";
+import { assertSafeExternalUrl, safeExternalFetch, SsrfError } from "../../../lib/ssrf";
 import type { VoiceProviderAdapter } from "../voice.service";
 
 interface CustomCreds {
@@ -40,10 +40,11 @@ async function getCreds(voiceAgentId: string): Promise<CustomCreds> {
   if (!parsed.endpointUrl || !parsed.apiKey) {
     throw new AppError(503, "Custom voice credentials missing endpointUrl or apiKey");
   }
-  // Same SSRF guard as the rest of the platform — refuses
-  // metadata IPs / loopback unless the tenant is in OFFLINE_MODE.
+  // Early, friendly rejection; the request itself is re-validated and pinned
+  // by safeExternalFetch below. Metadata IPs and loopback/private ranges are
+  // refused, and the bearer key is only ever sent over TLS.
   try {
-    await assertSafeExternalUrl(parsed.endpointUrl);
+    await assertSafeExternalUrl(parsed.endpointUrl, { requireHttps: true });
   } catch (err) {
     if (err instanceof SsrfError) throw new AppError(400, `Voice endpoint rejected: ${err.message}`);
     throw err;
@@ -54,21 +55,32 @@ async function getCreds(voiceAgentId: string): Promise<CustomCreds> {
 export const customAdapter: VoiceProviderAdapter = {
   async placeOutboundCall(input) {
     const creds = await getCreds(input.voiceAgent.id);
-    const res = await fetch(creds.endpointUrl + "/calls/outbound", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${creds.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: input.voiceAgent.phoneNumber,
-        to: input.calleeNumber,
-        // The endpoint must open the call with `disclosure`; it is also forced
-        // into the prompt so an endpoint that only reads `prompt` still speaks it.
-        disclosure: input.disclosure,
-        prompt: `Begin the call by saying exactly: "${input.disclosure}"\n\n${input.prompt}`,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await safeExternalFetch(
+        creds.endpointUrl + "/calls/outbound",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${creds.apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: input.voiceAgent.phoneNumber,
+            to: input.calleeNumber,
+            // The endpoint must open the call with `disclosure`; it is also forced
+            // into the prompt so an endpoint that only reads `prompt` still speaks it.
+            disclosure: input.disclosure,
+            prompt: `Begin the call by saying exactly: "${input.disclosure}"\n\n${input.prompt}`,
+          }),
+          signal: AbortSignal.timeout(15_000),
+        },
+        { requireHttps: true, maxResponseBytes: 1024 * 1024 },
+      );
+    } catch (err) {
+      if (err instanceof SsrfError) throw new AppError(400, `Voice endpoint rejected: ${err.message}`);
+      throw err;
+    }
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       logger.error({ status: res.status, body: body.slice(0, 300) }, "Custom voice outbound failed");

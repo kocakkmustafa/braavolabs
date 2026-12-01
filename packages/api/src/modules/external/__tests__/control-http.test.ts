@@ -5,12 +5,21 @@
  * control method makes — the URL it builds, the auth header it sends, and how
  * it parses the response. Catches the bugs most likely to bite in the field
  * (wrong n8n activate path, bad Make scenario URL parse, missing webhook auth).
- * The SSRF resolver is stubbed so we don't do real DNS for example.com hosts;
- * the URL/regex guard still runs (loopback is still refused — covered below).
+ * DNS is stubbed (public answer) so example.com hosts need no network; the real
+ * outbound guard still runs for validation (loopback is refused — covered below).
+ * Only the pinned transport (`safeExternalFetch`) is replaced by a spy.
  */
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 
-vi.mock("../../../lib/ssrf", () => ({ assertSafeExternalUrl: async () => {} }));
+const hoisted = vi.hoisted(() => ({
+  lookup: vi.fn(),
+  transport: vi.fn(),
+}));
+vi.mock("node:dns/promises", () => ({ lookup: hoisted.lookup }));
+vi.mock("../../../lib/ssrf", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../lib/ssrf")>()),
+  safeExternalFetch: (...a: unknown[]) => hoisted.transport(...a),
+}));
 
 import { n8nAdapter } from "../adapters/n8n";
 import { makeAdapter } from "../adapters/make";
@@ -19,12 +28,15 @@ import { genericAdapter } from "../adapters/generic";
 const okJson = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
 
 function stubFetch(impl: (...a: any[]) => any) {
-  const f = vi.fn(impl);
-  vi.stubGlobal("fetch", f);
-  return f;
+  hoisted.transport.mockReset();
+  hoisted.transport.mockImplementation(impl);
+  return hoisted.transport;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => {
+  hoisted.lookup.mockReset();
+  hoisted.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+});
 
 const cfg = (baseUrl: string) => ({ baseUrl, apiKey: "KEY", cursor: null });
 
@@ -87,7 +99,7 @@ describe("generic / zapier control HTTP", () => {
     expect(typeof init.body).toBe("string");
   });
 
-  it("triggerWorkflow refuses a loopback webhook (SSRF guard, no network)", async () => {
+  it("triggerWorkflow refuses a loopback webhook (outbound guard, no network)", async () => {
     stubFetch(async () => okJson({}));
     await expect(
       genericAdapter.triggerWorkflow!(cfg("https://x.example.com/feed"), "http://127.0.0.1/hook"),

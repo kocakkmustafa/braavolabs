@@ -1,5 +1,6 @@
 import {
   assertPublicUrl,
+  externalFetch,
   type ControlResult,
   type ExternalAdapter,
   type ExternalConnConfig,
@@ -31,17 +32,10 @@ async function n8nUrl(baseUrl: string, path: string): Promise<URL> {
 
 /** GET/POST against the n8n API with the shared header + a 12s timeout. */
 async function n8nFetch(url: URL, apiKey: string, init?: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
-  try {
-    return await fetch(url.toString(), {
-      ...init,
-      headers: { "X-N8N-API-KEY": apiKey, Accept: "application/json" },
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  return externalFetch(url, {
+    ...init,
+    headers: { "X-N8N-API-KEY": apiKey, Accept: "application/json" },
+  });
 }
 
 /**
@@ -60,34 +54,27 @@ export const n8nAdapter: ExternalAdapter = {
     u.searchParams.set("limit", "50");
     u.searchParams.set("includeData", "false");
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    try {
-      const res = await fetch(u.toString(), {
-        headers: { "X-N8N-API-KEY": cfg.apiKey, Accept: "application/json" },
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(`n8n API returned ${res.status}`);
-      const body = (await res.json()) as { data?: any[] };
-      const list = Array.isArray(body.data) ? body.data : [];
+    const res = await externalFetch(u, {
+      headers: { "X-N8N-API-KEY": cfg.apiKey, Accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`n8n API returned ${res.status}`);
+    const body = (await res.json()) as { data?: any[] };
+    const list = Array.isArray(body.data) ? body.data : [];
 
-      const executions: NormalizedExecution[] = list.map((e) => ({
-        externalId: String(e.id),
-        workflowName: e.workflowData?.name ?? e.workflowName ?? undefined,
-        status: mapStatus(e),
-        startedAt: e.startedAt ?? undefined,
-        finishedAt: e.stoppedAt ?? e.finishedAt ?? undefined,
-        raw: { id: e.id, finished: e.finished, mode: e.mode, status: e.status, retryOf: e.retryOf },
-      }));
+    const executions: NormalizedExecution[] = list.map((e) => ({
+      externalId: String(e.id),
+      workflowName: e.workflowData?.name ?? e.workflowName ?? undefined,
+      status: mapStatus(e),
+      startedAt: e.startedAt ?? undefined,
+      finishedAt: e.stoppedAt ?? e.finishedAt ?? undefined,
+      raw: { id: e.id, finished: e.finished, mode: e.mode, status: e.status, retryOf: e.retryOf },
+    }));
 
-      const maxId = list.reduce(
-        (m, e) => Math.max(m, Number(e.id) || 0),
-        Number(cfg.cursor) || 0,
-      );
-      return { executions, cursor: maxId ? String(maxId) : cfg.cursor ?? undefined };
-    } finally {
-      clearTimeout(timer);
-    }
+    const maxId = list.reduce(
+      (m, e) => Math.max(m, Number(e.id) || 0),
+      Number(cfg.cursor) || 0,
+    );
+    return { executions, cursor: maxId ? String(maxId) : cfg.cursor ?? undefined };
   },
 
   async discoverWorkflows(cfg: ExternalConnConfig): Promise<ExternalWorkflowSummary[]> {

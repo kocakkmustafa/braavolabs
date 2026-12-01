@@ -1,5 +1,6 @@
 import {
   assertPublicUrl,
+  externalFetch,
   type ControlResult,
   type ExternalAdapter,
   type ExternalConnConfig,
@@ -24,17 +25,10 @@ async function parseMakeBase(baseUrl: string): Promise<{ apiBase: URL; scenarioI
 }
 
 async function makeFetch(url: URL, apiKey: string, init?: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
-  try {
-    return await fetch(url.toString(), {
-      ...init,
-      headers: { Authorization: `Token ${apiKey}`, Accept: "application/json" },
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  return externalFetch(url, {
+    ...init,
+    headers: { Authorization: `Token ${apiKey}`, Accept: "application/json" },
+  });
 }
 
 /**
@@ -72,41 +66,34 @@ export const makeAdapter: ExternalAdapter = {
     const u = new URL(target);
     if (!u.searchParams.has("limit")) u.searchParams.set("limit", "50");
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    try {
-      const res = await fetch(u.toString(), {
-        headers: { Authorization: `Token ${cfg.apiKey}`, Accept: "application/json" },
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(`Make API returned ${res.status}`);
-      const body: any = await res.json();
-      const list = pickArray(body, ["scenarioLogs", "data"]);
+    const res = await externalFetch(u, {
+      headers: { Authorization: `Token ${cfg.apiKey}`, Accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`Make API returned ${res.status}`);
+    const body: any = await res.json();
+    const list = pickArray(body, ["scenarioLogs", "data"]);
 
-      const executions: NormalizedExecution[] = list
-        .slice(0, 100)
-        .map((e: any): NormalizedExecution => {
-          const id = e?.imt_id ?? e?.id ?? e?.executionId;
-          const startedAt = toIso(e?.timestamp ?? e?.created ?? e?.startedAt);
-          return {
-            externalId: String(id ?? `make@${startedAt ?? ""}`),
-            workflowName: e?.scenarioName ?? e?.name ?? undefined,
-            status: mapMakeStatus(e),
-            startedAt,
-            finishedAt: toIso(e?.finishedAt ?? e?.stopped),
-            raw: { status: e?.status, type: e?.type, operations: e?.operations, transfer: e?.transfer },
-          };
-        })
-        .filter((e) => e.externalId !== "make@");
+    const executions: NormalizedExecution[] = list
+      .slice(0, 100)
+      .map((e: any): NormalizedExecution => {
+        const id = e?.imt_id ?? e?.id ?? e?.executionId;
+        const startedAt = toIso(e?.timestamp ?? e?.created ?? e?.startedAt);
+        return {
+          externalId: String(id ?? `make@${startedAt ?? ""}`),
+          workflowName: e?.scenarioName ?? e?.name ?? undefined,
+          status: mapMakeStatus(e),
+          startedAt,
+          finishedAt: toIso(e?.finishedAt ?? e?.stopped),
+          raw: { status: e?.status, type: e?.type, operations: e?.operations, transfer: e?.transfer },
+        };
+      })
+      .filter((e) => e.externalId !== "make@");
 
-      const maxNumeric = executions.reduce((m, e) => {
-        const n = Number(e.externalId);
-        return Number.isFinite(n) ? Math.max(m, n) : m;
-      }, Number(cfg.cursor) || 0);
-      return { executions, cursor: maxNumeric ? String(maxNumeric) : cfg.cursor ?? undefined };
-    } finally {
-      clearTimeout(timer);
-    }
+    const maxNumeric = executions.reduce((m, e) => {
+      const n = Number(e.externalId);
+      return Number.isFinite(n) ? Math.max(m, n) : m;
+    }, Number(cfg.cursor) || 0);
+    return { executions, cursor: maxNumeric ? String(maxNumeric) : cfg.cursor ?? undefined };
   },
 
   async discoverWorkflows(cfg: ExternalConnConfig): Promise<ExternalWorkflowSummary[]> {

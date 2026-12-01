@@ -6,7 +6,7 @@
  * RunStatus vocabulary. The poller upserts them into ExternalRun so the
  * dashboard shows native + external runs in one pane of glass.
  */
-import { assertSafeExternalUrl } from "../../../lib/ssrf";
+import { assertSafeExternalUrl, safeExternalFetch } from "../../../lib/ssrf";
 
 export type NormalizedStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 
@@ -90,33 +90,31 @@ export interface ExternalAdapter {
   stopExecution?(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult>;
 }
 
-// ── Shared SSRF guard (mirrors integrations/src/n8n/webhook.ts) ──
-// A tenant supplies the base URL; refuse private/loopback/link-local/metadata
-// hosts so a connection can't be used to reach our own infra (169.254.169.254).
-const PRIVATE_HOST_PATTERNS: RegExp[] = [
-  /^localhost$/i,
-  /^127\./,
-  /^10\./,
-  /^192\.168\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^169\.254\./,
-  /^::1$/,
-  /^fc00:/i,
-  /^fe80:/i,
-];
-
+// ── Shared outbound-URL validation ──
+// A tenant supplies the base URL. Validation and the request itself both go
+// through lib/ssrf: `assertPublicUrl` is an early, user-friendly check, and
+// `externalFetch` re-resolves and pins the destination for the actual request
+// (no validate-then-fetch gap, redirects limited to the same origin).
 export async function assertPublicUrl(raw: string): Promise<URL> {
   const url = new URL(raw);
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error(`Unsupported protocol: ${url.protocol}`);
   }
-  // Fast-fail on the obvious patterns, then delegate to the DNS-resolving
-  // guard used everywhere else (ai-client, MCP, research, SSO) — it also
-  // catches decimal/hex/octal IP encodings and hostnames that resolve to
-  // private ranges, which the regexes alone can't.
-  if (PRIVATE_HOST_PATTERNS.some((re) => re.test(url.hostname))) {
-    throw new Error(`Refusing to reach private host: ${url.hostname}`);
-  }
   await assertSafeExternalUrl(url.toString());
   return url;
+}
+
+/** Outbound request to a tenant-supplied URL with the shared timeout. */
+export async function externalFetch(
+  url: string | URL,
+  init: RequestInit = {},
+  timeoutMs = 12_000,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await safeExternalFetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -28,7 +28,7 @@ import { encrypt, decrypt } from "../../lib/encryption";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { env } from "../../config/env";
-import { assertSafeExternalUrl, SsrfError } from "../../lib/ssrf";
+import { assertSafeExternalUrl, safeExternalFetch, SsrfError } from "../../lib/ssrf";
 
 // ── Plan gate ──────────────────────────────────────────────
 //
@@ -98,6 +98,45 @@ interface DiscoveryDoc {
   issuer: string;
 }
 
+const IDP_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * Validate an endpoint advertised by an IdP discovery document before it is
+ * stored. Discovery content is remote-controlled, so it is treated like any
+ * other external URL: https only, and server-contacted endpoints must resolve
+ * to public addresses. They may live on a different origin than the issuer
+ * (e.g. Google), so origin equality is deliberately not required.
+ */
+async function assertDiscoveredEndpoint(
+  field: string,
+  value: unknown,
+  opts: { serverContacted: boolean },
+): Promise<string> {
+  if (typeof value !== "string" || value.length === 0 || value.length > 2048) {
+    throw new AppError(400, `OIDC discovery ${field} is missing or invalid`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new AppError(400, `OIDC discovery ${field} is not a valid URL`);
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    throw new AppError(400, `OIDC discovery ${field} must be a plain https URL`);
+  }
+  if (opts.serverContacted) {
+    try {
+      await assertSafeExternalUrl(parsed.toString(), { requireHttps: true });
+    } catch (err) {
+      if (err instanceof SsrfError) {
+        throw new AppError(400, `OIDC discovery ${field} rejected: ${err.message}`);
+      }
+      throw err;
+    }
+  }
+  return parsed.toString();
+}
+
 export async function getOidcConnection(tenantId: string) {
   const conn = await prisma.oidcConnection.findUnique({
     where: { tenantId },
@@ -113,18 +152,21 @@ export async function getOidcConnection(tenantId: string) {
     !conn.tokenEndpoint;
   if (stale) {
     const url = conn.discoveryUrl ?? `${conn.issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
-    // SSRF guard: a malicious config could otherwise point discovery
-    // at internal hostnames. Treat the discovery URL like any other
-    // tenant-supplied URL.
+    // The discovery fetch is pinned to the validated address; redirects stay on
+    // the same origin and every hop is re-validated (see lib/ssrf).
+    let res: Response;
     try {
-      await assertSafeExternalUrl(url);
+      res = await safeExternalFetch(
+        url,
+        { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(IDP_REQUEST_TIMEOUT_MS) },
+        { requireHttps: true, maxResponseBytes: 1024 * 1024 },
+      );
     } catch (err) {
       if (err instanceof SsrfError) {
         throw new AppError(400, `Discovery URL rejected: ${err.message}`);
       }
       throw err;
     }
-    const res = await fetch(url, { headers: { Accept: "application/json" } });
     if (!res.ok) {
       throw new AppError(502, `OIDC discovery failed: ${res.status}`);
     }
@@ -136,20 +178,31 @@ export async function getOidcConnection(tenantId: string) {
       );
       throw new AppError(400, "OIDC discovery issuer mismatch");
     }
+    // Endpoints from the document are untrusted: validate before they are
+    // stored (and later contacted with the client secret).
+    const authorizationEndpoint = await assertDiscoveredEndpoint(
+      "authorization_endpoint",
+      doc.authorization_endpoint,
+      { serverContacted: false },
+    );
+    const tokenEndpoint = await assertDiscoveredEndpoint("token_endpoint", doc.token_endpoint, {
+      serverContacted: true,
+    });
+    const jwksUri = await assertDiscoveredEndpoint("jwks_uri", doc.jwks_uri, { serverContacted: true });
     await prisma.oidcConnection.update({
       where: { id: conn.id },
       data: {
-        authorizationEndpoint: doc.authorization_endpoint,
-        tokenEndpoint: doc.token_endpoint,
-        jwksUri: doc.jwks_uri,
+        authorizationEndpoint,
+        tokenEndpoint,
+        jwksUri,
         discoveredAt: new Date(),
       },
     });
     return {
       ...conn,
-      authorizationEndpoint: doc.authorization_endpoint,
-      tokenEndpoint: doc.token_endpoint,
-      jwksUri: doc.jwks_uri,
+      authorizationEndpoint,
+      tokenEndpoint,
+      jwksUri,
     };
   }
   return conn;
@@ -230,11 +283,27 @@ export async function consumeCallback(params: {
     client_secret: clientSecret,
     code_verifier: stateData.codeVerifier,
   });
-  const tokenRes = await fetch(conn.tokenEndpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: body.toString(),
-  });
+  // The stored endpoint may predate validation (or the host's DNS may have
+  // changed since): re-validate and pin at request time, https only.
+  let tokenRes: Response;
+  try {
+    tokenRes = await safeExternalFetch(
+      conn.tokenEndpoint,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+        signal: AbortSignal.timeout(IDP_REQUEST_TIMEOUT_MS),
+      },
+      { requireHttps: true, maxResponseBytes: 1024 * 1024 },
+    );
+  } catch (err) {
+    if (err instanceof SsrfError) {
+      logger.warn({ tenantId: conn.tenantId }, "OIDC token endpoint rejected by outbound guard");
+      throw new AppError(502, "OIDC token endpoint is not reachable");
+    }
+    throw err;
+  }
   if (!tokenRes.ok) {
     // FINDINGS L1 — do NOT log the raw IdP response body: a non-spec IdP
     // could return tokens inside an error body, leaking them to logs (pino
