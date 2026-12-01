@@ -30,6 +30,17 @@ generator, which throws when the implementation disagrees — it cannot silently
   - the redaction patterns use look-behind/look-ahead (not available in Rust's `regex` crate — use
     `fancy-regex` or hand-written scanning and prove it against these rows);
   - `output` is base64 → UTF-8 (lossy, U+FFFD) → redact → base64.
+- **More semantics pinned or deliberately left open:**
+  - `\s` in the `Bearer` pattern is the JS whitespace set (NBSP and BOM match, U+0085 does not); Rust's `\s` differs;
+  - `datetime` accepts only a `Z` offset (optional fractional seconds); `+00:00` is rejected and impossible dates fail;
+  - integers must be JS safe integers;
+  - `output` with malformed base64 (unpadded, URL-safe alphabet, stray characters, `"!!!!"`) is **undefined**: Node decodes it
+    leniently and no vector depends on it. Clients must not rely on it;
+  - `lastOutcome` and `nextFireAt` of a panel snapshot are not redacted (bounded, daemon-generated), pinned by a row;
+  - `KNOWN GAP` rows pin current behaviour that is a weakness (a `Bearer` token with a base64 `+` tail leaks its tail in both
+    profiles). Changing it is a deliberate contract change: fix the code, regenerate, review the row diff.
+- `redactEvents` / `redactCommands` rows use inputs on which both profiles agree; profile differences live only in `redactText`.
+- `daemonSession` is a definition (decision table), replayed by clients through their own pure decision function.
 - Boundary rows for the huge limits (`output` 200 000 base64 chars) are not stored in the file (size); consumers
   derive them from `constants.limits` (`maxOutputB64Len` valid, `+1` invalid).
 - Secret-shaped strings inside are fabricated test fixtures, not credentials.

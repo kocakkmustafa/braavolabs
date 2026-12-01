@@ -102,10 +102,10 @@ export function buildRelayVectors() {
     parseCase(SessionRegistrationSchema, "label of 200 chars + one emoji = 201 code points: invalid", { surface: "cli", label: `${x("l", 200)}😀` }, "invalid"),
     parseCase(SessionRegistrationSchema, "label of 100 emoji + 100 chars = 200 code points (300 UTF-16 units, 500 bytes): valid", { surface: "cli", label: `${x("😀", 100)}${x("l", 100)}` }, "valid"),
     // `trim` strips the JS whitespace set (incl. NBSP, BOM, U+2028) but not U+200B.
-    parseCase(SessionRegistrationSchema, "NBSP is trimmed", { surface: "cli", label: " laptop " }, "valid", { surface: "cli", label: "laptop" }),
-    parseCase(SessionRegistrationSchema, "BOM is trimmed", { surface: "cli", label: "﻿laptop" }, "valid", { surface: "cli", label: "laptop" }),
-    parseCase(SessionRegistrationSchema, "U+2028 is trimmed", { surface: "cli", label: " laptop " }, "valid", { surface: "cli", label: "laptop" }),
-    parseCase(SessionRegistrationSchema, "zero-width space is NOT trimmed", { surface: "cli", label: "​laptop" }, "valid", { surface: "cli", label: "​laptop" }),
+    parseCase(SessionRegistrationSchema, "NBSP is trimmed", { surface: "cli", label: "\u00a0laptop\u00a0" }, "valid", { surface: "cli", label: "laptop" }),
+    parseCase(SessionRegistrationSchema, "BOM is trimmed", { surface: "cli", label: "\ufefflaptop" }, "valid", { surface: "cli", label: "laptop" }),
+    parseCase(SessionRegistrationSchema, "U+2028 is trimmed", { surface: "cli", label: "\u2028laptop\u2028" }, "valid", { surface: "cli", label: "laptop" }),
+    parseCase(SessionRegistrationSchema, "zero-width space is NOT trimmed", { surface: "cli", label: "\u200blaptop" }, "valid", { surface: "cli", label: "\u200blaptop" }),
     parseCase(SessionRegistrationSchema, "null label is invalid (absent is valid)", { surface: "cli", label: null }, "invalid"),
     parseCase(SessionRegistrationSchema, "unknown fields are stripped", { surface: "cli", extra: 1 }, "valid", { surface: "cli" }),
     parseCase(SessionRegistrationSchema, "label over max", { surface: "cli", label: x("l", MAX_LABEL_LEN + 1) }, "invalid"),
@@ -149,6 +149,35 @@ export function buildRelayVectors() {
     parseCase(SessionEventInputSchema, "panel-snapshot bad datetime", snapshot({
       routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "tomorrow", lastOutcome: null }],
     }), "invalid"),
+    // zod's datetime() accepts only a `Z` offset (RFC 3339 `+00:00` is rejected), fractional seconds allowed.
+    parseCase(SessionEventInputSchema, "panel-snapshot nextFireAt with fractional seconds and Z", snapshot({
+      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2026-12-02T07:00:00.123Z", lastOutcome: null }],
+    }), "valid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot nextFireAt with +00:00 offset is rejected", snapshot({
+      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2026-12-02T07:00:00+00:00", lastOutcome: null }],
+    }), "invalid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot nextFireAt with +02:00 offset is rejected", snapshot({
+      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2026-12-02T09:00:00+02:00", lastOutcome: null }],
+    }), "invalid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot nextFireAt on an impossible date is rejected", snapshot({
+      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2026-02-30T00:00:00Z", lastOutcome: null }],
+    }), "invalid"),
+    // Snapshot text and number bounds (code points / safe integers).
+    parseCase(SessionEventInputSchema, "snapshot company name at 120", snapshot({ company: { name: x("c", 120) } }), "valid"),
+    parseCase(SessionEventInputSchema, "snapshot company name at 121", snapshot({ company: { name: x("c", 121) } }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot agent name at 80", snapshot({ agents: [{ ...agent(1), name: x("n", 80) }] }), "valid"),
+    parseCase(SessionEventInputSchema, "snapshot agent name at 81", snapshot({ agents: [{ ...agent(1), name: x("n", 81) }] }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot agent role at 80", snapshot({ agents: [{ ...agent(1), role: x("r", 80) }] }), "valid"),
+    parseCase(SessionEventInputSchema, "snapshot agent role at 81", snapshot({ agents: [{ ...agent(1), role: x("r", 81) }] }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot agent model at 200", snapshot({ agents: [{ ...agent(1), model: x("m", 200) }] }), "valid"),
+    parseCase(SessionEventInputSchema, "snapshot agent model at 201", snapshot({ agents: [{ ...agent(1), model: x("m", 201) }] }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot routine name at 120", snapshot({ routines: [{ id: "r", name: x("n", 120), agentId: "a", nextFireAt: null, lastOutcome: null }] }), "valid"),
+    parseCase(SessionEventInputSchema, "snapshot routine name at 121", snapshot({ routines: [{ id: "r", name: x("n", 121), agentId: "a", nextFireAt: null, lastOutcome: null }] }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot lastOutcome at 40", snapshot({ routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: null, lastOutcome: x("o", 40) }] }), "valid"),
+    parseCase(SessionEventInputSchema, "snapshot lastOutcome at 41", snapshot({ routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: null, lastOutcome: x("o", 41) }] }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot inputTokens must be an integer", snapshot({ month: { inputTokens: 1.5, outputTokens: 0 } }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot outputTokens at the largest safe integer", snapshot({ month: { inputTokens: 0, outputTokens: Number.MAX_SAFE_INTEGER } }), "valid"),
+    parseCase(SessionEventInputSchema, "snapshot outputTokens beyond the safe integer range", snapshot({ month: { inputTokens: 0, outputTokens: Number.MAX_SAFE_INTEGER + 2 } }), "invalid"),
     parseCase(SessionEventInputSchema, "panel-snapshot with 50 agents (max)", snapshot({ agents: manyAgents(MAX_SNAPSHOT_AGENTS) }), "valid"),
     parseCase(SessionEventInputSchema, "panel-snapshot with 51 agents", snapshot({ agents: manyAgents(MAX_SNAPSHOT_AGENTS + 1) }), "invalid"),
     parseCase(SessionEventInputSchema, "panel-snapshot with 50 routines (max)", snapshot({ routines: manyRoutines(MAX_SNAPSHOT_ROUTINES) }), "valid"),
@@ -192,6 +221,12 @@ export function buildRelayVectors() {
     ["a non-ASCII neighbour ends the run (after)", `${x("c", 32)}ü`, `${D}ü`, `${D}ü`],
     ["a non-ASCII neighbour ends the run (before)", `ü${x("c", 32)}`, `ü${D}`, `ü${D}`],
     ["several secrets in one string", `${FAKE_SK} ${FAKE_BEARER} ${FAKE_OPAQUE}`, `${D} ${D} ${D}`, `${D} ${D} ${D}`],
+    // `\s` in the Bearer pattern is the JS whitespace set: NBSP and BOM separate, U+0085 (NEL) does not.
+    ["Bearer separated by NBSP", "Bearer\u00a0fakevector.token-value_123", D, D],
+    ["Bearer separated by BOM", "Bearer\ufefffakevector.token-value_123", D, D],
+    ["Bearer separated by U+0085 is NOT matched", "Bearer\u0085fakevector.token-value_123", "Bearer\u0085fakevector.token-value_123", "Bearer\u0085fakevector.token-value_123"],
+    // KNOWN GAP (both profiles, pinned on purpose): a base64-style Bearer tail leaks after the first `+`.
+    ["KNOWN GAP: Bearer token with a base64 `+` tail leaks the tail", "Bearer abcdefghij+KLMNOP", `${D}+KLMNOP`, `${D}+KLMNOP`],
     ["a UUID is redacted by the general pass (why ids use the structured pass)", UUID, D, D],
     ["unicode text is preserved", "Türkçe ığüşöç — 日本語", "Türkçe ığüşöç — 日本語", "Türkçe ığüşöç — 日本語"],
     // The two profiles legitimately differ below: the client also folds `+ / =` into an opaque run.
@@ -237,6 +272,9 @@ export function buildRelayVectors() {
       { type: "output", textB64: b64(`line1\n${FAKE_SK}\n`) }, { type: "output", textB64: b64(`line1\n${D}\n`) }],
     ["output with non-ASCII text", { type: "output", textB64: b64("çalışıyor ✓\n") }, { type: "output", textB64: b64("çalışıyor ✓\n") }],
     ["output with invalid UTF-8 bytes decodes lossily to U+FFFD", { type: "output", textB64: "//4=" }, { type: "output", textB64: b64("��") }],
+    ["panel-snapshot: lastOutcome and nextFireAt are NOT redacted (pinned: bounded 40 chars, daemon-generated)",
+      snapshot({ routines: [{ id: UUID, name: "daily", agentId: UUID, nextFireAt: "2026-12-02T07:00:00Z", lastOutcome: FAKE_SK }] }),
+      snapshot({ routines: [{ id: UUID, name: "daily", agentId: UUID, nextFireAt: "2026-12-02T07:00:00Z", lastOutcome: FAKE_SK }] })],
     ["panel-snapshot: names redacted, ids structured",
       snapRedacted(`Acme ${FAKE_SK}`, FAKE_OPAQUE, `P/${FAKE_SK}`), snapRedacted(`Acme ${D}`, D, `P/${D}`)],
   ];
@@ -291,6 +329,12 @@ export function buildRelayVectors() {
         maxCwdLen: MAX_CWD_LEN,
         maxSnapshotAgents: MAX_SNAPSHOT_AGENTS,
         maxSnapshotRoutines: MAX_SNAPSHOT_ROUTINES,
+      },
+      snapshot: {
+        companyNameMax: 120, agentNameMax: 80, agentRoleMax: 80, modelMax: 200, routineNameMax: 120,
+        lastOutcomeMax: 40, runsThisMonthMax: 1_000_000,
+        efforts: ["none", "low", "medium", "high", "max"],
+        agentStatuses: ["idle", "running", "waiting", "error", "paused"],
       },
       redactionMarker: "«redacted»",
     },
