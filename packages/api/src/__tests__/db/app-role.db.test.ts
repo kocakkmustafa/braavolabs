@@ -146,7 +146,7 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
     });
   });
 
-  describe("3. flows the switch breaks today (two kinds of test: the BROKEN behaviour is pinned, the INTENDED behaviour is it.fails)", () => {
+  describe("3. flows the role switch breaks (BRA-179 still broken here, pinned; BRA-180 fixed)", () => {
     // `it.fails` passes on ANY failure, so each flow also has a normal test that pins the exact
     // broken outcome and its cause. The day a fix lands BOTH turn red: remove the "today" test and
     // the `.fails` marker together; the intended-behaviour assertions then stay as the regression test.
@@ -248,13 +248,35 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       expect(ref?.rewardApplied).toBe(true);
     });
 
-    // BRA-180. As aicos_app the average is aggregated over template_ratings under the rater's tenant
-    // binding, so only the rater's own rating is visible: (5 + 1) / 2 = 3 over 2 becomes 1 over 1.
-    it("BRA-180 today: the average is rewritten from the rater's own rating only (1 over 1)", async () => {
-      expect(await rateAsRedeemer(await newRatedTemplate())).toEqual({ avg: 1, count: 1 });
-    });
-    it.fails("BRA-180 intended: rating a template recomputes the average over ALL tenants' ratings", async () => {
+    // BRA-180 (fixed): the average is recomputed from the locked catalog row and the rater's own
+    // previous rating, so no other tenant's ratings need to be visible.
+    it("BRA-180: rating a template recomputes the average over ALL tenants' ratings", async () => {
       expect(await rateAsRedeemer(await newRatedTemplate())).toEqual({ avg: 3, count: 2 });
+    });
+    it("BRA-180: re-rating replaces the rater's previous rating instead of adding one", async () => {
+      const t = await newRatedTemplate();
+      expect(await rateAsRedeemer(t)).toEqual({ avg: 3, count: 2 });            // 5 and 1
+      const { rateTemplate } = await import("../../modules/templates/templates.service");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      await runWithTenant(redeemer, () => rateTemplate(t, redeemer, 5));          // 5 and 5
+      const row = await owner.companyTemplate.findUnique({ where: { id: t } });
+      expect({ avg: row?.ratingAvg, count: row?.ratingCount }).toEqual({ avg: 5, count: 2 });
+    });
+    it("BRA-180: two tenants rating at the same time both count (no lost update)", async () => {
+      const t = await owner.companyTemplate.create({
+        data: { slug: `approle-${randomUUID().slice(0, 8)}`, name: "approle", vendor: "t", description: "d", snapshot: {} },
+      });
+      templates.push(t.id);
+      await owner.templateInstall.createMany({ data: [{ templateId: t.id, tenantId: referrer }, { templateId: t.id, tenantId: redeemer }] });
+      const { rateTemplate } = await import("../../modules/templates/templates.service");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      await Promise.all([
+        runWithTenant(referrer, () => rateTemplate(t.id, referrer, 5)),
+        runWithTenant(redeemer, () => rateTemplate(t.id, redeemer, 2)),
+      ]);
+      const row = await owner.companyTemplate.findUnique({ where: { id: t.id } });
+      expect(row?.ratingCount).toBe(2);
+      expect(row?.ratingAvg).toBeCloseTo(3.5, 6);
     });
   });
 });
