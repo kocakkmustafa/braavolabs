@@ -272,6 +272,25 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       expect((await owner.referral.findUnique({ where: { referralCode: code } }))?.rewardApplied).toBe(true);
       expect(await redeem(code)).toBe(400); // fully used now
     });
+    it("BRA-179: another tenant cannot take over a half-finished redeem (400, nothing rewarded, state unchanged)", async () => {
+      const code = await newReferral();
+      const stranger = await seedTenant(owner, "approle-ref-stranger"); // not the tenant that claimed the code
+      tenants.push(stranger.tenantId);
+      await owner.referral.update({ where: { referralCode: code }, data: { status: "CONVERTED", referredTenantId: stranger.tenantId, convertedAt: new Date(), rewardType: "extra_runs", rewardApplied: false } });
+      const meterOf = async (t: string) => (await owner.usageMeter.findFirst({ where: { tenantId: t, metric: "bonus_runs" } }))?.value ?? 0;
+      const [refBefore, redBefore, strBefore] = [await meterOf(referrer), await meterOf(redeemer), await meterOf(stranger.tenantId)];
+      expect(await redeem(code)).toBe(400); // the redeemer is not the tenant that claimed it
+      expect([await meterOf(referrer), await meterOf(redeemer), await meterOf(stranger.tenantId)]).toEqual([refBefore, redBefore, strBefore]);
+      const ref = await owner.referral.findUnique({ where: { referralCode: code } });
+      expect({ status: ref?.status, referred: ref?.referredTenantId, rewardApplied: ref?.rewardApplied }).toEqual({ status: "CONVERTED", referred: stranger.tenantId, rewardApplied: false });
+    });
+    it("BRA-179: a referrer tenant that no longer exists answers 400 and leaves the code usable (the claim is rolled back)", async () => {
+      const code = `AICOS-T${randomUUID().slice(0, 8).toUpperCase()}`;
+      codes.push(code);
+      await owner.referral.create({ data: { referrerTenantId: randomUUID(), referralCode: code, status: "PENDING" } });
+      expect(await redeem(code)).toBe(400);
+      expect((await owner.referral.findUnique({ where: { referralCode: code } }))?.status).toBe("PENDING");
+    });
 
     // BRA-180. As aicos_app the average is aggregated over template_ratings under the rater's tenant
     // binding, so only the rater's own rating is visible: (5 + 1) / 2 = 3 over 2 becomes 1 over 1.
