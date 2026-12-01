@@ -10,7 +10,6 @@
  *
  * Regenerate: `UPDATE_VECTORS=1 pnpm --filter @braavo/core test` (reviewed diff = contract change).
  */
-import { createHash } from "node:crypto";
 import {
   ControlCommandSchema,
   SessionEventInputSchema,
@@ -56,14 +55,28 @@ const FAKE_BEARER = "Bearer fakevector.token-value_123";
 const FAKE_OPAQUE = x("a", 40); // >= 32 opaque chars
 const UUID = "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"; // 36 chars, structured id
 
-function parseCase(schema: { safeParse(v: unknown): { success: boolean; data?: unknown } }, name: string, input: unknown, expect: Expect): ParseCase {
+const json = (v: unknown) => JSON.parse(JSON.stringify(v));
+
+/** Throws when a hand-written expectation disagrees with what the schema/function really does. */
+export function expectSame(name: string, got: unknown, want: unknown): void {
+  if (JSON.stringify(json(got)) !== JSON.stringify(json(want))) {
+    throw new Error(`vector "${name}": hand-written expectation ${JSON.stringify(want)} but implementation gave ${JSON.stringify(got)}`);
+  }
+}
+
+export function parseCase(schema: { safeParse(v: unknown): { success: boolean; data?: unknown } }, name: string, input: unknown, expect: Expect, want?: unknown): ParseCase {
   const r = schema.safeParse(input);
   if (r.success !== (expect === "valid")) {
     throw new Error(`vector "${name}": expected ${expect} but schema said ${r.success ? "valid" : "invalid"}`);
   }
-  return expect === "valid" ? { name, input, expect, output: JSON.parse(JSON.stringify(r.data)) } : { name, input, expect };
+  if (expect === "invalid") return { name, input, expect };
+  if (want !== undefined) expectSame(name, r.data, want);
+  return { name, input, expect, output: json(r.data) };
 }
 
+const agent = (i: number) => ({ id: `agent_${i}`, name: `Agent ${i}`, role: "Engineer", managerId: null, model: null, effort: null, status: "idle", runsThisMonth: 0 });
+const manyAgents = (n: number) => Array.from({ length: n }, (_, i) => agent(i));
+const manyRoutines = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `routine_${i}`, name: `Routine ${i}`, agentId: "agent_0", nextFireAt: null, lastOutcome: null }));
 const snapshot = (over: Record<string, unknown> = {}) => ({
   type: "panel-snapshot",
   company: { name: "Acme Co" },
@@ -84,6 +97,17 @@ export function buildRelayVectors() {
     parseCase(SessionRegistrationSchema, "unknown surface", { surface: "tablet" }, "invalid"),
     parseCase(SessionRegistrationSchema, "missing surface", {}, "invalid"),
     parseCase(SessionRegistrationSchema, "blank label", { surface: "cli", label: "   " }, "invalid"),
+    // Lengths count Unicode code points (zod 4), not UTF-16 units and not bytes.
+    parseCase(SessionRegistrationSchema, "label of 199 chars + one emoji = 200 code points (201 UTF-16 units): valid", { surface: "cli", label: `${x("l", 199)}😀` }, "valid"),
+    parseCase(SessionRegistrationSchema, "label of 200 chars + one emoji = 201 code points: invalid", { surface: "cli", label: `${x("l", 200)}😀` }, "invalid"),
+    parseCase(SessionRegistrationSchema, "label of 100 emoji + 100 chars = 200 code points (300 UTF-16 units, 500 bytes): valid", { surface: "cli", label: `${x("😀", 100)}${x("l", 100)}` }, "valid"),
+    // `trim` strips the JS whitespace set (incl. NBSP, BOM, U+2028) but not U+200B.
+    parseCase(SessionRegistrationSchema, "NBSP is trimmed", { surface: "cli", label: " laptop " }, "valid", { surface: "cli", label: "laptop" }),
+    parseCase(SessionRegistrationSchema, "BOM is trimmed", { surface: "cli", label: "﻿laptop" }, "valid", { surface: "cli", label: "laptop" }),
+    parseCase(SessionRegistrationSchema, "U+2028 is trimmed", { surface: "cli", label: " laptop " }, "valid", { surface: "cli", label: "laptop" }),
+    parseCase(SessionRegistrationSchema, "zero-width space is NOT trimmed", { surface: "cli", label: "​laptop" }, "valid", { surface: "cli", label: "​laptop" }),
+    parseCase(SessionRegistrationSchema, "null label is invalid (absent is valid)", { surface: "cli", label: null }, "invalid"),
+    parseCase(SessionRegistrationSchema, "unknown fields are stripped", { surface: "cli", extra: 1 }, "valid", { surface: "cli" }),
     parseCase(SessionRegistrationSchema, "label over max", { surface: "cli", label: x("l", MAX_LABEL_LEN + 1) }, "invalid"),
     parseCase(SessionRegistrationSchema, "cwd over max", { surface: "cli", cwd: x("c", MAX_CWD_LEN + 1) }, "invalid"),
   ];
@@ -94,6 +118,7 @@ export function buildRelayVectors() {
     parseCase(SessionEventInputSchema, "approval-request actionId at max", { type: "approval-request", actionId: x("i", MAX_ACTION_ID_LEN), kind: "k", dialogText: "d" }, "valid"),
     parseCase(SessionEventInputSchema, "approval-request kind at max", { type: "approval-request", actionId: "a", kind: x("k", MAX_ACTION_KIND_LEN), dialogText: "d" }, "valid"),
     parseCase(SessionEventInputSchema, "approval-request dialogText at max", { type: "approval-request", actionId: "a", kind: "k", dialogText: x("d", MAX_TEXT_LEN) }, "valid"),
+    parseCase(SessionEventInputSchema, "unknown fields are stripped", { type: "approval-request", actionId: "a", kind: "k", dialogText: "d", foo: 1 }, "valid", { type: "approval-request", actionId: "a", kind: "k", dialogText: "d" }),
     parseCase(SessionEventInputSchema, "approval-request missing dialogText", { type: "approval-request", actionId: "a", kind: "k" }, "invalid"),
     parseCase(SessionEventInputSchema, "approval-request actionId over max", { type: "approval-request", actionId: x("i", MAX_ACTION_ID_LEN + 1), kind: "k", dialogText: "d" }, "invalid"),
     parseCase(SessionEventInputSchema, "approval-request kind over max", { type: "approval-request", actionId: "a", kind: x("k", MAX_ACTION_KIND_LEN + 1), dialogText: "d" }, "invalid"),
@@ -124,6 +149,13 @@ export function buildRelayVectors() {
     parseCase(SessionEventInputSchema, "panel-snapshot bad datetime", snapshot({
       routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "tomorrow", lastOutcome: null }],
     }), "invalid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot with 50 agents (max)", snapshot({ agents: manyAgents(MAX_SNAPSHOT_AGENTS) }), "valid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot with 51 agents", snapshot({ agents: manyAgents(MAX_SNAPSHOT_AGENTS + 1) }), "invalid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot with 50 routines (max)", snapshot({ routines: manyRoutines(MAX_SNAPSHOT_ROUTINES) }), "valid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot with 51 routines", snapshot({ routines: manyRoutines(MAX_SNAPSHOT_ROUTINES + 1) }), "invalid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot runsThisMonth at max", snapshot({ agents: [{ ...agent(1), runsThisMonth: 1_000_000 }] }), "valid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot runsThisMonth over max", snapshot({ agents: [{ ...agent(1), runsThisMonth: 1_000_001 }] }), "invalid"),
+    parseCase(SessionEventInputSchema, "panel-snapshot runsThisMonth must be an integer", snapshot({ agents: [{ ...agent(1), runsThisMonth: 1.5 }] }), "invalid"),
     parseCase(SessionEventInputSchema, "unknown event type", { type: "typing" }, "invalid"),
     parseCase(SessionEventInputSchema, "missing type", { summary: "x" }, "invalid"),
   ];
@@ -141,55 +173,90 @@ export function buildRelayVectors() {
     parseCase(ControlCommandSchema, "unknown command", { type: "restart" }, "invalid"),
   ];
 
-  const redactText: RedactProfileCase[] = [
-    ["plain text is untouched", "nothing secret here"],
-    ["sk- provider key", `key ${FAKE_SK} end`],
-    ["Bearer token (case-insensitive)", `Authorization: ${FAKE_BEARER}`],
-    ["bearer lowercase", "authorization: bearer fakevector.token-value_123"],
-    ["long opaque token", `token=${FAKE_OPAQUE} done`],
-    ["31 char run is below the opaque threshold", x("b", 31)],
-    ["32 char run is redacted", x("b", 32)],
-    ["several secrets in one string", `${FAKE_SK} ${FAKE_BEARER} ${FAKE_OPAQUE}`],
-    ["unicode text is preserved", "Türkçe ığüşöç — 日本語"],
+  const D = "«redacted»";
+  // [name, input, wantServer, wantClient] — expectations are written by hand, never copied from the code.
+  const textRows: [string, string, string, string][] = [
+    ["plain text is untouched", "nothing secret here", "nothing secret here", "nothing secret here"],
+    ["sk- provider key", `key ${FAKE_SK} end`, `key ${D} end`, `key ${D} end`],
+    ["Bearer token (case-insensitive)", `Authorization: ${FAKE_BEARER}`, `Authorization: ${D}`, `Authorization: ${D}`],
+    ["bearer lowercase", "authorization: bearer fakevector.token-value_123", `authorization: ${D}`, `authorization: ${D}`],
+    ["Bearer followed by a tab", "Bearer\tfakevector.token-value_123", D, D],
+    ["BEARER uppercase", "BEARER fakevector.token-value_123", D, D],
+    ["sk- with 9 chars after the prefix is below the threshold", "sk-123456789", "sk-123456789", "sk-123456789"],
+    ["sk- with 10 chars after the prefix is redacted", "sk-1234567890", D, D],
+    ["sk- embedded inside another word still matches (no boundary)", "task-abcdefghijkl", `ta${D}`, `ta${D}`],
+    ["31 char run is below the opaque threshold", x("b", 31), x("b", 31), x("b", 31)],
+    ["32 char run is redacted", x("b", 32), D, D],
+    ["33 chars plus a trailing dot is one run", `${x("b", 33)}.`, D, D],
+    ["run with - _ . inside counts as one run", "abcdefgh-ijklmnop_qrstuvwx.yz012345", D, D],
+    ["a non-ASCII neighbour ends the run (after)", `${x("c", 32)}ü`, `${D}ü`, `${D}ü`],
+    ["a non-ASCII neighbour ends the run (before)", `ü${x("c", 32)}`, `ü${D}`, `ü${D}`],
+    ["several secrets in one string", `${FAKE_SK} ${FAKE_BEARER} ${FAKE_OPAQUE}`, `${D} ${D} ${D}`, `${D} ${D} ${D}`],
+    ["a UUID is redacted by the general pass (why ids use the structured pass)", UUID, D, D],
+    ["unicode text is preserved", "Türkçe ığüşöç — 日本語", "Türkçe ığüşöç — 日本語", "Türkçe ığüşöç — 日本語"],
     // The two profiles legitimately differ below: the client also folds `+ / =` into an opaque run.
-    ["PROFILES DIFFER: standard base64 secret (client redacts, server lets the short segments through)", "key=Zm9vYmFy+Zm9vYmFy/Zm9vYmFyZm9vYmFyZm9vYmFy== end"],
-    ["PROFILES DIFFER: 40-char run between slashes", `/${x("c", 40)}/`],
-    ["PROFILES DIFFER: long path without spaces (client redacts, server keeps it readable)", "cwd=/Users/example/Developer/project-name/src/index.ts"],
-  ].map(([name, input]) => ({ name, input, server: redact(input), client: redactClient(input) }));
-
-  const redactStructured: TextCase[] = [
-    ["uuid survives (36 chars)", UUID],
-    ["32+ hex id survives", x("f", 40)],
-    ["sk- is still redacted", FAKE_SK],
-    ["Bearer is still redacted", "Bearer aaaaaaaaaaaaaaaaaaaaaaaa"],
-  ].map(([name, input]) => ({ name, input, output: redactStructuredId(input) }));
-
-  const redactEvents: RedactionCase[] = ([
-    ["approval-request: id/kind keep shape, dialogText redacted", { type: "approval-request", actionId: UUID, kind: "shell.exec", dialogText: `export KEY=${FAKE_SK} && run` }],
-    ["approval-request: sk- inside actionId is redacted", { type: "approval-request", actionId: FAKE_SK, kind: "shell.exec", dialogText: "Run?" }],
-    ["agent-turn", { type: "agent-turn", summary: `used ${FAKE_BEARER}` }],
-    ["audit", { type: "audit", summary: `wrote ${FAKE_OPAQUE}` }],
-    ["status passes through", { type: "status", state: "running" }],
-    ["output is decoded, redacted, re-encoded", { type: "output", textB64: b64(`line1\n${FAKE_SK}\n`) }],
-    ["output with non-ASCII text", { type: "output", textB64: b64("çalışıyor ✓\n") }],
-    ["panel-snapshot: names redacted, ids structured", snapshot({
-      company: { name: `Acme ${FAKE_SK}` },
-      agents: [{ id: UUID, name: FAKE_OPAQUE, role: "R", managerId: UUID, model: `P/${FAKE_SK}`, effort: null, status: "idle", runsThisMonth: 1 }],
-      routines: [{ id: UUID, name: "daily", agentId: UUID, nextFireAt: null, lastOutcome: null }],
-    })],
-  ] as [string, unknown][]).map(([name, input]) => {
-    const parsed = SessionEventInputSchema.parse(input);
-    return { name, input, output: JSON.parse(JSON.stringify(redactSessionEventInput(parsed))) };
+    ["PROFILES DIFFER: `=` joins the run on the client", `token=${FAKE_OPAQUE} done`, `token=${D} done`, `${D} done`],
+    ["PROFILES DIFFER: standard base64 secret (client redacts, server lets the short segments through)", "key=Zm9vYmFy+Zm9vYmFy/Zm9vYmFyZm9vYmFyZm9vYmFy== end", "key=Zm9vYmFy+Zm9vYmFy/Zm9vYmFyZm9vYmFyZm9vYmFy== end", `${D} end`],
+    ["PROFILES DIFFER: 40-char run between slashes", `/${x("c", 40)}/`, `/${D}/`, D],
+    ["PROFILES DIFFER: long path without spaces (client redacts, server keeps it readable)", "cwd=/Users/example/Developer/project-name/src/index.ts", "cwd=/Users/example/Developer/project-name/src/index.ts", D],
+  ];
+  const redactText: RedactProfileCase[] = textRows.map(([name, input, server, client]) => {
+    expectSame(`${name} [server]`, redact(input), server);
+    expectSame(`${name} [client]`, redactClient(input), client);
+    return { name, input, server, client };
   });
 
-  const redactCommands: RedactionCase[] = ([
-    ["steer message redacted", { type: "steer", message: `try ${FAKE_SK}` }],
-    ["approve actionId keeps uuid", { type: "approve", actionId: UUID }],
-    ["reject actionId redacts sk-", { type: "reject", actionId: FAKE_SK }],
-    ["kill passes through", { type: "kill" }],
-  ] as [string, unknown][]).map(([name, input]) => ({
-    name, input, output: JSON.parse(JSON.stringify(redactControlCommand(ControlCommandSchema.parse(input)))),
-  }));
+  const structRows: [string, string, string][] = [
+    ["uuid survives (36 chars)", UUID, UUID],
+    ["32+ hex id survives", x("f", 40), x("f", 40)],
+    ["sk- is still redacted", FAKE_SK, D],
+    ["Bearer is still redacted", "Bearer aaaaaaaaaaaaaaaaaaaaaaaa", D],
+  ];
+  const redactStructured: TextCase[] = structRows.map(([name, input, output]) => {
+    expectSame(name, redactStructuredId(input), output);
+    return { name, input, output };
+  });
+
+  const snapRedacted = (company: string, agentName: string, model: string) => snapshot({
+    company: { name: company },
+    agents: [{ id: UUID, name: agentName, role: "R", managerId: UUID, model, effort: null, status: "idle", runsThisMonth: 1 }],
+    routines: [{ id: UUID, name: "daily", agentId: UUID, nextFireAt: null, lastOutcome: null }],
+  });
+  // [name, input, hand-written redacted output]
+  const eventRows: [string, unknown, unknown][] = [
+    ["approval-request: id/kind keep shape, dialogText redacted",
+      { type: "approval-request", actionId: UUID, kind: "shell.exec", dialogText: `export KEY=${FAKE_SK} && run` },
+      { type: "approval-request", actionId: UUID, kind: "shell.exec", dialogText: `export KEY=${D} && run` }],
+    ["approval-request: sk- inside actionId is redacted",
+      { type: "approval-request", actionId: FAKE_SK, kind: "shell.exec", dialogText: "Run?" },
+      { type: "approval-request", actionId: D, kind: "shell.exec", dialogText: "Run?" }],
+    ["agent-turn", { type: "agent-turn", summary: `used ${FAKE_BEARER}` }, { type: "agent-turn", summary: `used ${D}` }],
+    ["audit", { type: "audit", summary: `wrote ${FAKE_OPAQUE}` }, { type: "audit", summary: `wrote ${D}` }],
+    ["status passes through", { type: "status", state: "running" }, { type: "status", state: "running" }],
+    ["output is decoded, redacted, re-encoded",
+      { type: "output", textB64: b64(`line1\n${FAKE_SK}\n`) }, { type: "output", textB64: b64(`line1\n${D}\n`) }],
+    ["output with non-ASCII text", { type: "output", textB64: b64("çalışıyor ✓\n") }, { type: "output", textB64: b64("çalışıyor ✓\n") }],
+    ["output with invalid UTF-8 bytes decodes lossily to U+FFFD", { type: "output", textB64: "//4=" }, { type: "output", textB64: b64("��") }],
+    ["panel-snapshot: names redacted, ids structured",
+      snapRedacted(`Acme ${FAKE_SK}`, FAKE_OPAQUE, `P/${FAKE_SK}`), snapRedacted(`Acme ${D}`, D, `P/${D}`)],
+  ];
+  const redactEvents: RedactionCase[] = eventRows.map(([name, input, want]) => {
+    const got = redactSessionEventInput(SessionEventInputSchema.parse(input));
+    expectSame(name, got, want);
+    return { name, input, output: json(got) };
+  });
+
+  const commandRows: [string, unknown, unknown][] = [
+    ["steer message redacted", { type: "steer", message: `try ${FAKE_SK}` }, { type: "steer", message: `try ${D}` }],
+    ["approve actionId keeps uuid", { type: "approve", actionId: UUID }, { type: "approve", actionId: UUID }],
+    ["reject actionId redacts sk-", { type: "reject", actionId: FAKE_SK }, { type: "reject", actionId: D }],
+    ["kill passes through", { type: "kill" }, { type: "kill" }],
+  ];
+  const redactCommands: RedactionCase[] = commandRows.map(([name, input, want]) => {
+    const got = redactControlCommand(ControlCommandSchema.parse(input));
+    expectSame(name, got, want);
+    return { name, input, output: json(got) };
+  });
 
   const includedTypes: IncludeCase[] = ([
     ["panel-snapshot opt-in", PANEL_SNAPSHOT],
@@ -236,23 +303,24 @@ export function buildRelayVectors() {
     redactCommands,
     includedTypes,
     deliverable,
-    // Daemon relay-session lifecycle (BRA-095). Consumers implement this as a pure decision:
-    // given the persisted session id and what the server last said about it, what happens next?
-    // `response`: "ok" (session answers) | "404" (unknown/expired: server restart or eviction) |
-    // "auth" (401/403 after the transparent refresh) | "transient" (408/429/5xx/network).
-    // `action`: "register" (mint a new session and persist its id) | "reuse" (keep the stored id,
-    // never register) | "retry" (keep the stored id, back off, ask again; never register).
+    // DEFINITION (not code): the daemon relay-session decision table (BRA-095). Consumers implement it as a
+    // pure function: given the persisted session id and what the server last said about it, what next?
+    // `response`: null (not asked yet) | "ok" (session answers) | "404" (unknown/expired: server restart,
+    // eviction, or the session ended) | "auth" (401/403 after the transparent refresh) | "transient"
+    // (408/429/5xx/network). `action`: "register" (mint a new session and persist its id) | "reuse" (keep the
+    // stored id, never register) | "retry" (keep the stored id, back off, ask again; never register).
+    // A failed registration attempt itself retries with the existing 30 s → ×2 → 300 s backoff; it is not
+    // part of this table.
     daemonSession: [
       { name: "nothing stored: register", stored: null, response: null, action: "register" },
-      { name: "stored session answers: reuse it, no new registration", stored: "sess_a", response: "ok", action: "reuse" },
-      { name: "stored session is gone (404): register once and persist the new id", stored: "sess_a", response: "404", action: "register" },
+      { name: "stored session not asked yet: reuse it optimistically, no new registration", stored: "sess_a", response: null, action: "reuse" },
+      { name: "stored session answers: reuse it", stored: "sess_a", response: "ok", action: "reuse" },
+      { name: "stored session is gone (404): register and persist the new id", stored: "sess_a", response: "404", action: "register" },
       { name: "auth failure keeps the stored session (not a session problem)", stored: "sess_a", response: "auth", action: "retry" },
       { name: "transient failure keeps the stored session and backs off", stored: "sess_a", response: "transient", action: "retry" },
-      { name: "nothing stored and the server is down: still register (the attempt itself retries with backoff)", stored: null, response: "transient", action: "register" },
     ],
   };
-  const digest = createHash("sha256").update(JSON.stringify(body)).digest("hex");
-  return { format: VECTOR_FORMAT, digest, ...body };
+  return { format: VECTOR_FORMAT, ...body };
 }
 
 export type RelayVectors = ReturnType<typeof buildRelayVectors>;

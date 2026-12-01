@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildRelayVectors, type RelayVectors } from "../contract-vectors";
+import { buildRelayVectors, expectSame, parseCase, type RelayVectors } from "../contract-vectors";
 import {
   ControlCommandSchema,
   SessionEventInputSchema,
@@ -23,21 +23,27 @@ import { redactClient } from "../redact-client";
 import { RUN_STATUSES } from "../run-status";
 
 const FILE = join(__dirname, "../../vectors/relay-contract.json");
+const SUM = `${FILE}.sha256`;
 const serialize = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
+const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
-if (process.env.UPDATE_VECTORS === "1") writeFileSync(FILE, serialize(buildRelayVectors()));
-
-const committed: RelayVectors = existsSync(FILE) ? JSON.parse(readFileSync(FILE, "utf8")) : (undefined as never);
+// Regenerate on purpose only: never in CI (a rewrite there would turn the equality test below into a no-op).
+if (process.env.UPDATE_VECTORS === "1" && !process.env.CI) {
+  const text = serialize(buildRelayVectors());
+  writeFileSync(FILE, text);
+  writeFileSync(SUM, `${sha256(text)}  relay-contract.json\n`);
+}
+if (!existsSync(FILE)) throw new Error(`${FILE} is missing: run \`UPDATE_VECTORS=1 pnpm --filter @braavo/core test\` and commit it`);
+const committed: RelayVectors = JSON.parse(readFileSync(FILE, "utf8"));
 
 describe("relay contract vectors: file is the single source's output", () => {
   it("committed file equals the generated vectors (run UPDATE_VECTORS=1 to regenerate after a contract change)", () => {
     expect(committed).toEqual(JSON.parse(JSON.stringify(buildRelayVectors())));
   });
 
-  it("digest covers every section, so a copy edited by hand is detectable", () => {
-    const { format, digest, ...body } = committed;
-    expect(format).toBe(1);
-    expect(createHash("sha256").update(JSON.stringify(body)).digest("hex")).toBe(digest);
+  it("sidecar sha256 matches the exact file bytes, so a stale or hand-edited copy in another repo is detectable", () => {
+    expect(committed.format).toBe(1);
+    expect(readFileSync(SUM, "utf8")).toBe(`${sha256(readFileSync(FILE))}  relay-contract.json\n`);
   });
 
   it("RUN_STATUSES has the 7 values (mobile's 5-value copy was the drift)", () => {
@@ -94,7 +100,9 @@ describe("relay contract vectors: consumer replay (what every client test does)"
     });
   });
 
-  it("the generator refuses a case whose hand-written expectation disagrees with the schema", () => {
-    expect(SessionRegistrationSchema.safeParse({ surface: "web" }).success).toBe(false);
+  it("the generator refuses a case whose hand-written expectation disagrees with the implementation", () => {
+    expect(() => parseCase(SessionRegistrationSchema, "wrong expectation", { surface: "web" }, "valid")).toThrow(/expected valid/);
+    expect(() => parseCase(SessionRegistrationSchema, "wrong want", { surface: "cli", label: " a " }, "valid", { surface: "cli", label: " a " })).toThrow(/hand-written expectation/);
+    expect(() => expectSame("x", redact("plain"), "other")).toThrow(/hand-written expectation/);
   });
 });
