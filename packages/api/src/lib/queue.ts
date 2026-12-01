@@ -57,9 +57,19 @@ const activeWorkers: Worker<any>[] = [];
  * check re-queues them (maxStalledCount); recovery can therefore take up to
  * lockDuration after a deploy, but no job is lost.
  */
-export async function closeWorkers(timeoutMs = 25_000): Promise<void> {
-  const workers = activeWorkers.splice(0);
-  if (workers.length === 0) return;
+export function closeWorkers(timeoutMs = 25_000): Promise<void> {
+  // Concurrent/repeated callers (two signals, API + worker hooks) share ONE
+  // drain, so a second call cannot return early while the first is draining.
+  if (!draining) {
+    const workers = activeWorkers.splice(0);
+    draining = workers.length === 0 ? Promise.resolve() : drainWorkers(workers, timeoutMs);
+  }
+  return draining;
+}
+
+let draining: Promise<void> | undefined;
+
+async function drainWorkers(workers: Worker<any>[], timeoutMs: number): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   const graceful = Promise.allSettled(workers.map((w) => w.close())).then(() => "done" as const);
   const timeout = new Promise<"timeout">((resolve) => {
@@ -128,5 +138,6 @@ export function createWorker<T>(
   });
 
   activeWorkers.push(worker);
+  draining = undefined; // a new worker re-arms the drain
   return worker;
 }
