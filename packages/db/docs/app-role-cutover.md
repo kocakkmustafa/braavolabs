@@ -45,8 +45,11 @@ never inherit the owner's rights), owner of nothing (no table, sequence, functio
 or database). Created and re-asserted by `packages/db/scripts/app-role-setup.sql`
 (owner-run, idempotent, no secret, role left `NOLOGIN`). Besides granting, it withdraws
 what must not be there: memberships in other roles, `TRUNCATE`/`REFERENCES`/`TRIGGER` and
-sequence `UPDATE`, and `CREATE` on the database and schema. It does not reset role-level
-settings (reported by `app_role_guc_settings`) and does not touch `PUBLIC`. The
+sequence `UPDATE` (also from the default privileges), and `CREATE` on the database and
+schema. It does not reset role-level settings (reported by `app_role_guc_settings`), does
+not touch `PUBLIC`, and cannot remove a membership that another grantor gave (PostgreSQL
+16 and later: it shows up as `app_role_memberships` above 0). The scripts were exercised
+on PostgreSQL 18.6 only; the production image is PostgreSQL 16 (not run there). The
 `rls_phase2_fail_closed_switch` migration creates the same `NOLOGIN` role and grants, so
 running both in either order is harmless.
 
@@ -190,10 +193,12 @@ read-out and is **not verified**), and the `rls_force` migration moves
 Preconditions: BRA-123 backup in place and BRA-007 restore rehearsal evidence; a quiet
 window; the previous `RUNTIME_DATABASE_URL` state (unset) recorded.
 
-1. **Role (owner, once).** Run `app-role-setup.sql` as the owner, then
-   `\password aicos_app` (founder, interactive), then `ALTER ROLE aicos_app LOGIN;`.
-   Run `app-role-verify.sql`: §7 "after the role exists" values; if the schema `CREATE`
-   rows are `true`, resolve them first (§3).
+1. **Role (owner, once).** Run `app-role-setup.sql` as the owner. Run
+   `app-role-verify.sql` **now, while the role is still `NOLOGIN`**: the §7 column "after
+   the role exists" (`app_role_login=false`); if the schema `CREATE` rows are `true`,
+   resolve them first (§3). Then `\password aicos_app` (founder, interactive) and
+   `ALTER ROLE aicos_app LOGIN;`, and run the verify script again: the only value that
+   changes is `app_role_login=true`.
 2. **Disposable rehearsal (before production).** Against a throwaway PostgreSQL 16 with all
    migrations: create the role with the script, point the API integration tests
    (`F02_DATABASE_URL`, `cross-tenant.test.ts`) at the role and run them. Not done: no
@@ -225,8 +230,9 @@ separate steps with their own rollbacks (`docs/rls-phase2.md`).
   --no-acl` of one database: roles, grants and default privileges are not in it, and the
   restored objects belong to the restoring role. After a restore the role may be missing or
   grantless: re-run `app-role-setup.sql` as the restoring owner, set the password again
-  (`\password`, then `LOGIN`), and verify. The restore runbook says so for grants already
-  (`docs/runbooks/backup-restore.md`, section 3); add this script there.
+  (`\password`, then `LOGIN`), and verify. The restore runbook on `main`
+  (`docs/runbooks/backup-restore.md`, section 3, merged with #292; not in this branch's
+  tree, which predates it) already says that grants are not restored; add this script there.
 - **Not verified:** that `pg_hba` lets `aicos_app` connect from the docker network (the
   same rule as the owner is assumed); the real API as `aicos_app` (§8 step 2); how Prisma
   logs `42501`.

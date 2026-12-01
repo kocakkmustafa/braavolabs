@@ -9,8 +9,12 @@
 --   ALTER ROLE aicos_app LOGIN;    -- only after the password is set
 --
 -- Rollback of the LOGIN step (keeps the role, grants and data):  ALTER ROLE aicos_app NOLOGIN;
--- Nothing here drops or deletes anything. It does not touch row-level security; the policies
--- come from the RLS migrations. Re-running is a no-op apart from re-asserting the grants.
+-- Nothing here drops a table, role or row. It does not touch row-level security; the policies
+-- come from the RLS migrations. Re-running gives the same end state. It does REVOKE what the
+-- runtime role must not hold (memberships in other roles, TRUNCATE/REFERENCES/TRIGGER, sequence
+-- UPDATE, CREATE); app-role-verify.sql reports anything that remains (a membership granted by
+-- another grantor cannot be revoked by the owner on PostgreSQL 16 and later, and shows up as
+-- app_role_memberships > 0).
 --
 -- The grants mirror the `rls_phase2_fail_closed_switch` migration (which does the same for a
 -- database where it has been applied), so running both in either order is harmless.
@@ -76,6 +80,8 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO aicos_app;
 -- Tables and sequences created by later migrations (run by this owner) are covered.
 -- (Default privileges are per creating role: this runs as the owner, which the guard above
 -- requires to own every public table.)
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLES FROM aicos_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE UPDATE ON SEQUENCES FROM aicos_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO aicos_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO aicos_app;
 

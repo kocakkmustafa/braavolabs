@@ -81,12 +81,14 @@ UNION ALL SELECT 'app_role_sequences_update=' || CASE WHEN EXISTS (SELECT 1 FROM
 -- an entry granting the runtime role DML on tables, and USAGE+SELECT on sequences, in schema public.
 UNION ALL SELECT 'app_role_default_acl_tables=' || (SELECT count(*) > 0 FROM pg_default_acl a
     WHERE a.defaclnamespace = 'public'::regnamespace AND a.defaclobjtype = 'r' AND a.defaclrole = (SELECT oid FROM owner_of_tables)
-      AND (SELECT count(DISTINCT x.privilege_type) FILTER (WHERE x.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))
-             FROM aclexplode(a.defaclacl) x JOIN pg_roles g ON g.oid = x.grantee WHERE g.rolname = 'aicos_app') = 4)::text
+      AND (SELECT count(DISTINCT x.privilege_type) FILTER (WHERE x.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')) = 4
+                  AND count(DISTINCT x.privilege_type) = 4   -- exactly those four, nothing extra (e.g. TRUNCATE)
+             FROM aclexplode(a.defaclacl) x JOIN pg_roles g ON g.oid = x.grantee WHERE g.rolname = 'aicos_app'))::text
 UNION ALL SELECT 'app_role_default_acl_sequences=' || (SELECT count(*) > 0 FROM pg_default_acl a
     WHERE a.defaclnamespace = 'public'::regnamespace AND a.defaclobjtype = 'S' AND a.defaclrole = (SELECT oid FROM owner_of_tables)
-      AND (SELECT count(DISTINCT x.privilege_type) FILTER (WHERE x.privilege_type IN ('USAGE', 'SELECT'))
-             FROM aclexplode(a.defaclacl) x JOIN pg_roles g ON g.oid = x.grantee WHERE g.rolname = 'aicos_app') = 2)::text
+      AND (SELECT count(DISTINCT x.privilege_type) FILTER (WHERE x.privilege_type IN ('USAGE', 'SELECT')) = 2
+                  AND count(DISTINCT x.privilege_type) = 2   -- exactly those two, nothing extra (e.g. UPDATE)
+             FROM aclexplode(a.defaclacl) x JOIN pg_roles g ON g.oid = x.grantee WHERE g.rolname = 'aicos_app'))::text
 -- Row-level security overview (what the role is subject to); independent of the role.
 UNION ALL SELECT 'tables_total='       || count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
 UNION ALL SELECT 'tables_rls_enabled=' || count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relrowsecurity
