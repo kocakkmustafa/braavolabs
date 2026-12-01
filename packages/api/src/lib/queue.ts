@@ -50,9 +50,12 @@ const activeWorkers: Worker<any>[] = [];
 
 /**
  * Graceful shutdown: stop taking new jobs and wait for in-flight jobs to
- * finish (BullMQ Worker.close() without force). If they do not finish within
- * timeoutMs, force-close; the interrupted jobs' locks then expire and the
- * stalled-job check re-queues them (maxStalledCount) instead of losing them.
+ * finish (BullMQ Worker.close()). If they do not finish within timeoutMs we
+ * stop waiting and return so the caller can exit. A second close(true) would
+ * be a no-op (BullMQ returns the pending `closing` promise), so none is made:
+ * the interrupted jobs' locks simply expire (lockDuration) and the stalled-job
+ * check re-queues them (maxStalledCount); recovery can therefore take up to
+ * lockDuration after a deploy, but no job is lost.
  */
 export async function closeWorkers(timeoutMs = 25_000): Promise<void> {
   const workers = activeWorkers.splice(0);
@@ -66,8 +69,7 @@ export async function closeWorkers(timeoutMs = 25_000): Promise<void> {
   const outcome = await Promise.race([graceful, timeout]);
   if (timer) clearTimeout(timer);
   if (outcome === "timeout") {
-    logger.warn({ timeoutMs }, "Workers did not drain in time — force closing");
-    await Promise.allSettled(workers.map((w) => w.close(true)));
+    logger.warn({ timeoutMs }, "Workers did not drain in time — abandoning in-flight jobs to stall recovery");
   }
 }
 

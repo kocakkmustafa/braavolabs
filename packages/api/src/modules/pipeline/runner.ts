@@ -716,9 +716,10 @@ export function initPipelineRunner(): void {
  * Entry for a dedicated worker process (no HTTP server). Starts both workers
  * regardless of RUN_WORKER_ENABLED and drains them on SIGTERM/SIGINT so an
  * in-flight run is finished (or re-queued by BullMQ's stall check), not lost.
- * Returns the shutdown function for callers/tests.
+ * afterDrain (e.g. telemetry flush) runs once the workers have drained or the
+ * drain timed out. Returns the shutdown function for callers/tests.
  */
-export function runStandaloneWorker(): () => Promise<void> {
+export function runStandaloneWorker(afterDrain?: () => Promise<void>): () => Promise<void> {
   createWorker<RunJobData>("pipeline-runs", processRunTracked, {
     concurrency: resolveRunWorkerConcurrency(),
   });
@@ -726,6 +727,7 @@ export function runStandaloneWorker(): () => Promise<void> {
   const shutdown = async () => {
     logger.info("Worker shutting down — draining in-flight jobs");
     await closeWorkers();
+    if (afterDrain) await afterDrain().catch(() => undefined);
   };
   const onSignal = () => {
     void shutdown().finally(() => process.exit(0));

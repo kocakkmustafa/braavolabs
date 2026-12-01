@@ -77,15 +77,19 @@ describe("closeWorkers", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("force-closes when in-flight jobs do not drain within the timeout", async () => {
+  it("stops waiting after the timeout when in-flight jobs never drain (no second close)", async () => {
     const calls: Array<boolean | undefined> = [];
+    // Like BullMQ: close() memoizes `closing`, so a graceful close that never
+    // settles also makes close(true) hang. closeWorkers must not depend on it.
     h.closeImpl = (force) => {
       calls.push(force);
-      return force ? Promise.resolve() : new Promise<void>(() => {}); // graceful never settles
+      return new Promise<void>(() => {});
     };
     const { createWorker, closeWorkers } = await import("../queue");
     createWorker("slow", async () => {});
+    const started = Date.now();
     await closeWorkers(20);
-    expect(calls).toContain(true);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(calls.every((f) => f === undefined)).toBe(true);
   });
 });
