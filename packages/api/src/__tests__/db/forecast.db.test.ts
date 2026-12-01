@@ -41,7 +41,14 @@ const MAIN_RUNS: SeedRun[] = [
     steps: [{ micro: 900_000, tools: ["beta", "beta", "beta"] }, { micro: null, tools: ["alpha"] }, { micro: 100_000, tools: [] }] },
   { at: "2026-12-15T10:29:00.000Z", micro: 1_111_111,
     steps: [{ micro: 450_000, tools: ["delta", "alpha"] }] },
-  { at: "2026-12-31T23:59:59.999Z", micro: 2_500_000 },                   // later in the month: counted (no upper "now" bound)
+  // Tool-call rows sit on BOTH month boundaries too: the tool query has its own created_at filter.
+  { at: "2026-11-30T23:59:59.999Z", micro: 0, steps: [{ micro: 40_000_000, tools: ["before-month"] }] }, // excluded
+  { at: "2027-01-01T00:00:00.000Z", micro: 0, steps: [{ micro: 40_000_000, tools: ["after-month"] }] },  // excluded (end exclusive)
+  { at: "2026-12-12T12:00:00.000Z", micro: 0, steps: [{ micro: 1_500_000, tools: ["tie_b", "tie_a"] }] }, // 750000 each: a tie inside the top 3, broken by name
+  { at: "2026-12-12T13:00:00.000Z", micro: 0, steps: [{ micro: 1_000_000, tools: ["third-a", "third-b", "third-c"] }] }, // 333333.33 each: uneven division
+  // 2026-12-31 is later in the month. It is counted by the 7-day window because the window has no
+  // "now" upper bound (as written; a future `now` bound would turn this row, and the test, red on purpose).
+  { at: "2026-12-31T23:59:59.999Z", micro: 2_500_000 },
   { at: "2027-01-01T00:00:00.000Z", micro: 8_000_000 },                    // next period start is exclusive
 ];
 // Another tenant with big numbers: any scoping mistake shows up immediately.
@@ -101,15 +108,16 @@ d("spend forecast against real PostgreSQL (BRA-177)", () => {
   let main: Seed;
   let other: Seed;
   let empty: Seed;
+  const created: string[] = []; // tenant ids, pushed as soon as they exist: cleanup survives a half-finished beforeAll
   let computeSpendForecast: typeof import("../../modules/billing/forecast").computeSpendForecast;
   let runWithTenant: typeof import("../../lib/tenant-context").runWithTenant;
 
   beforeAll(async () => {
     db = makeClient();
     await db.$connect();
-    main = await seedTenant(db, "fc-main");
-    other = await seedTenant(db, "fc-other");
-    empty = await seedTenant(db, "fc-empty");
+    main = await seedTenant(db, "fc-main"); created.push(main.tenantId);
+    other = await seedTenant(db, "fc-other"); created.push(other.tenantId);
+    empty = await seedTenant(db, "fc-empty"); created.push(empty.tenantId);
     await seedRuns(db, main, MAIN_RUNS);
     await seedRuns(db, other, OTHER_RUNS);
     ({ computeSpendForecast } = await import("../../modules/billing/forecast"));
@@ -117,7 +125,7 @@ d("spend forecast against real PostgreSQL (BRA-177)", () => {
   });
   afterEach(() => { vi.useRealTimers(); });
   afterAll(async () => {
-    await dropTenants(db, [main.tenantId, other.tenantId, empty.tenantId]);
+    await dropTenants(db, created);
     await db.$disconnect();
   });
 
@@ -132,7 +140,7 @@ d("spend forecast against real PostgreSQL (BRA-177)", () => {
     const ref = reference(MAIN_RUNS);
     const f = await forecastFor(main.tenantId);
     expect(Math.round(f.currentSpendUsd * 1e6)).toBe(ref.month);
-    const windowDays = Math.max(1, Math.ceil((NOW.getTime() - WINDOW_START) / 86_400_000));
+    const windowDays = 7; // now is the 15th, so the window is the full 7 days (not clamped to the period start)
     expect(f.dailyAverageUsd).toBeCloseTo(ref.window / 1e6 / windowDays, 9);
     expect(f.projectedMonthEndUsd).toBeCloseTo(ref.month / 1e6 + (ref.window / 1e6 / windowDays) * f.daysRemaining, 9);
     expect(f.periodStart.toISOString()).toBe("2026-12-01T00:00:00.000Z");
@@ -177,19 +185,39 @@ d("spend forecast against real PostgreSQL (BRA-177)", () => {
     expect(Math.round(o.currentSpendUsd * 1e6)).toBe(50_000_000);
   });
 
-  it("the timestamp bounds do not depend on the session time zone", async () => {
-    // Same cast the forecast uses ($1::timestamp from ISO text) under two very different zones.
-    const count = (zone: string) => db.$transaction(async (tx) => {
-      await tx.$executeRawUnsafe(`SET LOCAL TIME ZONE '${zone}'`);
-      const rows = await tx.$queryRaw<Array<{ n: number }>>`
-        SELECT count(*)::int AS n FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies co ON co.id = p.company_id
-         WHERE co.tenant_id = ${main.tenantId}
-           AND r.created_at >= ${"2026-12-01T00:00:00.000Z"}::timestamp AND r.created_at < ${"2027-01-01T00:00:00.000Z"}::timestamp`;
-      return rows[0]!.n;
-    });
-    const utc = await count("UTC");
-    expect(utc).toBe(MAIN_RUNS.filter((r) => Date.parse(r.at) >= MONTH_START && Date.parse(r.at) < MONTH_END).length);
-    expect(await count("Pacific/Kiritimati")).toBe(utc); // UTC+14
-    expect(await count("America/Los_Angeles")).toBe(utc);
+  it("the forecast itself gives the same numbers when the session time zone is far from UTC", async () => {
+    // Runs the PRODUCTION function on a fresh Prisma client whose connections start with another
+    // time zone (libpq `options`); the session zone is read back first so the test cannot pass
+    // vacuously if the option is ignored.
+    const base = new URL(process.env.DATABASE_URL!);
+    const baseline = await forecastFor(main.tenantId);
+    for (const zone of ["Pacific/Kiritimati", "America/Los_Angeles"]) {
+      const u = new URL(base.toString());
+      u.searchParams.set("options", `-c TimeZone=${zone}`);
+      vi.resetModules();
+      (globalThis as { basePrisma?: unknown }).basePrisma = undefined;
+      const savedUrl = process.env.DATABASE_URL;
+      process.env.DATABASE_URL = u.toString();
+      try {
+        const { prisma } = await import("../../lib/db");
+        // Raw queries are not wrapped by the tenant extension, so this reads the session setting directly.
+        const [{ TimeZone }] = await prisma.$queryRaw<Array<{ TimeZone: string }>>`SELECT current_setting('TimeZone') AS "TimeZone"`;
+        expect(TimeZone, "the session zone option must be in effect").toBe(zone);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(NOW);
+        const { computeSpendForecast: compute } = await import("../../modules/billing/forecast");
+        const { runWithTenant: bind } = await import("../../lib/tenant-context");
+        const f = await bind(main.tenantId, () => compute(main.tenantId));
+        vi.useRealTimers();
+        expect(f.currentSpendUsd).toBe(baseline.currentSpendUsd);
+        expect(f.sparkline).toEqual(baseline.sparkline);
+        expect(f.topToolsByCost).toEqual(baseline.topToolsByCost);
+        await (prisma as unknown as { $disconnect: () => Promise<void> }).$disconnect?.();
+      } finally {
+        process.env.DATABASE_URL = savedUrl;
+        (globalThis as { basePrisma?: unknown }).basePrisma = undefined;
+        vi.resetModules();
+      }
+    }
   });
 });
