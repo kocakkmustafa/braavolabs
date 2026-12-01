@@ -17,9 +17,9 @@ name: Ops Read-Only Server Probe
 #                 container (session default_transaction_read_only=on, 5 s
 #                 statement_timeout, fixed query list, no writes). The public
 #                 log gets ONLY fixed-label counts/booleans: whether the API
-#                 container connects as the probe role (api_db_user_matches_probe_role
-#                 true|false|unavailable; runtime_db_user unset|same|different|
-#                 unavailable; compared on the server, names never printed), probe
+#                 container's DATABASE_URL user is the probe role
+#                 (api_db_user_matches_probe_role true|false|unavailable; compared
+#                 on the server, names never printed), probe
 #                 role superuser / bypassrls, app role exists / can login /
 #                 superuser / bypassrls, public table counts (total, owned by the connection
 #                 role, RLS enabled, RLS forced), NULL tenant counts for runs and
@@ -147,8 +147,11 @@ jobs:
           if test "$count" -gt 1; then echo "postgres container: ambiguous"; exit 0; fi
           if test "$count" -lt 1; then echo "postgres container: not found"; exit 0; fi
           # Does the API container connect as the same role this probe uses? Only
-          # true|false|unavailable and unset|same|different leave the server; the
-          # role names and URLs are compared on the server and never printed.
+          # true|false|unavailable leaves the server; role names and URLs are
+          # compared on the server and never printed. The effective value is the
+          # container's DATABASE_URL: compose substitutes RUNTIME_DATABASE_URL from
+          # the host .env into it and does not pass the override itself, so a
+          # separate RUNTIME_DATABASE_URL line would always read "unset" here.
           api_names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$')"
           api_count="$(printf '%s\n' "$api_names" | grep -c . || true)"
           if test "$api_count" -eq 1; then
@@ -161,19 +164,13 @@ jobs:
                 sub(/\r$/, ""); eq = index($0, "="); if (eq < 2) next
                 name = substr($0, 1, eq - 1); v = substr($0, eq + 1)
                 if (name == "DATABASE_URL") { has_db = 1; db_user = dbuser(v) }
-                else if (name == "RUNTIME_DATABASE_URL") { has_rt = 1; rt_empty = (v == ""); rt_user = dbuser(v) }
               }
               END {
-                if (NR == 0) { print "api_db_user_matches_probe_role=unavailable"; print "runtime_db_user=unavailable"; exit }
-                if (!has_db || db_user == "") print "api_db_user_matches_probe_role=unavailable"
+                if (NR == 0 || !has_db || db_user == "") print "api_db_user_matches_probe_role=unavailable"
                 else print "api_db_user_matches_probe_role=" (db_user == probe ? "true" : "false")
-                if (!has_rt || rt_empty) print "runtime_db_user=unset"
-                else if (rt_user == "") print "runtime_db_user=unavailable"
-                else print "runtime_db_user=" (rt_user == probe ? "same" : "different")
-              }'
+              }' 2>/dev/null
           else
             echo "api_db_user_matches_probe_role=unavailable"
-            echo "runtime_db_user=unavailable"
           fi
           sudo -n docker exec -i \
             -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000 -c idle_in_transaction_session_timeout=5000' \
@@ -195,14 +192,13 @@ jobs:
           commit;
           SQL
           REMOTE_RLS
-            labels="api_db_user_matches_probe_role runtime_db_user probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
+            labels="api_db_user_matches_probe_role probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
             : > "$probe_out"
             if grep -E -q '^postgres container: (ambiguous|not found)$' "$raw_out"; then
               grep -E '^postgres container: (ambiguous|not found)$' "$raw_out" >> "$probe_out"
             else
               for label in $labels; do
                 case "$label" in
-                  runtime_db_user) value_re='(unset|same|different|unavailable)' ;;
                   api_db_user_matches_probe_role) value_re='(true|false|unavailable)' ;;
                   *) value_re='(true|false|[0-9]+)' ;;
                 esac

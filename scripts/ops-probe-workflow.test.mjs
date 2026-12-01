@@ -273,48 +273,56 @@ test("rls-readout filter: no migration rows is 'unavailable', not 'nothing appli
 
 // ---- API role vs probe role (server-side comparison) ----
 function runApiRoleAwk(input) {
-  const m = workflow.match(/awk -v probe=aicos '([\s\S]*?)'\n\s+else\n\s+echo "api_db_user_matches_probe_role=unavailable"/);
+  const m = workflow.match(/awk -v probe=aicos '([\s\S]*?)' 2>\/dev\/null\n\s+else\n\s+echo "api_db_user_matches_probe_role=unavailable"/);
   assert.ok(m, "api role awk present");
   const r = spawnSync("awk", ["-v", "probe=aicos", m[1]], { input, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 }
-const ROLE_LINE = /^(api_db_user_matches_probe_role=(true|false|unavailable)|runtime_db_user=(unset|same|different|unavailable))$/;
+const MATCH = (v) => `api_db_user_matches_probe_role=${v}\n`;
+const ROLE_LINE = /^api_db_user_matches_probe_role=(true|false|unavailable)$/;
 
-test("api role comparison: default compose shape (owner role) matches, no runtime override", () => {
-  const out = runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod?schema=public\nNODE_ENV=production\n");
-  assert.equal(out, "api_db_user_matches_probe_role=true\nruntime_db_user=unset\n");
+test("api role comparison: default compose shape (probe/owner role) is true; another role is false", () => {
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod?schema=public\nNODE_ENV=production\n"), MATCH("true"));
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos_app:PW@postgres:5432/aicos_prod\n"), MATCH("false"));
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://AICOS:PW@postgres:5432/x\n"), MATCH("false")); // case-sensitive
 });
 
-test("api role comparison: runtime override with a different role", () => {
-  const url = "postgresql://aicos_app:PW@postgres:5432/aicos_prod";
-  const out = runApiRoleAwk(`DATABASE_URL=${url}\nRUNTIME_DATABASE_URL=${url}\n`);
-  assert.equal(out, "api_db_user_matches_probe_role=false\nruntime_db_user=different\n");
+test("api role comparison: password edge cases and CRLF never change the answer or leak", () => {
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:p@ss@postgres:5432/x\n"), MATCH("true")); // '@' in password
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos@postgres:5432/x\n"), MATCH("true")); // no password
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@postgres:5432/x\r\n"), MATCH("true")); // CRLF
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://other:PW@h/x\nDATABASE_URL=postgresql://aicos:PW@h/x\n"), MATCH("true")); // last wins, as in docker
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@postgres:5432/x"), MATCH("true")); // no trailing newline
 });
 
-test("api role comparison: runtime override naming the probe role is 'same'; empty override is unset", () => {
-  const url = "postgresql://aicos:PW@postgres:5432/aicos_prod";
-  assert.equal(runApiRoleAwk(`DATABASE_URL=${url}\nRUNTIME_DATABASE_URL=${url}\n`), "api_db_user_matches_probe_role=true\nruntime_db_user=same\n");
-  assert.equal(runApiRoleAwk(`DATABASE_URL=${url}\nRUNTIME_DATABASE_URL=\n`), "api_db_user_matches_probe_role=true\nruntime_db_user=unset\n");
+test("api role comparison: the container's RUNTIME_DATABASE_URL is deliberately ignored (compose does not pass it)", () => {
+  assert.equal(runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@h/x\nRUNTIME_DATABASE_URL=postgresql://aicos_app:PW@h/x\n"), MATCH("true"));
+  assert.doesNotMatch(workflow, /runtime_db_user/);
 });
 
 test("api role comparison: unparsable or missing values are unavailable; nothing but the fixed words ever prints", () => {
-  assert.equal(runApiRoleAwk(""), "api_db_user_matches_probe_role=unavailable\nruntime_db_user=unavailable\n");
-  assert.equal(runApiRoleAwk("NODE_ENV=production\n"), "api_db_user_matches_probe_role=unavailable\nruntime_db_user=unset\n");
-  const hostile = [
-    "DATABASE_URL=host=db password=PW user=aicos", "RUNTIME_DATABASE_URL=postgres://dbhost:5432/x",
-    "DATABASE_URL=postgres://u:p@h\nDATABASE_URL=:pw@h", "XDATABASE_URL=postgres://aicos:pw@h/x", "-----BEGIN PRIVATE KEY-----",
-  ].join("\n") + "\n";
-  const out = runApiRoleAwk(hostile);
+  assert.equal(runApiRoleAwk(""), MATCH("unavailable"));
+  assert.equal(runApiRoleAwk("NODE_ENV=production\n"), MATCH("unavailable"));
+  for (const bad of ["DATABASE_URL=host=db password=PW user=aicos", "DATABASE_URL=postgres://dbhost:5432/x", "DATABASE_URL=:pw@h",
+    "XDATABASE_URL=postgres://aicos:pw@h/x", "DATABASE_URL=postgres://aicos%40x:pw@h/x", "DATABASE_URL=postgres://aicos:p/w@h/x"]) {
+    assert.equal(runApiRoleAwk(bad + "\n"), MATCH("unavailable"), bad);
+  }
+  const out = runApiRoleAwk(["DATABASE_URL=host=db password=PW user=aicos", "-----BEGIN PRIVATE KEY-----", "DATABASE_URL=postgres://dbhost:5432/x"].join("\n") + "\n");
   for (const l of out.split("\n").filter(Boolean)) assert.match(l, ROLE_LINE, `unsafe line: ${l}`);
-  for (const bad of ["PW", "pw", "dbhost", "aicos", "PRIVATE"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+  for (const bad of ["PW", "dbhost", "aicos", "PRIVATE"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
 });
 
-test("api role lines pass the runner filter only with their own fixed words", () => {
-  const ok = runRlsFilter("api_db_user_matches_probe_role=true\nruntime_db_user=different\n", {});
-  assert.match(ok, /^api_db_user_matches_probe_role=true$/m);
-  assert.match(ok, /^runtime_db_user=different$/m);
-  const bad = runRlsFilter("api_db_user_matches_probe_role=same\nruntime_db_user=true\n", {});
-  assert.match(bad, /^api_db_user_matches_probe_role=unavailable$/m);
-  assert.match(bad, /^runtime_db_user=unavailable$/m);
+test("api role line passes the runner filter only with its own fixed words", () => {
+  assert.match(runRlsFilter("api_db_user_matches_probe_role=true\n", {}), /^api_db_user_matches_probe_role=true$/m);
+  assert.match(runRlsFilter("api_db_user_matches_probe_role=same\n", {}), /^api_db_user_matches_probe_role=unavailable$/m);
+  assert.match(runRlsFilter("api_db_user_matches_probe_role=aicos\n", {}), /^api_db_user_matches_probe_role=unavailable$/m);
+});
+
+test("api role block: awk stderr is discarded and only a single api container is inspected", () => {
+  const block = workflow.match(/api_names="[\s\S]*?\n\s+fi\n/)[0];
+  assert.match(block, /api_count/);
+  assert.match(block, /-eq 1/);
+  assert.match(block, /docker inspect[^\n]*2>\/dev\/null/);
+  assert.match(block, /' 2>\/dev\/null\n/);
 });
