@@ -13,7 +13,7 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
 | A dump loop in its own container: `pg_dump --no-owner --no-acl \| gzip`, then `gzip -t`, written as a `.part` file and renamed. Plain SQL, one database. | `ENV/compose.prod.yaml` `postgres-backup` |
 | One dump when the container starts, then one per loop of dump time plus 86400 s. A restart of the container resets the clock. | same, `sleep 86400` |
 | The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. So a deploy normally takes no dump, neither before nor after its migration. Exception: a release that changes the backup service's definition or environment recreates it, and its first dump then comes after that release's migration. The script's resume path does not start it at all. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
-| Local retention: the loop deletes files older than about 15 days (`-mtime +14`) from the named volume `postgres_backup_data`, i.e. from the same host as the database. This runs every loop **whether or not the dump succeeded**, so 15 days of silent dump failures leave no local file. The compose file sets no retention rule on the S3 side (a bucket lifecycle rule may exist; not knowable from the repository). | compose |
+| Local retention: files older than `BACKUP_RETENTION_DAYS` (default 14; `find -mtime`, so about 15 days) are removed from the named volume `postgres_backup_data`, i.e. from the same host as the database, but only **after a verified new dump**, and the newest `BACKUP_KEEP_MIN` (default 7) files are always kept. Before PR #290 (merge `f7321d1f`) the cleanup ran every loop whether or not the dump succeeded, so 15 days of silent dump failures left no local file; a server running a compose file from before that merge still behaves that way until the backup container is recreated by a release that carries it. The compose file sets no retention rule on the S3 side (a bucket lifecycle rule may exist; not knowable from the repository). | compose |
 | Off-site copy to S3 only when `BACKUP_S3_BUCKET` and `AWS_ACCESS_KEY_ID` are set (the secret key and a successful `aws-cli` install are needed too; a failed install or upload is only a log line, the local copy stays). Whether it is configured in production is not knowable from the repository (read it from the server: BRA-008). | compose |
 | A failed dump is logged (`ERROR: backup creation failed`) and the loop sleeps until the next day. Nothing alerts on it. | compose |
 | Integrity: the script sets `pipefail`, so a failing `pg_dump` fails the step, and `gzip -t` checks that the file is a valid gzip. Nothing checks that the SQL restores. (That `sh` in the alpine image honours `pipefail` was not verified.) | compose |
@@ -127,7 +127,11 @@ test) is not done and needs approval; its time boxes belong in section 2.
 
 - Pre-deploy dump (BRA-123): the dump that protects a release from its own migration.
 - Alert when a dump fails or is older than 26 h; today a failure is only a log line.
-- Keep the newest N dumps when dumps fail, instead of cleaning by age every loop.
+- Done in #290: cleanup only after a verified dump and the newest 7 dumps always kept
+  (effective once a release recreates the backup container).
+- Restoring a database with a pgvector HNSW index rebuilds that index; its time and
+  memory on the real data were never measured (the drill data has no vectors), and a
+  restore drill on the small production server must not rebuild it unmeasured.
 - Confirm on the server whether S3 off-site sync is configured and when the last
   object was written (read-only, BRA-008).
 - Restore test of an off-site object, and the real database size, for a real RTO.
