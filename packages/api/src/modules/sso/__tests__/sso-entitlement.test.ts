@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => ({ tenant: vi.fn(), tenantOrThrow: vi.fn(), events: vi.fn(), user: vi.fn(), createUser: vi.fn(), updateUser: vi.fn(), activity: vi.fn() }));
 const sso = vi.hoisted(() => ({ upsert: vi.fn(), build: vi.fn(), consume: vi.fn(), tokens: vi.fn(), exchange: vi.fn(), gate: vi.fn(), refuseLink: vi.fn() }));
 vi.mock("../../../lib/db", () => ({ prisma: {
@@ -13,6 +13,12 @@ vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_req: unknown, _re
 vi.mock("../../../middleware/system-scope", () => ({ systemScope: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("../../auth/auth.service", () => ({ issueTokenPair: sso.tokens, stashOAuthExchange: sso.exchange, issueSessionOrChallenge: sso.gate, refuseNewProviderLinkWhenMfaEnabled: sso.refuseLink }));
+const planOverride = vi.hoisted(() => ({ value: null as string | null }));
+vi.mock("../../billing/entitlement-ledger.service", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../billing/entitlement-ledger.service")>();
+  // BRA-181 tests need a paid tenant; every other test keeps the real ledger logic.
+  return { ...real, getEffectivePlan: (...args: Parameters<typeof real.getEffectivePlan>) => planOverride.value ? Promise.resolve(planOverride.value) : real.getEffectivePlan(...args) };
+});
 vi.mock("../sso.service", async (importOriginal) => ({
   ...await importOriginal<typeof import("../sso.service")>(),
   upsertOidcConnection: sso.upsert, buildAuthUrl: sso.build, consumeCallback: sso.consume,
@@ -59,11 +65,11 @@ describe("SSO consults current paid authority before effects", () => {
 });
 
 // BRA-181: the SSO callback goes through the shared second-factor gate.
-const active = { ...expired, id: "active", expiresAt: new Date("2099-01-01T00:00:00Z") };
 describe("SSO callback and the TOTP second factor (BRA-181)", () => {
+  afterEach(() => { planOverride.value = null; });
   const linkedUser = { id: "user-A", tenantId: "tenant-A", oidcSubject: "local-subject", email: "user@example.invalid", name: "Local user", role: "MEMBER" };
   beforeEach(() => {
-    db.events.mockResolvedValue([active]);
+    planOverride.value = "BUSINESS";
     sso.refuseLink.mockResolvedValue(undefined);
     sso.gate.mockResolvedValue({ mfaRequired: true, mfaToken: "opaque-challenge-value-123", methods: ["totp", "recovery_code"] });
   });
