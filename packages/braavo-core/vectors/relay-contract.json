@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "229b896ff843d0506dabfc4e94d015b36e30721c24b7027673eeac60f0ff6d1a",
+  "digest": "f7181196e242d91f616bf46391d363e3540bae130ac6bde80d73832d9591a4a4",
   "constants": {
     "surfaces": [
       "desktop",
@@ -792,52 +792,74 @@
     {
       "name": "plain text is untouched",
       "input": "nothing secret here",
-      "output": "nothing secret here"
+      "server": "nothing secret here",
+      "client": "nothing secret here"
     },
     {
       "name": "sk- provider key",
       "input": "key sk-FAKEVECTOR1234567890 end",
-      "output": "key «redacted» end"
+      "server": "key «redacted» end",
+      "client": "key «redacted» end"
     },
     {
       "name": "Bearer token (case-insensitive)",
       "input": "Authorization: Bearer fakevector.token-value_123",
-      "output": "Authorization: «redacted»"
+      "server": "Authorization: «redacted»",
+      "client": "Authorization: «redacted»"
     },
     {
       "name": "bearer lowercase",
       "input": "authorization: bearer fakevector.token-value_123",
-      "output": "authorization: «redacted»"
+      "server": "authorization: «redacted»",
+      "client": "authorization: «redacted»"
     },
     {
       "name": "long opaque token",
       "input": "token=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa done",
-      "output": "token=«redacted» done"
+      "server": "token=«redacted» done",
+      "client": "«redacted» done"
     },
     {
       "name": "31 char run is below the opaque threshold",
       "input": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "output": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      "server": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "client": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     },
     {
       "name": "32 char run is redacted",
       "input": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "output": "«redacted»"
-    },
-    {
-      "name": "opaque run between slashes",
-      "input": "/cccccccccccccccccccccccccccccccccccccccc/",
-      "output": "/«redacted»/"
+      "server": "«redacted»",
+      "client": "«redacted»"
     },
     {
       "name": "several secrets in one string",
       "input": "sk-FAKEVECTOR1234567890 Bearer fakevector.token-value_123 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "output": "«redacted» «redacted» «redacted»"
+      "server": "«redacted» «redacted» «redacted»",
+      "client": "«redacted» «redacted» «redacted»"
     },
     {
       "name": "unicode text is preserved",
       "input": "Türkçe ığüşöç — 日本語",
-      "output": "Türkçe ığüşöç — 日本語"
+      "server": "Türkçe ığüşöç — 日本語",
+      "client": "Türkçe ığüşöç — 日本語"
+    },
+    {
+      "name": "PROFILES DIFFER: standard base64 secret (client redacts, server lets the short segments through)",
+      "input": "key=Zm9vYmFy+Zm9vYmFy/Zm9vYmFyZm9vYmFyZm9vYmFy== end",
+      "server": "key=Zm9vYmFy+Zm9vYmFy/Zm9vYmFyZm9vYmFyZm9vYmFy== end",
+      "client": "«redacted» end"
+    },
+    {
+      "name": "PROFILES DIFFER: 40-char run between slashes",
+      "input": "/cccccccccccccccccccccccccccccccccccccccc/",
+      "server": "/«redacted»/",
+      "client": "«redacted»"
+    },
+    {
+      "name": "PROFILES DIFFER: long path without spaces (client redacts, server keeps it readable)",
+      "input": "cwd=/Users/example/Developer/project-name/src/index.ts",
+      "server": "cwd=/Users/example/Developer/project-name/src/index.ts",
+      "client": "«redacted»"
     }
   ],
   "redactStructured": [

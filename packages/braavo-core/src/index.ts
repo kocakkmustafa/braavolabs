@@ -7,3 +7,4 @@ export * from "./templates";
 export * from "./sandbox-policy";
 export * as metadataSync from "./metadata-sync";
 export * from "./run-status";
+export * from "./redact-client";

@@ -15,4 +15,8 @@
 - Sections: `constants` · `registration` · `sessionEvents` · `commands` · `redactText` ·
   `redactStructured` · `redactEvents` · `redactCommands` · `includedTypes` · `deliverable` ·
   `daemonSession` (relay session reuse and re-registration after a 404, BRA-095).
+- **Two redaction profiles** (`redactText[].server` / `.client`): the relay `redact()` (API, this package) and
+  the send-side `redactClient()` (CLI, desktop), which also folds `+ / =` into the opaque run. Cases named
+  `PROFILES DIFFER` show where they diverge on purpose; whether to unify is a pending product decision.
+- **Server-only sections** (clients need not implement them): `includedTypes`, `deliverable`.
 - Secret-shaped strings inside are fabricated test fixtures, not credentials.

@@ -41,7 +41,8 @@ describe("API relay protocol replays the shared contract vectors", () => {
   it("session events", () => replay(SessionEventInputSchema, v.sessionEvents));
   it("commands", () => replay(ControlCommandSchema, v.commands));
   it("redaction", () => {
-    for (const c of v.redactText) expect(redact(c.input), c.name).toBe(c.output);
+    // The API is the `server` profile; clients replay the `client` profile (stricter base64-aware run).
+    for (const c of v.redactText) expect(redact(c.input), c.name).toBe(c.server);
     for (const c of v.redactStructured) expect(redactStructuredId(c.input), c.name).toBe(c.output);
     for (const c of v.redactEvents) expect(json(redactSessionEventInput(SessionEventInputSchema.parse(c.input))), c.name).toEqual(c.output);
     for (const c of v.redactCommands) expect(json(redactControlCommand(ControlCommandSchema.parse(c.input))), c.name).toEqual(c.output);

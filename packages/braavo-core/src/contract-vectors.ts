@@ -34,6 +34,7 @@ import {
   redactSessionEventInput,
   redactStructuredId,
 } from "./relay-protocol";
+import { redactClient } from "./redact-client";
 import { RUN_STATUSES } from "./run-status";
 
 export const VECTOR_FORMAT = 1;
@@ -42,6 +43,8 @@ type Expect = "valid" | "invalid";
 export interface ParseCase { name: string; input: unknown; expect: Expect; output?: unknown }
 export interface RedactionCase { name: string; input: unknown; output: unknown }
 export interface TextCase { name: string; input: string; output: string }
+/** `server`: relay `redact()`; `client`: CLI/desktop send-side `redactClient()` (stricter base64-aware opaque run). */
+export interface RedactProfileCase { name: string; input: string; server: string; client: string }
 export interface IncludeCase { name: string; input: unknown; output: string[] }
 export interface DeliverCase { name: string; eventType: string; included: string[]; output: boolean }
 
@@ -138,7 +141,7 @@ export function buildRelayVectors() {
     parseCase(ControlCommandSchema, "unknown command", { type: "restart" }, "invalid"),
   ];
 
-  const redactText: TextCase[] = [
+  const redactText: RedactProfileCase[] = [
     ["plain text is untouched", "nothing secret here"],
     ["sk- provider key", `key ${FAKE_SK} end`],
     ["Bearer token (case-insensitive)", `Authorization: ${FAKE_BEARER}`],
@@ -146,10 +149,13 @@ export function buildRelayVectors() {
     ["long opaque token", `token=${FAKE_OPAQUE} done`],
     ["31 char run is below the opaque threshold", x("b", 31)],
     ["32 char run is redacted", x("b", 32)],
-    ["opaque run between slashes", `/${x("c", 40)}/`],
     ["several secrets in one string", `${FAKE_SK} ${FAKE_BEARER} ${FAKE_OPAQUE}`],
     ["unicode text is preserved", "Türkçe ığüşöç — 日本語"],
-  ].map(([name, input]) => ({ name, input, output: redact(input) }));
+    // The two profiles legitimately differ below: the client also folds `+ / =` into an opaque run.
+    ["PROFILES DIFFER: standard base64 secret (client redacts, server lets the short segments through)", "key=Zm9vYmFy+Zm9vYmFy/Zm9vYmFyZm9vYmFyZm9vYmFy== end"],
+    ["PROFILES DIFFER: 40-char run between slashes", `/${x("c", 40)}/`],
+    ["PROFILES DIFFER: long path without spaces (client redacts, server keeps it readable)", "cwd=/Users/example/Developer/project-name/src/index.ts"],
+  ].map(([name, input]) => ({ name, input, server: redact(input), client: redactClient(input) }));
 
   const redactStructured: TextCase[] = [
     ["uuid survives (36 chars)", UUID],

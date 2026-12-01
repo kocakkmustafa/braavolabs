@@ -19,6 +19,7 @@ import {
   redactSessionEventInput,
   redactStructuredId,
 } from "../relay-protocol";
+import { redactClient } from "../redact-client";
 import { RUN_STATUSES } from "../run-status";
 
 const FILE = join(__dirname, "../../vectors/relay-contract.json");
@@ -63,7 +64,10 @@ describe("relay contract vectors: consumer replay (what every client test does)"
   it("commands", () => replayParse(ControlCommandSchema, committed.commands));
 
   it("redact / redactStructuredId", () => {
-    for (const c of committed.redactText) expect(redact(c.input), c.name).toBe(c.output);
+    for (const c of committed.redactText) {
+      expect(redact(c.input), c.name).toBe(c.server);
+      expect(redactClient(c.input), c.name).toBe(c.client);
+    }
     for (const c of committed.redactStructured) expect(redactStructuredId(c.input), c.name).toBe(c.output);
   });
 
