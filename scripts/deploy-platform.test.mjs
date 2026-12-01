@@ -17,6 +17,7 @@ const AUTHORITATIVE_PREVIOUS_RELEASE = "fd2b3c3ad7795f20a1cf93d3506c72cbf3a5424b
 const REAL_MIGRATION_CANDIDATE = "1a8e966c8739d05a917d90941c19ce18398f714e";
 const API = "ghcr.io/kocakkmustafa/braavolabs/api@sha256:" + "a".repeat(64);
 const UI = "ghcr.io/kocakkmustafa/braavolabs/ui@sha256:" + "b".repeat(64);
+const SIDECAR = "ghcr.io/example/sidecar:1@sha256:" + "e".repeat(64);
 const PREVIOUS_API = "ghcr.io/kocakkmustafa/braavolabs/api@sha256:" + "c".repeat(64);
 const PREVIOUS_UI = "ghcr.io/kocakkmustafa/braavolabs/ui@sha256:" + "d".repeat(64);
 const KEY_A = "AAAAC3NzaC1lZDI1NTE5AAAAIEtleUFTeXN0aGV0aWNLZXlB"; // gitleaks:allow — synthetic public key fixture
@@ -102,6 +103,7 @@ function remoteEnvironment(h, overrides = {}) {
     UI_IMAGE_REF: UI,
     PREVIOUS_API_REF: PREVIOUS_API,
     PREVIOUS_UI_REF: PREVIOUS_UI,
+    FAKE_SIDECAR_IMAGE: SIDECAR,
     HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", NO_PROXY: "*", no_proxy: "*",
     ...overrides,
   };
@@ -424,7 +426,21 @@ case "$*" in
   *'NetworkSettings.Networks'*)
     value=present; [ "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" = network-mismatch ] && value=''
     identity_value "$value" FAKE_COMPOSE_NETWORK; exit 0 ;;
-  *'pull '*) [ "${'${PAUSE_AT:-}'}" = pull ] && sleep 30; [ "${'${FAIL_PRIMITIVE:-}'}" = pull ] && exit 1; exit 0 ;;
+  *'config --images'*)
+    if [ "${'${FAKE_COMPOSE_IMAGES+x}'}" = x ]; then printf '%b' "$FAKE_COMPOSE_IMAGES"; exit "${'${FAKE_COMPOSE_IMAGES_EXIT:-0}'}"; fi
+    printf '%s\\n%s\\n%s\\n' "$API_IMAGE_REF" "$UI_IMAGE_REF" "$FAKE_SIDECAR_IMAGE"; exit 0 ;;
+  *'pull '*)
+    [ "${'${PAUSE_AT:-}'}" = pull ] && sleep 30
+    [ "${'${FAIL_PRIMITIVE:-}'}" = pull ] && exit 1
+    if [ "$container" = "$FAKE_SIDECAR_IMAGE" ]; then
+      [ "${'${FAIL_PRIMITIVE:-}'}" = prepull ] && exit 1
+      printf '%s\\n' "$container" >> "$FAKE_STATE_ROOT/pulled-sidecar"
+    fi
+    exit 0 ;;
+  *'image inspect'*sidecar*)
+    # present only when already on the host (FAKE_SIDECAR_PRESENT=1) or pulled during this run
+    if [ "${'${FAKE_SIDECAR_PRESENT:-0}'}" = 1 ] || [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ]; then printf '%s\\n' "$container"; exit 0; fi
+    exit 1 ;;
   *'image inspect'*"$API_IMAGE_REF"*) printf '%s\\n' "$API_IMAGE_REF"; exit 0 ;;
   *'image inspect'*"$UI_IMAGE_REF"*) printf '%s\\n' "$UI_IMAGE_REF"; exit 0 ;;
   *'image inspect'*"$PREVIOUS_API_REF"*) [ "${'${PREVIOUS_IMAGES_MISSING:-0}'}" = 1 ] && exit 1; printf '%s\\n' "$PREVIOUS_API_REF"; exit 0 ;;
@@ -700,6 +716,44 @@ test("cutover persists candidate digests and success journal", () => withHarness
   assert.equal(readCurrentRecord(h).result, "success");
   assertNoExternalNetwork(h);
 }));
+
+test("a missing side-service image is pulled BEFORE migration and cutover", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.calls.split("\n");
+  const pull = lines.findIndex((line) => line.includes(`docker pull ${SIDECAR}`));
+  const migrate = lines.findIndex((line) => line.includes("run --rm --no-deps api"));
+  const cutover = lines.findIndex((line) => line.includes("up -d --no-deps api ui"));
+  assert.ok(pull >= 0, "sidecar image was pulled");
+  assert.ok(migrate > pull && cutover > pull, "pull precedes migration and cutover");
+  assert.equal(readFileSync(join(h.state, "pulled-sidecar"), "utf8").trim(), SIDECAR);
+}));
+
+test("images already on the host are not pulled again", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull ${SIDECAR}`)).length, 0);
+}));
+
+test("a failed side-image pull stops the release before migration and cutover (67)", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "prepull" });
+  assert.equal(result.status, 67, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
+}));
+
+test("an unreadable or empty compose image list stops the release before migration and cutover (67)", () => {
+  for (const env of [{ FAKE_COMPOSE_IMAGES: "" }, { FAKE_COMPOSE_IMAGES: "\n \n" }, { FAKE_COMPOSE_IMAGES: "x\n", FAKE_COMPOSE_IMAGES_EXIT: "1" }]) {
+    withHarness((h) => {
+      const result = runRemote(h, env);
+      assert.equal(result.status, 67, JSON.stringify(env) + result.stderr);
+      assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+      assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+    });
+  }
+});
 
 for (const [name, container, env] of [
   ["project", "aicos-api", { FAKE_COMPOSE_PROJECT: "braavolabs" }],
