@@ -91,34 +91,38 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
   // Joining through Pipeline → Company → tenantId matches the rest of the
   // codebase's tenant-scoping pattern (raw SQL runs in tenantTx so the RLS
   // binding applies to it as well).
+  // One transaction (one connection, one RLS binding) for all five statements.
+  // Date bounds go in as ISO text cast to `timestamp`: the columns are
+  // `timestamp without time zone` holding UTC, so the comparison must not depend
+  // on the session time zone.
   const runScope = { pipeline: { company: { tenantId } } };
-  const [monthAgg, windowAgg, dayRows, toolRows, tenant] = await Promise.all([
-    prisma.run.aggregate({
+  const startIso = start.toISOString();
+  const endIso = end.toISOString();
+  const sparklineFromIso = sparklineFrom.toISOString();
+  const { monthAgg, windowAgg, dayRows, toolRows, tenant } = await tenantTx(async (tx) => {
+    const monthAgg = await tx.run.aggregate({
       where: { ...runScope, createdAt: { gte: start, lt: end } },
       _sum: { costUsd: true },
-    }),
-    prisma.run.aggregate({
+    });
+    const windowAgg = await tx.run.aggregate({
       where: { ...runScope, createdAt: { gte: windowStart, lt: end } },
       _sum: { costUsd: true },
-    }),
-    tenantTx((tx) =>
-      tx.$queryRaw<Array<{ day: string; cost: number }>>`
+    });
+    const dayRows = await tx.$queryRaw<Array<{ day: string; cost: number }>>`
         SELECT to_char(r.created_at, 'YYYY-MM-DD') AS day,
                COALESCE(SUM(r.cost_usd), 0)::float8 AS cost
           FROM runs r
           JOIN pipelines p ON p.id = r.pipeline_id
           JOIN companies co ON co.id = p.company_id
          WHERE co.tenant_id = ${tenantId}
-           AND r.created_at >= ${sparklineFrom}
-           AND r.created_at < ${end}
-         GROUP BY 1`,
-    ),
+           AND r.created_at >= ${sparklineFromIso}::timestamp
+           AND r.created_at < ${endIso}::timestamp
+         GROUP BY 1`;
     // Top 3 tools by cost. ToolCall carries no cost column, so a step's cost is
     // attributed evenly across its tool calls (the dominant cost driver per step
     // is the tool call, plus the LLM round-trip). A pragmatic estimate; a future
     // schema bump can add a real tool_calls.cost_usd column for exact attribution.
-    tenantTx((tx) =>
-      tx.$queryRaw<Array<{ toolName: string; costUsd: number; callCount: number }>>`
+    const toolRows = await tx.$queryRaw<Array<{ toolName: string; costUsd: number; callCount: number }>>`
         SELECT t.tool_name AS "toolName",
                SUM(t.n * COALESCE(s.cost_usd, 0) / t.tot)::float8 AS "costUsd",
                SUM(t.n)::int AS "callCount"
@@ -131,20 +135,20 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
                   JOIN pipelines p ON p.id = r.pipeline_id
                   JOIN companies co ON co.id = p.company_id
                  WHERE co.tenant_id = ${tenantId}
-                   AND r.created_at >= ${start}
-                   AND r.created_at < ${end}
+                   AND r.created_at >= ${startIso}::timestamp
+                   AND r.created_at < ${endIso}::timestamp
                  GROUP BY tc.run_step_id, tc.tool_name
                ) t
           JOIN run_steps s ON s.id = t.run_step_id
          GROUP BY t.tool_name
          ORDER BY 2 DESC, 1 ASC
-         LIMIT 3`,
-    ),
-    prisma.tenant.findUnique({
+         LIMIT 3`;
+    const tenant = await tx.tenant.findUnique({
       where: { id: tenantId },
       select: { monthlyBudgetUsd: true },
-    }),
-  ]);
+    });
+    return { monthAgg, windowAgg, dayRows, toolRows, tenant };
+  });
 
   const currentSpendUsd = Number(monthAgg._sum.costUsd ?? 0);
   const windowSpend = Number(windowAgg._sum.costUsd ?? 0);

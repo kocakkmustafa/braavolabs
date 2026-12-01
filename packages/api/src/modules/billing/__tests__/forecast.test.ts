@@ -1,28 +1,33 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// The forecast sums in the database: two Run aggregates, two raw grouped
-// queries (per-day cost, per-tool cost) and the tenant budget. Mock the client
-// before importing the module under test.
-const rawQuery = vi.fn();
-vi.mock("../../../lib/db", () => ({
-  prisma: {
-    run: { aggregate: vi.fn() },
-    tenant: { findUnique: vi.fn() },
+// The forecast sums in the database, inside ONE tenantTx: two Run aggregates, two
+// raw grouped queries (per-day cost, per-tool cost) and the tenant budget. Mock the
+// transaction client; the raw queries are told apart by their SQL text, not by order.
+const aggregate = vi.fn();
+const tenantFindUnique = vi.fn();
+const rawCalls: Array<{ sql: string; values: unknown[] }> = [];
+let rawDays: Array<{ day: string; cost: number }> = [];
+let rawTools: Array<{ toolName: string; costUsd: number; callCount: number }> = [];
+const tx = {
+  run: { aggregate: (...a: unknown[]) => aggregate(...a) },
+  tenant: { findUnique: (...a: unknown[]) => tenantFindUnique(...a) },
+  $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const sql = strings.join("?");
+    rawCalls.push({ sql, values });
+    return sql.includes("to_char") ? rawDays : rawTools;
   },
-  // Same shape as the real helper: hands the callback a transaction client.
-  tenantTx: vi.fn((fn: (tx: unknown) => unknown) => fn({ $queryRaw: rawQuery })),
+};
+vi.mock("../../../lib/db", () => ({
+  prisma: {},
+  tenantTx: vi.fn((fn: (t: unknown) => unknown) => fn(tx)),
 }));
 
 import { computeSpendForecast } from "../forecast";
-import { prisma, tenantTx } from "../../../lib/db";
+import { tenantTx } from "../../../lib/db";
 
-const mockedAggregate = prisma.run.aggregate as unknown as ReturnType<typeof vi.fn>;
-const mockedTenantFindUnique = prisma.tenant.findUnique as unknown as ReturnType<typeof vi.fn>;
 const mockedTenantTx = tenantTx as unknown as ReturnType<typeof vi.fn>;
-
 const TENANT = "t-1";
 
-/** First raw query = per-day rows, second = per-tool rows (call order in forecast.ts). */
 function givenDatabase(opts: {
   monthSum?: string | null;
   windowSum?: string | null;
@@ -30,19 +35,23 @@ function givenDatabase(opts: {
   tools?: Array<{ toolName: string; costUsd: number; callCount: number }>;
   budget?: string | null;
 }) {
-  mockedAggregate
+  // first aggregate = whole month, second = the rolling window (call order in forecast.ts)
+  aggregate
     .mockResolvedValueOnce({ _sum: { costUsd: opts.monthSum ?? null } })
-    .mockResolvedValueOnce({ _sum: { costUsd: opts.windowSum ?? opts.monthSum ?? null } });
-  rawQuery.mockResolvedValueOnce(opts.days ?? []).mockResolvedValueOnce(opts.tools ?? []);
-  mockedTenantFindUnique.mockResolvedValue({ monthlyBudgetUsd: opts.budget ?? null });
+    .mockResolvedValueOnce({ _sum: { costUsd: opts.windowSum === undefined ? (opts.monthSum ?? null) : opts.windowSum } });
+  rawDays = opts.days ?? [];
+  rawTools = opts.tools ?? [];
+  tenantFindUnique.mockResolvedValue({ monthlyBudgetUsd: opts.budget ?? null });
 }
 
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  rawQuery.mockReset();
-  mockedAggregate.mockReset();
+  aggregate.mockReset();
+  rawCalls.length = 0;
+  rawDays = [];
+  rawTools = [];
 });
 
 describe("computeSpendForecast", () => {
@@ -75,17 +84,38 @@ describe("computeSpendForecast", () => {
     expect(forecast.projectedMonthEndUsd).toBeGreaterThan(200);
   });
 
-  it("never loads run rows: only aggregates and grouped queries, all tenant-scoped", async () => {
+  it("projects from the WINDOW spend, not the month spend", async () => {
+    // month 100 but nothing in the last 7 days: no run-rate, projection stays at the month spend
+    givenDatabase({ monthSum: "100", windowSum: "0", budget: null });
+    const idle = await computeSpendForecast(TENANT);
+    expect(idle.currentSpendUsd).toBe(100);
+    expect(idle.dailyAverageUsd).toBe(0);
+    expect(idle.projectedMonthEndUsd).toBe(100);
+
+    // month 100, all of it in the window: a positive run-rate lifts the projection
+    givenDatabase({ monthSum: "100", windowSum: "100", budget: null });
+    const busy = await computeSpendForecast(TENANT);
+    expect(busy.dailyAverageUsd).toBeGreaterThan(0);
+    expect(busy.projectedMonthEndUsd).toBeGreaterThanOrEqual(100);
+  });
+
+  it("never loads run rows: one transaction, aggregates and grouped queries, all tenant-scoped", async () => {
     givenDatabase({ monthSum: "1", budget: null });
 
     await computeSpendForecast(TENANT);
-    expect(mockedAggregate).toHaveBeenCalledTimes(2);
-    for (const call of mockedAggregate.mock.calls) {
+    expect(mockedTenantTx).toHaveBeenCalledTimes(1);
+    expect(aggregate).toHaveBeenCalledTimes(2);
+    for (const call of aggregate.mock.calls) {
       expect(call[0].where.pipeline).toEqual({ company: { tenantId: TENANT } });
       expect(call[0]._sum).toEqual({ costUsd: true });
     }
-    expect(mockedTenantTx).toHaveBeenCalledTimes(2);
-    expect(rawQuery).toHaveBeenCalledTimes(2);
+    expect(rawCalls).toHaveLength(2);
+    for (const call of rawCalls) {
+      expect(call.sql).toContain("co.tenant_id = ?");
+      expect(call.values).toContain(TENANT);
+      // bounds are ISO text cast to timestamp (independent of the session time zone)
+      expect(call.sql).toContain("::timestamp");
+    }
   });
 
   it("produces a 14-day sparkline with the right cardinality", async () => {
