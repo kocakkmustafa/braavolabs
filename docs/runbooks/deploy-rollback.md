@@ -5,7 +5,7 @@ migrations, how to read the deploy script exit codes (including drift, 68), and
 how to rehearse all of it on staging. Companion to
 [`deployment-github-actions.md`](../deployment-github-actions.md) (release gates)
 and [`scripts/deploy-platform.sh`](../../scripts/deploy-platform.sh) (the
-orchestrator). This runbook changes no code, workflow or migration.
+orchestrator). This runbook changes no script, workflow, compose file or migration.
 
 Status of this document (2026-12-01 revision of the 2026-11-14 original):
 
@@ -51,7 +51,7 @@ measurement as history only.
 | Images | `ghcr.io/kocakkmustafa/braavolabs/{api,ui}@sha256:<digest>` | Deploys are by immutable digest (`API_IMAGE_REF`, `UI_IMAGE_REF`); tags (`vX.Y.Z`, `sha-<8>`, `latest`) are convenience only. Roll back by digest, never by `latest`. |
 | Last-good record | Server: `/opt/braavolabs/releases/previous-good.json` (fields `release`, `previousRelease`, `tuple`, `api`, `ui`, `migrationDeltaSha256`, `result`) | **Describes the release that is currently deployed and healthy**, not the one before it: `write_previous_good` (script 756-762) writes the candidate's `release`/`api`/`ui` after a healthy cutover. Despite the name it is not the rollback target digest source for an already-successful release. |
 | Record of the release before | `/opt/braavolabs/releases/<release-sha>/previous-good.before.json` (script 828, copied from `previous-good.json` before that release deployed, 849-850) and the journal fields `previousApi` / `previousUi` (script 198-199, 238) | These hold the **previous** release's `release`/`api`/`ui`. Use them to find the digests to roll back to. |
-| Previous-good variable | GitHub repo variable `BRAAVOLABS_PREVIOUS_GOOD_COMMIT`, passed to the script as job env `PREVIOUS_RELEASE_COMMIT` (`deploy.yml` 192; it is not a workflow dispatch input) | Since BRA-096 (#282) it is only a **floor**, not the effective base. The workflow first runs `deploy-platform.sh --resolve-previous` (`deploy.yml` 225-229; script 1142-1170), which reads the server's `previous-good.json` and prints the effective previous release; the main flow then uses that value. Accepted when the server `release` equals the variable, or the candidate (idempotent re-run: the record's `previousRelease` is used), or when **all four** hold: the server commit is known, the variable is its ancestor, it is an ancestor of the candidate, and a `v[0-9]*` tag points at it (1160-1163). Anything else exits 68 (section 6). The variable is **not** updated after a deploy and does not need to be; the main flow still compares against the resolved value (script 1126/1128, `previous release drift`). Only when the workflow file or script comes from a **pre-#282 tag** does the old rule apply (variable must equal the server `release`). |
+| Previous-good variable | GitHub repo variable `BRAAVOLABS_PREVIOUS_GOOD_COMMIT`, passed to the script as job env `PREVIOUS_RELEASE_COMMIT` (`deploy.yml` 192; it is not a workflow dispatch input) | Since BRA-096 (#282) it is only a **floor**, not the effective base. The workflow first runs `deploy-platform.sh --resolve-previous` (`deploy.yml` 225-229; script 1142-1170), which reads the server's `previous-good.json` and prints the effective previous release; the main flow then uses that value. Accepted when the server `release` equals the variable, or the candidate (idempotent re-run: the record's `previousRelease` then takes the server's place and must itself equal the variable or pass the four checks), or when **all four** hold: the server commit is known, the variable is its ancestor, it is an ancestor of the candidate, and a `v[0-9]*` tag points at it (1160-1163). Anything else exits 68 (section 6). The variable is **not** updated after a deploy and does not need to be; the main flow still compares against the resolved value (script 1126/1128, `previous release drift`). Only when the workflow file or script comes from a **pre-#282 tag** does the old rule apply (variable must equal the server `release`). |
 | Journal | `/opt/braavolabs/releases/<release-sha>/transitions/NNNN-<STATE>.json` | One file per state (`CAPTURE_PREVIOUS`, `STAGE_RELEASE`, `MIGRATE_CANDIDATE`, `CUTOVER`, `VERIFY_TARGET`, `COMMIT_RELEASE`, `ROLLBACK_APPLICATION`). First place to look after a failed deploy. |
 | Migrations | `packages/db/prisma/migrations/` (66 `migration.sql` as of `4542e30d`), run by `npx prisma migrate deploy` inside the candidate API image **before** cutover | Forward only. Prisma has no down migrations. |
 
@@ -86,7 +86,7 @@ new code is *not* revoked for the old code (section 4, `connector_scope_audience
 | 64 | input | Missing/invalid input (e.g. previous commit not 40-hex) | Fix the variable/secret; rerun. No server change. |
 | 65 | host | Static check of the provided `known_hosts` file against `LIGHTSAIL_HOST_KEY_SHA256` failed (`validate_host_identity`, script 1000-1033: format, key type, fingerprint set). It does **not** detect a changed live host key | Stop. Do not bypass; fix the secrets after verifying the key out of band. |
 | 66 | remote | SSH/remote failure, local cleanup failure, a **changed live host key** (strict host key checking makes ssh return 255, reported as `remote preflight failed`), **or the remote compose-identity check failed** (e.g. after a manual rollback, section 3c). The `--resolve-previous` step also exits 66 on SSH preflight, a failed read of the server record, or an unreadable record (`previous-good read failed`, `invalid previous-good release`, `invalid previous-good previousRelease`; script 1144-1154) before anything else runs; so does the main local step (1119-1124) | Read the local log; for the remote cause read the journal and `docker inspect` labels. The remote 66 is silent and does **not** roll the app back. |
-| 67 | image | Image pull/identity verification failed, or this exact release is already recorded as `COMMIT_RELEASE success` | Check GHCR digest; use a new commit/tag for a re-release. |
+| 67 | image | Image pull/identity verification failed, or this exact release is already recorded as `COMMIT_RELEASE success` | Check GHCR digest; use a new commit/tag for a re-release. A pre-#282 workflow re-run of an older release also ends here when the staged inputs hash differs from the existing release directory (script 858-859). |
 | 68 | migration | Drift (including the four `--resolve-previous` messages: `server commit unknown`, `variable is not an ancestor of server release`, `server release is not an ancestor of candidate`, `server release has no v[0-9]* tag`; script 1160-1163), delta not additive / not reviewed, commit unavailable, **or** `prisma migrate deploy` failed | Section 6. |
 | 69 | cutover | `compose up` failed; app rolled back | Read journal; fix cause. |
 | 70 | health rolled back | Candidate unhealthy; app rolled back | Read candidate container logs; fix forward. |
@@ -117,7 +117,7 @@ record now says `release` = v0.2.6, which no longer equals the variable, so the
 old strict check ends in 68 (`previous release drift`, script 1128 in that code).
 If someone forced the variable to match, the run would most likely stop at 67,
 because the old release directory already exists and its recorded inputs differ
-(script 858-859). Either way nothing changes and you have not rolled back.
+(script 858-859); that 67 only applies if the range between the forced previous commit and the candidate contains no migration change (true for v0.2.5/v0.2.6, which carry none), otherwise the local step stops earlier with 68. Either way nothing changes on the server and you have not rolled back. Side effect to know: the image build job of such a run pushes the old build with the `latest` tag (`deploy.yml` 99-105, 115-120); deploys use digests, never `latest`, so serving is unaffected.
 
 ### 3a. Normal path
 
@@ -182,7 +182,7 @@ service, then reconcile.
 
 ### 3c. After a manual rollback: the next deploy stops with exit 66, silently
 
-`remote_main` runs `verify_compose_identity` (script 137-236, called at 876) before it
+`remote_main` runs `verify_compose_identity` (script 137-230, called at 876) before it
 reaches the cutover/rollback logic. After a manual rollback to R0 while the
 record still describes R1:
 
@@ -324,7 +324,7 @@ review); that was done (see the status note above).
 Job-lifecycle exception (state at `ec4482e`): `reviewed_job_ux_delta` (then ~425-457, now 463) requires the delta
 to be **exactly** the two job files and the whole migration tree (`migration.sql`
 files, sorted) to hash to `REVIEWED_JOBUX_MIGRATION_TREE_SHA256`, which was pinned
-for 55 files. At `main` the folder has **56** `migration.sql` files (tree hash
+for 55 files. At `ec4482e` the folder had **56** `migration.sql` files (66 today) (tree hash
 `b875ef09...`, pin `7120cc9c...`), so the exception cannot match at `main`: if
 the job migrations are still undeployed, the pair is rejected too (the connector
 file also breaks the exact two-file delta). If production already runs the two job
