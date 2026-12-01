@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -303,7 +303,11 @@ function makeHarness() {
   writeFileSync(h.key, "synthetic-key\n", { mode: 0o600 });
   writeKnownHosts(h, [`deploy.example.test ssh-ed25519 ${KEY_A}`]);
 
-  primitive(h, "flock", `[ "${'${FAIL_PRIMITIVE:-}'}" = flock ] && exit 1; exit 0`);
+  primitive(h, "gzip", `
+[ "${'${FAIL_PRIMITIVE:-}'}" = gzip-test ] && [ "$1" = -t ] && exit 1
+real=/usr/bin/gzip; [ -x "$real" ] || real=/bin/gzip
+exec "$real" "$@"`);
+  primitive(h, "flock",`[ "${'${FAIL_PRIMITIVE:-}'}" = flock ] && exit 1; exit 0`);
   // Readiness uses the real bounded loop with injectable command primitives;
   // only explicit signal-test pauses sleep in wall-clock time.
   primitive(h, "sleep", `[ "$1" = 30 ] && exec /bin/sleep "$@"; exit 0`);
@@ -466,6 +470,12 @@ case "$*" in
     [ "$running" = error ] && { printf true; exit 1; }
     [ "$running" = empty ] || printf '%s' "$running"
     exit 0 ;;
+  *'compose'*'exec -T postgres pg_dump --no-owner --no-acl -U aicos -d aicos_prod'*)
+    case "${'${FAIL_PRIMITIVE:-}'}" in
+      pg_dump) printf 'partial'; exit 1 ;;
+      pg_dump-tiny) printf 'x'; exit 0 ;;
+    esac
+    head -c 8192 /dev/urandom | base64; exit 0 ;;
   *'compose'*'run --rm --no-deps api'*)
     count=$(( $(cat "$FAKE_STATE_ROOT/migrate-count") + 1 )); printf '%s' "$count" > "$FAKE_STATE_ROOT/migrate-count"
     [ "${'${FAIL_MIGRATION_LEDGER:-0}'}" = 1 ] && exit 1
@@ -945,7 +955,87 @@ test("idempotent tuple proves candidate digests migration no-op and health", () 
   assert.doesNotMatch(result.calls, /up -d --no-deps api ui/);
 }));
 
-test("backup-shaped unmanifested release input is still rejected on retry", () => withHarness((h) => {
+test("predeploy backup runs before migration and logs only size and sha256", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0);
+  const dump = result.calls.indexOf("pg_dump --no-owner --no-acl -U aicos -d aicos_prod");
+  const migrate = result.calls.indexOf("run --rm --no-deps api");
+  assert.ok(dump >= 0 && migrate > dump, "pg_dump must precede migration");
+  const dir = join(h.appRoot, "predeploy-backups");
+  const files = readdirSync(dir);
+  assert.equal(files.length, 1);
+  assert.match(files[0], new RegExp(`^predeploy-${RELEASE}-.*\\.sql\\.gz$`));
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(join(dir, files[0])).mode & 0o777, 0o600);
+  const size = statSync(join(dir, files[0])).size;
+  const line = result.stdout.split("\n").find((l) => l.startsWith("predeploy backup:"));
+  assert.equal(line, `predeploy backup: size_bytes=${size} sha256=${sha256File(join(dir, files[0]))}`);
+  assert.equal(result.stdout.includes(files[0]), false);
+  assert.equal(result.stdout.includes(dir), false);
+  assert.equal(existsSync(join(h.appRoot, "releases", RELEASE, "input", "predeploy-backups")), false);
+  assertNoExternalNetwork(h);
+}));
+
+for (const [name, primitiveName] of [
+  ["pg_dump failure", "pg_dump"],
+  ["gzip integrity failure", "gzip-test"],
+  ["too-small dump", "pg_dump-tiny"],
+]) test(`${name} stops deploy with 73 before migration and cutover`, () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: primitiveName });
+  assert.equal(result.status, 73);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /run --rm --no-deps api|up -d --no-deps api ui|curl /);
+  assert.doesNotMatch(result.stdout, /predeploy backup:/);
+  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+  const last = readTransitions(h).at(-1);
+  assert.equal(last.state, "MIGRATE_CANDIDATE");
+  assert.equal(last.result, "rejected");
+  assert.equal(last.migration, "backup-failed");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+
+test("predeploy backup retention keeps the newest three dumps", () => withHarness((h) => {
+  const dir = join(h.appRoot, "predeploy-backups");
+  mkdirSync(dir, { recursive: true });
+  for (let i = 1; i <= 4; i += 1) {
+    const file = join(dir, `predeploy-old${i}-20260101T00000${i}Z.sql.gz`);
+    writeFileSync(file, "old");
+    const when = new Date(2026, 0, 1, 0, 0, i);
+    utimesSync(file, when, when);
+  }
+  writeFileSync(join(dir, "keep-me.txt"), "unrelated");
+  assert.equal(runRemote(h).status, 0);
+  const names = readdirSync(dir).sort();
+  assert.equal(names.filter((n) => n.startsWith("predeploy-")).length, 3);
+  assert.ok(names.includes("keep-me.txt"));
+  assert.ok(!names.includes("predeploy-old1-20260101T000001Z.sql.gz"));
+  assert.ok(!names.includes("predeploy-old2-20260101T000002Z.sql.gz"));
+}));
+
+test("resume path also takes a predeploy backup before migration", () => withHarness((h) => {
+  seedSuccessfulJournal(h);
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+  const result = runRemote(h);
+  assert.equal(result.status, 0);
+  const dump = result.calls.indexOf("pg_dump --no-owner --no-acl -U aicos -d aicos_prod");
+  const migrate = result.calls.indexOf("run --rm --no-deps api");
+  assert.ok(dump >= 0 && migrate > dump);
+  assert.match(result.stdout, /^predeploy backup: size_bytes=\d+ sha256=[0-9a-f]{64}$/m);
+}));
+
+test("resume path backup failure exits 73 without migration", () => withHarness((h) => {
+  seedSuccessfulJournal(h);
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump" });
+  assert.equal(result.status, 73);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /run --rm --no-deps api/);
+}));
+
+test("backup-shaped unmanifested release input is still rejected on retry",() => withHarness((h) => {
   assert.equal(runRemote(h).status, 0);
   const backups = join(h.appRoot, "releases", RELEASE, "input", "ENV", "backups");
   mkdirSync(backups);

@@ -125,8 +125,8 @@ because the old release directory already exists and its recorded inputs differ
    section 1 (record of the release before).
 2. `git revert` the offending merge on a branch, PR, CI green, normal merge.
 3. Push a **new** `v*` tag on the revert commit (never an existing one), or
-   dispatch Build & Deploy from `main` (`environment` = `production`, or
-   `staging`, but see section 10 preconditions). Both run `main`'s workflow and
+   dispatch Build & Deploy from `main` (production only; the `staging` choice
+   was removed by BRA-123, see section 8). Both run `main`'s workflow and
    the #282 resolver.
 4. Before tagging, confirm the resolver will accept the base (section 6): the
    server record's `release` must carry a `v[0-9]*` tag (so that tag must still
@@ -416,6 +416,11 @@ build arg). These URLs are production; for a separate staging host substitute it
 hostnames, but see section 8.
 
 ## 8. Staging is not proven isolated (precondition for section 10)
+
+> BRA-123: the `staging` choice no longer exists in `deploy.yml`; dispatch and tag
+> deploys always use the `production` environment. The notes below remain as the
+> reason, and as the precondition for any future separate staging host (which
+> needs its own workflow, credentials and probes).
 
 - `deploy.yml` only switches the GitHub *environment* (and so the secrets) for
   `staging`; the script itself targets `/opt/braavolabs` and calls the host it

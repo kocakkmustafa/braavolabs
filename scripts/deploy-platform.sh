@@ -3,7 +3,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 readonly EXIT_INPUT=64 EXIT_HOST=65 EXIT_REMOTE=66 EXIT_IMAGE=67 EXIT_MIGRATION=68
 readonly EXIT_CUTOVER=69 EXIT_HEALTH_ROLLED_BACK=70 EXIT_ROLLBACK=71
-readonly EXIT_JOURNAL=72 EXIT_LOCK=75
+readonly EXIT_JOURNAL=72 EXIT_BACKUP=73 EXIT_LOCK=75
 readonly COMPOSE_PROJECT='env'
 readonly COMPOSE_NETWORK='env_default'
 readonly REVIEWED_PLAN_PREVIOUS_RELEASE='fd2b3c3ad7795f20a1cf93d3506c72cbf3a5424b'
@@ -811,6 +811,33 @@ run_candidate_migration() {
     'test -n "${MIGRATE_DATABASE_URL:-}"; export DATABASE_URL="$MIGRATE_DATABASE_URL"; cd /app/packages/db; exec npx prisma migrate deploy'
 }
 
+# Mandatory pre-migration logical backup (BRA-123). The dump lives under
+# $app_root/predeploy-backups (mutable state, outside the sealed release input).
+# Only size and sha256 are logged; never the file name, path or any content.
+predeploy_backup() {
+  local dir="$app_root/predeploy-backups" stamp final part size digest old
+  stamp="$(date -u '+%Y%m%dT%H%M%SZ')"
+  final="$dir/predeploy-${release_commit}-${stamp}.sql.gz"
+  part="${final}.part.$$"
+  umask 077
+  install -d -m 0700 "$dir" || return 1
+  if ! { compose exec -T postgres pg_dump --no-owner --no-acl -U aicos -d aicos_prod | gzip > "$part"; }; then
+    rm -f -- "$part"; return 1
+  fi
+  gzip -t "$part" || { rm -f -- "$part"; return 1; }
+  size="$(wc -c < "$part" | tr -d ' ')"
+  [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 || { rm -f -- "$part"; return 1; }
+  mv -f -- "$part" "$final" || { rm -f -- "$part"; return 1; }
+  digest="$(sha256sum "$final" | awk '{print $1}')"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { rm -f -- "$final"; return 1; }
+  printf 'predeploy backup: size_bytes=%s sha256=%s\n' "$size" "$digest"
+  # Retention: keep the newest three predeploy dumps; failures here never block.
+  for old in $(ls -1t "$dir"/predeploy-*.sql.gz 2>/dev/null | tail -n +4); do
+    rm -f -- "$old" || :
+  done
+  return 0
+}
+
 remote_main() {
   release_commit="$1"; api_ref="$2"; ui_ref="$3"; app_root="$4"; incoming="$5"
   test "$app_root" = /opt/braavolabs || test "${DEPLOY_HERMETIC_TEST:-0}" = 1 || exit "$EXIT_INPUT"
@@ -919,6 +946,7 @@ remote_main() {
 
   if test "$resume_candidate" = 1; then
     verify_candidate_running || { fail_after_cutover "$EXIT_IMAGE"; exit "$?"; }
+    predeploy_backup || { migration_result=backup-failed; fail_after_cutover "$EXIT_BACKUP"; exit "$?"; }
     migration_result=pending
     run_candidate_migration || { fail_after_cutover "$EXIT_MIGRATION"; exit "$?"; }
     migration_result=no-op
@@ -939,6 +967,11 @@ remote_main() {
 
   journal_transition CAPTURE_PREVIOUS complete || exit "$EXIT_JOURNAL"
   journal_transition STAGE_RELEASE complete || exit "$EXIT_JOURNAL"
+  predeploy_backup || {
+    migration_result=backup-failed
+    journal_transition MIGRATE_CANDIDATE rejected || exit "$EXIT_JOURNAL"
+    exit "$EXIT_BACKUP"
+  }
   migration_result=pending
   journal_transition MIGRATE_CANDIDATE pending || exit "$EXIT_JOURNAL"
   run_candidate_migration || {
