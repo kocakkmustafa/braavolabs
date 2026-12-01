@@ -6,7 +6,13 @@ import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
 import { runWithoutTenant } from "../../lib/tenant-context";
 import { env } from "../../config/env";
-import { runQueue, scheduleQueue, createWorker } from "../../lib/queue";
+import {
+  runQueue,
+  scheduleQueue,
+  createWorker,
+  closeWorkers,
+} from "../../lib/queue";
+import { isWorkerEnabled, resolveRunWorkerConcurrency } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
@@ -691,10 +697,42 @@ export async function enqueueRun(runId: string, opts: { jobId?: string } = {}): 
  * Claude with potentially long tool-use loops, and the BullMQ default
  * 30s lock would expire mid-run and trigger re-pickup mid-execution
  * (double-billing the tenant + duplicate side effects).
+ *
+ * Concurrency comes from RUN_WORKER_CONCURRENCY (default 1). With
+ * RUN_WORKER_ENABLED=false this process does not consume the queue (API-only;
+ * a separate worker process owns it — see runStandaloneWorker).
  */
 export function initPipelineRunner(): void {
-  createWorker<RunJobData>("pipeline-runs", processRunTracked);
-  logger.info("Pipeline runner worker initialized");
+  if (!isWorkerEnabled()) {
+    logger.info("Pipeline runner worker disabled (RUN_WORKER_ENABLED=false)");
+    return;
+  }
+  const concurrency = resolveRunWorkerConcurrency();
+  createWorker<RunJobData>("pipeline-runs", processRunTracked, { concurrency });
+  logger.info({ concurrency }, "Pipeline runner worker initialized");
+}
+
+/**
+ * Entry for a dedicated worker process (no HTTP server). Starts both workers
+ * regardless of RUN_WORKER_ENABLED and drains them on SIGTERM/SIGINT so an
+ * in-flight run is finished (or re-queued by BullMQ's stall check), not lost.
+ * Returns the shutdown function for callers/tests.
+ */
+export function runStandaloneWorker(): () => Promise<void> {
+  createWorker<RunJobData>("pipeline-runs", processRunTracked, {
+    concurrency: resolveRunWorkerConcurrency(),
+  });
+  initScheduledTickWorker();
+  const shutdown = async () => {
+    logger.info("Worker shutting down — draining in-flight jobs");
+    await closeWorkers();
+  };
+  const onSignal = () => {
+    void shutdown().finally(() => process.exit(0));
+  };
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
+  return shutdown;
 }
 
 // ─── Scheduled pipelines — BullMQ JobScheduler (E4) ───────────────────────
