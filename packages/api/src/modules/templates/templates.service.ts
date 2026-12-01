@@ -289,23 +289,36 @@ export async function rateTemplate(
   if (!installed) {
     throw new AppError(403, "Install the template before rating it");
   }
+  // BRA-180: the catalog average must NOT be recomputed from `template_ratings` here. That table has
+  // row-level security, so under the restricted runtime role a rater only sees their own rating and
+  // the aggregate would silently overwrite the catalog with (own rating, count 1). The catalog row
+  // (`company_templates`, global, no row-level security) is locked instead and updated from its own
+  // numbers plus the rater's previous rating (their own row, visible): total = avg * count - previous
+  // + new. Ratings are integers, so round(avg * count) is exact.
   await tenantTx(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ avg: number; count: number }>>`
+      SELECT rating_avg AS avg, rating_count AS count FROM company_templates WHERE id = ${templateId} FOR UPDATE`;
+    const row = locked[0];
+    if (!row) throw new AppError(404, "Template not found");
+    // Read the previous rating only AFTER the lock: two raters on one template are serialized.
+    const previous = await tx.templateRating.findUnique({
+      where: { templateId_tenantId: { templateId, tenantId } },
+      select: { rating: true },
+    });
     await tx.templateRating.upsert({
       where: { templateId_tenantId: { templateId, tenantId } },
       create: { templateId, tenantId, rating, review },
       update: { rating, review },
     });
-    const agg = await tx.templateRating.aggregate({
-      where: { templateId },
-      _avg: { rating: true },
-      _count: { rating: true },
-    });
+    const oldCount = Math.max(0, Number(row.count));
+    const oldTotal = Math.round(Number(row.avg) * oldCount);
+    // (A catalog count that drifted to 0 while a rating exists counts the row again rather than dividing by 0.)
+    const newCount = previous && oldCount > 0 ? oldCount : oldCount + 1;
+    const newTotal = oldTotal - (previous?.rating ?? 0) + rating;
+    const newAvg = newCount === 0 ? 0 : Math.min(5, Math.max(1, newTotal / newCount));
     await tx.companyTemplate.update({
       where: { id: templateId },
-      data: {
-        ratingAvg: agg._avg.rating ?? 0,
-        ratingCount: agg._count.rating ?? 0,
-      },
+      data: { ratingAvg: newAvg, ratingCount: newCount },
     });
   });
 }
