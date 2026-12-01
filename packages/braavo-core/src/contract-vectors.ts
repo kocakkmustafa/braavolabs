@@ -177,7 +177,21 @@ export function buildRelayVectors() {
     parseCase(SessionEventInputSchema, "snapshot lastOutcome at 41", snapshot({ routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: null, lastOutcome: x("o", 41) }] }), "invalid"),
     parseCase(SessionEventInputSchema, "snapshot inputTokens must be an integer", snapshot({ month: { inputTokens: 1.5, outputTokens: 0 } }), "invalid"),
     parseCase(SessionEventInputSchema, "snapshot outputTokens at the largest safe integer", snapshot({ month: { inputTokens: 0, outputTokens: Number.MAX_SAFE_INTEGER } }), "valid"),
-    parseCase(SessionEventInputSchema, "snapshot outputTokens beyond the safe integer range", snapshot({ month: { inputTokens: 0, outputTokens: Number.MAX_SAFE_INTEGER + 2 } }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot outputTokens 9007199254740992 (2^53) is beyond the safe integer range", snapshot({ month: { inputTokens: 0, outputTokens: 9007199254740992 } }), "invalid"),
+    // More datetime and shortText edges (zod 4: seconds are required, case matters, the date must exist).
+    parseCase(SessionEventInputSchema, "snapshot nextFireAt without seconds is rejected", snapshot({
+      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2026-12-02T07:00Z", lastOutcome: null }],
+    }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot nextFireAt on a leap day is valid", snapshot({
+      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2028-02-29T00:00:00Z", lastOutcome: null }],
+    }), "valid"),
+    parseCase(SessionEventInputSchema, "snapshot nextFireAt with a lowercase t or z is rejected", snapshot({
+      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2026-12-02t07:00:00z", lastOutcome: null }],
+    }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot names are trimmed before the length check", snapshot({ agents: [{ ...agent(1), name: ` ${x("n", 80)} ` }] }), "valid", snapshot({ agents: [{ ...agent(1), name: x("n", 80) }] })),
+    parseCase(SessionEventInputSchema, "snapshot company name of only spaces is rejected", snapshot({ company: { name: "   " } }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot agent model of only spaces is rejected", snapshot({ agents: [{ ...agent(1), model: "  " }] }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot lastOutcome of only spaces is rejected", snapshot({ routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: null, lastOutcome: "   " }] }), "invalid"),
     parseCase(SessionEventInputSchema, "panel-snapshot with 50 agents (max)", snapshot({ agents: manyAgents(MAX_SNAPSHOT_AGENTS) }), "valid"),
     parseCase(SessionEventInputSchema, "panel-snapshot with 51 agents", snapshot({ agents: manyAgents(MAX_SNAPSHOT_AGENTS + 1) }), "invalid"),
     parseCase(SessionEventInputSchema, "panel-snapshot with 50 routines (max)", snapshot({ routines: manyRoutines(MAX_SNAPSHOT_ROUTINES) }), "valid"),
@@ -225,8 +239,10 @@ export function buildRelayVectors() {
     ["Bearer separated by NBSP", "Bearer\u00a0fakevector.token-value_123", D, D],
     ["Bearer separated by BOM", "Bearer\ufefffakevector.token-value_123", D, D],
     ["Bearer separated by U+0085 is NOT matched", "Bearer\u0085fakevector.token-value_123", "Bearer\u0085fakevector.token-value_123", "Bearer\u0085fakevector.token-value_123"],
-    // KNOWN GAP (both profiles, pinned on purpose): a base64-style Bearer tail leaks after the first `+`.
+    // KNOWN GAPS (both profiles, pinned on purpose): the Bearer class has no `+ / =`. A base64-style token
+    // leaks its tail after the first `+`, and leaks entirely when `+` or `/` comes within its first 10 characters.
     ["KNOWN GAP: Bearer token with a base64 `+` tail leaks the tail", "Bearer abcdefghij+KLMNOP", `${D}+KLMNOP`, `${D}+KLMNOP`],
+    ["KNOWN GAP: Bearer token with `+` inside the first 10 characters leaks entirely", "Bearer ab+cdefghijklmn", "Bearer ab+cdefghijklmn", "Bearer ab+cdefghijklmn"],
     ["a UUID is redacted by the general pass (why ids use the structured pass)", UUID, D, D],
     ["unicode text is preserved", "Türkçe ığüşöç — 日本語", "Türkçe ığüşöç — 日本語", "Türkçe ığüşöç — 日本語"],
     // The two profiles legitimately differ below: the client also folds `+ / =` into an opaque run.
@@ -272,7 +288,7 @@ export function buildRelayVectors() {
       { type: "output", textB64: b64(`line1\n${FAKE_SK}\n`) }, { type: "output", textB64: b64(`line1\n${D}\n`) }],
     ["output with non-ASCII text", { type: "output", textB64: b64("çalışıyor ✓\n") }, { type: "output", textB64: b64("çalışıyor ✓\n") }],
     ["output with invalid UTF-8 bytes decodes lossily to U+FFFD", { type: "output", textB64: "//4=" }, { type: "output", textB64: b64("��") }],
-    ["panel-snapshot: lastOutcome and nextFireAt are NOT redacted (pinned: bounded 40 chars, daemon-generated)",
+    ["KNOWN GAP: panel-snapshot lastOutcome and nextFireAt are NOT redacted (free text of at most 40 chars; the daemon is trusted to fill it)",
       snapshot({ routines: [{ id: UUID, name: "daily", agentId: UUID, nextFireAt: "2026-12-02T07:00:00Z", lastOutcome: FAKE_SK }] }),
       snapshot({ routines: [{ id: UUID, name: "daily", agentId: UUID, nextFireAt: "2026-12-02T07:00:00Z", lastOutcome: FAKE_SK }] })],
     ["panel-snapshot: names redacted, ids structured",

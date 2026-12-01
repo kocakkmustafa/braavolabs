@@ -1692,7 +1692,7 @@
       }
     },
     {
-      "name": "snapshot outputTokens beyond the safe integer range",
+      "name": "snapshot outputTokens 9007199254740992 (2^53) is beyond the safe integer range",
       "input": {
         "type": "panel-snapshot",
         "company": {
@@ -1722,6 +1722,313 @@
         "month": {
           "inputTokens": 0,
           "outputTokens": 9007199254740992
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot nextFireAt without seconds is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot nextFireAt on a leap day is valid",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2028-02-29T00:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2028-02-29T00:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot nextFireAt with a lowercase t or z is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02t07:00:00z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot names are trimmed before the length check",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": " nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn ",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot company name of only spaces is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "   "
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot agent model of only spaces is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "  ",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot lastOutcome of only spaces is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": "   "
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
         }
       },
       "expect": "invalid"
@@ -4815,6 +5122,12 @@
       "client": "«redacted»+KLMNOP"
     },
     {
+      "name": "KNOWN GAP: Bearer token with `+` inside the first 10 characters leaks entirely",
+      "input": "Bearer ab+cdefghijklmn",
+      "server": "Bearer ab+cdefghijklmn",
+      "client": "Bearer ab+cdefghijklmn"
+    },
+    {
       "name": "a UUID is redacted by the general pass (why ids use the structured pass)",
       "input": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
       "server": "«redacted»",
@@ -4971,7 +5284,7 @@
       }
     },
     {
-      "name": "panel-snapshot: lastOutcome and nextFireAt are NOT redacted (pinned: bounded 40 chars, daemon-generated)",
+      "name": "KNOWN GAP: panel-snapshot lastOutcome and nextFireAt are NOT redacted (free text of at most 40 chars; the daemon is trusted to fill it)",
       "input": {
         "type": "panel-snapshot",
         "company": {

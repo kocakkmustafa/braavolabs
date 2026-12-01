@@ -36,9 +36,13 @@ generator, which throws when the implementation disagrees — it cannot silently
   - integers must be JS safe integers;
   - `output` with malformed base64 (unpadded, URL-safe alphabet, stray characters, `"!!!!"`) is **undefined**: Node decodes it
     leniently and no vector depends on it. Clients must not rely on it;
-  - `lastOutcome` and `nextFireAt` of a panel snapshot are not redacted (bounded, daemon-generated), pinned by a row;
-  - `KNOWN GAP` rows pin current behaviour that is a weakness (a `Bearer` token with a base64 `+` tail leaks its tail in both
-    profiles). Changing it is a deliberate contract change: fix the code, regenerate, review the row diff.
+  - `KNOWN GAP` rows pin current behaviour that is a weakness. Today: the `Bearer` pattern has no `+ / =` in its class, so a
+    base64-style token leaks its tail after the first `+` and leaks entirely when `+` or `/` appears within its first 10
+    characters (both profiles); and `lastOutcome` / `nextFireAt` of a panel snapshot are free text of at most 40 characters that
+    is not redacted (the daemon is trusted to fill them). Changing any of this is a deliberate contract change: fix the code,
+    regenerate, review the row diff;
+  - a few strings in the JSON hold raw invisible characters (NBSP, BOM, U+2028, U+0085, U+200B), because `JSON.stringify` does
+    not escape them; the generator source writes them as `\u` escapes, and `.gitattributes` keeps the bytes intact;
 - `redactEvents` / `redactCommands` rows use inputs on which both profiles agree; profile differences live only in `redactText`.
 - `daemonSession` is a definition (decision table), replayed by clients through their own pure decision function.
 - Boundary rows for the huge limits (`output` 200 000 base64 chars) are not stored in the file (size); consumers
