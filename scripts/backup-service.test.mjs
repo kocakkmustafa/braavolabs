@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -23,7 +23,7 @@ function run(mode) {
   exe('aws', 'printf "upload\\n" >> "$RECORD"\n[ -f "$3" ] || exit 45\n/usr/bin/gzip -t "$3"');
   exe('mv', '[ ! -e "$2" ] || exit 46\nprintf "rename\\n" >> "$RECORD"\nexec /bin/mv "$@"');
   exe('date', 'printf "20260908-030000\\n"');
-  exe('find', 'exit 0'); // Do not exercise production retention deletions in this fixture.
+  exe('find', 'exit 0'); // Contract cases below do not delete; retention has its own cases (runRetention) with the real find.
   exe('sleep', 'exit 91'); // End precisely one real loop iteration, no waiting.
   const body = command.replaceAll('$$', '$').replaceAll('/backups', backups);
   const result = spawnSync('/bin/bash', ['-c', body], { encoding: 'utf8', timeout: 15000,
@@ -54,6 +54,95 @@ function run(mode) {
 for (const mode of ['dump-fail', 'partial-fail', 'gzip-fail', 'integrity-fail', 'success']) {
   test('actual backup command: ' + mode, () => run(mode));
 }
+// Retention (BRA-162): runs the actual Compose shell body against a throw-away
+// directory with the REAL find/ls/sort; only pg_dump, gzip failure modes, date and
+// sleep are stubbed. Seeded files are named and dated consistently (age in hours).
+function runRetention({ dump, ages, env = {}, extras = [] }) {
+  const dir = mkdtempSync(join(tmpdir(), 'braavo-backup-retention-'));
+  const bin = join(dir, 'bin'); const backups = join(dir, 'backups');
+  mkdirSync(bin); mkdirSync(backups);
+  const exe = (name, body) => writeFileSync(join(bin, name), '#!/bin/sh\n' + body + '\n', { mode: 0o700 });
+  exe('pg_dump', 'if [ "$CASE" = dump-fail ]; then exit 42; fi\nprintf "SELECT 1;\\n"');
+  exe('date', 'printf "20991231-235959\\n"'); // newer than every seeded name
+  exe('sleep', 'exit 91'); // exactly one real loop iteration
+  const now = Date.now();
+  for (const hours of ages) {
+    const when = new Date(now - hours * 3600 * 1000);
+    const stamp = when.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    const name = 'aicos_prod_' + stamp + '.sql.gz';
+    const file = join(backups, name);
+    writeFileSync(file, 'seed');
+    utimesSync(file, when, when);
+  }
+  for (const name of extras) { // files that are not backups: must never be touched
+    const when = new Date(now - 400 * 24 * 3600 * 1000);
+    writeFileSync(join(backups, name), 'seed');
+    utimesSync(join(backups, name), when, when);
+  }
+  const body = command.replaceAll('$$', '$').replaceAll('/backups', backups);
+  const result = spawnSync('/bin/bash', ['-c', body], { encoding: 'utf8', timeout: 15000,
+    env: { PATH: bin + ':/usr/bin:/bin', CASE: dump, ...env } });
+  try {
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 91, result.stderr);
+    return { files: readdirSync(backups).sort(), stdout: result.stdout };
+  } finally {
+    rmSync(dir, { recursive: true, force: true }); // Exact test-created temporary directory only.
+  }
+}
+const DAY = 24;
+const oldAges = (days) => days.map((d) => d * DAY + 1); // +1 h keeps clear of the day boundary
+
+test('retention: a failing dump never deletes anything, however old the files are', () => {
+  const seeded = Array.from({ length: 10 }, (_, i) => 16 + i); // ten files, all older than 14 days
+  const { files, stdout } = runRetention({ dump: 'dump-fail', ages: oldAges(seeded) });
+  assert.equal(files.length, 10, 'no file removed after a failed dump');
+  assert.match(stdout, /ERROR: backup creation failed, retention skipped/);
+  assert.doesNotMatch(stdout, /retention: removed/);
+});
+
+test('retention: after a good dump only files beyond the newest 7 AND older than 14 days go', () => {
+  const seeded = Array.from({ length: 10 }, (_, i) => 16 + i); // 16..25 days old
+  const { files, stdout } = runRetention({ dump: 'ok', ages: oldAges(seeded) });
+  assert.equal(files.length, 7, 'new dump + the six newest old files stay');
+  assert.ok(files.includes('aicos_prod_20991231-235959.sql.gz'), 'the new dump is kept');
+  assert.equal((stdout.match(/retention: removed/g) || []).length, 4);
+});
+
+test('retention: fewer than the minimum number of files are never removed, even when old', () => {
+  const { files } = runRetention({ dump: 'ok', ages: oldAges([30, 40, 50]) });
+  assert.equal(files.length, 4);
+});
+
+test('retention: recent files are kept even beyond the minimum count', () => {
+  const { files } = runRetention({ dump: 'ok', ages: oldAges([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) });
+  assert.equal(files.length, 13, 'nothing is older than 14 days');
+});
+
+test('retention: BACKUP_KEEP_MIN and BACKUP_RETENTION_DAYS are honoured', () => {
+  const { files } = runRetention({
+    dump: 'ok', ages: oldAges([1, 2, 3, 4, 5, 6]),
+    env: { BACKUP_KEEP_MIN: '2', BACKUP_RETENTION_DAYS: '3' },
+  });
+  // newest 2 kept (new dump + the 1-day-old one); of the rest only those older than 3 days go
+  assert.equal(files.length, 4, 'new, 1d, 2d, 3d remain; 4d, 5d, 6d are removed');
+});
+
+test('retention: only completed backup files are ever candidates (partial and foreign files stay)', () => {
+  const extras = ['aicos_prod_20200101-000000.sql.gz.part.123', 'notes.txt', 'aicos_prod_20200101-000000.sql'];
+  const { files } = runRetention({ dump: 'ok', ages: oldAges(Array.from({ length: 10 }, (_, i) => 16 + i)), extras });
+  for (const extra of extras) assert.ok(files.includes(extra), extra + ' must stay');
+  assert.equal(files.length, 7 + extras.length);
+});
+
+test('retention: an invalid setting falls back to the defaults, never to deleting everything', () => {
+  const seeded = oldAges(Array.from({ length: 10 }, (_, i) => 16 + i));
+  for (const bad of ['abc', '0', '7days', '']) {
+    const { files } = runRetention({ dump: 'ok', ages: seeded, env: { BACKUP_KEEP_MIN: bad, BACKUP_RETENTION_DAYS: bad } });
+    assert.equal(files.length, 7, 'setting "' + bad + '" behaves like the defaults');
+  }
+});
+
 test('backup mutable storage is outside sealed release inputs', () => {
   assert.match(service, /- postgres_backup_data:\/backups/);
   assert.doesNotMatch(service, /- \.\/backups:\/backups/);
