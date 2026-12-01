@@ -21,9 +21,21 @@ Live read-out (BRA-159, run 46723354259, 2026-12-01; `scratch/2026-12-01-braavol
 
 So row-level security is not in effect for the API at all: tenant separation rests on the
 `where tenantId` filters in the application code alone, and the database is not a second
-line of defence. A superuser-owned runtime connection also means any SQL injection, or a
-bug that reaches the database layer, can read other tenants, alter the schema, read the
-migration ledger and write files through the server. The cutover below removes that.
+line of defence. The superuser connection also means that any bug reaching the database
+layer can alter the schema, read the migration ledger and use superuser-only features
+(server-side file and program access).
+
+What the cutover gives, and what it does not:
+
+- **Gives:** a missing or wrong tenant filter in application code is caught by the
+  policies on every bound query (the database refuses the cross-tenant row); the runtime
+  can no longer alter or drop objects, read the ledger, create roles or use superuser
+  features.
+- **Does not give:** protection against an attacker who can run arbitrary SQL through the
+  application's connection. The tenant is a session setting the application itself writes
+  (`set_config('app.tenant_id', ...)`), so such an attacker can set it to another tenant.
+  Closing that needs a different design (a tenant-bound credential or signed context); it
+  is out of scope here and "RLS is on" must not be read as covering it.
 
 ## 2. The runtime role
 
