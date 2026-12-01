@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => ({ tenant: vi.fn(), tenantOrThrow: vi.fn(), events: vi.fn(), user: vi.fn(), createUser: vi.fn(), updateUser: vi.fn(), activity: vi.fn() }));
-const sso = vi.hoisted(() => ({ upsert: vi.fn(), build: vi.fn(), consume: vi.fn(), tokens: vi.fn(), exchange: vi.fn() }));
+const sso = vi.hoisted(() => ({ upsert: vi.fn(), build: vi.fn(), consume: vi.fn(), tokens: vi.fn(), exchange: vi.fn(), gate: vi.fn(), refuseLink: vi.fn() }));
 vi.mock("../../../lib/db", () => ({ prisma: {
   tenant: { findUnique: db.tenant, findUniqueOrThrow: db.tenantOrThrow }, entitlementEvent: { findMany: db.events },
   user: { findFirst: db.user, create: db.createUser, update: db.updateUser }, activityLog: { create: db.activity },
@@ -12,7 +12,7 @@ vi.mock("../../../config/env", () => ({ env: { APP_URL: "https://app.braavolabs.
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("../../../middleware/system-scope", () => ({ systemScope: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
-vi.mock("../../auth/auth.service", () => ({ issueTokenPair: sso.tokens, stashOAuthExchange: sso.exchange }));
+vi.mock("../../auth/auth.service", () => ({ issueTokenPair: sso.tokens, stashOAuthExchange: sso.exchange, issueSessionOrChallenge: sso.gate, refuseNewProviderLinkWhenMfaEnabled: sso.refuseLink }));
 vi.mock("../sso.service", async (importOriginal) => ({
   ...await importOriginal<typeof import("../sso.service")>(),
   upsertOidcConnection: sso.upsert, buildAuthUrl: sso.build, consumeCallback: sso.consume,
@@ -55,5 +55,53 @@ describe("SSO consults current paid authority before effects", () => {
   it.each(["INDIVIDUAL", "TEAM", "CREATOR", "PRO", "MANUAL_REVIEW", "BUSINESS"])("does not invent SSO for the normalized empty-ledger %s tier", async (plan) => {
     db.tenant.mockResolvedValue({ id: "tenant-A", plan }); const { error } = await invoke(ssoConfigRouter, "put", "/oidc");
     expect(error).toMatchObject({ statusCode: 402 }); expect(sso.upsert).not.toHaveBeenCalled();
+  });
+});
+
+// BRA-181: the SSO callback goes through the shared second-factor gate.
+const active = { ...expired, id: "active", expiresAt: new Date("2099-01-01T00:00:00Z") };
+describe("SSO callback and the TOTP second factor (BRA-181)", () => {
+  const linkedUser = { id: "user-A", tenantId: "tenant-A", oidcSubject: "local-subject", email: "user@example.invalid", name: "Local user", role: "MEMBER" };
+  beforeEach(() => {
+    db.events.mockResolvedValue([active]);
+    sso.refuseLink.mockResolvedValue(undefined);
+    sso.gate.mockResolvedValue({ mfaRequired: true, mfaToken: "opaque-challenge-value-123", methods: ["totp", "recovery_code"] });
+  });
+
+  it("a linked user is passed to the gate; its outcome (challenge) is what gets stashed; the redirect carries only the exchange code", async () => {
+    const { res, error } = await invoke(ssoAuthRouter, "get", "/:tenantSlug/callback");
+    expect(error).toBeUndefined();
+    expect(sso.gate).toHaveBeenCalledTimes(1);
+    expect(sso.gate.mock.calls[0]![0]).toMatchObject({ id: "user-A", tenantId: "tenant-A", role: "MEMBER", tenant: { slug: "local-workspace" } });
+    expect(sso.exchange).toHaveBeenCalledWith({ mfaRequired: true, mfaToken: "opaque-challenge-value-123", methods: ["totp", "recovery_code"] });
+    const url = (res.redirect as any).mock.calls[0][0] as string;
+    expect(url).toContain("code=local-exchange-code");
+    expect(url).not.toContain("opaque-challenge-value-123");
+    expect(sso.tokens).not.toHaveBeenCalled(); // tokens are never minted here directly any more
+    expect(sso.refuseLink).not.toHaveBeenCalled(); // already linked: nothing new is linked
+  });
+
+  it("an email-only match (first-time IdP link) asks the link ban BEFORE writing; a refusal stops everything", async () => {
+    db.user.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...linkedUser, oidcSubject: null });
+    const refusal = Object.assign(new Error("MFA required to link"), { statusCode: 403, code: "MFA_REQUIRED_TO_LINK" });
+    sso.refuseLink.mockRejectedValue(refusal);
+    const { error, res } = await invoke(ssoAuthRouter, "get", "/:tenantSlug/callback");
+    expect(error).toBe(refusal);
+    expect(sso.refuseLink).toHaveBeenCalledWith("user-A");
+    expect(db.updateUser).not.toHaveBeenCalled();
+    expect(sso.gate).not.toHaveBeenCalled();
+    expect(sso.exchange).not.toHaveBeenCalled();
+    expect(res.redirect).not.toHaveBeenCalled();
+  });
+
+  it("without MFA the email-only link proceeds exactly as before and the gate issues the session", async () => {
+    db.user.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...linkedUser, oidcSubject: null });
+    db.updateUser.mockResolvedValue({ ...linkedUser });
+    sso.gate.mockResolvedValue({ token: "t", refreshToken: "r", user: {}, tenant: {} });
+    const { error } = await invoke(ssoAuthRouter, "get", "/:tenantSlug/callback");
+    expect(error).toBeUndefined();
+    expect(sso.refuseLink).toHaveBeenCalledWith("user-A");
+    expect(db.updateUser).toHaveBeenCalledTimes(1);
+    expect(sso.exchange).toHaveBeenCalledWith({ token: "t", refreshToken: "r", user: {}, tenant: {} });
   });
 });

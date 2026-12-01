@@ -401,18 +401,39 @@ describe.each([
   { surface: "Apple mobile", signIn: () => appleMobileSignIn("header.apple-payload.signature", null, mobileNonce),
     profile: () => appleProfile({ sub: "apple-own", email: "owner@gmail.com", email_verified: true }), field: "appleId", subject: "apple-own" },
   { surface: "GitHub web", signIn: () => githubCallback("synthetic-github-code"),
-    profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }], 503), field: "githubId", subject: "101" },
+    profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }]), field: "githubId", subject: "101" },
   { surface: "GitHub mobile", signIn: () => githubMobileSignIn("synthetic-github-code", "braavolabs://oauth/github/callback"),
-    profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }], 503), field: "githubId", subject: "101" },
-])("BRA-118: $surface sign-in cannot bypass an enabled second factor", ({ signIn, profile, field, subject }) => {
+    profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }]), field: "githubId", subject: "101" },
+])("BRA-181: $surface sign-in with an enabled second factor", ({ signIn, profile, field, subject }) => {
   afterEach(() => { mfaFlag.on = false; });
 
-  it("is refused with 403 MFA_REQUIRED and issues no refresh session", async () => {
+  it("an already linked identity gets the second-factor challenge, never tokens or a refresh session", async () => {
     (users[0] as any)[field] = subject;
     profile();
     mfaFlag.on = true;
-    await expect(signIn()).rejects.toMatchObject({ statusCode: 403, code: "MFA_REQUIRED" });
-    expect(redisMock.set).not.toHaveBeenCalled(); // no refresh allowlist entry, so no usable session
+    const result: any = await signIn();
+    expect(result).toMatchObject({ mfaRequired: true, methods: ["totp", "recovery_code"] });
+    expect(typeof result.mfaToken).toBe("string");
+    expect(result).not.toHaveProperty("token");
+    expect(result).not.toHaveProperty("refreshToken");
+    // the only Redis write is the opaque challenge; no refresh allowlist entry exists
+    const keys = redisMock.set.mock.calls.map((c: unknown[]) => String(c[0]));
+    expect(keys.some((k) => k.startsWith("mfa:chal:"))).toBe(true);
+    expect(keys.some((k) => k.startsWith("refresh:"))).toBe(false);
+    expect(() => jwt.verify(result.mfaToken, envMock.JWT_SECRET)).toThrow(); // opaque, not a JWT
+  });
+
+  it("a NEW provider link (email fallback) on an MFA account is refused 403 MFA_REQUIRED_TO_LINK before any write", async () => {
+    // users[0] has no provider id yet: the only evidence would be the provider's email claim
+    profile();
+    mfaFlag.on = true;
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 403, code: "MFA_REQUIRED_TO_LINK" });
+    expect(db.user.update).not.toHaveBeenCalled();
+    expect(db.user.updateMany).not.toHaveBeenCalled();
+    expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
+    expect(db.device.deleteMany).not.toHaveBeenCalled();
+    expect(redisMock.set).not.toHaveBeenCalled();
+    expect((users[0] as any)[field]).toBeNull();
   });
 
   it("control: the very same sign-in works when MFA is not enabled", async () => {

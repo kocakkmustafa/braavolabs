@@ -100,7 +100,7 @@ vi.mock("bcryptjs", () => ({ default: { hashSync: () => "dummy", hash: vi.fn(), 
 vi.mock("google-auth-library", () => ({ OAuth2Client: class {} }));
 vi.mock("jose", () => ({ createRemoteJWKSet: () => "jwks", jwtVerify: vi.fn() }));
 
-import { completeMfaLogin, login } from "../auth.service";
+import { completeMfaLogin, issueSessionOrChallenge, login, redeemOAuthExchange, stashOAuthExchange } from "../auth.service";
 import {
   beginEnrollment,
   confirmEnrollment,
@@ -402,6 +402,50 @@ describe("hardening from the independent review", () => {
     const ch = (await login({ email: USER.email, password: "x" }, "1.1.1.1")) as { mfaToken: string };
     await expect(completeMfaLogin({ mfaToken: ch.mfaToken })).rejects.toMatchObject({ statusCode: 401 });
     expect(store.redis.get("mfa:fail:u1")).toBe("1");
+  });
+});
+
+describe("provider sign-in tail (BRA-181)", () => {
+  const subject = () => ({ ...store.users.get(USER.id)! }) as any;
+
+  it("without MFA the gate issues the usual session", async () => {
+    const out: any = await issueSessionOrChallenge(subject());
+    expect(out.token).toBeTruthy();
+    expect(out.refreshToken).toBeTruthy();
+    expect(out.user).toMatchObject({ id: "u1" });
+  });
+
+  it("with MFA the gate returns a challenge that /mfa/verify turns into the session (same code path as password login)", async () => {
+    const { secret } = await enrolled();
+    const out: any = await issueSessionOrChallenge(subject());
+    expect(out).toMatchObject({ mfaRequired: true, methods: ["totp", "recovery_code"] });
+    expect(out).not.toHaveProperty("token");
+    expect(store.logs.map((l) => l.action)).toContain("auth.login_mfa_challenge");
+    vi.setSystemTime(nextWindow(1));
+    const done = await completeMfaLogin({ mfaToken: out.mfaToken, code: totpAt(secret, nextWindow(1)) });
+    expect(done.token).toBeTruthy();
+    // single use: the same challenge cannot be replayed
+    vi.setSystemTime(nextWindow(2));
+    await expect(completeMfaLogin({ mfaToken: out.mfaToken, code: totpAt(secret, nextWindow(2)) })).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it("the web exchange code carries a challenge exactly once; the URL value is the exchange code, not the challenge", async () => {
+    await enrolled();
+    const out: any = await issueSessionOrChallenge(subject());
+    const code = await stashOAuthExchange(out);
+    expect(code).not.toContain(out.mfaToken);
+    const redeemed: any = await redeemOAuthExchange(code);
+    expect(redeemed).toEqual(out);
+    await expect(redeemOAuthExchange(code)).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it("a provider-issued challenge is subject to the same lock as every other second-factor check", async () => {
+    const { secret } = await enrolled();
+    const out: any = await issueSessionOrChallenge(subject());
+    for (let i = 0; i < 5; i++) await expect(completeMfaLogin({ mfaToken: out.mfaToken, code: "000000" })).rejects.toBeTruthy();
+    vi.setSystemTime(nextWindow(1));
+    const again: any = await issueSessionOrChallenge(subject());
+    await expect(completeMfaLogin({ mfaToken: again.mfaToken, code: totpAt(secret, nextWindow(1)) })).rejects.toMatchObject({ statusCode: 429 });
   });
 });
 
