@@ -634,6 +634,43 @@ export function getGoogleAuthUrl(state?: string): string {
   });
 }
 
+/**
+ * Linking a provider identity that just proved ownership of the mailbox to a
+ * local account whose email was never verified: whoever created that account
+ * (by registering with this address and choosing a password) is not the proven
+ * owner. The password and any pending reset token are therefore dropped in the
+ * same write as the link, and existing sessions are revoked afterwards, so the
+ * credentials chosen at registration stop working. A verified account keeps its
+ * password (the owner linked a provider to an account they already proved).
+ */
+function unverifiedAccountResetData(user: { emailVerifiedAt?: Date | null }) {
+  return user.emailVerifiedAt
+    ? {}
+    : { passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null };
+}
+
+/**
+ * Push ownership of an account nobody has proven they own: the notification
+ * sessions and registered devices must not keep receiving that account's
+ * approval/risk notifications after the proven owner takes it over. Device rows
+ * cascade from their session; the second delete covers legacy rows that never
+ * had one. Failures propagate, so a refused cleanup aborts the sign-in.
+ */
+async function purgePushStateOfUnverifiedAccount(user: { id: string; emailVerifiedAt?: Date | null }) {
+  if (user.emailVerifiedAt) return;
+  await prisma.pushSession.deleteMany({ where: { userId: user.id } });
+  await prisma.device.deleteMany({ where: { userId: user.id } });
+}
+
+/** Cut off sessions that predate an ownership-proving link (refresh revocation is best effort, like password reset). */
+async function revokeSessionsAfterUnverifiedLink(user: { id: string; emailVerifiedAt?: Date | null }) {
+  if (user.emailVerifiedAt) return;
+  await revokeAllRefreshTokens(user.id);
+  // Again after the link: a password sign-in that raced the first purge could
+  // have created a fresh session; the password no longer works from here on.
+  await purgePushStateOfUnverifiedAccount(user);
+}
+
 /** Resolve a verified Google token by its stable subject before any email link. */
 async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
   if (!payload || typeof payload.sub !== "string" || !payload.sub) {
@@ -670,14 +707,28 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
     }
     if (!user.googleId) {
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
+      await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
-        where: { id: user.id, email, googleId: null },
-        data: { googleId, avatarUrl: payload.picture ?? user.avatarUrl, emailVerifiedAt },
+        // The verification state we decided on must still hold at write time.
+        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        data: {
+          googleId,
+          avatarUrl: payload.picture ?? user.avatarUrl,
+          emailVerifiedAt,
+          ...unverifiedAccountResetData(user),
+        },
       });
       if (linked.count !== 1) {
         throw new AppError(401, "Sign in to your existing account before linking Google");
       }
-      user = { ...user, googleId, avatarUrl: payload.picture ?? user.avatarUrl, emailVerifiedAt };
+      await revokeSessionsAfterUnverifiedLink(user);
+      user = {
+        ...user,
+        googleId,
+        avatarUrl: payload.picture ?? user.avatarUrl,
+        emailVerifiedAt,
+        ...unverifiedAccountResetData(user),
+      };
     }
   }
   return { user, googleId, email, emailVerified };
@@ -998,14 +1049,28 @@ async function resolveVerifiedProviderIdentity(
     }
     if (!user[idField]) {
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
+      await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
-        where: { id: user.id, email, [idField]: null },
-        data: { [idField]: providerUserId, avatarUrl: avatarUrl ?? user.avatarUrl, emailVerifiedAt },
+        // The verification state we decided on must still hold at write time.
+        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        data: {
+          [idField]: providerUserId,
+          avatarUrl: avatarUrl ?? user.avatarUrl,
+          emailVerifiedAt,
+          ...unverifiedAccountResetData(user),
+        },
       });
       if (linked.count !== 1) {
         throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
       }
-      user = { ...user, [idField]: providerUserId, avatarUrl: avatarUrl ?? user.avatarUrl, emailVerifiedAt };
+      await revokeSessionsAfterUnverifiedLink(user);
+      user = {
+        ...user,
+        [idField]: providerUserId,
+        avatarUrl: avatarUrl ?? user.avatarUrl,
+        emailVerifiedAt,
+        ...unverifiedAccountResetData(user),
+      };
     }
   }
   return { user, email, emailVerified: true };
