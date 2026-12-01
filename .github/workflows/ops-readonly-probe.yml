@@ -1,0 +1,70 @@
+name: Ops Read-Only Server Probe
+
+# Manual, read-only memory/restart/OOM measurement of the production host.
+# No write, restart or deploy command exists in this file. Secret values are
+# never printed (set +x; the key only lives in a 0600 temp file that is removed).
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ops-readonly-probe
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Read-only probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    steps:
+      - name: Measure memory, restarts and OOM events
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          DEPLOY_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          LIGHTSAIL_KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          identity_file="$RUNNER_TEMP/probe-identity"
+          known_hosts_file="$RUNNER_TEMP/probe-known-hosts"
+          probe_out="$RUNNER_TEMP/probe.txt"
+          trap 'rm -f -- "$identity_file" "$known_hosts_file" "$probe_out"' EXIT
+          trap 'exit 66' HUP INT TERM
+          printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
+          printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 0600 "$identity_file" "$known_hosts_file"
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
+          [[ "$DEPLOY_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]
+          # Fixed, read-only command list. Container env is never inspected
+          # (inspect uses a Go template limited to State/RestartCount fields).
+          ssh -p 22 -i "$identity_file" -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts_file" \
+            -o BatchMode=yes -o ConnectTimeout=15 \
+            -o GlobalKnownHostsFile=/dev/null -o ForwardAgent=no -o ControlPath=none \
+            -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE' | tee "$probe_out"
+          set +x; set -u
+          echo "== date (UTC)"; date -u +%FT%TZ
+          echo "== free -m"; free -m
+          echo "== swap"; swapon --show 2>/dev/null || true
+          echo "== docker stats --no-stream"
+          sudo -n docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.CPUPerc}}'
+          echo "== restart count / OOMKilled"
+          for c in $(sudo -n docker ps -aq); do
+            sudo -n docker inspect -f '{{.Name}} restarts={{.RestartCount}} oomkilled={{.State.OOMKilled}} status={{.State.Status}}' "$c"
+          done
+          echo "== kernel OOM lines (last 20)"
+          (sudo -n journalctl -k --no-pager 2>/dev/null || sudo -n dmesg 2>/dev/null || true) | grep -i -E 'out of memory|oom-kill|killed process' | tail -20 || true
+          REMOTE
+          {
+            echo '### Read-only probe'
+            echo '```'
+            cat "$probe_out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
