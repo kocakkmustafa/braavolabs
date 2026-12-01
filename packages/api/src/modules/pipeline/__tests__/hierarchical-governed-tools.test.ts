@@ -1,0 +1,181 @@
+/**
+ * BRA-111 — END-TO-END through the REAL hierarchical runner, REAL runAgentLoop / executeTool and REAL
+ * governance engine: a delegated worker that calls an approval-gated (money) tool WITHOUT an approval
+ *   - never executes the tool handler,
+ *   - opens exactly one SPEND approval and drives the run to WAITING_APPROVAL,
+ *   - and the manager's next delegation is refused ("Durdur"); the runner never finalizes the run.
+ * Both approval flags are exercised (EXACT_ACTION_APPROVAL on / off): the gate is the same either way.
+ * Only prisma, the provider and push are synthetic. NOT covered: a real database, BullMQ, the approver UI.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../../config/env", () => ({ env: { LLM_PROVIDER: "api", ANTHROPIC_API_KEY: "k", CLAUDE_MODEL: "m", OFFLINE_MODE: false } }));
+vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+
+const m = vi.hoisted(() => ({
+  agentFindFirst: vi.fn(), agentFindUnique: vi.fn(), agentFindMany: vi.fn(), aiCfgFindMany: vi.fn(), tenantFindUnique: vi.fn(),
+  run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
+  runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
+  approvalCreate: vi.fn(), toolCallCreate: vi.fn(),
+}));
+vi.mock("../../../lib/db", () => {
+  const base: any = {
+    agent: { findFirst: m.agentFindFirst, findUnique: m.agentFindUnique, findMany: m.agentFindMany },
+    run: m.run, runStep: m.runStep,
+    approval: { create: m.approvalCreate, findMany: vi.fn().mockResolvedValue([]), findFirst: vi.fn().mockResolvedValue(null), updateMany: vi.fn().mockResolvedValue({ count: 0 }), deleteMany: vi.fn() },
+    activityLog: { create: vi.fn().mockResolvedValue({}), findFirst: vi.fn().mockResolvedValue(null) },
+    toolCall: { findMany: vi.fn().mockResolvedValue([]), create: m.toolCallCreate },
+    userAIConfig: { findMany: m.aiCfgFindMany, findUnique: vi.fn(), upsert: vi.fn() },
+    tenant: { findUnique: m.tenantFindUnique },
+  };
+  return { prisma: new Proxy(base, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }) }) };
+});
+vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));
+vi.mock("../../../lib/ssrf", () => ({ assertSafeExternalUrl: async () => {}, SsrfError: class extends Error {} }));
+vi.mock("../../../lib/encryption", () => ({ decryptForTenant: vi.fn((b: string) => b.replace("enc:", "")), encryptForTenant: vi.fn() }));
+vi.mock("../../../services/trial-llm", () => ({ tryConsumeTrialRun: vi.fn(), commitTrialRun: vi.fn(), refundTrialReservation: vi.fn() }));
+const chat = vi.hoisted(() => vi.fn());
+vi.mock("../../../services/ai-client", async (orig) => ({
+  ...(await orig<typeof import("../../../services/ai-client")>()),
+  chatCompletion: (...a: unknown[]) => chat(...a),
+}));
+
+import { processHierarchicalRun } from "../hierarchical-runner";
+import { registerTool } from "../../agent/registry";
+
+const T = "tenant-A";
+const resp = (over: object) => ({ content: "", inputTokens: 1, outputTokens: 1, model: "llama-3.3-70b-versatile", provider: "GROQ", stopReason: "stop", ...over });
+const spendHandler = vi.fn(async () => ({ spent: true }));
+const call = (id: string, name: string, args: object) => ({ id, name, argumentsJson: JSON.stringify(args) });
+
+let runStatus = "RUNNING";
+registerTool({
+  name: "bra111_spend",
+  description: "Spend money (test)",
+  inputSchema: { type: "object", properties: { budgetUsd: { type: "number" } } },
+  meta: { requiresApproval: true, moneyTouching: true, riskLevel: "high" },
+  handler: spendHandler,
+});
+
+const otherHandler = vi.fn(async () => ({ other: true }));
+registerTool({
+  name: "bra111_other",
+  description: "Registered tool that the worker was NOT given (test)",
+  inputSchema: { type: "object", properties: {} },
+  meta: { requiresApproval: false, riskLevel: "low" },
+  handler: otherHandler,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  runStatus = "RUNNING";
+  m.aiCfgFindMany.mockResolvedValue([{
+    id: "cfg", tenantId: T, provider: "GROQ", model: "llama-3.3-70b-versatile", encryptedApiKey: "enc:k",
+    baseUrl: null, isDefault: true, fallbackOrder: null, allowSystemFallback: false, createdAt: new Date(2026, 0, 1),
+  }]);
+  m.tenantFindUnique.mockResolvedValue({ plan: "PRO" });
+  m.agentFindUnique.mockImplementation(async ({ where }: any) =>
+    where.id === "mgr-1"
+      ? { id: "mgr-1", companyId: "co-1", name: "Mgr", systemPrompt: "mgr", tools: [], model: null, autonomy: "BALANCED" }
+      // AUTONOMOUS: routine tools would not pause, but a money tool is gated regardless (CLAUDE.md rule #3).
+      : { id: where.id, companyId: "co-1", name: "Worker", systemPrompt: "w", tools: ["bra111_spend"], model: null, autonomy: "AUTONOMOUS" });
+  m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
+  m.agentFindMany.mockResolvedValue([]);
+  m.run.update.mockResolvedValue({});
+  m.run.findFirst.mockImplementation(async () => ({ status: runStatus, state: null }));
+  m.run.updateMany.mockImplementation(async (a: any) => {
+    if (a?.data?.status) runStatus = a.data.status;
+    return { count: 1 };
+  });
+  m.run.findUnique.mockImplementation(async () => ({
+    id: "run-1", status: runStatus, budgetUsd: null, jobBudget: null, tenantId: null, workspaceId: null, retryCount: 0, startedAt: null, steps: [],
+    pipeline: { company: { id: "co-1", tenantId: T } },
+  }));
+  m.runStep.create.mockResolvedValue({ id: "rs" }); m.runStep.findMany.mockResolvedValue([]);
+  m.runStep.update.mockResolvedValue({}); m.runStep.findFirst.mockResolvedValue({ id: "rs" });
+  m.approvalCreate.mockResolvedValue({ id: "appr-1" });
+  m.toolCallCreate.mockResolvedValue({});
+});
+afterEach(() => { delete process.env.EXACT_ACTION_APPROVAL; });
+
+async function runScenario() {
+  let n = 0;
+  chat.mockReset().mockImplementation(async () => {
+    n++;
+    switch (n) {
+      case 1: return resp({ stopReason: "tool_calls", toolCalls: [call("d1", "delegate", { agentId: "worker-1", task: "buy ads" })] });
+      case 2: return resp({ stopReason: "tool_calls", toolCalls: [call("s1", "bra111_spend", { budgetUsd: 50 })] }); // worker
+      case 3: return resp({ content: "waiting for approval" }); // worker final
+      case 4: return resp({ stopReason: "tool_calls", toolCalls: [call("d2", "delegate", { agentId: "worker-1", task: "buy more ads" })] }); // manager
+      default: return resp({ content: "done" }); // manager final
+    }
+  });
+  await processHierarchicalRun({
+    runId: "run-1", tenantId: T,
+    pipeline: { id: "p", companyId: "co-1", managerAgentId: "mgr-1", maxDelegationDepth: 3, steps: [] } as never,
+    input: "go",
+  });
+}
+
+const terminalWrites = () => m.run.updateMany.mock.calls.map((c: any) => c[0]?.data?.status).filter((s: string) => s === "FAILED" || s === "COMPLETED");
+const delegateRows = () => m.runStep.create.mock.calls.filter((c: any) => String(c[0]?.data?.name ?? "").startsWith("delegate:"));
+
+for (const exact of ["false", "true"]) {
+  describe(`approval-gated tool in a delegated worker (EXACT_ACTION_APPROVAL=${exact})`, () => {
+    beforeEach(() => { process.env.EXACT_ACTION_APPROVAL = exact; });
+
+    it("tool does NOT run without approval; one SPEND approval; run → WAITING_APPROVAL", async () => {
+      await runScenario();
+      expect(spendHandler).not.toHaveBeenCalled();
+      expect(m.approvalCreate).toHaveBeenCalledTimes(1);
+      expect(m.approvalCreate.mock.calls[0][0].data).toMatchObject({ runId: "run-1", tenantId: T, type: "SPEND", status: "PENDING" });
+      expect(runStatus).toBe("WAITING_APPROVAL");
+      // the approval carries the gated tool's name (the worker's call really reached the executor's gate)
+      expect(m.approvalCreate.mock.calls[0][0].data.metadata).toMatchObject({ toolName: "bra111_spend" });
+    });
+
+    it("after the approval wait begins the manager's next delegation is refused; the run is not finalized", async () => {
+      await runScenario();
+      expect(delegateRows()).toHaveLength(1); // only the first delegation ever got a step
+      expect(chat.mock.calls.length).toBe(5); // manager, worker, worker-final, manager (2nd delegate refused), manager-final
+      expect(terminalWrites()).toEqual([]);
+    });
+  });
+}
+
+describe("tool allowlist survives governance (the worker may call ONLY the tools it was given)", () => {
+  async function workerCalls(toolName: string) {
+    let n = 0;
+    chat.mockReset().mockImplementation(async () => {
+      n++;
+      if (n === 1) return resp({ stopReason: "tool_calls", toolCalls: [call("d1", "delegate", { agentId: "worker-1", task: "go" })] });
+      if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [call("x1", toolName, { agentId: "worker-1", task: "nested" })] }); // worker
+      if (n === 3) return resp({ content: "worker done" });
+      return resp({ content: "manager done" });
+    });
+    await processHierarchicalRun({
+      runId: "run-1", tenantId: T,
+      pipeline: { id: "p", companyId: "co-1", managerAgentId: "mgr-1", maxDelegationDepth: 3, steps: [] } as never,
+      input: "go",
+    });
+  }
+
+  // The worker's turn really ran (manager, worker, worker-final, manager-final) and the refusal text reached the model.
+  const expectRefusedInWorkerTurn = () => {
+    expect(chat.mock.calls.length).toBe(4);
+    expect(JSON.stringify(chat.mock.calls[2])).toContain("is not in this agent's allowed tool list");
+  };
+
+  it("a registered tool outside the worker's list is refused, its handler never runs", async () => {
+    await workerCalls("bra111_other");
+    expect(otherHandler).not.toHaveBeenCalled();
+    expectRefusedInWorkerTurn();
+  });
+
+  it("a worker cannot call `delegate` unless it was given it (no nested delegation, no second delegate step)", async () => {
+    await workerCalls("delegate");
+    expect(delegateRows()).toHaveLength(1);
+    expectRefusedInWorkerTurn();
+  });
+});
