@@ -183,10 +183,11 @@ come from the Gözlem read-out note (`scratch/2026-12-01-braavolabs-gozlem/rls-r
 not from this repository.
 
 Later steps move other rows (each is its own approved step): migration 1 adds the
-`email_suppressions` policy (the table exists once the pending `email_suppression`
-migration is applied; the name of the one unapplied migration was not printed by the
-read-out and is **not verified**), and the `rls_force` migration moves
-`tables_rls_forced` from 0 to the number of tenant tables (52 in the PR #281 text).
+`email_suppressions` policy (the table exists live, see §10; `tables_rls_enabled` 51 → 52),
+and the `rls_force` migration moves `tables_rls_forced` from 0 to the number of tenant
+tables (52 in the PR #281 text). PostgreSQL 17 and later add a `MAINTAIN` table privilege
+that the setup and verify scripts neither revoke nor count; it does not exist on the
+production PostgreSQL 16.
 
 ## 8. Cutover and rollback (proposal; each live step needs approval)
 
@@ -267,11 +268,14 @@ so those tests change in the same PR; and each new policy is a migration that th
 gate rejects as a general rule (exit 68), so it needs its own reviewed delta. None of this
 is needed for the role switch (§8), which changes no row-level security state.
 
-**Open discrepancy (not resolved, needs a read-only query that prints names):** the live
-read-out shows 68 tables and 1 unapplied migration, guessed to be `email_suppression`
-(not verified). If that is right the live database has no `email_suppressions` table and
-should have 67 tables, not 68: either the unapplied migration is another one, or the live
-database holds one table that is not in the repository. The read-out should print the
-names of the tables without row-level security and of the unapplied migration.
+**The 68 versus 67 difference is explained (static check):** the read-out's table count
+(`ops-readonly-probe.yml`, `tables_total` and `tables_rls_enabled`) counts every ordinary
+table in schema `public` and does not exclude `_prisma_migrations`, so 68 = 67 models + the
+ledger, and 51 enabled + 17 without = 68 with the ledger among the 17. This also means
+`email_suppressions` exists live (the Yönetim release log shows `email_suppression` was
+applied in v0.2.4; that log is not in this repository, so this is reported, not verified
+here), and the one migration the read-out calls "in the repository but not applied" is
+therefore **not** `email_suppression`; its name was not printed and is not known here.
+Whether the read-out should print table or migration names is Orchestration's decision.
 
 Detail per table with file and line references: `scratch/2026-12-01-braavolabs-veri/bra174/rls-olmayan-17-tablo.md`.
