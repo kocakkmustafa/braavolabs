@@ -1,11 +1,18 @@
 name: Ops Read-Only Server Probe
 
-# Manual, read-only measurement of the production host. Two modes:
-#   memory        free/docker stats/restart+OOM state (no env access at all)
-#   env-inventory production API container env NAMES; the VALUE is printed only
-#                 for a fixed allowlist of non-secret flags, and for DB URLs only
-#                 the user name. Filtering runs on the server, so no other value
-#                 ever reaches the runner log or the job summary.
+# Manual, read-only measurement of the production host. The Actions log and the
+# job summary of this public repository are public. Modes:
+#   memory        free / swap / docker stats / restart + OOM state. DOES print
+#                 container names and memory/restart/OOM numbers (accepted).
+#                 Reads no environment.
+#   env-inventory reads the API container environment ON THE SERVER and prints
+#                 only, for a fixed allowlist of flag names, the raw state:
+#                   flags (boolean-like):       true | false | other | unset
+#                   URL/DSN/KEY/BUCKET names:   set | empty | unset
+#                 No container name, DB user, host, other variable name or value
+#                 ever reaches the log. docker stderr is discarded. If more than
+#                 one container matches the API name it prints
+#                 "api container: ambiguous" and stops.
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -80,16 +87,17 @@ jobs:
           (sudo -n journalctl -k --no-pager 2>/dev/null || sudo -n dmesg 2>/dev/null || true) | grep -i -E 'out of memory|oom-kill|killed process' | tail -20 || true
           REMOTE
           else
-            # Public log: ONLY allowlisted flag names with on/off/unset. No container
-            # name, DB user, other variable name or value ever leaves the server;
-            # docker stderr is discarded. Detail is never written anywhere.
+            # Public log: ONLY allowlisted flag names with their raw state. Nothing
+            # else leaves the server; docker stderr is discarded.
             ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_ENV' | tee "$probe_out"
           set +x; set -u
-          c="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$' | head -1)"
-          if test -z "$c"; then echo "api container: not found"; exit 0; fi
-          sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2>/dev/null | awk '
+          names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$')"
+          count="$(printf '%s\n' "$names" | grep -c . || true)"
+          if test "$count" -gt 1; then echo "api container: ambiguous"; exit 0; fi
+          if test "$count" -lt 1; then echo "api container: not found"; exit 0; fi
+          sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$names" 2>/dev/null | awk '
             BEGIN {
-              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED", order, " ")
+              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET", order, " ")
               for (i = 1; i <= n; i++) allow[order[i]] = 1
             }
             {
@@ -99,8 +107,8 @@ jobs:
               name = substr($0, 1, eq - 1)
               if (!(name in allow)) next
               v = substr($0, eq + 1)
-              if (name ~ /_(URL|DSN|KEY|BUCKET)$/) seen[name] = (v == "" ? "off" : "on")
-              else seen[name] = (v == "true" ? "on" : "off")
+              if (name ~ /_(URL|DSN|KEY|BUCKET)$/) seen[name] = (v == "" ? "empty" : "set")
+              else seen[name] = (v == "true" ? "true" : (v == "false" ? "false" : "other"))
             }
             END {
               if (NR == 0) { print "env: no data"; exit }
