@@ -40,4 +40,13 @@ describe("createWorker: failed job -> Sentry", () => {
     expect(capture).toHaveBeenCalledTimes(1);
     expect(capture.mock.calls[0][1]).toMatchObject({ queue: "q", source: "bullmq-failed" });
   });
+
+  it("does not report intermediate retry attempts, only the final one", async () => {
+    const { createWorker } = await import("../queue");
+    createWorker("q", async () => {});
+    handlers.failed({ id: "j2", name: "run", attemptsMade: 1, opts: { attempts: 3 } }, new Error("retry"));
+    expect(capture).not.toHaveBeenCalled();
+    handlers.failed({ id: "j2", name: "run", attemptsMade: 3, opts: { attempts: 3 } }, new Error("final"));
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
 });

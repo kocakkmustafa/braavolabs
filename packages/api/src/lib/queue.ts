@@ -86,6 +86,10 @@ export function createWorker<T>(
     // Failed jobs were log-only; ship them to Sentry too. Context is ids and
     // counters only: job.data is deliberately NOT attached (may hold payloads).
     // No-op when Sentry is not initialized.
+    // Report only the final failure (or a job-less stall); intermediate retry
+    // attempts stay in the log to avoid duplicate Sentry events.
+    const finalAttempt = !job || (job.attemptsMade ?? 0) >= (job.opts?.attempts ?? 1);
+    if (!finalAttempt) return;
     captureException(err, {
       queue: queueName,
       jobId: job?.id,
