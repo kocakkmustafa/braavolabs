@@ -48,7 +48,7 @@ paths:
           schema: { type: string, enum: [run] }
         - name: limit
           in: query
-          description: Verilmezse (limit/cursor/groupBy yokken) sayfalama YOK; tüm kayıtlar döner.
+          description: Verilmezse (limit/cursor/groupBy yokken) sayfalama YOK; en çok 100 kayıt döner (kesilirse X-Result-Truncated başlığı true olur).
           schema: { type: integer, minimum: 1, maximum: 100 }
         - name: cursor
           in: query
