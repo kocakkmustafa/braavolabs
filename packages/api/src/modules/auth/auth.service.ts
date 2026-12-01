@@ -16,6 +16,18 @@ import { createPushSession, renewPushSession } from "../../lib/pushOwnership";
 import { isPushSessionId } from "../../lib/pushCleanup";
 import { logger } from "../../lib/logger";
 import type { AuthPayload } from "../../middleware/auth";
+import {
+  assertSecondFactorNotLocked,
+  checkSecondFactor,
+  clearSecondFactorFailures,
+  consumeMfaChallenge,
+  createMfaChallenge,
+  discardMfaChallenge,
+  peekMfaChallenge,
+  recordSecondFactorFailure,
+  userHasMfa,
+  type SecondFactorInput,
+} from "./mfa.service";
 
 function getGoogleClient(): OAuth2Client {
   if (!env.GOOGLE_CLIENT_ID) {
@@ -535,7 +547,7 @@ export async function register(data: {
 export async function login(
   data: { email: string; password: string },
   ip?: string,
-): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+): Promise<LoginResult> {
   // Canonicalise email — must match the same normalisation that register()
   // applies, otherwise " Foo@Bar.com" at register vs "foo@bar.com" at login
   // creates a silent lockout where the legitimate user cannot find their row.
@@ -592,6 +604,27 @@ export async function login(
     throw new AppError(401, "Invalid email or password");
   }
 
+  // BRA-118: the password was right. A user who confirmed TOTP enrolment gets
+  // an opaque challenge instead of tokens; tokens are minted only by
+  // completeMfaLogin() after a valid code. Users without MFA are unaffected.
+  if (await userHasMfa(user!.id)) {
+    const mfaToken = await createMfaChallenge({ userId: user!.id, tenantId: user!.tenantId, role: user!.role });
+    try {
+      await redis.del(failKey);
+      await redis.del(lockKey);
+    } catch { /* Redis failure — skip */ }
+    await prisma.activityLog.create({
+      data: {
+        tenantId: user!.tenantId,
+        actor: user!.id,
+        action: "auth.login_mfa_challenge",
+        resource: "user",
+        resourceId: user!.id,
+      },
+    });
+    return { mfaRequired: true, mfaToken, methods: ["totp", "recovery_code"] };
+  }
+
   await prisma.activityLog.create({
     data: {
       tenantId: user!.tenantId,
@@ -618,6 +651,74 @@ export async function login(
     refreshToken,
     user: { id: user!.id, email: user!.email, name: user!.name, role: user!.role },
     tenant: { id: user!.tenant.id, name: user!.tenant.name, slug: user!.tenant.slug, plan: user!.tenant.plan },
+  };
+}
+
+/**
+ * BRA-118: until the provider sign-in flows carry the second-factor step
+ * (web redirect + mobile), a user with TOTP enabled cannot get tokens through
+ * Google/GitHub/Apple; password login + POST /auth/mfa/verify is the path.
+ * Fail closed: this closes the bypass instead of leaving it open.
+ */
+async function refuseProviderSignInWhenMfaEnabled(userId: string): Promise<void> {
+  if (await userHasMfa(userId)) {
+    throw new AppError(
+      403,
+      "Two-factor authentication is enabled for this account. Sign in with your email and password, then enter your verification code.",
+      undefined,
+      "MFA_REQUIRED",
+    );
+  }
+}
+
+export type LoginSession = { token: string; refreshToken: string; user: any; tenant: any };
+export type MfaChallengeResult = { mfaRequired: true; mfaToken: string; methods: string[] };
+export type LoginResult = LoginSession | MfaChallengeResult;
+
+/**
+ * BRA-118: second step of a password login for a user with TOTP enabled.
+ * Takes the opaque challenge from login(), checks one factor (6-digit code or a
+ * recovery code), and only then issues the token pair. Wrong codes are counted
+ * per user (5 → 15-minute lock) and the 5th wrong code also kills the challenge,
+ * so the password step has to be repeated.
+ */
+export async function completeMfaLogin(
+  data: { mfaToken: string } & SecondFactorInput,
+): Promise<LoginSession> {
+  const subject = await peekMfaChallenge(data.mfaToken);
+  if (!subject) throw new AppError(401, "Verification session expired. Sign in again.");
+
+  await assertSecondFactorNotLocked(subject.userId);
+  const factor = await checkSecondFactor({ id: subject.userId, tenantId: subject.tenantId }, data);
+  if (!factor) {
+    const locked = await recordSecondFactorFailure(subject.userId);
+    if (locked) await discardMfaChallenge(data.mfaToken);
+    throw new AppError(401, "Invalid verification code");
+  }
+  // Single use: whoever takes the challenge first wins; a parallel replay gets 401.
+  if (!(await consumeMfaChallenge(data.mfaToken))) {
+    throw new AppError(401, "Verification session expired. Sign in again.");
+  }
+  await clearSecondFactorFailures(subject.userId);
+
+  const user = await prisma.user.findUnique({ where: { id: subject.userId }, include: { tenant: true } });
+  if (!user || user.tenantId !== subject.tenantId) throw new AppError(401, "Verification session expired. Sign in again.");
+
+  await prisma.activityLog.create({
+    data: {
+      tenantId: user.tenantId,
+      actor: user.id,
+      action: factor === "recovery" ? "auth.login_recovery_code" : "auth.login",
+      resource: "user",
+      resourceId: user.id,
+    },
+  });
+  const { token, refreshToken } = await issueTokenPair({ userId: user.id, tenantId: user.tenantId, role: user.role });
+  return {
+    token,
+    refreshToken,
+    user: { id: user.id, email: user.email, name: user.name, role: user.role },
+    tenant: { id: user.tenant.id, name: user.tenant.name, slug: user.tenant.slug, plan: user.tenant.plan },
   };
 }
 
@@ -849,6 +950,8 @@ export async function googleCallback(
     }
   }
 
+  // BRA-118: provider sign-in must not be a way around the second factor.
+  await refuseProviderSignInWhenMfaEnabled(user!.id);
   const { token, refreshToken } = await issueTokenPair({
     userId: user!.id,
     tenantId: user!.tenantId,
@@ -1213,6 +1316,8 @@ export async function githubCallback(
   // diverged from refreshKey(userId, jti) and made GitHub-issued refresh
   // tokens permanently un-refreshable (their key lived under refresh:${jti}
   // but the verifier looked at refresh:${userId}:${jti}).
+  // BRA-118: provider sign-in must not be a way around the second factor.
+  await refuseProviderSignInWhenMfaEnabled(user!.id);
   const { token, refreshToken } = await issueTokenPair({
     userId: user!.id,
     tenantId: user!.tenantId,
@@ -1326,6 +1431,8 @@ async function upsertAndIssueTokens(args: {
     user = { ...result.user, tenant: result.tenant } as any;
   }
 
+  // BRA-118: provider sign-in must not be a way around the second factor.
+  await refuseProviderSignInWhenMfaEnabled(user!.id);
   const { token, refreshToken } = await issueTokenPair({
     userId: user!.id,
     tenantId: user!.tenantId,

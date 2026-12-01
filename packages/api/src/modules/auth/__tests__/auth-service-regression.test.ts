@@ -25,6 +25,7 @@ const db = vi.hoisted(() => ({
   user: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
   tenant: { create: vi.fn() },
   activityLog: { create: vi.fn() },
+  userMfa: { findUnique: async () => null }, // BRA-118: provider sign-in asks whether TOTP is enabled
   pushSession: { deleteMany: vi.fn() },
   device: { deleteMany: vi.fn() },
 }));

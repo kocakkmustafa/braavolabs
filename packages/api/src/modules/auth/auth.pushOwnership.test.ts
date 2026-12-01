@@ -6,7 +6,7 @@ const envMock = vi.hoisted(() => ({
   JWT_SECRET: "push-auth-test-secret-at-least-32-characters",
   JWT_EXPIRES_IN: "1h", JWT_REFRESH_EXPIRES_IN: "7d",
 }));
-const db = vi.hoisted(() => ({ user: { findUnique: vi.fn() }, activityLog: { create: vi.fn() } }));
+const db = vi.hoisted(() => ({ user: { findUnique: vi.fn() }, activityLog: { create: vi.fn() }, userMfa: { findUnique: async () => null } }));
 const redisMock = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), call: vi.fn(), del: vi.fn() }));
 const push = vi.hoisted(() => ({ createPushSession: vi.fn(), renewPushSession: vi.fn(), retirePushSession: vi.fn() }));
 const comparePassword = vi.hoisted(() => vi.fn());

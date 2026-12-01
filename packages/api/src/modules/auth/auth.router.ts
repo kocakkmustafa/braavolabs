@@ -8,17 +8,19 @@ import type { Request, Response } from "express";
 import crypto from "crypto";
 import { z } from "zod";
 import jwt from "jsonwebtoken";
-import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllRefreshTokens, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
+import { register, login, completeMfaLogin, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllRefreshTokens, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth } from "../../lib/authCookies";
 import { validate } from "../../middleware/validate";
 import { rateLimit } from "../../middleware/rateLimit";
 import { redis } from "../../lib/redis";
+import { prisma } from "../../lib/db";
 import { env } from "../../config/env";
 import { AppError } from "../../middleware/error";
 import { cleanupPushSession } from "../../lib/pushCleanup";
 import { notificationLocaleFromHeader } from "../../lib/notificationLocale";
+import { beginEnrollment, confirmEnrollment, disableMfa, getMfaStatus, regenerateRecoveryCodes } from "./mfa.service";
 
 export const authRouter = Router();
 // BR-P0-004: pre-auth surface — no session exists yet. Marked per-route so a
@@ -196,9 +198,94 @@ authRouter.post("/login", systemScope("route:auth"), loginRateLimit, validate(lo
     // an attacker bombarding /login with bad passwords can only lock out
     // their own (email,ip) pair, not arbitrary users.
     const result = await login(req.body, req.ip);
+    // BRA-118: a user with TOTP enabled gets a challenge, never tokens or
+    // cookies, until POST /auth/mfa/verify succeeds.
+    if ("mfaRequired" in result) {
+      res.json(result);
+      return;
+    }
     // Dual-mode cookies — no-op unless AUTH_COOKIE_MODE is on; body unchanged.
     setAuthCookies(res, result);
     res.json(result);
+  } catch (err) { next(err); }
+});
+
+// ─── Second factor (BRA-118 / M-22) ─────────────────────────────────
+// Opt-in TOTP. Nothing here changes the login of a user who has not enrolled.
+const mfaVerifyRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 20,
+  keyPrefix: "rl:auth:mfa-verify",
+});
+const mfaManageRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 30,
+  keyPrefix: "rl:auth:mfa-manage",
+});
+
+// Exactly one of `code` / `recoveryCode` (checked again in the service).
+const factorFields = {
+  code: z.string().min(6).max(8).optional(),
+  recoveryCode: z.string().min(10).max(14).optional(),
+};
+export const mfaVerifySchema = z.object({
+  mfaToken: z.string().min(16).max(128),
+  ...factorFields,
+});
+export const mfaCodeSchema = z.object({ code: z.string().min(6).max(8) });
+export const mfaDisableSchema = z.object(factorFields);
+
+// POST /api/v1/auth/mfa/verify — second step of a password login
+authRouter.post("/mfa/verify", systemScope("route:auth"), mfaVerifyRateLimit, validate(mfaVerifySchema), async (req, res, next) => {
+  try {
+    const result = await completeMfaLogin(req.body);
+    setAuthCookies(res, result);
+    res.json(result);
+  } catch (err) { next(err); }
+});
+
+async function currentMfaUser(req: Request): Promise<{ id: string; tenantId: string; email: string }> {
+  const user = await prisma.user.findUnique({
+    where: { id: req.auth!.userId },
+    select: { id: true, tenantId: true, email: true },
+  });
+  if (!user || user.tenantId !== req.auth!.tenantId) throw new AppError(401, "Invalid or expired token");
+  return user;
+}
+
+// GET /api/v1/auth/mfa — status
+authRouter.get("/mfa", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, async (req, res, next) => {
+  try {
+    res.json(await getMfaStatus(req.auth!.userId));
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/auth/mfa/enroll — issue a secret (shown once) + otpauth URL for the QR code
+authRouter.post("/mfa/enroll", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, async (req, res, next) => {
+  try {
+    res.json(await beginEnrollment(await currentMfaUser(req)));
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/auth/mfa/enroll/confirm — first code from the app turns it on; returns the recovery codes once
+authRouter.post("/mfa/enroll/confirm", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, validate(mfaCodeSchema), async (req, res, next) => {
+  try {
+    res.json(await confirmEnrollment(await currentMfaUser(req), req.body.code));
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/auth/mfa/disable — needs a valid code or recovery code
+authRouter.post("/mfa/disable", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, validate(mfaDisableSchema), async (req, res, next) => {
+  try {
+    await disableMfa(await currentMfaUser(req), req.body);
+    res.json({ message: "Two-factor authentication disabled." });
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/auth/mfa/recovery-codes — new set (old ones stop working); needs a valid TOTP code
+authRouter.post("/mfa/recovery-codes", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, validate(mfaCodeSchema), async (req, res, next) => {
+  try {
+    res.json(await regenerateRecoveryCodes(await currentMfaUser(req), req.body.code));
   } catch (err) { next(err); }
 });
 
