@@ -104,8 +104,8 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       expect(err).not.toBeNull();
       const logged = JSON.stringify(pino.stdSerializers.err(err as Error));
       // eslint-disable-next-line no-console
-      console.info("[BRA-174 (c)] privilege denial · name=%s · serialised=%s · prisma error events=%d",
-        (err as Error).name, logged.slice(0, 400), prismaErrorEvents.length);
+      console.info("[BRA-174 (c)] privilege denial · name=%s · message tail=%s · prisma error events=%d",
+        (err as Error).name, (err as Error).message.slice(-260).replace(/\n/g, " "), prismaErrorEvents.length);
       expect(denial(err).code).toBe("42501");
       expect(logged).toMatch(/42501/);
       expect(logged).toMatch(/permission denied/i);
@@ -125,9 +125,9 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
         expect(err, "a write for another tenant must be refused while bound").not.toBeNull();
         const logged = JSON.stringify(pino.stdSerializers.err(err as Error));
         // eslint-disable-next-line no-console
-        console.info("[BRA-174 (c)] RLS denial · name=%s · serialised=%s · prisma error events=%d",
-          (err as Error).name, logged.slice(0, 400), prismaErrorEvents.length);
-        expect(logged).toMatch(/42501|row-level security/i);
+        console.info("[BRA-174 (c)] RLS denial · name=%s · message tail=%s · prisma error events=%d",
+          (err as Error).name, (err as Error).message.slice(-260).replace(/\n/g, " "), prismaErrorEvents.length);
+        expect(logged).toMatch(/42501/);
         expect(logged).toMatch(/row-level security/i);
       } finally {
         await dropTenants(owner, [A.tenantId, B.tenantId]);
