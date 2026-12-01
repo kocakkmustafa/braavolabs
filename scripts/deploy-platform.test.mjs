@@ -428,13 +428,18 @@ case "$*" in
     identity_value "$value" FAKE_COMPOSE_NETWORK; exit 0 ;;
   *'config --images'*)
     if [ "${'${FAKE_COMPOSE_IMAGES+x}'}" = x ]; then printf '%b' "$FAKE_COMPOSE_IMAGES"; exit "${'${FAKE_COMPOSE_IMAGES_EXIT:-0}'}"; fi
-    printf '%s\\n%s\\n%s\\n' "$API_IMAGE_REF" "$UI_IMAGE_REF" "$FAKE_SIDECAR_IMAGE"; exit 0 ;;
+    # like the real compose: the backup-profile services (and their images) are listed only with --profile backup
+    case " $* " in
+      *' --profile backup '*) printf '%s\\n%s\\n%s\\n' "$API_IMAGE_REF" "$UI_IMAGE_REF" "$FAKE_SIDECAR_IMAGE" ;;
+      *) printf '%s\\n%s\\n' "$API_IMAGE_REF" "$UI_IMAGE_REF" ;;
+    esac
+    exit 0 ;;
   *'pull '*)
     [ "${'${PAUSE_AT:-}'}" = pull ] && sleep 30
     [ "${'${FAIL_PRIMITIVE:-}'}" = pull ] && exit 1
     if [ "$container" = "$FAKE_SIDECAR_IMAGE" ]; then
       [ "${'${FAIL_PRIMITIVE:-}'}" = prepull ] && exit 1
-      printf '%s\\n' "$container" >> "$FAKE_STATE_ROOT/pulled-sidecar"
+      [ "${'${FAKE_SIDECAR_PULL_LEAVES_ABSENT:-0}'}" = 1 ] || printf '%s\\n' "$container" >> "$FAKE_STATE_ROOT/pulled-sidecar"
     fi
     exit 0 ;;
   *'image inspect'*sidecar*)
@@ -729,10 +734,26 @@ test("a missing side-service image is pulled BEFORE migration and cutover", () =
   assert.equal(readFileSync(join(h.state, "pulled-sidecar"), "utf8").trim(), SIDECAR);
 }));
 
-test("images already on the host are not pulled again", () => withHarness((h) => {
+test("the image list is read with the backup profile and api/ui are not pulled a second time", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /docker compose .*--profile backup config --images/);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull ${API}`)).length, 1);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull ${UI}`)).length, 1);
+}));
+
+test("images already on the host are inspected and not pulled again", () => withHarness((h) => {
   const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1" });
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, new RegExp(`docker image inspect ${SIDECAR.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull ${SIDECAR}`)).length, 0);
+}));
+
+test("a pull that succeeds but leaves the image absent still stops the release (67)", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PULL_LEAVES_ABSENT: "1" });
+  assert.equal(result.status, 67, result.stderr);
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
 }));
 
 test("a failed side-image pull stops the release before migration and cutover (67)", () => withHarness((h) => {
