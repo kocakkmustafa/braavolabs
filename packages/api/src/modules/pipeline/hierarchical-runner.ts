@@ -18,7 +18,7 @@ import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { beatRun } from "../run/heartbeat";
-import { runAgentLoop } from "../agent/claude";
+import { runAgentLoop, type AgentGovContext } from "../agent/claude";
 import { isStepApprovalGateEnabled, pipelineHasGatedSteps } from "./step-approval";
 import { registerTool, getTool } from "../agent/registry";
 import {
@@ -45,8 +45,21 @@ interface DelegationContext {
   maxDepth: number;
   stepCounter: { value: number };
   totalCost: { value: number };
-  /** Set when a delegation was refused by the job budget (BRA-P0-08). */
+  /**
+   * Set when a delegation was refused by governance: the job budget (BRA-P0-08) or,
+   * since BRA-111, any of the five risk stops (cost anomaly, loop, spam, brand, hard stop).
+   */
   budgetStop: { reason: string | null };
+  /**
+   * BRA-111 ("Durdur"): set when the run was paused / cancelled / put to WAITING_APPROVAL
+   * from outside while delegating. No new step starts after it; the run is left in the
+   * status the operator (or the approval gate) put it in — never finalized by this runner.
+   */
+  runStop: { status: string | null };
+  /** BRA-111: acting company + governance identity for the loops' tool calls. */
+  companyId: string;
+  /** BRA-111: the `manager:dispatch` run-step; the manager loop's tool calls are recorded on it. */
+  managerStepId: string | undefined;
   /** Tail of the serialized budget-check chain (02c-5: parallel delegate calls must not race). */
   budgetGate: { tail: Promise<unknown> };
   /** BRA-P0-04j: önceki denemenin COMPLETED delegasyonları (retry'da atlanır); ilk koşuda boş. */
@@ -54,6 +67,16 @@ interface DelegationContext {
 }
 
 const DELEGATION_CTX = new AsyncLocalStorage<DelegationContext>();
+
+/** Run statuses that mean "stop now, someone else owns the run" (same set as the sequential runner). */
+const EXTERNAL_STOP_STATUSES: ReadonlySet<string> = new Set(["PAUSED", "CANCELLED", "WAITING_APPROVAL"]);
+
+type DelegationAutonomy = NonNullable<AgentGovContext["autonomy"]>;
+
+/** HandoffInterrupt is thrown by the governed loop at a turn boundary on pause/cancel/handoff. */
+function isTurnBoundaryInterrupt(err: unknown): boolean {
+  return err instanceof Error && err.name === "HandoffInterrupt";
+}
 
 let delegateToolRegistered = false;
 
@@ -117,11 +140,21 @@ function ensureDelegateToolRegistered(): void {
       // own check; if a check throws, only that call rejects (as before) and the
       // waiting calls run their own check, same as the pre-02c-5 behaviour.
       const decide = async (): Promise<string | null> => {
+        if (ctx.runStop.status !== null) return `Run is ${ctx.runStop.status}`;
         if (ctx.budgetStop.reason !== null) return ctx.budgetStop.reason;
-        const { runJobBudgetCheck } = await import("../governance/engine");
-        const budget = await runJobBudgetCheck(ctx.runId, ctx.totalCost.value);
-        if (budget.allowed) return null;
-        ctx.budgetStop.reason ??= budget.reason ?? "Job budget exhausted";
+        // BRA-111: "Durdur" — the same external-stop check the sequential runner makes before
+        // every order group. A paused / cancelled / approval-waiting run starts no new step.
+        const current = await prisma.run.findUnique({ where: { id: ctx.runId }, select: { status: true } });
+        if (current && EXTERNAL_STOP_STATUSES.has(current.status)) {
+          ctx.runStop.status = current.status;
+          return `Run is ${current.status}`;
+        }
+        // BRA-111: the full governance engine (job budget + the five risk stops), same call
+        // and same audit/push as the sequential runner's per-group check.
+        const { runGovernanceChecks } = await import("../governance/engine");
+        const verdict = await runGovernanceChecks(ctx.runId, ctx.totalCost.value);
+        if (verdict.allowed) return null;
+        ctx.budgetStop.reason ??= verdict.reason ?? "Governance stop";
         return ctx.budgetStop.reason;
       };
       const mine = ctx.budgetGate.tail.then(decide, decide);
@@ -154,15 +187,52 @@ function ensureDelegateToolRegistered(): void {
       // which silently routed a BYOK tenant's data to the SYSTEM Anthropic
       // key on every delegated step — a live violation of the BYOK privacy
       // contract (plan §2.2). Workers now resolve the SAME tenant AI config
-      // as the manager. Tool governance stays as before (ungoverned path
-      // with its fail-closed approval/tenant-scope guards).
-      const workerResult = await runAgentLoop({
-        systemPrompt: worker.systemPrompt,
-        userMessage: args.task,
-        toolNames: (worker.tools as string[] | null) ?? [],
-        model: worker.model ?? undefined,
-        tenantId: ctx.tenantId,
-      });
+      // as the manager.
+      // 04j: önceki denemelerin satırlarıyla aynı stepIndex çakışmasın diye kimlik satır id'si.
+      const stepRowId =
+        created?.id ??
+        (await prisma.runStep.findFirst({
+          where: { runId: ctx.runId, stepIndex },
+          select: { id: true },
+          orderBy: { createdAt: "desc" },
+        }))!.id;
+      // BRA-111: the worker loop is GOVERNED, exactly like a sequential step: every tool
+      // call goes through executeTool (approval gate, tenant scope, rate limit, tool_calls
+      // row on this delegation's run-step) and the loop honours pause/cancel at turn boundaries.
+      let workerResult: Awaited<ReturnType<typeof runAgentLoop>>;
+      try {
+        workerResult = await runAgentLoop({
+          systemPrompt: worker.systemPrompt,
+          userMessage: args.task,
+          toolNames: (worker.tools as string[] | null) ?? [],
+          model: worker.model ?? undefined,
+          tenantId: ctx.tenantId,
+          govContext: {
+            tenantId: ctx.tenantId,
+            companyId: ctx.companyId,
+            runId: ctx.runId,
+            runStepId: stepRowId,
+            autonomy: worker.autonomy,
+          },
+        });
+      } catch (err) {
+        if (!isTurnBoundaryInterrupt(err)) throw err;
+        // Pause/cancel/handoff caught the worker at a turn boundary: not a failure. The step
+        // goes back to PENDING (re-runnable on resume), and no further delegation starts.
+        const after = await prisma.run.findUnique({ where: { id: ctx.runId }, select: { status: true } });
+        ctx.runStop.status ??= after?.status ?? "PAUSED";
+        await prisma.runStep.update({
+          where: { id: stepRowId },
+          data: {
+            status: "PENDING",
+            reasoning: "Interrupted at a turn boundary (pause/handoff) — delegation not completed.",
+            error: null,
+            startedAt: null,
+            completedAt: null,
+          },
+        });
+        return { error: `Delegation interrupted: run is ${ctx.runStop.status}` };
+      }
       ctx.totalCost.value += workerResult.totalCostUsd ?? 0;
 
       const lastTurn = workerResult.turns[workerResult.turns.length - 1];
@@ -170,14 +240,7 @@ function ensureDelegateToolRegistered(): void {
         workerResult.turns.find((t) => t.toolCalls.some((tc) => tc.error))
           ?.toolCalls.find((tc) => tc.error)?.error;
       await prisma.runStep.update({
-        where: {
-          // 04j: önceki denemelerin satırlarıyla aynı stepIndex çakışmasın diye kimlik satır id'si.
-          id: created?.id ?? (await prisma.runStep.findFirst({
-            where: { runId: ctx.runId, stepIndex },
-            select: { id: true },
-            orderBy: { createdAt: "desc" },
-          }))!.id,
-        },
+        where: { id: stepRowId },
         data: {
           status: workerError ? "FAILED" : "COMPLETED",
           output: {
@@ -208,6 +271,17 @@ function ensureDelegateToolRegistered(): void {
     },
   });
   delegateToolRegistered = true;
+}
+
+function requireManagerGovContext(ctx: DelegationContext, autonomy: DelegationAutonomy): AgentGovContext {
+  if (!ctx.managerStepId) throw new Error("Hierarchical dispatch row missing; manager loop refused (fail-closed).");
+  return {
+    tenantId: ctx.tenantId,
+    companyId: ctx.companyId,
+    runId: ctx.runId,
+    runStepId: ctx.managerStepId,
+    autonomy,
+  };
 }
 
 export async function processHierarchicalRun(opts: {
@@ -250,7 +324,7 @@ export async function processHierarchicalRun(opts: {
 
   const workers = await loadWorkers(pipeline);
   const dispatchReasoning = `Hierarchical pipeline dispatched: ${workers.length} worker(s) available, max delegation depth ${pipeline.maxDelegationDepth}.`;
-  await recordManagerDispatch({
+  const managerStepId = await recordManagerDispatch({
     runId,
     managerId: manager.id,
     workerIds: workers.map((w) => w.id),
@@ -277,6 +351,9 @@ export async function processHierarchicalRun(opts: {
     // Taban max(run.costUsd, tohum): sayaç yalnız artar, run.costUsd hiçbir yazımda düşmez.
     totalCost: { value: startingCost(resume) },
     budgetStop: { reason: null },
+    runStop: { status: null },
+    companyId: pipeline.companyId,
+    managerStepId,
     budgetGate: { tail: Promise.resolve() },
     resume,
   };
@@ -295,11 +372,22 @@ export async function processHierarchicalRun(opts: {
         toolNames: [...((manager.tools as string[] | null) ?? []), "delegate"],
         model: manager.model ?? undefined,
         tenantId,
+        // BRA-111: the manager loop is governed too (approval gate, tenant scope, rate limit,
+        // tool_calls rows on the `manager:dispatch` step, pause/cancel at turn boundaries).
+        // No dispatch row → no safe place to record calls: fail closed rather than run ungoverned.
+        govContext: requireManagerGovContext(ctx, manager.autonomy),
       });
       ctx.totalCost.value += result.totalCostUsd ?? 0;
       return result.finalContent;
     });
   } catch (err) {
+    // BRA-111: a turn-boundary interrupt (pause / cancel / handoff) is NOT a failure: leave the run
+    // in the status the operator set, exactly like the sequential runner does.
+    if (isTurnBoundaryInterrupt(err)) {
+      const after = await prisma.run.findUnique({ where: { id: runId }, select: { status: true } });
+      logger.info({ runId, status: after?.status }, "Hierarchical run interrupted at a turn boundary — exiting without finalize");
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     // 02c-5: CAS lost (run changed from outside) → do not overwrite, no activity row.
     const landed = await writeLifecycle(runId, tenantId, "FAILED", {
@@ -321,6 +409,13 @@ export async function processHierarchicalRun(opts: {
     return;
   } finally {
     clearDelegationCounter(runId);
+  }
+
+  // BRA-111 ("Durdur"): the run was paused / cancelled / put to WAITING_APPROVAL while the manager was
+  // still working. Leave it as the operator (or the approval gate) set it: no FAILED, no COMPLETED.
+  if (ctx.runStop.status !== null) {
+    logger.info({ runId, status: ctx.runStop.status }, "Hierarchical run stopped externally — exiting without finalize");
+    return;
   }
 
   // BRA-P0-08: if a delegation was refused by the job budget (or scope gate) the

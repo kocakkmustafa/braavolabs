@@ -1,0 +1,235 @@
+/**
+ * BRA-111 — the HIERARCHICAL runner is governed like a sequential run.
+ *   - "Durdur": a paused / cancelled / approval-waiting run starts no new delegation and is never
+ *     finalized by the runner; a turn-boundary interrupt is not a failure.
+ *   - the five risk stops (hard stop, loop, cost anomaly, spam, brand) + job budget run before every
+ *     delegation through the real governance engine, same as the sequential runner's per-group check.
+ *   - manager and worker loops get a govContext (tool calls recorded + approval-gated on their run-step).
+ * Real governance engine and real runner; persistence and agent loops are synthetic.
+ * NOT covered: a real manager LLM, a real database, BullMQ (see hierarchical-governed-tools.test.ts for the
+ * real executeTool approval gate on this path).
+ */
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const runAgentLoopMock = vi.hoisted(() => vi.fn());
+vi.mock("../../agent/claude", () => ({ runAgentLoop: (...a: unknown[]) => runAgentLoopMock(...a) }));
+vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+
+const prismaMock = vi.hoisted(() => ({
+  agent: { findUnique: vi.fn() },
+  run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
+  runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
+  activityLog: { create: vi.fn(), findFirst: vi.fn() },
+  toolCall: { findMany: vi.fn() },
+}));
+vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
+
+const dispatchMock = vi.hoisted(() => vi.fn());
+vi.mock("../hierarchical", () => ({
+  buildManagerContext: () => "team context",
+  loadWorkers: async () => [],
+  recordManagerDispatch: (...a: unknown[]) => dispatchMock(...a),
+  resolveWorker: async () => ({ id: "worker-1", name: "Researcher", systemPrompt: "w", tools: [], model: "m", companyId: "co-1", autonomy: "SUPERVISED" }),
+  trackDelegation: () => {},
+  clearDelegationCounter: () => {},
+}));
+
+import { processHierarchicalRun } from "../hierarchical-runner";
+import { getTool } from "../../agent/registry";
+
+const loopResult = (cost: number) => ({
+  finalContent: "done", turns: [], totalInputTokens: 0, totalOutputTokens: 0, totalCostUsd: cost, totalToolCalls: 0,
+});
+
+function runRow(patch: Record<string, unknown> = {}) {
+  return {
+    id: "run-1", status: "RUNNING", budgetUsd: null, jobBudget: null, tenantId: null, workspaceId: null, retryCount: 0, startedAt: null, steps: [],
+    pipeline: { company: { id: "co-1", tenantId: "tenant-1" } },
+    ...patch,
+  };
+}
+
+const pipeline = { id: "p-1", companyId: "co-1", managerAgentId: "mgr-1", maxDelegationDepth: 3 } as never;
+const interrupt = () => Object.assign(new Error("interrupted"), { name: "HandoffInterrupt" });
+
+const workerLoops = () => runAgentLoopMock.mock.calls.filter((c) => !(c[0] as { toolNames: string[] }).toolNames.includes("delegate")).length;
+const managerLoops = () => runAgentLoopMock.mock.calls.length - workerLoops();
+const terminalWrites = () => prismaMock.run.updateMany.mock.calls.map((c) => (c[0] as { data: { status?: string } }).data.status).filter((s) => s === "FAILED" || s === "COMPLETED");
+const stepRows = () => prismaMock.runStep.create.mock.calls.map((c) => (c[0] as { data: { name: string } }).data.name);
+
+async function delegations(n: number, between?: (i: number) => void) {
+  const results: unknown[] = [];
+  runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+    if (cfg.toolNames.includes("delegate")) {
+      const delegate = getTool("delegate")!;
+      for (let i = 0; i < n; i++) {
+        between?.(i);
+        results.push(await delegate.handler({ agentId: "worker-1", task: `task ${i}` }));
+      }
+    }
+    return loopResult(0.5);
+  });
+  await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+  return results;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  runAgentLoopMock.mockReset();
+  dispatchMock.mockResolvedValue("mgr-step-1");
+  prismaMock.agent.findUnique.mockResolvedValue({ id: "mgr-1", companyId: "co-1", name: "Mgr", systemPrompt: "m", tools: [], model: "m", autonomy: "BALANCED" });
+  prismaMock.run.findUnique.mockResolvedValue(runRow());
+  prismaMock.run.update.mockResolvedValue({});
+  prismaMock.run.findFirst.mockResolvedValue({ status: "RUNNING" });
+  prismaMock.run.updateMany.mockResolvedValue({ count: 1 });
+  prismaMock.runStep.create.mockResolvedValue({ id: "step-row" });
+  prismaMock.runStep.update.mockResolvedValue({});
+  prismaMock.runStep.findFirst.mockResolvedValue({ id: "step-row" });
+  prismaMock.runStep.findMany.mockResolvedValue([]);
+  prismaMock.activityLog.create.mockResolvedValue({});
+  prismaMock.activityLog.findFirst.mockResolvedValue(null);
+  prismaMock.toolCall.findMany.mockResolvedValue([]);
+});
+afterAll(() => vi.restoreAllMocks());
+
+describe("Durdur — no new step after pause / cancel / approval wait", () => {
+  for (const status of ["PAUSED", "CANCELLED", "WAITING_APPROVAL"]) {
+    it(`${status} before a delegation → refused, no worker loop, no step row, run NOT finalized`, async () => {
+      prismaMock.run.findUnique.mockResolvedValue(runRow({ status }));
+      const results = await delegations(2);
+      expect(workerLoops()).toBe(0);
+      expect(stepRows().some((n) => n.startsWith("delegate:"))).toBe(false);
+      expect(results).toHaveLength(2);
+      for (const r of results) expect(r).toMatchObject({ error: expect.stringContaining(status) });
+      expect(terminalWrites()).toEqual([]); // neither FAILED nor COMPLETED: the operator's status stands
+    });
+  }
+
+  it("paused in the middle: the first delegation ran, the second is refused, no further step starts", async () => {
+    let reads = 0;
+    prismaMock.run.findUnique.mockImplementation(async () => {
+      reads++;
+      // reads 1-2 = first delegation (status + governance); from the third on the operator paused the run
+      return runRow({ status: reads <= 2 ? "RUNNING" : "PAUSED" });
+    });
+    const results = await delegations(3);
+    expect(workerLoops()).toBe(1);
+    expect(stepRows().filter((n) => n.startsWith("delegate:"))).toHaveLength(1);
+    expect(results[0]).toMatchObject({ agent: "Researcher" });
+    expect(results[1]).toMatchObject({ error: expect.stringContaining("PAUSED") });
+    expect(results[2]).toMatchObject({ error: expect.stringContaining("PAUSED") });
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it("worker loop interrupted at a turn boundary → step back to PENDING, run not finalized", async () => {
+    prismaMock.run.findUnique.mockResolvedValueOnce(runRow()).mockResolvedValueOnce(runRow()).mockResolvedValue(runRow({ status: "PAUSED" }));
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        const r = await getTool("delegate")!.handler({ agentId: "worker-1", task: "t" });
+        expect(r).toMatchObject({ error: expect.stringContaining("interrupted") });
+        return loopResult(0);
+      }
+      throw interrupt();
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    const pending = prismaMock.runStep.update.mock.calls.find((c) => (c[0] as { data: { status?: string } }).data.status === "PENDING");
+    expect(pending).toBeTruthy();
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it("manager loop interrupted at a turn boundary → clean exit: not FAILED, no failure activity row", async () => {
+    runAgentLoopMock.mockRejectedValue(interrupt());
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(terminalWrites()).toEqual([]);
+    const actions = prismaMock.activityLog.create.mock.calls.map((c) => (c[0] as { data: { action: string } }).data.action);
+    expect(actions).not.toContain("run.hierarchical_failed");
+  });
+
+  it("a plain manager error is still a failure (regression guard for the interrupt carve-out)", async () => {
+    runAgentLoopMock.mockRejectedValue(new Error("boom"));
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(terminalWrites()).toEqual(["FAILED"]);
+  });
+});
+
+describe("risk stops run before every delegation (not only the job budget)", () => {
+  it("hard stop flag on the run → delegation refused, run FAILED", async () => {
+    prismaMock.activityLog.findFirst.mockResolvedValue({ id: "al-1" });
+    const results = await delegations(1);
+    expect(workerLoops()).toBe(0);
+    expect(results[0]).toMatchObject({ error: expect.stringMatching(/manually stopped by governance policy/) });
+    expect(terminalWrites()).toEqual(["FAILED"]);
+  });
+
+  it("cost anomaly: after the first delegation spent 0.5 of a 1.0 budget (>20%) the next one is refused, run FAILED", async () => {
+    prismaMock.run.findUnique.mockResolvedValue(runRow({ budgetUsd: 1 }));
+    const results = await delegations(2);
+    // first delegation: cost 0 → allowed (worker costs 0.5); second: 0.5 > 0.2 → refused
+    expect(workerLoops()).toBe(1);
+    expect(results[1]).toMatchObject({ error: expect.stringMatching(/exceeds 20% of budget/) });
+    expect(terminalWrites()).toEqual(["FAILED"]);
+  });
+
+  it("loop stop: five consecutive FAILED steps → refused, run FAILED", async () => {
+    const failed = Array.from({ length: 5 }, (_, i) => ({ status: "FAILED", stepIndex: 5 - i }));
+    prismaMock.run.findUnique.mockResolvedValue(runRow({ steps: failed }));
+    const results = await delegations(1);
+    expect(workerLoops()).toBe(0);
+    expect(results[0]).toMatchObject({ error: expect.stringMatching(/consecutive step failures/) });
+    expect(terminalWrites()).toEqual(["FAILED"]);
+  });
+
+  it("spam stop: three outreach calls to one target recorded on the run's steps → refused", async () => {
+    prismaMock.toolCall.findMany.mockImplementation(async (args: { where: { toolName?: unknown } }) =>
+      JSON.stringify(args.where).includes("send_email") ? [1, 2, 3].map(() => ({ input: { to: "a@example.invalid" } })) : []);
+    const results = await delegations(1);
+    expect(workerLoops()).toBe(0);
+    expect(results[0]).toMatchObject({ error: expect.stringMatching(/unanswered outreach messages/) });
+    expect(terminalWrites()).toEqual(["FAILED"]);
+  });
+
+  it("brand stop: a flagged draft recorded on the run → refused", async () => {
+    prismaMock.toolCall.findMany.mockImplementation(async (args: { where: { toolName?: unknown } }) =>
+      JSON.stringify(args.where).includes("generate_post") ? [{ output: { text: "guaranteed returns, risk-free profit" } }] : []);
+    const results = await delegations(1);
+    expect(workerLoops()).toBe(0);
+    expect(results[0]).toMatchObject({ error: expect.stringMatching(/brand safety/) });
+    expect(terminalWrites()).toEqual(["FAILED"]);
+  });
+
+  it("hard USD ceiling (job budget maxUsd): once spent past it no further delegation starts and the run is FAILED", async () => {
+    prismaMock.run.findUnique.mockResolvedValue(runRow({ jobBudget: { maxUsd: 0.5 } }));
+    const results = await delegations(3);
+    expect(workerLoops()).toBe(1); // worker 1 spends 0.5 ≥ maxUsd → 2 and 3 refused
+    expect(results[1]).toMatchObject({ error: expect.stringMatching(/Delegation refused/) });
+    expect(results[2]).toMatchObject({ error: expect.stringMatching(/Delegation refused/) });
+    expect(terminalWrites()).toEqual(["FAILED"]);
+  });
+
+  it("clean run: nothing refused, COMPLETED", async () => {
+    const results = await delegations(2);
+    expect(workerLoops()).toBe(2);
+    expect(results.every((r) => (r as { agent?: string }).agent === "Researcher")).toBe(true);
+    expect(terminalWrites()).toEqual(["COMPLETED"]);
+  });
+});
+
+describe("loops are governed (govContext)", () => {
+  it("manager loop gets govContext bound to the manager:dispatch row; worker loop to its own delegation row", async () => {
+    prismaMock.runStep.create.mockImplementation(async (a: { data: { name: string } }) => ({ id: `row-${a.data.name}` }));
+    await delegations(1);
+    const mgr = runAgentLoopMock.mock.calls.find((c) => (c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
+    expect(mgr.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "mgr-step-1", autonomy: "BALANCED" });
+    const wrk = runAgentLoopMock.mock.calls.find((c) => !(c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
+    expect(wrk.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "row-delegate:Researcher", autonomy: "SUPERVISED" });
+  });
+
+  it("no dispatch row id → manager loop refused (fail-closed), run FAILED, nothing ran ungoverned", async () => {
+    dispatchMock.mockResolvedValue(undefined);
+    runAgentLoopMock.mockResolvedValue(loopResult(0));
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(managerLoops()).toBe(0);
+    expect(terminalWrites()).toEqual(["FAILED"]);
+  });
+});
