@@ -7,12 +7,12 @@ set -euo pipefail
 VERSION="1.3.4"
 SHA256="d2c951afb296a001d21785611a8e966e3f8fa3f5bfbd929396a5130c0152f314"
 URL="https://github.com/theory/pgtap/archive/refs/tags/v${VERSION}.tar.gz"
-cache="${PGTAP_CACHE:-${TMPDIR:-/tmp}/braavolabs-pgtap-${VERSION}}"
+cache="${PGTAP_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/braavolabs-pgtap-${VERSION}}"
 out="${cache}/pgtap.sql"
 
 if [ ! -s "$out" ]; then
   mkdir -p "$cache/src"
-  curl -fsSL -o "$cache/pgtap.tar.gz" "$URL"
+  curl -fsSL --proto '=https' --retry 3 --max-time 120 -o "$cache/pgtap.tar.gz" "$URL"
   got="$( (sha256sum "$cache/pgtap.tar.gz" 2>/dev/null || shasum -a 256 "$cache/pgtap.tar.gz") | cut -d' ' -f1)"
   if [ "$got" != "$SHA256" ]; then
     echo "pgTAP checksum mismatch: expected $SHA256, got $got" >&2

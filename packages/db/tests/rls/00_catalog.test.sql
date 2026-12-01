@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT * FROM no_plan();
+SELECT plan(8);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -42,8 +42,19 @@ SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public'
           0, 'every policy is tenant_rls FOR ALL TO PUBLIC');
 
 -- Every policy compares against current_tenant_id().
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND qual NOT LIKE '%current_tenant_id()%'),
-          0, 'every policy is keyed on current_tenant_id()');
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public'
+             AND (qual IS NULL OR qual NOT LIKE '%current_tenant_id()%')),
+          0, 'every policy has a USING expression keyed on current_tenant_id()');
+
+-- An explicit WITH CHECK exists only where it was written on purpose, and it is
+-- keyed on the tenant as well (elsewhere WITH CHECK defaults to USING).
+SELECT is((SELECT array_agg(tablename::text ORDER BY tablename) FROM pg_policies
+            WHERE schemaname = 'public' AND with_check IS NOT NULL),
+          ARRAY['google_purchase_aliases', 'push_sessions'],
+          'only the two documented tables carry an explicit WITH CHECK');
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public'
+             AND with_check IS NOT NULL AND with_check NOT LIKE '%current_tenant_id()%'),
+          0, 'an explicit WITH CHECK is keyed on current_tenant_id()');
 
 SELECT * FROM finish();
 ROLLBACK;

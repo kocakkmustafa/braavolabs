@@ -21,6 +21,19 @@ if [ "${RLS_TEST_DATABASE_IS_DISPOSABLE:-}" != "1" ]; then
   exit 2
 fi
 
+# Even with the flag set, only a local server is accepted unless the caller opts
+# in to a remote throwaway one (e.g. a CI service container on another host).
+case "$conn" in
+  *@localhost[:/]*|*@127.0.0.1[:/]*|*@\[::1\][:/]*|*host=localhost*|*host=127.0.0.1*|*host=/*) ;;
+  postgresql://localhost*|postgresql://127.0.0.1*) ;;
+  *)
+    if [ "${RLS_TEST_ALLOW_REMOTE:-}" != "1" ]; then
+      echo "refusing to run against a non-local host; set RLS_TEST_ALLOW_REMOTE=1 if it is a throwaway server" >&2
+      exit 2
+    fi
+    ;;
+esac
+
 pgtap="${PGTAP_SQL:-$("$here/install-pgtap.sh")}"
 PGOPTIONS='-c client_min_messages=warning' psql "$conn" -X -q -v ON_ERROR_STOP=1 -c 'DROP SCHEMA IF EXISTS tap CASCADE' -c 'CREATE SCHEMA tap'
 PGOPTIONS='-c search_path=tap -c client_min_messages=warning' psql "$conn" -X -q -v ON_ERROR_STOP=1 -o /dev/null -f "$pgtap"
@@ -40,7 +53,7 @@ for f in "$here"/*.test.sql; do
   plan="$(printf '%s\n' "$out" | sed -n 's/^1\.\.\([0-9][0-9]*\)$/\1/p' | tail -1)"
   total=$((total + ok))
   if [ "$notok" != "0" ] || [ "$plan" != "$ok" ]; then
-    printf '%s\n' "$out" | grep -A4 '^not ok ' | head -40
+    printf '%s\n' "$out" | grep -A4 '^not ok ' | sed -n '1,40p'
     echo "FAIL  $name  ok=$ok not_ok=$notok plan=${plan:-none}"
     fail=1
   else

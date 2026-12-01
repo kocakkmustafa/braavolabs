@@ -7,7 +7,7 @@
 BEGIN;
 \ir _helpers.sql
 \ir _fixtures.sql
-SELECT * FROM no_plan();
+SELECT plan(178);
 
 -- 1. A tenant sees its own row.
 SELECT is(pg_temp.q('rls-ta', 'legacy', format('select count(*)::text from %I where id = %L', tbl, a_id)), '1',
@@ -39,6 +39,22 @@ SELECT is(pg_temp.q(NULL, 'legacy', format('select count(*)::text from %I where 
           format('%s: no tenant bound still sees both rows (current behaviour)', tbl))
 FROM rls_probe ORDER BY tbl;
 
+-- 4b. A tenant can update its own row (so the "cannot update" zeros above are
+--     the policy at work, not a statement that never matches anything).
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+            format('with u as (update %I set id = id where id = %L returning 1) select count(*)::text from u', tbl, a_id)), '1',
+          format('%s: tenant A can update its own row', tbl))
+FROM rls_probe ORDER BY tbl;
+
+-- 4c. memory_edges needs BOTH ends to be the caller's: an edge from tenant A's
+--     item to tenant B's item is invisible to both, and visible with no tenant.
+SELECT is(pg_temp.q('rls-ta', 'legacy', $$select count(*)::text from memory_edges where id = 'rls-me-x'$$), '0',
+          'memory_edges: tenant A cannot see an edge that ends in tenant B');
+SELECT is(pg_temp.q('rls-tb', 'legacy', $$select count(*)::text from memory_edges where id = 'rls-me-x'$$), '0',
+          'memory_edges: tenant B cannot see an edge that starts in tenant A');
+SELECT is(pg_temp.q(NULL, 'legacy', $$select count(*)::text from memory_edges where id = 'rls-me-x'$$), '1',
+          'memory_edges: no tenant bound still sees the cross edge (current behaviour)');
+
 -- 5. Writes: WITH CHECK defaults to the USING expression, so a tenant cannot
 --    create a row that belongs to another tenant (one case per policy shape).
 SELECT is(pg_temp.q('rls-ta', 'legacy',
@@ -60,6 +76,16 @@ SELECT is(pg_temp.q('rls-ta', 'legacy',
   $$with i as (insert into runs (id, pipeline_id, updated_at)
        values ('rls-ru-x', 'rls-pl-b', now()) returning 1) select count(*)::text from i$$),
   'ERR:42501', 'runs: tenant A cannot start a run on tenant B''s pipeline');
+
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $$with i as (insert into agents (id, company_id, name, role, system_prompt, updated_at)
+       values ('rls-ag-own', 'rls-co-a', 'x', 'w', 'x', now()) returning 1) select count(*)::text from i$$),
+  '1', 'agents: tenant A can insert an agent into its own company');
+
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $$with i as (insert into runs (id, pipeline_id, updated_at)
+       values ('rls-ru-own', 'rls-pl-a', now()) returning 1) select count(*)::text from i$$),
+  '1', 'runs: tenant A can start a run on its own pipeline');
 
 SELECT is(pg_temp.q(NULL, 'legacy',
   $$with i as (insert into usage_meters (id, tenant_id, metric, period_start, period_end, updated_at)

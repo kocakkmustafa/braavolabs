@@ -29,8 +29,8 @@ INSERT INTO pipelines (id, company_id, name, updated_at)
 SELECT 'rls-pl-' || s, 'rls-co-' || s, 'Pipeline ' || s, now() FROM (VALUES ('a'), ('b')) v(s);
 
 -- tenant_id on runs / approvals is left NULL on purpose: that is the production
--- shape the backfill (30_null_tenant_backfill.test.sql) closes, and the policies
--- must isolate such rows through the pipeline → company chain.
+-- shape, and the policies must isolate such rows through the pipeline → company
+-- chain.
 INSERT INTO runs (id, pipeline_id, updated_at)
 SELECT 'rls-ru-' || s, 'rls-pl-' || s, now() FROM (VALUES ('a'), ('b')) v(s);
 
@@ -111,3 +111,8 @@ INSERT INTO rls_probe (tbl, a_id, b_id) VALUES
   ('memory_edges', 'rls-me-a', 'rls-me-b'), ('external_runs', 'rls-er-a', 'rls-er-b'),
   ('ab_test_variants', 'rls-av-a', 'rls-av-b'), ('ab_test_metrics', 'rls-am-a', 'rls-am-b'),
   ('web_research_sources', 'rls-ws-a', 'rls-ws-b');
+
+-- An edge whose two ends belong to different tenants (from_id in A, to_id in B):
+-- the memory_edges policy requires BOTH ends to be the caller's, so neither
+-- tenant may see it.
+INSERT INTO memory_edges (id, from_id, to_id, relation) VALUES ('rls-me-x', 'rls-mi-a1', 'rls-mi-b1', 'crosses');
