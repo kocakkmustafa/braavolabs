@@ -380,7 +380,7 @@ function runInner({ files = {}, partial = [], env = {}, ageHours = 1 }) {
 const goodGz = () => gzipSync(randomBytes(6000));
 
 test("backup-health inner script: healthy dump is reported with numbers and yes only", () => {
-  const out = runInner({ files: { "aicos_prod_20261201-100000.sql.gz": goodGz() }, ageHours: 3, env: { BACKUP_S3_BUCKET: "", AWS_ACCESS_KEY_ID: "AKIAxxxxSECRET" } });
+  const out = runInner({ files: { "aicos_prod_20261201-100000.sql.gz": goodGz() }, ageHours: 3, env: { BACKUP_S3_BUCKET: "", AWS_ACCESS_KEY_ID: "placeholder-not-a-real-id" } });
   assert.match(out, /^local_dumps=1$/m);
   assert.match(out, /^partial_files_left=0$/m);
   assert.match(out, /^newest_dump_age_hours=[234]$/m);
@@ -388,7 +388,7 @@ test("backup-health inner script: healthy dump is reported with numbers and yes 
   assert.match(out, /^newest_dump_gzip_valid=yes$/m);
   assert.match(out, /^offsite_bucket=empty$/m);
   assert.match(out, /^offsite_key=set$/m);
-  assert.doesNotMatch(out, /AKIA|aicos_prod_|sql\.gz|\//);
+  assert.doesNotMatch(out, /placeholder|aicos_prod_|sql\.gz|\//);
 });
 
 test("backup-health inner script: corrupt and header-only dumps are not healthy; leftovers counted; unset env", () => {
@@ -428,8 +428,8 @@ const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hou
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
     "backup_container_state=running", "local_dumps=7", "newest_dump_age_hours=5", "newest_dump_non_empty=yes",
-    "newest_dump_gzip_valid=yes", "offsite_bucket=my-secret-bucket", "offsite_key=set", "log_dump_done=3",
-    "log_dump_failed=0 aws_secret", "db_size_mb=1234", "evil_label=whatever", "s3://bucket/key.sql.gz", "api_oom_24h=-",
+    "newest_dump_gzip_valid=yes", "offsite_bucket=some-bucket-name", "offsite_key=set", "log_dump_done=3",
+    "log_dump_failed=0 trailing words", "db_size_mb=1234", "evil_label=whatever", "scheme-like/path.gz", "api_oom_24h=-",
   ].join("\n");
   const out = runBackupFilter(raw);
   const lines = out.split("\n").filter(Boolean);
@@ -441,7 +441,7 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.match(runBackupFilter("offsite_last_upload_age_hours=none\n"), /^offsite_last_upload_age_hours=none$/m);
   assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
   assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
-  assert.doesNotMatch(out, /secret|s3:|evil/);
+  assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
   const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_last_upload_age_hours=(none|unset)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
 });
