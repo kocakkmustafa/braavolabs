@@ -246,13 +246,23 @@ authRouter.post("/mfa/verify", systemScope("route:auth"), mfaVerifyRateLimit, va
   } catch (err) { next(err); }
 });
 
-async function currentMfaUser(req: Request): Promise<{ id: string; tenantId: string; email: string; passwordHash: string | null }> {
+async function currentMfaUser(
+  req: Request,
+  opts: { requireVerifiedEmail?: boolean } = {},
+): Promise<{ id: string; tenantId: string; email: string; passwordHash: string | null }> {
   const user = await prisma.user.findUnique({
     where: { id: req.auth!.userId },
-    select: { id: true, tenantId: true, email: true, passwordHash: true },
+    select: { id: true, tenantId: true, email: true, passwordHash: true, emailVerifiedAt: true },
   });
   if (!user || user.tenantId !== req.auth!.tenantId) throw new AppError(401, "Invalid or expired token");
-  return user;
+  // BRA-181: an account whose email nobody has proven must not hold a second
+  // factor. Otherwise someone could register with another person's address and
+  // lock that person out of provider sign-in (new provider links are refused
+  // for accounts that have a second factor).
+  if (opts.requireVerifiedEmail && !user.emailVerifiedAt) {
+    throw new AppError(403, "Verify your email address before turning on two-factor authentication.", undefined, "EMAIL_NOT_VERIFIED");
+  }
+  return { id: user.id, tenantId: user.tenantId, email: user.email, passwordHash: user.passwordHash };
 }
 
 // GET /api/v1/auth/mfa — status
@@ -265,14 +275,14 @@ authRouter.get("/mfa", systemScope("route:auth"), mfaManageRateLimit, authMiddle
 // POST /api/v1/auth/mfa/enroll — issue a secret (shown once) + otpauth URL for the QR code
 authRouter.post("/mfa/enroll", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, validate(mfaEnrollSchema), async (req, res, next) => {
   try {
-    res.json(await beginEnrollment(await currentMfaUser(req), req.body.password));
+    res.json(await beginEnrollment(await currentMfaUser(req, { requireVerifiedEmail: true }), req.body.password));
   } catch (err) { next(err); }
 });
 
 // POST /api/v1/auth/mfa/enroll/confirm — first code from the app turns it on; returns the recovery codes once
 authRouter.post("/mfa/enroll/confirm", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, validate(mfaCodeSchema), async (req, res, next) => {
   try {
-    const result = await confirmEnrollment(await currentMfaUser(req), req.body.code);
+    const result = await confirmEnrollment(await currentMfaUser(req, { requireVerifiedEmail: true }), req.body.code);
     // Turning the second factor on ends every existing refresh session (a session
     // that predates the factor must not outlive it); clients sign in again, now
     // with the code. The access token in use expires on its own schedule.

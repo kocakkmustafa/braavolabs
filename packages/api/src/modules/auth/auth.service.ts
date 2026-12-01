@@ -694,6 +694,12 @@ export async function issueSessionOrChallenge(user: {
   };
 }
 
+// Re-checked inside the link write itself: an enrolment confirmed between the
+// refusal check and the UPDATE makes the UPDATE match nothing (BRA-181).
+const noEnabledMfaWhere = {
+  NOT: { mfa: { is: { enabledAt: { not: null } } } },
+} as const;
+
 /**
  * BRA-181: an account with TOTP enabled never gets a NEW provider identity
  * linked from an unauthenticated provider sign-in (the provider email match
@@ -854,7 +860,7 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
       await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
         // The verification state we decided on must still hold at write time.
-        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null, ...noEnabledMfaWhere },
         data: {
           googleId,
           avatarUrl: payload.picture ?? user.avatarUrl,
@@ -1187,7 +1193,7 @@ async function resolveVerifiedProviderIdentity(
       await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
         // The verification state we decided on must still hold at write time.
-        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null, ...noEnabledMfaWhere },
         data: {
           [idField]: providerUserId,
           avatarUrl: avatarUrl ?? user.avatarUrl,

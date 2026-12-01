@@ -96,6 +96,8 @@ function matches(user: UserRow, where: Record<string, any>): boolean {
   if (where.OR && !where.OR.some((candidate: Record<string, any>) => matches(user, candidate))) return false;
   for (const [field, expected] of Object.entries(where)) {
     if (field === "OR") continue;
+    // BRA-181: the only NOT filter is "no ENABLED second factor on this user".
+    if (field === "NOT") { if (mfaFlag.on) return false; continue; }
     const actual = (user as any)[field];
     if (expected && typeof expected === "object" && "gt" in expected) {
       if (!(actual instanceof Date) || actual <= expected.gt) return false;
@@ -436,6 +438,19 @@ describe.each([
     expect((users[0] as any)[field]).toBeNull();
   });
 
+  it("a second factor confirmed between the refusal check and the link write still blocks the link", async () => {
+    profile();
+    mfaFlag.on = false; // the check passes ...
+    const realUpdateMany = db.user.updateMany.getMockImplementation()!;
+    db.user.updateMany.mockImplementationOnce(async (args: any) => {
+      mfaFlag.on = true; // ... then the user confirms enrolment before the UPDATE runs
+      return realUpdateMany(args);
+    });
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 401 });
+    expect((users[0] as any)[field]).toBeNull();
+    expect(redisMock.set).not.toHaveBeenCalled(); // no session, no challenge, no refresh entry
+  });
+
   it("control: the very same sign-in works when MFA is not enabled", async () => {
     (users[0] as any)[field] = subject;
     profile();
@@ -497,7 +512,11 @@ describe.each([
     expect((users[0] as any)[field]).toBe(subject);
     expect(users[0].emailVerifiedAt).toBeInstanceOf(Date);
     expect(db.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "user-a", email: "owner@gmail.com", [field]: null, emailVerifiedAt: null },
+      where: {
+        id: "user-a", email: "owner@gmail.com", [field]: null, emailVerifiedAt: null,
+        // BRA-181: the write itself refuses an account that has an enabled second factor
+        NOT: { mfa: { is: { enabledAt: { not: null } } } },
+      },
     }));
   });
 
