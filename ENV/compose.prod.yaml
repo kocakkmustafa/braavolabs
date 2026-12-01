@@ -482,7 +482,8 @@ services:
             rm -f "$$S/unconfigured"
             touch "$$S/uploaded"
             FAILED=0; SENT=0
-            for F in $$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort); do
+            # Newest first, and a failing file never blocks the others: the newest dump is the most valuable.
+            for F in $$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort -r); do
               B=$$(basename "$$F")
               grep -qxF "$$B" "$$S/uploaded" && continue
               if aws s3 cp "$$F" "s3://$$BACKUP_S3_BUCKET/$$BACKUP_S3_PREFIX$$B" --only-show-errors; then
@@ -491,7 +492,6 @@ services:
                 echo "[$$(date -Is)] off-site copy done: $$B"
               else
                 FAILED=1
-                break
               fi
             done
             if [ "$$FAILED" -eq 0 ]; then

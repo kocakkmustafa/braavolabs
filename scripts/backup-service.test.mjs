@@ -224,10 +224,10 @@ test('off-site: each finished dump is copied once with PutObject-only `s3 cp`; a
   const r = runOffsite({ env: CONFIGURED, loops: 2, dumps: [DUMP(1), DUMP(2)] });
   const lines = r.aws.trim().split('\n');
   assert.equal(lines.length, 2, 'two dumps, two copies, none in the second cycle');
-  assert.match(lines[0], new RegExp('^s3 cp .*backups/' + DUMP(1).replace(/\./g, '\\.') + ' s3://fixture-bucket/fx/' + DUMP(1).replace(/\./g, '\\.') + ' --only-show-errors$'));
-  assert.match(lines[1], new RegExp(DUMP(2).replace(/\./g, '\\.') + ' s3://fixture-bucket/fx/' + DUMP(2).replace(/\./g, '\\.')));
+  assert.match(lines[0], new RegExp('^s3 cp .*backups/' + DUMP(2).replace(/\./g, '\\.') + ' s3://fixture-bucket/fx/' + DUMP(2).replace(/\./g, '\\.') + ' --only-show-errors$'), 'newest dump first');
+  assert.match(lines[1], new RegExp(DUMP(1).replace(/\./g, '\\.') + ' s3://fixture-bucket/fx/' + DUMP(1).replace(/\./g, '\\.')));
   assert.doesNotMatch(r.aws, /\bsync\b|\bls\b|--delete|\brm\b|\bmv\b/, 'no ListBucket-requiring or deleting call');
-  assert.deepEqual(r.uploaded, [DUMP(1), DUMP(2)]);
+  assert.deepEqual([...r.uploaded].sort(), [DUMP(1), DUMP(2)]);
   assert.equal(r.st('last_ok'), '1790000000');
   assert.equal(r.st('fails'), null);
   assert.deepEqual(r.files, [DUMP(1), DUMP(2)], 'local backups untouched');
@@ -256,11 +256,14 @@ test('off-site: a failed copy is an ERROR, counts, alarms once a day, marks noth
   assert.deepEqual(r.files, [DUMP(1)], 'a failed copy keeps the local file');
 });
 
-test('off-site: a failure on the newest dump still records the older one; the cycle is not clean', () => {
-  const r = runOffsite({ env: CONFIGURED, dumps: [DUMP(1), DUMP(2)], failOn: DUMP(2) });
-  assert.deepEqual(r.uploaded, [DUMP(1)]);
-  assert.equal(r.st('fails'), '1');
-  assert.equal(r.st('last_ok'), null);
+test('off-site: a file that keeps failing never blocks the others (newest first); the cycle is not clean', () => {
+  const oldFails = runOffsite({ env: CONFIGURED, dumps: [DUMP(1), DUMP(2)], failOn: DUMP(1) });
+  assert.deepEqual(oldFails.uploaded, [DUMP(2)], 'the newest dump goes even though an older one fails');
+  assert.equal(oldFails.st('fails'), '1');
+  assert.equal(oldFails.st('last_ok'), null);
+  const newFails = runOffsite({ env: CONFIGURED, dumps: [DUMP(1), DUMP(2)], failOn: DUMP(2) });
+  assert.deepEqual(newFails.uploaded, [DUMP(1)]);
+  assert.equal(newFails.st('fails'), '1');
 });
 
 test('off-site: with a daily interval every failed cycle alarms; a clean cycle clears the count', () => {
