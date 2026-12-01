@@ -1,10 +1,31 @@
 name: Ops Read-Only Server Probe
 
-# Manual, read-only memory/restart/OOM measurement of the production host.
+# Manual, read-only measurement of the production host. The Actions log and the
+# job summary of this public repository are public. Modes:
+#   memory        free / swap / docker stats / restart + OOM state. DOES print
+#                 container names and memory/restart/OOM numbers (accepted).
+#                 Reads no environment.
+#   env-inventory reads the API container environment ON THE SERVER and prints
+#                 only, for a fixed allowlist of flag names, the raw state:
+#                   flags (boolean-like):       true | false | other | unset
+#                   URL/DSN/KEY/BUCKET names:   set | empty | unset
+#                 No container name, DB user, host, other variable name or value
+#                 ever reaches the log. docker stderr is discarded. If more than
+#                 one container matches the API name it prints
+#                 "api container: ambiguous" and stops.
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Probe mode
+        required: true
+        default: memory
+        type: choice
+        options:
+          - memory
+          - env-inventory
 
 concurrency:
   group: ops-readonly-probe
@@ -21,9 +42,10 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: production
     steps:
-      - name: Measure memory, restarts and OOM events
+      - name: Measure (mode from input)
         shell: bash
         env:
+          PROBE_MODE: ${{ inputs.mode }}
           DEPLOY_HOST: ${{ secrets.LIGHTSAIL_HOST }}
           DEPLOY_USER: ${{ secrets.LIGHTSAIL_USER }}
           LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
@@ -37,18 +59,20 @@ jobs:
           probe_out="$RUNNER_TEMP/probe.txt"
           trap 'rm -f -- "$identity_file" "$known_hosts_file" "$probe_out"' EXIT
           trap 'exit 66' HUP INT TERM
+          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory ]]
           printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
           printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
           chmod 0600 "$identity_file" "$known_hosts_file"
           [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
           [[ "$DEPLOY_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]
-          # Fixed, read-only command list. Container env is never inspected
-          # (inspect uses a Go template limited to State/RestartCount fields).
-          ssh -p 22 -i "$identity_file" -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts_file" \
-            -o BatchMode=yes -o ConnectTimeout=15 \
-            -o GlobalKnownHostsFile=/dev/null -o ForwardAgent=no -o ControlPath=none \
-            -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE' | tee "$probe_out"
+          ssh_args=(-p 22 -i "$identity_file" -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts_file"
+            -o BatchMode=yes -o ConnectTimeout=15
+            -o GlobalKnownHostsFile=/dev/null -o ForwardAgent=no -o ControlPath=none)
+          if [[ "$PROBE_MODE" == memory ]]; then
+            # Fixed, read-only command list. Container env is never inspected here
+            # (inspect uses a Go template limited to State/RestartCount fields).
+            ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE' | tee "$probe_out"
           set +x; set -u
           echo "== date (UTC)"; date -u +%FT%TZ
           echo "== free -m"; free -m
@@ -62,8 +86,38 @@ jobs:
           echo "== kernel OOM lines (last 20)"
           (sudo -n journalctl -k --no-pager 2>/dev/null || sudo -n dmesg 2>/dev/null || true) | grep -i -E 'out of memory|oom-kill|killed process' | tail -20 || true
           REMOTE
+          else
+            # Public log: ONLY allowlisted flag names with their raw state. Nothing
+            # else leaves the server; docker stderr is discarded.
+            ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_ENV' | tee "$probe_out"
+          set +x; set -u
+          names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$')"
+          count="$(printf '%s\n' "$names" | grep -c . || true)"
+          if test "$count" -gt 1; then echo "api container: ambiguous"; exit 0; fi
+          if test "$count" -lt 1; then echo "api container: not found"; exit 0; fi
+          sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$names" 2>/dev/null | awk '
+            BEGIN {
+              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET", order, " ")
+              for (i = 1; i <= n; i++) allow[order[i]] = 1
+            }
+            {
+              sub(/\r$/, "")
+              eq = index($0, "=")
+              if (eq < 2) next
+              name = substr($0, 1, eq - 1)
+              if (!(name in allow)) next
+              v = substr($0, eq + 1)
+              if (name ~ /_(URL|DSN|KEY|BUCKET)$/) seen[name] = (v == "" ? "empty" : "set")
+              else seen[name] = (v == "true" ? "true" : (v == "false" ? "false" : "other"))
+            }
+            END {
+              if (NR == 0) { print "env: no data"; exit }
+              for (i = 1; i <= n; i++) print order[i] "=" ((order[i] in seen) ? seen[order[i]] : "unset")
+            }'
+          REMOTE_ENV
+          fi
           {
-            echo '### Read-only probe'
+            echo "### Read-only probe (mode: $PROBE_MODE)"
             echo '```'
             cat "$probe_out"
             echo '```'
