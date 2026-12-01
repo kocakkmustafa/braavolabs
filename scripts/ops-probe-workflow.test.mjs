@@ -423,7 +423,7 @@ function runBackupFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "log_dump_done", "log_dump_failed", "log_retention_removed", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
@@ -438,8 +438,11 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.match(out, /^log_dump_failed=unavailable$/m);
   assert.match(out, /^api_oom_24h=unavailable$/m);
   assert.match(out, /^db_size_mb=1234$/m);
+  assert.match(runBackupFilter("offsite_last_upload_age_hours=none\n"), /^offsite_last_upload_age_hours=none$/m);
+  assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
+  assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
   assert.doesNotMatch(out, /secret|s3:|evil/);
-  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_last_upload_age_hours=(none|unset)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
 });
 

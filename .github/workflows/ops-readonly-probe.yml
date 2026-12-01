@@ -35,7 +35,8 @@ name: Ops Read-Only Server Probe
 #                 unset words: dump count, newest dump age (hours) / size (MB) /
 #                 non-empty / gzip-valid, leftover .part files, off-site bucket and
 #                 key set|empty|unset, done/failed/removed counts in the last 200 log
-#                 lines, plus database size (MB), free disk (MB), available memory
+#                 lines, age (hours) of the last successful off-site upload from the
+#                 log timestamp (none | unset when no bucket), plus database size (MB), free disk (MB), available memory
 #                 (MB), postgres container memory limit (MB, 0 = none),
 #                 memory_embeddings row count, and OOM / start event counts of the
 #                 postgres and api containers over the last 24 hours (docker event
@@ -260,6 +261,7 @@ jobs:
           set +x; set -u
           pick() { sudo -n docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E -i "(^|[-_])$1([-_][0-9]+)?\$"; }
           num() { case "$1" in ""|*[!0-9]*) echo unavailable ;; *) echo "$1" ;; esac; }
+          now_s0="$(date +%s)"; bk_out=""
           bk="$(pick backup)"; bk_n="$(printf '%s\n' "$bk" | grep -c . || true)"
           if test "$bk_n" -gt 1; then echo "backup_container_state=ambiguous"
           elif test "$bk_n" -lt 1; then echo "backup_container_state=not_found"
@@ -267,7 +269,7 @@ jobs:
             if test "$(sudo -n docker inspect -f '{{.State.Running}}' "$bk" 2>/dev/null)" = true; then
               echo "backup_container_state=running"
               # One read-only exec: ls / stat / gzip -t (time-limited, low priority). Nothing is written.
-              sudo -n docker exec "$bk" sh -c '
+              bk_out="$(timeout 90 sudo -n docker exec "$bk" sh -c '
                 IO=""; if command -v ionice >/dev/null 2>&1; then IO="ionice -c3"; fi
                 now=$(date +%s)
                 echo "local_dumps=$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | wc -l | tr -d " ")"
@@ -279,15 +281,31 @@ jobs:
                   echo "newest_dump_size_mb=$(( sz / 1048576 ))"
                   if [ "$sz" -gt 1024 ]; then echo "newest_dump_non_empty=yes"; else echo "newest_dump_non_empty=no"; fi
                   timeout 60 nice -n 19 $IO gzip -t "$newest" >/dev/null 2>&1; rc=$?
-                  case "$rc" in 0) echo "newest_dump_gzip_valid=yes" ;; 124|137|143) echo "newest_dump_gzip_valid=unavailable" ;; *) echo "newest_dump_gzip_valid=no" ;; esac
+                  case "$rc" in 0) echo "newest_dump_gzip_valid=yes" ;; 124|125|126|127|137|143) echo "newest_dump_gzip_valid=unavailable" ;; *) echo "newest_dump_gzip_valid=no" ;; esac
                 fi
                 if [ -z "${BACKUP_S3_BUCKET+x}" ]; then echo "offsite_bucket=unset"; elif [ -z "$BACKUP_S3_BUCKET" ]; then echo "offsite_bucket=empty"; else echo "offsite_bucket=set"; fi
                 if [ -z "${AWS_ACCESS_KEY_ID+x}" ]; then echo "offsite_key=unset"; elif [ -z "$AWS_ACCESS_KEY_ID" ]; then echo "offsite_key=empty"; else echo "offsite_key=set"; fi
-              ' 2>/dev/null
+              ' 2>/dev/null)"
+              printf '%s\n' "$bk_out"
             else
+              bk_out=""
               echo "backup_container_state=not_running"
             fi
-            lg="$(sudo -n docker logs --tail 200 "$bk" 2>&1)"
+            lg="$(timeout 20 sudo -n docker logs --tail 200 "$bk" 2>&1 || true)"
+            # Age of the last successful off-site upload, from the log's own timestamp
+            # (only the number of hours is printed). unset = no bucket configured.
+            if printf '%s\n' "$bk_out" | grep -q -E '^offsite_bucket=set$'; then
+              up_ts="$(printf '%s\n' "$lg" | grep 'off-site sync done' | tail -n 1 | sed -n 's/^\[\([0-9T:+-]*\)\].*/\1/p')"
+              if test -z "$up_ts"; then echo "offsite_last_upload_age_hours=none"
+              else
+                up_s="$(date -d "$up_ts" +%s 2>/dev/null || true)"
+                if test -n "$up_s"; then echo "offsite_last_upload_age_hours=$(( (now_s0 - up_s) / 3600 ))"; else echo "offsite_last_upload_age_hours=unavailable"; fi
+              fi
+            elif printf '%s\n' "$bk_out" | grep -q -E '^offsite_bucket=(unset|empty)$'; then
+              echo "offsite_last_upload_age_hours=unset"
+            else
+              echo "offsite_last_upload_age_hours=unavailable"
+            fi
             echo "log_dump_done=$(num "$(printf '%s\n' "$lg" | grep -c 'dump done' || true)")"
             echo "log_dump_failed=$(num "$(printf '%s\n' "$lg" | grep -c 'ERROR: backup creation failed' || true)")"
             echo "log_retention_removed=$(num "$(printf '%s\n' "$lg" | grep -c 'retention: removed' || true)")"
@@ -297,10 +315,13 @@ jobs:
           pg="$(pick postgres)"; pg_n="$(printf '%s\n' "$pg" | grep -c . || true)"
           api="$(pick api)"; api_n="$(printf '%s\n' "$api" | grep -c . || true)"
           now_s="$(date +%s)"
+          # Event counts are unavailable if docker events times out (never a partial count).
+          # The event history is a bounded in-memory buffer, so 0 is not proof.
+          ev() { r="$(timeout 20 sudo -n docker events --since 24h --until "$now_s" --filter "container=$1" --filter "event=$2" --format x 2>/dev/null)" || { echo unavailable; return 0; }; printf '%s\n' "$r" | grep -c . || true; }
           if test "$pg_n" -eq 1; then
             echo "postgres_mem_limit_mb=$(num "$(( $(sudo -n docker inspect -f '{{.HostConfig.Memory}}' "$pg" 2>/dev/null || echo 0) / 1048576 ))")"
-            echo "postgres_oom_24h=$(num "$(timeout 20 sudo -n docker events --since 24h --until "$now_s" --filter "container=$pg" --filter event=oom --format x 2>/dev/null | grep -c . || true)")"
-            echo "postgres_starts_24h=$(num "$(timeout 20 sudo -n docker events --since 24h --until "$now_s" --filter "container=$pg" --filter event=start --format x 2>/dev/null | grep -c . || true)")"
+            echo "postgres_oom_24h=$(ev "$pg" oom)"
+            echo "postgres_starts_24h=$(ev "$pg" start)"
             sudo -n docker exec -i \
               -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000 -c idle_in_transaction_session_timeout=5000' \
               "$pg" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>/dev/null <<'SQLB'
@@ -311,11 +332,11 @@ jobs:
           SQLB
           fi
           if test "$api_n" -eq 1; then
-            echo "api_oom_24h=$(num "$(timeout 20 sudo -n docker events --since 24h --until "$now_s" --filter "container=$api" --filter event=oom --format x 2>/dev/null | grep -c . || true)")"
-            echo "api_starts_24h=$(num "$(timeout 20 sudo -n docker events --since 24h --until "$now_s" --filter "container=$api" --filter event=start --format x 2>/dev/null | grep -c . || true)")"
+            echo "api_oom_24h=$(ev "$api" oom)"
+            echo "api_starts_24h=$(ev "$api" start)"
           fi
           REMOTE_BACKUP
-            labels="backup_container_state local_dumps newest_dump_age_hours newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key log_dump_done log_dump_failed log_retention_removed db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
+            labels="backup_container_state local_dumps newest_dump_age_hours newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
@@ -323,6 +344,7 @@ jobs:
                 newest_dump_non_empty) value_re='(yes|no)' ;;
                 newest_dump_gzip_valid) value_re='(yes|no|unavailable)' ;;
                 offsite_bucket|offsite_key) value_re='(set|empty|unset)' ;;
+                offsite_last_upload_age_hours) value_re='(-?[0-9]+|none|unset|unavailable)' ;;
                 *) value_re='(-?[0-9]+|unavailable)' ;;
               esac
               line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
