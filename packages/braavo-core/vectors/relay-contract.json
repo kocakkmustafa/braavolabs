@@ -1,0 +1,1187 @@
+{
+  "format": 1,
+  "digest": "229b896ff843d0506dabfc4e94d015b36e30721c24b7027673eeac60f0ff6d1a",
+  "constants": {
+    "surfaces": [
+      "desktop",
+      "cli"
+    ],
+    "sessionStates": [
+      "running",
+      "idle",
+      "ended"
+    ],
+    "baseEventTypes": [
+      "approval-request",
+      "agent-turn",
+      "output",
+      "audit",
+      "status"
+    ],
+    "panelSnapshot": "panel-snapshot",
+    "commandTypes": [
+      "steer",
+      "approve",
+      "reject",
+      "kill"
+    ],
+    "runStatuses": [
+      "PENDING",
+      "RUNNING",
+      "PAUSED",
+      "WAITING_APPROVAL",
+      "COMPLETED",
+      "FAILED",
+      "CANCELLED"
+    ],
+    "limits": {
+      "maxTextLen": 4000,
+      "maxOutputB64Len": 200000,
+      "maxActionIdLen": 200,
+      "maxActionKindLen": 120,
+      "maxLabelLen": 200,
+      "maxCwdLen": 1024,
+      "maxSnapshotAgents": 50,
+      "maxSnapshotRoutines": 50
+    },
+    "redactionMarker": "«redacted»"
+  },
+  "registration": [
+    {
+      "name": "desktop minimal",
+      "input": {
+        "surface": "desktop"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "desktop"
+      }
+    },
+    {
+      "name": "cli with label and cwd",
+      "input": {
+        "surface": "cli",
+        "label": "laptop",
+        "cwd": "/Users/x/project"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "laptop",
+        "cwd": "/Users/x/project"
+      }
+    },
+    {
+      "name": "label and cwd are trimmed",
+      "input": {
+        "surface": "cli",
+        "label": "  laptop  ",
+        "cwd": "  /tmp/p  "
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "laptop",
+        "cwd": "/tmp/p"
+      }
+    },
+    {
+      "name": "label at max length",
+      "input": {
+        "surface": "desktop",
+        "label": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "desktop",
+        "label": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+      }
+    },
+    {
+      "name": "cwd at max length",
+      "input": {
+        "surface": "desktop",
+        "cwd": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "desktop",
+        "cwd": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "name": "surface web is NOT a local session surface",
+      "input": {
+        "surface": "web"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "unknown surface",
+      "input": {
+        "surface": "tablet"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "missing surface",
+      "input": {},
+      "expect": "invalid"
+    },
+    {
+      "name": "blank label",
+      "input": {
+        "surface": "cli",
+        "label": "   "
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "label over max",
+      "input": {
+        "surface": "cli",
+        "label": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "cwd over max",
+      "input": {
+        "surface": "cli",
+        "cwd": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "expect": "invalid"
+    }
+  ],
+  "sessionEvents": [
+    {
+      "name": "approval-request",
+      "input": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "Run `ls`?"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "Run `ls`?"
+      }
+    },
+    {
+      "name": "approval-request fields are trimmed",
+      "input": {
+        "type": "approval-request",
+        "actionId": " 3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c ",
+        "kind": " shell.exec ",
+        "dialogText": "  Run?  "
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "Run?"
+      }
+    },
+    {
+      "name": "approval-request actionId at max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "kind": "k",
+        "dialogText": "d"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "kind": "k",
+        "dialogText": "d"
+      }
+    },
+    {
+      "name": "approval-request kind at max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "dialogText": "d"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "dialogText": "d"
+      }
+    },
+    {
+      "name": "approval-request dialogText at max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k",
+        "dialogText": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k",
+        "dialogText": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    {
+      "name": "approval-request missing dialogText",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approval-request actionId over max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "kind": "k",
+        "dialogText": "d"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approval-request kind over max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "dialogText": "d"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approval-request dialogText over max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k",
+        "dialogText": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approval-request blank actionId",
+      "input": {
+        "type": "approval-request",
+        "actionId": "  ",
+        "kind": "k",
+        "dialogText": "d"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "agent-turn",
+      "input": {
+        "type": "agent-turn",
+        "summary": "Fixed the bug."
+      },
+      "expect": "valid",
+      "output": {
+        "type": "agent-turn",
+        "summary": "Fixed the bug."
+      }
+    },
+    {
+      "name": "agent-turn blank summary",
+      "input": {
+        "type": "agent-turn",
+        "summary": ""
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "agent-turn summary over max",
+      "input": {
+        "type": "agent-turn",
+        "summary": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "output",
+      "input": {
+        "type": "output",
+        "textB64": "aGVsbG8K"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "output",
+        "textB64": "aGVsbG8K"
+      }
+    },
+    {
+      "name": "output empty",
+      "input": {
+        "type": "output",
+        "textB64": ""
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "output wrong field name",
+      "input": {
+        "type": "output",
+        "text": "hello"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "audit",
+      "input": {
+        "type": "audit",
+        "summary": "shell.exec approved"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "audit",
+        "summary": "shell.exec approved"
+      }
+    },
+    {
+      "name": "audit blank summary",
+      "input": {
+        "type": "audit",
+        "summary": " "
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "status running",
+      "input": {
+        "type": "status",
+        "state": "running"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "status",
+        "state": "running"
+      }
+    },
+    {
+      "name": "status idle",
+      "input": {
+        "type": "status",
+        "state": "idle"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "status",
+        "state": "idle"
+      }
+    },
+    {
+      "name": "status ended",
+      "input": {
+        "type": "status",
+        "state": "ended"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "status",
+        "state": "ended"
+      }
+    },
+    {
+      "name": "status unknown state",
+      "input": {
+        "type": "status",
+        "state": "paused"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot nullable fields",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "a",
+            "name": "N",
+            "role": "R",
+            "managerId": "boss",
+            "model": null,
+            "effort": null,
+            "status": "waiting",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "a",
+            "name": "N",
+            "role": "R",
+            "managerId": "boss",
+            "model": null,
+            "effort": null,
+            "status": "waiting",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot bad effort",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "a",
+            "name": "N",
+            "role": "R",
+            "managerId": null,
+            "model": null,
+            "effort": "ultra",
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot bad agent status",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "a",
+            "name": "N",
+            "role": "R",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "sleeping",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot negative tokens",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": -1,
+          "outputTokens": 0
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot bad datetime",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "tomorrow",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "unknown event type",
+      "input": {
+        "type": "typing"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "missing type",
+      "input": {
+        "summary": "x"
+      },
+      "expect": "invalid"
+    }
+  ],
+  "commands": [
+    {
+      "name": "steer",
+      "input": {
+        "type": "steer",
+        "message": "use tabs"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "steer",
+        "message": "use tabs"
+      }
+    },
+    {
+      "name": "steer message is trimmed",
+      "input": {
+        "type": "steer",
+        "message": "  go  "
+      },
+      "expect": "valid",
+      "output": {
+        "type": "steer",
+        "message": "go"
+      }
+    },
+    {
+      "name": "steer blank",
+      "input": {
+        "type": "steer",
+        "message": " "
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "steer over max",
+      "input": {
+        "type": "steer",
+        "message": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approve",
+      "input": {
+        "type": "approve",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approve",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      }
+    },
+    {
+      "name": "approve missing actionId",
+      "input": {
+        "type": "approve"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "reject",
+      "input": {
+        "type": "reject",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "reject",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      }
+    },
+    {
+      "name": "reject actionId over max",
+      "input": {
+        "type": "reject",
+        "actionId": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "kill",
+      "input": {
+        "type": "kill"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "kill"
+      }
+    },
+    {
+      "name": "unknown command",
+      "input": {
+        "type": "restart"
+      },
+      "expect": "invalid"
+    }
+  ],
+  "redactText": [
+    {
+      "name": "plain text is untouched",
+      "input": "nothing secret here",
+      "output": "nothing secret here"
+    },
+    {
+      "name": "sk- provider key",
+      "input": "key sk-FAKEVECTOR1234567890 end",
+      "output": "key «redacted» end"
+    },
+    {
+      "name": "Bearer token (case-insensitive)",
+      "input": "Authorization: Bearer fakevector.token-value_123",
+      "output": "Authorization: «redacted»"
+    },
+    {
+      "name": "bearer lowercase",
+      "input": "authorization: bearer fakevector.token-value_123",
+      "output": "authorization: «redacted»"
+    },
+    {
+      "name": "long opaque token",
+      "input": "token=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa done",
+      "output": "token=«redacted» done"
+    },
+    {
+      "name": "31 char run is below the opaque threshold",
+      "input": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "output": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "name": "32 char run is redacted",
+      "input": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "output": "«redacted»"
+    },
+    {
+      "name": "opaque run between slashes",
+      "input": "/cccccccccccccccccccccccccccccccccccccccc/",
+      "output": "/«redacted»/"
+    },
+    {
+      "name": "several secrets in one string",
+      "input": "sk-FAKEVECTOR1234567890 Bearer fakevector.token-value_123 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "output": "«redacted» «redacted» «redacted»"
+    },
+    {
+      "name": "unicode text is preserved",
+      "input": "Türkçe ığüşöç — 日本語",
+      "output": "Türkçe ığüşöç — 日本語"
+    }
+  ],
+  "redactStructured": [
+    {
+      "name": "uuid survives (36 chars)",
+      "input": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+      "output": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+    },
+    {
+      "name": "32+ hex id survives",
+      "input": "ffffffffffffffffffffffffffffffffffffffff",
+      "output": "ffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "sk- is still redacted",
+      "input": "sk-FAKEVECTOR1234567890",
+      "output": "«redacted»"
+    },
+    {
+      "name": "Bearer is still redacted",
+      "input": "Bearer aaaaaaaaaaaaaaaaaaaaaaaa",
+      "output": "«redacted»"
+    }
+  ],
+  "redactEvents": [
+    {
+      "name": "approval-request: id/kind keep shape, dialogText redacted",
+      "input": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "export KEY=sk-FAKEVECTOR1234567890 && run"
+      },
+      "output": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "export KEY=«redacted» && run"
+      }
+    },
+    {
+      "name": "approval-request: sk- inside actionId is redacted",
+      "input": {
+        "type": "approval-request",
+        "actionId": "sk-FAKEVECTOR1234567890",
+        "kind": "shell.exec",
+        "dialogText": "Run?"
+      },
+      "output": {
+        "type": "approval-request",
+        "actionId": "«redacted»",
+        "kind": "shell.exec",
+        "dialogText": "Run?"
+      }
+    },
+    {
+      "name": "agent-turn",
+      "input": {
+        "type": "agent-turn",
+        "summary": "used Bearer fakevector.token-value_123"
+      },
+      "output": {
+        "type": "agent-turn",
+        "summary": "used «redacted»"
+      }
+    },
+    {
+      "name": "audit",
+      "input": {
+        "type": "audit",
+        "summary": "wrote aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "output": {
+        "type": "audit",
+        "summary": "wrote «redacted»"
+      }
+    },
+    {
+      "name": "status passes through",
+      "input": {
+        "type": "status",
+        "state": "running"
+      },
+      "output": {
+        "type": "status",
+        "state": "running"
+      }
+    },
+    {
+      "name": "output is decoded, redacted, re-encoded",
+      "input": {
+        "type": "output",
+        "textB64": "bGluZTEKc2stRkFLRVZFQ1RPUjEyMzQ1Njc4OTAK"
+      },
+      "output": {
+        "type": "output",
+        "textB64": "bGluZTEKwqtyZWRhY3RlZMK7Cg=="
+      }
+    },
+    {
+      "name": "output with non-ASCII text",
+      "input": {
+        "type": "output",
+        "textB64": "w6dhbMSxxZ/EsXlvciDinJMK"
+      },
+      "output": {
+        "type": "output",
+        "textB64": "w6dhbMSxxZ/EsXlvciDinJMK"
+      }
+    },
+    {
+      "name": "panel-snapshot: names redacted, ids structured",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme sk-FAKEVECTOR1234567890"
+        },
+        "agents": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "role": "R",
+            "managerId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "model": "P/sk-FAKEVECTOR1234567890",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 1
+          }
+        ],
+        "routines": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "daily",
+            "agentId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme «redacted»"
+        },
+        "agents": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "«redacted»",
+            "role": "R",
+            "managerId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "model": "P/«redacted»",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 1
+          }
+        ],
+        "routines": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "daily",
+            "agentId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    }
+  ],
+  "redactCommands": [
+    {
+      "name": "steer message redacted",
+      "input": {
+        "type": "steer",
+        "message": "try sk-FAKEVECTOR1234567890"
+      },
+      "output": {
+        "type": "steer",
+        "message": "try «redacted»"
+      }
+    },
+    {
+      "name": "approve actionId keeps uuid",
+      "input": {
+        "type": "approve",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      },
+      "output": {
+        "type": "approve",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      }
+    },
+    {
+      "name": "reject actionId redacts sk-",
+      "input": {
+        "type": "reject",
+        "actionId": "sk-FAKEVECTOR1234567890"
+      },
+      "output": {
+        "type": "reject",
+        "actionId": "«redacted»"
+      }
+    },
+    {
+      "name": "kill passes through",
+      "input": {
+        "type": "kill"
+      },
+      "output": {
+        "type": "kill"
+      }
+    }
+  ],
+  "includedTypes": [
+    {
+      "name": "panel-snapshot opt-in",
+      "input": "panel-snapshot",
+      "output": [
+        "panel-snapshot"
+      ]
+    },
+    {
+      "name": "comma list with spaces and unknown",
+      "input": " panel-snapshot , bogus ",
+      "output": [
+        "panel-snapshot"
+      ]
+    },
+    {
+      "name": "only unknown",
+      "input": "bogus",
+      "output": []
+    },
+    {
+      "name": "empty",
+      "input": "",
+      "output": []
+    },
+    {
+      "name": "non-string input",
+      "input": 42,
+      "output": []
+    },
+    {
+      "name": "undefined input",
+      "input": null,
+      "output": []
+    }
+  ],
+  "deliverable": [
+    {
+      "name": "approval-request reaches every companion",
+      "eventType": "approval-request",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "agent-turn reaches every companion",
+      "eventType": "agent-turn",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "output reaches every companion",
+      "eventType": "output",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "audit reaches every companion",
+      "eventType": "audit",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "status reaches every companion",
+      "eventType": "status",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "panel-snapshot withheld without opt-in",
+      "eventType": "panel-snapshot",
+      "included": [],
+      "output": false
+    },
+    {
+      "name": "panel-snapshot delivered with opt-in",
+      "eventType": "panel-snapshot",
+      "included": [
+        "panel-snapshot"
+      ],
+      "output": true
+    },
+    {
+      "name": "unknown type withheld",
+      "eventType": "typing",
+      "included": [],
+      "output": false
+    }
+  ],
+  "daemonSession": [
+    {
+      "name": "nothing stored: register",
+      "stored": null,
+      "response": null,
+      "action": "register"
+    },
+    {
+      "name": "stored session answers: reuse it, no new registration",
+      "stored": "sess_a",
+      "response": "ok",
+      "action": "reuse"
+    },
+    {
+      "name": "stored session is gone (404): register once and persist the new id",
+      "stored": "sess_a",
+      "response": "404",
+      "action": "register"
+    },
+    {
+      "name": "auth failure keeps the stored session (not a session problem)",
+      "stored": "sess_a",
+      "response": "auth",
+      "action": "retry"
+    },
+    {
+      "name": "transient failure keeps the stored session and backs off",
+      "stored": "sess_a",
+      "response": "transient",
+      "action": "retry"
+    },
+    {
+      "name": "nothing stored and the server is down: still register (the attempt itself retries with backoff)",
+      "stored": null,
+      "response": "transient",
+      "action": "register"
+    }
+  ]
+}
