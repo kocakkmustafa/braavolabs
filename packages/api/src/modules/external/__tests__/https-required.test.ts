@@ -160,13 +160,33 @@ describe("local-development flag (EXTERNAL_ALLOW_INSECURE_HTTP)", () => {
     await expect(assertPublicUrl("https://localhost/")).rejects.toThrow();
   });
 
-  it("a redirect from the allowed local http origin to another host is not followed", async () => {
+  it("userinfo tricks and look-alike loopback spellings are refused even with the flag on", async () => {
     process.env.EXTERNAL_ALLOW_INSECURE_HTTP = "true";
-    http.request.mockImplementation((_o: Record<string, any>, callback: (m: unknown) => void) => {
+    dns.lookup.mockResolvedValue(PUBLIC);
+    // hostname is evil.example.com, not loopback
+    await expect(assertPublicUrl("http://127.0.0.1@evil.example.com/")).rejects.toThrow(HTTP_NOT_ALLOWED_MESSAGE);
+    // hostname is loopback but credentials in the URL are never accepted
+    await expect(assertPublicUrl("http://evil.example.com@127.0.0.1/")).rejects.toThrow(/credentials/i);
+    // fail-closed: only the exact names localhost / 127.0.0.1 / ::1 count as loopback
+    for (const url of [
+      "http://[::ffff:127.0.0.1]/",
+      "http://localhost./",
+      "http://127.0.0.2/",
+      "http://foo.localhost/",
+      "http://0.0.0.0/",
+    ]) {
+      await expect(assertPublicUrl(url)).rejects.toThrow(HTTP_NOT_ALLOWED_MESSAGE);
+    }
+    expect(http.request).not.toHaveBeenCalled();
+  });
+
+  /** Answer every request on the transport with a redirect to `location`. */
+  function mockRedirect(transport: { request: ReturnType<typeof vi.fn> }, location: string) {
+    transport.request.mockImplementation((_o: Record<string, any>, callback: (m: unknown) => void) => {
       const request = new EventEmitter() as EventEmitter & { end: (b?: unknown) => void };
       request.end = () => {
         const message = new EventEmitter() as EventEmitter & Record<string, unknown>;
-        message.rawHeaders = ["location", "http://169.254.169.254/latest/meta-data/"];
+        message.rawHeaders = ["location", location];
         message.statusCode = 302;
         message.statusMessage = "Found";
         message.destroy = vi.fn();
@@ -175,7 +195,29 @@ describe("local-development flag (EXTERNAL_ALLOW_INSECURE_HTTP)", () => {
       };
       return request;
     });
-    await expect(n8nAdapter.fetchExecutions(cfg("http://127.0.0.1:5678"))).rejects.toThrow();
-    expect(http.request).toHaveBeenCalledTimes(1);
+  }
+
+  it("a redirect from the allowed local http origin to another loopback port or to https is not followed", async () => {
+    process.env.EXTERNAL_ALLOW_INSECURE_HTTP = "true";
+    dns.lookup.mockResolvedValue([{ address: "127.0.0.1", family: 4 }]); // the name "localhost"
+    for (const location of ["http://127.0.0.1:9999/", "https://127.0.0.1:5678/", "http://localhost:5678/"]) {
+      http.request.mockReset();
+      mockRedirect(http, location);
+      await expect(n8nAdapter.fetchExecutions(cfg("http://127.0.0.1:5678"))).rejects.toThrow(
+        "Cross-origin redirects are not allowed",
+      );
+      expect(http.request).toHaveBeenCalledTimes(1);
+    }
+    expect(https.request).not.toHaveBeenCalled();
+  });
+
+  it("an https origin cannot redirect the request (and the API key) down to plain http", async () => {
+    dns.lookup.mockResolvedValue(PUBLIC);
+    mockRedirect(https, "http://automation.example.com/executions");
+    await expect(n8nAdapter.fetchExecutions(cfg("https://automation.example.com"))).rejects.toThrow(
+      "Cross-origin redirects are not allowed",
+    );
+    expect(https.request).toHaveBeenCalledTimes(1);
+    expect(http.request).not.toHaveBeenCalled();
   });
 });

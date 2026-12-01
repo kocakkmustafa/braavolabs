@@ -21,7 +21,7 @@ Count and list the affected rows without reading any credential column:
 ```sql
 SELECT id, tenant_id, platform, label, status
 FROM external_connections
-WHERE base_url ILIKE 'http://%';
+WHERE btrim(base_url, E' \t\r\n') ILIKE 'http://%';
 ```
 
 This runbook and the change itself touch no data and run no query. Running the SELECT on production is a live action that needs Orchestration approval; the output contains tenant identifiers, so keep it out of public places. If rows exist, tell the tenants (in-app `lastError` already does) before or at the release; the keys of those connections have been sent unencrypted in the past, so recommend rotating them after the switch to https.
