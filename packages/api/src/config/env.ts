@@ -138,6 +138,14 @@ const envShape = z.object({
     .optional()
     .default("true")
     .transform((v) => v !== "false"),
+  // RLS_BIND_SYSTEM_SCOPE (BRA-112, RLS Phase 2): when "true", every query on an
+  // explicitly system-scoped path (runWithoutTenant) also sets
+  // `app.system_scope = 'on'` on its connection, so the policies keep admitting
+  // workers, cron and webhooks after the database-side fail-closed switch
+  // (`ALTER DATABASE … SET app.rls_fail_closed = 'on'`) is flipped. Default
+  // "false": no behaviour change until Orchestration approves the rollout.
+  // Only the literal "true" enables it (same pattern as BYPASS_BILLING).
+  RLS_BIND_SYSTEM_SCOPE: z.string().optional().default("false").transform((v) => v === "true"),
   ENCRYPTION_KEY: z.string().min(32),
   // Sentry — leave unset in dev, set in prod. The SDK no-ops when missing.
   // Empty string tolerated (docker-compose default substitution).

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Runs the RLS pgTAP suite (BRA-112) against a DISPOSABLE Postgres that already
+# has every Prisma migration applied.
+#
+#   RLS_TEST_DATABASE_IS_DISPOSABLE=1 \
+#     packages/db/tests/rls/run.sh postgresql://user:pass@127.0.0.1:PORT/dbname
+#
+# The URL must be a plain libpq URL (no Prisma `?schema=public`). The role must
+# be able to CREATE SCHEMA and SET ROLE aicos_app (the owner / superuser).
+# Optional: PGTAP_SQL=/path/to/pgtap.sql (otherwise install-pgtap.sh fetches the
+# pinned release). The suite installs pgTAP into schema `tap` (dropped and
+# recreated each run) and every test runs in a transaction that is rolled back.
+# It refuses to run unless the database is declared disposable, so it can never
+# be pointed at a real database by accident. Production is never a target.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+conn="${1:?usage: RLS_TEST_DATABASE_IS_DISPOSABLE=1 run.sh <postgres url>}"
+if [ "${RLS_TEST_DATABASE_IS_DISPOSABLE:-}" != "1" ]; then
+  echo "refusing to run: set RLS_TEST_DATABASE_IS_DISPOSABLE=1 for a throwaway database" >&2
+  exit 2
+fi
+
+pgtap="${PGTAP_SQL:-$("$here/install-pgtap.sh")}"
+psql "$conn" -X -q -v ON_ERROR_STOP=1 -c 'DROP SCHEMA IF EXISTS tap CASCADE' -c 'CREATE SCHEMA tap' >/dev/null
+PGOPTIONS='-c search_path=tap' psql "$conn" -X -q -v ON_ERROR_STOP=1 -o /dev/null -f "$pgtap" >/dev/null 2>&1
+
+fail=0
+total=0
+for f in "$here"/*.test.sql; do
+  name="$(basename "$f")"
+  if ! out="$(psql "$conn" -X -At -v ON_ERROR_STOP=1 -f "$f" 2>&1)"; then
+    printf '%s\n' "$out" | tail -25
+    echo "FAIL  $name  (psql error)"
+    fail=1
+    continue
+  fi
+  ok="$(printf '%s\n' "$out" | grep -c '^ok ' || true)"
+  notok="$(printf '%s\n' "$out" | grep -c '^not ok ' || true)"
+  plan="$(printf '%s\n' "$out" | sed -n 's/^1\.\.\([0-9][0-9]*\)$/\1/p' | tail -1)"
+  total=$((total + ok))
+  if [ "$notok" != "0" ] || [ "$plan" != "$ok" ]; then
+    printf '%s\n' "$out" | grep -A4 '^not ok ' | head -40
+    echo "FAIL  $name  ok=$ok not_ok=$notok plan=${plan:-none}"
+    fail=1
+  else
+    echo "PASS  $name  ok=$ok"
+  fi
+done
+echo "pgTAP total ok: $total"
+exit "$fail"
