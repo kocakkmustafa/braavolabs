@@ -64,6 +64,10 @@ test("env-inventory hostile input never changes the output shape or leaks", () =
   assert.match(out, /^AUTH_COOKIE_MODE=off$/m);
 });
 
+test("env-inventory distinguishes 'no data' (inspect failed) from real unset", () => {
+  assert.equal(run(""), "env: no data\n");
+});
+
 test("env-inventory mode writes no container name or stderr into the public log", () => {
   const m = workflow.match(/<<'REMOTE_ENV'[\s\S]*?\n\s+REMOTE_ENV/);
   assert.ok(m);

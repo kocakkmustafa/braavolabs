@@ -103,6 +103,7 @@ jobs:
               else seen[name] = (v == "true" ? "on" : "off")
             }
             END {
+              if (NR == 0) { print "env: no data"; exit }
               for (i = 1; i <= n; i++) print order[i] "=" ((order[i] in seen) ? seen[order[i]] : "unset")
             }'
           REMOTE_ENV
