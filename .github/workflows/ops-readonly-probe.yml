@@ -177,7 +177,7 @@ jobs:
                 [[ "$mig_name" =~ ^[0-9A-Za-z_]+$ && "$mig_sum" =~ ^[0-9a-f]{64}$ ]] || continue
                 mig_file="packages/db/prisma/migrations/$mig_name/migration.sql"
                 if test -f "$mig_file"; then
-                  mig_actual="$(sha256sum "$mig_file" 2>/dev/null | cut -d' ' -f1)"
+                  mig_actual="$(sha256sum "$mig_file" 2>/dev/null | cut -d' ' -f1 || true)"
                   if test "$mig_actual" = "$mig_sum"; then mig_ok=$((mig_ok + 1)); else mig_bad=$((mig_bad + 1)); fi
                 else
                   mig_missing=$((mig_missing + 1))
