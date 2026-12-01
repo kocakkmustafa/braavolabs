@@ -80,28 +80,31 @@ jobs:
           (sudo -n journalctl -k --no-pager 2>/dev/null || sudo -n dmesg 2>/dev/null || true) | grep -i -E 'out of memory|oom-kill|killed process' | tail -20 || true
           REMOTE
           else
-            # Only containers whose name contains "api"; env is piped straight
-            # into awk on the server and filtered there.
+            # Public log: ONLY allowlisted flag names with on/off/unset. No container
+            # name, DB user, other variable name or value ever leaves the server;
+            # docker stderr is discarded. Detail is never written anywhere.
             ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_ENV' | tee "$probe_out"
           set +x; set -u
-          for c in $(sudo -n docker ps --format '{{.Names}}' | grep -i api); do
-            echo "== container: $c"
-            sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | awk -F= '
-              BEGIN {
-                n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED NODE_ENV LOG_LEVEL", a, " ")
-                for (i = 1; i <= n; i++) allow[a[i]] = 1
-              }
-              NF >= 1 && $1 != "" {
-                name = $1
-                if (name in allow) { v = substr($0, length(name) + 2); print name "=" v }
-                else if (name ~ /DATABASE_URL$/) {
-                  v = substr($0, length(name) + 2)
-                  u = v; sub(/^[a-z]+:\/\//, "", u); sub(/[:@].*$/, "", u)
-                  print name " (set; db_user=" u ")"
-                }
-                else print name " (set)"
-              }'
-          done
+          c="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$' | head -1)"
+          if test -z "$c"; then echo "api container: not found"; exit 0; fi
+          sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2>/dev/null | awk '
+            BEGIN {
+              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED", order, " ")
+              for (i = 1; i <= n; i++) allow[order[i]] = 1
+            }
+            {
+              sub(/\r$/, "")
+              eq = index($0, "=")
+              if (eq < 2) next
+              name = substr($0, 1, eq - 1)
+              if (!(name in allow)) next
+              v = substr($0, eq + 1)
+              if (name ~ /_(URL|DSN|KEY|BUCKET)$/) seen[name] = (v == "" ? "off" : "on")
+              else seen[name] = (v == "true" ? "on" : "off")
+            }
+            END {
+              for (i = 1; i <= n; i++) print order[i] "=" ((order[i] in seen) ? seen[order[i]] : "unset")
+            }'
           REMOTE_ENV
           fi
           {
