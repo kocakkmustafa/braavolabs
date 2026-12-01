@@ -223,3 +223,42 @@ test("rls-readout writes raw output only to a private temp file and removes it",
   assert.doesNotMatch(block, /\btee\b/);
   assert.match(workflow, /if: inputs\.mode == 'rls-readout'\n\s+uses: actions\/checkout@v4\n\s+with:\n\s+persist-credentials: false/);
 });
+
+test("rls-readout SQL uses only allowlisted relations and functions (no pg_*/set_config/nextval/advisory side effects)", () => {
+  const RELATIONS = new Set(["pg_roles", "pg_class", "pg_namespace", "public.runs", "public.approvals", "public._prisma_migrations"]);
+  const FUNCTIONS = new Set(["count", "coalesce", "bool_or", "pg_get_userbyid"]);
+  for (const l of rlsSql().slice(1, -1)) {
+    for (const rel of l.match(/\b(?:from|join)\s+([a-z_.]+)/gi) ?? []) {
+      assert.ok(RELATIONS.has(rel.replace(/^(from|join)\s+/i, "")), `relation not allowlisted: ${rel} in ${l}`);
+    }
+    // strip quoted literals, then look at every identifier followed by "("
+    const bare = l.replace(/'[^']*'/g, "''");
+    for (const fn of bare.match(/\b[a-z_][a-z0-9_]*\s*\(/gi) ?? []) {
+      assert.ok(FUNCTIONS.has(fn.replace(/\s*\($/, "").toLowerCase()), `function not allowlisted: ${fn} in ${l}`);
+    }
+  }
+});
+
+test("rls-readout heredoc terminators sit at column 0 after YAML dedent", () => {
+  const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  assert.match(dedented, /^SQL$/m);
+  assert.match(dedented, /^REMOTE_RLS$/m);
+  assert.match(dedented, /^REMOTE_ENV$/m);
+  assert.match(dedented, /^REMOTE$/m);
+});
+
+test("rls-readout filter: no migration rows is 'unavailable', not 'nothing applied'; strict hex/name; duplicates ok", () => {
+  const empty = runRlsFilter("owner_superuser=false\n", { a_one: "A" });
+  for (const k of ["match", "mismatch", "applied_not_in_repo", "repo_not_applied"]) {
+    assert.match(empty, new RegExp(`^migration_${k === "match" || k === "mismatch" ? "checksum_" : ""}${k}=unavailable$`, "m"));
+  }
+  const raw = [
+    `MIG|a_one|${sha("A").toUpperCase()}`, `MIG|a_one|${sha("A").slice(0, 63)}`, `MIG|a_one|${sha("A")}0`, `MIG|a-one|${sha("A")}`,
+    `MIG|a_one|${sha("A")}`, `MIG|a_one|${sha("A")}`, "owner_superuser=true", "owner_superuser=false",
+  ].join("\n") + "\n";
+  const out = runRlsFilter(raw, { a_one: "A", b_two: "B" });
+  assert.match(out, /^owner_superuser=true$/m); // first line of a label wins
+  assert.match(out, /^migration_checksum_match=2$/m); // only the two exact lowercase-hex rows
+  assert.match(out, /^migration_repo_not_applied=0$/m); // never negative
+  assert.doesNotMatch(out, /=-/);
+});

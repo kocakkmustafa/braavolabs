@@ -177,19 +177,32 @@ jobs:
                 [[ "$mig_name" =~ ^[0-9A-Za-z_]+$ && "$mig_sum" =~ ^[0-9a-f]{64}$ ]] || continue
                 mig_file="packages/db/prisma/migrations/$mig_name/migration.sql"
                 if test -f "$mig_file"; then
-                  mig_actual="$(sha256sum "$mig_file" | cut -d' ' -f1)"
+                  mig_actual="$(sha256sum "$mig_file" 2>/dev/null | cut -d' ' -f1)"
                   if test "$mig_actual" = "$mig_sum"; then mig_ok=$((mig_ok + 1)); else mig_bad=$((mig_bad + 1)); fi
                 else
                   mig_missing=$((mig_missing + 1))
                 fi
               done < <(grep -E '^MIG\|' "$raw_out" || true)
               repo_total="$(find packages/db/prisma/migrations -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
-              {
-                echo "migration_checksum_match=$mig_ok"
-                echo "migration_checksum_mismatch=$mig_bad"
-                echo "migration_applied_not_in_repo=$mig_missing"
-                echo "migration_repo_not_applied=$((repo_total - mig_ok - mig_bad))"
-              } >> "$probe_out"
+              if test "$((mig_ok + mig_bad + mig_missing))" -eq 0; then
+                # No migration rows came back (query failed or table empty): do not
+                # present that as "nothing applied".
+                {
+                  echo "migration_checksum_match=unavailable"
+                  echo "migration_checksum_mismatch=unavailable"
+                  echo "migration_applied_not_in_repo=unavailable"
+                  echo "migration_repo_not_applied=unavailable"
+                } >> "$probe_out"
+              else
+                not_applied=$((repo_total - mig_ok - mig_bad))
+                if test "$not_applied" -lt 0; then not_applied=0; fi
+                {
+                  echo "migration_checksum_match=$mig_ok"
+                  echo "migration_checksum_mismatch=$mig_bad"
+                  echo "migration_applied_not_in_repo=$mig_missing"
+                  echo "migration_repo_not_applied=$not_applied"
+                } >> "$probe_out"
+              fi
             fi
             cat "$probe_out"
           fi
