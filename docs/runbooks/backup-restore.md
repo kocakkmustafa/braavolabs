@@ -12,11 +12,11 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
 |---|---|
 | A dump loop in its own container: `pg_dump --no-owner --no-acl \| gzip`, then `gzip -t`, written as a `.part` file and renamed. Plain SQL, one database. | `ENV/compose.prod.yaml` `postgres-backup` |
 | One dump when the container starts, then one per loop of dump time plus 86400 s. A restart of the container resets the clock. | same, `sleep 86400` |
-| The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. So a deploy normally takes no dump, neither before nor after its migration. Exception: a release that changes the backup service's definition or environment recreates it, and its first dump then comes after that release's migration. The script's resume path does not start it at all. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
+| The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. So a deploy normally takes no dump, neither before nor after its migration. Exception: a release that changes the backup service's definition or environment recreates it, and its first dump then comes after that release's migration. The script's resume path does not start it at all. The release health check requires the `aicos-backup` container to be running, and the rollback path also runs `up -d postgres-backup`. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
 | Local retention: files older than `BACKUP_RETENTION_DAYS` (default 14; `find -mtime`, so about 15 days) are removed from the named volume `postgres_backup_data`, i.e. from the same host as the database, but only **after a verified new dump**, and the newest `BACKUP_KEEP_MIN` (default 7) files are always kept. Before PR #290 (merge `f7321d1f`) the cleanup ran every loop whether or not the dump succeeded, so 15 days of silent dump failures left no local file; a server running a compose file from before that merge still behaves that way until the backup container is recreated by a release that carries it. The compose file sets no retention rule on the S3 side (a bucket lifecycle rule may exist; not knowable from the repository). | compose |
 | Off-site copy to S3 only when `BACKUP_S3_BUCKET` and `AWS_ACCESS_KEY_ID` are set (the secret key and a successful `aws-cli` install are needed too; a failed install or upload is only a log line, the local copy stays). Whether it is configured in production is not knowable from the repository (read it from the server: BRA-008). | compose |
 | A failed dump is logged (`ERROR: backup creation failed`) and the loop sleeps until the next day. Nothing alerts on it. | compose |
-| Integrity: the script sets `pipefail`, so a failing `pg_dump` fails the step, and `gzip -t` checks that the file is a valid gzip. Nothing checks that the SQL restores. (That `sh` in the alpine image honours `pipefail` was not verified.) | compose |
+| Integrity: the script sets `pipefail`, so a failing `pg_dump` fails the step, and `gzip -t` checks that the file is a valid gzip. Nothing checks that the SQL restores. (That `sh` in the alpine image honours `pipefail` was not verified, and `scripts/backup-service.test.mjs` runs the script body under `bash`, so the failure-path tests, `gzip -t` included, do not prove the alpine `sh` behaviour.) | compose |
 
 ## 2. Recovery point and time (what the numbers mean)
 
@@ -37,25 +37,25 @@ Source: 67 tables, 930,570 rows, 270 MB on disk (synthetic runs, steps, tool cal
 
 | Step | Measured |
 |---|---|
-| `pg_dump \| gzip` | 1.6–9.4 s (three runs), 8.4 MB gzip |
-| `gunzip \| psql -1` into a fresh database | 16–40 s (three runs, load-dependent), no errors |
-| `ANALYZE` after restore | about 3–9 s |
+| `pg_dump \| gzip` | 9.4 s, 8.4 MB gzip (the logged run; earlier runs the same day ranged about 1.6–9.4 s, their logs were not kept) |
+| `gunzip \| psql -1` into a fresh database | 22.3 s, no errors (logged run; earlier runs about 16–40 s, logs not kept; load-dependent) |
+| `ANALYZE` after restore | about 3 s (25.2 s restore + ANALYZE in total) |
 | Row counts, every public table, source vs restored | identical (930,570 rows, 67 tables) |
-| RLS on / FORCE / policies / indexes / functions / extensions, and an md5 of all policy text | identical (51 / 0 / 51 / 226 / 119 / plpgsql, vector; same md5) |
-| A real tenant query on the restored database | same result as the source (checked by hand in the first run; the script does not run a query) |
+| RLS on / FORCE / policies / indexes / functions / extensions, and an md5 of all policy text | identical (51 / 0 / 51 / 226 / 119 / plpgsql, vector; policy text identical). No table had FORCE set in the drill, so a restored FORCE flag is counted (0 = 0) but not demonstrated. |
+| A real tenant query on the restored database | same result as the source (run once by a scratch drill script, `112` rows on both sides; the packaged script `packages/db/scripts/backup-restore-drill.sh` does not run a tenant query) |
 
 What this does **not** tell you: the size of the production database (unknown from
 the repository), restore time of a database with real vector data (the HNSW index on
 `memory_embeddings` is rebuilt during restore and is empty here, so a real restore is
 slower), PostgreSQL 16 behaviour (the production image is `pgvector/pgvector:pg16`,
 the drill ran 18.6), or the network time of fetching an off-site copy. Treat restore
-time as roughly linear in database size as a first estimate (here about 60–150 s per
+time as roughly linear in database size as a first estimate (the logged run: about 80 s per
 GB, very load-dependent) and re-measure on staging before relying on it.
 
 ## 3. What a restore does and does not bring back
 
 Brings back: tables and their rows, indexes, sequences, extensions, functions,
-RLS policies and the `ENABLE`/`FORCE ROW LEVEL SECURITY` flags (checked above).
+RLS policies and the `ENABLE ROW LEVEL SECURITY` flags (counted equal above). `FORCE ROW LEVEL SECURITY` and sequence values were not compared in the drill (no table had FORCE set); verify them on the first real restore.
 
 Does **not** bring back, because of `--no-owner --no-acl`:
 
