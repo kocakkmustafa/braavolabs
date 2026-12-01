@@ -43,16 +43,19 @@ What the cutover gives, and what it does not:
 `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, `NOINHERIT`, member of no role (so it can
 never inherit the owner's rights), owner of nothing (no table, sequence, function, schema
 or database). Created and re-asserted by `packages/db/scripts/app-role-setup.sql`
-(owner-run, idempotent, no secret, role left `NOLOGIN`); the `rls_phase2_fail_closed_switch`
-migration creates the same `NOLOGIN` role and grants, so running both in either order is
-harmless.
+(owner-run, idempotent, no secret, role left `NOLOGIN`). Besides granting, it withdraws
+what must not be there: memberships in other roles, `TRUNCATE`/`REFERENCES`/`TRIGGER` and
+sequence `UPDATE`, and `CREATE` on the database and schema. It does not reset role-level
+settings (reported by `app_role_guc_settings`) and does not touch `PUBLIC`. The
+`rls_phase2_fail_closed_switch` migration creates the same `NOLOGIN` role and grants, so
+running both in either order is harmless.
 
 ## 3. Privileges
 
 | Object | Granted | Not granted, on purpose |
 |---|---|---|
 | database | `CONNECT` | `CREATE` (`TEMPORARY` comes from `PUBLIC`; the runtime does not use temp tables) |
-| schema `public` | `USAGE` | `CREATE` (also revoked from the role explicitly; `PUBLIC` loses it by default from PostgreSQL 15, the production image is `pgvector/pgvector:pg16`) |
+| schema `public` | `USAGE` | `CREATE`: revoked from the role explicitly, but it can still arrive through `PUBLIC` (default only up to PostgreSQL 14; the production image is `pgvector/pgvector:pg16`, and **how the live database was created is not verified**). `app_role_schema_create` and `public_can_create_in_schema` report it; if either is `true`, the founder-gated operator runs `REVOKE CREATE ON SCHEMA public FROM PUBLIC` after recording the privilege snapshot (stage 2 runbook, preflight section), because it affects every role |
 | every table | `SELECT, INSERT, UPDATE, DELETE` | `TRUNCATE`, `REFERENCES`, `TRIGGER`, ownership |
 | `_prisma_migrations` | nothing | the runtime has no use for the migration ledger (checked: no runtime code reads it) |
 | sequences | `USAGE, SELECT` (`nextval`, `currval`) | `UPDATE` (`setval`) |
@@ -66,7 +69,7 @@ What the runtime code needs beyond DML was checked statically (`packages/api`, `
 (`modules/run/receipt.ts`, `transition.ts`), and a raw `INSERT … ON CONFLICT … ::vector`
 (`packages/memory/src/embedding.ts:60`). pgvector's type, operators and functions are
 `PUBLIC`-executable. **Not verified on a real instance**: the real API against a
-database as `aicos_app` (see §8, step 3).
+database as `aicos_app` (see §8, step 2).
 
 ## 4. Migrations keep the owner role
 
@@ -85,8 +88,13 @@ maintenance scripts such as `packages/db/scripts/rls-backfill-null-tenant.sql`, 
   pool settings. It must keep them or the pool silently drops to Prisma's default
   (`2 × CPU + 1`, a regression):
   `postgresql://aicos_app:<PASSWORD>@postgres:5432/aicos_prod?schema=public&connection_limit=20&pool_timeout=15`
-  (`<PASSWORD>` is the secret; URL-encode it if it has reserved characters; the host is
-  the compose service name, same as the owner URL).
+  (`<PASSWORD>` is the secret; the host is the compose service name, same as the owner
+  URL). The host `.env` is read by compose, which interpolates `$` in values: generate the
+  password as hex or alphanumeric only (for example 48 hex characters), so neither `$` nor
+  URL reserved characters occur. Later deploys use `--env-file .env` and recreate `api ui`
+  (`scripts/deploy-platform.sh:307`, `:954`), so **the first deploy after the variable is
+  set switches the API by itself**: set the variable only inside the approved switch window
+  (§8 step 3), never ahead of it.
 - **No extra connections.** One API container, one pool of 20, same as today; two roles
   share the server's `max_connections`. Optional hardening (decision for Orchestration):
   `ALTER ROLE aicos_app CONNECTION LIMIT 40` so a runaway pool cannot starve the owner
@@ -100,8 +108,11 @@ maintenance scripts such as `packages/db/scripts/rls-backfill-null-tenant.sql`, 
 - **Restart.** Pooled connections keep the old identity: the API must be restarted
   (recreated) after the variable changes, and after any `ALTER DATABASE … SET` change.
 - **Failure signature.** A missing grant shows as SQLSTATE `42501` ("permission denied
-  for table …") in the API log; a policy that is stricter than the code shows as an
-  empty result or a failed write on a bound query. Watch both during the switch (§8).
+  for table …") in the API log. A write that a policy rejects is `42501` as well ("new row
+  violates row-level security policy"), and a policy that is stricter than the code can
+  also show as an empty read result. So `42501` is not only a missing grant; read the
+  message. How Prisma surfaces these in the API log was not verified. Watch all three
+  during the switch (§8).
 
 ## 6. System paths and background jobs
 
@@ -114,6 +125,7 @@ the key off:
 | request handlers (`tenantTx`, extended `prisma` with a tenant context) | yes | filtered by the policy to that tenant (new: today the owner bypasses it) |
 | login/refresh, OAuth callbacks, webhooks, billing/IAP notifications, workers and cron declared with `runWithoutTenant` | no | admitted, as today (`rls_open()` through "no tenant, key off"); only the privilege limits of §3 apply |
 | run executor / queue workers that bind a run's tenant | yes | filtered to that tenant |
+| raw SQL on the shared client outside `tenantTx` (`$executeRaw*` / `$queryRaw*`, e.g. the memory embedding insert, `packages/memory/src/embedding.ts:60`) | **no**, even inside a tenant request: the tenant extension does not wrap raw queries (`packages/api/src/lib/db.ts`, the `$allModels` handler) | admitted while the key is off; must move into `tenantTx` or declare system scope before the key is turned on |
 
 Consequences, in order of importance:
 
@@ -127,10 +139,12 @@ Consequences, in order of importance:
    system-scope binding (`app.system_scope`, branch `chore/rls-system-scope-binding`,
    flag `RLS_BIND_SYSTEM_SCOPE`, default off) so that every system path declares itself,
    plus the unbound-path inventory of BRA-121. That is not part of this cutover.
-3. After FORCE (`rls_force` migration) a table *owner* is filtered too, so the owner
-   role's maintenance scripts need `SET LOCAL app.system_scope = 'on'` while the key is
-   on (`docs/rls-phase2.md`); the runtime role is unaffected because it already is
-   filtered.
+3. After FORCE (`rls_force` migration) a table owner that is **not** a superuser or
+   BYPASSRLS role is filtered too, and then the owner's maintenance scripts need
+   `SET LOCAL app.system_scope = 'on'` while the key is on (`docs/rls-phase2.md`). The
+   live owner `aicos` is a superuser (read-out), which FORCE does not filter, so today
+   this applies only if the owner role is later demoted. The runtime role is unaffected
+   either way because it is already filtered.
 
 ## 7. Expected `rls-readout` values
 
@@ -151,12 +165,19 @@ Consequences, in order of importance:
 
 Rows only `app-role-verify.sql` has (proposal for a Gözlem read-out mode; workflow edits
 are theirs): after the setup script and again after the switch,
-`app_role_inherit=false`, `app_role_memberships=0`, `app_role_owned_objects=0`,
-`app_role_db_connect=true`, `app_role_db_create=false`, `app_role_schema_usage=true`,
-`app_role_schema_create=false`, `app_role_tables_missing_dml=0`,
-`app_role_tables_extra_privs=0`, `app_role_ledger_access=false`,
-`app_role_sequences_missing=0`, `app_role_sequences_update=0`,
-`app_role_default_acl_tables=true`. Any other value is a stop (§8).
+`app_role_inherit=false`, `app_role_memberships=0`, `app_role_guc_settings=0`,
+`app_role_owned_objects=0`, `app_role_db_connect=true`, `app_role_db_create=false`,
+`app_role_schema_usage=true`, `app_role_schema_create=false`,
+`public_can_create_in_schema=false`, `app_role_tables_missing_dml=0` (a table counts as
+missing when ANY one of SELECT/INSERT/UPDATE/DELETE is absent), `app_role_tables_extra_privs=0`,
+`app_role_ledger_access=false`, `app_role_sequences_missing=0` (USAGE or SELECT absent),
+`app_role_sequences_update=0`, `app_role_default_acl_tables=true`,
+`app_role_default_acl_sequences=true` (both for the migration owner's default privileges).
+Any other value is a stop (§8). The `api_db_user_matches_probe_role` row comes from the
+probe workflow merged with #285; it is not in this branch's tree, so the expectation for it
+above is taken from that workflow's description, not re-read here. The live figures in §1
+come from the Gözlem read-out note (`scratch/2026-12-01-braavolabs-gozlem/rls-readout-rapor.md`),
+not from this repository.
 
 Later steps move other rows (each is its own approved step): migration 1 adds the
 `email_suppressions` policy (the table exists once the pending `email_suppression`
@@ -171,32 +192,44 @@ window; the previous `RUNTIME_DATABASE_URL` state (unset) recorded.
 
 1. **Role (owner, once).** Run `app-role-setup.sql` as the owner, then
    `\password aicos_app` (founder, interactive), then `ALTER ROLE aicos_app LOGIN;`.
-   Run `app-role-verify.sql`: §7 "after the role exists" values.
-2. **Secret to the host.** Founder puts `RUNTIME_DATABASE_URL` (shape in §5) into the host
-   `.env`. Nothing else changes; the API is still running as the owner.
-3. **Disposable rehearsal (before production).** Against a throwaway PostgreSQL 16 with all
+   Run `app-role-verify.sql`: §7 "after the role exists" values; if the schema `CREATE`
+   rows are `true`, resolve them first (§3).
+2. **Disposable rehearsal (before production).** Against a throwaway PostgreSQL 16 with all
    migrations: create the role with the script, point the API integration tests
    (`F02_DATABASE_URL`, `cross-tenant.test.ts`) at the role and run them. Not done: no
    disposable server was run for this PR (no execution in this task).
-4. **Switch.** Recreate only the API container so it picks up the variable
-   (`compose up -d --no-deps api`, as the deploy script does for `api ui`). Immediately:
-   `GET /health`, `app-role-verify.sql`, the `rls-readout` run (`api_db_user_matches_probe_role=false`).
-5. **Watch (30 min, then daily for a week).** API log for SQLSTATE `42501`, 5xx rate,
+3. **Switch (one window; secret and restart together).** The founder puts
+   `RUNTIME_DATABASE_URL` (shape and password rules in §5) into the host `.env` and the API
+   container is recreated (`compose up -d --no-deps api`, as the deploy script does for
+   `api ui`) in the same window: a later deploy would pick the variable up anyway, so it is
+   never set ahead of the switch. Immediately: `GET /health`, `app-role-verify.sql`, the
+   `rls-readout` run (`api_db_user_matches_probe_role=false`).
+4. **Watch (30 min, then daily for a week).** API log for SQLSTATE `42501`, 5xx rate,
    empty-result reports on bound endpoints, pool timeouts; own-tenant create/read/update/delete
    as two test tenants, and the cross-tenant negatives of the stage 2 runbook matrix.
    There is one API container, so there is no separate canary instance: the rollback is the canary.
-6. **Stop conditions (any one):** `42501`, a 5xx increase, a missing own-tenant row,
+5. **Stop conditions (any one):** `42501`, a 5xx increase, a missing own-tenant row,
    a pool-timeout increase, an unexpected value in §7. → rollback.
 
 **Rollback (about two minutes, no data change):** remove (or comment) `RUNTIME_DATABASE_URL`
-in the host `.env`, recreate the API container (it falls back to the owner URL), confirm
+in the host `.env` (it must stay removed: a later deploy would switch again), recreate the
+API container (it falls back to the owner URL), confirm
 `api_db_user_matches_probe_role=true`. Optionally `ALTER ROLE aicos_app NOLOGIN;`. The role,
 grants and policies stay for review; nothing is dropped. FORCE and the fail-closed key are
 separate steps with their own rollbacks (`docs/rls-phase2.md`).
 
 ## 9. Risks and decisions
 
-- **Bound cross-tenant reads (§6.1)** are the real unknown; mitigation is §8 steps 3 and 5.
+- **Bound cross-tenant reads (§6.1)** are the real unknown; mitigation is §8 steps 2 and 4.
+- **After a restore (BRA-007, disaster recovery).** The backup is `pg_dump --no-owner
+  --no-acl` of one database: roles, grants and default privileges are not in it, and the
+  restored objects belong to the restoring role. After a restore the role may be missing or
+  grantless: re-run `app-role-setup.sql` as the restoring owner, set the password again
+  (`\password`, then `LOGIN`), and verify. The restore runbook says so for grants already
+  (`docs/runbooks/backup-restore.md`, section 3); add this script there.
+- **Not verified:** that `pg_hba` lets `aicos_app` connect from the docker network (the
+  same rule as the owner is assumed); the real API as `aicos_app` (§8 step 2); how Prisma
+  logs `42501`.
 - **Order versus migration 1.** The role can be created by hand first (this document) or by
   migration 1; the read-out recommends role first (migration 1 and FORCE are pointless while
   the API is a superuser). The script is compatible with the migration either way.

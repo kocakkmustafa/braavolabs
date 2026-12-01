@@ -7,8 +7,15 @@
 -- Expected values before and after the switch are in docs/app-role-cutover.md §7.
 -- Every privilege test is behind a role-exists guard, so the script also runs (and reports
 -- app_role_exists=false) on a database where the role has not been created yet.
+--
+-- NOTE on has_*_privilege: a comma list means "ANY of these", so every privilege that must
+-- ALL be present is tested one by one and combined with AND here.
 
-WITH r AS (SELECT * FROM pg_roles WHERE rolname = 'aicos_app')
+WITH r AS (SELECT * FROM pg_roles WHERE rolname = 'aicos_app'),
+     owner_of_tables AS (  -- the role that owns most public tables (the migration owner)
+       SELECT relowner AS oid FROM pg_class
+        WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+        GROUP BY relowner ORDER BY count(*) DESC LIMIT 1)
 SELECT 'app_role_exists=' || (SELECT count(*) > 0 FROM r)::text
 UNION ALL SELECT 'app_role_login='       || coalesce((SELECT rolcanlogin    FROM r), false)::text
 UNION ALL SELECT 'app_role_superuser='   || coalesce((SELECT rolsuper       FROM r), false)::text
@@ -19,6 +26,8 @@ UNION ALL SELECT 'app_role_replication=' || coalesce((SELECT rolreplication FROM
 UNION ALL SELECT 'app_role_inherit='     || coalesce((SELECT rolinherit     FROM r), false)::text
 -- Member of any role (would inherit its rights, e.g. the owner role): must be 0.
 UNION ALL SELECT 'app_role_memberships=' || (SELECT count(*) FROM pg_auth_members m JOIN r ON r.oid = m.member)
+-- Role-level settings (ALTER ROLE ... SET): expected 0 (not reset by the setup script).
+UNION ALL SELECT 'app_role_guc_settings=' || (SELECT count(*) FROM pg_db_role_setting s JOIN r ON r.oid = s.setrole)
 -- Objects owned by the runtime role (tables, sequences, views, functions, schemas, databases): must be 0.
 UNION ALL SELECT 'app_role_owned_objects=' || (
     (SELECT count(*) FROM pg_class     c JOIN r ON r.oid = c.relowner)
@@ -31,14 +40,22 @@ UNION ALL SELECT 'app_role_db_create=' || CASE WHEN EXISTS (SELECT 1 FROM r)
     THEN has_database_privilege('aicos_app', current_database(), 'CREATE')::text ELSE 'false' END
 UNION ALL SELECT 'app_role_schema_usage=' || CASE WHEN EXISTS (SELECT 1 FROM r)
     THEN has_schema_privilege('aicos_app', 'public', 'USAGE')::text ELSE 'false' END
+-- Effective CREATE on schema public (direct grant OR via PUBLIC): must be false.
 UNION ALL SELECT 'app_role_schema_create=' || CASE WHEN EXISTS (SELECT 1 FROM r)
     THEN has_schema_privilege('aicos_app', 'public', 'CREATE')::text ELSE 'false' END
--- Public tables other than the ledger on which the role lacks any of SELECT/INSERT/UPDATE/DELETE: must be 0.
+-- Does PUBLIC itself hold CREATE on schema public (the usual way the role would get it)? Should be false.
+UNION ALL SELECT 'public_can_create_in_schema=' || coalesce((
+    SELECT bool_or(a.grantee = 0 AND a.privilege_type = 'CREATE')
+      FROM pg_namespace n, aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
+     WHERE n.nspname = 'public'), false)::text
+-- Public tables other than the ledger on which the role lacks ANY ONE of SELECT, INSERT, UPDATE, DELETE: must be 0.
 UNION ALL SELECT 'app_role_tables_missing_dml=' || CASE WHEN EXISTS (SELECT 1 FROM r) THEN (
     SELECT count(*) FROM pg_class c
     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND c.relname <> '_prisma_migrations'
-      AND NOT has_table_privilege('aicos_app', c.oid, 'SELECT, INSERT, UPDATE, DELETE'))::text ELSE 'n/a' END
--- Same tables with TRUNCATE / REFERENCES / TRIGGER (never granted): must be 0.
+      AND NOT (has_table_privilege('aicos_app', c.oid, 'SELECT') AND has_table_privilege('aicos_app', c.oid, 'INSERT')
+           AND has_table_privilege('aicos_app', c.oid, 'UPDATE') AND has_table_privilege('aicos_app', c.oid, 'DELETE')))::text
+    ELSE 'n/a' END
+-- Public tables on which the role holds TRUNCATE, REFERENCES or TRIGGER (never granted): must be 0.
 UNION ALL SELECT 'app_role_tables_extra_privs=' || CASE WHEN EXISTS (SELECT 1 FROM r) THEN (
     SELECT count(*) FROM pg_class c
     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
@@ -48,21 +65,28 @@ UNION ALL SELECT 'app_role_tables_extra_privs=' || CASE WHEN EXISTS (SELECT 1 FR
 UNION ALL SELECT 'app_role_ledger_access=' || CASE
     WHEN NOT EXISTS (SELECT 1 FROM r) THEN 'n/a'
     WHEN to_regclass('public._prisma_migrations') IS NULL THEN 'absent'
-    ELSE (has_table_privilege('aicos_app', 'public._prisma_migrations'::regclass, 'SELECT')
-       OR has_table_privilege('aicos_app', 'public._prisma_migrations'::regclass, 'INSERT')
-       OR has_table_privilege('aicos_app', 'public._prisma_migrations'::regclass, 'UPDATE')
-       OR has_table_privilege('aicos_app', 'public._prisma_migrations'::regclass, 'DELETE'))::text END
--- Sequences lacking USAGE or SELECT (0), and sequences the role may UPDATE, i.e. setval (0).
+    ELSE (has_table_privilege('aicos_app', to_regclass('public._prisma_migrations'), 'SELECT')
+       OR has_table_privilege('aicos_app', to_regclass('public._prisma_migrations'), 'INSERT')
+       OR has_table_privilege('aicos_app', to_regclass('public._prisma_migrations'), 'UPDATE')
+       OR has_table_privilege('aicos_app', to_regclass('public._prisma_migrations'), 'DELETE'))::text END
+-- Sequences on which the role lacks USAGE or SELECT (0), and sequences it may UPDATE, i.e. setval (0).
 UNION ALL SELECT 'app_role_sequences_missing=' || CASE WHEN EXISTS (SELECT 1 FROM r) THEN (
     SELECT count(*) FROM pg_sequences q WHERE q.schemaname = 'public'
-      AND NOT has_sequence_privilege('aicos_app', format('%I.%I', q.schemaname, q.sequencename), 'USAGE, SELECT'))::text ELSE 'n/a' END
+      AND NOT (has_sequence_privilege('aicos_app', format('%I.%I', q.schemaname, q.sequencename), 'USAGE')
+           AND has_sequence_privilege('aicos_app', format('%I.%I', q.schemaname, q.sequencename), 'SELECT')))::text ELSE 'n/a' END
 UNION ALL SELECT 'app_role_sequences_update=' || CASE WHEN EXISTS (SELECT 1 FROM r) THEN (
     SELECT count(*) FROM pg_sequences q WHERE q.schemaname = 'public'
       AND has_sequence_privilege('aicos_app', format('%I.%I', q.schemaname, q.sequencename), 'UPDATE'))::text ELSE 'n/a' END
--- Default privileges for objects the owner creates later (table entry present: true).
+-- Default privileges for objects the MIGRATION OWNER creates later (the role that owns the tables):
+-- an entry granting the runtime role DML on tables, and USAGE+SELECT on sequences, in schema public.
 UNION ALL SELECT 'app_role_default_acl_tables=' || (SELECT count(*) > 0 FROM pg_default_acl a
-    WHERE a.defaclnamespace = 'public'::regnamespace AND a.defaclobjtype = 'r'
-      AND EXISTS (SELECT 1 FROM aclexplode(a.defaclacl) x JOIN pg_roles g ON g.oid = x.grantee WHERE g.rolname = 'aicos_app'))::text
+    WHERE a.defaclnamespace = 'public'::regnamespace AND a.defaclobjtype = 'r' AND a.defaclrole = (SELECT oid FROM owner_of_tables)
+      AND (SELECT count(DISTINCT x.privilege_type) FILTER (WHERE x.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))
+             FROM aclexplode(a.defaclacl) x JOIN pg_roles g ON g.oid = x.grantee WHERE g.rolname = 'aicos_app') = 4)::text
+UNION ALL SELECT 'app_role_default_acl_sequences=' || (SELECT count(*) > 0 FROM pg_default_acl a
+    WHERE a.defaclnamespace = 'public'::regnamespace AND a.defaclobjtype = 'S' AND a.defaclrole = (SELECT oid FROM owner_of_tables)
+      AND (SELECT count(DISTINCT x.privilege_type) FILTER (WHERE x.privilege_type IN ('USAGE', 'SELECT'))
+             FROM aclexplode(a.defaclacl) x JOIN pg_roles g ON g.oid = x.grantee WHERE g.rolname = 'aicos_app') = 2)::text
 -- Row-level security overview (what the role is subject to); independent of the role.
 UNION ALL SELECT 'tables_total='       || count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
 UNION ALL SELECT 'tables_rls_enabled=' || count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relrowsecurity
