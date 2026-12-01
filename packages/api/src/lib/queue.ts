@@ -45,6 +45,64 @@ const DEFAULT_WORKER_OPTS: Partial<WorkerOptions> = {
   maxStalledCount: 1,
 };
 
+const MAX_RUN_WORKER_CONCURRENCY = 16;
+
+/**
+ * Concurrency of the pipeline-runs worker. Default 1 (the historical, safe
+ * value: one run at a time per process). Set RUN_WORKER_CONCURRENCY to let
+ * several runs proceed in parallel; invalid or out-of-range values fall back
+ * to 1 rather than crashing the boot path.
+ */
+export function resolveRunWorkerConcurrency(
+  raw: string | undefined = process.env.RUN_WORKER_CONCURRENCY,
+): number {
+  if (raw === undefined || raw.trim() === "") return 1;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_RUN_WORKER_CONCURRENCY) {
+    logger.warn(
+      { value: raw, max: MAX_RUN_WORKER_CONCURRENCY },
+      "Invalid RUN_WORKER_CONCURRENCY — falling back to 1",
+    );
+    return 1;
+  }
+  return n;
+}
+
+/**
+ * Whether this process should consume queues itself. Default true (workers
+ * run inside the API process, as before). RUN_WORKER_ENABLED=false makes the
+ * process API-only so a separate worker process can own the queues.
+ */
+export function isWorkerEnabled(raw: string | undefined = process.env.RUN_WORKER_ENABLED): boolean {
+  return !(raw !== undefined && ["false", "0", "off", "no"].includes(raw.trim().toLowerCase()));
+}
+
+// Every worker created through createWorker, so shutdown can drain them.
+const activeWorkers: Worker<any>[] = [];
+
+/**
+ * Graceful shutdown: stop taking new jobs and wait for in-flight jobs to
+ * finish (BullMQ Worker.close() without force). If they do not finish within
+ * timeoutMs, force-close; the interrupted jobs' locks then expire and the
+ * stalled-job check re-queues them (maxStalledCount) instead of losing them.
+ */
+export async function closeWorkers(timeoutMs = 25_000): Promise<void> {
+  const workers = activeWorkers.splice(0);
+  if (workers.length === 0) return;
+  let timer: NodeJS.Timeout | undefined;
+  const graceful = Promise.allSettled(workers.map((w) => w.close())).then(() => "done" as const);
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+    timer.unref?.();
+  });
+  const outcome = await Promise.race([graceful, timeout]);
+  if (timer) clearTimeout(timer);
+  if (outcome === "timeout") {
+    logger.warn({ timeoutMs }, "Workers did not drain in time — force closing");
+    await Promise.allSettled(workers.map((w) => w.close(true)));
+  }
+}
+
 /**
  * Create a typed worker for a queue. Caller may override the defaults
  * (e.g. concurrency) via opts; redis connection is always wired here.
@@ -99,5 +157,6 @@ export function createWorker<T>(
     });
   });
 
+  activeWorkers.push(worker);
   return worker;
 }
