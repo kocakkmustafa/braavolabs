@@ -20,20 +20,37 @@
 #     statement filtered out (its rebuild is the memory risk; "hnsw index rebuilt: not tested");
 #   * thresholds are constants: UTC window 01:00-05:00, free disk >= 3 x live DB + dump, free memory
 #     >= 400 MB, no kernel OOM kill in the last 24 h, newest dump <= 36 h old, one run at a time;
-#   * psql/docker stderr is discarded; nothing but emit() writes to stdout.
+#   * psql/docker stderr is discarded; nothing but emit() writes to stdout;
+#   * SIGPIPE is ignored (a dropped SSH session must not kill the script before its cleanup runs; the
+#     workflow also bounds the whole remote run with timeout and SSH keep-alives);
+#   * the live PostgreSQL container's own memory (limit 1 GB, shared with production sessions) must be
+#     <= 60 % before the restore starts, and a watchdog checks free memory, free disk and that container's
+#     memory every few seconds DURING the restore: on a breach it drops the throw-away database
+#     (WITH FORCE ends the restoring session) and the run is a FAIL ("watchdog tripped: yes");
+#   * no restore while a pg_dump is running in the backup container.
 # Exit: 0 PASS, 10 NOT RUN (a precondition failed, nothing was created), 20 FAIL.
 set +x
 set -u
 set -o pipefail
 umask 077
+trap '' PIPE
 export PGDATABASE=
 
 readonly DRILL_DB="aicos_restore_probe"
 readonly LIVE_DB="aicos_prod"
 readonly BACKUP_CT="aicos-backup"
+readonly POSTGRES_CT="aicos-postgres"
 readonly WINDOW_START_HOUR_UTC=1   # inclusive
 readonly WINDOW_END_HOUR_UTC=5     # exclusive
 readonly MIN_FREE_MEM_MB=400
+readonly MAX_PG_MEM_PCT=60            # live postgres container memory, % of its limit, before the restore
+readonly WD_MIN_FREE_MEM_MB=250       # watchdog trip points (during the restore)
+readonly WD_MIN_FREE_DISK_MB=1024
+readonly WD_MAX_PG_MEM_PCT=90
+# Watchdog period in seconds: 5 in production. The workflow sends no environment over SSH, so only the
+# tests can change it (1..30; anything else is 5).
+WD_INTERVAL_S="${DRILL_WATCHDOG_INTERVAL_S:-5}"
+[[ "$WD_INTERVAL_S" =~ ^([1-9]|[12][0-9]|30)$ ]] || WD_INTERVAL_S=5
 readonly DISK_FACTOR=3
 readonly MAX_DUMP_AGE_H=36
 readonly RESTORE_TIMEOUT_S=1200
@@ -70,7 +87,10 @@ pgq() {
 create_drill_db() {
   [[ "$DRILL_DB" == "aicos_restore_probe" && "$DRILL_DB" != "$LIVE_DB" ]] || return 97
   dk exec -e PGDATABASE= "$BACKUP_CT" psql -X -q -d postgres -v ON_ERROR_STOP=1 \
-    -c "CREATE DATABASE aicos_restore_probe" >/dev/null || return 1
+    -c "CREATE DATABASE aicos_restore_probe" >/dev/null
+}
+alter_drill_db() {
+  [[ "$DRILL_DB" == "aicos_restore_probe" && "$DRILL_DB" != "$LIVE_DB" ]] || return 97
   dk exec -e PGDATABASE= "$BACKUP_CT" psql -X -q -d postgres -v ON_ERROR_STOP=1 \
     -c "ALTER DATABASE aicos_restore_probe SET maintenance_work_mem = '32MB'" \
     -c "ALTER DATABASE aicos_restore_probe SET max_parallel_maintenance_workers = 0" \
@@ -80,6 +100,34 @@ drop_drill_db() {
   [[ "$DRILL_DB" == "aicos_restore_probe" && "$DRILL_DB" != "$LIVE_DB" ]] || return 97
   dk exec -e PGDATABASE= "$BACKUP_CT" psql -X -q -d postgres -v ON_ERROR_STOP=1 \
     -c "DROP DATABASE IF EXISTS aicos_restore_probe WITH (FORCE)" >/dev/null
+}
+
+# Live postgres container memory as an integer percent of its limit (empty when unreadable).
+pg_mem_pct() {
+  local raw
+  raw="$(dk stats --no-stream --format '{{.MemPerc}}' "$POSTGRES_CT" || true)"
+  raw="${raw%\%}"; raw="${raw%%.*}"
+  [[ "$raw" =~ ^[0-9]{1,3}$ ]] && printf '%s' "$raw"
+  return 0
+}
+
+# Runs in the background during the restore. On a breach it drops the throw-away database (WITH FORCE
+# terminates the restoring session, so the restore stops) and exits 80. Unreadable numbers never trip it.
+watchdog() {
+  trap - EXIT HUP INT TERM
+  local mem disk pct
+  while :; do
+    sleep "$WD_INTERVAL_S"
+    mem="$(free -m 2>/dev/null | awk '/^Mem:/ {print $7}')"
+    disk="$(df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}')"
+    pct="$(pg_mem_pct)"
+    if { [[ "$mem" =~ ^[0-9]+$ ]] && (( mem < WD_MIN_FREE_MEM_MB )); } \
+      || { [[ "$disk" =~ ^[0-9]+$ ]] && (( disk < WD_MIN_FREE_DISK_MB )); } \
+      || { [[ "$pct" =~ ^[0-9]+$ ]] && (( pct >= WD_MAX_PG_MEM_PCT )); }; then
+      drop_drill_db || true
+      exit 80
+    fi
+  done
 }
 
 finish() { # $1 = PASS|FAIL|NOT-RUN ; $2 = exit code
@@ -158,6 +206,19 @@ free_mem_mb="$(free -m 2>/dev/null | awk '/^Mem:/ {print $7}')"
 emit "free memory mb" "$free_mem_mb"
 (( free_mem_mb >= MIN_FREE_MEM_MB )) || not_run "memory"
 
+pg_pct="$(pg_mem_pct)"
+[[ "$pg_pct" =~ ^[0-9]+$ ]] || not_run "postgres-memory-unreadable"
+emit "postgres container mem pct" "$pg_pct"
+(( pg_pct <= MAX_PG_MEM_PCT )) || not_run "postgres-memory"
+
+# No restore while the nightly dump is being written (pgrep: 0 = running, 1 = not running).
+dk exec "$BACKUP_CT" pgrep -x pg_dump >/dev/null; dump_running_rc=$?
+case "$dump_running_rc" in
+  0) not_run "backup-running" ;;
+  1) ;;
+  *) not_run "backup-check-unreadable" ;;
+esac
+
 if kernel_log="$(sudo -n journalctl -k --since '24 hours ago' --no-pager 2>/dev/null)"; then
   oom_lines="$(printf '%s\n' "$kernel_log" | grep -c -i -E 'out of memory|oom-kill|killed process' || true)"
 else
@@ -171,18 +232,27 @@ existing="$(pgq postgres "SELECT count(*) FROM pg_database WHERE datname = 'aico
 [[ "$existing" == "0" ]] || not_run "temp-db-exists"
 
 # ---- 2. restore ----------------------------------------------------------------------------
-CREATED=1   # from here on the trap drops the throw-away database (this run created it)
+# CREATE succeeded => this run created the database => the trap may drop it. If CREATE fails (for
+# instance somebody created the same name a moment ago) nothing is dropped.
 create_drill_db || { emit "restore ok" "no"; finish "FAIL"; exit 20; }
+CREATED=1   # from here on the trap drops the throw-away database
+alter_drill_db || { emit "restore ok" "no"; finish "FAIL"; exit 20; }
 
+watchdog "$root" </dev/null >/dev/null 2>&1 &   # no inherited pipe: a lingering sleep must not hold the SSH channel open
+wd_pid=$!
 start_s="$(date -u +%s)"
 # HNSW statement filter: anchored to the start of a line and to the exact CREATE INDEX ... USING hnsw
 # shape, so a data row that merely contains those words is never dropped.
 if dk exec -e PGDATABASE= -e "DUMP=$dump" "$BACKUP_CT" timeout "$RESTORE_TIMEOUT_S" sh -c \
   'gunzip -c "$DUMP" | grep -v -E "^CREATE INDEX [A-Za-z0-9_]+ ON public\.[A-Za-z0-9_]+ USING hnsw " | psql -X -q -d aicos_restore_probe -v ON_ERROR_STOP=1 --single-transaction -o /dev/null' \
   >/dev/null; then restore_ok=yes; else restore_ok=no; fi
+kill "$wd_pid" 2>/dev/null || true
+wait "$wd_pid" 2>/dev/null; wd_rc=$?
+if [[ "$wd_rc" == 80 ]]; then wd_tripped=yes; restore_ok=no; else wd_tripped=no; fi
 end_s="$(date -u +%s)"
 emit "restore seconds" "$(( end_s - start_s ))"
 emit "restore ok" "$restore_ok"
+emit "watchdog tripped" "$wd_tripped"
 emit "hnsw index rebuilt" "not-tested"
 
 # ---- 3. comparisons (counts and yes/no only) -------------------------------------------------

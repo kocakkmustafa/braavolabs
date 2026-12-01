@@ -39,7 +39,7 @@ const BASE = {
   FX_DUMP: DUMP_NAME, FX_BYTES: String(50 * 1048576), FX_MTIME: String(NOW - 5 * 3600),
   FX_GZIP_RC: "0", FX_TRAILER_RC: "0",
   FX_LIVE_MB: "500", FX_DISK: "5000", FX_MEM: "900", FX_OOM: "0", FX_JOURNAL_FAIL: "0",
-  FX_EXISTING: "0", FX_LOCK_RC: "0", FX_RESTORE_RC: "0", FX_DROP_FAIL: "0",
+  FX_EXISTING: "0", FX_LOCK_RC: "0", FX_PGMEM: "20.5%", FX_DUMP_RUNNING: "1", FX_MEM_DURING: "900", FX_RESTORE_SLEEP: "0", FX_RESTORE_RC: "0", FX_DROP_FAIL: "0",
   FX_TABLES_DRILL: "68", FX_TABLES_LIVE: "68", FX_RLS_DRILL: "51", FX_RLS_LIVE: "51",
   FX_IDX_DRILL: "190", FX_IDX_LIVE: "190",
   FX_MIG_DRILL: "20261121100000_email_suppression", FX_MIG_LIVE: "20261121100000_email_suppression",
@@ -65,7 +65,8 @@ function harness(overrides = {}) {
     '  *) exit 1;;',
     'esac',
   ].join("\n"));
-  exe("free", 'echo "              total        used        free      shared  buff/cache   available"\necho "Mem:           1900         800         100           5         900         $FX_MEM"');
+  // free: $FX_MEM normally, $FX_MEM_DURING while the fake restore stream is running (watchdog tests).
+  exe("free", 'm="$FX_MEM"; [ -f "$STATE/restoring" ] && m="$FX_MEM_DURING"\necho "              total        used        free      shared  buff/cache   available"\necho "Mem:           1900         800         100           5         900         $m"');
   exe("df", 'echo "Filesystem 1048576-blocks Used Available Capacity Mounted on"\necho "/dev/x 20000 1000 $FX_DISK 10% /var/lib/docker"');
   exe("journalctl", [
     '[ "$FX_JOURNAL_FAIL" = 1 ] && exit 1',
@@ -78,6 +79,7 @@ function harness(overrides = {}) {
     'case "$1" in',
     '  inspect) echo "$FX_RUNNING"; exit 0;;',
     '  info) echo "/var/lib/docker"; exit 0;;',
+    '  stats) m="$FX_PGMEM"; [ -f "$STATE/restoring" ] && [ -n "${FX_PGMEM_DURING:-}" ] && m="$FX_PGMEM_DURING"; echo "$m"; exit 0;;',
     '  exec) shift;;',
     '  *) exit 2;;',
     'esac',
@@ -93,6 +95,7 @@ function harness(overrides = {}) {
     '  "sh -c ls -1 /backups/"*) echo "$FX_DUMP"; exit 0;;',
     '  "stat -c %s "*) echo "$FX_BYTES"; exit 0;;',
     '  "stat -c %Y "*) echo "$FX_MTIME"; exit 0;;',
+    '  "pgrep -x pg_dump") exit "$FX_DUMP_RUNNING";;',
     '  *"gzip -t"*) exit "$FX_GZIP_RC";;',
     '  *"dump complete"*) exit "$FX_TRAILER_RC";;',
     '  timeout*) shift; shift; exec "$@";;',   // timeout N sh -c '<pipeline>': run the real pipeline
@@ -105,7 +108,11 @@ function harness(overrides = {}) {
     'db=""; sqls=(); while [ "$#" -gt 0 ]; do case "$1" in -d) db="$2"; shift 2;; -c) sqls+=("$2"); shift 2;; *) shift;; esac; done',
     'if [ "${#sqls[@]}" -eq 0 ]; then',
     '  echo "db=$db restore-stream" >> "$RECORD"',
-    '  cat > "$SINK"; exit "$FX_RESTORE_RC"',
+    '  touch "$STATE/restoring"; cat > "$SINK"',
+    '  [ "$FX_RESTORE_SLEEP" -gt 0 ] && sleep "$FX_RESTORE_SLEEP"',
+    '  rm -f "$STATE/restoring"',
+    '  [ "$(cat "$STATE/exists")" = 0 ] && exit 1   # the throw-away database was dropped under the stream (FORCE)',
+    '  exit "$FX_RESTORE_RC"',
     'fi',
     'for sql in "${sqls[@]}"; do',
     '  echo "db=$db opts=[${PGOPTIONS:-}] sql=$sql" >> "$RECORD"',
@@ -130,7 +137,7 @@ function harness(overrides = {}) {
     PATH: bin + ":" + dirname(real("gunzip")) + ":/usr/bin:/bin",
     HOME: dir, STATE: state, RECORD: join(dir, "record"), SINK: join(dir, "sink"),
     FIXTURE: join(dir, "fixture.sql.gz"),
-    PGPASSWORD: "canary-secret-must-never-print",
+    PGPASSWORD: "test-placeholder-pw",
     ...BASE, ...overrides,
   };
   const run = () => {
@@ -149,7 +156,7 @@ const writes = (r) => psqlCalls(r).filter((l) => /\b(CREATE DATABASE|ALTER DATAB
 
 function assertPublicShape(r) {
   for (const l of r.stdout.split("\n").filter(Boolean)) assert.match(l, LINE, "unsafe output line: " + l);
-  for (const secret of ["canary-secret-must-never-print", "aicos_prod", "/backups", "aicos_prod_2026", "restore_probe"]) {
+  for (const secret of ["test-placeholder-pw", "aicos_prod", "/backups", "aicos_prod_2026", "restore_probe"]) {
     assert.ok(!r.stdout.includes(secret) && !r.stderr.includes(secret), secret + " must never be printed");
   }
 }
@@ -159,7 +166,8 @@ test("PASS path: everything holds, the throw-away database is created, filled an
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^result: PASS$/m);
   for (const l of ["restore ok: yes", "table count equal: yes", "rls table count equal: yes", "newest migration equal: yes",
-    "dump older than live schema: no", "selected tables restored<=live: yes", "temp db dropped: yes", "hnsw index rebuilt: not-tested"]) {
+    "dump older than live schema: no", "selected tables restored<=live: yes", "temp db dropped: yes", "hnsw index rebuilt: not-tested",
+    "watchdog tripped: no", "postgres container mem pct: 20"]) {
     assert.ok(r.stdout.split("\n").includes(l), "missing line: " + l);
   }
   assertPublicShape(r);
@@ -188,6 +196,10 @@ const notRun = [
   ["live-size-unreadable", { FX_LIVE_MB: "" }],
   ["disk", { FX_DISK: String(3 * 500 + 50 - 1) }],
   ["memory", { FX_MEM: "399" }],
+  ["postgres-memory", { FX_PGMEM: "61.0%" }],
+  ["postgres-memory-unreadable", { FX_PGMEM: "n/a" }],
+  ["backup-running", { FX_DUMP_RUNNING: "0" }],
+  ["backup-check-unreadable", { FX_DUMP_RUNNING: "127" }],
   ["oom", { FX_OOM: "1" }],
   ["oom-unreadable", { FX_JOURNAL_FAIL: "1" }],
   ["temp-db-exists", { FX_EXISTING: "1" }],
@@ -301,8 +313,11 @@ test("the workflow: manual only, main only, production environment, one run at a
   // Inputs reach the shell through env only, never interpolated into the script body.
   const runBody = workflow.split("        run: |\n")[1];
   assert.ok(runBody && !/\$\{\{/.test(runBody), "no ${{ }} expression inside the run script");
-  assert.match(workflow, /'bash -s' < scripts\/restore-drill-remote\.sh/);
-  assert.match(workflow, /grep -E '\^\[a-z0-9\]\[a-z0-9 <>=\(\)-\]\{1,46\}: \[A-Za-z0-9\._-\]\{1,40\}\$'/);
+  assert.match(workflow, /'timeout -k 30 1500 bash -s' < scripts\/restore-drill-remote\.sh/, "the whole remote run is time-boxed");
+  assert.match(workflow, /-o ServerAliveInterval=15 -o ServerAliveCountMax=4/, "a dead SSH session is noticed");
+  assert.match(workflow, /ref: \$\{\{ github\.sha \}\}/, "checkout names the dispatched commit");
+  assert.match(workflow, /\[\[ "\$\(git rev-parse HEAD\)" == "\$APPROVED_SHA" \]\]/, "HEAD is compared with the approved SHA");
+  assert.match(workflow, /grep -E '\^\([a-z0-9 <=|-]+\): \[A-Za-z0-9\._-\]\{1,40\}\$'/, "public filter is a fixed label list");
   assert.match(workflow, /permissions:\n  contents: read/);
   assert.match(workflow, /set \+x/);
   assert.doesNotMatch(workflow, /docker (compose|restart|stop|rm)|\bdeploy\b.*run:/);
@@ -316,4 +331,42 @@ test("every line the script can print matches the workflow's public filter (noth
   const labels = [...script.matchAll(/emit "([a-z0-9 <>=()-]+)"/g)].map((m) => m[1]);
   assert.ok(labels.length >= 15);
   for (const label of labels) assert.match(label + ": yes", LINE, "label shape: " + label);
+});
+
+test("the workflow's public filter lists exactly the labels the script can emit", () => {
+  const scriptLabels = new Set([...script.matchAll(/(?:emit|eq) "([a-z0-9 <>=()-]+)"/g)].map((m) => m[1]));
+  scriptLabels.delete("invalid label"); // emit()'s own fallback label is never published
+  const alt = workflow.match(/grep -E '\^\(([^)]+)\): \[A-Za-z0-9\._-\]\{1,40\}\$'/)?.[1];
+  assert.ok(alt, "filter alternation found");
+  const filterLabels = new Set(alt.split("|"));
+  assert.deepEqual([...scriptLabels].sort(), [...filterLabels].sort());
+});
+
+test("watchdog: free memory collapsing during the restore drops the throw-away database and the run FAILS", () => {
+  const r = drill({ FX_RESTORE_SLEEP: "4", FX_MEM_DURING: "100", DRILL_WATCHDOG_INTERVAL_S: "1" });
+  assert.equal(r.status, 20, r.stdout + r.stderr);
+  assert.match(r.stdout, /^watchdog tripped: yes$/m);
+  assert.match(r.stdout, /^restore ok: no$/m);
+  assert.match(r.stdout, /^result: FAIL$/m);
+  assert.match(r.stdout, /^temp db dropped: yes$/m);
+  assert.equal(r.exists, "0");
+  assert.ok(psqlCalls(r).some((l) => l.includes("DROP DATABASE IF EXISTS aicos_restore_probe WITH (FORCE)")));
+  assertPublicShape(r);
+});
+
+test("watchdog: the live postgres container's memory climbing during the restore trips it too", () => {
+  // FX_PGMEM is read before the run (20%) AND by the watchdog; start high enough for the watchdog only.
+  const r = drill({ FX_RESTORE_SLEEP: "4", DRILL_WATCHDOG_INTERVAL_S: "1", FX_PGMEM_DURING: "95.0%" });
+  assert.equal(r.status, 20, r.stdout + r.stderr);
+  assert.match(r.stdout, /^watchdog tripped: yes$/m);
+  assert.equal(r.exists, "0");
+});
+
+test("a dropped SSH session cannot kill the script before its cleanup (SIGPIPE ignored); CREATED is set only after CREATE succeeded", () => {
+  assert.match(script, /^trap '' PIPE$/m);
+  const create = script.indexOf("create_drill_db || {");
+  const created = script.indexOf("\nCREATED=1 ", create);
+  assert.ok(create > 0 && created > create, "CREATED=1 comes after the CREATE DATABASE call");
+  assert.ok(script.indexOf("watchdog \"$root\"") > created, "the watchdog starts after the throw-away database exists");
+  assert.match(script, /watchdog "\$root" <\/dev\/null >\/dev\/null 2>&1 &/);
 });

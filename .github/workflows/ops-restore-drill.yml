@@ -9,8 +9,10 @@ name: Ops Restore Drill (production host)
 # RUN ONLY WITH Braavolabs Orchestration's approval FOR THE EXACT COMMIT: the dispatcher must type
 # that commit's SHA into `approved_sha`; a run on any other commit stops before touching the server.
 # What the remote script does and refuses to do (UTC window 01:00-05:00, free disk >= 3 x live DB +
-# dump, free memory >= 400 MB, no kernel OOM kill in 24 h, dump <= 36 h old, one run at a time, fixed
-# throw-away database name, never drops a database it did not create, HNSW index not rebuilt):
+# dump, free memory >= 400 MB, live postgres container memory <= 60 %, no pg_dump running, no kernel OOM
+# kill in 24 h, dump <= 36 h old, one run at a time, fixed throw-away database name, never drops a database
+# it did not create, a watchdog that drops the throw-away database if memory or disk run low DURING the
+# restore, whole remote run capped at 25 min, HNSW index not rebuilt):
 # scripts/restore-drill-remote.sh. Its tests: scripts/restore-drill.test.mjs.
 #
 # No other write, restart or deploy command exists in this file. Secrets are never printed (set +x;
@@ -41,6 +43,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          # The commit that was dispatched, named explicitly (the next step also checks HEAD against approved_sha).
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Drill (script is piped over SSH; output filtered)
         shell: bash
@@ -57,6 +61,7 @@ jobs:
           # The approval names an exact commit. Anything else stops here, before any secret is used.
           [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$GITHUB_SHA" == "$APPROVED_SHA" ]] || { echo "approved_sha does not match this commit: NOT RUN"; exit 64; }
+          [[ "$(git rev-parse HEAD)" == "$APPROVED_SHA" ]] || { echo "checked-out commit is not the approved one: NOT RUN"; exit 64; }
           identity_file="$RUNNER_TEMP/drill-identity"
           known_hosts_file="$RUNNER_TEMP/drill-known-hosts"
           raw_out="$RUNNER_TEMP/drill-raw.txt"
@@ -70,18 +75,19 @@ jobs:
           [[ "$DEPLOY_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]
           ssh_args=(-p 22 -i "$identity_file" -o IdentitiesOnly=yes
             -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts_file"
-            -o BatchMode=yes -o ConnectTimeout=15
+            -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
             -o GlobalKnownHostsFile=/dev/null -o ForwardAgent=no -o ControlPath=none)
           echo "script sha256: $(sha256sum scripts/restore-drill-remote.sh | cut -d' ' -f1)"
           # The script is the checked-out file, sent on stdin; no argument carries data. A non-zero
           # remote exit (10 NOT RUN, 20 FAIL) is reported after the filter, not swallowed.
           set +e
-          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' < scripts/restore-drill-remote.sh > "$raw_out" 2>/dev/null
+          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 30 1500 bash -s' < scripts/restore-drill-remote.sh > "$raw_out" 2>/dev/null
           remote_rc=$?
           set -e
-          # Filter: only `label: value` lines of the fixed shape (label: lowercase words, value: one
-          # short plain token) reach the public log. Everything else is dropped.
-          grep -E '^[a-z0-9][a-z0-9 <>=()-]{1,46}: [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$drill_out" || true
+          # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's
+          # emit() can write; a test keeps the two lists equal) and whose value is one short plain token
+          # reach the public log. Everything else is dropped.
+          grep -E '^(result|not run reason|dump age hours|dump size mb|live db mb|free disk mb|needed disk mb|free memory mb|postgres container mem pct|kernel oom lines 24h|restore seconds|restore ok|watchdog tripped|hnsw index rebuilt|restored db mb|table count equal|rls table count equal|non-hnsw index count equal|newest migration equal|dump older than live schema|selected tables restored<=live|temp db dropped): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$drill_out" || true
           {
             echo "### Restore drill (remote exit $remote_rc)"
             echo '```'
