@@ -85,7 +85,7 @@ describe("GET /approvals", () => {
     }
   });
 
-  it("geriye uyum: parametresiz = düz dizi, varsayılan PENDING, sayfalama/take YOK, başlık yok, sızıntı yok", async () => {
+  it("geriye uyum: parametresiz = düz dizi, varsayılan PENDING, sayfalama yok (yalnız 100 satır tavanı), başlık yok, sızıntı yok", async () => {
     approvalFindMany.mockResolvedValue([ap(1), ap(2), ap(3)]);
     const { res, headers } = await invoke();
     expect(Array.isArray(res.body)).toBe(true);
@@ -95,11 +95,26 @@ describe("GET /approvals", () => {
     expect(JSON.stringify(res.body)).not.toContain("SECRET");
     expect(headers["X-Next-Cursor"]).toBeUndefined();
     const arg = approvalFindMany.mock.calls[0][0];
-    expect(arg.take).toBeUndefined();
+    // BRA-121: unpaged callers never load an unbounded list (cap 100, one extra row to detect a cut).
+    expect(arg.take).toBe(101);
+    expect(headers["X-Result-Truncated"]).toBeUndefined();
     expect(arg.where).toEqual({
       run: { pipeline: { company: { tenantId: "tenant-1" } } },
       status: "PENDING",
     });
+  });
+
+  it("parametresiz liste 100 satırda kesilir ve X-Result-Truncated işaretlenir; sayfalı çağrı etkilenmez", async () => {
+    approvalFindMany.mockResolvedValue(Array.from({ length: 101 }, (_, i) => ap(i + 1)));
+    const { res, headers } = await invoke();
+    expect(res.body).toHaveLength(100);
+    expect(res.body[99].id).toBe("ap-100");
+    expect(headers["X-Result-Truncated"]).toBe("true");
+    expect(headers["X-Next-Cursor"]).toBeUndefined();
+    approvalFindMany.mockClear();
+    approvalFindMany.mockResolvedValue([ap(1), ap(2)]);
+    await invoke({ limit: "5" });
+    expect(approvalFindMany.mock.calls[0][0].take).toBe(6);
   });
 
   it("tenant izolasyonu: where her zaman çağıran kiracıyı taşır", async () => {
