@@ -337,50 +337,63 @@ collaborationRouter.get(
       }
       sseCountByUser.set(userId, open + 1);
 
-      res.writeHead(200, {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-        "X-Accel-Buffering": "no",
-      });
-      res.write(":\n\n"); // SSE comment to establish connection
-
-      let clients = sseClients.get(key);
-      if (!clients) {
-        clients = new Set();
-        sseClients.set(key, clients);
-      }
-      clients.add(res);
-
-      // Send initial presence snapshot
-      const members = roomMembers.get(key);
-      const users = getTenantPresence(tenantId);
-      const participants: UserPresence[] = [];
-      if (members) {
-        for (const uid of members) {
-          const p = users.get(uid);
-          if (p) participants.push(p);
-        }
-      }
-      res.write(`data: ${JSON.stringify({ type: "snapshot", participants })}\n\n`);
-
-      // Heartbeat to keep connection alive
-      const keepAlive = setInterval(() => {
-        try {
-          res.write(":\n\n");
-        } catch {
-          clearInterval(keepAlive);
-        }
-      }, 25_000);
-
-      req.on("close", () => {
-        clearInterval(keepAlive);
+      // Everything acquired for this stream is released exactly once, whether
+      // the client disconnects or the setup below fails part-way.
+      let clients: Set<Response> | undefined;
+      let keepAlive: ReturnType<typeof setInterval> | undefined;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        if (keepAlive) clearInterval(keepAlive);
         clients?.delete(res);
         if (clients?.size === 0) sseClients.delete(key);
         const left = (sseCountByUser.get(userId) ?? 1) - 1;
         if (left <= 0) sseCountByUser.delete(userId);
         else sseCountByUser.set(userId, left);
-      });
+      };
+      req.on("close", release);
+
+      try {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        res.write(":\n\n"); // SSE comment to establish connection
+
+        clients = sseClients.get(key);
+        if (!clients) {
+          clients = new Set();
+          sseClients.set(key, clients);
+        }
+        clients.add(res);
+
+        // Send initial presence snapshot
+        const members = roomMembers.get(key);
+        const users = getTenantPresence(tenantId);
+        const participants: UserPresence[] = [];
+        if (members) {
+          for (const uid of members) {
+            const p = users.get(uid);
+            if (p) participants.push(p);
+          }
+        }
+        res.write(`data: ${JSON.stringify({ type: "snapshot", participants })}\n\n`);
+
+        // Heartbeat to keep connection alive
+        keepAlive = setInterval(() => {
+          try {
+            res.write(":\n\n");
+          } catch {
+            release();
+          }
+        }, 25_000);
+      } catch (err) {
+        release();
+        throw err;
+      }
     } catch (err) {
       next(err);
     }

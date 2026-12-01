@@ -8,7 +8,7 @@
  * client-supplied text is bounded.
  */
 import { EventEmitter } from "node:events";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const owners = vi.hoisted(() => ({
   company: new Map<string, string>(),
@@ -86,7 +86,14 @@ async function call(
 
 const join = (auth: Auth, roomId: string, body: Record<string, unknown> = {}) =>
   call("post", "/rooms/:roomId/join", auth, roomId, body);
-const stream = (auth: Auth, roomId: string) => call("get", "/rooms/:roomId/events", auth, roomId);
+// Streams opened by a test are closed afterwards: the router keeps module-level
+// state, and per-user stream counts must not leak between tests.
+const openStreams: EventEmitter[] = [];
+const stream = async (auth: Auth, roomId: string) => {
+  const result = await call("get", "/rooms/:roomId/events", auth, roomId);
+  if (result.error === undefined) openStreams.push(result.req);
+  return result;
+};
 const room = (auth: Auth, roomId: string) => call("get", "/rooms/:roomId", auth, roomId);
 const leave = (auth: Auth, roomId: string) => call("post", "/rooms/:roomId/leave", auth, roomId);
 const heartbeat = (auth: Auth, body: Record<string, unknown>) =>
@@ -96,6 +103,10 @@ const events = (res: ReturnType<typeof makeRes>) =>
   res.chunks
     .filter((c) => c.startsWith("data: "))
     .map((c) => JSON.parse(c.slice(6)) as Record<string, any>);
+
+afterEach(() => {
+  for (const req of openStreams.splice(0)) req.emit("close");
+});
 
 beforeEach(() => {
   for (const t of Object.values(owners)) t.clear();
@@ -196,6 +207,32 @@ describe("events stay inside the workspace", () => {
     expect(events(b.res)).toEqual([]);
   });
 
+  it("a leave request for another workspace's room changes nothing and announces nothing", async () => {
+    await join(A1, "draft:dr-A");
+    const a = await stream(A1, "draft:dr-A");
+    a.res.chunks.length = 0;
+    await leave(B1, "draft:dr-A");
+    expect(events(a.res)).toEqual([]);
+    const view = await room(A1, "draft:dr-A");
+    expect((view.res.body as any).participants.map((p: any) => p.userId)).toEqual(["user-a1"]);
+  });
+
+  it("a page move reaches the mover's room mates and nobody in another workspace", async () => {
+    await join(A1, "settings:global");
+    await join(A2, "settings:global");
+    await join(B1, "settings:global");
+    await heartbeat(A1, { page: "/one" });
+    const mate = await stream(A2, "settings:global");
+    const outsider = await stream(B1, "settings:global");
+    mate.res.chunks.length = 0;
+    outsider.res.chunks.length = 0;
+    await heartbeat(A1, { page: "/two" });
+    expect(events(mate.res)).toEqual([
+      expect.objectContaining({ type: "user_moved", userId: "user-a1", roomId: "settings:global" }),
+    ]);
+    expect(events(outsider.res)).toEqual([]);
+  });
+
   it("the activity feed and presence list are per workspace", async () => {
     await join(A1, "company:co-A");
     await heartbeat(A1, { page: "/a" });
@@ -225,6 +262,38 @@ describe("client-supplied values are bounded", () => {
   it("rejects non-string values", async () => {
     expect((await heartbeat(A1, { userName: { big: "object" } })).error).toMatchObject({ statusCode: 400 });
     expect((await join(A1, "settings:global", { userName: 5 })).error).toMatchObject({ statusCode: 400 });
+  });
+
+  it("does not leak the stream slot when setting up the response fails", async () => {
+    const failing = async () => {
+      const res = makeRes();
+      res.writeHead = () => { throw new Error("socket gone"); };
+      const req = Object.assign(new EventEmitter(), {
+        auth: A2, params: { roomId: "settings:global" }, body: {}, query: {},
+      });
+      let error: any;
+      await handler("get", "/rooms/:roomId/events")(req, res, (e) => { error = e; });
+      return error;
+    };
+    // More failures than the per-user limit: none of them may keep a slot.
+    for (let i = 0; i < 15; i += 1) {
+      expect(await failing()).toMatchObject({ message: "socket gone" });
+    }
+    const ok = await stream(A2, "settings:global");
+    expect(ok.error).toBeUndefined();
+    expect(ok.res.headWritten).toBe(true);
+    ok.req.emit("close");
+  });
+
+  it("releases a stream slot only once when close fires repeatedly", async () => {
+    const a = await stream(A2, "settings:global");
+    a.req.emit("close");
+    a.req.emit("close");
+    const opened: Array<Awaited<ReturnType<typeof stream>>> = [];
+    for (let i = 0; i < 10; i += 1) opened.push(await stream(A2, "settings:global"));
+    expect(opened.every((o) => o.error === undefined)).toBe(true);
+    expect((await stream(A2, "settings:global")).error).toMatchObject({ statusCode: 429 });
+    for (const o of opened) o.req.emit("close");
   });
 
   it("limits open event streams per user", async () => {
