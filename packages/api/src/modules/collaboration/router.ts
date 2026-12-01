@@ -1,5 +1,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { authMiddleware } from "../../middleware/auth";
+import { AppError } from "../../middleware/error";
+import { prisma } from "../../lib/db";
 import {
   UserPresence,
   CollaborationRoom,
@@ -17,16 +19,20 @@ collaborationRouter.use(authMiddleware);
 /** tenantId -> userId -> UserPresence */
 const presenceStore = new Map<string, Map<string, UserPresence>>();
 
-/** roomId -> Set<userId> */
+// Room maps are keyed by `${tenantId}|${roomId}` (see roomKey): the same public
+// room id in two workspaces is two separate rooms, so membership, events and
+// SSE clients can never cross a workspace boundary.
+
+/** roomKey -> Set<userId> */
 const roomMembers = new Map<string, Set<string>>();
 
-/** roomId -> { resourceType, resourceId } */
+/** roomKey -> { resourceType, resourceId } */
 const roomMeta = new Map<
   string,
   { resourceType: CollaborationRoom["resourceType"]; resourceId: string }
 >();
 
-/** roomId -> SSE response objects */
+/** roomKey -> SSE response objects */
 const sseClients = new Map<string, Set<Response>>();
 
 /** tenantId -> recent CollaborationEvents (capped at 200) */
@@ -34,6 +40,15 @@ const activityFeed = new Map<string, CollaborationEvent[]>();
 
 /** userId -> assigned color index (stable per session) */
 const colorAssignments = new Map<string, string>();
+
+/** userId -> open SSE streams (bounded per user) */
+const sseCountByUser = new Map<string, number>();
+const MAX_SSE_STREAMS_PER_USER = 10;
+
+// Input bounds for client-supplied free text that is echoed to other members.
+const MAX_USER_NAME = 100;
+const MAX_PAGE = 512;
+const MAX_ACTION = 128;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -57,8 +72,25 @@ function assignColor(userId: string): string {
   return c;
 }
 
-function broadcastToRoom(roomId: string, event: CollaborationEvent) {
-  const clients = sseClients.get(roomId);
+const KEY_SEP = "|";
+
+function roomKey(tenantId: string, roomId: string): string {
+  return `${tenantId}${KEY_SEP}${roomId}`;
+}
+
+/** The client-facing room id of an internal key. */
+function publicRoomId(key: string): string {
+  return key.slice(key.indexOf(KEY_SEP) + 1);
+}
+
+function boundedText(value: unknown, max: number, field: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new AppError(400, `${field} must be a string`);
+  return value.slice(0, max);
+}
+
+function broadcastToRoom(key: string, event: CollaborationEvent) {
+  const clients = sseClients.get(key);
   if (!clients) return;
   const data = `data: ${JSON.stringify(event)}\n\n`;
   for (const res of clients) {
@@ -94,6 +126,53 @@ function parseRoomId(roomId: string): {
   };
 }
 
+const ROOM_ID_RE = /^(company|pipeline|agent|draft):[A-Za-z0-9_-]{1,64}$/;
+const SETTINGS_ROOM = "settings:global";
+
+/**
+ * Resolve a client-supplied room id to a resource the caller's workspace owns.
+ * Unknown ids, malformed ids and other workspaces' resources are all the same
+ * 404, so the response does not reveal whether a resource exists elsewhere.
+ */
+async function authorizeRoom(
+  tenantId: string,
+  roomId: string,
+): Promise<{ resourceType: CollaborationRoom["resourceType"]; resourceId: string }> {
+  if (roomId === SETTINGS_ROOM) return { resourceType: "settings", resourceId: "global" };
+  const parsed = ROOM_ID_RE.test(roomId) ? parseRoomId(roomId) : null;
+  if (!parsed) throw new AppError(404, "Room not found");
+  const { resourceType, resourceId } = parsed;
+  const id = resourceId;
+  let owned: { id: string } | null = null;
+  switch (resourceType) {
+    case "company":
+      owned = await prisma.company.findFirst({ where: { id, tenantId }, select: { id: true } });
+      break;
+    case "pipeline":
+      owned = await prisma.pipeline.findFirst({
+        where: { id, company: { tenantId } },
+        select: { id: true },
+      });
+      break;
+    case "agent":
+      owned = await prisma.agent.findFirst({
+        where: { id, company: { tenantId } },
+        select: { id: true },
+      });
+      break;
+    case "draft":
+      owned = await prisma.draft.findFirst({
+        where: { id, company: { tenantId } },
+        select: { id: true },
+      });
+      break;
+    default:
+      break;
+  }
+  if (!owned) throw new AppError(404, "Room not found");
+  return parsed;
+}
+
 // ---------------------------------------------------------------------------
 // Cleanup interval — mark idle/offline users every 15s
 // ---------------------------------------------------------------------------
@@ -111,7 +190,7 @@ setInterval(() => {
             const event: CollaborationEvent = {
               type: "user_left",
               userId,
-              roomId,
+              roomId: publicRoomId(roomId),
               data: { reason: "timeout" },
               timestamp: new Date().toISOString(),
             };
@@ -129,7 +208,7 @@ setInterval(() => {
       }
     }
   }
-}, 15_000);
+}, 15_000).unref();
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -155,11 +234,10 @@ collaborationRouter.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { userId, tenantId } = req.auth!;
-      const { page, action, userName } = req.body as {
-        page?: string;
-        action?: string;
-        userName?: string;
-      };
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const page = boundedText(body.page, MAX_PAGE, "page");
+      const action = boundedText(body.action, MAX_ACTION, "action");
+      const userName = boundedText(body.userName, MAX_USER_NAME, "userName");
 
       const users = getTenantPresence(tenantId);
       const existing = users.get(userId);
@@ -180,12 +258,13 @@ collaborationRouter.post(
 
       // If the user moved pages, broadcast user_moved to rooms they are in
       if (pageMoved) {
-        for (const [roomId, members] of roomMembers) {
-          if (members.has(userId)) {
+        const prefix = `${tenantId}${KEY_SEP}`;
+        for (const [key, members] of roomMembers) {
+          if (key.startsWith(prefix) && members.has(userId)) {
             const event: CollaborationEvent = {
               type: "user_moved",
               userId,
-              roomId,
+              roomId: publicRoomId(key),
               data: {
                 from: existing!.currentPage,
                 to: presence.currentPage,
@@ -193,7 +272,7 @@ collaborationRouter.post(
               },
               timestamp: presence.lastSeen,
             };
-            broadcastToRoom(roomId, event);
+            broadcastToRoom(key, event);
             pushActivity(tenantId, event);
           }
         }
@@ -213,10 +292,12 @@ collaborationRouter.get(
     try {
       const tenantId = req.auth!.tenantId;
       const roomId = req.params.roomId as string;
+      const authorized = await authorizeRoom(tenantId, roomId);
+      const key = roomKey(tenantId, roomId);
 
-      const members = roomMembers.get(roomId);
+      const members = roomMembers.get(key);
       const users = getTenantPresence(tenantId);
-      const meta = roomMeta.get(roomId);
+      const meta = roomMeta.get(key) ?? authorized;
 
       const participants: UserPresence[] = [];
       if (members) {
@@ -243,51 +324,79 @@ collaborationRouter.get(
 // GET /collaboration/rooms/:roomId/events — SSE stream
 collaborationRouter.get(
   "/rooms/:roomId/events",
-  (req: Request, res: Response) => {
-    const roomId = req.params.roomId as string;
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { userId, tenantId } = req.auth!;
+      const roomId = req.params.roomId as string;
+      await authorizeRoom(tenantId, roomId);
+      const key = roomKey(tenantId, roomId);
 
-    res.writeHead(200, {
-      "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    });
-    res.write(":\n\n"); // SSE comment to establish connection
-
-    let clients = sseClients.get(roomId);
-    if (!clients) {
-      clients = new Set();
-      sseClients.set(roomId, clients);
-    }
-    clients.add(res);
-
-    // Send initial presence snapshot
-    const members = roomMembers.get(roomId);
-    const tenantId = req.auth!.tenantId;
-    const users = getTenantPresence(tenantId);
-    const participants: UserPresence[] = [];
-    if (members) {
-      for (const uid of members) {
-        const p = users.get(uid);
-        if (p) participants.push(p);
+      const open = sseCountByUser.get(userId) ?? 0;
+      if (open >= MAX_SSE_STREAMS_PER_USER) {
+        throw new AppError(429, "Too many open event streams");
       }
-    }
-    res.write(`data: ${JSON.stringify({ type: "snapshot", participants })}\n\n`);
+      sseCountByUser.set(userId, open + 1);
 
-    // Heartbeat to keep connection alive
-    const keepAlive = setInterval(() => {
+      // Everything acquired for this stream is released exactly once, whether
+      // the client disconnects or the setup below fails part-way.
+      let clients: Set<Response> | undefined;
+      let keepAlive: ReturnType<typeof setInterval> | undefined;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        if (keepAlive) clearInterval(keepAlive);
+        clients?.delete(res);
+        if (clients?.size === 0) sseClients.delete(key);
+        const left = (sseCountByUser.get(userId) ?? 1) - 1;
+        if (left <= 0) sseCountByUser.delete(userId);
+        else sseCountByUser.set(userId, left);
+      };
+      req.on("close", release);
+
       try {
-        res.write(":\n\n");
-      } catch {
-        clearInterval(keepAlive);
-      }
-    }, 25_000);
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        res.write(":\n\n"); // SSE comment to establish connection
 
-    req.on("close", () => {
-      clearInterval(keepAlive);
-      clients?.delete(res);
-      if (clients?.size === 0) sseClients.delete(roomId);
-    });
+        clients = sseClients.get(key);
+        if (!clients) {
+          clients = new Set();
+          sseClients.set(key, clients);
+        }
+        clients.add(res);
+
+        // Send initial presence snapshot
+        const members = roomMembers.get(key);
+        const users = getTenantPresence(tenantId);
+        const participants: UserPresence[] = [];
+        if (members) {
+          for (const uid of members) {
+            const p = users.get(uid);
+            if (p) participants.push(p);
+          }
+        }
+        res.write(`data: ${JSON.stringify({ type: "snapshot", participants })}\n\n`);
+
+        // Heartbeat to keep connection alive
+        keepAlive = setInterval(() => {
+          try {
+            res.write(":\n\n");
+          } catch {
+            release();
+          }
+        }, 25_000);
+      } catch (err) {
+        release();
+        throw err;
+      }
+    } catch (err) {
+      next(err);
+    }
   }
 );
 
@@ -298,10 +407,11 @@ collaborationRouter.post(
     try {
       const { userId, tenantId } = req.auth!;
       const roomId = req.params.roomId as string;
-      const { userName } = req.body as { userName?: string };
+      const userName = boundedText((req.body ?? {}).userName, MAX_USER_NAME, "userName");
 
-      // Parse and validate room ID
-      const parsed = parseRoomId(roomId);
+      // The room must be a resource of the caller's own workspace.
+      const parsed = await authorizeRoom(tenantId, roomId);
+      const key = roomKey(tenantId, roomId);
 
       // Ensure user has a presence entry
       const users = getTenantPresence(tenantId);
@@ -317,19 +427,17 @@ collaborationRouter.post(
       }
 
       // Add to room
-      let members = roomMembers.get(roomId);
+      let members = roomMembers.get(key);
       if (!members) {
         members = new Set();
-        roomMembers.set(roomId, members);
+        roomMembers.set(key, members);
       }
       members.add(userId);
 
-      if (parsed) {
-        roomMeta.set(roomId, {
-          resourceType: parsed.resourceType,
-          resourceId: parsed.resourceId,
-        });
-      }
+      roomMeta.set(key, {
+        resourceType: parsed.resourceType,
+        resourceId: parsed.resourceId,
+      });
 
       const event: CollaborationEvent = {
         type: "user_joined",
@@ -338,7 +446,7 @@ collaborationRouter.post(
         data: { userName: users.get(userId)!.userName },
         timestamp: new Date().toISOString(),
       };
-      broadcastToRoom(roomId, event);
+      broadcastToRoom(key, event);
       pushActivity(tenantId, event);
 
       res.json({ joined: true, roomId, members: members.size });
@@ -356,12 +464,17 @@ collaborationRouter.post(
       const { userId, tenantId } = req.auth!;
       const roomId = req.params.roomId as string;
 
-      const members = roomMembers.get(roomId);
+      if (roomId !== SETTINGS_ROOM && !ROOM_ID_RE.test(roomId)) {
+        throw new AppError(404, "Room not found");
+      }
+      // Keyed by the caller's workspace: only their own membership can change.
+      const key = roomKey(tenantId, roomId);
+      const members = roomMembers.get(key);
       if (members) {
         members.delete(userId);
         if (members.size === 0) {
-          roomMembers.delete(roomId);
-          roomMeta.delete(roomId);
+          roomMembers.delete(key);
+          roomMeta.delete(key);
         }
       }
 
@@ -372,7 +485,7 @@ collaborationRouter.post(
         data: {},
         timestamp: new Date().toISOString(),
       };
-      broadcastToRoom(roomId, event);
+      broadcastToRoom(key, event);
       pushActivity(tenantId, event);
 
       res.json({ left: true, roomId });
