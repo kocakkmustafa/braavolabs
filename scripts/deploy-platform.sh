@@ -814,33 +814,56 @@ run_candidate_migration() {
 # Mandatory pre-migration logical backup (BRA-123). The dump lives under
 # $app_root/predeploy-backups (mutable state, outside the sealed release input).
 # Only size and sha256 are logged; never the file name, path or any content.
+#
+# Argument "reuse" (resume path, after cutover): if this release already has a
+# verified dump taken by the fresh path, log it and take no new one. A dump taken
+# after the migration ran is not a pre-migration backup and must not push the
+# real one out of the retention window.
 predeploy_backup() {
-  local dir="$app_root/predeploy-backups" stamp final part size digest old
+  local mode="${1:-new}" dir="$app_root/predeploy-backups" stamp final part size digest old existing prev_umask
+  prev_umask="$(umask)"
+  umask 077
+  install -d -m 0700 "$dir" || { umask "$prev_umask"; return 1; }
+  if test "$mode" = reuse; then
+    existing="$(ls -1t "$dir"/predeploy-"${release_commit}"-*.sql.gz 2>/dev/null | head -n 1 || :)"
+    if test -n "$existing" && gzip -t "$existing" 2>/dev/null; then
+      size="$(wc -c < "$existing" | tr -d ' ')"
+      digest="$(sha256sum "$existing" | awk '{print $1}')"
+      if [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 && [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+        printf 'predeploy backup: size_bytes=%s sha256=%s reused=yes\n' "$size" "$digest"
+        umask "$prev_umask"
+        return 0
+      fi
+    fi
+  fi
   stamp="$(date -u '+%Y%m%dT%H%M%SZ')"
   final="$dir/predeploy-${release_commit}-${stamp}.sql.gz"
   part="${final}.part.$$"
-  umask 077
-  install -d -m 0700 "$dir" || return 1
-  if ! { compose exec -T postgres pg_dump --no-owner --no-acl -U aicos -d aicos_prod | gzip > "$part"; }; then
-    rm -f -- "$part"; return 1
+  # timeout runs inside the postgres container (a hung dump must not hold the deploy lock).
+  if ! { compose exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod | gzip > "$part"; }; then
+    rm -f -- "$part"; umask "$prev_umask"; return 1
   fi
-  gzip -t "$part" || { rm -f -- "$part"; return 1; }
+  gzip -t "$part" || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
   size="$(wc -c < "$part" | tr -d ' ')"
-  [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 || { rm -f -- "$part"; return 1; }
-  mv -f -- "$part" "$final" || { rm -f -- "$part"; return 1; }
+  [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
+  mv -f -- "$part" "$final" || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
   digest="$(sha256sum "$final" | awk '{print $1}')"
-  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { rm -f -- "$final"; return 1; }
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { rm -f -- "$final"; umask "$prev_umask"; return 1; }
   printf 'predeploy backup: size_bytes=%s sha256=%s\n' "$size" "$digest"
-  # Retention: keep the newest three predeploy dumps; failures here never block.
+  # Retention: keep the newest three predeploy dumps and drop orphaned .part files
+  # older than a day; failures here never block.
   for old in $(ls -1t "$dir"/predeploy-*.sql.gz 2>/dev/null | tail -n +4); do
     rm -f -- "$old" || :
   done
+  find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz.part.*' -mtime +1 -exec rm -f -- {} + 2>/dev/null || :
+  umask "$prev_umask"
   return 0
 }
 
 remote_main() {
   release_commit="$1"; api_ref="$2"; ui_ref="$3"; app_root="$4"; incoming="$5"
   test "$app_root" = /opt/braavolabs || test "${DEPLOY_HERMETIC_TEST:-0}" = 1 || exit "$EXIT_INPUT"
+  [[ "$release_commit" =~ ^[0-9a-f]{40}$ ]] || exit "$EXIT_INPUT"
   is_digest_ref "$api_ref" && is_digest_ref "$ui_ref" || exit "$EXIT_INPUT"
   case "$incoming" in "$app_root/incoming/$release_commit."[0-9]*) ;; *) exit "$EXIT_INPUT" ;; esac
   release_root="$app_root/releases/$release_commit"
@@ -946,7 +969,7 @@ remote_main() {
 
   if test "$resume_candidate" = 1; then
     verify_candidate_running || { fail_after_cutover "$EXIT_IMAGE"; exit "$?"; }
-    predeploy_backup || { migration_result=backup-failed; fail_after_cutover "$EXIT_BACKUP"; exit "$?"; }
+    predeploy_backup reuse || { migration_result=backup-failed; fail_after_cutover "$EXIT_BACKUP"; exit "$?"; }
     migration_result=pending
     run_candidate_migration || { fail_after_cutover "$EXIT_MIGRATION"; exit "$?"; }
     migration_result=no-op

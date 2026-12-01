@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { once } from "node:events";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -470,7 +471,7 @@ case "$*" in
     [ "$running" = error ] && { printf true; exit 1; }
     [ "$running" = empty ] || printf '%s' "$running"
     exit 0 ;;
-  *'compose'*'exec -T postgres pg_dump --no-owner --no-acl -U aicos -d aicos_prod'*)
+  *'compose'*'exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod'*)
     case "${'${FAIL_PRIMITIVE:-}'}" in
       pg_dump) printf 'partial'; exit 1 ;;
       pg_dump-tiny) printf 'x'; exit 0 ;;
@@ -1023,6 +1024,23 @@ test("resume path also takes a predeploy backup before migration", () => withHar
   const migrate = result.calls.indexOf("run --rm --no-deps api");
   assert.ok(dump >= 0 && migrate > dump);
   assert.match(result.stdout, /^predeploy backup: size_bytes=\d+ sha256=[0-9a-f]{64}$/m);
+}));
+
+test("resume path reuses the release's verified fresh-path backup instead of dumping a migrated database", () => withHarness((h) => {
+  seedSuccessfulJournal(h);
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+  const dir = join(h.appRoot, "predeploy-backups");
+  mkdirSync(dir, { recursive: true });
+  const existing = join(dir, `predeploy-${RELEASE}-20260101T000000Z.sql.gz`);
+  writeFileSync(existing, gzipSync(randomBytes(4096)));
+  const result = runRemote(h);
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.calls, /pg_dump --no-owner/);
+  assert.match(result.stdout, /^predeploy backup: size_bytes=\d+ sha256=[0-9a-f]{64} reused=yes$/m);
+  assert.doesNotMatch(result.stdout, /predeploy-|\.sql\.gz/);
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith("predeploy-")).length, 1);
+  assert.match(result.calls, /run --rm --no-deps api/);
 }));
 
 test("resume path backup failure exits 73 without migration", () => withHarness((h) => {
