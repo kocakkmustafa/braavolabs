@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { randomBytes } from "node:crypto";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const workflow = readFileSync(join(ROOT, ".github/workflows/ops-readonly-probe.yml"), "utf8");
@@ -128,8 +130,8 @@ test("workflow header describes the real behaviour (memory prints container name
 
 test("probe workflow stays read-only: no write/restart/deploy commands, set +x, main only, dispatch only", () => {
   assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|compose|pull|prune)|systemctl|reboot|shutdown|rm -rf|kill /);
-  // BRA-159: the only docker exec is the read-only psql session in the rls-readout block.
-  assert.equal((workflow.match(/docker exec/g) ?? []).length, 1);
+  // docker exec appears exactly three times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t) and its read-only psql.
+  assert.equal((workflow.match(/docker exec/g) ?? []).length, 3);
   assert.match(workflow, /docker exec -i \\\n\s+-e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000[^']*' \\\n\s+"\$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null <<'SQL'/);
   assert.doesNotMatch(workflow, /printenv/);
   assert.match(workflow, /set \+x/);
@@ -325,4 +327,127 @@ test("api role block: awk stderr is discarded and only a single api container is
   assert.match(block, /-eq 1/);
   assert.match(block, /docker inspect[^\n]*2>\/dev\/null/);
   assert.match(block, /' 2>\/dev\/null\n/);
+});
+
+// ---- BRA-162 backup-health ----
+const backupBlock = () => workflow.match(/<<'REMOTE_BACKUP' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_BACKUP\n/)[1];
+
+test("backup-health is a dispatch option and a validated mode", () => {
+  assert.match(workflow, /- backup-health\n/);
+  assert.match(workflow, /"\$PROBE_MODE" == backup-health \]\]/);
+  assert.match(workflow, /BRA-162\. Is the production backup healthy TODAY/);
+});
+
+test("backup-health remote script is read-only: no write/delete/restart/dump, only fixed-label echoes", () => {
+  const b = backupBlock();
+  assert.doesNotMatch(b, /\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|pg_restore|aws|kill|reboot)\b|docker (restart|stop|start|kill|rm|run|pull|prune|compose)|printenv|\.Config\.Env/);
+  assert.doesNotMatch(b, /> *\/backups/);
+  for (const l of b.split("\n").filter((x) => !x.trim().startsWith("num()"))) {
+    for (const m of l.matchAll(/echo "([^"]*)"/g)) assert.match(m[1], /^[a-z0-9_]+=(\$|[a-z_]+$)/, `unsafe echo: ${l.trim()}`);
+  }
+  assert.match(b, /docker exec "\$bk" sh -c '/);
+  assert.match(b, /timeout 60 nice -n 19 \$IO gzip -t/);
+  assert.match(b, /default_transaction_read_only=on -c statement_timeout=5000/);
+  assert.match(b, /begin read only;[\s\S]*pg_database_size[\s\S]*public\.memory_embeddings[\s\S]*commit;/);
+});
+
+// Run the inner container script against a fake /backups, with portable stat/timeout/nice shims.
+function runInner({ files = {}, partial = [], env = {}, ageHours = 1 }) {
+  const m = backupBlock().match(/docker exec "\$bk" sh -c '\n([\s\S]*?)\n\s+' 2>\/dev\/null/);
+  assert.ok(m, "inner script present");
+  const dir = mkdtempSync(join(tmpdir(), "backup-health-"));
+  try {
+    mkdirSync(join(dir, "backups"));
+    mkdirSync(join(dir, "bin"));
+    for (const [n, c] of Object.entries(files)) {
+      writeFileSync(join(dir, "backups", n), c);
+      const t = new Date(Date.now() - ageHours * 3600 * 1000 - 60000);
+      spawnSync("touch", ["-t", [t.getFullYear(), t.getMonth() + 1, t.getDate(), t.getHours(), t.getMinutes()].map((n, i) => String(n).padStart(i ? 2 : 4, "0")).join(""), join(dir, "backups", n)]);
+    }
+    for (const p of partial) writeFileSync(join(dir, "backups", p), "x");
+    const mac = process.platform === "darwin";
+    writeFileSync(join(dir, "bin/stat"), `#!/bin/sh\ncase "$2" in %s) exec /usr/bin/stat ${mac ? "-f %z" : "-c %s"} "$3";; %Y) exec /usr/bin/stat ${mac ? "-f %m" : "-c %Y"} "$3";; esac\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "bin/timeout"), "#!/bin/sh\nshift\nexec \"$@\"\n", { mode: 0o755 });
+    writeFileSync(join(dir, "bin/nice"), "#!/bin/sh\nshift 2\nexec \"$@\"\n", { mode: 0o755 });
+    const script = m[1].replaceAll("/backups", `${dir}/backups`);
+    const r = spawnSync("sh", ["-c", script], { env: { PATH: `${dir}/bin:/usr/bin:/bin`, ...env }, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const goodGz = () => gzipSync(randomBytes(6000));
+
+test("backup-health inner script: healthy dump is reported with numbers and yes only", () => {
+  const out = runInner({ files: { "aicos_prod_20261201-100000.sql.gz": goodGz() }, ageHours: 3, env: { BACKUP_S3_BUCKET: "", AWS_ACCESS_KEY_ID: "placeholder-not-a-real-id" } });
+  assert.match(out, /^local_dumps=1$/m);
+  assert.match(out, /^partial_files_left=0$/m);
+  assert.match(out, /^newest_dump_age_hours=[234]$/m);
+  assert.match(out, /^newest_dump_non_empty=yes$/m);
+  assert.match(out, /^newest_dump_gzip_valid=yes$/m);
+  assert.match(out, /^offsite_bucket=empty$/m);
+  assert.match(out, /^offsite_key=set$/m);
+  assert.doesNotMatch(out, /placeholder|aicos_prod_|sql\.gz|\//);
+});
+
+test("backup-health inner script: corrupt and header-only dumps are not healthy; leftovers counted; unset env", () => {
+  const out = runInner({ files: { "aicos_prod_20261201-100000.sql.gz": Buffer.from("not gzip".repeat(300)), "aicos_prod_20261130-100000.sql.gz": goodGz() }, partial: ["aicos_prod_20261201-110000.sql.gz.part.123"] });
+  assert.match(out, /^local_dumps=2$/m);
+  assert.match(out, /^partial_files_left=1$/m);
+  assert.match(out, /^newest_dump_non_empty=yes$/m);
+  assert.match(out, /^newest_dump_gzip_valid=no$/m);
+  assert.match(out, /^offsite_bucket=unset$/m);
+  assert.match(out, /^offsite_key=unset$/m);
+  const tiny = runInner({ files: { "aicos_prod_20261201-100000.sql.gz": gzipSync(Buffer.alloc(0)) } });
+  assert.match(tiny, /^newest_dump_non_empty=no$/m);
+});
+
+test("backup-health inner script: no dumps prints only counters", () => {
+  const out = runInner({});
+  assert.match(out, /^local_dumps=0$/m);
+  assert.doesNotMatch(out, /newest_dump_/);
+});
+
+// Run the runner-side filter exactly as shipped, against hostile raw output.
+function runBackupFilter(raw) {
+  const m = workflow.match(/( {12}labels="backup_container_state[\s\S]*?)\n {12}cat "\$probe_out"/);
+  assert.ok(m, "backup-health runner filter present");
+  const dir = mkdtempSync(join(tmpdir(), "backup-filter-"));
+  try {
+    writeFileSync(join(dir, "raw.txt"), raw);
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\nraw_out=raw.txt\nprobe_out=out.txt\n${m[1]}\ncat out.txt`], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+
+test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
+  const raw = [
+    "backup_container_state=running", "local_dumps=7", "newest_dump_age_hours=5", "newest_dump_non_empty=yes",
+    "newest_dump_gzip_valid=yes", "offsite_bucket=some-bucket-name", "offsite_key=set", "log_dump_done=3",
+    "log_dump_failed=0 trailing words", "db_size_mb=1234", "evil_label=whatever", "scheme-like/path.gz", "api_oom_24h=-",
+  ].join("\n");
+  const out = runBackupFilter(raw);
+  const lines = out.split("\n").filter(Boolean);
+  assert.deepEqual(lines.map((l) => l.split("=")[0]), BH_LABELS);
+  assert.match(out, /^offsite_bucket=unavailable$/m);
+  assert.match(out, /^log_dump_failed=unavailable$/m);
+  assert.match(out, /^api_oom_24h=unavailable$/m);
+  assert.match(out, /^db_size_mb=1234$/m);
+  assert.match(runBackupFilter("offsite_last_upload_age_hours=none\n"), /^offsite_last_upload_age_hours=none$/m);
+  assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
+  assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
+  assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_last_upload_age_hours=(none|unset)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  for (const l of lines) assert.match(l, re);
+});
+
+test("backup-health heredoc terminators sit at column 0 after YAML dedent", () => {
+  const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  assert.match(dedented, /^REMOTE_BACKUP$/m);
+  assert.match(dedented, /^SQLB$/m);
 });
