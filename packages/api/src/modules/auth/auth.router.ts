@@ -234,6 +234,8 @@ export const mfaVerifySchema = z.object({
 });
 export const mfaCodeSchema = z.object({ code: z.string().min(6).max(8) });
 export const mfaDisableSchema = z.object(factorFields);
+// Accounts that have a password must send it again to start enrolment (stolen-session defence).
+export const mfaEnrollSchema = z.object({ password: z.string().max(128).optional() });
 
 // POST /api/v1/auth/mfa/verify — second step of a password login
 authRouter.post("/mfa/verify", systemScope("route:auth"), mfaVerifyRateLimit, validate(mfaVerifySchema), async (req, res, next) => {
@@ -244,10 +246,10 @@ authRouter.post("/mfa/verify", systemScope("route:auth"), mfaVerifyRateLimit, va
   } catch (err) { next(err); }
 });
 
-async function currentMfaUser(req: Request): Promise<{ id: string; tenantId: string; email: string }> {
+async function currentMfaUser(req: Request): Promise<{ id: string; tenantId: string; email: string; passwordHash: string | null }> {
   const user = await prisma.user.findUnique({
     where: { id: req.auth!.userId },
-    select: { id: true, tenantId: true, email: true },
+    select: { id: true, tenantId: true, email: true, passwordHash: true },
   });
   if (!user || user.tenantId !== req.auth!.tenantId) throw new AppError(401, "Invalid or expired token");
   return user;
@@ -261,16 +263,21 @@ authRouter.get("/mfa", systemScope("route:auth"), mfaManageRateLimit, authMiddle
 });
 
 // POST /api/v1/auth/mfa/enroll — issue a secret (shown once) + otpauth URL for the QR code
-authRouter.post("/mfa/enroll", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, async (req, res, next) => {
+authRouter.post("/mfa/enroll", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, validate(mfaEnrollSchema), async (req, res, next) => {
   try {
-    res.json(await beginEnrollment(await currentMfaUser(req)));
+    res.json(await beginEnrollment(await currentMfaUser(req), req.body.password));
   } catch (err) { next(err); }
 });
 
 // POST /api/v1/auth/mfa/enroll/confirm — first code from the app turns it on; returns the recovery codes once
 authRouter.post("/mfa/enroll/confirm", systemScope("route:auth"), mfaManageRateLimit, authMiddleware, validate(mfaCodeSchema), async (req, res, next) => {
   try {
-    res.json(await confirmEnrollment(await currentMfaUser(req), req.body.code));
+    const result = await confirmEnrollment(await currentMfaUser(req), req.body.code);
+    // Turning the second factor on ends every existing refresh session (a session
+    // that predates the factor must not outlive it); clients sign in again, now
+    // with the code. The access token in use expires on its own schedule.
+    await revokeAllRefreshTokens(req.auth!.userId);
+    res.json({ ...result, otherSessionsSignedOut: true });
   } catch (err) { next(err); }
 });
 

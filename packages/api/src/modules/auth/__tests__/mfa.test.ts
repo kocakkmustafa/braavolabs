@@ -41,9 +41,9 @@ const db = vi.hoisted(() => {
         const r = store.mfa.get(where.userId);
         return r ? { ...r } : null;
       },
-      upsert: async ({ where, create, update }: Row) => {
-        const cur = store.mfa.get(where.userId);
-        store.mfa.set(where.userId, cur ? { ...cur, ...update } : { ...create });
+      create: async ({ data }: Row) => {
+        if (store.mfa.has(data.userId)) throw new Error("P2002 unique constraint");
+        store.mfa.set(data.userId, { ...data });
         return {};
       },
       updateMany: async ({ where, data }: Row) => {
@@ -301,6 +301,107 @@ describe("password login with MFA enabled", () => {
     } finally {
       redisMock.set = set;
     }
+  });
+});
+
+describe("hardening from the independent review", () => {
+  const USER_PW = { ...USER, passwordHash: "stored-hash" };
+
+  it("an account with a password must re-enter it to start enrolment; a stolen access token alone cannot", async () => {
+    bcryptCompare.mockResolvedValue(false);
+    await expect(beginEnrollment(USER_PW, "wrong")).rejects.toMatchObject({ statusCode: 401 });
+    await expect(beginEnrollment(USER_PW)).rejects.toMatchObject({ statusCode: 401 });
+    expect(store.mfa.size).toBe(0);
+    bcryptCompare.mockResolvedValue(true);
+    await expect(beginEnrollment(USER_PW, "right")).resolves.toHaveProperty("secret");
+    expect(store.mfa.size).toBe(1);
+  });
+
+  it("an OAuth-only account (no password) can enrol without one", async () => {
+    await expect(beginEnrollment({ ...USER, passwordHash: null })).resolves.toHaveProperty("secret");
+  });
+
+  it("repeated wrong passwords on enrolment lock that path (429) and never touch the second-factor counter", async () => {
+    bcryptCompare.mockResolvedValue(false);
+    for (let i = 0; i < 5; i++) await expect(beginEnrollment(USER_PW, "wrong")).rejects.toMatchObject({ statusCode: 401 });
+    bcryptCompare.mockResolvedValue(true);
+    await expect(beginEnrollment(USER_PW, "right")).rejects.toMatchObject({ statusCode: 429 });
+    expect(store.redis.has("mfa:fail:u1")).toBe(false);
+    expect(store.redis.has("mfa:lock:u1")).toBe(false);
+  });
+
+  it("a late enrol request cannot turn an already confirmed factor off or swap its secret", async () => {
+    const { secret } = await enrolled();
+    const snap = () => JSON.stringify(store.mfa.get(USER.id), (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+    const before = snap();
+    await expect(beginEnrollment(USER)).rejects.toMatchObject({ statusCode: 409 });
+    expect(snap()).toBe(before);
+    expect(await userHasMfa(USER.id)).toBe(true);
+    expect(secret).toBeTruthy();
+  });
+
+  it("even if the confirm lands between the enrol request's read and write, the write is refused (409), nothing is replaced", async () => {
+    const { secret } = await enrolled();
+    const snap = () => JSON.stringify(store.mfa.get(USER.id), (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+    const before = snap();
+    const realFind = db.userMfa.findUnique;
+    // the enrol request still sees the old "pending" state when it reads...
+    db.userMfa.findUnique = async () => ({ enabledAt: null });
+    try {
+      await expect(beginEnrollment(USER)).rejects.toMatchObject({ statusCode: 409 });
+    } finally {
+      db.userMfa.findUnique = realFind;
+    }
+    expect(snap()).toBe(before); // ...but the guarded write found no pending row and the create hit the existing one
+    expect(secret).toBeTruthy();
+  });
+
+  it("locking writes an audit entry (auth.mfa_locked) exactly when the 5th wrong code arrives", async () => {
+    await enrolled();
+    const ch = (await login({ email: USER.email, password: "x" }, "1.1.1.1")) as { mfaToken: string };
+    for (let i = 0; i < 4; i++) await expect(completeMfaLogin({ mfaToken: ch.mfaToken, code: "000000" })).rejects.toBeTruthy();
+    expect(store.logs.map((l) => l.action)).not.toContain("auth.mfa_locked");
+    await expect(completeMfaLogin({ mfaToken: ch.mfaToken, code: "000000" })).rejects.toBeTruthy();
+    expect(store.logs.map((l) => l.action)).toContain("auth.mfa_locked");
+  });
+
+  it("the failure counter is shared: wrong disable/regenerate/confirm codes count toward the same lock", async () => {
+    const { secret } = await enrolled();
+    await expect(disableMfa(USER, { code: "000000" })).rejects.toMatchObject({ statusCode: 401 });
+    await expect(regenerateRecoveryCodes(USER, "000000")).rejects.toMatchObject({ statusCode: 401 });
+    await expect(disableMfa(USER, { code: "000000" })).rejects.toMatchObject({ statusCode: 401 });
+    await expect(regenerateRecoveryCodes(USER, "000000")).rejects.toMatchObject({ statusCode: 401 });
+    await expect(disableMfa(USER, { code: "000000" })).rejects.toMatchObject({ statusCode: 401 });
+    // locked now: even the right code is refused on every path, including the login step
+    vi.setSystemTime(nextWindow(1));
+    const good = totpAt(secret, nextWindow(1));
+    await expect(regenerateRecoveryCodes(USER, good)).rejects.toMatchObject({ statusCode: 429 });
+    await expect(disableMfa(USER, { code: good })).rejects.toMatchObject({ statusCode: 429 });
+    const ch = (await login({ email: USER.email, password: "x" }, "1.1.1.1")) as { mfaToken: string };
+    await expect(completeMfaLogin({ mfaToken: ch.mfaToken, code: good })).rejects.toMatchObject({ statusCode: 429 });
+    expect(await userHasMfa(USER.id)).toBe(true);
+  });
+
+  it("confirming enrolment: five wrong codes lock it as well", async () => {
+    const { secret } = await beginEnrollment(USER);
+    for (let i = 0; i < 5; i++) await expect(confirmEnrollment(USER, "000000")).rejects.toMatchObject({ statusCode: 401 });
+    await expect(confirmEnrollment(USER, totpAt(secret, NOW))).rejects.toMatchObject({ statusCode: 429 });
+    expect(await userHasMfa(USER.id)).toBe(false);
+  });
+
+  it("regenerate with a wrong code changes nothing", async () => {
+    const { recoveryCodes } = await enrolled();
+    await expect(regenerateRecoveryCodes(USER, "000000")).rejects.toMatchObject({ statusCode: 401 });
+    expect((await getMfaStatus(USER.id)).recoveryCodesRemaining).toBe(10);
+    const ch = (await login({ email: USER.email, password: "x" }, "1.1.1.1")) as { mfaToken: string };
+    await expect(completeMfaLogin({ mfaToken: ch.mfaToken, recoveryCode: recoveryCodes[0]! })).resolves.toBeTruthy();
+  });
+
+  it("a challenge presented with neither factor is 401 and counts as a failure", async () => {
+    await enrolled();
+    const ch = (await login({ email: USER.email, password: "x" }, "1.1.1.1")) as { mfaToken: string };
+    await expect(completeMfaLogin({ mfaToken: ch.mfaToken })).rejects.toMatchObject({ statusCode: 401 });
+    expect(store.redis.get("mfa:fail:u1")).toBe("1");
   });
 });
 

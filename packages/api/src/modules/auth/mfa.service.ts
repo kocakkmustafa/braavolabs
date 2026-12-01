@@ -1,7 +1,7 @@
 /**
  * BRA-118 (M-22): TOTP second factor + single-use recovery codes.
  *
- * Design rules (each one is covered by a test in __tests__/mfa.service.test.ts):
+ * Design rules (each one is covered by a test in __tests__/mfa.test.ts):
  *  - Opt-in per user. A user with no ENABLED row logs in exactly as before.
  *    A pending enrolment (secret issued, first code not yet confirmed) never
  *    gates login, so a half-finished setup cannot lock anyone out.
@@ -19,6 +19,7 @@
  *  - Redis failure fails closed (503), like the password path.
  */
 import crypto from "node:crypto";
+import bcrypt from "bcryptjs";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
 import { env } from "../../config/env";
@@ -100,19 +101,26 @@ export async function assertSecondFactorNotLocked(userId: string): Promise<void>
 }
 
 /** Counts one wrong code; at the limit the user's second factor is locked. Returns true when it just locked. */
-export async function recordSecondFactorFailure(userId: string): Promise<boolean> {
+export async function recordSecondFactorFailure(userId: string, tenantId?: string): Promise<boolean> {
+  let locked = false;
   try {
     const fails = await redis.incr(failKey(userId));
     if (fails === 1) await redis.expire(failKey(userId), MFA_FAILURE_WINDOW_SECONDS);
     if (fails >= MFA_MAX_FAILURES) {
       await redis.set(lockKey(userId), "1", "EX", MFA_LOCK_SECONDS);
       await redis.del(failKey(userId));
-      return true;
+      locked = true;
     }
-    return false;
   } catch {
     throw redisUnavailable();
   }
+  if (locked && tenantId) {
+    // Audit trail: repeated wrong codes (possible guessing, or a stolen session probing).
+    await prisma.activityLog.create({
+      data: { tenantId, actor: userId, action: "auth.mfa_locked", resource: "user", resourceId: userId },
+    });
+  }
+  return locked;
 }
 
 export async function clearSecondFactorFailures(userId: string): Promise<void> {
@@ -183,7 +191,7 @@ export async function requireSecondFactor(
   await assertSecondFactorNotLocked(user.id);
   const factor = await checkSecondFactor(user, input, options);
   if (!factor) {
-    await recordSecondFactorFailure(user.id);
+    await recordSecondFactorFailure(user.id, user.tenantId);
     throw new AppError(401, "Invalid verification code");
   }
   await clearSecondFactorFailures(user.id);
@@ -243,17 +251,63 @@ export async function discardMfaChallenge(token: string): Promise<void> {
 
 // ─── enrolment ─────────────────────────────────────────────────────────────
 
+const PASSWORD_FAIL_LIMIT = 5;
+async function requirePasswordIfSet(user: MfaUser & { passwordHash?: string | null }, password?: string): Promise<void> {
+  if (!user.passwordHash) return; // OAuth-only account: no password to re-check
+  const key = `mfa:pwfail:${user.id}`;
+  try {
+    if (Number((await redis.get(key)) ?? 0) >= PASSWORD_FAIL_LIMIT) {
+      throw new AppError(429, "Too many incorrect passwords. Try again in 15 minutes.");
+    }
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw redisUnavailable();
+  }
+  const ok = typeof password === "string" && password.length > 0 && password.length <= 128 && (await bcrypt.compare(password, user.passwordHash));
+  if (!ok) {
+    try {
+      const n = await redis.incr(key);
+      if (n === 1) await redis.expire(key, MFA_FAILURE_WINDOW_SECONDS);
+    } catch {
+      throw redisUnavailable();
+    }
+    throw new AppError(401, "Password is required to set up two-factor authentication");
+  }
+  try {
+    await redis.del(key);
+  } catch {
+    /* counter cleanup only */
+  }
+}
+
 /** Issues (or re-issues, while still pending) the secret. The secret is returned once, here. */
-export async function beginEnrollment(user: Required<MfaUser>): Promise<{ secret: string; otpauthUrl: string }> {
+export async function beginEnrollment(
+  user: Required<MfaUser> & { passwordHash?: string | null },
+  password?: string,
+): Promise<{ secret: string; otpauthUrl: string }> {
+  // A stolen access token alone must not be able to put the account behind the
+  // attacker's authenticator: an account that HAS a password proves it again here.
+  await requirePasswordIfSet(user, password);
   const existing = await prisma.userMfa.findUnique({ where: { userId: user.id }, select: { enabledAt: true } });
   if (existing?.enabledAt) throw new AppError(409, "Two-factor authentication is already enabled");
   const secret = generateTotpSecret();
   const secretEnc = encryptForTenant(secret, user.tenantId, aad(user));
-  await prisma.userMfa.upsert({
-    where: { userId: user.id },
-    create: { userId: user.id, tenantId: user.tenantId, secretEnc, enabledAt: null, lastStep: null },
-    update: { secretEnc, enabledAt: null, lastStep: null },
+  // Atomic: only a still-pending row is replaced, so a concurrent confirm can
+  // never be turned back off (and its secret swapped) by a late enrol request.
+  const replaced = await prisma.userMfa.updateMany({
+    where: { userId: user.id, tenantId: user.tenantId, enabledAt: null },
+    data: { secretEnc, lastStep: null },
   });
+  if (replaced.count === 0) {
+    try {
+      await prisma.userMfa.create({
+        data: { userId: user.id, tenantId: user.tenantId, secretEnc, enabledAt: null, lastStep: null },
+      });
+    } catch {
+      // The row exists and is not pending: it was enabled in the meantime.
+      throw new AppError(409, "Two-factor authentication is already enabled");
+    }
+  }
   await prisma.activityLog.create({
     data: { tenantId: user.tenantId, actor: user.id, action: "auth.mfa_enroll_started", resource: "user", resourceId: user.id },
   });

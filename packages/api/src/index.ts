@@ -150,6 +150,10 @@ app.use(pinoHttp({
       "req.body.passwordHash",
       "req.body.token",
       "req.body.refreshToken",
+      // BRA-118: second-factor fields (a recovery code is a live credential until used).
+      "req.body.code",
+      "req.body.recoveryCode",
+      "req.body.mfaToken",
       "req.body.accessToken",
       "req.body.apiKey",
       "req.body.encryptedApiKey",

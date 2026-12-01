@@ -32,7 +32,7 @@ import {
   buildAuthUrl,
   consumeCallback,
 } from "./sso.service";
-import { stashOAuthExchange, issueTokenPair } from "../auth/auth.service";
+import { stashOAuthExchange, issueTokenPair, refuseProviderSignInWhenMfaEnabled } from "../auth/auth.service";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 
 // ─── /sso/oidc — owner-only config CRUD ──────────────────────
@@ -187,6 +187,10 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
         where: { tenantId: profile.tenantId, email: profile.email },
       });
     }
+    // BRA-118: an existing account with TOTP enabled must not be signed in (or
+    // have an IdP subject linked) without the second factor. Fail closed until
+    // the SSO flow carries the second step.
+    if (user) await refuseProviderSignInWhenMfaEnabled(user.id);
     if (!user) {
       // First-time SSO sign-in → provision a MEMBER user in the
       // connection's tenant. Role bump happens via the regular

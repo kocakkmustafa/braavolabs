@@ -45,6 +45,12 @@ const SENSITIVE_KEY_NAMES = new Set([
   "stripesignature",
   "password",
   "passwordhash",
+  // BRA-118: second-factor request fields and the enrolment secret.
+  "recoverycode",
+  "recoverycodes",
+  "mfatoken",
+  "totpsecret",
+  "otpauthurl",
   "token",
   "accesstoken",
   "refreshtoken",

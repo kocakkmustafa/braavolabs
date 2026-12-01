@@ -660,7 +660,7 @@ export async function login(
  * Google/GitHub/Apple; password login + POST /auth/mfa/verify is the path.
  * Fail closed: this closes the bypass instead of leaving it open.
  */
-async function refuseProviderSignInWhenMfaEnabled(userId: string): Promise<void> {
+export async function refuseProviderSignInWhenMfaEnabled(userId: string): Promise<void> {
   if (await userHasMfa(userId)) {
     throw new AppError(
       403,
@@ -691,7 +691,7 @@ export async function completeMfaLogin(
   await assertSecondFactorNotLocked(subject.userId);
   const factor = await checkSecondFactor({ id: subject.userId, tenantId: subject.tenantId }, data);
   if (!factor) {
-    const locked = await recordSecondFactorFailure(subject.userId);
+    const locked = await recordSecondFactorFailure(subject.userId, subject.tenantId);
     if (locked) await discardMfaChallenge(data.mfaToken);
     throw new AppError(401, "Invalid verification code");
   }
