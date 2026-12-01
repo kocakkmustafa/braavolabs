@@ -634,6 +634,27 @@ export function getGoogleAuthUrl(state?: string): string {
   });
 }
 
+/**
+ * Linking a provider identity that just proved ownership of the mailbox to a
+ * local account whose email was never verified: whoever created that account
+ * (by registering with this address and choosing a password) is not the proven
+ * owner. The password and any pending reset token are therefore dropped in the
+ * same write as the link, and existing sessions are revoked afterwards, so the
+ * credentials chosen at registration stop working. A verified account keeps its
+ * password (the owner linked a provider to an account they already proved).
+ */
+function unverifiedAccountResetData(user: { emailVerifiedAt?: Date | null }) {
+  return user.emailVerifiedAt
+    ? {}
+    : { passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null };
+}
+
+/** Cut off sessions that predate an ownership-proving link (best effort, like password reset). */
+async function revokeSessionsAfterUnverifiedLink(user: { id: string; emailVerifiedAt?: Date | null }) {
+  if (user.emailVerifiedAt) return;
+  await revokeAllRefreshTokens(user.id);
+}
+
 /** Resolve a verified Google token by its stable subject before any email link. */
 async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
   if (!payload || typeof payload.sub !== "string" || !payload.sub) {
@@ -672,12 +693,24 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
       const linked = await prisma.user.updateMany({
         where: { id: user.id, email, googleId: null },
-        data: { googleId, avatarUrl: payload.picture ?? user.avatarUrl, emailVerifiedAt },
+        data: {
+          googleId,
+          avatarUrl: payload.picture ?? user.avatarUrl,
+          emailVerifiedAt,
+          ...unverifiedAccountResetData(user),
+        },
       });
       if (linked.count !== 1) {
         throw new AppError(401, "Sign in to your existing account before linking Google");
       }
-      user = { ...user, googleId, avatarUrl: payload.picture ?? user.avatarUrl, emailVerifiedAt };
+      await revokeSessionsAfterUnverifiedLink(user);
+      user = {
+        ...user,
+        googleId,
+        avatarUrl: payload.picture ?? user.avatarUrl,
+        emailVerifiedAt,
+        ...unverifiedAccountResetData(user),
+      };
     }
   }
   return { user, googleId, email, emailVerified };
@@ -1000,12 +1033,24 @@ async function resolveVerifiedProviderIdentity(
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
       const linked = await prisma.user.updateMany({
         where: { id: user.id, email, [idField]: null },
-        data: { [idField]: providerUserId, avatarUrl: avatarUrl ?? user.avatarUrl, emailVerifiedAt },
+        data: {
+          [idField]: providerUserId,
+          avatarUrl: avatarUrl ?? user.avatarUrl,
+          emailVerifiedAt,
+          ...unverifiedAccountResetData(user),
+        },
       });
       if (linked.count !== 1) {
         throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
       }
-      user = { ...user, [idField]: providerUserId, avatarUrl: avatarUrl ?? user.avatarUrl, emailVerifiedAt };
+      await revokeSessionsAfterUnverifiedLink(user);
+      user = {
+        ...user,
+        [idField]: providerUserId,
+        avatarUrl: avatarUrl ?? user.avatarUrl,
+        emailVerifiedAt,
+        ...unverifiedAccountResetData(user),
+      };
     }
   }
   return { user, email, emailVerified: true };

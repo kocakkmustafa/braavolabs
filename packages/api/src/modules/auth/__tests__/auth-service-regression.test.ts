@@ -663,3 +663,64 @@ describe("OAuth exchange atomic consumption", () => {
     expect(keys.has("oauth:exchange:synthetic-code")).toBe(true);
   });
 });
+
+describe.each([
+  { surface: "Google web", signIn: () => googleCallback("synthetic-code"),
+    profile: (email: string) => googleProfile({ sub: "google-new", email, email_verified: true }) },
+  { surface: "Google mobile", signIn: () => googleMobileSignIn("header.google-payload.signature", mobileNonce),
+    profile: (email: string) => googleProfile({ sub: "google-new", email, email_verified: true }) },
+  { surface: "Apple web", signIn: () => appleWebCallback("synthetic-apple-token", null),
+    profile: (email: string) => appleProfile({ sub: "apple-own", email, email_verified: true }) },
+  { surface: "GitHub web", signIn: () => githubCallback("synthetic-github-code"),
+    profile: (email: string) => githubProfile({ email }, [{ email, primary: true, verified: true }]) },
+])("$surface linking to an account created with an unproven email", ({ signIn, profile }) => {
+  it("drops the registration password and reset token and ends earlier sessions", async () => {
+    const other = makeUser({ id: "bystander", email: "other@example.test" });
+    users = [makeUser({ passwordHash: "chosen-at-registration" }), other];
+    const earlierRefresh = refreshTokenFor(users[0]);
+    profile("owner@gmail.com");
+
+    const result = await signIn();
+
+    expect(result.user.id).toBe("user-a");
+    expect(users[0].passwordHash).toBeNull();
+    expect(users[0].resetTokenHash).toBeNull();
+    expect(users[0].resetTokenExpiresAt).toBeNull();
+    expect(users[0].emailVerifiedAt).toBeInstanceOf(Date);
+    expect(db.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null }),
+    }));
+    // A session that existed before the link no longer refreshes...
+    await expect(refreshTokens(earlierRefresh)).rejects.toMatchObject({ statusCode: 401 });
+    // ...while the session issued for the proven owner does.
+    await expect(refreshTokens(result.refreshToken)).resolves.toMatchObject({ user: { id: "user-a" } });
+    // Other accounts are untouched.
+    expect(users[1].passwordHash).toBe("old-password-hash");
+    expect(users[1].resetTokenHash).toBe(resetHash);
+  });
+
+  it("keeps the password and sessions of an account whose email was already verified", async () => {
+    users = [makeUser({ passwordHash: "owner-password-hash", emailVerifiedAt: new Date() })];
+    const earlierRefresh = refreshTokenFor(users[0]);
+    profile("owner@gmail.com");
+
+    const result = await signIn();
+
+    expect(result.user.id).toBe("user-a");
+    expect(users[0].passwordHash).toBe("owner-password-hash");
+    expect(users[0].resetTokenHash).toBe(resetHash);
+    await expect(refreshTokens(earlierRefresh)).resolves.toMatchObject({ user: { id: "user-a" } });
+  });
+
+  it("changes nothing when the link is refused", async () => {
+    users = [makeUser({ passwordHash: "chosen-at-registration", googleId: "google-existing",
+      appleId: "apple-existing", githubId: "999" })];
+    const earlierRefresh = refreshTokenFor(users[0]);
+    profile("owner@gmail.com");
+
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 401 });
+
+    expect(users[0].passwordHash).toBe("chosen-at-registration");
+    await expect(refreshTokens(earlierRefresh)).resolves.toMatchObject({ user: { id: "user-a" } });
+  });
+});
