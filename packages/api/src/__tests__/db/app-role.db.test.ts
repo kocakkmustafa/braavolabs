@@ -146,7 +146,7 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
     });
   });
 
-  describe("3. flows the switch breaks today (two kinds of test: the BROKEN behaviour is pinned, the INTENDED behaviour is it.fails)", () => {
+  describe("3. flows the role switch used to break", () => {
     // `it.fails` passes on ANY failure, so each flow also has a normal test that pins the exact
     // broken outcome and its cause. The day a fix lands BOTH turn red: remove the "today" test and
     // the `.fails` marker together; the intended-behaviour assertions then stay as the regression test.
@@ -229,23 +229,36 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       return { avg: t?.ratingAvg, count: t?.ratingCount };
     }
 
-    // BRA-179. As aicos_app the redeemer's request writes usage_meters and activity_log rows for the
-    // REFERRER while bound to the redeemer -> 42501, but the referral was already marked CONVERTED
-    // (separate statements, no transaction): no reward and the code is burnt.
-    it("BRA-179 today: redeem answers 500, the code is burnt (CONVERTED) and nothing is rewarded", async () => {
-      const code = await newReferral();
-      expect(await redeem(code)).toBe(500);
-      const ref = await owner.referral.findUnique({ where: { referralCode: code } });
-      expect({ status: ref?.status, rewardApplied: ref?.rewardApplied }).toEqual({ status: "CONVERTED", rewardApplied: false });
-      expect(await owner.usageMeter.count({ where: { tenantId: referrer, metric: "bonus_runs" } })).toBe(0);
-    });
-    it.fails("BRA-179 intended: redeeming a referral code rewards the referrer and finishes the flow", async () => {
+    // BRA-179 (fixed): the redeem claims the code and rewards the referrer in ONE transaction bound
+    // to the referrer, then rewards the redeemer in a second one bound to the redeemer.
+    it("BRA-179: redeeming a referral code rewards both tenants and finishes the flow", async () => {
       const code = await newReferral();
       expect(await redeem(code)).toBe(200);
       const meter = await owner.usageMeter.findFirst({ where: { tenantId: referrer, metric: "bonus_runs" } });
       expect(meter?.value).toBe(5);
+      expect((await owner.usageMeter.findFirst({ where: { tenantId: redeemer, metric: "bonus_runs" } }))?.value).toBe(5);
       const ref = await owner.referral.findUnique({ where: { referralCode: code } });
-      expect(ref?.rewardApplied).toBe(true);
+      expect({ status: ref?.status, rewardApplied: ref?.rewardApplied, referred: ref?.referredTenantId }).toEqual({ status: "CONVERTED", rewardApplied: true, referred: redeemer });
+      expect(await owner.activityLog.count({ where: { tenantId: referrer, action: "growth.referral_converted", resourceId: ref!.id } })).toBe(1);
+      expect(await owner.activityLog.count({ where: { tenantId: redeemer, action: "growth.referral_redeemed", resourceId: ref!.id } })).toBe(1);
+    });
+    it("BRA-179: two concurrent redeems of one code reward exactly once", async () => {
+      const code = await newReferral();
+      const before = (await owner.usageMeter.findFirst({ where: { tenantId: referrer, metric: "bonus_runs" } }))?.value ?? 0;
+      const statuses = (await Promise.all([redeem(code), redeem(code)])).sort();
+      expect(statuses).toEqual([200, 400]);
+      expect((await owner.usageMeter.findFirst({ where: { tenantId: referrer, metric: "bonus_runs" } }))?.value).toBe(before + 5);
+    });
+    it("BRA-179: a half-finished redeem (referrer rewarded, redeemer not yet) is completed by redeeming again, without rewarding the referrer twice", async () => {
+      const code = await newReferral();
+      await owner.referral.update({ where: { referralCode: code }, data: { status: "CONVERTED", referredTenantId: redeemer, convertedAt: new Date(), rewardType: "extra_runs", rewardApplied: false } });
+      const meterOf = async (t: string) => (await owner.usageMeter.findFirst({ where: { tenantId: t, metric: "bonus_runs" } }))?.value ?? 0;
+      const [refBefore, redBefore] = [await meterOf(referrer), await meterOf(redeemer)];
+      expect(await redeem(code)).toBe(200);
+      expect(await meterOf(referrer)).toBe(refBefore);
+      expect(await meterOf(redeemer)).toBe(redBefore + 5);
+      expect((await owner.referral.findUnique({ where: { referralCode: code } }))?.rewardApplied).toBe(true);
+      expect(await redeem(code)).toBe(400); // fully used now
     });
 
     // BRA-180. As aicos_app the average is aggregated over template_ratings under the rater's tenant
