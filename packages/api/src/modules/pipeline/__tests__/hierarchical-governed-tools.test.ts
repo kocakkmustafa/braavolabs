@@ -58,6 +58,15 @@ registerTool({
   handler: spendHandler,
 });
 
+const otherHandler = vi.fn(async () => ({ other: true }));
+registerTool({
+  name: "bra111_other",
+  description: "Registered tool that the worker was NOT given (test)",
+  inputSchema: { type: "object", properties: {} },
+  meta: { requiresApproval: false, riskLevel: "low" },
+  handler: otherHandler,
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   runStatus = "RUNNING";
@@ -134,3 +143,31 @@ for (const exact of ["false", "true"]) {
     });
   });
 }
+
+describe("tool allowlist survives governance (the worker may call ONLY the tools it was given)", () => {
+  async function workerCalls(toolName: string) {
+    let n = 0;
+    chat.mockReset().mockImplementation(async () => {
+      n++;
+      if (n === 1) return resp({ stopReason: "tool_calls", toolCalls: [call("d1", "delegate", { agentId: "worker-1", task: "go" })] });
+      if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [call("x1", toolName, { agentId: "worker-1", task: "nested" })] }); // worker
+      if (n === 3) return resp({ content: "worker done" });
+      return resp({ content: "manager done" });
+    });
+    await processHierarchicalRun({
+      runId: "run-1", tenantId: T,
+      pipeline: { id: "p", companyId: "co-1", managerAgentId: "mgr-1", maxDelegationDepth: 3, steps: [] } as never,
+      input: "go",
+    });
+  }
+
+  it("a registered tool outside the worker's list is refused, its handler never runs", async () => {
+    await workerCalls("bra111_other");
+    expect(otherHandler).not.toHaveBeenCalled();
+  });
+
+  it("a worker cannot call `delegate` unless it was given it (no nested delegation, no second delegate step)", async () => {
+    await workerCalls("delegate");
+    expect(delegateRows()).toHaveLength(1);
+  });
+});

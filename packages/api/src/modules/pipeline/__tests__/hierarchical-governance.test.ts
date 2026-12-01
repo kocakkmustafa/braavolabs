@@ -153,6 +153,94 @@ describe("Durdur — no new step after pause / cancel / approval wait", () => {
   });
 });
 
+describe("review fixes: never finalize over an external stop; approval waits are not failures", () => {
+  it("paused AFTER the last delegation (no delegation saw it): manager finishes, run is NOT marked COMPLETED", async () => {
+    let managerDone = false;
+    prismaMock.run.findUnique.mockImplementation(async () => runRow({ status: managerDone ? "PAUSED" : "RUNNING" }));
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        await getTool("delegate")!.handler({ agentId: "worker-1", task: "only one" });
+        managerDone = true;
+        return loopResult(0);
+      }
+      return loopResult(0.1);
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(workerLoops()).toBe(1);
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it("manager throws a plain error while the run is CANCELLED → not overwritten with FAILED", async () => {
+    prismaMock.run.findUnique.mockResolvedValue(runRow({ status: "CANCELLED" }));
+    runAgentLoopMock.mockRejectedValue(new Error("boom"));
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it("worker hits an approval gate: step goes back to PENDING (not FAILED), manager is told, no later delegation, run left alone", async () => {
+    let status = "RUNNING";
+    prismaMock.run.findUnique.mockImplementation(async () => runRow({ status }));
+    const results: unknown[] = [];
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        results.push(await getTool("delegate")!.handler({ agentId: "worker-1", task: "spend" }));
+        results.push(await getTool("delegate")!.handler({ agentId: "worker-1", task: "spend more" }));
+        return loopResult(0);
+      }
+      status = "WAITING_APPROVAL"; // executeTool parked the run
+      return {
+        ...loopResult(0.2),
+        turns: [{ content: "", toolCalls: [{ id: "t", name: "x", input: {}, output: null, durationMs: 1, error: "Action paused — waiting for spend approval (approval id appr-1)" }] }],
+        totalToolCalls: 1,
+      };
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    const statuses = prismaMock.runStep.update.mock.calls.map((c) => (c[0] as { data: { status?: string } }).data.status);
+    expect(statuses).toContain("PENDING");
+    expect(statuses).not.toContain("FAILED");
+    expect(statuses).not.toContain("COMPLETED");
+    expect(results[0]).toMatchObject({ error: expect.stringContaining("waiting for approval") });
+    expect(results[1]).toMatchObject({ error: expect.stringContaining("WAITING_APPROVAL") });
+    expect(workerLoops()).toBe(1);
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it("worker crashes with a plain error: its step is marked FAILED (not left RUNNING) and the error propagates", async () => {
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        await expect(getTool("delegate")!.handler({ agentId: "worker-1", task: "t" })).rejects.toThrow("worker boom");
+        return loopResult(0);
+      }
+      throw new Error("worker boom");
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    const failed = prismaMock.runStep.update.mock.calls.find((c) => (c[0] as { data: { status?: string } }).data.status === "FAILED");
+    expect(failed).toBeTruthy();
+  });
+
+  it("a COMPLETED worker step drops its crash-carrier transcript, like a sequential step", async () => {
+    await delegations(1);
+    const done = prismaMock.runStep.update.mock.calls.find((c) => (c[0] as { data: { status?: string } }).data.status === "COMPLETED");
+    expect(done).toBeTruthy();
+    expect(Object.keys((done![0] as { data: object }).data)).toContain("transcript");
+  });
+
+  it("interrupt while the run still reads RUNNING (open handoff) → treated as PAUSED, never 'Run is RUNNING'", async () => {
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        const r = await getTool("delegate")!.handler({ agentId: "worker-1", task: "t" });
+        const r2 = await getTool("delegate")!.handler({ agentId: "worker-1", task: "t2" });
+        expect(r).toMatchObject({ error: expect.stringContaining("PAUSED") });
+        expect(r2).toMatchObject({ error: expect.stringContaining("PAUSED") });
+        return loopResult(0);
+      }
+      throw interrupt();
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(terminalWrites()).toEqual([]);
+  });
+});
+
 describe("risk stops run before every delegation (not only the job budget)", () => {
   it("hard stop flag on the run → delegation refused, run FAILED", async () => {
     prismaMock.activityLog.findFirst.mockResolvedValue({ id: "al-1" });

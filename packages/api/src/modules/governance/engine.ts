@@ -114,11 +114,10 @@ async function reportGovernanceStop(
 }
 
 /**
- * Job-budget-only check (BRA-P0-08) for runners that do not go through
- * runGovernanceChecks — the HIERARCHICAL runner never has: widening it to the
- * five org-wide risk stops would change behaviour for every hierarchical run,
- * while the job budget is inert (allowed) for a run with no jobBudget and no
- * scope mismatch. Same fail-closed rules and same audit/push on a stop.
+ * Job-budget-only check (BRA-P0-08). The HIERARCHICAL runner uses it for its FINAL strict check
+ * (an overshoot of the job budget after the last delegation); since BRA-111 it runs the full
+ * runGovernanceChecks (job budget + the five risk stops) before each delegation. Inert (allowed)
+ * for a run with no jobBudget and no scope mismatch. Same fail-closed rules and same audit/push on a stop.
  */
 export async function runJobBudgetCheck(
   runId: string,

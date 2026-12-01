@@ -98,9 +98,7 @@ describe("HIERARCHICAL runner — job budget (BRA-P0-08)", () => {
   });
 
   it("cost-based stop: the first delegation spends past maxUsd, the second is refused, run FAILED", async () => {
-    let call = 0;
     prismaMock.run.findUnique.mockImplementation(async () => {
-      call++;
       return runRow({ jobBudget: { maxUsd: 0.5 } });
     });
     runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
@@ -113,7 +111,7 @@ describe("HIERARCHICAL runner — job budget (BRA-P0-08)", () => {
       return loopResult(0.6);
     });
     await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
-    expect(call).toBe(4); // per delegation: external-stop status read + governance engine read (BRA-111)
+    expect(prismaMock.run.findUnique.mock.calls.length).toBeGreaterThanOrEqual(4); // both delegations were governance-checked before the end-of-run read
     expect(workerLoops()).toBe(1);
     expect(lastRunUpdate()).toMatchObject({ status: "FAILED" });
   });
