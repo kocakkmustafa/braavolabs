@@ -185,8 +185,11 @@ export function buildRelayVectors() {
     parseCase(SessionEventInputSchema, "snapshot nextFireAt on a leap day is valid", snapshot({
       routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2028-02-29T00:00:00Z", lastOutcome: null }],
     }), "valid"),
-    parseCase(SessionEventInputSchema, "snapshot nextFireAt with a lowercase t or z is rejected", snapshot({
-      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2026-12-02t07:00:00z", lastOutcome: null }],
+    parseCase(SessionEventInputSchema, "snapshot nextFireAt with a lowercase t is rejected", snapshot({
+      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2026-12-02t07:00:00Z", lastOutcome: null }],
+    }), "invalid"),
+    parseCase(SessionEventInputSchema, "snapshot nextFireAt with a lowercase z is rejected", snapshot({
+      routines: [{ id: "r", name: "R", agentId: "a", nextFireAt: "2026-12-02T07:00:00z", lastOutcome: null }],
     }), "invalid"),
     parseCase(SessionEventInputSchema, "snapshot names are trimmed before the length check", snapshot({ agents: [{ ...agent(1), name: ` ${x("n", 80)} ` }] }), "valid", snapshot({ agents: [{ ...agent(1), name: x("n", 80) }] })),
     parseCase(SessionEventInputSchema, "snapshot company name of only spaces is rejected", snapshot({ company: { name: "   " } }), "invalid"),
@@ -287,8 +290,8 @@ export function buildRelayVectors() {
     ["output is decoded, redacted, re-encoded",
       { type: "output", textB64: b64(`line1\n${FAKE_SK}\n`) }, { type: "output", textB64: b64(`line1\n${D}\n`) }],
     ["output with non-ASCII text", { type: "output", textB64: b64("çalışıyor ✓\n") }, { type: "output", textB64: b64("çalışıyor ✓\n") }],
-    ["output with invalid UTF-8 bytes decodes lossily to U+FFFD", { type: "output", textB64: "//4=" }, { type: "output", textB64: b64("��") }],
-    ["KNOWN GAP: panel-snapshot lastOutcome and nextFireAt are NOT redacted (free text of at most 40 chars; the daemon is trusted to fill it)",
+    ["output with invalid UTF-8 bytes decodes lossily to U+FFFD", { type: "output", textB64: "//4=" }, { type: "output", textB64: b64("\uFFFD\uFFFD") }],
+    ["KNOWN GAP: panel-snapshot lastOutcome is NOT redacted (free text of at most 40 chars; the daemon is trusted to fill it; nextFireAt is a strict datetime and carries no secret in practice)",
       snapshot({ routines: [{ id: UUID, name: "daily", agentId: UUID, nextFireAt: "2026-12-02T07:00:00Z", lastOutcome: FAKE_SK }] }),
       snapshot({ routines: [{ id: UUID, name: "daily", agentId: UUID, nextFireAt: "2026-12-02T07:00:00Z", lastOutcome: FAKE_SK }] })],
     ["panel-snapshot: names redacted, ids structured",

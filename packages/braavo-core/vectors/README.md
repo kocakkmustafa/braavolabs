@@ -32,15 +32,18 @@ generator, which throws when the implementation disagrees — it cannot silently
   - `output` is base64 → UTF-8 (lossy, U+FFFD) → redact → base64.
 - **More semantics pinned or deliberately left open:**
   - `\s` in the `Bearer` pattern is the JS whitespace set (NBSP and BOM match, U+0085 does not); Rust's `\s` differs;
-  - `datetime` accepts only a `Z` offset (optional fractional seconds); `+00:00` is rejected and impossible dates fail;
+  - `datetime` is strict: seconds are required, `T` and `Z` must be upper case, the only offset is `Z` (optional fractional
+    seconds; `+00:00` is rejected), and the date must exist (leap days are fine);
   - integers must be JS safe integers;
   - `output` with malformed base64 (unpadded, URL-safe alphabet, stray characters, `"!!!!"`) is **undefined**: Node decodes it
     leniently and no vector depends on it. Clients must not rely on it;
   - `KNOWN GAP` rows pin current behaviour that is a weakness. Today: the `Bearer` pattern has no `+ / =` in its class, so a
-    base64-style token leaks its tail after the first `+` and leaks entirely when `+` or `/` appears within its first 10
-    characters (both profiles); and `lastOutcome` / `nextFireAt` of a panel snapshot are free text of at most 40 characters that
-    is not redacted (the daemon is trusted to fill them). Changing any of this is a deliberate contract change: fix the code,
-    regenerate, review the row diff;
+    base64-style token leaks its tail after the first `+`, and leaks entirely when `+` or `/` appears within its first 10
+    characters. The rows show it for short values, where both profiles behave alike; on the server it holds for any length,
+    while the client's generic opaque-run pattern still catches a Bearer value of 32+ characters that contains `+ / =`.
+    Also, `lastOutcome` of a panel snapshot is free text of at most 40 characters that is not redacted (the daemon is trusted to
+    fill it; `nextFireAt` is a strict datetime). Changing any of this is a deliberate contract change: fix the code, regenerate,
+    review the row diff;
   - a few strings in the JSON hold raw invisible characters (NBSP, BOM, U+2028, U+0085, U+200B), because `JSON.stringify` does
     not escape them; the generator source writes them as `\u` escapes, and `.gitattributes` keeps the bytes intact;
 - `redactEvents` / `redactCommands` rows use inputs on which both profiles agree; profile differences live only in `redactText`.
