@@ -175,7 +175,11 @@ jobs:
               function dbtarget(v,   r, auth, h, d) {
                 r = v
                 if (!sub(/^[a-z][a-z0-9+.-]*:\/\//, "", r)) return ""
-                auth = r; sub(/[\/?#].*$/, "", auth); sub(/^.*@/, "", auth)
+                auth = r; sub(/[\/?#].*$/, "", auth)
+                # Ambiguous shapes (no userinfo, raw / ? # in the password) are never "false": unavailable.
+                if (auth !~ /@/) return ""
+                sub(/^.*@/, "", auth)
+                if (auth !~ /^[A-Za-z0-9.-]+(:[0-9]+)?$/) return ""
                 h = auth; sub(/:.*$/, "", h)
                 d = r; if (!sub(/^[^\/]*\//, "", d)) return ""
                 sub(/[?#].*$/, "", d)
@@ -263,6 +267,7 @@ jobs:
                   echo "migration_repo_not_applied=unavailable"
                   echo "migration_rows_skipped_bad_name=$skip_name"
                   echo "migration_rows_skipped_bad_checksum=$skip_sum"
+                  echo "migration_repo_not_applied_name=unavailable"
                 } >> "$probe_out"
               else
                 not_applied=$((repo_total - mig_ok - mig_bad))
@@ -285,7 +290,7 @@ jobs:
                   if test "$already" -eq 0 && test "$shown" -lt 5; then
                     echo "migration_repo_not_applied_name=$repo_name" >> "$probe_out"; shown=$((shown + 1))
                   fi
-                done < <(find packages/db/prisma/migrations -mindepth 1 -maxdepth 1 -type d | sort)
+                done < <(find packages/db/prisma/migrations -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
                 if test "$shown" -eq 0; then echo "migration_repo_not_applied_name=none" >> "$probe_out"; fi
               fi
             fi

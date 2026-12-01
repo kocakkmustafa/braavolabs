@@ -348,6 +348,12 @@ test("api db target: true only for the local postgres service and aicos_prod; mi
   assert.equal(full("DATABASE_URL=postgresql://aicos:p@ss@postgres:5432/aicos_prod\n"), T("true", "unavailable")); // '@' in password
   assert.equal(full("DATABASE_URL=postgresql://aicos@aicos-postgres/aicos_prod\n"), T("true", "unavailable"));
   assert.equal(full("DATABASE_URL=nonsense\n"), T("unavailable", "unavailable"));
+  // ambiguous shapes are unavailable, never false
+  assert.equal(full("DATABASE_URL=postgresql://aicos:p/w@postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:p?w@postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres.evil.com:5432/aicos_prod\n"), T("false", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres%40evil/aicos_prod\n"), T("unavailable", "unavailable"));
   assert.equal(full(""), T("unavailable", "unavailable"));
   const out = runApiAwkFull("DATABASE_URL=postgresql://aicos:SECRETPW@evilhost:5432/privdb\nMIGRATE_DATABASE_URL=postgresql://x:y@h2/d2\n");
   for (const bad of ["SECRETPW", "evilhost", "privdb", "h2", "d2"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
@@ -370,4 +376,7 @@ test("migration readout: counter SQL is fixed, runner counts skipped rows instea
   const all = runRlsFilter(`MIG|a_one|${sha("A")}\nMIG|b_two|${sha("B")}\nMIG|c_three|${sha("C")}\n`, { a_one: "A", b_two: "B", c_three: "C" });
   assert.match(all, /^migration_repo_not_applied_name=none$/m);
   assert.match(all, /^migration_repo_not_applied=0$/m);
+  const none = runRlsFilter("migration_rows_total=0\n", { a_one: "A" });
+  assert.match(none, /^migration_repo_not_applied=unavailable$/m);
+  assert.match(none, /^migration_repo_not_applied_name=unavailable$/m);
 });
