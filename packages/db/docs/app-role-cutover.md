@@ -196,5 +196,31 @@ separate steps with their own rollbacks (`docs/rls-phase2.md`).
 
 ## 10. The 17 tables without row-level security
 
-See the classification note `scratch/2026-12-01-braavolabs-veri/bra174/rls-olmayan-17-tablo.md`
-(static, from the migrations and `schema.prisma`).
+Static classification from the migrations and `schema.prisma` (no database was read). The
+schema has 67 models; 51 get `ENABLE ROW LEVEL SECURITY` in the migrations; the 16 others
+plus `_prisma_migrations` are the 17 of the live read-out (68 total, 51 enabled). The pgTAP
+catalog test (`tests/rls/00_catalog.test.sql`, #281) already pins the same set of 16.
+
+| Class | Meaning | Tables |
+|---|---|---|
+| **A** tenant policy | carries tenant data keyed by a tenant column | `email_suppressions` (policy already in #281 migration 1) |
+| **A+B** tenant policy and system scope | tenant data that system paths also touch | `tenants` (policy `id = current_tenant_id()`; registration, login, SSO and Stripe/IAP webhook paths need system scope), `skill_reports` |
+| **B** system scope only | no tenant column; only webhook paths write | `stripe_webhook_events` (raw payment event payload: the most sensitive of the 17), `iap_webhook_deliveries` |
+| **C** no row-level security needed | global or system data, or no tenant data | `bench_runs`, `bench_suites`, `erasure_tombstones`, `push_token_fences`, `skill_packages`, `skill_revocations`, `_prisma_migrations` |
+| **D** product decision | marketplace catalogues that tenants read across and write counters on (`installCount`, ratings, referral use); a tenant policy would break that | `company_templates`, `connectors`, `referrals`, `skill_publishers`, `skill_versions` |
+
+Consequences: the decision for D is "catalogue is deliberately global (C)" or "read for
+everyone, write for the publisher or the system (mixed policy)"; adding a policy to any of
+the 15 tables breaks the exact-set catalog test and, for class B, its policy-shape rule,
+so those tests change in the same PR; and each new policy is a migration that the deploy
+gate rejects as a general rule (exit 68), so it needs its own reviewed delta. None of this
+is needed for the role switch (§8), which changes no row-level security state.
+
+**Open discrepancy (not resolved, needs a read-only query that prints names):** the live
+read-out shows 68 tables and 1 unapplied migration, guessed to be `email_suppression`
+(not verified). If that is right the live database has no `email_suppressions` table and
+should have 67 tables, not 68: either the unapplied migration is another one, or the live
+database holds one table that is not in the repository. The read-out should print the
+names of the tables without row-level security and of the unapplied migration.
+
+Detail per table with file and line references: `scratch/2026-12-01-braavolabs-veri/bra174/rls-olmayan-17-tablo.md`.
