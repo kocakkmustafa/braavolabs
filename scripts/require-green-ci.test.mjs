@@ -322,7 +322,7 @@ test("all ten CI jobs are useful-step gated, contracts are hard pinned-Node jobs
   assert.match(contracts, /node-version: \$\{\{ env\.NODE_VERSION \}\}\n/);
   assert.doesNotMatch(ci, /node-version: (?!\$\{\{ env\.NODE_VERSION \}\})/);
   assert.doesNotMatch(contracts, /^\s+(?:continue-on-error|if|needs):/m);
-  assert.match(contracts, /uses: actions\/checkout@v4\n        with:\n(?:\s*#[^\n]*\n)*          fetch-depth: 0/);
+  assert.match(contracts, /uses: actions\/checkout@(?:v4|[0-9a-f]{40} # v4)\n        with:\n(?:\s*#[^\n]*\n)*          fetch-depth: 0/);
   assert.match(contracts, /node --test scripts\/require-green-ci\.test\.mjs scripts\/public-claims\.test\.mjs scripts\/deploy-platform\.test\.mjs/);
   assert.match(contracts, /node --experimental-strip-types --test packages\/ui\/lib\/brandMotion\.test\.mjs/);
   const watchdog = jobs["workflow-watchdog"];
