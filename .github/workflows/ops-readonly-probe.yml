@@ -28,6 +28,16 @@ name: Ops Read-Only Server Probe
 #                 name, table list, migration name or connection string leaves
 #                 the server; the migration list is written to a private temp
 #                 file and never printed. NULL counts can be affected by FORCE RLS.
+#                 BRA-165 adds: api_db_target_matches_probe_db and
+#                 migrate_db_target_matches_probe_db (true|false|unavailable: the API's
+#                 DATABASE_URL / MIGRATE_DATABASE_URL point at the local postgres service
+#                 and database aicos_prod, i.e. what this probe reads; host and database
+#                 names are compared on the server and never printed), migration_rows_*
+#                 counters (total, finished, rolled_back, unfinished, distinct_names),
+#                 migration_rows_skipped_bad_name / _bad_checksum (rows the runner could
+#                 not parse; counted, never dropped silently) and
+#                 migration_repo_not_applied_name (repo migration directories without a
+#                 matching row; names come ONLY from the public repo's directory list).
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -160,17 +170,34 @@ jobs:
                 if (!match(v, /^[a-z][a-z0-9+.-]*:\/\/[A-Za-z0-9._-]+(:[^@\/?#]*)?@/)) return ""
                 u = substr(v, RSTART, RLENGTH); sub(/^[^:]*:\/\//, "", u); sub(/[:@].*$/, "", u); return u
               }
+              # true only if host is the local postgres service/container AND the database
+              # is aicos_prod (what the probe reads); host/db names are never printed.
+              function dbtarget(v,   r, auth, h, d) {
+                r = v
+                if (!sub(/^[a-z][a-z0-9+.-]*:\/\//, "", r)) return ""
+                auth = r; sub(/[\/?#].*$/, "", auth); sub(/^.*@/, "", auth)
+                h = auth; sub(/:.*$/, "", h)
+                d = r; if (!sub(/^[^\/]*\//, "", d)) return ""
+                sub(/[?#].*$/, "", d)
+                if (h == "" || d == "") return ""
+                return (h ~ /^(postgres|aicos-postgres)$/ && d == "aicos_prod") ? "true" : "false"
+              }
               {
                 sub(/\r$/, ""); eq = index($0, "="); if (eq < 2) next
                 name = substr($0, 1, eq - 1); v = substr($0, eq + 1)
-                if (name == "DATABASE_URL") { has_db = 1; db_user = dbuser(v) }
+                if (name == "DATABASE_URL") { has_db = 1; db_user = dbuser(v); db_tgt = dbtarget(v) }
+                if (name == "MIGRATE_DATABASE_URL") { mig_tgt = dbtarget(v) }
               }
               END {
                 if (NR == 0 || !has_db || db_user == "") print "api_db_user_matches_probe_role=unavailable"
                 else print "api_db_user_matches_probe_role=" (db_user == probe ? "true" : "false")
+                print "api_db_target_matches_probe_db=" (db_tgt == "" ? "unavailable" : db_tgt)
+                print "migrate_db_target_matches_probe_db=" (mig_tgt == "" ? "unavailable" : mig_tgt)
               }' 2>/dev/null
           else
             echo "api_db_user_matches_probe_role=unavailable"
+            echo "api_db_target_matches_probe_db=unavailable"
+            echo "migrate_db_target_matches_probe_db=unavailable"
           fi
           sudo -n docker exec -i \
             -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000 -c idle_in_transaction_session_timeout=5000' \
@@ -188,28 +215,37 @@ jobs:
           select 'tables_rls_forced=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relforcerowsecurity;
           select 'runs_null_tenant=' || count(*) from public.runs where tenant_id is null;
           select 'approvals_null_tenant=' || count(*) from public.approvals where tenant_id is null;
+          select 'migration_rows_total=' || count(*) from public._prisma_migrations;
+          select 'migration_rows_finished=' || count(*) from public._prisma_migrations where finished_at is not null;
+          select 'migration_rows_rolled_back=' || count(*) from public._prisma_migrations where rolled_back_at is not null;
+          select 'migration_rows_unfinished=' || count(*) from public._prisma_migrations where finished_at is null;
+          select 'migration_rows_distinct_names=' || count(distinct migration_name) from public._prisma_migrations;
           select 'MIG|' || migration_name || '|' || checksum from public._prisma_migrations where finished_at is not null and rolled_back_at is null;
           commit;
           SQL
           REMOTE_RLS
-            labels="api_db_user_matches_probe_role probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
+            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
             : > "$probe_out"
             if grep -E -q '^postgres container: (ambiguous|not found)$' "$raw_out"; then
               grep -E '^postgres container: (ambiguous|not found)$' "$raw_out" >> "$probe_out"
             else
               for label in $labels; do
                 case "$label" in
-                  api_db_user_matches_probe_role) value_re='(true|false|unavailable)' ;;
+                  api_db_user_matches_probe_role|api_db_target_matches_probe_db|migrate_db_target_matches_probe_db) value_re='(true|false|unavailable)' ;;
                   *) value_re='(true|false|[0-9]+)' ;;
                 esac
                 line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
                 if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
               done
-              mig_ok=0; mig_bad=0; mig_missing=0
+              mig_ok=0; mig_bad=0; mig_missing=0; skip_name=0; skip_sum=0
+              mig_seen=" "
               while IFS='|' read -r _ mig_name mig_sum; do
-                [[ "$mig_name" =~ ^[0-9A-Za-z_]+$ && "$mig_sum" =~ ^[0-9a-f]{64}$ ]] || continue
+                # Rows that fail the shape checks are COUNTED (never silently dropped).
+                if ! [[ "$mig_name" =~ ^[0-9A-Za-z_]+$ ]]; then skip_name=$((skip_name + 1)); continue; fi
+                if ! [[ "$mig_sum" =~ ^[0-9a-f]{64}$ ]]; then skip_sum=$((skip_sum + 1)); continue; fi
                 mig_file="packages/db/prisma/migrations/$mig_name/migration.sql"
                 if test -f "$mig_file"; then
+                  mig_seen="$mig_seen$mig_name "
                   mig_actual="$(sha256sum "$mig_file" 2>/dev/null | cut -d' ' -f1 || true)"
                   if test "$mig_actual" = "$mig_sum"; then mig_ok=$((mig_ok + 1)); else mig_bad=$((mig_bad + 1)); fi
                 else
@@ -225,6 +261,8 @@ jobs:
                   echo "migration_checksum_mismatch=unavailable"
                   echo "migration_applied_not_in_repo=unavailable"
                   echo "migration_repo_not_applied=unavailable"
+                  echo "migration_rows_skipped_bad_name=$skip_name"
+                  echo "migration_rows_skipped_bad_checksum=$skip_sum"
                 } >> "$probe_out"
               else
                 not_applied=$((repo_total - mig_ok - mig_bad))
@@ -234,7 +272,21 @@ jobs:
                   echo "migration_checksum_mismatch=$mig_bad"
                   echo "migration_applied_not_in_repo=$mig_missing"
                   echo "migration_repo_not_applied=$not_applied"
+                  echo "migration_rows_skipped_bad_name=$skip_name"
+                  echo "migration_rows_skipped_bad_checksum=$skip_sum"
                 } >> "$probe_out"
+                # Names of repo migrations without a matching row. They come ONLY from the
+                # public repo's directory list (never from the database); at most five.
+                shown=0
+                while IFS= read -r repo_dir; do
+                  repo_name="${repo_dir##*/}"
+                  [[ "$repo_name" =~ ^[0-9A-Za-z_]+$ ]] || repo_name=other
+                  case "$mig_seen" in *" $repo_name "*) already=1 ;; *) already=0 ;; esac
+                  if test "$already" -eq 0 && test "$shown" -lt 5; then
+                    echo "migration_repo_not_applied_name=$repo_name" >> "$probe_out"; shown=$((shown + 1))
+                  fi
+                done < <(find packages/db/prisma/migrations -mindepth 1 -maxdepth 1 -type d | sort)
+                if test "$shown" -eq 0; then echo "migration_repo_not_applied_name=none" >> "$probe_out"; fi
               fi
             fi
             cat "$probe_out"
