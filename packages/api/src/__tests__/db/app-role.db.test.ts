@@ -5,7 +5,7 @@
  *
  * Why it exists: every other DB test connects as the migration owner, a superuser in the
  * CI container, so row-level security never applies to the code under test. This file is
- * the part of the suite that proves what the role switch (docs/app-role-cutover.md) does
+ * the part of the suite that proves what the role switch (packages/db/docs/app-role-cutover.md in PR #302) does
  * to real code paths BEFORE it happens in production:
  *
  *   1. the role really is restricted (facts, not names);
@@ -24,7 +24,7 @@
  *     TEST_DATABASE_URL=<owner url> pnpm --filter @ai-company-os/api test:db
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { PrismaClient } from "@prisma/client";
 import express from "express";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -78,15 +78,23 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
   });
 
   describe("1. the role is restricted", () => {
-    // The table is created by the OWNER after the role setup, so it gets the role's default
-    // privileges (DML only, no TRUNCATE). Truncating a probe table keeps this test harmless even
-    // if the role were ever over-privileged or the file were pointed at the wrong database.
-    beforeAll(async () => {
-      await owner.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.zz_app_role_truncate_probe (x int)`);
-    });
     afterAll(async () => {
-      await owner.$executeRawUnsafe(`DROP TABLE IF EXISTS public.zz_app_role_truncate_probe`);
+      // Only needed if the role were over-privileged and the CREATE below had succeeded.
       await owner.$executeRawUnsafe(`DROP TABLE IF EXISTS public.zz_app_role_probe`);
+    });
+
+    // The TRUNCATE probe is a table created by the OWNER inside a transaction that is never committed:
+    // it gets the role's default privileges (DML only, no TRUNCATE) and never exists for other test
+    // files that GRANT on "all tables". Nothing real is touched even if the role were over-privileged
+    // or this file were pointed at the wrong database.
+    it("cannot: truncate a table created by the owner (42501; the probe table is rolled back)", async () => {
+      const err = await owner.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`CREATE TABLE public.zz_app_role_truncate_probe (x int)`);
+        await tx.$executeRawUnsafe(`SET LOCAL ROLE aicos_app`);
+        await tx.$executeRawUnsafe(`TRUNCATE public.zz_app_role_truncate_probe`);
+      }).then(() => null, (e: unknown) => e);
+      expect(err, "TRUNCATE must be refused").not.toBeNull();
+      expect(denial(err).code).toBe("42501");
     });
 
     it("is not a superuser, has no BYPASSRLS and owns nothing", async () => {
@@ -100,7 +108,6 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
     it.each([
       ["reads the migration ledger", `SELECT 1 FROM public._prisma_migrations LIMIT 1`],
       ["creates a table", `CREATE TABLE public.zz_app_role_probe (x int)`],
-      ["truncates a table", `TRUNCATE public.zz_app_role_truncate_probe`],
     ])("cannot: %s (42501)", async (_what, sql) => {
       const err = await app.$executeRawUnsafe(sql).then(() => null, (e: unknown) => e);
       expect(err, "the statement must be refused").not.toBeNull();
@@ -281,5 +288,3 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
   });
 });
 
-// Keep the Prisma namespace import used for typings of the transaction callback.
-export type _Tx = Prisma.TransactionClient;

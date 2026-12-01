@@ -76,6 +76,9 @@ it("the isolation matrix must actually run in the dedicated CI gate", () => {
     const seed = process.env.XTENANT_SEED_DATABASE_URL;
     expect(seed, "XTENANT_SEED_DATABASE_URL is unset in the restricted-role gate").toBeTruthy();
     expect(seed, "seed URL must be the owner, not the runtime role").not.toBe(PROBE_URL);
+    // The routers under test must really connect as the restricted role: a mistyped user name would
+    // otherwise run the matrix as the owner and still be green.
+    expect(new URL(PROBE_URL ?? "postgresql://missing@localhost/x").username, "XTENANT_DATABASE_URL must use the aicos_app role").toBe("aicos_app");
   }
 });
 
