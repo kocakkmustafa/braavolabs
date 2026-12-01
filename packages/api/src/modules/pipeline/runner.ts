@@ -590,6 +590,20 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
     }
   }
 
+  // BRA-155: the budget gate above runs BEFORE each order group, so the last group's spend was never
+  // checked: a run whose final step overshot the job budget ended COMPLETED. Re-check the FINAL total
+  // strictly (only an overshoot stops it; reaching the limit while finishing is a success), like the
+  // hierarchical runner. Inert for a run with no jobBudget.
+  if (!failed) {
+    const finalBudget = await checkGovernance(runId, totalCost, { finalJobBudget: true });
+    if (!finalBudget.allowed) {
+      failed = true;
+      failureReason = finalBudget.reason ?? "Job budget exceeded";
+      governanceStopCounter.add(1, { reason: finalBudget.reason ?? "unknown" });
+      logger.warn({ runId, reason: finalBudget.reason, costUsd: totalCost }, "Final job-budget check failed — run marked FAILED");
+    }
+  }
+
   // Finalize run
   if (
     !(await writeLifecycle(runId, tenantId, failed ? "FAILED" : "COMPLETED", {
