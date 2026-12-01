@@ -18,6 +18,9 @@ import {
   sumStepTokens,
 } from "../run/job-budget";
 
+/** Name of the run-step row the hierarchical runner writes for its manager (pipeline/hierarchical.ts recordManagerDispatch). */
+export const MANAGER_DISPATCH_STEP_NAME = "manager:dispatch";
+
 export interface GovernanceCheckResult {
   allowed: boolean;
   stopType?: RiskStopType;
@@ -36,7 +39,9 @@ export async function runGovernanceChecks(
   const run = await prisma.run.findUnique({
     where: { id: runId },
     include: {
-      steps: { orderBy: { stepIndex: "desc" } },
+      // BRA-111: the hierarchical runner's `manager:dispatch` bookkeeping row is not a step of work: counting it would feed
+      // the loop stop's FAILED chain and the job budget's step counter. Sequential runs have no such row (no-op there).
+      steps: { where: { name: { not: MANAGER_DISPATCH_STEP_NAME } }, orderBy: { stepIndex: "desc" } },
       pipeline: { include: { company: true } },
     },
   });
@@ -128,7 +133,9 @@ export async function runJobBudgetCheck(
   const run = await prisma.run.findUnique({
     where: { id: runId },
     include: {
-      steps: { orderBy: { stepIndex: "desc" } },
+      // BRA-111: the hierarchical runner's `manager:dispatch` bookkeeping row is not a step of work: counting it would feed
+      // the loop stop's FAILED chain and the job budget's step counter. Sequential runs have no such row (no-op there).
+      steps: { where: { name: { not: MANAGER_DISPATCH_STEP_NAME } }, orderBy: { stepIndex: "desc" } },
       pipeline: { include: { company: true } },
     },
   });

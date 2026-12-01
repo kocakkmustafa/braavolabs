@@ -245,6 +245,28 @@ describe("review fixes: never finalize over an external stop; approval waits are
     const row = managerRowUpdate();
     expect(row?.data.status).toBe("PENDING");
     expect(row?.data.completedAt).toBeUndefined();
+    expect(Object.keys(row!.data)).not.toContain("transcript"); // PENDING keeps its checkpoint (sequential interrupt path does too)
+  });
+
+  it("manager finished but a delegation parked the run (approval wait) → manager row PENDING, not COMPLETED, checkpoint kept", async () => {
+    prismaMock.run.findUnique.mockResolvedValue(runRow({ status: "WAITING_APPROVAL" }));
+    await delegations(1);
+    const row = managerRowUpdate();
+    expect(row?.data.status).toBe("PENDING");
+    expect(Object.keys(row!.data)).not.toContain("transcript");
+  });
+
+  it("strict status read before a delegation: a failing read refuses the call (fail-closed), no worker starts", async () => {
+    prismaMock.run.findUnique.mockRejectedValueOnce(new Error("db down")); // only the strict pre-delegation read fails
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        await expect(getTool("delegate")!.handler({ agentId: "worker-1", task: "t" })).rejects.toThrow("db down");
+      }
+      return loopResult(0);
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(workerLoops()).toBe(0);
+    expect(stepRows().some((n) => n.startsWith("delegate:"))).toBe(false);
   });
 
   it("a failing external-stop status read never masks the manager's real error (run still FAILED)", async () => {

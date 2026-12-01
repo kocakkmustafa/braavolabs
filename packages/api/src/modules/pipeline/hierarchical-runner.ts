@@ -75,8 +75,9 @@ const EXTERNAL_STOP_STATUSES: ReadonlySet<string> = new Set(["PAUSED", "CANCELLE
  * Fresh read: the status an operator / the approval gate put the run in, or null while it is still ours.
  * `strict` (before a delegation starts): a failed read REJECTS, so the call is refused/fails exactly like a failed
  * governance read (fail-closed). Lenient (default, terminal paths): a failed read answers null because the caller
- * is already finalizing and a DB hiccup must not mask the real outcome (the lifecycle writer's own
- * compare-and-set still protects a stopped run).
+ * is already finalizing and a DB hiccup must not mask the real outcome. Known narrow window: with
+ * JOB_STATE_DUAL_WRITE off the lifecycle writer skips the transition graph (status-only compare-and-set), so a
+ * stop that lands exactly between a failed read here and the terminal write can still be overwritten.
  */
 async function stoppedFromOutside(runId: string, opts: { strict?: boolean } = {}): Promise<string | null> {
   try {
@@ -253,8 +254,7 @@ function ensureDelegateToolRegistered(): void {
         // is marked PENDING (not FAILED, not COMPLETED) and no further delegation starts. Known limit: a resumed
         // run (loadDelegationResumePlan) reuses only COMPLETED rows and opens a NEW row for this delegation; the
         // PENDING row stays as the record of the interrupted attempt.
-        const after = await prisma.run.findUnique({ where: { id: ctx.runId }, select: { status: true } });
-        ctx.runStop.status ??= after && EXTERNAL_STOP_STATUSES.has(after.status) ? after.status : "PAUSED";
+        ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId)) ?? "PAUSED";
         await prisma.runStep.update({
           where: { id: stepRowId },
           data: {
@@ -446,8 +446,7 @@ export async function processHierarchicalRun(opts: {
     // in the status the operator set, exactly like the sequential runner does.
     if (isTurnBoundaryInterrupt(err)) {
       managerOutcome = { status: "PENDING" };
-      const after = await prisma.run.findUnique({ where: { id: runId }, select: { status: true } });
-      logger.info({ runId, status: after?.status }, "Hierarchical run interrupted at a turn boundary — exiting without finalize");
+      logger.info({ runId, status: await stoppedFromOutside(runId) }, "Hierarchical run interrupted at a turn boundary — exiting without finalize");
       return;
     }
     managerOutcome = { status: "FAILED", error: (err instanceof Error ? err.message : String(err)).slice(0, 500) };
@@ -479,16 +478,18 @@ export async function processHierarchicalRun(opts: {
   } finally {
     clearDelegationCounter(runId);
     if (managerStepId) {
+      // A manager that "finished" while the run was parked (approval wait / pause seen by a delegation) did not
+      // complete its plan: PENDING, like the interrupted case.
+      const closeStatus = managerOutcome.status === "COMPLETED" && ctx.runStop.status !== null ? "PENDING" : managerOutcome.status;
       try {
         await prisma.runStep.update({
           where: { id: managerStepId },
           data: {
-            status: managerOutcome.status,
+            status: closeStatus,
             error: managerOutcome.error ?? null,
-            // Same as a sequential step: the per-turn checkpoint is only a crash carrier. A resumed
-            // hierarchical run restarts its manager from scratch, so nothing reads it afterwards.
-            transcript: Prisma.DbNull,
-            ...(managerOutcome.status === "PENDING" ? {} : { completedAt: new Date() }),
+            // Same as a sequential step: a COMPLETED / FAILED row drops its per-turn checkpoint (a crash carrier
+            // only). A PENDING row keeps it, as the sequential interrupt path does ("a takeover resumes from here").
+            ...(closeStatus === "PENDING" ? {} : { transcript: Prisma.DbNull, completedAt: new Date() }),
           },
         });
       } catch (err) {
