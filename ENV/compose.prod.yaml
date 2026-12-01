@@ -409,17 +409,26 @@ services:
   # `apk add aws-cli` that used to sit in postgres-backup.
   #  - BRA-170: the tool comes from a PINNED upstream image (tag + digest), so
   #    nothing is downloaded when the container starts. The image is pulled by
-  #    `compose up` at deploy time; a failed pull fails the deploy where it can
-  #    be seen, instead of silently leaving the backup local-only.
+  #    `compose up` at deploy time (pull it on the host BEFORE the release that
+  #    first carries this service: a failed pull fails `up -d postgres-backup`,
+  #    which the deploy script treats as a failed cutover).
   #  - BRA-169: a failed upload is an ERROR line, an alarm event (Sentry, when
-  #    SENTRY_DSN is set and the image has curl) and an `unhealthy` container
-  #    when no sync has succeeded for 26 h.
-  # It sees /backups read-only and has no database access; the dump service has
-  # no S3 keys. `aws s3 sync` never deletes: remote retention is the bucket's
-  # lifecycle rule. The copier is idle (container healthy) until all of
+  #    SENTRY_DSN is set) and an `unhealthy` container; unhealthy also when no
+  #    dump is newer than 26 h (the dump service is broken) or no upload cycle
+  #    has finished cleanly for 26 h.
+  # Each finished dump is copied once with `aws s3 cp` (PutObject only: a
+  # write-only key is enough, no ListBucket). The names already copied are kept
+  # in the small volume postgres_backup_offsite_state, so a recreated container
+  # does not copy everything again and a remote lifecycle rule cannot cause
+  # re-uploads. Remote retention is the bucket's lifecycle rule; nothing is
+  # ever deleted here. The backups are mounted read-only and there is no
+  # database access. The copier is idle (container healthy) until all of
   # BACKUP_S3_BUCKET, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are set.
   # Status for monitoring: `docker inspect -f '{{.State.Health.Status}}'` and
-  # /tmp/offsite/{last_ok (epoch s), fails (consecutive count), unconfigured}.
+  # /state/{last_ok (epoch s), fails (consecutive count), unconfigured, uploaded}.
+  # The image ships bash (sh), curl, grep, sed, sort, ls and date; it has no `find`.
+  # BACKUP_OFFSITE_TEST_ALARM=1 sends one test event at start (end-to-end check
+  # of the Sentry path after the first deploy; remove it afterwards).
   postgres-backup-offsite:
     image: amazon/aws-cli:2.42.7@sha256:ada60c30ec4b9883051944b5bdc75a4cf3f7efd848b5e106a70bb4bdef373aa0
     container_name: aicos-backup-offsite
@@ -431,13 +440,15 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       AWS_DEFAULT_REGION: ${BACKUP_S3_REGION:-${AWS_DEFAULT_REGION:-eu-central-1}}
       BACKUP_OFFSITE_INTERVAL: ${BACKUP_OFFSITE_INTERVAL:-900}
+      BACKUP_OFFSITE_TEST_ALARM: ${BACKUP_OFFSITE_TEST_ALARM:-}
       SENTRY_DSN: ${SENTRY_DSN:-}
     volumes:
       - postgres_backup_data:/backups:ro
+      - postgres_backup_offsite_state:/state
     entrypoint: |
       sh -c '
         umask 077
-        S=/tmp/offsite
+        S=/state
         mkdir -p "$$S"
         INTERVAL=$${BACKUP_OFFSITE_INTERVAL:-900}
         case "$$INTERVAL" in ""|*[!0-9]*|0) INTERVAL=900 ;; esac
@@ -450,31 +461,52 @@ services:
             : > "$$S/no-curl-noted"
             return 0
           fi
-          KEY=$${SENTRY_DSN#*://}; KEY=$${KEY%%@*}
-          REST=$${SENTRY_DSN#*@}; HOST=$${REST%%/*}; PROJ=$${REST##*/}
           SCHEME=$${SENTRY_DSN%%://*}
-          printf "{}\n{\"type\":\"event\"}\n{\"level\":\"error\",\"logger\":\"backup-offsite\",\"message\":\"%s\"}\n" "$$1" |
-            curl -sS -m 10 -X POST "$$SCHEME://$$HOST/api/$$PROJ/envelope/" \
+          REST=$${SENTRY_DSN#*://}
+          KEY=$${REST%%@*}; KEY=$${KEY%%:*}
+          HOSTPATH=$${REST#*@}; HOST=$${HOSTPATH%%/*}
+          [ "$$HOSTPATH" != "$$HOST" ] || return 0
+          PATHPART=$${HOSTPATH#*/}; PROJ=$${PATHPART##*/}; PFX=$${PATHPART%$$PROJ}
+          printf "{}\n{\"type\":\"event\"}\n{\"level\":\"error\",\"logger\":\"backup-offsite\",\"timestamp\":%s,\"message\":\"%s\"}\n" "$$(date +%s)" "$$1" |
+            curl -sS -m 10 -X POST "$$SCHEME://$$HOST/$${PFX}api/$$PROJ/envelope/" \
               -H "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=$$KEY, sentry_client=aicos-backup-offsite/1" \
               -H "Content-Type: application/x-sentry-envelope" --data-binary @- >/dev/null 2>&1 || true
         }
         echo "[$$(date -Is)] off-site copier starting (aws-cli comes from the pinned image; nothing is installed at start-up)"
+        [ "$$BACKUP_OFFSITE_TEST_ALARM" = 1 ] && alarm "off-site backup alarm test (not a failure)"
         while true; do
           if [ -z "$$BACKUP_S3_BUCKET" ] || [ -z "$$AWS_ACCESS_KEY_ID" ] || [ -z "$$AWS_SECRET_ACCESS_KEY" ]; then
             [ -f "$$S/unconfigured" ] || echo "[$$(date -Is)] WARN: BACKUP_S3_BUCKET / AWS keys unset — no off-site copy (local-only)"
             : > "$$S/unconfigured"
           else
             rm -f "$$S/unconfigured"
-            if aws s3 sync /backups "s3://$$BACKUP_S3_BUCKET/$$BACKUP_S3_PREFIX" --exclude "*" --include "aicos_prod_*.sql.gz" --only-show-errors; then
+            touch "$$S/uploaded"
+            FAILED=0; SENT=0
+            for F in $$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort); do
+              B=$$(basename "$$F")
+              grep -qxF "$$B" "$$S/uploaded" && continue
+              if aws s3 cp "$$F" "s3://$$BACKUP_S3_BUCKET/$$BACKUP_S3_PREFIX$$B" --only-show-errors; then
+                echo "$$B" >> "$$S/uploaded"
+                SENT=$$((SENT + 1))
+                echo "[$$(date -Is)] off-site copy done: $$B"
+              else
+                FAILED=1
+                break
+              fi
+            done
+            if [ "$$FAILED" -eq 0 ]; then
               date +%s > "$$S/last_ok"
               rm -f "$$S/fails"
-              echo "[$$(date -Is)] off-site sync done"
+              # Forget names of dumps the dump service has already removed locally.
+              ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sed "s|.*/||" > "$$S/present"
+              grep -xFf "$$S/present" "$$S/uploaded" > "$$S/uploaded.new" || true
+              mv "$$S/uploaded.new" "$$S/uploaded"
             else
               N=$$(( $$(cat "$$S/fails" 2>/dev/null || echo 0) + 1 ))
               echo "$$N" > "$$S/fails"
-              echo "[$$(date -Is)] ERROR: off-site sync failed ($$N in a row), local copies retained"
+              echo "[$$(date -Is)] ERROR: off-site copy failed ($$N cycles in a row), local copies retained"
               if [ "$$N" -eq 1 ] || [ $$((N % ALARM_EVERY)) -eq 0 ]; then
-                alarm "off-site backup sync failing: $$N consecutive failures"
+                alarm "off-site backup copy failing: $$N consecutive failed cycles"
               fi
             fi
           fi
@@ -482,7 +514,7 @@ services:
         done
       '
     healthcheck:
-      test: ["CMD-SHELL", "[ -f /tmp/offsite/unconfigured ] || [ $$(( $$(date +%s) - $$(cat /tmp/offsite/last_ok 2>/dev/null || echo 0) )) -lt 93600 ]"]
+      test: ["CMD-SHELL", "[ -f /state/unconfigured ] || { [ $$(( $$(date +%s) - $$(cat /state/last_ok 2>/dev/null || echo 0) )) -lt 93600 ] && touch -d '26 hours ago' /tmp/dumpref && for f in /backups/aicos_prod_*.sql.gz; do [ \"$$f\" -nt /tmp/dumpref ] && exit 0; done; exit 1; }"]
       interval: 5m
       timeout: 10s
       retries: 1
@@ -499,4 +531,5 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  postgres_backup_offsite_state:
   postgres_backup_data:
