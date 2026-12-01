@@ -279,6 +279,15 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -322,6 +331,49 @@ jobs:
           ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"
           NODE_ENV: "test"
         run: pnpm --filter @ai-company-os/api test:db
+
+      # BRA-174: the restricted runtime role `aicos_app` on the SAME PostgreSQL 16 image as
+      # production (pgvector/pgvector:pg16). Everything above ran as the schema owner, which is
+      # a superuser in this container, so row-level security never applied to the code under
+      # test. The steps below prove (1) the setup script is idempotent and its verify output
+      # matches the documented values, and (2) the API's real DB tests and the cross-tenant
+      # matrix pass when the code connects as `aicos_app`. The password is a CI-only constant
+      # for a throwaway service container (not a secret).
+      - name: Runtime role aicos_app - setup twice, verify (NOLOGIN), then LOGIN and verify
+        env:
+          OWNER_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci
+        run: |
+          set -euo pipefail
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql
+          psql "$OWNER_URL" -X -At -f packages/db/scripts/app-role-verify.sql > "$RUNNER_TEMP/verify-nologin.txt"
+          echo "--- verify (NOLOGIN) ---"; cat "$RUNNER_TEMP/verify-nologin.txt"
+          # The database-wide counters (tables_*, current_user_*) change with the schema and are not compared.
+          grep -Ev '^(tables_|current_user_is_superuser)' "$RUNNER_TEMP/verify-nologin.txt" \
+            | diff -u packages/db/scripts/app-role-verify.expected-nologin.txt -
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -c "ALTER ROLE aicos_app LOGIN PASSWORD 'aicos_app_ci'"
+          psql "$OWNER_URL" -X -At -f packages/db/scripts/app-role-verify.sql > "$RUNNER_TEMP/verify-login.txt"
+          grep -Ev '^(tables_|current_user_is_superuser)' "$RUNNER_TEMP/verify-login.txt" \
+            | diff -u <(sed 's/^app_role_login=false$/app_role_login=true/' packages/db/scripts/app-role-verify.expected-nologin.txt) -
+      - name: DB-backed tests as the restricted runtime role aicos_app
+        env:
+          TEST_DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
+          TEST_RUNTIME_DATABASE_URL: postgresql://aicos_app:aicos_app_ci@localhost:5432/aicos_ci?schema=public
+          DATABASE_URL: postgresql://aicos_app:aicos_app_ci@localhost:5432/aicos_ci?schema=public
+          REQUIRE_DB_TESTS: "1"
+          REQUIRE_APP_ROLE_TESTS: "1"
+          REDIS_URL: "redis://localhost:6379"
+          JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"
+          ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"
+          NODE_ENV: "test"
+        run: pnpm --filter @ai-company-os/api test:db
+      - name: Cross-tenant isolation matrix as the restricted runtime role aicos_app
+        env:
+          XTENANT_SEED_DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
+          XTENANT_DATABASE_URL: postgresql://aicos_app:aicos_app_ci@localhost:5432/aicos_ci?schema=public
+          REQUIRE_XTENANT_MATRIX: "1"
+          REDIS_URL: "redis://localhost:6379"
+        run: pnpm --filter @ai-company-os/api test:xtenant
 
   e2e:
     name: E2E (Playwright)

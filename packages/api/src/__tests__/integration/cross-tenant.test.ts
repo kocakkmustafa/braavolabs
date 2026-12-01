@@ -177,7 +177,10 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
   }
 
   beforeAll(async () => {
-    db = new PrismaClient({ datasources: { db: { url: PROBE_URL! } } });
+    // BRA-174: XTENANT_SEED_DATABASE_URL (schema owner) seeds the rows while the routers under
+    // test run on XTENANT_DATABASE_URL (the restricted role `aicos_app` in the CI step that
+    // proves the role switch). Unset: one connection for both, as before.
+    db = new PrismaClient({ datasources: { db: { url: process.env.XTENANT_SEED_DATABASE_URL ?? PROBE_URL! } } });
     await db.$connect();
     A = await seedTenant("alpha");
     B = await seedTenant("bravo");
