@@ -118,13 +118,13 @@ describe("openapi-draft.yaml ↔ zod sözleşmesi", () => {
     }
     expect(doc.paths["/runs"].get.responses["200"].content["application/json"].schema.$ref).toBe("#/components/schemas/RunsListResponse");
     const ok = doc.paths["/approvals"].get.responses["200"];
-    expect(Object.keys(ok.headers)).toEqual([NEXT_CURSOR_HEADER]);
+    expect(Object.keys(ok.headers)).toEqual([NEXT_CURSOR_HEADER, "X-Result-Truncated"]);
     expect(ok.content["application/json"].schema.oneOf).toHaveLength(2);
   });
 
   it("sözleşme sabitleri üretimle aynı: inbox kovaları ve CORS exposedHeaders", () => {
     expect([...INBOX_BUCKET_VALUES]).toEqual([...INBOX_BUCKETS]);
-    expect(readFileSync(join(__dirname, "../../lib/cors.ts"), "utf8")).toContain(`exposedHeaders: ["${NEXT_CURSOR_HEADER}"]`);
+    expect(readFileSync(join(__dirname, "../../lib/cors.ts"), "utf8")).toContain(`exposedHeaders: ["${NEXT_CURSOR_HEADER}", "X-Result-Truncated"]`);
   });
 });
 

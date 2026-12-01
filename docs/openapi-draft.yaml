@@ -37,7 +37,7 @@ paths:
     get:
       summary: Onay kuyruğu
       description: >
-        Parametresiz çağrı düz dizi döner ve sayfalama yoktur (sınırsız liste). Sözleşme notu: istemci sınırsız liste alabilir. `limit`/`cursor` verilirse gövde yine dizidir
+        Parametresiz çağrı düz dizi döner ve sayfalama yoktur; liste en çok 100 kayıtla sınırlıdır ve kesilirse `X-Result-Truncated: true` başlığı gelir (sınırsız liste yok). `limit`/`cursor` verilirse gövde yine dizidir
         ve sonraki imleç `X-Next-Cursor` başlığındadır. `groupBy=run` gövdeyi `{groups, nextCursor}` yapar.
       parameters:
         - name: status
@@ -60,6 +60,9 @@ paths:
             X-Next-Cursor:
               description: Yalnız sayfalı düz dizi yanıtında ve devamı varken.
               schema: { type: string }
+            X-Result-Truncated:
+              description: Yalnız parametresiz (sayfasız) çağrıda, 100 satır tavanı listeyi kestiğinde `true`.
+              schema: { type: string, enum: ["true"] }
           content:
             application/json:
               schema:
