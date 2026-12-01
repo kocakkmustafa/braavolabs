@@ -242,12 +242,17 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       expect(await owner.activityLog.count({ where: { tenantId: referrer, action: "growth.referral_converted", resourceId: ref!.id } })).toBe(1);
       expect(await owner.activityLog.count({ where: { tenantId: redeemer, action: "growth.referral_redeemed", resourceId: ref!.id } })).toBe(1);
     });
-    it("BRA-179: two concurrent redeems of one code reward exactly once", async () => {
+    it("BRA-179: two concurrent redeems of one code reward each tenant exactly once", async () => {
       const code = await newReferral();
-      const before = (await owner.usageMeter.findFirst({ where: { tenantId: referrer, metric: "bonus_runs" } }))?.value ?? 0;
-      const statuses = (await Promise.all([redeem(code), redeem(code)])).sort();
-      expect(statuses).toEqual([200, 400]);
-      expect((await owner.usageMeter.findFirst({ where: { tenantId: referrer, metric: "bonus_runs" } }))?.value).toBe(before + 5);
+      const meterOf = async (t: string) => (await owner.usageMeter.findFirst({ where: { tenantId: t, metric: "bonus_runs" } }))?.value ?? 0;
+      const [refBefore, redBefore] = [await meterOf(referrer), await meterOf(redeemer)];
+      // The loser either sees the code used (400) or finds the winner's half-finished claim and
+      // completes the idempotent second step (200); never a second reward.
+      const statuses = await Promise.all([redeem(code), redeem(code)]);
+      for (const s of statuses) expect([200, 400]).toContain(s);
+      expect(statuses).toContain(200);
+      expect(await meterOf(referrer)).toBe(refBefore + 5);
+      expect(await meterOf(redeemer)).toBe(redBefore + 5);
     });
     it("BRA-179: a half-finished redeem (referrer rewarded, redeemer not yet) is completed by redeeming again, without rewarding the referrer twice", async () => {
       const code = await newReferral();
