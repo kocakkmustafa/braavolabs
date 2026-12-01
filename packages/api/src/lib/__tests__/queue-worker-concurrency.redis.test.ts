@@ -41,7 +41,8 @@ describe.skipIf(!url)("run worker with real Redis", () => {
   }, 15000);
 
   it("default concurrency 1 serialises jobs", async () => {
-    const { createWorker, closeWorkers, resolveRunWorkerConcurrency } = await load();
+    const { createWorker, closeWorkers } = await load();
+    const { resolveRunWorkerConcurrency } = await import("../worker-config");
     const name = `t-ser-${Date.now()}`; const q = mk(name);
     let active = 0, peak = 0;
     createWorker(name, async () => { active++; peak = Math.max(peak, active); await sleep(300); active--; }, { concurrency: resolveRunWorkerConcurrency(undefined) });

@@ -11,9 +11,8 @@ import {
   scheduleQueue,
   createWorker,
   closeWorkers,
-  isWorkerEnabled,
-  resolveRunWorkerConcurrency,
 } from "../../lib/queue";
+import { isWorkerEnabled, resolveRunWorkerConcurrency } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";

@@ -28,17 +28,17 @@ beforeEach(() => { h.ctor.mockClear(); h.closeImpl = null; });
 
 describe("resolveRunWorkerConcurrency", () => {
   it("defaults to 1 when unset or blank", async () => {
-    const { resolveRunWorkerConcurrency } = await import("../queue");
+    const { resolveRunWorkerConcurrency } = await import("../worker-config");
     expect(resolveRunWorkerConcurrency(undefined)).toBe(1);
     expect(resolveRunWorkerConcurrency("")).toBe(1);
   });
   it("accepts integers 1..16", async () => {
-    const { resolveRunWorkerConcurrency } = await import("../queue");
+    const { resolveRunWorkerConcurrency } = await import("../worker-config");
     expect(resolveRunWorkerConcurrency("4")).toBe(4);
     expect(resolveRunWorkerConcurrency("16")).toBe(16);
   });
   it("falls back to 1 on junk or out-of-range values", async () => {
-    const { resolveRunWorkerConcurrency } = await import("../queue");
+    const { resolveRunWorkerConcurrency } = await import("../worker-config");
     for (const v of ["0", "-2", "17", "2.5", "abc", "NaN"]) {
       expect(resolveRunWorkerConcurrency(v)).toBe(1);
     }
@@ -47,7 +47,7 @@ describe("resolveRunWorkerConcurrency", () => {
 
 describe("isWorkerEnabled", () => {
   it("is true by default and false only for explicit off values", async () => {
-    const { isWorkerEnabled } = await import("../queue");
+    const { isWorkerEnabled } = await import("../worker-config");
     expect(isWorkerEnabled(undefined)).toBe(true);
     expect(isWorkerEnabled("true")).toBe(true);
     for (const v of ["false", "0", "OFF", " no "]) expect(isWorkerEnabled(v)).toBe(false);
