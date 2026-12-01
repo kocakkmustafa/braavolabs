@@ -16,9 +16,12 @@ name: Ops Read-Only Server Probe
 #   rls-readout   BRA-159. READ-ONLY database readout through the postgres
 #                 container (session default_transaction_read_only=on, 5 s
 #                 statement_timeout, fixed query list, no writes). The public
-#                 log gets ONLY fixed-label counts/booleans: owner role superuser
-#                 / bypassrls, app role exists / can login / superuser /
-#                 bypassrls, public table counts (total, owned by the connection
+#                 log gets ONLY fixed-label counts/booleans: whether the API
+#                 container connects as the probe role (api_db_user_matches_probe_role
+#                 true|false|unavailable; runtime_db_user unset|same|different|
+#                 unavailable; compared on the server, names never printed), probe
+#                 role superuser / bypassrls, app role exists / can login /
+#                 superuser / bypassrls, public table counts (total, owned by the connection
 #                 role, RLS enabled, RLS forced), NULL tenant counts for runs and
 #                 approvals, and migration checksum match / mismatch counts
 #                 (computed on the runner against the checked-out repo). No role
@@ -143,12 +146,41 @@ jobs:
           count="$(printf '%s\n' "$names" | grep -c . || true)"
           if test "$count" -gt 1; then echo "postgres container: ambiguous"; exit 0; fi
           if test "$count" -lt 1; then echo "postgres container: not found"; exit 0; fi
+          # Does the API container connect as the same role this probe uses? Only
+          # true|false|unavailable and unset|same|different leave the server; the
+          # role names and URLs are compared on the server and never printed.
+          api_names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$')"
+          api_count="$(printf '%s\n' "$api_names" | grep -c . || true)"
+          if test "$api_count" -eq 1; then
+            sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$api_names" 2>/dev/null | awk -v probe=aicos '
+              function dbuser(v,   u) {
+                if (!match(v, /^[a-z][a-z0-9+.-]*:\/\/[A-Za-z0-9._-]+(:[^@\/?#]*)?@/)) return ""
+                u = substr(v, RSTART, RLENGTH); sub(/^[^:]*:\/\//, "", u); sub(/[:@].*$/, "", u); return u
+              }
+              {
+                sub(/\r$/, ""); eq = index($0, "="); if (eq < 2) next
+                name = substr($0, 1, eq - 1); v = substr($0, eq + 1)
+                if (name == "DATABASE_URL") { has_db = 1; db_user = dbuser(v) }
+                else if (name == "RUNTIME_DATABASE_URL") { has_rt = 1; rt_empty = (v == ""); rt_user = dbuser(v) }
+              }
+              END {
+                if (NR == 0) { print "api_db_user_matches_probe_role=unavailable"; print "runtime_db_user=unavailable"; exit }
+                if (!has_db || db_user == "") print "api_db_user_matches_probe_role=unavailable"
+                else print "api_db_user_matches_probe_role=" (db_user == probe ? "true" : "false")
+                if (!has_rt || rt_empty) print "runtime_db_user=unset"
+                else if (rt_user == "") print "runtime_db_user=unavailable"
+                else print "runtime_db_user=" (rt_user == probe ? "same" : "different")
+              }'
+          else
+            echo "api_db_user_matches_probe_role=unavailable"
+            echo "runtime_db_user=unavailable"
+          fi
           sudo -n docker exec -i \
             -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000 -c idle_in_transaction_session_timeout=5000' \
             "$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>/dev/null <<'SQL'
           begin read only;
-          select 'owner_superuser=' || rolsuper::text from pg_roles where rolname = current_user;
-          select 'owner_bypassrls=' || rolbypassrls::text from pg_roles where rolname = current_user;
+          select 'probe_role_superuser=' || rolsuper::text from pg_roles where rolname = current_user;
+          select 'probe_role_bypassrls=' || rolbypassrls::text from pg_roles where rolname = current_user;
           select 'app_role_exists=' || (count(*) > 0)::text from pg_roles where rolname = 'aicos_app';
           select 'app_role_login=' || coalesce(bool_or(rolcanlogin), false)::text from pg_roles where rolname = 'aicos_app';
           select 'app_role_superuser=' || coalesce(bool_or(rolsuper), false)::text from pg_roles where rolname = 'aicos_app';
@@ -163,13 +195,18 @@ jobs:
           commit;
           SQL
           REMOTE_RLS
-            labels="owner_superuser owner_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
+            labels="api_db_user_matches_probe_role runtime_db_user probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
             : > "$probe_out"
             if grep -E -q '^postgres container: (ambiguous|not found)$' "$raw_out"; then
               grep -E '^postgres container: (ambiguous|not found)$' "$raw_out" >> "$probe_out"
             else
               for label in $labels; do
-                line="$(grep -E "^${label}=(true|false|[0-9]+)\$" "$raw_out" | head -1 || true)"
+                case "$label" in
+                  runtime_db_user) value_re='(unset|same|different|unavailable)' ;;
+                  api_db_user_matches_probe_role) value_re='(true|false|unavailable)' ;;
+                  *) value_re='(true|false|[0-9]+)' ;;
+                esac
+                line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
                 if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
               done
               mig_ok=0; mig_bad=0; mig_missing=0

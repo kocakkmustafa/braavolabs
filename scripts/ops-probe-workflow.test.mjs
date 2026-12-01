@@ -162,7 +162,7 @@ test("rls-readout SQL is a fixed read-only list: begin read only, selects, commi
 test("rls-readout never selects role names, table names or connection strings", () => {
   const all = rlsSql().join("\n");
   // Only label-prefixed aggregates/booleans, plus the migration list that stays in a private file.
-  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(owner_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|MIG\|)/);
+  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|MIG\|)/);
   assert.doesNotMatch(all, /rolname\s*\|\||relname\s*\|\||tablename|usename|current_user\s*\|\||inet_|pg_get_userbyid\(c\.relowner\)\s*\|\|/i);
 });
 
@@ -189,7 +189,7 @@ const sha = (s) => createHash("sha256").update(s).digest("hex");
 
 test("rls-readout public output is bound to fixed labels; hostile raw lines and names never appear", () => {
   const raw = [
-    "owner_superuser=false", "owner_bypassrls=secret_role_name", "app_role_exists=true", "app_role_login=true",
+    "probe_role_superuser=false", "probe_role_bypassrls=secret_role_name", "app_role_exists=true", "app_role_login=true",
     "tables_total=67", "tables_owned_by_connection_role=67", "tables_rls_enabled=60", "tables_rls_forced=0",
     "runs_null_tenant=3", "approvals_null_tenant=0", "postgres://u:pw@host/db", "rolname=aicos_app",
     `MIG|a_one|${sha("A")}`, `MIG|b_two|${"0".repeat(64)}`, `MIG|zzz_gone|${sha("Z")}`,
@@ -199,8 +199,8 @@ test("rls-readout public output is bound to fixed labels; hostile raw lines and 
   const lines = out.split("\n").filter(Boolean);
   for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|unavailable)$/, `unsafe line: ${l}`);
   const get = (k) => lines.find((l) => l.startsWith(`${k}=`));
-  assert.equal(get("owner_superuser"), "owner_superuser=false");
-  assert.equal(get("owner_bypassrls"), "owner_bypassrls=unavailable");
+  assert.equal(get("probe_role_superuser"), "probe_role_superuser=false");
+  assert.equal(get("probe_role_bypassrls"), "probe_role_bypassrls=unavailable");
   assert.equal(get("app_role_superuser"), "app_role_superuser=unavailable");
   assert.equal(get("migration_checksum_match"), "migration_checksum_match=1");
   assert.equal(get("migration_checksum_mismatch"), "migration_checksum_mismatch=1");
@@ -248,16 +248,16 @@ test("rls-readout heredoc terminators sit at column 0 after YAML dedent", () => 
 });
 
 test("rls-readout filter: no migration rows is 'unavailable', not 'nothing applied'; strict hex/name; duplicates ok", () => {
-  const empty = runRlsFilter("owner_superuser=false\n", { a_one: "A" });
+  const empty = runRlsFilter("probe_role_superuser=false\n", { a_one: "A" });
   for (const k of ["match", "mismatch", "applied_not_in_repo", "repo_not_applied"]) {
     assert.match(empty, new RegExp(`^migration_${k === "match" || k === "mismatch" ? "checksum_" : ""}${k}=unavailable$`, "m"));
   }
   const raw = [
     `MIG|a_one|${sha("A").toUpperCase()}`, `MIG|a_one|${sha("A").slice(0, 63)}`, `MIG|a_one|${sha("A")}0`, `MIG|a-one|${sha("A")}`,
-    `MIG|a_one|${sha("A")}`, `MIG|a_one|${sha("A")}`, "owner_superuser=true", "owner_superuser=false",
+    `MIG|a_one|${sha("A")}`, `MIG|a_one|${sha("A")}`, "probe_role_superuser=true", "probe_role_superuser=false",
   ].join("\n") + "\n";
   const out = runRlsFilter(raw, { a_one: "A", b_two: "B" });
-  assert.match(out, /^owner_superuser=true$/m); // first line of a label wins
+  assert.match(out, /^probe_role_superuser=true$/m); // first line of a label wins
   assert.match(out, /^migration_checksum_match=2$/m); // only the two exact lowercase-hex rows
   assert.doesNotMatch(out, /=-/);
   // The clamp really runs: one repo directory, two identical applied rows => 1+1 > 1, clamped to 0.
@@ -269,4 +269,52 @@ test("rls-readout filter: no migration rows is 'unavailable', not 'nothing appli
   assert.match(paths, /^migration_checksum_mismatch=1$/m);
   assert.match(paths, /^migration_applied_not_in_repo=1$/m);
   assert.match(paths, /^migration_checksum_match=0$/m);
+});
+
+// ---- API role vs probe role (server-side comparison) ----
+function runApiRoleAwk(input) {
+  const m = workflow.match(/awk -v probe=aicos '([\s\S]*?)'\n\s+else\n\s+echo "api_db_user_matches_probe_role=unavailable"/);
+  assert.ok(m, "api role awk present");
+  const r = spawnSync("awk", ["-v", "probe=aicos", m[1]], { input, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+const ROLE_LINE = /^(api_db_user_matches_probe_role=(true|false|unavailable)|runtime_db_user=(unset|same|different|unavailable))$/;
+
+test("api role comparison: default compose shape (owner role) matches, no runtime override", () => {
+  const out = runApiRoleAwk("DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod?schema=public\nNODE_ENV=production\n");
+  assert.equal(out, "api_db_user_matches_probe_role=true\nruntime_db_user=unset\n");
+});
+
+test("api role comparison: runtime override with a different role", () => {
+  const url = "postgresql://aicos_app:PW@postgres:5432/aicos_prod";
+  const out = runApiRoleAwk(`DATABASE_URL=${url}\nRUNTIME_DATABASE_URL=${url}\n`);
+  assert.equal(out, "api_db_user_matches_probe_role=false\nruntime_db_user=different\n");
+});
+
+test("api role comparison: runtime override naming the probe role is 'same'; empty override is unset", () => {
+  const url = "postgresql://aicos:PW@postgres:5432/aicos_prod";
+  assert.equal(runApiRoleAwk(`DATABASE_URL=${url}\nRUNTIME_DATABASE_URL=${url}\n`), "api_db_user_matches_probe_role=true\nruntime_db_user=same\n");
+  assert.equal(runApiRoleAwk(`DATABASE_URL=${url}\nRUNTIME_DATABASE_URL=\n`), "api_db_user_matches_probe_role=true\nruntime_db_user=unset\n");
+});
+
+test("api role comparison: unparsable or missing values are unavailable; nothing but the fixed words ever prints", () => {
+  assert.equal(runApiRoleAwk(""), "api_db_user_matches_probe_role=unavailable\nruntime_db_user=unavailable\n");
+  assert.equal(runApiRoleAwk("NODE_ENV=production\n"), "api_db_user_matches_probe_role=unavailable\nruntime_db_user=unset\n");
+  const hostile = [
+    "DATABASE_URL=host=db password=PW user=aicos", "RUNTIME_DATABASE_URL=postgres://dbhost:5432/x",
+    "DATABASE_URL=postgres://u:p@h\nDATABASE_URL=:pw@h", "XDATABASE_URL=postgres://aicos:pw@h/x", "-----BEGIN PRIVATE KEY-----",
+  ].join("\n") + "\n";
+  const out = runApiRoleAwk(hostile);
+  for (const l of out.split("\n").filter(Boolean)) assert.match(l, ROLE_LINE, `unsafe line: ${l}`);
+  for (const bad of ["PW", "pw", "dbhost", "aicos", "PRIVATE"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+test("api role lines pass the runner filter only with their own fixed words", () => {
+  const ok = runRlsFilter("api_db_user_matches_probe_role=true\nruntime_db_user=different\n", {});
+  assert.match(ok, /^api_db_user_matches_probe_role=true$/m);
+  assert.match(ok, /^runtime_db_user=different$/m);
+  const bad = runRlsFilter("api_db_user_matches_probe_role=same\nruntime_db_user=true\n", {});
+  assert.match(bad, /^api_db_user_matches_probe_role=unavailable$/m);
+  assert.match(bad, /^runtime_db_user=unavailable$/m);
 });
