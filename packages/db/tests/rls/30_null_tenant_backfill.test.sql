@@ -1,4 +1,4 @@
--- BRA-112 · the NULL tenant_id backfill (scripts/rls-backfill-null-tenant.sql)
+-- The NULL tenant_id backfill (scripts/rls-backfill-null-tenant.sql)
 -- fills runs and approvals from the pipeline → company chain, is idempotent,
 -- touches nothing else, and keeps the tenants isolated afterwards.
 \set ON_ERROR_STOP on

@@ -8,14 +8,25 @@
 --   * if the runtime connection is a superuser (or BYPASSRLS), FORCE has no
 --     effect, because superusers always bypass RLS;
 --   * if the runtime connection is a NON-superuser that OWNS the tables, it
---     bypassed RLS until now and is filtered from the moment this runs, switch
---     or not. That is the intended end state, but it must be a deliberate step:
+--     bypassed RLS until now; from the moment this runs, a query of it that has a
+--     tenant bound is narrowed to that tenant, switch or not. That is the intended end state, but it must be a deliberate step:
 --     check `select rolsuper, rolbypassrls from pg_roles where rolname =
 --     current_user` for the runtime connection first (packages/db/docs/rls-phase2.md).
 -- A role that does not own the tables (e.g. `aicos_app`) was always filtered.
 --
+-- What FORCE does NOT do: a table owner with no tenant bound is still admitted
+-- while the fail-closed switch is off (`rls_open()`), exactly like any other role.
+-- Backups: `pg_dump` runs with row_security off, and for a FORCEd table that makes
+-- a non-superuser owner fail with an error instead of dumping everything. Take
+-- backups with a superuser or a BYPASSRLS role (check before this runs; BRA-007).
+--
+-- Locking: ALTER TABLE ... FORCE takes ACCESS EXCLUSIVE on each table inside this
+-- one transaction. `lock_timeout` makes it fail fast; run in a low-traffic window.
+
 -- Rollback: `ALTER TABLE <t> NO FORCE ROW LEVEL SECURITY;` for the same tables
 -- (packages/db/docs/rls-phase2-rollback.sql, section 1). No data is touched.
+
+SET lock_timeout = '10s';
 
 ALTER TABLE ab_test_metrics FORCE ROW LEVEL SECURITY;
 ALTER TABLE ab_test_variants FORCE ROW LEVEL SECURITY;
@@ -69,3 +80,5 @@ ALTER TABLE voice_agents FORCE ROW LEVEL SECURITY;
 ALTER TABLE voice_calls FORCE ROW LEVEL SECURITY;
 ALTER TABLE web_research_sessions FORCE ROW LEVEL SECURITY;
 ALTER TABLE web_research_sources FORCE ROW LEVEL SECURITY;
+
+RESET lock_timeout;

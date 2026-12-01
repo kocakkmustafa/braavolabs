@@ -1,9 +1,10 @@
 # Row-level security, phase 2
 
-The tenant policies used to admit any query that had no tenant bound
-(`current_tenant_id() IS NULL OR …`). Phase 2 adds a switch so the database can
-refuse such queries, **without changing behaviour until the switch is turned
-on**, and pins the isolation guarantees with pgTAP.
+A tenant policy admits a query that has no tenant bound only while the
+fail-closed switch is off. When the switch is on, such a query sees nothing and
+cannot write, unless it declares system scope. Turning it on is a separate,
+approved step; until then behaviour is unchanged. The isolation guarantees are
+pinned with pgTAP.
 
 ## The two migrations
 
@@ -13,15 +14,17 @@ on**, and pins the isolation guarantees with pgTAP.
 |---|---|
 | `rls_open()` | Replaces the hard-wired `IS NULL` escape in every tenant policy. True when `app.system_scope = 'on'`, or when no tenant is bound **and** the switch is off. |
 | Switch `app.rls_fail_closed` | Not set by the migration. Absent or `off` = behaviour identical to before. `on` = a query with neither a tenant nor system scope sees nothing and cannot write. |
-| `app.system_scope` | A per-transaction GUC a system-scoped path sets on its connection. Nothing sets it yet: the connection layer change that does is a separate piece of work and a precondition for turning the switch on. |
+| `app.system_scope` | A per-transaction GUC a system-scoped path sets on its connection. Declaring it from the connection layer is a precondition for turning the switch on (tracked separately). |
 | `email_suppressions` | Gets the tenant policy. |
 | Role `aicos_app` | `NOLOGIN NOSUPERUSER NOBYPASSRLS` with DML grants; the operator adds `LOGIN` and a password out of band. |
 
 `rls_force` — **not** behaviour-neutral in one case. `FORCE ROW LEVEL SECURITY`
 on every tenant table makes a non-superuser table owner subject to the
 policies. If the runtime connection is a superuser or BYPASSRLS it changes
-nothing; if it is a non-superuser that owns the tables, it is filtered from the
-moment the migration runs, switch or not. Check the runtime role first:
+nothing; if it is a non-superuser that owns the tables, a query of it with a tenant
+bound is narrowed to that tenant from the moment the migration runs, switch or
+not (with no tenant bound and the switch off it is still admitted, as for any
+role). Check the runtime role first:
 
 ```sql
 SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;
@@ -40,12 +43,18 @@ ALTER DATABASE <db> SET app.rls_fail_closed = 'on';     -- new connections
 ALTER DATABASE <db> RESET app.rls_fail_closed;          -- rollback
 ```
 
+`on`, `true` and `1` (any case) turn it on; anything else is off. Verify on a
+new connection: `SELECT rls_fail_closed();`.
+
 Both apply to **new** connections only; pooled connections keep the old value
 until the pool is recycled, so restart the API after either command.
 
 Before turning it on, every system-scoped path must declare `app.system_scope`
 and every code path that queries without a tenant context must run inside the
 tenant layer. Rollback of the migrations: `docs/rls-phase2-rollback.sql`.
+
+Backups: `pg_dump` (row_security off) fails on a FORCEd table when run by a
+non-superuser owner; take backups with a superuser or BYPASSRLS role.
 
 Migrations or scripts that write as a non-superuser owner while the switch is on
 (and FORCE is applied) need `SET LOCAL app.system_scope = 'on'`.
@@ -74,5 +83,8 @@ schema `tap`; every test runs in a rolled-back transaction.
 - `10_isolation`: every policy shape × tenant A / B / none / system scope ×
   legacy / fail-closed; read, update, delete and insert (WITH CHECK); truth table
   of `rls_open()`.
+- `40_force_owner`: a non-superuser table owner is filtered with FORCE and
+  bypasses without it; the backfill runs as that owner with the switch on; the
+  switch accepts `on` / `true` / `1`.
 - `30_null_tenant_backfill`: the backfill fills both tables, is idempotent, and
   isolation still holds afterwards.

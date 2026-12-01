@@ -26,10 +26,22 @@
 --      20261121100000) gets the same policy.
 --   4. Role `aicos_app` (NOLOGIN, NOSUPERUSER, NOBYPASSRLS) with DML grants.
 --      The operator gives it LOGIN and a password out of band (secret).
+--      If the role was already created by hand, it is kept as it is (attributes
+--      untouched) but the GRANTs below still widen it to DML on every table in
+--      `public`, and `ALTER DEFAULT PRIVILEGES` applies to objects created later
+--      by the role that runs this migration only (add `FOR ROLE <owner>` for a
+--      different owner).
+--
+-- Locking: every tenant policy is rewritten in this one migration (one
+-- transaction), so each table's lock is held until the end. `lock_timeout` below
+-- makes it fail fast instead of queueing behind a long query; run it in a
+-- low-traffic window and re-run if it times out (nothing is half-applied).
 --
 -- Rollback: packages/db/docs/rls-phase2-rollback.sql restores the exact
 -- previous policies and drops the helpers. The data is untouched either way.
 
+
+SET lock_timeout = '10s';
 
 -- ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -38,7 +50,7 @@ CREATE OR REPLACE FUNCTION app_system_scope() RETURNS BOOLEAN LANGUAGE sql STABL
 $$;
 
 CREATE OR REPLACE FUNCTION rls_fail_closed() RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
-  SELECT COALESCE(current_setting('app.rls_fail_closed', true), '') = 'on';
+  SELECT lower(COALESCE(current_setting('app.rls_fail_closed', true), '')) IN ('on', 'true', '1');
 $$;
 
 CREATE OR REPLACE FUNCTION rls_open() RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
@@ -233,3 +245,4 @@ ALTER POLICY tenant_rls ON web_research_sessions
 ALTER POLICY tenant_rls ON web_research_sources
   USING ((rls_open() OR (EXISTS ( SELECT 1 FROM web_research_sessions s WHERE ((s.id = web_research_sources.session_id) AND (s.tenant_id = current_tenant_id()))))));
 
+RESET lock_timeout;

@@ -28,9 +28,8 @@ SELECT 'rls-ag-' || s, 'rls-co-' || s, 'Agent ' || s, 'worker', 'x', now() FROM 
 INSERT INTO pipelines (id, company_id, name, updated_at)
 SELECT 'rls-pl-' || s, 'rls-co-' || s, 'Pipeline ' || s, now() FROM (VALUES ('a'), ('b')) v(s);
 
--- tenant_id on runs / approvals is left NULL on purpose: that is the production
--- shape, and the policies must isolate such rows through the pipeline → company
--- chain.
+-- tenant_id on runs / approvals is left NULL on purpose: the column is nullable,
+-- and the policies must isolate such rows through the pipeline → company chain.
 INSERT INTO runs (id, pipeline_id, updated_at)
 SELECT 'rls-ru-' || s, 'rls-pl-' || s, now() FROM (VALUES ('a'), ('b')) v(s);
 

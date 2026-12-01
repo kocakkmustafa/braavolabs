@@ -1,7 +1,7 @@
 -- NULL tenant_id backfill for runs and approvals (plan: docs/rls-phase2.md).
 --
 -- NOT part of any Prisma migration and NOT run by CI against production. A live
--- run needs Orchestration's approval (it writes to production rows; it deletes
+-- run needs explicit approval (it writes to production rows; it deletes
 -- nothing and rewrites nothing that already has a value). Idempotent: a second
 -- run updates 0 rows. Run it in ONE transaction:
 --
