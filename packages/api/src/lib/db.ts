@@ -47,6 +47,20 @@ const TX_OPTIONS = { timeout: env.DB_TX_TIMEOUT_MS, maxWait: env.DB_TX_MAXWAIT_M
  * restores the old behavior without a rollback.
  */
 
+/**
+ * BRA-112 (RLS Phase 2). True when this call runs on a path that declared
+ * itself system-scoped (`runWithoutTenant`) AND the deployment has switched on
+ * RLS_BIND_SYSTEM_SCOPE. Then the connection also carries `app.system_scope =
+ * 'on'` (per transaction, like app.tenant_id), which the policies' `rls_open()`
+ * accepts even when the database-side switch `app.rls_fail_closed` is on. An
+ * UNMARKED path never gets it: it stays shut once the database is fail-closed.
+ * Off by default, so merging this changes no query; turn it on BEFORE the
+ * database flip (see packages/db/docs/rls-phase2.md).
+ */
+function bindsSystemScope(): boolean {
+  return env.RLS_BIND_SYSTEM_SCOPE === true && currentTenantContext()?.kind === "system";
+}
+
 const globalForPrisma = globalThis as unknown as { basePrisma?: PrismaClient };
 
 /**
@@ -81,7 +95,20 @@ export const prisma = base.$extends({
           model: model as string,
           operation: operation as string,
         });
-        if (binding.mode === "passthrough") return query(args);
+        if (binding.mode === "passthrough" && !bindsSystemScope()) return query(args);
+        // Prisma reports `model` in PascalCase ("Company", "UserAIConfig"); the
+        // client delegate is camelCase ("company", "userAIConfig").
+        const delegateName = (model as string).charAt(0).toLowerCase() + (model as string).slice(1);
+        if (binding.mode === "passthrough") {
+          // BRA-112: an explicitly system-scoped path (runWithoutTenant) declares
+          // `app.system_scope` on the same connection, so the policies still let
+          // it through once the database-side fail-closed switch is on.
+          return base.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT set_config('app.system_scope', 'on', true)`;
+            const delegate = (tx as Record<string, any>)[delegateName];
+            return delegate[operation as string](args);
+          }, TX_OPTIONS);
+        }
         const tenantId = binding.tenantId;
         // Bind the tenant on the SAME connection as the query. An interactive
         // transaction pins one connection; we set_config on it, then RE-DISPATCH
@@ -90,9 +117,6 @@ export const prisma = base.$extends({
         // executes on the client's own pooled connection, not the transaction's,
         // so the variable never reaches it (verified against real Postgres:
         // it silently failed open). Re-dispatching on `tx` is what actually binds.
-        // Prisma reports `model` in PascalCase ("Company", "UserAIConfig"); the
-        // client delegate is camelCase ("company", "userAIConfig").
-        const delegateName = (model as string).charAt(0).toLowerCase() + (model as string).slice(1);
         return base.$transaction(async (tx) => {
           await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
           // `tx` is an un-extended client → this does not re-enter the extension.
@@ -134,6 +158,8 @@ export function tenantTx<T>(
   return base.$transaction(async (tx) => {
     if (binding.mode === "bind") {
       await tx.$executeRaw`SELECT set_config('app.tenant_id', ${binding.tenantId}, true)`;
+    } else if (bindsSystemScope()) {
+      await tx.$executeRaw`SELECT set_config('app.system_scope', 'on', true)`;
     }
     return fn(tx);
     // Caller options win, but default to the generous RLS budget (not Prisma's
