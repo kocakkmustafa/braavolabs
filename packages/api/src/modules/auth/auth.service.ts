@@ -649,10 +649,26 @@ function unverifiedAccountResetData(user: { emailVerifiedAt?: Date | null }) {
     : { passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null };
 }
 
-/** Cut off sessions that predate an ownership-proving link (best effort, like password reset). */
+/**
+ * Push ownership of an account nobody has proven they own: the notification
+ * sessions and registered devices must not keep receiving that account's
+ * approval/risk notifications after the proven owner takes it over. Device rows
+ * cascade from their session; the second delete covers legacy rows that never
+ * had one. Failures propagate, so a refused cleanup aborts the sign-in.
+ */
+async function purgePushStateOfUnverifiedAccount(user: { id: string; emailVerifiedAt?: Date | null }) {
+  if (user.emailVerifiedAt) return;
+  await prisma.pushSession.deleteMany({ where: { userId: user.id } });
+  await prisma.device.deleteMany({ where: { userId: user.id } });
+}
+
+/** Cut off sessions that predate an ownership-proving link (refresh revocation is best effort, like password reset). */
 async function revokeSessionsAfterUnverifiedLink(user: { id: string; emailVerifiedAt?: Date | null }) {
   if (user.emailVerifiedAt) return;
   await revokeAllRefreshTokens(user.id);
+  // Again after the link: a password sign-in that raced the first purge could
+  // have created a fresh session; the password no longer works from here on.
+  await purgePushStateOfUnverifiedAccount(user);
 }
 
 /** Resolve a verified Google token by its stable subject before any email link. */
@@ -691,8 +707,10 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
     }
     if (!user.googleId) {
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
+      await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
-        where: { id: user.id, email, googleId: null },
+        // The verification state we decided on must still hold at write time.
+        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
         data: {
           googleId,
           avatarUrl: payload.picture ?? user.avatarUrl,
@@ -1031,8 +1049,10 @@ async function resolveVerifiedProviderIdentity(
     }
     if (!user[idField]) {
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
+      await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
-        where: { id: user.id, email, [idField]: null },
+        // The verification state we decided on must still hold at write time.
+        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
         data: {
           [idField]: providerUserId,
           avatarUrl: avatarUrl ?? user.avatarUrl,

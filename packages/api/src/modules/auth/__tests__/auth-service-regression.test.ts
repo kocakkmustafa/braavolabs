@@ -25,6 +25,8 @@ const db = vi.hoisted(() => ({
   user: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
   tenant: { create: vi.fn() },
   activityLog: { create: vi.fn() },
+  pushSession: { deleteMany: vi.fn() },
+  device: { deleteMany: vi.fn() },
 }));
 const redisMock = vi.hoisted(() => ({
   get: vi.fn(), del: vi.fn(), set: vi.fn(), call: vi.fn(), scan: vi.fn(), pipeline: vi.fn(),
@@ -439,7 +441,7 @@ describe.each([
     expect((users[0] as any)[field]).toBe(subject);
     expect(users[0].emailVerifiedAt).toBeInstanceOf(Date);
     expect(db.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "user-a", email: "owner@gmail.com", [field]: null },
+      where: { id: "user-a", email: "owner@gmail.com", [field]: null, emailVerifiedAt: null },
     }));
   });
 
@@ -697,6 +699,51 @@ describe.each([
     // Other accounts are untouched.
     expect(users[1].passwordHash).toBe("old-password-hash");
     expect(users[1].resetTokenHash).toBe(resetHash);
+  });
+
+  it("removes push sessions and devices of the unproven account before and after the link", async () => {
+    users = [makeUser({ passwordHash: "chosen-at-registration" })];
+    profile("owner@gmail.com");
+
+    await signIn();
+
+    for (const del of [db.pushSession.deleteMany, db.device.deleteMany]) {
+      expect(del).toHaveBeenCalledWith({ where: { userId: "user-a" } });
+      expect(del.mock.calls.length).toBe(2);
+    }
+    // First purge happens before the link is written, the second after it.
+    const link = db.user.updateMany.mock.invocationCallOrder[0]!;
+    const sessionPurges = db.pushSession.deleteMany.mock.invocationCallOrder;
+    expect(sessionPurges[0]!).toBeLessThan(link);
+    expect(sessionPurges[1]!).toBeGreaterThan(link);
+  });
+
+  it("does not touch push state of an account whose email was already verified", async () => {
+    users = [makeUser({ emailVerifiedAt: new Date() })];
+    profile("owner@gmail.com");
+
+    await signIn();
+
+    expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
+    expect(db.device.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("does not link or take over when the email became verified between read and write", async () => {
+    users = [makeUser({ passwordHash: "owner-password-hash" })];
+    profile("owner@gmail.com");
+    // The account gets verified (by its real owner) after it was read by the link flow.
+    const realUpdateMany = db.user.updateMany.getMockImplementation()!;
+    db.user.updateMany.mockImplementationOnce(async (args: any) => {
+      users[0].emailVerifiedAt = new Date();
+      return realUpdateMany(args);
+    });
+
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 401 });
+
+    expect(users[0].passwordHash).toBe("owner-password-hash");
+    expect(users[0].googleId).toBeNull();
+    expect((users[0] as any).appleId).toBeNull();
+    expect((users[0] as any).githubId).toBeNull();
   });
 
   it("keeps the password and sessions of an account whose email was already verified", async () => {
