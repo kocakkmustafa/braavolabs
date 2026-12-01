@@ -23,13 +23,23 @@ import { randomUUID } from "node:crypto";
 
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL;
 
+/**
+ * BRA-174: connection string of the RESTRICTED runtime role (`aicos_app`: no
+ * superuser, no BYPASSRLS, owns nothing). When set, production code under test
+ * (it reads DATABASE_URL at import) runs as that role, while seeding and
+ * assertions keep using TEST_DATABASE_URL (the schema owner). Unset: the
+ * historical single-user behaviour.
+ */
+export const TEST_RUNTIME_DB_URL = process.env.TEST_RUNTIME_DATABASE_URL;
+export const hasRuntimeRoleDb = Boolean(TEST_DB_URL && TEST_RUNTIME_DB_URL);
+
 /** `describe` when a test database is configured, `describe.skip` otherwise. */
 export const hasTestDb = Boolean(TEST_DB_URL);
 
 /** Real routers/`env.ts` read DATABASE_URL at import; only point it at the test DB when one is configured. */
 export function bindEnvToTestDb(): void {
   if (!TEST_DB_URL) return;
-  process.env.DATABASE_URL = TEST_DB_URL;
+  process.env.DATABASE_URL = TEST_RUNTIME_DB_URL ?? TEST_DB_URL;
   process.env.JWT_SECRET ??= "db-test-secret-at-least-32-chars-long-xxxx";
   process.env.ENCRYPTION_KEY ??= "0".repeat(32);
   process.env.NODE_ENV = "test";
