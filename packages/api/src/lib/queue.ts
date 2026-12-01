@@ -1,6 +1,7 @@
 import { Queue, Worker, type Job, type WorkerOptions } from "bullmq";
 import { redis } from "./redis";
 import { logger } from "./logger";
+import { captureException } from "./sentry";
 import { runWithoutTenant } from "./tenant-context";
 
 // Cast to any to avoid ioredis version mismatch between bullmq's peer dep and direct dep
@@ -82,6 +83,16 @@ export function createWorker<T>(
 
   worker.on("failed", (job, err) => {
     logger.error({ jobId: job?.id, queue: queueName, error: err.message }, "Job failed");
+    // Failed jobs were log-only; ship them to Sentry too. Context is ids and
+    // counters only: job.data is deliberately NOT attached (may hold payloads).
+    // No-op when Sentry is not initialized.
+    captureException(err, {
+      queue: queueName,
+      jobId: job?.id,
+      jobName: job?.name,
+      attemptsMade: job?.attemptsMade,
+      source: "bullmq-failed",
+    });
   });
 
   return worker;
