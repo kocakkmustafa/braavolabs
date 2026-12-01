@@ -285,6 +285,46 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       expect(row?.ratingCount).toBe(2);
       expect(row?.ratingAvg).toBeCloseTo(3.5, 6);
     });
+    it("BRA-180: the catalog row is read under a lock: a rating that starts while another rating is being recorded sees the committed result", async () => {
+      // Deterministic proof of FOR UPDATE (a plain race can pass without it): the owner holds the
+      // catalog row and, before committing, records another tenant's rating 5 (avg 5, count 1). The
+      // rater starts meanwhile. With a locked read it waits and then computes (5 + 1) / 2 = 3 over 2;
+      // with a plain read it would use the stale 0/0 and write 1 over 1.
+      const t = await owner.companyTemplate.create({
+        data: { slug: `approle-${randomUUID().slice(0, 8)}`, name: "approle", vendor: "t", description: "d", snapshot: {} },
+      });
+      templates.push(t.id);
+      await owner.templateInstall.createMany({ data: [{ templateId: t.id, tenantId: referrer }, { templateId: t.id, tenantId: redeemer }] });
+      const { rateTemplate } = await import("../../modules/templates/templates.service");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      let locked!: () => void;
+      const lockTaken = new Promise<void>((r) => { locked = r; });
+      const holder = owner.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM company_templates WHERE id = ${t.id} FOR UPDATE`;
+        locked();
+        await new Promise((r) => setTimeout(r, 700));
+        await tx.templateRating.create({ data: { templateId: t.id, tenantId: redeemer, rating: 5 } });
+        await tx.companyTemplate.update({ where: { id: t.id }, data: { ratingAvg: 5, ratingCount: 1 } });
+      });
+      await lockTaken;
+      await runWithTenant(referrer, () => rateTemplate(t.id, referrer, 1));
+      await holder;
+      const row = await owner.companyTemplate.findUnique({ where: { id: t.id } });
+      expect({ avg: row?.ratingAvg, count: row?.ratingCount }).toEqual({ avg: 3, count: 2 });
+    });
+    it("BRA-180: a catalog counter that drifted to 0 while the rater's own rating exists does not go negative", async () => {
+      const t = await owner.companyTemplate.create({
+        data: { slug: `approle-${randomUUID().slice(0, 8)}`, name: "approle", vendor: "t", description: "d", snapshot: {} },
+      });
+      templates.push(t.id);
+      await owner.templateInstall.createMany({ data: [{ templateId: t.id, tenantId: referrer }] });
+      await owner.templateRating.create({ data: { templateId: t.id, tenantId: referrer, rating: 5 } }); // counters stay 0/0 (drift)
+      const { rateTemplate } = await import("../../modules/templates/templates.service");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      await runWithTenant(referrer, () => rateTemplate(t.id, referrer, 4));
+      const row = await owner.companyTemplate.findUnique({ where: { id: t.id } });
+      expect({ avg: row?.ratingAvg, count: row?.ratingCount }).toEqual({ avg: 4, count: 1 });
+    });
   });
 });
 

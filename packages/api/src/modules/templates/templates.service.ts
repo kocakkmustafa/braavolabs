@@ -311,11 +311,13 @@ export async function rateTemplate(
       update: { rating, review },
     });
     const oldCount = Math.max(0, Number(row.count));
-    const oldTotal = Math.round(Number(row.avg) * oldCount);
-    // (A catalog count that drifted to 0 while a rating exists counts the row again rather than dividing by 0.)
-    const newCount = previous && oldCount > 0 ? oldCount : oldCount + 1;
+    // A catalog count that drifted to 0 while this tenant's rating exists is treated as "that rating
+    // is the only one": the previous rating becomes the whole total and nothing is subtracted twice.
+    const drifted = previous !== null && oldCount === 0;
+    const oldTotal = drifted ? (previous?.rating ?? 0) : Math.round(Number(row.avg) * oldCount);
+    const newCount = previous && !drifted ? oldCount : oldCount + 1;
     const newTotal = oldTotal - (previous?.rating ?? 0) + rating;
-    const newAvg = newCount === 0 ? 0 : Math.min(5, Math.max(1, newTotal / newCount));
+    const newAvg = Math.min(5, Math.max(1, newTotal / newCount)); // newCount >= 1 here
     await tx.companyTemplate.update({
       where: { id: templateId },
       data: { ratingAvg: newAvg, ratingCount: newCount },
