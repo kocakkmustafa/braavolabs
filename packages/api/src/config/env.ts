@@ -249,6 +249,11 @@ const envShape = z.object({
   VOICE_CALL_WINDOW: z.string().optional(),
   // BRA-P1-03c: deploy / merge agent tools. OFF unless "true" (founder approval required).
   DEPLOY_MERGE_TOOLS_ENABLED: z.string().optional(),
+  // BRA-093: external-automation adapters (n8n / Make / generic) accept https:// only. LOCAL DEVELOPMENT escape
+  // hatch: the literal "true" also allows http:// to a LOOPBACK host (localhost, 127.0.0.1, [::1]). Never set in
+  // production; unset = off. modules/external/adapters/types.ts reads process.env at call time; this entry only
+  // documents and shape-checks the name.
+  EXTERNAL_ALLOW_INSECURE_HTTP: z.string().optional(),
   // Vapi voice webhook HMAC secret — used to verify inbound Vapi callbacks.
   VAPI_WEBHOOK_SECRET: z.string().optional(),
   // ── Air-gap / offline mode ──
