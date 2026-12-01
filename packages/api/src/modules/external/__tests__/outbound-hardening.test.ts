@@ -99,13 +99,13 @@ describe("external adapters refuse internal destinations", () => {
 });
 
 describe("external adapters validate again at request time", () => {
-  it("refuses when DNS now answers with a metadata address (rebinding)", async () => {
+  it("refuses when DNS now answers with a special-purpose address (DNS answer change)", async () => {
     // First answer passes the early check; the answer used for the socket is internal.
     dns.lookup
       .mockResolvedValueOnce(PUBLIC)
       .mockResolvedValueOnce([{ address: "169.254.169.254", family: 4 }]);
     await expect(n8nAdapter.fetchExecutions(cfg("https://n8n.example.com"))).rejects.toThrow(
-      /metadata/i,
+      /refusing to call/i,
     );
     expect(https.request).not.toHaveBeenCalled();
   });

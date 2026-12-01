@@ -156,7 +156,7 @@ describe("discovery fetch", () => {
     expect(db.update).not.toHaveBeenCalled();
   });
 
-  it("refuses a discovery host that now resolves to an internal address (rebinding)", async () => {
+  it("refuses a discovery host that now resolves to an internal address (DNS answer change)", async () => {
     db.find.mockResolvedValue(staleConnection());
     dns.lookup.mockReset();
     dns.lookup.mockResolvedValue([{ address: "127.0.0.1", family: 4 }]);
@@ -206,7 +206,7 @@ describe("token exchange re-validates the stored endpoint", () => {
     expect(seen).toHaveLength(1);
   });
 
-  it("refuses when the token host now resolves to an internal address (rebinding)", async () => {
+  it("refuses when the token host now resolves to an internal address (DNS answer change)", async () => {
     db.find.mockResolvedValue(fresh(`${ISSUER}/token`));
     dns.lookup.mockReset();
     dns.lookup.mockResolvedValue([{ address: "10.0.0.7", family: 4 }]);

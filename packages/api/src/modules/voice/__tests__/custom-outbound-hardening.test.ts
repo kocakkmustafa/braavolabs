@@ -87,7 +87,7 @@ describe("custom voice endpoint", () => {
     });
   }
 
-  it("is refused when the host now resolves to an internal address (rebinding)", async () => {
+  it("is refused when the host now resolves to an internal address (DNS answer change)", async () => {
     useEndpoint("https://voice.example.com");
     dns.lookup
       .mockResolvedValueOnce(PUBLIC)

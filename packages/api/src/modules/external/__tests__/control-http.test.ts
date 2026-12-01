@@ -6,7 +6,7 @@
  * it parses the response. Catches the bugs most likely to bite in the field
  * (wrong n8n activate path, bad Make scenario URL parse, missing webhook auth).
  * DNS is stubbed (public answer) so example.com hosts need no network; the real
- * SSRF guard still runs for validation (loopback is refused — covered below).
+ * outbound guard still runs for validation (loopback is refused — covered below).
  * Only the pinned transport (`safeExternalFetch`) is replaced by a spy.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -99,7 +99,7 @@ describe("generic / zapier control HTTP", () => {
     expect(typeof init.body).toBe("string");
   });
 
-  it("triggerWorkflow refuses a loopback webhook (SSRF guard, no network)", async () => {
+  it("triggerWorkflow refuses a loopback webhook (outbound guard, no network)", async () => {
     stubFetch(async () => okJson({}));
     await expect(
       genericAdapter.triggerWorkflow!(cfg("https://x.example.com/feed"), "http://127.0.0.1/hook"),
