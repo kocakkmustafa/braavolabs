@@ -405,8 +405,13 @@ services:
             # BACKUP_KEEP_MIN files are always kept whatever their age; older files
             # are removed once they are more than BACKUP_RETENTION_DAYS days old.
             # (File names carry the timestamp, so a reverse name sort is newest first.)
-            ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort -r | tail -n +$$(($${BACKUP_KEEP_MIN:-7} + 1)) | while read -r OLD; do
-              if [ -n "$$(find "$$OLD" -mtime +"$${BACKUP_RETENTION_DAYS:-14}" 2>/dev/null)" ]; then
+            # A non-numeric or zero setting falls back to the default (never to "delete everything").
+            KEEP=$${BACKUP_KEEP_MIN:-7}
+            case "$$KEEP" in ""|*[!0-9]*|0) KEEP=7 ;; esac
+            DAYS=$${BACKUP_RETENTION_DAYS:-14}
+            case "$$DAYS" in ""|*[!0-9]*) DAYS=14 ;; esac
+            ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort -r | tail -n +$$((KEEP + 1)) | while read -r OLD; do
+              if [ -n "$$(find "$$OLD" -mtime +"$$DAYS" 2>/dev/null)" ]; then
                 rm -f "$$OLD" && echo "[$$(date -Is)] retention: removed $$(basename "$$OLD")"
               fi
             done || true
