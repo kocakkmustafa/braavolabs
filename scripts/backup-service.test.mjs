@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync, utimesSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 
 const compose = readFileSync(new URL('../ENV/compose.prod.yaml', import.meta.url), 'utf8');
-const service = compose.split('\n  postgres-backup:\n')[1]?.split('\nvolumes:\n')[0];
-assert.ok(service, 'actual backup service exists');
+const backupAndOffsite = compose.split('\n  postgres-backup:\n')[1]?.split('\nvolumes:\n')[0];
+assert.ok(backupAndOffsite, 'actual backup service exists');
+// BRA-169/170: the dump service and the off-site copier are separate services.
+const [dumpPart, offsiteBody] = backupAndOffsite.split('\n  postgres-backup-offsite:\n');
+const service = dumpPart?.split('\n\n  # Off-site copy of the backups')[0]; // the dump service only, without the next service's comment block
+const offsiteService = offsiteBody === undefined ? undefined : '\n' + offsiteBody;
+assert.ok(service && offsiteService, 'dump service and off-site copier both exist');
 const command = service.match(/    entrypoint: \|\n      sh -c '\n([\s\S]*?)\n      '\n/)?.[1];
 assert.ok(command, 'test executes actual Compose shell body, not a parallel implementation');
 
@@ -36,7 +41,7 @@ function run(mode) {
     if (mode === 'success') {
       assert.match(result.stdout, /dump done/);
       assert.deepEqual(files, ['aicos_prod_20260908-030000.sql.gz']);
-      assert.equal(events, 'rename\nupload\n', 'publish final name before uploading');
+      assert.equal(events, 'rename\n', 'publish final name; the dump service never uploads (BRA-170: the off-site copier does)');
       const file = join(backups, files[0]);
       assert.equal(statSync(file).mode & 0o777, 0o600);
       assert.equal(gunzipSync(readFileSync(file)).toString(), 'SELECT 1;\n');
@@ -147,4 +152,107 @@ test('backup mutable storage is outside sealed release inputs', () => {
   assert.match(service, /- postgres_backup_data:\/backups/);
   assert.doesNotMatch(service, /- \.\/backups:\/backups/);
   assert.match(compose, /\nvolumes:\n(?:[\s\S]*\n)?  postgres_backup_data:\s*$/);
+});
+
+// ── Off-site copier (BRA-169, BRA-170) ─────────────────────────────────────────
+// Runs the actual Compose shell body of postgres-backup-offsite (bash -e, so the
+// stubbed `sleep` ends the loop). aws, curl, date and sleep are stubs; nothing
+// reaches AWS, Sentry or a real backup path.
+const offsiteCommand = offsiteService.match(/    entrypoint: \|\n      sh -c '\n([\s\S]*?)\n      '\n/)?.[1];
+assert.ok(offsiteCommand, 'off-site copier body is extracted from the real Compose file');
+
+function runOffsite({ aws = 'ok', loops = 1, env = {}, curl = true }) {
+  const dir = mkdtempSync(join(tmpdir(), 'braavo-offsite-'));
+  const bin = join(dir, 'bin'); const backups = join(dir, 'backups'); const status = join(dir, 'status');
+  mkdirSync(bin); mkdirSync(backups);
+  writeFileSync(join(backups, 'aicos_prod_20260908-030000.sql.gz'), 'seed');
+  const exe = (name, body) => writeFileSync(join(bin, name), '#!/bin/sh\n' + body + '\n', { mode: 0o700 });
+  for (const tool of ['cat', 'mkdir', 'rm']) symlinkSync(['/bin/', '/usr/bin/'].map((d) => d + tool).find(existsSync), join(bin, tool)); // hermetic PATH: no real curl/aws
+  exe('aws', 'printf "%s\\n" "$*" >> "$RECORD_AWS"\n[ "$MODE" = ok ]');
+  if (curl) exe('curl', 'printf "%s\\n" "$*" >> "$RECORD_CURL"\ncat >> "$RECORD_CURL_BODY"');
+  exe('date', 'case "$1" in +%s) printf "1790000000\\n";; *) printf "2026-12-01T00:00:00+00:00\\n";; esac');
+  exe('sleep', 'n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$COUNT"; [ "$n" -ge "$LOOPS" ] && exit 91; exit 0');
+  const body = offsiteCommand.replaceAll('$$', '$').replaceAll('/tmp/offsite', status).replaceAll('/backups', backups);
+  const result = spawnSync('/bin/bash', ['-e', '-c', body], { encoding: 'utf8', timeout: 15000,
+    env: { PATH: bin, MODE: aws, LOOPS: String(loops), COUNT: join(dir, 'count'),
+      RECORD_AWS: join(dir, 'aws.log'), RECORD_CURL: join(dir, 'curl.log'), RECORD_CURL_BODY: join(dir, 'curl.body'), ...env } });
+  const read = (f) => { try { return readFileSync(join(dir, f), 'utf8'); } catch { return ''; } };
+  const out = { result, aws: read('aws.log'), curl: read('curl.log'), curlBody: read('curl.body'),
+    files: readdirSync(backups) };
+  const st = {};
+  for (const f of ['last_ok', 'fails', 'unconfigured']) { try { st[f] = readFileSync(join(status, f), 'utf8').trim(); } catch { st[f] = null; } }
+  out.status = (f) => st[f];
+  try { assert.equal(result.error, undefined); assert.equal(result.status, 91, result.stderr); return out; }
+  finally { rmSync(dir, { recursive: true, force: true }); } // Exact test-created temporary directory only.
+}
+const CONFIGURED = { BACKUP_S3_BUCKET: 'fixture-bucket', BACKUP_S3_PREFIX: 'fx/', AWS_ACCESS_KEY_ID: 'synthetic-id', AWS_SECRET_ACCESS_KEY: 'synthetic-secret' };
+
+test('off-site: unconfigured means idle, no aws call, a single WARN, marker for the health check', () => {
+  const r = runOffsite({ loops: 2 });
+  assert.equal(r.aws, '');
+  assert.equal((r.result.stdout.match(/WARN: BACKUP_S3_BUCKET/g) || []).length, 1);
+  assert.equal(r.status('unconfigured'), '');
+  assert.equal(r.status('last_ok'), null);
+});
+
+test('off-site: success syncs only completed dumps, never deletes, records last_ok', () => {
+  const r = runOffsite({ env: CONFIGURED });
+  assert.match(r.aws, /^s3 sync .*backups s3:\/\/fixture-bucket\/fx\/ --exclude \* --include aicos_prod_\*\.sql\.gz --only-show-errors\n$/);
+  assert.doesNotMatch(r.aws, /--delete|\brm\b|\bmv\b/);
+  assert.match(r.result.stdout, /off-site sync done/);
+  assert.equal(r.status('last_ok'), '1790000000');
+  assert.equal(r.status('fails'), null);
+  assert.deepEqual(r.files, ['aicos_prod_20260908-030000.sql.gz'], 'local backups untouched');
+});
+
+test('off-site: a failed upload is an ERROR, counts, and raises one alarm (no repeat inside a day)', () => {
+  const env = { ...CONFIGURED, SENTRY_DSN: 'https://publickey@sentry.example.invalid/42' };
+  const r = runOffsite({ aws: 'fail', loops: 3, env });
+  assert.match(r.result.stdout, /ERROR: off-site sync failed \(3 in a row\)/);
+  assert.equal(r.status('fails'), '3');
+  assert.equal(r.status('last_ok'), null);
+  assert.equal((r.curl.match(/\/envelope\//g) || []).length, 1, 'alarm on the first failure only, 900 s interval');
+  assert.match(r.curl, /https:\/\/sentry\.example\.invalid\/api\/42\/envelope\//);
+  assert.match(r.curl, /sentry_key=publickey/);
+  assert.match(r.curlBody, /"message":"off-site backup sync failing: 1 consecutive failures"/);
+  assert.doesNotMatch(r.curlBody, /fixture-bucket|synthetic-secret|synthetic-id/, 'no bucket name or key in the alarm');
+  assert.deepEqual(r.files, ['aicos_prod_20260908-030000.sql.gz'], 'a failed upload keeps the local copy');
+});
+
+test('off-site: with a daily interval every failure alarms; success clears the failure count', () => {
+  const env = { ...CONFIGURED, SENTRY_DSN: 'https://k@h.example.invalid/7', BACKUP_OFFSITE_INTERVAL: '86400' };
+  assert.equal((runOffsite({ aws: 'fail', loops: 2, env }).curl.match(/\/envelope\//g) || []).length, 2);
+  assert.equal(runOffsite({ aws: 'ok', loops: 1, env }).status('fails'), null);
+});
+
+test('off-site: no Sentry DSN or no curl never stops the loop; the failure is still logged', () => {
+  const a = runOffsite({ aws: 'fail', env: CONFIGURED });
+  assert.equal(a.curl, ''); assert.match(a.result.stdout, /ERROR: off-site sync failed/);
+  const b = runOffsite({ aws: 'fail', curl: false, env: { ...CONFIGURED, SENTRY_DSN: 'https://k@h.example.invalid/7' } });
+  assert.match(b.result.stdout, /WARN: no curl in this image/);
+  assert.match(b.result.stdout, /ERROR: off-site sync failed/);
+});
+
+test('off-site: an invalid interval falls back to 900 s', () => {
+  for (const bad of ['abc', '0', '']) {
+    const env = { ...CONFIGURED, SENTRY_DSN: 'https://k@h.example.invalid/7', BACKUP_OFFSITE_INTERVAL: bad };
+    assert.equal((runOffsite({ aws: 'fail', loops: 2, env }).curl.match(/\/envelope\//g) || []).length, 1, 'interval "' + bad + '" behaves like 900');
+  }
+});
+
+test('BRA-170: the tool comes from a pinned image, nothing is installed or downloaded at start-up', () => {
+  assert.match(offsiteService, /\n    image: amazon\/aws-cli:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}\n/);
+  for (const text of [service, offsiteService]) {
+    assert.doesNotMatch(text.replace(/^\s*#.*$/gm, ''), /apk (add|update)|pip3? install|npm (i|install)|yum |dnf |apt(-get)? |curl[^\n]*\|\s*(ba)?sh|wget /);
+  }
+});
+
+test('BRA-169/170: separation of duties between the dump service and the off-site copier', () => {
+  assert.doesNotMatch(service, /AWS_|BACKUP_S3_|aws s3/, 'the service holding the DB password has no S3 keys');
+  assert.doesNotMatch(offsiteService, /PGPASSWORD|POSTGRES_|PGHOST|depends_on/, 'the copier has no database access');
+  assert.match(offsiteService, /- postgres_backup_data:\/backups:ro\n/, 'the copier sees backups read-only');
+  assert.match(service, /\n      postgres-backup-offsite:\n        condition: service_started\n/, 'deploy `up -d postgres-backup` starts the copier too');
+  for (const text of [service, offsiteService]) assert.match(text, /\n    profiles:\n      - backup\n/);
+  assert.match(offsiteService, /healthcheck:[\s\S]*93600/, 'unhealthy after 26 h without a successful sync');
+  assert.match(offsiteService, /AWS_DEFAULT_REGION: \$\{BACKUP_S3_REGION:-\$\{AWS_DEFAULT_REGION:-eu-central-1\}\}/, 'BRA-172: default region is Frankfurt');
 });
