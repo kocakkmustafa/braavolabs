@@ -1,0 +1,77 @@
+name: Ops Env Inventory (names only)
+
+# Manual, read-only inventory of the production API container environment.
+# Output: variable NAMES; plus the VALUE only for a fixed allowlist of non-secret
+# boolean/mode flags. For DB URLs only the user name is shown. Filtering runs on
+# the server, so no other value ever reaches the runner log or the job summary.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ops-env-inventory
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    name: Env names inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    steps:
+      - name: Read names and allowlisted flag values
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          DEPLOY_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          LIGHTSAIL_KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          identity_file="$RUNNER_TEMP/inv-identity"
+          known_hosts_file="$RUNNER_TEMP/inv-known-hosts"
+          out_file="$RUNNER_TEMP/inventory.txt"
+          trap 'rm -f -- "$identity_file" "$known_hosts_file" "$out_file"' EXIT
+          trap 'exit 66' HUP INT TERM
+          printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
+          printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 0600 "$identity_file" "$known_hosts_file"
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
+          [[ "$DEPLOY_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]
+          ssh -p 22 -i "$identity_file" -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts_file" \
+            -o BatchMode=yes -o ConnectTimeout=15 \
+            -o GlobalKnownHostsFile=/dev/null -o ForwardAgent=no -o ControlPath=none \
+            -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE' | tee "$out_file"
+          set +x; set -u
+          # Only containers whose name contains "api"; env is piped straight into awk.
+          for c in $(sudo -n docker ps --format '{{.Names}}' | grep -i api); do
+            echo "== container: $c"
+            sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | awk -F= '
+              BEGIN {
+                n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED NODE_ENV LOG_LEVEL", a, " ")
+                for (i = 1; i <= n; i++) allow[a[i]] = 1
+              }
+              NF >= 1 && $1 != "" {
+                name = $1
+                if (name in allow) { v = substr($0, length(name) + 2); print name "=" v }
+                else if (name ~ /DATABASE_URL$/) {
+                  v = substr($0, length(name) + 2)
+                  u = v; sub(/^[a-z]+:\/\//, "", u); sub(/[:@].*$/, "", u)
+                  print name " (set; db_user=" u ")"
+                }
+                else print name " (set)"
+              }'
+          done
+          REMOTE
+          {
+            echo '### Env names inventory (values only for allowlisted flags)'
+            echo '```'
+            cat "$out_file"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
