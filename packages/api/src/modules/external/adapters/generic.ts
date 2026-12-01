@@ -1,5 +1,6 @@
 import {
   assertPublicUrl,
+  externalFetch,
   type ControlResult,
   type ExternalAdapter,
   type ExternalConnConfig,
@@ -92,59 +93,45 @@ export const genericAdapter: ExternalAdapter = {
   capabilities: { discover: false, trigger: true, pauseResume: false, stopExecution: false },
   async fetchExecutions(cfg: ExternalConnConfig): Promise<FetchResult> {
     const base = await assertPublicUrl(cfg.baseUrl);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    try {
-      const res = await fetch(base.toString(), {
-        headers: {
-          Authorization: `Bearer ${cfg.apiKey}`,
-          "X-API-Key": cfg.apiKey,
-          Accept: "application/json",
-        },
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(`Endpoint returned ${res.status}`);
-      const body: any = await res.json();
-      const list = pickArray(body, ["executions", "runs", "data", "results"]);
+    const res = await externalFetch(base, {
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        "X-API-Key": cfg.apiKey,
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) throw new Error(`Endpoint returned ${res.status}`);
+    const body: any = await res.json();
+    const list = pickArray(body, ["executions", "runs", "data", "results"]);
 
-      const executions: NormalizedExecution[] = list
-        .slice(0, 100)
-        .map(normalizeGenericRecord)
-        .filter((e): e is NormalizedExecution => e != null);
+    const executions: NormalizedExecution[] = list
+      .slice(0, 100)
+      .map(normalizeGenericRecord)
+      .filter((e): e is NormalizedExecution => e != null);
 
-      // Best-effort numeric cursor (max id) when ids are numeric; otherwise
-      // leave the prior cursor — upserts are idempotent so it's advisory only.
-      const maxNumeric = executions.reduce((m, e) => {
-        const n = Number(e.externalId);
-        return Number.isFinite(n) ? Math.max(m, n) : m;
-      }, Number(cfg.cursor) || 0);
-      return { executions, cursor: maxNumeric ? String(maxNumeric) : cfg.cursor ?? undefined };
-    } finally {
-      clearTimeout(timer);
-    }
+    // Best-effort numeric cursor (max id) when ids are numeric; otherwise
+    // leave the prior cursor — upserts are idempotent so it's advisory only.
+    const maxNumeric = executions.reduce((m, e) => {
+      const n = Number(e.externalId);
+      return Number.isFinite(n) ? Math.max(m, n) : m;
+    }, Number(cfg.cursor) || 0);
+    return { executions, cursor: maxNumeric ? String(maxNumeric) : cfg.cursor ?? undefined };
   },
 
   async triggerWorkflow(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult> {
     // targetId is a full https webhook URL (e.g. a Zapier catch hook). SSRF-guard
     // it the same way as the read endpoint before POSTing.
     const hook = await assertPublicUrl(targetId);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    try {
-      const res = await fetch(hook.toString(), {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${cfg.apiKey}`,
-          "X-API-Key": cfg.apiKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ source: "braavolabs", triggeredAt: new Date().toISOString() }),
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(`Trigger webhook returned ${res.status}`);
-      return { ok: true, detail: "Webhook triggered", raw: { url: hook.origin + hook.pathname } };
-    } finally {
-      clearTimeout(timer);
-    }
+    const res = await externalFetch(hook, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        "X-API-Key": cfg.apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ source: "braavolabs", triggeredAt: new Date().toISOString() }),
+    });
+    if (!res.ok) throw new Error(`Trigger webhook returned ${res.status}`);
+    return { ok: true, detail: "Webhook triggered", raw: { url: hook.origin + hook.pathname } };
   },
 };

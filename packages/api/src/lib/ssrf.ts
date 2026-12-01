@@ -325,6 +325,12 @@ async function resolveSafeTarget(
     return { url: parsed, address: { address: host, family } };
   }
 
+  // Loopback-by-name hosts are refused before any resolver round-trip so the
+  // decision does not depend on what DNS or /etc/hosts answers.
+  if (!options.allowLoopback && /^(?:.+\.)?localhost\.?$/i.test(host)) {
+    throw new SsrfError("Loopback addresses are not allowed");
+  }
+
   // Resolve all addresses. `all: true` so both A and AAAA records are
   // returned — an attacker who points DNS at a public A record and a
   // private AAAA record would otherwise slip through.

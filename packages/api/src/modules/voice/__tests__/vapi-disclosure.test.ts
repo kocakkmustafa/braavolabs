@@ -16,6 +16,8 @@ vi.mock("../../../lib/encryption", () => ({
 }));
 vi.mock("../../../lib/ssrf", () => ({
   assertSafeExternalUrl: vi.fn().mockResolvedValue(undefined),
+  // The custom adapter sends through the pinned transport; route it to the same spy.
+  safeExternalFetch: (...args: unknown[]) => (fetchMock as (...a: unknown[]) => unknown)(...args),
   SsrfError: class SsrfError extends Error {},
 }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
