@@ -528,7 +528,7 @@ case " $* " in
 esac
 printf '%s\\n' ssh >> "$FAKE_STATE_ROOT/transport"
 case "$*" in
-  *' true') exit 0 ;;
+  *' true') [ -z "${'${FAKE_SSH_TRUE_STDOUT:-}'}" ] || printf '%s\\n' "$FAKE_SSH_TRUE_STDOUT"; exit 0 ;;
   *'sudo cat /opt/braavolabs/releases/previous-good.json'*)
     exec /bin/cat "$FAKE_APP_ROOT/releases/previous-good.json" ;;
   *'sudo install -d'*) /bin/mkdir -p "$FAKE_APP_ROOT/incoming"; exit 0 ;;
@@ -1369,7 +1369,10 @@ function resolveFixtureRepo(h) {
 }
 function runResolve(h, fx, server, overrides = {}) {
   mkdirSync(join(h.appRoot, "releases"), { recursive: true });
-  writeFileSync(join(h.appRoot, "releases/previous-good.json"), JSON.stringify({ release: server }));
+  const record = typeof server === "string" && server.startsWith("{") ? server
+    : JSON.stringify({ release: server, ...(overrides.RECORD_EXTRA ?? {}) });
+  delete overrides.RECORD_EXTRA;
+  writeFileSync(join(h.appRoot, "releases/previous-good.json"), record);
   const result = spawnSync("bash", [SCRIPT, "--resolve-previous"], {
     cwd: fx.repo, encoding: "utf8",
     env: {
@@ -1403,7 +1406,68 @@ test("resolve-previous rejects an untagged server release", () => withHarness((h
   const r = runResolve(h, fx, fx.b);
   assert.equal(r.status, 68);
   assert.equal(r.stdout.trim(), "");
-  assert.match(r.stderr, /no v\* tag/);
+  assert.match(r.stderr, /no v\[0-9\]\* tag/);
+}));
+
+test("resolve-previous ignores non-release tags such as vendor-x", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "vendor-x", fx.b);
+  const r = runResolve(h, fx, fx.b);
+  assert.equal(r.status, 68);
+  assert.match(r.stderr, /no v\[0-9\]\* tag/);
+}));
+
+test("resolve-previous accepts an annotated release tag", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "-a", "v0.0.3", "-m", "release", fx.b);
+  const r = runResolve(h, fx, fx.b);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.b);
+}));
+
+test("resolve-previous idempotent retry (server==candidate) uses the record's previousRelease under the same policy", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "v0.0.4", fx.b);
+  // record previousRelease == variable: keep the variable
+  let r = runResolve(h, fx, fx.c, { RECORD_EXTRA: { previousRelease: fx.a } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.a);
+  // record previousRelease is a tagged release ahead of the variable: adopt it (stale variable retry)
+  r = runResolve(h, fx, fx.c, { RECORD_EXTRA: { previousRelease: fx.b } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.b);
+  // record previousRelease missing: fail closed
+  r = runResolve(h, fx, fx.c);
+  assert.equal(r.status, 66);
+  // record previousRelease untagged/outside lineage: fail closed
+  r = runResolve(h, fx, fx.c, { RECORD_EXTRA: { previousRelease: fx.side } });
+  assert.equal(r.status, 68);
+}));
+
+test("resolve-previous rejects a variable that is ahead of or disjoint from the server release", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "v0.0.5", fx.b);
+  // variable ahead of server: server=a(old), variable=b
+  let r = runResolve(h, fx, fx.a, { PREVIOUS_RELEASE_COMMIT: fx.b });
+  assert.equal(r.status, 68);
+  assert.match(r.stderr, /variable is not an ancestor/);
+  // variable on a disjoint branch
+  r = runResolve(h, fx, fx.b, { PREVIOUS_RELEASE_COMMIT: fx.side });
+  assert.equal(r.status, 68);
+  assert.match(r.stderr, /variable is not an ancestor/);
+}));
+
+test("resolve-previous rejects a record without a release field or with broken JSON", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  assert.equal(runResolve(h, fx, JSON.stringify({ other: 1 })).status, 66);
+  assert.equal(runResolve(h, fx, "{broken").status, 66);
+}));
+
+test("resolve-previous keeps stdout clean when the remote preflight prints a banner", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  const r = runResolve(h, fx, fx.a, { FAKE_SSH_TRUE_STDOUT: "Welcome banner" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.a);
 }));
 
 test("resolve-previous rejects a tagged server release outside the variable..candidate lineage", () => withHarness((h) => {
