@@ -292,32 +292,12 @@ async function executeToolCalls(
   toolCalls: ChatToolCall[],
   govContext?: AgentGovContext,
   extraTools?: Map<string, ToolDefinition>,
-  // SEC-BRA-06c: the model may call ONLY the tools it was offered (both paths since BRA-111);
-  // on the ungoverned path secondary *Id fields are also validated against tenantId.
+  // SEC-BRA-06c: ungoverned path only — the model may call ONLY the tools it
+  // was offered, and secondary *Id fields are validated against tenantId.
   ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string },
 ): Promise<AgentTurnResult["toolCalls"]> {
   return mapWithConcurrency(toolCalls, TOOL_PARALLELISM, async (call) => {
     const input = parseToolArgs(call.argumentsJson);
-
-    // SEC-BRA-06c / BRA-111: the model may call ONLY the tools it was offered — on the governed
-    // path too (a hierarchical worker used to be protected by this on the ungoverned path and lost it
-    // when it became governed). Checked BEFORE any executor work.
-    if (ungoverned && !ungoverned.allowedNames.has(call.name)) {
-      // Calling a tool that was never offered is a prompt-injection / hallucination signal; this refusal
-      // writes no tool_calls row (the executor is not reached), so leave a trace in the logs.
-      logger.warn(
-        { tool: call.name, runId: govContext?.runId, tenantId: govContext?.tenantId ?? ungoverned.tenantId },
-        "Tool call refused: not in this agent's allowed tool list",
-      );
-      return {
-        id: call.id,
-        name: call.name,
-        input,
-        output: null,
-        durationMs: 0,
-        error: `Tool "${call.name}" is not in this agent's allowed tool list`,
-      };
-    }
 
     // Governed path: approvals, tenant isolation, rate limits, audit log.
     if (govContext) {
@@ -348,6 +328,16 @@ async function executeToolCalls(
     // completeness means an approval-required connector tool is blocked below
     // rather than silently missing.
     const start = Date.now();
+    if (ungoverned && !ungoverned.allowedNames.has(call.name)) {
+      return {
+        id: call.id,
+        name: call.name,
+        input,
+        output: null,
+        durationMs: Date.now() - start,
+        error: `Tool "${call.name}" is not in this agent's allowed tool list`,
+      };
+    }
     const registeredTool = extraTools?.get(call.name) ?? getTool(call.name);
 
     if (!registeredTool) {
