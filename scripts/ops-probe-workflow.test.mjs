@@ -508,7 +508,7 @@ function runBackupFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "paid_plan_company_present", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
@@ -527,7 +527,7 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
   assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
   assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
-  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|paid_plan_company_present=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
 });
 
@@ -680,6 +680,33 @@ test("backup-health filter: *_nonempty passes only yes|no; counts and hostile va
   assert.match(mixed, /^tenants_nonempty=yes$/m);
   assert.doesNotMatch(mixed, /=7$/m);
   assert.deepEqual(runBackupFilter("").split("\n").filter((l) => /_nonempty=/.test(l)), L.map((l) => `${l}=unavailable`));
+});
+
+// ---- paid_plan_company_present: one exists() query, yes|no|unavailable, never a count ----
+test("backup-health SQL: paid_plan_company_present is one exists() over companies joined to tenants.plan, no count, name or id", () => {
+  const sql = workflow.match(/<<'SQLB'\n([\s\S]*?)\n\s+SQLB\n/)[1].split("\n").map((l) => l.trim()).filter(Boolean);
+  const l = sql.filter((x) => x.startsWith("select 'paid_plan_company_present='"));
+  assert.equal(l.length, 1);
+  assert.equal(l[0], "select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text in ('INDIVIDUAL', 'TEAM', 'CREATOR', 'PRO')) then 'yes' else 'no' end;");
+  assert.doesNotMatch(l[0], /count|sum\(|array_agg|string_agg|limit|slug|\.name/i);
+  assert.equal(sql.at(-1), "commit;");
+  // the plan names must exist in the code's Plan enum
+  const schema = readFileSync(join(ROOT, "packages/db/prisma/schema.prisma"), "utf8");
+  const planEnum = schema.match(/enum Plan \{([^}]*)\}/)[1];
+  for (const p of ["INDIVIDUAL", "TEAM", "CREATOR", "PRO"]) assert.match(planEnum, new RegExp(`\\b${p}\\b`));
+});
+
+test("backup-health filter: paid_plan_company_present passes only yes|no|unavailable", () => {
+  assert.match(runBackupFilter("paid_plan_company_present=yes\n"), /^paid_plan_company_present=yes$/m);
+  assert.match(runBackupFilter("paid_plan_company_present=no\n"), /^paid_plan_company_present=no$/m);
+  for (const v of ["3", "true", "yes please", "Acme Inc"]) {
+    const o = runBackupFilter(`paid_plan_company_present=${v}\n`);
+    assert.match(o, /^paid_plan_company_present=unavailable$/m, v);
+    assert.doesNotMatch(o, /Acme|please|=3$|=true$/m);
+  }
+  const mixed = runBackupFilter("paid_plan_company_present=5\npaid_plan_company_present=yes\n");
+  assert.equal(mixed.split("\n").filter((x) => x.startsWith("paid_plan_company_present=")).length, 1);
+  assert.match(runBackupFilter(""), /^paid_plan_company_present=unavailable$/m);
 });
 
 // ---- BRA-183 mem-peaks ----
