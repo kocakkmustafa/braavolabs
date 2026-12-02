@@ -62,11 +62,15 @@ Does **not** bring back, because of `--no-owner --no-acl`:
 1. **Grants.** Every table privilege and every default privilege is dropped. After a
    restore the runtime role (for example `aicos_app`) has no access until the grants
    are re-issued. Measured 2026-12-02 on a local PostgreSQL 18.6 copy of the migrated
-   schema: 67 tables readable by the runtime role before the dump, 0 after the restore
+   schema: 67 of the 68 tables readable by the runtime role before the dump (the 68th is the
+   migration ledger `_prisma_migrations`, deliberately closed), 0 after the restore
    (default privilege rows 2 → 0); a query as that role failed with `42501 permission
    denied` (so a restore without step 5 fails closed, it does not leak). After the
    grants were re-issued with the BRA-174 setup script the query worked again and the
-   verify script's output was identical to the source database's.
+   verify script's output was identical to the source database's. Not measured: the
+   path on a NEW server where the role does not exist yet (the script creates it
+   `NOLOGIN`; that is read from the script, not run, and is covered by the CI step
+   listed in section 6).
 2. **Ownership.** Every object is owned by the role that ran the restore. This
    matters once `FORCE ROW LEVEL SECURITY` is on: the owner is then filtered by the
    tenant policies like anyone else.
@@ -107,9 +111,15 @@ default privileges expect.
    and `current_user_is_superuser` lines are not part of the comparison). On a NEW
    server the role has no login and no password: enabling it (`\password aicos_app`,
    `ALTER ROLE aicos_app LOGIN`) is a secret and stays with the founder; the dump
-   never contains it and must not. Until BRA-174 (#302) is on `main` the script is not
-   there: use the block in `docs/security/tenant-rls-stage2-runbook.md` (it creates the
-   role and issues the grants by hand).
+   never contains it and must not. Until the BRA-174 files are on `main` (the two scripts
+   are in #302, the expected-output file only in #308) the script is not there; use the
+   block in `docs/security/tenant-rls-stage2-runbook.md` with three changes: skip its
+   `CREATE ROLE` when the role already exists (roles are cluster-wide, so after a
+   restore on the same server it does: the statement would abort the block under
+   `ON_ERROR_STOP`), use the real database name wherever it names `aicos_prod`, and do
+   not set a password or `LOGIN` (founder, see above). It also opens
+   `_prisma_migrations` to DML, which the BRA-174 script keeps closed: revoke that
+   again afterwards.
 6. Check that the schema version matches the application you will run: compare
    `_prisma_migrations` with `packages/db/prisma/migrations`. If the dump predates the
    release, run the previous release's API and UI images (or apply the newer
