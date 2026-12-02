@@ -7,6 +7,9 @@ name: Ops Image Retire (production host)
 # NOTHING and prints counts; `apply` removes only what the same computation lists. The script is piped over SSH and
 # only fixed `label: value` lines come back (counts, MB, yes/no). This workflow's log and job summary are PUBLIC:
 # no image name, tag, digest, id or path is ever printed (the output is filtered a second time on the runner).
+# `image size sum mb (lower bound)` is the sum of docker's reported image sizes of the candidates: a LOWER bound,
+# the space really freed can be larger (first live run: planned about 11769 MB, freed about 32283 MB). Read the
+# real gain from `free disk mb` and `free disk mb after`.
 #
 # RUN ONLY WITH Braavolabs Orchestration's approval FOR THE EXACT COMMIT, SEPARATELY for each mode: the
 # dispatcher types that commit's SHA into `approved_sha`; a run on any other commit stops before touching the
@@ -124,12 +127,13 @@ jobs:
           # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's
           # emit() can write; a test keeps the two lists equal) and whose value is one short plain token
           # reach the public log. Everything else is dropped.
-          grep -E '^(result|run mode|releases kept|not run reason|containers total|containers running|protected images|protected refs present|protected refs absent|images other repos|app image rows|app rows digest only|app rows with tag|app images total|app images protected|old images multi ref skipped|old images to remove|reclaimable mb approx|candidate set id|free disk mb|approved count|old images removed|free disk mb after|protected images intact|running containers unchanged): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$retire_out" || true
+          grep -E '^(result|run mode|releases kept|not run reason|containers total|containers running|protected images|protected refs present|protected refs absent|images other repos|app image rows|app rows digest only|app rows with tag|app images total|app images protected|old images multi ref skipped|old images to remove|image size sum mb \(lower bound\)|candidate set id|free disk mb|approved count|old images removed|free disk mb after|protected images intact|running containers unchanged): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$retire_out" || true
           {
             echo "### Image retire, mode $RETIRE_MODE, keep $KEEP_RELEASES (remote exit $remote_rc)"
             echo '```'
             cat "$retire_out"
             echo '```'
+            echo 'image size sum mb (lower bound): a lower bound, the space really freed can be larger; compare free disk mb with free disk mb after.'
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$retire_out"
           [[ "$remote_rc" == 0 ]] || { echo "remote exit code: $remote_rc"; exit 1; }

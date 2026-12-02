@@ -259,7 +259,10 @@ emit "app images total" "$app_total"
 emit "app images protected" "$app_protected"
 emit "old images multi ref skipped" "$multi_ref"
 emit "old images to remove" "$cand_count"
-emit "reclaimable mb approx" "$((cand_bytes / 1048576))"
+# A LOWER bound, not an upper one: the sum of `docker image inspect .Size` over the candidates. It does not count
+# everything an image occupies on disk (content blobs / snapshots of the image store and image metadata are not in
+# .Size), so the space really freed can be LARGER (the first live run planned about 11769 MB and freed about 32283 MB).
+emit "image size sum mb (lower bound)" "$((cand_bytes / 1048576))"
 # Short digest of the sorted candidate ids: the approval names this exact set, not just its size (a deploy
 # between plan and apply could change the set while keeping the count). 12 hex chars; not an image identifier.
 set_id="$(sort "$CAND" | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | cut -c1-12)"
