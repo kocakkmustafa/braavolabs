@@ -18,6 +18,7 @@ const db = vi.hoisted(() => ({
   referrals: [] as Array<Record<string, unknown>>,
   meters: new Map<string, number>(),
   logs: [] as Array<Record<string, unknown>>,
+  upserts: [] as Array<Record<string, unknown>>,
   /** runs after findUnique has returned and before updateMany: models a competing claimer */
   betweenReadAndClaim: null as null | (() => void),
 }));
@@ -50,6 +51,7 @@ vi.mock("../../../lib/db", () => ({
     usageMeter: {
       upsert: async (a: { where: { tenantId_metric_periodStart: { tenantId: string; metric: string } }; update: { value: { increment: number } }; create: { value: number } }) => {
         const k = a.where.tenantId_metric_periodStart;
+        db.upserts.push(a as unknown as Record<string, unknown>);
         db.meters.set(k.tenantId, (db.meters.get(k.tenantId) ?? 0) + a.create.value);
         return {};
       },
@@ -77,6 +79,7 @@ beforeEach(() => {
   ];
   db.meters = new Map();
   db.logs = [];
+  db.upserts = [];
   db.betweenReadAndClaim = null;
 });
 
@@ -87,6 +90,14 @@ describe("applySignupReferral", () => {
     expect(db.meters.get("referrer")).toBe(5);
     expect(db.meters.get("new-1")).toBe(5);
     expect(db.logs).toEqual([expect.objectContaining({ tenantId: "referrer", action: "referral.signup", details: { referredTenantId: "new-1" } })]);
+    // metric, period bucket and increment are what the call sites always wrote
+    expect(db.upserts).toHaveLength(2);
+    for (const u of db.upserts as Array<{ where: { tenantId_metric_periodStart: { metric: string; periodStart: Date } }; update: unknown; create: { metric: string; periodStart: Date; periodEnd: Date; value: number } }>) {
+      expect(u.where.tenantId_metric_periodStart.metric).toBe("bonus_runs");
+      expect(u.where.tenantId_metric_periodStart.periodStart).toEqual(PERIOD.periodStart);
+      expect(u.update).toEqual({ value: { increment: 5 } });
+      expect(u.create).toMatchObject({ metric: "bonus_runs", value: 5, periodStart: PERIOD.periodStart, periodEnd: PERIOD.periodEnd });
+    }
   });
 
   it("the Google path (logSignup false) credits the same but writes no activity log, as before", async () => {
@@ -115,7 +126,7 @@ describe("applySignupReferral", () => {
     expect(db.logs).toHaveLength(1);
   });
 
-  it("RACE with a redeem (its claim lands between this read and this claim): no credit from the sign-up and the redeemer stays recorded", async () => {
+  it("RACE with a CAS-claiming redeem (#310 shape; main's old redeem writes unconditionally and is closed by #310): its claim lands between this read and this claim: no credit from the sign-up and the redeemer stays recorded", async () => {
     db.betweenReadAndClaim = () => {
       // what POST /referral/redeem's claim does: updateMany where PENDING -> CONVERTED for another tenant
       Object.assign(refOf(), { status: "CONVERTED", referredTenantId: "redeemer" });
