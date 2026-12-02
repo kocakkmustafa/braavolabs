@@ -28,7 +28,12 @@ vi.mock("../../../lib/db", () => ({
   tenantTx: m.tenantTx,
 }));
 
-import { exportCompanyToTemplate, materialiseTemplate, type CompanyTemplateSnapshot } from "../templates.service";
+import {
+  assertSnapshotPublishable,
+  exportCompanyToTemplate,
+  materialiseTemplate,
+  type CompanyTemplateSnapshot,
+} from "../templates.service";
 
 const stepsOf = (...names: string[]) => names.map((name, order) => ({ name, agentRole: "worker", order }));
 
@@ -68,16 +73,23 @@ beforeEach(() => {
   );
 });
 
-describe("exportCompanyToTemplate (publish snapshot)", () => {
-  it.each(["manager:dispatch", "delegate:legacy"])("a company pipeline with a %s step is not snapshotted (422)", async (name) => {
-    m.pipelineFindMany.mockResolvedValue([pipelineRow(stepsOf("ok", name))]);
-    await expect(exportCompanyToTemplate("co-1", "tenant-1")).rejects.toMatchObject({ statusCode: 422 });
-  });
-
-  it("clean pipelines snapshot as before", async () => {
-    m.pipelineFindMany.mockResolvedValue([pipelineRow(stepsOf("a", "b"))]);
+describe("publish snapshot", () => {
+  it("export itself (also used by the read-only micro-app export) still works for a legacy reserved step name", async () => {
+    m.pipelineFindMany.mockResolvedValue([pipelineRow(stepsOf("ok", "manager:dispatch"))]);
     const snap = await exportCompanyToTemplate("co-1", "tenant-1");
     expect(snap.pipelines).toHaveLength(1);
+  });
+
+  it.each(["manager:dispatch", "delegate:legacy"])("assertSnapshotPublishable rejects a %s step (422)", async (name) => {
+    m.pipelineFindMany.mockResolvedValue([pipelineRow(stepsOf("ok", name))]);
+    const snap = await exportCompanyToTemplate("co-1", "tenant-1");
+    expect(() => assertSnapshotPublishable(snap)).toThrowError(expect.objectContaining({ statusCode: 422 }));
+  });
+
+  it("clean pipelines are publishable", async () => {
+    m.pipelineFindMany.mockResolvedValue([pipelineRow(stepsOf("a", "b"))]);
+    const snap = await exportCompanyToTemplate("co-1", "tenant-1");
+    expect(() => assertSnapshotPublishable(snap)).not.toThrow();
   });
 });
 

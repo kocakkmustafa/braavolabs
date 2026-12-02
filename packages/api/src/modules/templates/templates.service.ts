@@ -122,9 +122,6 @@ export async function exportCompanyToTemplate(
     config: p.config,
   }));
 
-  // BRA-111b: a snapshot is what other tenants install; it must not carry names the hierarchical runner reserves.
-  for (const p of pipelines) assertNoReservedStepNames(p.steps);
-
   const memorySeeds: MemorySeed[] = companyMemoryItems.map((m) => ({
     type: (m.type as MemorySeed["type"]) ?? "semantic",
     content: m.content,
@@ -139,6 +136,15 @@ export async function exportCompanyToTemplate(
     pipelines,
     memorySeeds,
   };
+}
+
+/**
+ * BRA-111b: a PUBLISHED snapshot is what other tenants install, so it must not carry step names the hierarchical runner
+ * reserves. Checked on the publish route only: the read-only micro-app export reuses exportCompanyToTemplate and must keep
+ * working for a company whose older pipelines already carry such a name.
+ */
+export function assertSnapshotPublishable(snapshot: Pick<CompanyTemplateSnapshot, "pipelines">): void {
+  for (const p of snapshot.pipelines) assertNoReservedStepNames(p.steps);
 }
 
 // ── Install ─────────────────────────────────────────────────

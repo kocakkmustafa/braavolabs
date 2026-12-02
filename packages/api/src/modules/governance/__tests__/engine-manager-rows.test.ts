@@ -54,6 +54,18 @@ const seq = (i: number, status: string, over: Partial<Step> = {}): Step => ({
 
 beforeEach(() => runFindUnique.mockReset());
 
+/**
+ * Honest fake of `prisma.run.findUnique`: applies the `include.steps.where.name.not` the query asks for (the only `where`
+ * the old, name-filtering engine used) and the stepIndex order. Against the pre-BRA-111b engine the SEQUENTIAL tests below
+ * would see the `manager:dispatch`-named step filtered out here and fail; against the structural engine the query carries
+ * no `where`, the DB returns every row, and the step is counted.
+ */
+const serve = (r: ReturnType<typeof row>) =>
+  runFindUnique.mockImplementation(async (args: { include?: { steps?: { where?: { name?: { not?: string } } } } }) => {
+    const not = args?.include?.steps?.where?.name?.not;
+    return { ...r, steps: r.steps.filter((s) => not === undefined || s.name !== not) };
+  });
+
 const entryPoints = [
   ["runGovernanceChecks", () => runGovernanceChecks("run-1", 0)],
   ["runJobBudgetCheck", () => runJobBudgetCheck("run-1", 0)],
@@ -85,6 +97,17 @@ describe("hierarchical run: the manager dispatch row is not a step of work", () 
       row([managerRow("COMPLETED"), ...[1, 2, 3, 4, 5].map((i) => delegate(i, "FAILED"))], HIER),
     );
     expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
+  });
+
+  it("retry: several manager rows (one per attempt, all stepIndex 0) are all dropped", async () => {
+    // Each retry writes a new `manager:dispatch` row at stepIndex 0 for the same manager (step-graph.ts documents this).
+    runFindUnique.mockResolvedValue(
+      row(
+        [managerRow("FAILED"), managerRow("FAILED"), managerRow("FAILED"), delegate(1, "FAILED"), delegate(2, "FAILED"), delegate(3, "FAILED"), delegate(4, "FAILED")],
+        HIER,
+      ),
+    );
+    expect(await runGovernanceChecks("run-1", 0)).toEqual({ allowed: true });
   });
 
   it.each(entryPoints)("%s: step limit does not count the manager row", async (_n, call) => {
@@ -143,14 +166,14 @@ describe("sequential run: a step NAMED manager:dispatch is an ordinary step (BRA
     seq(i, status, { name: "manager:dispatch", ...over });
 
   it("loop stop counts it: 5 consecutive FAILED steps, one of them named manager:dispatch, still stop the run", async () => {
-    runFindUnique.mockResolvedValue(
+    serve(
       row([named(0, "FAILED"), seq(1, "FAILED"), seq(2, "FAILED"), seq(3, "FAILED"), seq(4, "FAILED")], SEQ),
     );
     expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
   });
 
   it("loop stop counts it in the middle of the chain too", async () => {
-    runFindUnique.mockResolvedValue(
+    serve(
       row([seq(0, "FAILED"), seq(1, "FAILED"), named(2, "FAILED"), seq(3, "FAILED"), seq(4, "FAILED")], SEQ),
     );
     expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
@@ -158,7 +181,7 @@ describe("sequential run: a step NAMED manager:dispatch is an ordinary step (BRA
 
   it("a stepIndex-0 sequential step named manager:dispatch with the pipeline's managerAgentId set is still counted", async () => {
     // A sequential pipeline row can carry a stale managerAgentId (e.g. converted from hierarchical): type decides.
-    runFindUnique.mockResolvedValue(
+    serve(
       row(
         [named(0, "FAILED", { agentId: "mgr-1" }), seq(1, "FAILED"), seq(2, "FAILED"), seq(3, "FAILED"), seq(4, "FAILED")],
         { pipelineType: "SEQUENTIAL", managerAgentId: "mgr-1" },
@@ -169,12 +192,12 @@ describe("sequential run: a step NAMED manager:dispatch is an ordinary step (BRA
 
   it.each(entryPoints)("%s: step limit counts it", async (_n, call) => {
     // maxSteps 2: two COMPLETED steps, one of them named manager:dispatch => limit reached.
-    runFindUnique.mockResolvedValue(row([named(0, "COMPLETED"), seq(1, "COMPLETED")], SEQ, { jobBudget: { maxSteps: 2 } }));
+    serve(row([named(0, "COMPLETED"), seq(1, "COMPLETED")], SEQ, { jobBudget: { maxSteps: 2 } }));
     expect(await call()).toMatchObject({ allowed: false, stopType: "hard_stop", details: { stopped: ["steps"] } });
   });
 
   it.each(entryPoints)("%s: token limit counts it", async (_n, call) => {
-    runFindUnique.mockResolvedValue(
+    serve(
       row(
         [named(0, "COMPLETED", { promptTokens: 600, completionTokens: 600 }), seq(1, "COMPLETED", { promptTokens: 1, completionTokens: 1 })],
         SEQ,

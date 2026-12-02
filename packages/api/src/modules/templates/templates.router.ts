@@ -17,6 +17,7 @@ import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import {
   exportCompanyToTemplate,
+  assertSnapshotPublishable,
   installTemplate,
   listPublicTemplates,
   rateTemplate,
@@ -122,6 +123,7 @@ tenantRouter.post("/publish", authMiddleware, async (req, res, next) => {
       throw new AppError(400, "PAID templates require priceUsd");
     }
     const snapshot = await exportCompanyToTemplate(body.sourceCompanyId, req.auth!.tenantId);
+    assertSnapshotPublishable(snapshot); // BRA-111b
     const existing = await prisma.companyTemplate.findUnique({ where: { slug: body.slug } });
     if (existing && existing.publisherTenantId !== req.auth!.tenantId) {
       throw new AppError(409, "Template slug already taken by another publisher");
