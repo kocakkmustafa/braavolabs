@@ -343,7 +343,8 @@ test("backup-health remote script is read-only: no write/delete/restart/dump, on
   assert.doesNotMatch(b, /\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|pg_restore|kill|reboot)\b|docker (restart|stop|start|kill|rm|run|pull|prune|compose)|printenv|\.Config\.Env/);
   // BRA-166: the aws tool may appear ONLY as the capability probe and ONE read-only listing call.
   const code = b.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
-  const awsUses = [...code.matchAll(/\baws\b[^\n]*/g)].map((x) => x[0]);
+  // split on ; && || | and $( so a second aws command on the same line is counted separately
+  const awsUses = code.split(/;|&&|\|\||\||\$\(|\(/).flatMap((seg) => [...seg.matchAll(/\baws\b[^\n]*/g)].map((x) => x[0]));
   assert.equal(awsUses.length, 2, awsUses.join(" | "));
   assert.match(awsUses[0], /^aws >\/dev\/null/); // command -v aws >/dev/null
   assert.match(awsUses[1], /^aws s3api list-objects-v2 --bucket "\$BACKUP_S3_BUCKET" --prefix "\$\{BACKUP_S3_PREFIX\}aicos_prod_" --query "Contents\[\]\.LastModified" --output text 2>\/dev\/null/);
@@ -523,8 +524,8 @@ test("backup-health inner script: remote object count and newest age come from O
   assert.doesNotMatch(o, /my-private-bucket-name|aicos-prod|s3:|AccessDenied/);
   assert.equal(lastAwsCalls.trim(), "s3api list-objects-v2 --bucket my-private-bucket-name --prefix aicos-prod/aicos_prod_ --query Contents[].LastModified --output text");
   // date arithmetic across a leap day and in January/February (days-from-civil edge cases)
-  for (const iso of ["2024-02-29T23:59:59+00:00", "2023-01-01T00:00:00Z", "2022-03-01T00:00:00+00:00", "2000-01-31T10:00:00-05:00"]) {
-    const m = iso.match(/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(Z|([+-])(\d\d):(\d\d))$/);
+  for (const iso of ["2024-02-29T23:59:59+00:00", "2023-01-01T00:00:00Z", "2022-03-01T00:00:00+00:00", "2000-01-31T10:00:00-05:00", "2024-06-30T10:00:00.123456+02:00", "2024-06-30T10:00:00.5Z"]) {
+    const m = iso.match(/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|([+-])(\d\d):(\d\d))$/);
     let epoch = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
     if (m[8]) epoch -= (m[8] === "-" ? -1 : 1) * (+m[9] * 3600 + +m[10] * 60) * 1000;
     const expected = Math.floor((Date.now() - epoch) / H);
