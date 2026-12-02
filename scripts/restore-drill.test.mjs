@@ -67,7 +67,7 @@ function harness(overrides = {}) {
   ].join("\n"));
   // free: $FX_MEM normally, $FX_MEM_DURING while the fake restore stream is running (watchdog tests).
   exe("free", 'm="$FX_MEM"; [ -f "$STATE/restoring" ] && m="$FX_MEM_DURING"\necho "              total        used        free      shared  buff/cache   available"\necho "Mem:           1900         800         100           5         900         $m"');
-  exe("df", 'echo "Filesystem 1048576-blocks Used Available Capacity Mounted on"\necho "/dev/x 20000 1000 $FX_DISK 10% /var/lib/docker"');
+  exe("df", 'd="$FX_DISK"; [ -f "$STATE/restoring" ] && [ -n "${FX_DISK_DURING:-}" ] && d="$FX_DISK_DURING"\necho "Filesystem 1048576-blocks Used Available Capacity Mounted on"\necho "/dev/x 20000 1000 $d 10% /var/lib/docker"');
   exe("journalctl", [
     '[ "$FX_JOURNAL_FAIL" = 1 ] && exit 1',
     'i=0; while [ "$i" -lt "$FX_OOM" ]; do echo "kernel: Out of memory: Killed process $i (postgres)"; i=$((i + 1)); done',
@@ -95,7 +95,7 @@ function harness(overrides = {}) {
     '  "sh -c ls -1 /backups/"*) echo "$FX_DUMP"; exit 0;;',
     '  "stat -c %s "*) echo "$FX_BYTES"; exit 0;;',
     '  "stat -c %Y "*) echo "$FX_MTIME"; exit 0;;',
-    '  "pgrep -x pg_dump") exit "$FX_DUMP_RUNNING";;',
+    '  "sh -c pgrep -x pg_dump"*) echo "rc=$FX_DUMP_RUNNING"; exit 0;;',
     '  *"gzip -t"*) exit "$FX_GZIP_RC";;',
     '  *"dump complete"*) exit "$FX_TRAILER_RC";;',
     '  timeout*) shift; shift; exec "$@";;',   // timeout N sh -c '<pipeline>': run the real pipeline
@@ -140,15 +140,18 @@ function harness(overrides = {}) {
     PGPASSWORD: "test-placeholder-pw",
     ...BASE, ...overrides,
   };
-  const run = () => {
-    const r = spawnSync("/bin/bash", [SCRIPT], { encoding: "utf8", env, timeout: 30000 });
+  // viaStdin: run it the way production does (`ssh … 'bash -s' < script`): the script text is the shell's stdin.
+  const run = (viaStdin = false) => {
+    const r = viaStdin
+      ? spawnSync("/bin/bash", ["-s"], { encoding: "utf8", env, timeout: 30000, input: script })
+      : spawnSync("/bin/bash", [SCRIPT], { encoding: "utf8", env, timeout: 30000 });
     const record = existsSync(env.RECORD) ? readFileSync(env.RECORD, "utf8").split("\n").filter(Boolean) : [];
     const sink = existsSync(env.SINK) ? readFileSync(env.SINK, "utf8") : null;
     return { status: r.status, stdout: r.stdout, stderr: r.stderr, record, sink, exists: readFileSync(join(state, "exists"), "utf8").trim() };
   };
   return { run, cleanup: () => rmSync(dir, { recursive: true, force: true }) }; // exact test-created directory only
 }
-function drill(overrides) { const h = harness(overrides); try { return h.run(); } finally { h.cleanup(); } }
+function drill(overrides, viaStdin = false) { const h = harness(overrides); try { return h.run(viaStdin); } finally { h.cleanup(); } }
 
 const LINE = /^[a-z0-9][a-z0-9 <>=()-]{1,46}: [A-Za-z0-9._-]{1,40}$/;
 const psqlCalls = (r) => r.record.filter((l) => l.startsWith("db="));
@@ -313,7 +316,7 @@ test("the workflow: manual only, main only, production environment, one run at a
   // Inputs reach the shell through env only, never interpolated into the script body.
   const runBody = workflow.split("        run: |\n")[1];
   assert.ok(runBody && !/\$\{\{/.test(runBody), "no ${{ }} expression inside the run script");
-  assert.match(workflow, /'timeout -k 30 1500 bash -s' < scripts\/restore-drill-remote\.sh/, "the whole remote run is time-boxed");
+  assert.match(workflow, /'timeout -k 60 1500 bash -s' < scripts\/restore-drill-remote\.sh/, "the whole remote run is time-boxed");
   assert.match(workflow, /-o ServerAliveInterval=15 -o ServerAliveCountMax=4/, "a dead SSH session is noticed");
   assert.match(workflow, /ref: \$\{\{ github\.sha \}\}/, "checkout names the dispatched commit");
   assert.match(workflow, /\[\[ "\$\(git rev-parse HEAD\)" == "\$APPROVED_SHA" \]\]/, "HEAD is compared with the approved SHA");
@@ -368,5 +371,30 @@ test("a dropped SSH session cannot kill the script before its cleanup (SIGPIPE i
   const created = script.indexOf("\nCREATED=1 ", create);
   assert.ok(create > 0 && created > create, "CREATED=1 comes after the CREATE DATABASE call");
   assert.ok(script.indexOf("watchdog \"$root\"") > created, "the watchdog starts after the throw-away database exists");
-  assert.match(script, /watchdog "\$root" <\/dev\/null >\/dev\/null 2>&1 &/);
+  assert.match(script, /watchdog "\$root" <\/dev\/null >\/dev\/null 2>&1 9>&- &/);
+});
+
+test("run as production runs it (script text on stdin, `bash -s`): no child eats the rest of the script, same result", () => {
+  const r = drill({}, true);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^result: PASS$/m);
+  assert.match(r.stdout, /^temp db dropped: yes$/m);
+  assert.equal(r.exists, "0");
+});
+
+test("watchdog: blind (every reading unreadable) for six turns in a row counts as a breach", () => {
+  const r = drill({ FX_RESTORE_SLEEP: "9", DRILL_WATCHDOG_INTERVAL_S: "1", FX_MEM_DURING: "x", FX_DISK_DURING: "x", FX_PGMEM_DURING: "n/a" });
+  assert.equal(r.status, 20, r.stdout + r.stderr);
+  assert.match(r.stdout, /^watchdog tripped: yes$/m);
+  assert.equal(r.exists, "0");
+});
+
+test("watchdog lifetime: the cleanup kills it, it holds no lock descriptor and stops when the main script is gone", () => {
+  assert.match(script, /\[\[ -n "\$wd_pid" \]\] && kill "\$wd_pid"/);
+  assert.match(script, /watchdog "\$root" <\/dev\/null >\/dev\/null 2>&1 9>&- &/);
+  assert.match(script, /kill -0 "\$MAIN_PID" 2>\/dev\/null \|\| exit 0/);
+  const killAt = script.indexOf('[[ -n "$wd_pid" ]] && kill');
+  const nextDrop = script.indexOf("drop_drill_db || true", killAt);
+  assert.ok(killAt > 0 && nextDrop > killAt && nextDrop - killAt < 600, "cleanup stops the watchdog right before it drops anything itself");
+  assert.match(script, /dk\(\) \{ sudo -n docker "\$@" 2>\/dev\/null <\/dev\/null; \}/, "no child reads the script's stdin");
 });

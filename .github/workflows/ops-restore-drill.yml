@@ -81,7 +81,7 @@ jobs:
           # The script is the checked-out file, sent on stdin; no argument carries data. A non-zero
           # remote exit (10 NOT RUN, 20 FAIL) is reported after the filter, not swallowed.
           set +e
-          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 30 1500 bash -s' < scripts/restore-drill-remote.sh > "$raw_out" 2>/dev/null
+          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 60 1500 bash -s' < scripts/restore-drill-remote.sh > "$raw_out" 2>/dev/null
           remote_rc=$?
           set -e
           # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's

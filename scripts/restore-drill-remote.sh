@@ -34,6 +34,7 @@ set -u
 set -o pipefail
 umask 077
 trap '' PIPE
+readonly MAIN_PID=$$
 export PGDATABASE=
 
 readonly DRILL_DB="aicos_restore_probe"
@@ -47,6 +48,7 @@ readonly MAX_PG_MEM_PCT=60            # live postgres container memory, % of its
 readonly WD_MIN_FREE_MEM_MB=250       # watchdog trip points (during the restore)
 readonly WD_MIN_FREE_DISK_MB=1024
 readonly WD_MAX_PG_MEM_PCT=90
+readonly WD_BLIND_TURNS=6
 # Watchdog period in seconds: 5 in production. The workflow sends no environment over SSH, so only the
 # tests can change it (1..30; anything else is 5).
 WD_INTERVAL_S="${DRILL_WATCHDOG_INTERVAL_S:-5}"
@@ -59,6 +61,7 @@ readonly SELECTED_TABLES="tenants users runs approvals"
 
 CREATED=0
 RESULT_PRINTED=0
+wd_pid=""
 
 # Only fixed labels with plain values reach stdout.
 emit() {
@@ -69,7 +72,8 @@ emit() {
   printf '%s: %s\n' "$label" "$value"
 }
 
-dk() { sudo -n docker "$@" 2>/dev/null; }
+# stdin is /dev/null: this script itself arrives on stdin (`bash -s`), no child may eat the rest of it.
+dk() { sudo -n docker "$@" 2>/dev/null </dev/null; }
 
 # Read-only query. $1 = database (allowlisted), $2 = SQL. The live database gets a read-only session.
 pgq() {
@@ -115,13 +119,18 @@ pg_mem_pct() {
 # terminates the restoring session, so the restore stops) and exits 80. Unreadable numbers never trip it.
 watchdog() {
   trap - EXIT HUP INT TERM
-  local mem disk pct
+  local mem disk pct blind=0
   while :; do
     sleep "$WD_INTERVAL_S"
+    kill -0 "$MAIN_PID" 2>/dev/null || exit 0   # the main script is gone (it cleans up after itself): stop
     mem="$(free -m 2>/dev/null | awk '/^Mem:/ {print $7}')"
     disk="$(df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}')"
     pct="$(pg_mem_pct)"
-    if { [[ "$mem" =~ ^[0-9]+$ ]] && (( mem < WD_MIN_FREE_MEM_MB )); } \
+    # Blind (all three readings unreadable) for WD_BLIND_TURNS turns in a row counts as a breach: a
+    # watchdog that cannot see must not let the restore run on.
+    if ! [[ "$mem" =~ ^[0-9]+$ || "$disk" =~ ^[0-9]+$ || "$pct" =~ ^[0-9]+$ ]]; then blind=$((blind + 1)); else blind=0; fi
+    if (( blind >= WD_BLIND_TURNS )) \
+      || { [[ "$mem" =~ ^[0-9]+$ ]] && (( mem < WD_MIN_FREE_MEM_MB )); } \
       || { [[ "$disk" =~ ^[0-9]+$ ]] && (( disk < WD_MIN_FREE_DISK_MB )); } \
       || { [[ "$pct" =~ ^[0-9]+$ ]] && (( pct >= WD_MAX_PG_MEM_PCT )); }; then
       drop_drill_db || true
@@ -139,6 +148,7 @@ finish() { # $1 = PASS|FAIL|NOT-RUN ; $2 = exit code
 cleanup() {
   local rc=$?
   trap - EXIT
+  [[ -n "$wd_pid" ]] && kill "$wd_pid" 2>/dev/null   # a still-running watchdog must not outlive the run (it holds the lock and could drop a later run's database)
   if [[ "$CREATED" == 1 ]]; then
     drop_drill_db || true
     local left
@@ -212,10 +222,11 @@ emit "postgres container mem pct" "$pg_pct"
 (( pg_pct <= MAX_PG_MEM_PCT )) || not_run "postgres-memory"
 
 # No restore while the nightly dump is being written (pgrep: 0 = running, 1 = not running).
-dk exec "$BACKUP_CT" pgrep -x pg_dump >/dev/null; dump_running_rc=$?
-case "$dump_running_rc" in
-  0) not_run "backup-running" ;;
-  1) ;;
+# The exit code is read from stdout, because `docker exec` itself also exits 1 on its own errors.
+dump_running="$(dk exec "$BACKUP_CT" sh -c 'pgrep -x pg_dump >/dev/null 2>&1; echo "rc=$?"' || true)"
+case "$dump_running" in
+  rc=0) not_run "backup-running" ;;
+  rc=1) ;;
   *) not_run "backup-check-unreadable" ;;
 esac
 
@@ -238,7 +249,7 @@ create_drill_db || { emit "restore ok" "no"; finish "FAIL"; exit 20; }
 CREATED=1   # from here on the trap drops the throw-away database
 alter_drill_db || { emit "restore ok" "no"; finish "FAIL"; exit 20; }
 
-watchdog "$root" </dev/null >/dev/null 2>&1 &   # no inherited pipe: a lingering sleep must not hold the SSH channel open
+watchdog "$root" </dev/null >/dev/null 2>&1 9>&- &   # no inherited pipe: a lingering sleep must not hold the SSH channel open
 wd_pid=$!
 start_s="$(date -u +%s)"
 # HNSW statement filter: anchored to the start of a line and to the exact CREATE INDEX ... USING hnsw
