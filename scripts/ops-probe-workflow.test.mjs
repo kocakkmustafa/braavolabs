@@ -727,7 +727,7 @@ test("backup-health SQL: agents_with_elevated_tool_present is one exists() over 
   // Guards against a registry shape this parser cannot read: every 2-space `meta:` must be an object literal
   // (no spread or shared constant), and every one of them must be matched to a tool below.
   // (`meta: ToolMeta | undefined,` is the parameter of a helper function, not a tool.)
-  assert.doesNotMatch(registry, /^ {2}meta:(?!\s*(?:\{|ToolMeta\b))/m, "a tool meta is not an object literal: update the derivation");
+  assert.doesNotMatch(registry, /^ {2}meta:(?! \{|\s*ToolMeta\b)/m, "a tool meta is not an object literal: update the derivation");
   const metaCount = (registry.match(/^ {2}meta: \{/gm) || []).length;
   // Balanced-brace body of the 2-space `meta: { ... }` in a tool block (handles nested braces and many lines).
   const metaBody = (block) => {
