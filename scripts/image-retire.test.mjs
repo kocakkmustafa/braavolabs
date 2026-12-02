@@ -50,7 +50,7 @@ const ROWS = [
 const SIZES = { 1: 300, 2: 200, 3: 400, 4: 100, 5: 300, 6: 200, 7: 300, 8: 200, 30: 100, 31: 100, 32: 100, 33: 100, 40: 100, 41: 100, 50: 50 };
 const CONTAINERS = [["c0ffee000001", 1, 1], ["c0ffee000002", 2, 1], ["c0ffee000003", 3, 1], ["c0ffee000004", 4, 0]];
 
-function harness({ refsOmit = [], rows = ROWS, containers = CONTAINERS, env = {}, journal = true, previousGood = true, order = RELEASE_ORDER, journals = JOURNALS, deployLock = true, journalText } = {}) {
+function harness({ refsOmit = [], rows = ROWS, containers = CONTAINERS, env = {}, journal = true, previousGood = true, order = RELEASE_ORDER, journals = JOURNALS, deployLock = true, journalText, journalTexts = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "braavo-image-retire-"));
   const bin = join(dir, "bin"); mkdirSync(bin);
   const state = join(dir, "state"); mkdirSync(state);
@@ -72,7 +72,7 @@ function harness({ refsOmit = [], rows = ROWS, containers = CONTAINERS, env = {}
   };
   for (const sha of order) {
     mkdirSync(join(fx, "releases", sha), { recursive: true });
-    if (journal && journals[sha]) writeFileSync(join(fx, "releases", sha, "release.json"), sha === LIVE && journalText ? journalText : jtext(sha));
+    if (journal && journals[sha]) writeFileSync(join(fx, "releases", sha, "release.json"), journalTexts[sha] ?? (sha === LIVE && journalText ? journalText : jtext(sha)));
   }
   if (previousGood) writeFileSync(join(fx, "releases", "previous-good.json"), JSON.stringify({ schema: 1, release: LIVE, previousRelease: rel("b"), tuple: "t", api: ref("api", 101), ui: ref("ui", 102), result: "success" }) + "\n");
   if (deployLock) writeFileSync(join(fx, "deploy.lock"), "");
@@ -321,6 +321,22 @@ test("fail-closed inputs: unreadable records, too few releases, bad docker outpu
       }
     });
   }
+});
+
+test("every KEPT journal must be a complete object naming api and ui: empty, truncated or ref-less -> NOT RUN, nothing removed", () => {
+  const good = JSON.stringify({ schema: 1, release: rel("b"), api: ref("api", 105), ui: ref("ui", 106) });
+  for (const [label, text] of [["empty", ""], ["truncated", good.slice(0, 60)], ["no refs", JSON.stringify({ schema: 1, release: rel("b"), state: "failed" })], ["api only", JSON.stringify({ api: ref("api", 105) })]]) {
+    withHarness({ journalTexts: { [rel("b")]: text } }, (h) => {
+      for (const args of [["plan", "2"], ["apply", "2", "4", SET]]) {
+        const r = h.run(...args);
+        assert.equal(r.rc, 10, label + ": " + r.raw);
+        assert.equal(r.out["not run reason"], "release-journal-invalid", label);
+        assert.deepEqual(rms(r.calls), []);
+      }
+    });
+  }
+  // A journal OUTSIDE the kept window is not read at all (keep=2 keeps live and b only).
+  withHarness({ journalTexts: { [rel("d")]: "" } }, (h) => assert.equal(h.run("plan", "2").rc, 0));
 });
 
 test("an unreadable journal among the kept releases stops the run (a kept release is never guessed)", () => withHarness({ journals: { ...JOURNALS, [rel("b")]: undefined } }, (h) => {

@@ -176,6 +176,12 @@ while IFS= read -r d; do
   [[ "$d" =~ ^[0-9a-f]{40}$ ]] || continue
   (( kept < KEEP )) || break
   j="$(sudo -n cat "$RELEASES/$d/release.json" 2>/dev/null </dev/null)" || not_run "release-journal-unreadable"
+  # A kept release's journal is what protects its images: an empty, truncated or ref-less file would silently
+  # shrink the protected list and burn one of the <keep> slots. Every kept journal must end like a JSON object and
+  # name this release's api AND ui digests, else the run stops (no guessing).
+  [[ "$(printf '%s\n' "$j" | tr -d '[:space:]' | tail -c 1)" == "}" ]] || not_run "release-journal-invalid"
+  printf '%s\n' "$j" | grep -Eq "\"api\"[[:space:]]*:[[:space:]]*\"$REF_RE\"" || not_run "release-journal-invalid"
+  printf '%s\n' "$j" | grep -Eq "\"ui\"[[:space:]]*:[[:space:]]*\"$REF_RE\"" || not_run "release-journal-invalid"
   all_refs="$( { printf '%s\n' "$all_refs"; printf '%s\n' "$j" | grep -oE "$REF_RE"; } )"
   kept=$((kept + 1))
 done <<< "$rel_list"
