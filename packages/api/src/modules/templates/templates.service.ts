@@ -287,7 +287,9 @@ export async function rateTemplate(
   rating: number,
   review?: string,
 ): Promise<void> {
-  if (rating < 1 || rating > 5) {
+  // `Number.isInteger` also rejects NaN (both range comparisons are false for NaN) and fractions:
+  // the average below is exact only for integer ratings.
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
     throw new AppError(400, "rating must be between 1 and 5");
   }
   const exists = await prisma.companyTemplate.findUnique({ where: { id: templateId } });
@@ -300,23 +302,38 @@ export async function rateTemplate(
   if (!installed) {
     throw new AppError(403, "Install the template before rating it");
   }
+  // BRA-180: the catalog average must NOT be recomputed from `template_ratings` here. That table has
+  // row-level security, so under the restricted runtime role a rater only sees their own rating and
+  // the aggregate would silently overwrite the catalog with (own rating, count 1). The catalog row
+  // (`company_templates`, global, no row-level security) is locked instead and updated from its own
+  // numbers plus the rater's previous rating (their own row, visible): total = avg * count - previous
+  // + new. Ratings are integers, so round(avg * count) is exact.
   await tenantTx(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ avg: number; count: number }>>`
+      SELECT rating_avg AS avg, rating_count AS count FROM company_templates WHERE id = ${templateId} FOR UPDATE`;
+    const row = locked[0];
+    if (!row) throw new AppError(404, "Template not found");
+    // Read the previous rating only AFTER the lock: two raters on one template are serialized.
+    const previous = await tx.templateRating.findUnique({
+      where: { templateId_tenantId: { templateId, tenantId } },
+      select: { rating: true },
+    });
     await tx.templateRating.upsert({
       where: { templateId_tenantId: { templateId, tenantId } },
       create: { templateId, tenantId, rating, review },
       update: { rating, review },
     });
-    const agg = await tx.templateRating.aggregate({
-      where: { templateId },
-      _avg: { rating: true },
-      _count: { rating: true },
-    });
+    const oldCount = Math.max(0, Number(row.count));
+    // A catalog count that drifted to 0 while this tenant's rating exists is treated as "that rating
+    // is the only one": the previous rating becomes the whole total and nothing is subtracted twice.
+    const drifted = previous !== null && oldCount === 0;
+    const oldTotal = drifted ? (previous?.rating ?? 0) : Math.round(Number(row.avg) * oldCount);
+    const newCount = previous && !drifted ? oldCount : oldCount + 1;
+    const newTotal = oldTotal - (previous?.rating ?? 0) + rating;
+    const newAvg = Math.min(5, Math.max(1, newTotal / newCount)); // newCount >= 1 here
     await tx.companyTemplate.update({
       where: { id: templateId },
-      data: {
-        ratingAvg: agg._avg.rating ?? 0,
-        ratingCount: agg._count.rating ?? 0,
-      },
+      data: { ratingAvg: newAvg, ratingCount: newCount },
     });
   });
 }
