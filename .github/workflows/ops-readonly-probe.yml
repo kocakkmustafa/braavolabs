@@ -53,7 +53,7 @@ name: Ops Read-Only Server Probe
 #                 lines, age (hours) of the last successful off-site upload from the
 #                 log timestamp (none | unset when no bucket), plus database size (MB), free disk (MB), available memory
 #                 (MB), postgres container memory limit (MB, 0 = none),
-#                 memory_embeddings row count, and OOM / start event counts of the
+#                 memory_embeddings_nonempty (yes|no, no row count), and OOM / start event counts of the
 #                 postgres and api containers over the last 24 hours (docker event
 #                 history; approximate). No file name, path, URL, bucket or container
 #                 name, and no log text ever reaches the public log; raw output goes
@@ -420,7 +420,9 @@ jobs:
           # read; nothing is pruned or removed. Image names, tags, digests and the docker
           # root path are never printed (the path only feeds stat and df on the server).
           # Sizes come from docker's own display units (kB/MB/GB, decimal), so MB values are approximate.
-          # same_fs compares st_dev of / and of the docker root (followed through a symlink via "/.").
+          # same_fs compares st_dev of / and of the docker root (stat -L follows a symlink without
+          # entering the directory: a trailing "/." needs search permission inside the docker root,
+          # which the SSH user lacks, and made the first live run print unavailable).
           # On btrfs-style subvolumes the device numbers can differ although space is shared: read
           # free_root_mb and free_docker_root_mb together with it. docker system df also sizes
           # containers and volumes, so it can be slow on a big volume (30 s limit; then unavailable).
@@ -436,7 +438,7 @@ jobs:
           droot="$(timeout 20 sudo -n docker info --format '{{.DockerRootDir}}' 2>/dev/null)"
           case "$droot" in *[!A-Za-z0-9._/-]*) droot="" ;; /*) ;; *) droot="" ;; esac
           if [ "${#droot}" -gt 200 ]; then droot=""; fi
-          r_dev="$(stat -c %d / 2>/dev/null)"; d_dev=""; if [ -n "$droot" ]; then d_dev="$(stat -c %d "$droot/." 2>/dev/null)"; fi
+          r_dev="$(stat -c %d / 2>/dev/null)"; d_dev=""; if [ -n "$droot" ]; then d_dev="$(stat -L -c %d "$droot" 2>/dev/null)"; fi
           case "$r_dev$d_dev" in ""|*[!0-9]*) echo "root_and_docker_root_same_fs=unavailable" ;; *) if [ -z "$r_dev" ] || [ -z "$d_dev" ]; then echo "root_and_docker_root_same_fs=unavailable"; elif [ "$r_dev" = "$d_dev" ]; then echo "root_and_docker_root_same_fs=true"; else echo "root_and_docker_root_same_fs=false"; fi ;; esac
           echo "free_root_mb=$(num "$(df -Pm / 2>/dev/null | awk 'NR == 2 {print $4}')")"
           if [ -n "$droot" ]; then echo "free_docker_root_mb=$(num "$(df -Pm "$droot" 2>/dev/null | awk 'NR == 2 {print $4}')")"; else echo "free_docker_root_mb=unavailable"; fi
@@ -581,7 +583,7 @@ jobs:
               "$pg" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>/dev/null <<'SQLB'
           begin read only;
           select 'db_size_mb=' || (pg_database_size(current_database()) / 1048576)::bigint;
-          select 'memory_embeddings_rows=' || count(*) from public.memory_embeddings;
+          select 'memory_embeddings_nonempty=' || case when exists (select 1 from public.memory_embeddings) then 'yes' else 'no' end;
           select 'tenants_nonempty=' || case when exists (select 1 from public.tenants) then 'yes' else 'no' end;
           select 'users_nonempty=' || case when exists (select 1 from public.users) then 'yes' else 'no' end;
           select 'runs_nonempty=' || case when exists (select 1 from public.runs) then 'yes' else 'no' end;
@@ -596,13 +598,13 @@ jobs:
             echo "api_starts_24h=$(ev "$api" start)"
           fi
           REMOTE_BACKUP
-            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows tenants_nonempty users_nonempty runs_nonempty approvals_nonempty paid_plan_company_present agents_with_elevated_tool_present postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
+            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_nonempty tenants_nonempty users_nonempty runs_nonempty approvals_nonempty paid_plan_company_present agents_with_elevated_tool_present postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 backup_container_state) value_re='(running|not_running|not_found|ambiguous)' ;;
                 newest_dump_non_empty) value_re='(yes|no)' ;;
-                tenants_nonempty|users_nonempty|runs_nonempty|approvals_nonempty) value_re='(yes|no)' ;;
+                tenants_nonempty|users_nonempty|runs_nonempty|approvals_nonempty|memory_embeddings_nonempty) value_re='(yes|no)' ;;
                 paid_plan_company_present|agents_with_elevated_tool_present) value_re='(yes|no|unavailable)' ;;
                 newest_dump_gzip_valid) value_re='(yes|no|unavailable)' ;;
                 offsite_bucket|offsite_key) value_re='(set|empty|unset)' ;;

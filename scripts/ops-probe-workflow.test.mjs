@@ -446,6 +446,9 @@ test("backup-health remote script is read-only: no write/delete/restart/dump, on
   assert.match(b, /timeout 60 nice -n 19 \$IO gzip -t/);
   assert.match(b, /default_transaction_read_only=on -c statement_timeout=5000/);
   assert.match(b, /begin read only;[\s\S]*pg_database_size[\s\S]*public\.memory_embeddings[\s\S]*commit;/);
+  // no business-table row count in the public log: memory_embeddings is reported as yes|no only
+  assert.match(b, /select 'memory_embeddings_nonempty=' \|\| case when exists \(select 1 from public\.memory_embeddings\) then 'yes' else 'no' end;/);
+  assert.doesNotMatch(b, /memory_embeddings_rows|count\(\*\)/);
 });
 
 // Run the inner container script against a fake /backups, with portable stat/timeout/nice shims.
@@ -525,7 +528,7 @@ function runBackupFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "paid_plan_company_present", "agents_with_elevated_tool_present", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_nonempty", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "paid_plan_company_present", "agents_with_elevated_tool_present", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
@@ -546,6 +549,12 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
   const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|(paid_plan_company_present|agents_with_elevated_tool_present)=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
+  // memory_embeddings_nonempty passes only yes|no; a count (the old memory_embeddings_rows style) never reaches the log
+  for (const v of ["yes", "no"]) assert.match(runBackupFilter(`memory_embeddings_nonempty=${v}\n`), new RegExp(`^memory_embeddings_nonempty=${v}$`, "m"));
+  for (const v of ["1", "37", "unavailable", "true"]) assert.match(runBackupFilter(`memory_embeddings_nonempty=${v}\n`), /^memory_embeddings_nonempty=unavailable$/m, v);
+  const old = runBackupFilter("memory_embeddings_rows=37\n");
+  assert.doesNotMatch(old, /memory_embeddings_rows|37/);
+  assert.match(old, /^memory_embeddings_nonempty=unavailable$/m);
 });
 
 // ---- BRA-166 backup-health additions ----
@@ -696,7 +705,7 @@ test("backup-health filter: *_nonempty passes only yes|no; counts and hostile va
   assert.equal(mixed.split("\n").filter((l) => l.startsWith("tenants_nonempty=")).length, 1);
   assert.match(mixed, /^tenants_nonempty=yes$/m);
   assert.doesNotMatch(mixed, /=7$/m);
-  assert.deepEqual(runBackupFilter("").split("\n").filter((l) => /_nonempty=/.test(l)), L.map((l) => `${l}=unavailable`));
+  assert.deepEqual(runBackupFilter("").split("\n").filter((l) => /_nonempty=/.test(l)), ["memory_embeddings_nonempty", ...L].map((l) => `${l}=unavailable`));
 });
 
 // ---- paid_plan_company_present: one exists() query, yes|no|unavailable, never a count ----
@@ -955,7 +964,19 @@ else exit 1; fi`);
     writeFileSync(join(fx, "info"), dk.info);
     writeFileSync(join(fx, "dangling"), dk.dangling); writeFileSync(join(fx, "dangling.rc"), String(dk.danglingRc));
     // stat -c %d PATH and df -Pm PATH: "/" is the root fs, any other path is the docker root
-    sh("stat", `if [ "$1" = -c ] && [ "$2" = %d ]; then v="${dk.dockerDev ?? ""}"; if [ "$3" = / ]; then v="${dk.rootDev ?? ""}"; fi; if [ -z "$v" ]; then exit 1; fi; echo "$v"; else exit 1; fi`);
+    // The shim is strict on purpose: "/" answers to plain "stat -c %d /"; the docker root answers ONLY to
+    // "stat -L -c %d <path>". A trailing "/." (needs search permission inside the directory, which the live SSH user
+    // lacks) or a missing -L makes stat fail, exactly the way the first live run ended in unavailable.
+    sh("stat", `p=""; k=""
+if [ "$1" = -c ] && [ "$2" = %d ]; then p="$3"; k=plain
+elif [ "$1" = -L ] && [ "$2" = -c ] && [ "$3" = %d ]; then p="$4"; k=follow
+else exit 1; fi
+case "$p" in
+  /) if [ "$k" != plain ]; then exit 1; fi; v="${dk.rootDev ?? ""}" ;;
+  */.) exit 1 ;;
+  *) if [ "$k" != follow ]; then exit 1; fi; v="${dk.dockerDev ?? ""}" ;;
+esac
+if [ -z "$v" ]; then exit 1; fi; echo "$v"`);
     sh("df", `if [ "$1" = -Pm ]; then v="${dk.freeDocker ?? ""}"; if [ "$2" = / ]; then v="${dk.freeRoot ?? ""}"; fi; if [ -z "$v" ]; then exit 1; fi; echo "Filesystem 1M-blocks Used Available Capacity Mounted on"; echo "/dev/x 99999 1 $v 5% /mnt"; else exit 1; fi`);
     sh("free", `printf '%s' '${free.replaceAll("'", "")}'`);
     sh("date", `if [ "$1" = -d ]; then "${process.execPath}" -e "const t=Date.parse(process.argv[1]); if(Number.isNaN(t)) process.exit(1); console.log(Math.floor(t/1000))" "$2"; else exec /bin/date "$@"; fi`);
@@ -1098,7 +1119,10 @@ test("mem-peaks disk fields: failures and hostile docker output give unavailable
   assert.match(runMem({ containers, cgroups, disk: { sdf: `Images|${"9".repeat(30)}|1MB\nBuild Cache|0|1e9MB\n` } }).out, /^images_count=unavailable$/m);
   // an absurdly long size is refused (reviewer note), and the docker root is stat-ed through a symlink ("/.")
   assert.match(runMem({ containers, cgroups, disk: { sdf: `Images|3|${"9".repeat(25)}MB\nBuild Cache|0|0B\n` } }).out, /^images_total_mb=unavailable$/m);
-  assert.match(workflow, /stat -c %d "\$droot\/\."/);
+  // same_fs: the docker root is stat-ed with -L and WITHOUT a trailing "/." (that needs search permission inside the
+  // docker root; the live SSH user has none, which made the first live run print unavailable)
+  assert.match(workflow, /d_dev="\$\(stat -L -c %d "\$droot" 2>\/dev\/null\)"/);
+  assert.doesNotMatch(workflow, /stat [^\n]*"\$droot\/\."/);
   // dangling: docker failure is unavailable, not 0
   assert.match(runMem({ containers, cgroups, disk: { dangling: "", danglingRc: 1 } }).out, /^dangling_images_count=unavailable$/m);
   assert.match(runMem({ containers, cgroups, disk: { dangling: "", danglingRc: 0 } }).out, /^dangling_images_count=0$/m);
