@@ -1,0 +1,36 @@
+/**
+ * Bounds of the per-session web-research knobs (BRA-213). Pure and dependency
+ * free so the HTTP route, the agent tool and the service share ONE definition.
+ * The HTTP route validates against RESEARCH_LIMITS (research.router.ts); the tool
+ * path (model-supplied, unvalidated input) is clamped to them by
+ * clampResearchLimits.
+ */
+export const RESEARCH_LIMITS = {
+  maxRounds: { min: 1, max: 6, default: 3 },
+  maxSources: { min: 5, max: 40, default: 20 },
+  maxCostUsd: { min: 0.1, max: 10, default: 1.0 },
+} as const;
+
+function clampNumber(value: unknown, min: number, max: number, integer: boolean): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const v = integer ? Math.trunc(value) : value;
+  return Math.min(max, Math.max(min, v));
+}
+
+/**
+ * Clamp model- or caller-supplied research limits into RESEARCH_LIMITS.
+ * Larger values are cut down to the maximum, smaller ones raised to the minimum;
+ * a missing or non-numeric value stays undefined (the default applies).
+ */
+export function clampResearchLimits(input: { maxRounds?: unknown; maxSources?: unknown; maxCostUsd?: unknown }): {
+  maxRounds?: number;
+  maxSources?: number;
+  maxCostUsd?: number;
+} {
+  const L = RESEARCH_LIMITS;
+  return {
+    maxRounds: clampNumber(input.maxRounds, L.maxRounds.min, L.maxRounds.max, true),
+    maxSources: clampNumber(input.maxSources, L.maxSources.min, L.maxSources.max, true),
+    maxCostUsd: clampNumber(input.maxCostUsd, L.maxCostUsd.min, L.maxCostUsd.max, false),
+  };
+}

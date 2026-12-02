@@ -17,6 +17,7 @@ import {
 } from "./registry";
 import { notifyTenantUsers } from "../../services/push";
 import { publishRunEvent } from "../../lib/runEvents";
+import { runWithToolCallContext } from "../../lib/tool-call-context";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError, type ToolCallGateOpts } from "../../lib/outbound-gates";
 import {
   buildApprovalStamp,
@@ -765,7 +766,10 @@ export async function executeTool(
 
   // --- Execute with tenant-scoped input ---
   try {
-    const output = await tool.handler(scopedInput);
+    const output = await runWithToolCallContext(
+      { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId },
+      () => tool.handler(scopedInput),
+    );
     const durationMs = Date.now() - start;
 
     // Log tool call
