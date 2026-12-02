@@ -29,6 +29,7 @@ import { assertAgentBatchCapacity } from "../company/agent-capacity";
 import { seedCreatorAsOwner } from "../company/owner-seed";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
+import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 
 // ── Snapshot shape ──────────────────────────────────────────
@@ -121,6 +122,9 @@ export async function exportCompanyToTemplate(
     config: p.config,
   }));
 
+  // BRA-111b: a snapshot is what other tenants install; it must not carry names the hierarchical runner reserves.
+  for (const p of pipelines) assertNoReservedStepNames(p.steps);
+
   const memorySeeds: MemorySeed[] = companyMemoryItems.map((m) => ({
     type: (m.type as MemorySeed["type"]) ?? "semantic",
     content: m.content,
@@ -208,6 +212,7 @@ export async function materialiseTemplate(
     }
 
     for (const p of snapshot.pipelines) {
+      assertNoReservedStepNames(p.steps); // BRA-111b: published/older snapshots too; throwing here aborts the install transaction
       await tx.pipeline.create({
         data: {
           companyId: company.id,
