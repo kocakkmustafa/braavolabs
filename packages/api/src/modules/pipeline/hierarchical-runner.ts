@@ -100,6 +100,12 @@ function isTurnBoundaryInterrupt(err: unknown): boolean {
   return err instanceof Error && err.name === "HandoffInterrupt";
 }
 
+/** Money the interrupted worker loop already spent (its completed turns); anything unreadable counts as 0. */
+function interruptedWorkerCostUsd(err: unknown): number {
+  const cost = Number((err as { costSoFarUsd?: unknown } | null)?.costSoFarUsd);
+  return Number.isFinite(cost) && cost > 0 ? cost : 0;
+}
+
 let delegateToolRegistered = false;
 
 function ensureDelegateToolRegistered(): void {
@@ -254,6 +260,12 @@ function ensureDelegateToolRegistered(): void {
         // is marked PENDING (not FAILED, not COMPLETED) and no further delegation starts. Known limit: a resumed
         // run (loadDelegationResumePlan) reuses only COMPLETED rows and opens a NEW row for this delegation; the
         // PENDING row stays as the record of the interrupted attempt.
+        // The interrupted loop already PAID for its completed turns (pause, cancel and handoff all arrive here).
+        // Record that on the row (the resume floor, startingCost, sums costUsd over every delegation row) and on
+        // the run's counter, exactly like the approval pause below; otherwise a resumed run forgets the spend
+        // and the job budget can be spent twice.
+        const paidUsd = interruptedWorkerCostUsd(err);
+        ctx.totalCost.value += paidUsd;
         ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId)) ?? "PAUSED";
         await prisma.runStep.update({
           where: { id: stepRowId },
@@ -261,6 +273,7 @@ function ensureDelegateToolRegistered(): void {
             status: "PENDING",
             reasoning: "Interrupted at a turn boundary (pause/handoff) — delegation not completed.",
             error: null,
+            costUsd: paidUsd,
             startedAt: null,
             completedAt: null,
           },

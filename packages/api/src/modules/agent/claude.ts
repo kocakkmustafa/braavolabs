@@ -503,6 +503,12 @@ export class HandoffInterrupt extends Error {
     public readonly runId: string,
     public readonly runStatus: string,
     public readonly handoffLedgerId: string | null,
+    /**
+     * Cost (USD) of the turns this loop already completed (and paid for) before the
+     * interrupt. The interrupt abandons the loop's own result, so callers that keep a
+     * cost ledger (the hierarchical runner's delegation rows) read it from here.
+     */
+    public readonly costSoFarUsd: number = 0,
   ) {
     super(
       `Run ${runId} interrupted at a turn boundary (status=${runStatus}` +
@@ -633,7 +639,7 @@ async function checkTurnBoundaryInterrupt(
     }
   }
 
-  throw new HandoffInterrupt(govContext.runId, runStatus ?? "RUNNING", openLedger?.id ?? null);
+  throw new HandoffInterrupt(govContext.runId, runStatus ?? "RUNNING", openLedger?.id ?? null, checkpoint.costSoFarUsd);
 }
 
 /**
