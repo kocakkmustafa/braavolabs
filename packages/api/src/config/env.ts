@@ -144,7 +144,11 @@ const envShape = z.object({
   // workers, cron and webhooks after the database-side fail-closed switch
   // (`ALTER DATABASE … SET app.rls_fail_closed = 'on'`) is flipped. Default
   // "false": no behaviour change until Orchestration approves the rollout.
-  // Only the literal "true" enables it (same pattern as BYPASS_BILLING).
+  // Only the literal "true" enables it (same pattern as BYPASS_BILLING); "TRUE" or "1" stay off.
+  // Scope: only calls that go through the Prisma extension hook and `tenantTx`. Raw
+  // `prisma.$queryRaw` / `$executeRaw` and a bare `prisma.$transaction` do not pass the hook
+  // and get no system scope; they must be moved into `tenantTx` before the database-side flip
+  // (static scan is a separate ticket). The policy side lives in PR #281.
   RLS_BIND_SYSTEM_SCOPE: z.string().optional().default("false").transform((v) => v === "true"),
   ENCRYPTION_KEY: z.string().min(32),
   // Sentry — leave unset in dev, set in prod. The SDK no-ops when missing.

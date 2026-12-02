@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   // Every tagged-template $executeRaw: the SQL text with `${}` holes joined by "?".
   rawSql: [] as string[],
   delegateFindMany: vi.fn(),
+  delegateUpsert: vi.fn(),
   hook: undefined as undefined | ((a: any) => Promise<unknown>),
 }));
 
@@ -32,6 +33,7 @@ vi.mock("@prisma/client", () => {
       return Promise.resolve(0);
     },
     company: { findMany: h.delegateFindMany },
+    userAIConfig: { upsert: h.delegateUpsert },
   };
   class PrismaClient {
     $transaction = (...args: unknown[]) => {
@@ -58,6 +60,7 @@ describe("RLS system-scope binding", () => {
     h.txSpy.mockClear();
     h.rawSql.length = 0;
     h.delegateFindMany.mockReset().mockResolvedValue(["row"]);
+    h.delegateUpsert.mockReset().mockResolvedValue("upserted");
     rawQuery.mockReset().mockResolvedValue(["raw"]);
     h.env.RLS_BIND_SYSTEM_SCOPE = false;
     h.env.TENANT_CONTEXT_FAIL_CLOSED = true;
@@ -76,10 +79,19 @@ describe("RLS system-scope binding", () => {
     const out = await runWithoutTenant("test:worker", op);
     expect(out).toEqual(["row"]);
     expect(h.txSpy).toHaveBeenCalledTimes(1);
-    expect(sqlSeen()).toContain("app.system_scope");
-    expect(sqlSeen()).not.toContain("app.tenant_id");
+    // exactly the transaction-local form: value 'on', third argument true
+    expect(h.rawSql).toEqual(["SELECT set_config('app.system_scope', 'on', true)"]);
     expect(h.delegateFindMany).toHaveBeenCalledWith({ where: {} });
     expect(rawQuery).not.toHaveBeenCalled(); // never the pooled connection
+  });
+
+  it("flag on: a PascalCase model with a double capital (UserAIConfig) and a non-read operation re-dispatch on the right delegate", async () => {
+    h.env.RLS_BIND_SYSTEM_SCOPE = true;
+    const out = await runWithoutTenant("test:worker", () =>
+      h.hook!({ model: "UserAIConfig", operation: "upsert", args: { where: { id: "x" } }, query: rawQuery }));
+    expect(out).toBe("upserted");
+    expect(h.delegateUpsert).toHaveBeenCalledWith({ where: { id: "x" } });
+    expect(rawQuery).not.toHaveBeenCalled();
   });
 
   it("flag on: a tenant op still binds only app.tenant_id, never system scope", async () => {
@@ -110,8 +122,7 @@ describe("RLS system-scope binding", () => {
 
     h.env.RLS_BIND_SYSTEM_SCOPE = true;
     await runWithoutTenant("test:cron", () => tenantTx(async () => "ok"));
-    expect(sqlSeen()).toContain("app.system_scope");
-    expect(sqlSeen()).not.toContain("app.tenant_id");
+    expect(h.rawSql).toEqual(["SELECT set_config('app.system_scope', 'on', true)"]);
   });
 
   it("tenantTx: tenant path binds app.tenant_id and not system scope, flag on or off", async () => {

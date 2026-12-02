@@ -55,7 +55,8 @@ const TX_OPTIONS = { timeout: env.DB_TX_TIMEOUT_MS, maxWait: env.DB_TX_MAXWAIT_M
  * accepts even when the database-side switch `app.rls_fail_closed` is on. An
  * UNMARKED path never gets it: it stays shut once the database is fail-closed.
  * Off by default, so merging this changes no query; turn it on BEFORE the
- * database flip (see packages/db/docs/rls-phase2.md).
+ * database flip (policy side: PR #281). Raw `$queryRaw`/`$executeRaw` and a bare
+ * `prisma.$transaction` never pass this hook; see the note at RLS_BIND_SYSTEM_SCOPE in config/env.ts.
  */
 function bindsSystemScope(): boolean {
   return env.RLS_BIND_SYSTEM_SCOPE === true && currentTenantContext()?.kind === "system";
@@ -155,10 +156,13 @@ export function tenantTx<T>(
   } catch (err) {
     return Promise.reject(err);
   }
+  // Decided at call time, like `binding`: the async context is read here, not inside the
+  // transaction callback (where a broken async chain would silently drop the scope).
+  const bindSystem = binding.mode !== "bind" && bindsSystemScope();
   return base.$transaction(async (tx) => {
     if (binding.mode === "bind") {
       await tx.$executeRaw`SELECT set_config('app.tenant_id', ${binding.tenantId}, true)`;
-    } else if (bindsSystemScope()) {
+    } else if (bindSystem) {
       await tx.$executeRaw`SELECT set_config('app.system_scope', 'on', true)`;
     }
     return fn(tx);
