@@ -30,7 +30,8 @@ const allowlist = () => {
   assert.ok(m, "allowlist present");
   return m[1].split(" ");
 };
-const SECRET_SHAPED = ["RUNTIME_DATABASE_URL", "SENTRY_DSN", "SENDGRID_API_KEY", "BACKUP_S3_BUCKET"];
+const SECRET_SHAPED = ["RUNTIME_DATABASE_URL", "SENTRY_DSN", "SENDGRID_API_KEY", "BACKUP_S3_BUCKET", "VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY"];
+const PROVIDER_KEYS = ["VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY"];
 // Flags read straight from process.env (not in env.ts) per source.
 const PROCESS_ENV_FLAGS = ["EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "JOB_STATE_DUAL_WRITE"];
 
@@ -83,6 +84,22 @@ test("env-inventory reports raw flag state and set/empty/unset for URL/DSN/KEY/B
   assert.match(out, /^TENANT_CONTEXT_FAIL_CLOSED=unset$/m);
   assert.match(out, /^OFFLINE_MODE=unset$/m);
   for (const bad of ["aicos_app", "PASSW0RD", "dbhost", "SG.", "verysecret"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+test("env-inventory prints the four provider keys (BRA-222/BRA-213) only as set|empty|unset, never the value", () => {
+  for (const k of PROVIDER_KEYS) assert.ok(allowlist().includes(k), `${k} missing from allowlist`);
+  // all four are KEY-shaped, so the awk regex gives set|empty|unset, never true|false|other
+  const out = run(["VOYAGE_API_KEY=placeholder-value-one", "TAVILY_API_KEY=", "SERPER_API_KEY=true", "OFFLINE_MODE=true"].join("\n") + "\n");
+  assertShape(out);
+  assert.match(out, /^VOYAGE_API_KEY=set$/m);
+  assert.match(out, /^TAVILY_API_KEY=empty$/m);
+  assert.match(out, /^SERPER_API_KEY=set$/m);
+  assert.match(out, /^BRAVE_API_KEY=unset$/m);
+  for (const bad of ["placeholder-value-one"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+  // look-alike names and values never produce a line of their own
+  const odd = run(["VOYAGE_API_KEY_2=x", "XVOYAGE_API_KEY=x", "voyage_api_key=x", "BRAVE_API_KEY =x", "TAVILY_API_KEY\n"].join("\n") + "\n");
+  assertShape(odd);
+  for (const k of PROVIDER_KEYS) assert.match(odd, new RegExp(`^${k}=unset$`, "m"), k);
 });
 
 test("env-inventory hostile input never changes the output shape or leaks", () => {
