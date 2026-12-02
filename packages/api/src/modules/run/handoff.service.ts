@@ -30,10 +30,11 @@
  */
 
 import type { AIProvider, HandoffReason, HandoffLedger } from "@prisma/client";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { publishRunEvent } from "../../lib/runEvents";
 import { storeEpisodicMemory } from "@ai-company-os/memory";
+import { embedInBackground } from "../memory/embed-background";
 import { listTenantProviderLinks, isProviderTripped } from "../../services/provider-chain";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import type { TranscriptCheckpoint } from "../agent/claude";
@@ -133,7 +134,7 @@ export async function captureGitState(companyId: string): Promise<unknown | null
     };
   } catch (err) {
     logger.warn(
-      { companyId, err: (err as Error).message },
+      { companyId, err },
       "captureGitState failed (non-fatal — handoff proceeds with gitState=null)",
     );
     return null;
@@ -237,16 +238,21 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
   // ties the record to the run. Fire-and-forget: a memory miss never blocks a
   // handoff (B6.2).
   try {
-    await storeEpisodicMemory({
+    // BRA-198: tenantId comes from the run's own company (loadRunContext), never
+    // from caller input; the package re-verifies company->tenant on the tenantTx
+    // connection, then the embedding runs after commit.
+    const memoryId = await tenantTx((tx) => storeEpisodicMemory({
+      tenantId: ctx.tenantId,
       companyId: ctx.companyId,
       type: "EPISODIC",
       content: `Run handed off from ${input.fromProvider}/${input.fromModel} (${input.reason}). ${contextSummary}`,
       source: input.runId,
       metadata: { handoffId: ledger.id, reason: input.reason },
-    });
+    }, tx));
+    embedInBackground(ctx.tenantId, memoryId);
   } catch (err) {
     logger.warn(
-      { runId: input.runId, handoffId: ledger.id, err: (err as Error).message },
+      { runId: input.runId, handoffId: ledger.id, err },
       "storeEpisodicMemory failed after handoff create (non-fatal)",
     );
   }
@@ -270,7 +276,7 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
     });
   } catch (err) {
     logger.warn(
-      { runId: input.runId, handoffId: ledger.id, err: (err as Error).message },
+      { runId: input.runId, handoffId: ledger.id, err },
       "handoff_created activity log write failed (non-fatal)",
     );
   }
@@ -411,7 +417,7 @@ export async function claimHandoff(input: ClaimHandoffInput): Promise<HandoffLed
     });
   } catch (err) {
     logger.warn(
-      { runId: ledger.runId, handoffId: ledger.id, err: (err as Error).message },
+      { runId: ledger.runId, handoffId: ledger.id, err },
       "handoff_claimed activity log write failed (non-fatal)",
     );
   }
@@ -492,7 +498,7 @@ export async function cancelOpenHandoffForRun(
     });
   } catch (err) {
     logger.warn(
-      { runId, handoffId: open.id, err: (err as Error).message },
+      { runId, handoffId: open.id, err },
       "handoff_cancelled activity log write failed (non-fatal)",
     );
   }

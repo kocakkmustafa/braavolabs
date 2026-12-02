@@ -499,6 +499,11 @@ jobs:
         env:
           REQUIRE_REAL_PG: "1"
         run: node --test scripts/restore-drill-realpg.test.mjs
+      # BRA-218: the measurement workflow's contract (ops-readonly-probe.yml, env inventory
+      # allowlist) and the guard that every scripts/*.test.mjs is listed in a node --test
+      # step above. The node:test summary in the log ("tests N / pass N") shows they ran.
+      - name: Ops probe contract + CI suite coverage
+        run: node --test scripts/ops-probe-workflow.test.mjs scripts/ci-test-coverage.test.mjs
       - name: Brand motion regressions
         run: node --experimental-strip-types --test packages/ui/lib/brandMotion.test.mjs
 
