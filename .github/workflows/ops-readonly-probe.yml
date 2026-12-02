@@ -55,6 +55,17 @@ name: Ops Read-Only Server Probe
 #                 history; approximate). No file name, path, URL, bucket or container
 #                 name, and no log text ever reaches the public log; raw output goes
 #                 to a private temp file and a fixed-label filter prints the result.
+#                 BRA-166 adds (same rules): oldest_dump_age_hours, dumps_eligible_for_removal
+#                 (dumps outside the newest BACKUP_KEEP_MIN AND older than the retention
+#                 days; nothing is removed), offsite_prefix set|unset, offsite_region (a
+#                 region-shaped value such as eu-central-1, else "other"), and, when the
+#                 container has the aws tool and list permission, offsite_remote_objects
+#                 (count) and offsite_remote_newest_age_hours from ONE read-only
+#                 list-objects-v2 call; otherwise "unavailable". No write or delete call
+#                 exists; object lock / versioning are not queried. Also (BRA-007)
+#                 tenants_nonempty, users_nonempty, runs_nonempty, approvals_nonempty =
+#                 yes|no|unavailable, from `select exists(select 1 ...)` in the existing
+#                 read-only psql; NO row count is ever printed (business information).
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -332,7 +343,7 @@ jobs:
             if test "$(sudo -n docker inspect -f '{{.State.Running}}' "$bk" 2>/dev/null)" = true; then
               echo "backup_container_state=running"
               # One read-only exec: ls / stat / gzip -t (time-limited, low priority). Nothing is written.
-              bk_out="$(timeout 90 sudo -n docker exec "$bk" sh -c '
+              bk_out="$(timeout 150 sudo -n docker exec "$bk" sh -c '
                 IO=""; if command -v ionice >/dev/null 2>&1; then IO="ionice -c3"; fi
                 now=$(date +%s)
                 echo "local_dumps=$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | wc -l | tr -d " ")"
@@ -346,8 +357,58 @@ jobs:
                   timeout 60 nice -n 19 $IO gzip -t "$newest" >/dev/null 2>&1; rc=$?
                   case "$rc" in 0) echo "newest_dump_gzip_valid=yes" ;; 124|125|126|127|137|143) echo "newest_dump_gzip_valid=unavailable" ;; *) echo "newest_dump_gzip_valid=no" ;; esac
                 fi
+                # BRA-166: age of the OLDEST local dump and how many dumps the retention
+                # rule would remove now: outside the newest KEEP files (reverse name sort,
+                # as the backup loop does) AND older than DAYS (same find -mtime test).
+                # Settings fall back to 7 / 14 exactly like the backup loop. Nothing is removed.
+                oldest=$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort | head -n 1)
+                if [ -n "$oldest" ]; then
+                  omt=$(stat -c %Y "$oldest" 2>/dev/null)
+                  case "$omt" in ""|*[!0-9]*) ;; *) echo "oldest_dump_age_hours=$(( (now - omt) / 3600 ))" ;; esac
+                  KEEP=${BACKUP_KEEP_MIN:-7}; case "$KEEP" in ""|*[!0-9]*|0) KEEP=7 ;; esac
+                  DAYS=${BACKUP_RETENTION_DAYS:-14}; case "$DAYS" in ""|*[!0-9]*) DAYS=14 ;; esac
+                  elig=$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | while read -r f; do if [ -n "$(find "$f" -mtime +"$DAYS" 2>/dev/null)" ]; then echo x; fi; done | wc -l | tr -d " ")
+                  echo "dumps_eligible_for_removal=$elig"
+                fi
                 if [ -z "${BACKUP_S3_BUCKET+x}" ]; then echo "offsite_bucket=unset"; elif [ -z "$BACKUP_S3_BUCKET" ]; then echo "offsite_bucket=empty"; else echo "offsite_bucket=set"; fi
                 if [ -z "${AWS_ACCESS_KEY_ID+x}" ]; then echo "offsite_key=unset"; elif [ -z "$AWS_ACCESS_KEY_ID" ]; then echo "offsite_key=empty"; else echo "offsite_key=set"; fi
+                # BRA-166 (read-only, fixed labels). Prefix: only set|unset, never the value.
+                # Region: printed ONLY if it is a single line of [a-z0-9-] that looks like
+                # eu-central-1; anything else is "other".
+                if [ -n "$BACKUP_S3_PREFIX" ]; then echo "offsite_prefix=set"; else echo "offsite_prefix=unset"; fi
+                REG="$AWS_DEFAULT_REGION"
+                if [ -z "$REG" ]; then echo "offsite_region=unset"
+                else
+                  case "$REG" in
+                    *[!a-z0-9-]*) echo "offsite_region=other" ;;
+                    *) if printf "%s" "$REG" | grep -E -q "^[a-z]{2}(-[a-z]+)+-[0-9]$"; then echo "offsite_region=$REG"; else echo "offsite_region=other"; fi ;;
+                  esac
+                fi
+                # Remote dump objects: count + age of the newest, from ONE read-only listing
+                # (s3api list-objects-v2, same credentials and key prefix the upload uses).
+                # Only a count and an epoch leave awk; no key, bucket or URL is ever printed.
+                # No listing permission / no aws / timeout / bad output => unavailable.
+                if [ -n "$BACKUP_S3_BUCKET" ] && [ -n "$AWS_ACCESS_KEY_ID" ]; then
+                  rn="unavailable"; ra="unavailable"
+                  if command -v aws >/dev/null 2>&1; then
+                    objs=$(timeout 30 aws s3api list-objects-v2 --bucket "$BACKUP_S3_BUCKET" --prefix "${BACKUP_S3_PREFIX}aicos_prod_" --query "Contents[].LastModified" --output text 2>/dev/null); lrc=$?
+                    if [ "$lrc" -eq 0 ]; then
+                      res=$(printf "%s\n" "$objs" | tr -s "\t " "\n\n" | awk -v now="$now" "BEGIN { n = 0; mx = 0; while ((getline line) > 0) { if (line !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) continue; y = substr(line,1,4) + 0; m = substr(line,6,2) + 0; d = substr(line,9,2) + 0; h = substr(line,12,2) + 0; mi = substr(line,15,2) + 0; s = substr(line,18,2) + 0; if (y < 1971 || m < 1 || m > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 60) continue; if (m <= 2) y = y - 1; era = int(y / 400); yoe = y - era * 400; mp = (m > 2) ? m - 3 : m + 9; doy = int((153 * mp + 2) / 5) + d - 1; doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy; e = (era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + s; off = substr(line,20); if (off ~ /^\.[0-9]+/) { match(off, /^\.[0-9]+/); off = substr(off, RLENGTH + 1) }; if (off ~ /^[+-][0-9][0-9]:[0-9][0-9]$/) { o = substr(off,2,2) * 3600 + substr(off,5,2) * 60; if (off ~ /^-/) e = e + o; else e = e - o }; n++; if (e > mx) mx = e }; print n, mx }" 2>/dev/null)
+                      set -- $res
+                      case "$1" in ""|*[!0-9]*) ;; *)
+                        if [ "$1" -eq 0 ]; then
+                          # "0 objects" only when the CLI said so (None); other output is not a count.
+                          if [ "$objs" = "None" ]; then rn=0; ra="none"; fi
+                        else
+                          case "$2" in ""|*[!0-9]*) ;; *) rn="$1"; ra=$(( (now - $2) / 3600 )) ;; esac
+                        fi ;;
+                      esac
+                    fi
+                  fi
+                  echo "offsite_remote_objects=$rn"; echo "offsite_remote_newest_age_hours=$ra"
+                else
+                  echo "offsite_remote_objects=unset"; echo "offsite_remote_newest_age_hours=unset"
+                fi
               ' 2>/dev/null)"
               printf '%s\n' "$bk_out"
             else
@@ -391,6 +452,10 @@ jobs:
           begin read only;
           select 'db_size_mb=' || (pg_database_size(current_database()) / 1048576)::bigint;
           select 'memory_embeddings_rows=' || count(*) from public.memory_embeddings;
+          select 'tenants_nonempty=' || case when exists (select 1 from public.tenants) then 'yes' else 'no' end;
+          select 'users_nonempty=' || case when exists (select 1 from public.users) then 'yes' else 'no' end;
+          select 'runs_nonempty=' || case when exists (select 1 from public.runs) then 'yes' else 'no' end;
+          select 'approvals_nonempty=' || case when exists (select 1 from public.approvals) then 'yes' else 'no' end;
           commit;
           SQLB
           fi
@@ -399,15 +464,19 @@ jobs:
             echo "api_starts_24h=$(ev "$api" start)"
           fi
           REMOTE_BACKUP
-            labels="backup_container_state local_dumps newest_dump_age_hours newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
+            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows tenants_nonempty users_nonempty runs_nonempty approvals_nonempty postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 backup_container_state) value_re='(running|not_running|not_found|ambiguous)' ;;
                 newest_dump_non_empty) value_re='(yes|no)' ;;
+                tenants_nonempty|users_nonempty|runs_nonempty|approvals_nonempty) value_re='(yes|no)' ;;
                 newest_dump_gzip_valid) value_re='(yes|no|unavailable)' ;;
                 offsite_bucket|offsite_key) value_re='(set|empty|unset)' ;;
-                offsite_last_upload_age_hours) value_re='(-?[0-9]+|none|unset|unavailable)' ;;
+                offsite_last_upload_age_hours|offsite_remote_newest_age_hours) value_re='(-?[0-9]+|none|unset|unavailable)' ;;
+                offsite_remote_objects) value_re='([0-9]+|unset|unavailable)' ;;
+                offsite_prefix) value_re='(set|unset)' ;;
+                offsite_region) value_re='([a-z]{2}(-[a-z]+)+-[0-9]|other|unset)' ;;
                 *) value_re='(-?[0-9]+|unavailable)' ;;
               esac
               line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
