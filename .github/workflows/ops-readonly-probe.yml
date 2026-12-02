@@ -76,6 +76,12 @@ name: Ops Read-Only Server Probe
 #                 Whole numbers (PSI: a decimal) or unavailable; no container name, id or
 #                 path is ever printed. Event counters such as docker "start" events are
 #                 NOT used (unreliable).
+#                 BRA-208 adds disk/image numbers to the same mode: images_count,
+#                 images_total_mb, build_cache_mb (docker's own display units, decimal, so
+#                 approximate), dangling_images_count, root_and_docker_root_same_fs
+#                 (true|false|unavailable), free_root_mb, free_docker_root_mb. docker system
+#                 df / info / images only READ; nothing is pruned or removed; no image name,
+#                 tag, digest or path is printed.
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
