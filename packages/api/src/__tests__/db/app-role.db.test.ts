@@ -326,6 +326,33 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       const row = await owner.companyTemplate.findUnique({ where: { id: t.id } });
       expect({ avg: row?.ratingAvg, count: row?.ratingCount }).toEqual({ avg: 4, count: 1 });
     });
+    it("BRA-180: a tenant that did NOT install the template cannot rate it (403) and the catalog row and other ratings stay unchanged", async () => {
+      const t = await newRatedTemplate(); // referrer rated 5 (avg 5, count 1); redeemer installed it
+      const stranger = await seedTenant(owner, "approle-rate-stranger"); // never installed it
+      tenants.push(stranger.tenantId);
+      const { rateTemplate } = await import("../../modules/templates/templates.service");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      await expect(runWithTenant(stranger.tenantId, () => rateTemplate(t, stranger.tenantId, 1))).rejects.toMatchObject({ statusCode: 403 });
+      const row = await owner.companyTemplate.findUnique({ where: { id: t } });
+      expect({ avg: row?.ratingAvg, count: row?.ratingCount }).toEqual({ avg: 5, count: 1 });
+      expect(await owner.templateRating.count({ where: { templateId: t } })).toBe(1);
+      expect((await owner.templateRating.findFirst({ where: { templateId: t, tenantId: referrer } }))?.rating).toBe(5);
+    });
+    it("BRA-180: an inconsistent catalog counter (avg 0, count 3) never produces a negative or out-of-range average", async () => {
+      const t = await owner.companyTemplate.create({
+        data: { slug: `approle-${randomUUID().slice(0, 8)}`, name: "approle", vendor: "t", description: "d", snapshot: {} },
+      });
+      templates.push(t.id);
+      await owner.templateInstall.createMany({ data: [{ templateId: t.id, tenantId: referrer }] });
+      await owner.companyTemplate.update({ where: { id: t.id }, data: { ratingAvg: 0, ratingCount: 3 } }); // drift: no rating rows behind it
+      const { rateTemplate } = await import("../../modules/templates/templates.service");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      await runWithTenant(referrer, () => rateTemplate(t.id, referrer, 4));
+      const row = await owner.companyTemplate.findUnique({ where: { id: t.id } });
+      expect(row?.ratingCount).toBe(4);
+      expect(row?.ratingAvg).toBeGreaterThanOrEqual(1);
+      expect(row?.ratingAvg).toBeLessThanOrEqual(5);
+    });
   });
 });
 
