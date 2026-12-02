@@ -50,10 +50,6 @@ const ALLOWED: Record<string, Allowed> = {
     count: 1,
     reason: "/health liveness probe `SELECT 1`: touches no tenant row; must answer even when tenant context is unhappy (same exclusion as route-marker-census).",
   },
-  "modules/company/models-overview.ts:prisma.$queryRaw": {
-    count: 1,
-    reason: "KNOWN, tenant-filtered by an explicit WHERE but unbound (RLS not applied to it). Moved into the tenant transaction by PR #319 (BRA-121); lower this entry to 0 (delete it) when #319 is on main.",
-  },
   "modules/skills-registry/skills.router.ts:prisma.$transaction": {
     count: 3,
     reason: "Skill registry tables (skill_packages/versions/reports) are tenantless global registry rows with no RLS policy; no tenant variable to bind.",
