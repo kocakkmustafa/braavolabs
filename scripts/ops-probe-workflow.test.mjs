@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -406,7 +406,7 @@ const backupBlock = () => workflow.match(/<<'REMOTE_BACKUP' > "\$raw_out"\n([\s\
 
 test("backup-health is a dispatch option and a validated mode", () => {
   assert.match(workflow, /- backup-health\n/);
-  assert.match(workflow, /"\$PROBE_MODE" == backup-health \]\]/);
+  assert.match(workflow, /"\$PROBE_MODE" == backup-health( \|\| "\$PROBE_MODE" == [a-z-]+)* \]\]/);
   assert.match(workflow, /BRA-162\. Is the production backup healthy TODAY/);
 });
 
@@ -680,4 +680,198 @@ test("backup-health filter: *_nonempty passes only yes|no; counts and hostile va
   assert.match(mixed, /^tenants_nonempty=yes$/m);
   assert.doesNotMatch(mixed, /=7$/m);
   assert.deepEqual(runBackupFilter("").split("\n").filter((l) => /_nonempty=/.test(l)), L.map((l) => `${l}=unavailable`));
+});
+
+// ---- BRA-183 mem-peaks ----
+const memBlock = () => workflow.match(/<<'REMOTE_MEMPEAKS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_MEMPEAKS\n/)[1];
+const MIB = 1048576;
+const ROLES = ["postgres", "api", "redis", "ui", "backup"];
+const hexId = (c) => c.repeat(64);
+
+test("mem-peaks is a dispatch option, a validated mode, and its heredoc terminator sits at column 0", () => {
+  assert.match(workflow, /- mem-peaks\n/);
+  assert.match(workflow, /"\$PROBE_MODE" == mem-peaks( \|\| "\$PROBE_MODE" == [a-z-]+)* \]\]/);
+  assert.match(workflow, /elif \[\[ "\$PROBE_MODE" == mem-peaks \]\]; then/);
+  const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  assert.match(dedented, /^REMOTE_MEMPEAKS$/m);
+});
+
+test("mem-peaks remote script: fixed read-only command list; no exec, stats, writes, or event counters", () => {
+  const b = memBlock();
+  const code = b.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  // every docker call is one of three fixed shapes
+  const dockerCalls = [...code.matchAll(/docker [^\n)]*/g)].map((x) => x[0].trim());
+  assert.ok(dockerCalls.length >= 2);
+  // anchored: nothing may follow the fixed arguments except the stderr discard (a pipe to grep is cut off first)
+  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names")( 2>\/dev\/null)?$/, c);
+  assert.doesNotMatch(code, /docker (exec|stats|events|run|rm|stop|start|restart|kill|pull|prune|compose|cp|update)|\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|kill|reboot|ssh|curl|wget|nc)\b|printenv|\.Config\.Env|_starts_24h|api_starts/);
+  // no output redirection except to /dev/null
+  assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll(">/dev/null", ""), />/);
+  // sudo is only ever used for docker
+  for (const m of code.matchAll(/sudo -n (\S+)/g)) assert.equal(m[1], "docker");
+});
+
+// Run the remote script against a fake docker, fake cgroup tree, fake /proc and fake free.
+function runMem({ containers = {}, cgroups = {}, psi = null, vmstat = null, controllers = true, free = "              total        used        free      shared  buff/cache   available\nMem:           1910        1100         100          10         700         790\nSwap:          4095         300        3795\n" }) {
+  const dir = mkdtempSync(join(tmpdir(), "mem-peaks-"));
+  try {
+    const bin = join(dir, "bin"), cg = join(dir, "cg"), fx = join(dir, "fx");
+    for (const d of [bin, cg, fx, join(fx, "id"), join(fx, "started")]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(fx, "names"), Object.values(containers).map((c) => c.name).join("\n") + (Object.keys(containers).length ? "\n" : ""));
+    for (const c of Object.values(containers)) {
+      writeFileSync(join(fx, "id", encodeURIComponent(c.name)), c.id ?? "");
+      writeFileSync(join(fx, "started", encodeURIComponent(c.name)), c.started ?? "");
+    }
+    for (const [rel, files] of Object.entries(cgroups)) {
+      mkdirSync(join(cg, rel), { recursive: true });
+      for (const [f, content] of Object.entries(files)) writeFileSync(join(cg, rel, f), content);
+    }
+    if (controllers) writeFileSync(join(cg, "cgroup.controllers"), "cpuset cpu io memory pids\n");
+    if (psi !== null) writeFileSync(join(dir, "psi"), psi);
+    if (vmstat !== null) writeFileSync(join(dir, "vmstat"), vmstat);
+    const sh = (n, body) => writeFileSync(join(bin, n), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    sh("sudo", 'if [ "$1" = -n ]; then shift; fi\nexec "$@"');
+    sh("docker", `echo "$*" >> "${dir}/docker.log"
+enc() { printf %s "$1" | "${process.execPath}" -e "process.stdin.on('data',d=>process.stdout.write(encodeURIComponent(d.toString())))"; }
+if [ "$1" = ps ] && [ "$2" = -a ] && [ "$3" = --format ] && [ "$4" = '{{.Names}}' ]; then cat "${fx}/names"
+elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.Id}}' ]; then cat "${fx}/id/$(enc "$4")"
+elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.State.StartedAt}}' ]; then cat "${fx}/started/$(enc "$4")"
+else exit 1; fi`);
+    sh("free", `printf '%s' '${free.replaceAll("'", "")}'`);
+    sh("date", `if [ "$1" = -d ]; then "${process.execPath}" -e "const t=Date.parse(process.argv[1]); if(Number.isNaN(t)) process.exit(1); console.log(Math.floor(t/1000))" "$2"; else exec /bin/date "$@"; fi`);
+    const script = memBlock().replaceAll("/sys/fs/cgroup", cg).replaceAll("/proc/pressure/memory", join(dir, "psi")).replaceAll("/proc/vmstat", join(dir, "vmstat"));
+    const r = spawnSync("bash", ["-c", script], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return { out: r.stdout, dir, log: existsSync(join(dir, "docker.log")) ? readFileSync(join(dir, "docker.log"), "utf8") : "", touched: existsSync(join(dir, "x")) || existsSync(join(dir, "pwned")) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const healthyFixture = (startedMs = Date.now() - 5 * 3600 * 1000 - 120000) => {
+  const containers = {}, cgroups = {};
+  const names = { postgres: "aicos-postgres-1", api: "aicos-api-1", redis: "aicos-redis-1", ui: "aicos-ui-1", backup: "aicos-postgres-backup-1" };
+  ROLES.forEach((role, i) => {
+    const id = hexId("0123456789abcdef"[i + 1]);
+    containers[role] = { name: names[role], id, started: new Date(startedMs).toISOString().replace("Z", "123456Z") };
+    cgroups[`system.slice/docker-${id}.scope`] = {
+      "memory.current": String((100 + i) * MIB), "memory.peak": String((800 + i) * MIB), "memory.max": role === "ui" ? "max" : String(1024 * MIB),
+      "memory.events": `low 0\nhigh 0\nmax 3\noom ${i}\noom_kill ${i}\n`, "memory.swap.current": String((5 + i) * MIB),
+    };
+  });
+  return { containers, cgroups };
+};
+const MEM_LINE = /^(cgroup_mode=(v2|other)|[a-z_0-9]+=([0-9]+|[0-9]+\.[0-9]+|unavailable))$/;
+
+test("mem-peaks remote script: healthy host prints per-role numbers under fixed role labels and nothing else", () => {
+  const { containers, cgroups } = healthyFixture();
+  const r = runMem({ containers, cgroups, psi: "some avg10=0.10 avg60=1.25 avg300=0.50 total=99\nfull avg10=0.00 avg60=0.05 avg300=0.00 total=1\n", vmstat: "nr_free_pages 1\noom_kill 7\npgfault 3\n" });
+  assert.match(r.out, /^cgroup_mode=v2$/m);
+  ROLES.forEach((role, i) => {
+    assert.match(r.out, new RegExp(`^${role}_mem_current_mib=${100 + i}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_mem_peak_mib=${800 + i}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_mem_limit_mib=${role === "ui" ? 0 : 1024}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_oom_kill_count=${i}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_swap_current_mib=${5 + i}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_started_hours_ago=[45]$`, "m"));
+  });
+  assert.match(r.out, /^host_mem_available_mib=790$/m);
+  assert.match(r.out, /^host_swap_used_mib=300$/m);
+  assert.match(r.out, /^host_psi_mem_some_avg60=1\.25$/m);
+  assert.match(r.out, /^host_psi_mem_full_avg60=0\.05$/m);
+  assert.match(r.out, /^host_oom_kill_since_boot=7$/m);
+  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
+  assert.doesNotMatch(r.out, /aicos|docker|scope|cg\/|0{20}|1{20}/);
+  // "postgres" must not capture the backup container and vice versa; only the fixed commands ran
+  for (const l of r.log.split("\n").filter(Boolean)) assert.match(l, /^(ps -a --format \{\{\.Names\}\}|inspect -f \{\{\.(Id|State\.StartedAt)\}\} aicos-[a-z-]+-1)$/, l);
+});
+
+test("mem-peaks remote script: old kernel (no memory.peak), missing files, ambiguous or absent containers are not guessed", () => {
+  const { containers, cgroups } = healthyFixture();
+  for (const k of Object.keys(cgroups)) delete cgroups[k]["memory.peak"];
+  delete cgroups[`system.slice/docker-${containers.api.id}.scope`]["memory.events"];
+  containers.redis = { name: "aicos-redis-1\nother-redis-2", id: hexId("a") }; // two matches => ambiguous
+  delete containers.ui; // absent
+  const r = runMem({ containers, cgroups, controllers: false });
+  assert.match(r.out, /^cgroup_mode=other$/m);
+  assert.doesNotMatch(r.out, /_mem_peak_mib=\d/);
+  assert.match(r.out, /^postgres_mem_current_mib=100$/m);
+  assert.match(r.out, /^api_oom_kill_count=unavailable$/m);
+  assert.doesNotMatch(r.out, /^redis_|^ui_/m); // nothing printed; the runner filter reports unavailable
+  assert.match(r.out, /^host_psi_mem_some_avg60=unavailable$/m);
+  assert.match(r.out, /^host_oom_kill_since_boot=unavailable$/m);
+});
+
+test("mem-peaks remote script: hostile container names, ids, cgroup files and start times never leak or execute", () => {
+  // matching container names but hostile ids (short, traversal, non-hex, upper-case, empty) and start times
+  const evilId = [hexId("a").slice(1), "../../../etc", hexId("g"), hexId("A"), ""];
+  const containers = {};
+  ROLES.forEach((role, i) => { containers[role] = { name: `aicos-${role}-1`, id: evilId[i], started: "2026-12-01T10:00:00Z; touch pwned" }; });
+  // plus container names that look like commands: they match no role and must be ignored
+  ["$(touch x)", "aicos-api-1; touch pwned", "`touch x`", "aicos-ui-1 evil"].forEach((n, i) => { containers[`x${i}`] = { name: n, id: hexId("c"), started: "" }; });
+  const junkCg = { "memory.current": "12abc", "memory.peak": "-5", "memory.max": "9".repeat(40), "memory.events": "oom_kill $(touch x)\n", "memory.swap.current": "max" };
+  const cgroups = { [`system.slice/docker-${hexId("b")}.scope`]: junkCg, [`docker/${hexId("0")}`]: junkCg };
+  const r = runMem({ containers, cgroups, psi: "some avg60=abc;touch x\nfull avg60=1.2.3\n", vmstat: "oom_kill 99999999999999999999\n" });
+  assert.equal(r.touched, false);
+  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
+  assert.doesNotMatch(r.out, /touch|pwned|evil|etc|\$\(|`/);
+  assert.match(r.out, /^host_psi_mem_some_avg60=unavailable$/m);
+  assert.match(r.out, /^host_psi_mem_full_avg60=unavailable$/m);
+  assert.match(r.out, /^host_oom_kill_since_boot=unavailable$/m);
+  // junk numbers in a real cgroup are unavailable, never a partial number
+  const good = healthyFixture();
+  good.cgroups[`system.slice/docker-${good.containers.postgres.id}.scope`] = junkCg;
+  good.containers.postgres.started = "not a time";
+  const g = runMem({ containers: good.containers, cgroups: good.cgroups });
+  for (const f of ["postgres_mem_current_mib", "postgres_mem_peak_mib", "postgres_mem_limit_mib", "postgres_oom_kill_count", "postgres_swap_current_mib", "postgres_started_hours_ago"]) assert.match(g.out, new RegExp(`^${f}=unavailable$`, "m"), f);
+});
+
+test("mem-peaks remote script: leading zeros are decimal and a multi-line start time is refused", () => {
+  const f = healthyFixture();
+  const id = f.containers.postgres.id;
+  f.cgroups[`system.slice/docker-${id}.scope`]["memory.current"] = "00000008" + "0".repeat(0) + String(9 * MIB).slice(1); // would be octal-invalid (08...) without 10#
+  f.cgroups[`system.slice/docker-${id}.scope`]["memory.peak"] = "0" + String(300 * MIB);
+  f.containers.postgres.started = `${new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 19)}Z\nsecond line`;
+  const r = runMem(f);
+  assert.match(r.out, /^postgres_mem_peak_mib=300$/m);
+  assert.match(r.out, /^postgres_mem_current_mib=\d+$/m);
+  assert.match(r.out, /^postgres_started_hours_ago=unavailable$/m);
+});
+
+// The runner-side filter, exactly as shipped, against hostile raw output.
+function runMemFilter(raw) {
+  const m = workflow.match(/( {12}labels="cgroup_mode"[\s\S]*?)\n {12}cat "\$probe_out"/);
+  assert.ok(m, "mem-peaks runner filter present");
+  const dir = mkdtempSync(join(tmpdir(), "mem-filter-"));
+  try {
+    writeFileSync(join(dir, "raw.txt"), raw);
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\nraw_out=raw.txt\nprobe_out=out.txt\n${m[1]}\ncat out.txt`], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const MEM_LABELS = ["cgroup_mode", ...ROLES.flatMap((r) => ["mem_current_mib", "mem_peak_mib", "mem_limit_mib", "oom_kill_count", "swap_current_mib", "started_hours_ago"].map((s) => `${r}_${s}`)), "host_mem_available_mib", "host_swap_used_mib", "host_psi_mem_some_avg60", "host_psi_mem_full_avg60", "host_oom_kill_since_boot"];
+
+test("mem-peaks filter: always the fixed labels in order; unknown or malformed lines become unavailable", () => {
+  const { containers, cgroups } = healthyFixture();
+  const raw = runMem({ containers, cgroups, psi: "some avg60=0.50\nfull avg60=0.00\n", vmstat: "oom_kill 0\n" }).out;
+  const out = runMemFilter(raw + "evil_label=1\naicos-api-1=5\napi_mem_peak_mib=12 MiB\npostgres_oom_kill_count=3; ls\nhost_psi_mem_some_avg60=high\ncgroup_mode=v1\nui_mem_limit_mib=/sys/fs/cgroup/x\n");
+  const lines = out.split("\n").filter(Boolean);
+  assert.deepEqual(lines.map((l) => l.split("=")[0]), MEM_LABELS);
+  for (const l of lines) assert.match(l, MEM_LINE, l);
+  assert.match(out, /^api_mem_peak_mib=801$/m); // first well-formed line wins over a later malformed one
+  assert.match(out, /^postgres_oom_kill_count=0$/m);
+  assert.match(out, /^host_psi_mem_some_avg60=0\.50$/m);
+  assert.match(out, /^cgroup_mode=v2$/m);
+  assert.match(out, /^ui_mem_limit_mib=0$/m);
+  assert.doesNotMatch(out, /evil|aicos|12 MiB|; ls|sys\/fs/);
+  // all-missing raw output still yields every label, all unavailable
+  const empty = runMemFilter("").split("\n").filter(Boolean);
+  assert.deepEqual(empty.map((l) => l.split("=")[0]), MEM_LABELS);
+  assert.ok(empty.every((l) => l.endsWith("=unavailable")));
+  // injected value shapes are refused
+  const inj = runMemFilter("cgroup_mode=v2\nredis_mem_current_mib=5\nredis_mem_current_mib=6;id\nhost_mem_available_mib=\nhost_mem_available_mib=1e3\n");
+  assert.match(inj, /^redis_mem_current_mib=5$/m);
+  assert.match(inj, /^host_mem_available_mib=unavailable$/m);
 });
