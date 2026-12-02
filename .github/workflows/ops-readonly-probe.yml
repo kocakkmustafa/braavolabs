@@ -293,10 +293,15 @@ jobs:
           select 'migration_rows_unfinished=' || count(*) from public._prisma_migrations where finished_at is null;
           select 'migration_rows_distinct_names=' || count(distinct migration_name) from public._prisma_migrations;
           select 'MIG|' || migration_name || '|' || checksum from public._prisma_migrations where finished_at is not null and rolled_back_at is null;
+          select 'RB|' || migration_name from public._prisma_migrations where finished_at is null or rolled_back_at is not null;
+          select 'RBEND';
+          select 'stripe_webhook_events_table_present=' || case when to_regclass('public.stripe_webhook_events') is not null then 'yes' else 'no' end;
+          select 'stripe_webhook_events_indexes_present=' || case when to_regclass('public.stripe_webhook_events_type_idx') is not null and to_regclass('public.stripe_webhook_events_created_at_idx') is not null then 'yes' else 'no' end;
+          select 'template_rating_counter_consistent=' || case when exists (select 1 from public.company_templates t where t.rating_count <> (select count(*) from public.template_ratings r where r.template_id = t.id) or abs(t.rating_avg - coalesce((select avg(r.rating) from public.template_ratings r where r.template_id = t.id), 0)) >= 1e-6) then 'no' else 'yes' end;
           commit;
           SQL
           REMOTE_RLS
-            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names prisma_ledger_present probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
+            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names prisma_ledger_present probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant stripe_webhook_events_table_present stripe_webhook_events_indexes_present template_rating_counter_consistent"
             : > "$probe_out"
             if grep -E -q '^postgres container: (ambiguous|not found)$' "$raw_out"; then
               grep -E '^postgres container: (ambiguous|not found)$' "$raw_out" >> "$probe_out"
@@ -304,17 +309,30 @@ jobs:
               for label in $labels; do
                 case "$label" in
                   api_db_user_matches_probe_role|api_db_target_matches_probe_db|migrate_db_target_matches_probe_db) value_re='(true|false|unavailable)' ;;
+                  stripe_webhook_events_table_present|stripe_webhook_events_indexes_present|template_rating_counter_consistent) value_re='(yes|no|unavailable)' ;;
                   *) value_re='(true|false|[0-9]+)' ;;
                 esac
                 line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
                 if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
               done
+              # A migration name leaves this script ONLY as the name of a directory of the public repo
+              # (never the database value): any other name prints as "other". At most five per label.
+              emit_repo_names() {
+                en_label="$1"; en_count=0
+                while IFS= read -r en_name; do
+                  if test "$en_count" -ge 5; then break; fi
+                  if [[ "$en_name" =~ ^[0-9A-Za-z_]+$ ]] && test -d "packages/db/prisma/migrations/$en_name"; then echo "$en_label=$en_name"; else echo "$en_label=other"; fi
+                  en_count=$((en_count + 1))
+                done
+                if test "$en_count" -eq 0; then echo "$en_label=none"; fi
+              }
               mig_ok=0; mig_bad=0; mig_missing=0; skip_name=0; skip_sum=0
               mig_seen=" "
+              bad_sum_names=""
               while IFS='|' read -r _ mig_name mig_sum; do
                 # Rows that fail the shape checks are COUNTED (never silently dropped).
                 if ! [[ "$mig_name" =~ ^[0-9A-Za-z_]+$ ]]; then skip_name=$((skip_name + 1)); continue; fi
-                if ! [[ "$mig_sum" =~ ^[0-9a-f]{64}$ ]]; then skip_sum=$((skip_sum + 1)); continue; fi
+                if ! [[ "$mig_sum" =~ ^[0-9a-f]{64}$ ]]; then skip_sum=$((skip_sum + 1)); bad_sum_names="$bad_sum_names$mig_name"$'\n'; continue; fi
                 mig_file="packages/db/prisma/migrations/$mig_name/migration.sql"
                 if test -f "$mig_file"; then
                   mig_seen="$mig_seen$mig_name "
@@ -360,6 +378,18 @@ jobs:
                   fi
                 done < <(find packages/db/prisma/migrations -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
                 if test "$shown" -eq 0; then echo "migration_repo_not_applied_name=none" >> "$probe_out"; fi
+              fi
+              # Rows whose checksum is not 64 lowercase hex, and rows rolled back or unfinished: which
+              # repo migration they are (names only from the repo list, never the checksum or any value).
+              if grep -q '^migration_rows_total=[0-9]' "$probe_out"; then
+                printf '%s' "$bad_sum_names" | emit_repo_names migration_rows_bad_checksum_name >> "$probe_out"
+              else
+                echo "migration_rows_bad_checksum_name=unavailable" >> "$probe_out"
+              fi
+              if grep -q '^migration_rows_total=[0-9]' "$probe_out" && grep -q '^RBEND$' "$raw_out"; then
+                { grep -E '^RB\|' "$raw_out" || true; } | cut -d'|' -f2 | emit_repo_names migration_rows_rolled_back_name >> "$probe_out"
+              else
+                echo "migration_rows_rolled_back_name=unavailable" >> "$probe_out"
               fi
             fi
             cat "$probe_out"
