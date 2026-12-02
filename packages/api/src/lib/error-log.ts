@@ -10,16 +10,20 @@
  *   - ZodError            → field path + issue code only
  *   - Prisma client error → type, code and the constraint/field NAMES from meta;
  *                           message reduced to its first line, no argument dump
- *   - any other Error     → pino's standard shape, with `cause` handled the same
- *                           way (pino would otherwise serialise a wrapped
- *                           ZodError/Prisma error's message untouched)
+ *   - any other Error     → type, message, stack and an allow-list of scalar
+ *                           fields (code, errno, syscall, status, ...); object
+ *                           fields (command, config, headers, response) are
+ *                           dropped. `cause` and AggregateError.errors are
+ *                           handled the same way, recursively.
  * The stack of a redacted error keeps its frames only (the first lines of
  * `stack` repeat the message).
  */
-import { stdSerializers } from "pino";
 import { zodErrorForLog } from "./validation-log";
 
 const MAX_CAUSE_DEPTH = 3;
+const MAX_AGGREGATE = 5;
+/** Scalar fields worth keeping from an arbitrary Error (never objects). */
+const SAFE_SCALAR_KEYS = ["code", "errno", "syscall", "status", "statusCode", "request_id", "requestId"] as const;
 const MAX_FIRST_LINE = 200;
 const SAFE_META_KEYS = ["target", "modelName", "field_name", "column", "constraint", "table"] as const;
 
@@ -81,15 +85,28 @@ export function errorForLog(err: unknown, depth = 0): unknown {
   if (isPrismaClientError(err)) return prismaErrorForLog(err);
   // Strings, numbers, undefined and plain objects pass through as before.
   if (!(err instanceof Error)) return err;
-  const out = stdSerializers.err(err) as Record<string, unknown>;
-  // pino folds each cause's message and stack into the outer error's own
-  // ("outer: inner") — which would carry a wrapped Zod/Prisma message past the
-  // redaction. Restore this error's OWN message and stack; causes are
-  // serialised separately below.
-  out.message = err.message;
-  out.stack = err.stack;
-  if ("cause" in out) delete out.cause;
-  const cause = (err as { cause?: unknown }).cause;
-  if (cause !== undefined && depth < MAX_CAUSE_DEPTH) out.cause = errorForLog(cause, depth + 1);
+  // Built from an allow-list, NOT pino's err serializer: that one copies every
+  // enumerable property of the Error. Logging the message only used to hide
+  // them; an object would now expose e.g. ioredis `command.args` (event and
+  // session payloads), HTTP-client `config.headers` / `response`, SDK `headers`.
+  // It also folds each cause's message into the outer message ("outer: inner"),
+  // which would carry a wrapped Zod/Prisma message past the redaction. Here the
+  // message and stack are this error's OWN; causes are serialised below.
+  const out: Record<string, unknown> = {
+    type: err.constructor?.name || err.name,
+    message: err.message,
+    stack: err.stack,
+  };
+  for (const key of SAFE_SCALAR_KEYS) {
+    const v = (err as unknown as Record<string, unknown>)[key];
+    if (typeof v === "string") out[key] = v.slice(0, MAX_FIRST_LINE);
+    else if (typeof v === "number" || typeof v === "boolean") out[key] = v;
+  }
+  if (depth < MAX_CAUSE_DEPTH) {
+    const cause = (err as { cause?: unknown }).cause;
+    if (cause !== undefined) out.cause = errorForLog(cause, depth + 1);
+    const inner = (err as { errors?: unknown }).errors; // AggregateError
+    if (Array.isArray(inner)) out.errors = inner.slice(0, MAX_AGGREGATE).map((e) => errorForLog(e, depth + 1));
+  }
   return out;
 }

@@ -91,6 +91,30 @@ describe("errorForLog", () => {
     expect((errorForLog(wrapped) as { cause: { type: string } }).cause.type).toBe("ZodError");
   });
 
+  it("drops object fields an arbitrary Error carries (ioredis command, http config/headers/response)", () => {
+    const err = Object.assign(new Error("Connection is closed."), {
+      code: "ECONNRESET",
+      status: 502,
+      command: { name: "publish", args: ["channel", NEEDLE] },
+      config: { headers: { Authorization: `Bearer ${NEEDLE}` } },
+      response: { data: NEEDLE },
+      headers: { "x-api-key": NEEDLE },
+    });
+    const out = errorForLog(err) as Record<string, unknown>;
+    expect(JSON.stringify(out)).not.toContain(NEEDLE);
+    expect(out.code).toBe("ECONNRESET");
+    expect(out.status).toBe(502);
+    expect(out.message).toBe("Connection is closed.");
+  });
+
+  it("redacts errors inside an AggregateError and bounds the list", () => {
+    const bad = new PrismaClientValidationError(prismaMessage);
+    const agg = new AggregateError([bad, ...Array.from({ length: 10 }, (_, i) => new Error(`e${i}`))], "many");
+    const out = errorForLog(agg) as { errors: unknown[] };
+    expect(JSON.stringify(out)).not.toContain(NEEDLE);
+    expect(out.errors.length).toBeLessThanOrEqual(5);
+  });
+
   it("bounds a cause chain", () => {
     let e: Error = new Error("leaf");
     for (let i = 0; i < 10; i++) e = new Error(`n${i}`, { cause: e });
@@ -127,6 +151,17 @@ describe("the real logger serializers", () => {
     const err = new PrismaClientKnownRequestError(prismaMessage, "P2002", { target: ["email"] });
     log.error({ err }, "db failed");
     log.error({ error: err }, "db failed");
+    expect(lines).toHaveLength(2);
+    for (const l of lines) expect(l).not.toContain(NEEDLE);
+  });
+
+  it("redacts a ZodError and an Error with object fields through the real serializers", () => {
+    const { lines, log } = capture();
+    const bad = z.object({ token: z.string().refine(() => false, { message: `bad ${NEEDLE}` }) }).safeParse({ token: NEEDLE });
+    if (bad.success) throw new Error("expected a failure");
+    const withFields = Object.assign(new Error("closed"), { command: { args: [NEEDLE] }, headers: { authorization: NEEDLE } });
+    log.warn({ err: bad.error }, "validation");
+    log.warn({ err: withFields }, "redis");
     expect(lines).toHaveLength(2);
     for (const l of lines) expect(l).not.toContain(NEEDLE);
   });
