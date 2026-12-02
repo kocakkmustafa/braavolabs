@@ -39,7 +39,7 @@ const BASE = {
   FX_DUMP: DUMP_NAME, FX_BYTES: String(50 * 1048576), FX_MTIME: String(NOW - 5 * 3600),
   FX_GZIP_RC: "0", FX_TRAILER_RC: "0",
   FX_LIVE_MB: "500", FX_DISK: "5000", FX_MEM: "900", FX_OOM: "0", FX_JOURNAL_FAIL: "0",
-  FX_EXISTING: "0", FX_LOCK_RC: "0", FX_PGMEM: "20.5%", FX_DUMP_RUNNING: "1", FX_MEM_DURING: "900", FX_RESTORE_SLEEP: "0", FX_RESTORE_RC: "0", FX_DROP_FAIL: "0",
+  FX_EXISTING: "0", FX_LOCK_RC: "0", FX_PGMEM: "20.5%", FX_DUMP_RUNNING: "1", FX_TOOLS_RC: "0", FX_MEM_DURING: "900", FX_RESTORE_SLEEP: "0", FX_RESTORE_RC: "0", FX_DROP_FAIL: "0",
   FX_TABLES_DRILL: "68", FX_TABLES_LIVE: "68", FX_RLS_DRILL: "51", FX_RLS_LIVE: "51",
   FX_IDX_DRILL: "190", FX_IDX_LIVE: "190",
   FX_MIG_DRILL: "20261121100000_email_suppression", FX_MIG_LIVE: "20261121100000_email_suppression",
@@ -96,6 +96,7 @@ function harness(overrides = {}) {
     '  "stat -c %s "*) echo "$FX_BYTES"; exit 0;;',
     '  "stat -c %Y "*) echo "$FX_MTIME"; exit 0;;',
     '  "sh -c pgrep -x pg_dump"*) echo "rc=$FX_DUMP_RUNNING"; exit 0;;',
+    '  "sh -c command -v "*) echo "rc=$FX_TOOLS_RC"; exit 0;;',
     '  *"gzip -t"*) exit "$FX_GZIP_RC";;',
     '  *"dump complete"*) exit "$FX_TRAILER_RC";;',
     '  timeout*) shift; shift; exec "$@";;',   // timeout N sh -c '<pipeline>': run the real pipeline
@@ -205,6 +206,8 @@ const notRun = [
   ["postgres-memory-unreadable", { FX_PGMEM: "n/a" }],
   ["backup-running", { FX_DUMP_RUNNING: "0" }],
   ["backup-check-unreadable", { FX_DUMP_RUNNING: "127" }],
+  ["container-tools", { FX_TOOLS_RC: "1" }],
+  ["container-tools", { FX_TOOLS_RC: "" }],
   ["oom", { FX_OOM: "1" }],
   ["oom-unreadable", { FX_JOURNAL_FAIL: "1" }],
   ["temp-db-exists", { FX_EXISTING: "1" }],
@@ -299,7 +302,8 @@ test("script text: PGDATABASE is emptied, the fixed names are constants, the liv
   assert.match(script, /^readonly DRILL_DB="aicos_restore_probe"$/m);
   assert.match(script, /^readonly LIVE_DB="aicos_prod"$/m);
   assert.doesNotMatch(script, /DROP DATABASE[^\n]*aicos_prod|CREATE DATABASE[^\n]*aicos_prod|dropdb|createdb/);
-  const psqlLines = script.split("\n").filter((l) => /\bpsql\b/.test(l) && !/^\s*#/.test(l));
+  // (the tool-presence probe `command -v ... psql` only looks the binary up; it never connects)
+  const psqlLines = script.split("\n").filter((l) => /\bpsql\b/.test(l) && !/^\s*#/.test(l) && !/command -v /.test(l));
   for (const l of psqlLines) assert.match(l, /-d |-d\\?$|psql -X/, "psql line without an explicit database: " + l);
   // restore runs inside the container under timeout (killing the docker client would not stop it)
   assert.match(script, /exec -e PGDATABASE= -e "DUMP=\$dump" "\$BACKUP_CT" timeout "\$RESTORE_TIMEOUT_S" sh -c/);
@@ -433,4 +437,15 @@ test("an unknown mode is NOT RUN before anything else happens", () => {
     assert.match(r.stdout, /^not run reason: mode$/m);
     assert.equal(r.record.length, 0, "no docker or psql call");
   }
+});
+
+test("the workflow accepts only the result that belongs to the mode (full: PASS, check: PRECHECK-PASS)", () => {
+  assert.match(workflow, /DRILL_MODE" == full \]\]; then\s+grep -Eqx 'result: PASS'/);
+  assert.match(workflow, /else\s+grep -Eqx 'result: PRECHECK-PASS'/);
+  assert.doesNotMatch(workflow, /PASS\|PRECHECK-PASS/);
+});
+
+test("check mode also proves the container has the tools a full run needs", () => {
+  assert.match(script, /command -v timeout gzip gunzip grep psql/);
+  assert.ok(script.indexOf("container-tools") < script.indexOf('if [[ "$MODE" == check ]]'), "checked before check mode stops");
 });

@@ -186,6 +186,11 @@ if (( 10#$hour < WINDOW_START_HOUR_UTC || 10#$hour >= WINDOW_END_HOUR_UTC )); th
 
 [[ "$(dk inspect -f '{{.State.Running}}' "$BACKUP_CT" || true)" == "true" ]] || not_run "backup-container"
 
+# The tools the full run relies on must exist in the container (a missing one would otherwise only show
+# up in the middle of a full run). The exit code is read from stdout, as for pgrep below.
+tools_rc="$(dk exec "$BACKUP_CT" sh -c 'command -v timeout gzip gunzip grep psql >/dev/null 2>&1; echo "rc=$?"' || true)"
+[[ "$tools_rc" == "rc=0" ]] || not_run "container-tools"
+
 dump="$(dk exec "$BACKUP_CT" sh -c 'ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort -r | head -n 1' || true)"
 [[ "$dump" =~ ^/backups/aicos_prod_[0-9]{8}-[0-9]{6}\.sql\.gz$ ]] || not_run "no-dump"
 

@@ -107,4 +107,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$drill_out"
           [[ "$remote_rc" == 0 ]] || { echo "remote exit code: $remote_rc"; exit 1; }
-          grep -Eqx 'result: (PASS|PRECHECK-PASS)' "$drill_out"
+          if [[ "$DRILL_MODE" == full ]]; then
+            grep -Eqx 'result: PASS' "$drill_out"
+          else
+            grep -Eqx 'result: PRECHECK-PASS' "$drill_out"
+          fi
