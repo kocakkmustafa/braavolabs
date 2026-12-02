@@ -37,6 +37,7 @@ import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } 
 import { deriveStepGraph } from "./step-graph";
 import { loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
+import { ownRunStep } from "./own-run-step";
 
 export const runRouter = Router();
 runRouter.use(authMiddleware);
@@ -1099,7 +1100,8 @@ runRouter.get("/:id/stream", async (req, res) => {
 runRouter.post("/steps/:id/rollback", async (req, res, next) => {
   try {
     const step = await prisma.runStep.findUnique({
-      where: { id: req.params.id },
+      // BRA-225: the tenant is part of the read (a foreign step is "not found"); the compare below stays as defence in depth.
+      where: { id: req.params.id, ...ownRunStep(req.auth!.tenantId) },
       include: { run: { include: { pipeline: { include: { company: true } } } } },
     });
     if (!step || step.run.pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -1130,7 +1132,7 @@ runRouter.post("/steps/:id/rollback", async (req, res, next) => {
 runRouter.post("/steps/:id/rerun", async (req, res, next) => {
   try {
     const step = await prisma.runStep.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, ...ownRunStep(req.auth!.tenantId) }, // BRA-225: tenant in the read
       include: { run: { include: { pipeline: { include: { company: true } } } } },
     });
     if (!step || step.run.pipeline.company.tenantId !== req.auth!.tenantId) {

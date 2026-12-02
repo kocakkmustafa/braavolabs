@@ -338,6 +338,14 @@ describe("createHandoff", () => {
     expect(created.checkpoint).toMatchObject({ turn: 1, toolUseMode: "native" });
   });
 
+  it("BRA-225: the latest-step read is bound to the run's own tenant (a step of another tenant's run is never read)", async () => {
+    await createHandoff({ runId: "run-1", reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m" });
+    expect(runStepFindFirst.mock.calls[0][0].where).toEqual({
+      runId: "run-1",
+      run: { pipeline: { company: { tenantId: RUN_CTX.pipeline.company.tenantId } } },
+    });
+  });
+
   it("returns the EXISTING OPEN ledger instead of stacking a duplicate (§2.3a uniqueness)", async () => {
     handoffFindFirst.mockResolvedValue({ id: "hl-existing", status: "OPEN" });
     const ledger = await createHandoff({ runId: "run-1", reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m" });
@@ -380,6 +388,23 @@ describe("claimHandoff", () => {
     expect(handoffUpdateMany).toHaveBeenCalledTimes(1);
     expect(claimed.status).toBe("CLAIMED");
     expect(claimed.toProvider).toBe("OLLAMA");
+  });
+
+  it("BRA-225: the stale-recovery transcript read is bound to the ledger's own tenant", async () => {
+    handoffFindUnique.mockResolvedValue({
+      id: "hl-1",
+      status: "OPEN",
+      checkpoint: null,
+      createdAt: new Date(Date.now() - CHECKPOINT_STALE_MS - 1_000),
+      tenantId: "tenant-1",
+      runId: "run-1",
+      runStepId: "rs-1",
+    });
+    await claimHandoff({ handoffId: "hl-1", provider: "OLLAMA", model: "gemma3:4b" });
+    expect(runStepFindUnique.mock.calls[0][0].where).toEqual({
+      id: "rs-1",
+      run: { pipeline: { company: { tenantId: "tenant-1" } } },
+    });
   });
 
   it("full checkpoint → claims immediately", async () => {
