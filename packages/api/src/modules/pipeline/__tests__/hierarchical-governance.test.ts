@@ -420,3 +420,72 @@ describe("tenant scope: the row-id fallback read", () => {
     expect(prismaMock.runStep.findFirst).toHaveBeenCalled();
   });
 });
+
+describe("BRA-210 — a crashed loop's PAID turns are recorded (the error carries costSoFarUsd)", () => {
+  const paidCrash = (usd: number, msg = "DEEPSEEK API error 503: upstream unavailable") =>
+    Object.assign(new Error(msg), { costSoFarUsd: usd });
+  const rowWrites = () =>
+    prismaMock.runStep.update.mock.calls.map((c) => (c[0] as { where: { id: string }; data: { status?: string; costUsd?: number } }));
+  const finalCost = () => {
+    const w = prismaMock.run.updateMany.mock.calls.map((c) => c[0] as { data: { status?: string; costUsd?: number } }).filter((c) => c.data.status === "FAILED");
+    return w.at(-1)?.data.costUsd;
+  };
+
+  it("worker 5xx after paid turns: its row is FAILED with the paid cost, and the run counter (budget gate) sees it", async () => {
+    prismaMock.run.findUnique.mockResolvedValue(runRow({ jobBudget: { maxUsd: 0.5 } }));
+    const outcomes: unknown[] = [];
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        const delegate = getTool("delegate")!;
+        outcomes.push(await delegate.handler({ agentId: "worker-1", task: "a" }).then(() => "ok", () => "crashed"));
+        outcomes.push(await delegate.handler({ agentId: "worker-1", task: "b" })); // budget gate: 0.6 ≥ 0.5 → refused
+        return loopResult(0);
+      }
+      throw paidCrash(0.6);
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(outcomes[0]).toBe("crashed");
+    expect(outcomes[1]).toMatchObject({ error: expect.stringMatching(/Delegation refused/) });
+    expect(workerLoops()).toBe(1); // the second delegation never started: the paid crash counted against the job budget
+    const failed = rowWrites().find((w) => w.data.status === "FAILED" && w.where.id !== "mgr-step-1");
+    expect(failed?.data.costUsd).toBeCloseTo(0.6, 9);
+  });
+
+  it("the same error rethrown through the manager loop is counted ONCE (consumed at the worker), not twice", async () => {
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        await getTool("delegate")!.handler({ agentId: "worker-1", task: "a" }); // rejects with the worker's error object
+        return loopResult(0);
+      }
+      throw paidCrash(0.3);
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(terminalWrites()).toEqual(["FAILED"]);
+    expect(finalCost()).toBeCloseTo(0.3, 9); // 0.3, not 0.6
+  });
+
+  it("the manager's own crash carries its paid turns into the FAILED write (plus any delegation cost)", async () => {
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        await getTool("delegate")!.handler({ agentId: "worker-1", task: "a" }); // worker spends 0.5 and completes
+        throw paidCrash(0.2, "manager 503");
+      }
+      return loopResult(0.5);
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(finalCost()).toBeCloseTo(0.7, 9);
+  });
+
+  it("an error WITHOUT a cost (non-Error throw, frozen error, legacy) records 0 and still FAILs the row", async () => {
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        await getTool("delegate")!.handler({ agentId: "worker-1", task: "a" }).catch(() => {});
+        return loopResult(0);
+      }
+      throw Object.freeze(new Error("frozen boom"));
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    const failed = rowWrites().find((w) => w.data.status === "FAILED" && w.where.id !== "mgr-step-1");
+    expect(failed?.data.costUsd).toBe(0);
+  });
+});

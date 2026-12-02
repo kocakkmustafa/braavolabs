@@ -111,6 +111,16 @@ function interruptedWorkerCostUsd(err: unknown): number {
   return Number.isFinite(cost) && cost > 0 ? cost : 0;
 }
 
+/** BRA-210: the spend an error carries has been added to a ledger; zero it so a rethrow cannot be counted again. */
+function markCostCounted(err: unknown): void {
+  if (!(err instanceof Error)) return;
+  try {
+    Object.defineProperty(err, "costSoFarUsd", { value: 0, enumerable: false, writable: true, configurable: true });
+  } catch {
+    /* frozen error: nothing to zero */
+  }
+}
+
 /**
  * BRA-111 P2: the decisions taken on this delegation's approvals while it was paused, written for the
  * model as one message appended to its checkpoint. Approvals carry the delegation's run-step id in their
@@ -328,11 +338,23 @@ function ensureDelegateToolRegistered(): void {
         });
       } catch (err) {
         if (!isTurnBoundaryInterrupt(err)) {
+          // BRA-210: the crashed loop's completed turns were PAID (the error carries them as costSoFarUsd). Count them on
+          // the run counter (the next delegation's budget gate and the final write see them) and on the row (a resume's
+          // floor sums the rows). The error is then marked consumed so that, rethrown into the manager loop, it cannot be
+          // counted a second time.
+          const paidUsd = interruptedWorkerCostUsd(err);
+          ctx.totalCost.value += paidUsd;
+          markCostCounted(err);
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
           try {
             await prisma.runStep.update({
               where: { id: stepRowId, ...ownRunStep(ctx.tenantId) },
-              data: { status: "FAILED", error: (err instanceof Error ? err.message : String(err)).slice(0, 500), completedAt: new Date() },
+              data: {
+                status: "FAILED",
+                error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+                costUsd: priorRowCostUsd + paidUsd,
+                completedAt: new Date(),
+              },
             });
           } catch (markErr) {
             logger.warn({ runId: ctx.runId, err: (markErr as Error).message }, "failed-worker step mark failed (non-fatal)");
@@ -553,6 +575,8 @@ export async function processHierarchicalRun(opts: {
       return;
     }
     managerOutcome = { status: "FAILED", error: (err instanceof Error ? err.message : String(err)).slice(0, 500) };
+    // BRA-210: the crashed manager loop's own completed turns were paid too (delegations already added theirs).
+    ctx.totalCost.value += interruptedWorkerCostUsd(err);
     // BRA-111: never overwrite a run the operator paused / cancelled (or the approval gate parked).
     const outside = await stoppedFromOutside(runId, tenantId);
     if (outside !== null) {
