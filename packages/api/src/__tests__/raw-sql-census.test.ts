@@ -31,8 +31,10 @@ import ts from "typescript";
  * Not scanned: `tx.` / `db.` receivers of RAW SQL (a caller-supplied transaction
  * client; `db.$transaction` itself IS scanned), tests, scripts/live, lib/db.ts (the
  * implementation) and packages/memory (it owns a separate plain PrismaClient with
- * no extension; its raw SQL takes the caller's `tx`, see memory/src/db.ts). Memory
- * tables are RLS tables, so memory callers must pass a `tenantTx` client (BRA-198).
+ * no extension, so it is not scanned here). Memory tables are RLS tables: a memory
+ * entry point that falls back to that plain client runs unbound. Only after BRA-198
+ * (#327) do the entry points take the caller's `tenantTx` client; until that lands,
+ * this gate does not protect packages/memory.
  */
 const SRC = join(__dirname, "..");
 const IMPL = "lib/db.ts";
@@ -49,10 +51,6 @@ const ALLOWED: Record<string, Allowed> = {
   "index.ts:prisma.$queryRaw": {
     count: 1,
     reason: "/health liveness probe `SELECT 1`: touches no tenant row; must answer even when tenant context is unhappy (same exclusion as route-marker-census).",
-  },
-  "modules/company/models-overview.ts:prisma.$queryRaw": {
-    count: 1,
-    reason: "KNOWN, tenant-filtered by an explicit WHERE but unbound (RLS not applied to it). Moved into the tenant transaction by PR #319 (BRA-121); lower this entry to 0 (delete it) when #319 is on main.",
   },
   "modules/skills-registry/skills.router.ts:prisma.$transaction": {
     count: 3,
