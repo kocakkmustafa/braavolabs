@@ -21,7 +21,7 @@ vi.mock("../../../lib/db", () => ({
   prisma: {
     webResearchSession: sessionMock,
     webResearchSource: { create: sourceCreateMock },
-    runStep: { findUnique: runStepFindMock },
+    runStep: { findFirst: runStepFindMock },
     company: { findUnique: companyFindMock },
   },
 }));
@@ -146,6 +146,10 @@ describe("(b) cancelling the run stops the research", () => {
     runStepFindMock.mockResolvedValue(runOf("CANCELLED"));
     await startResearch({ tenantId: "tenant-1", companyId: "company-1", query: "q", initiatedByRunStepId: "step-1" });
     await settled("CANCELLED");
+    // BRA-213a: the lookup is bound to the session's own verified tenant (persisted().tenantId)
+    expect(runStepFindMock).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "step-1", run: { pipeline: { company: { tenantId: "tenant-1" } } } } }),
+    );
     expect(fetch).not.toHaveBeenCalled();
     expect(runAgentLoopMock).not.toHaveBeenCalled();
     expect(sessionMock.update).not.toHaveBeenCalledWith(terminalUpdate("COMPLETED"));
