@@ -219,6 +219,18 @@ test("real PG: full PASS: real dump restored into the throw-away database, count
   } finally { h.cleanup(); }
 });
 
+test("real PG: a stale watchdog flag left by a crashed earlier run does not turn a healthy run into a FAIL", SKIP, () => {
+  const h = harness();
+  try {
+    writeFileSync(join(h.dir, ".aicos-restore-drill.tripped"), ""); // HOME is the harness dir
+    const r = h.runSync();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const out = lines(r);
+    for (const l of ["result: PASS", "restore ok: yes", "watchdog tripped: no"]) assert.ok(out.includes(l), "missing line: " + l + "\n" + r.stdout);
+    assert.ok(!existsSync(join(h.dir, ".aicos-restore-drill.tripped")), "the flag is removed after the run");
+  } finally { h.cleanup(); }
+});
+
 test("real PG: SIGTERM during the restore: the trap runs (after the in-flight restore step ends), exit 66, the throw-away database is dropped and proven gone", SKIP, async () => {
   const h = harness({ sleep: 6 });
   try {
