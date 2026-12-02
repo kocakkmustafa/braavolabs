@@ -23,6 +23,7 @@ import { getTenantAIConfig, chatCompletion, type AIProviderType, type ChatMessag
 // estimate below (a read-only provider/model lookup that never dials the LLM).
 import { resolveTenantCompletionLink, commitTrialCompletion, refundTrialCompletion } from "../../services/provider-chain";
 import { estimatePipelineCostUsd } from "../../lib/modelPricing";
+import { assertNoReservedStepNames } from "./reserved-step-names";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
 const naturalLanguageBuilderLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "rl:pipeline:nl" });
@@ -210,6 +211,9 @@ Rules:
       throw new AppError(422, "No steps were generated. Please provide a more detailed description.");
     }
 
+    // BRA-111b: step names the hierarchical runner uses for its own rows are not allowed in user/AI-written steps.
+    assertNoReservedStepNames(pipelineConfig.steps);
+
     // Use provided name if given
     if (name) pipelineConfig.name = name;
 
@@ -370,6 +374,7 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
 pipelineRouter.post("/", async (req, res, next) => {
   try {
     const data = createSchema.parse(req.body);
+    assertNoReservedStepNames(data.steps); // BRA-111b
     // Verify company belongs to tenant
     const company = await prisma.company.findFirst({
       where: { id: data.companyId, tenantId: req.auth!.tenantId },
@@ -582,6 +587,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     }
 
     const patchData = updatePipelineSchema.parse(req.body);
+    assertNoReservedStepNames(patchData.steps); // BRA-111b
 
     // D4 — revision history. When the patch changes `steps`, snapshot the
     // PREVIOUS steps into activity_log so the edit is reversible. No new table:
@@ -732,6 +738,8 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
         : {};
     const snapshot = Array.isArray(details.previousSteps) ? details.previousSteps : null;
     if (!snapshot) throw new AppError(422, "This revision has no step snapshot to restore");
+    // BRA-111b: an older snapshot may predate the reserved-name rule; restoring must not bring such a name back.
+    assertNoReservedStepNames(snapshot);
 
     // Snapshot the CURRENT steps as a new revision so the restore is reversible,
     // then apply the chosen snapshot — both in one transaction.
