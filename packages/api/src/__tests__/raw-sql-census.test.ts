@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import ts from "typescript";
 
 /**
  * Raw-SQL / bare-$transaction census (BRA-204; sibling of route-marker-census).
@@ -9,72 +10,126 @@ import { join, relative } from "node:path";
  * that binds `app.tenant_id` (lib/db.ts). Two things escape that wrapper:
  *   1. raw SQL on `prisma` (`prisma.$queryRaw` / `$executeRaw*`): the extension
  *      hooks `$allModels` only, so raw queries run UNBOUND (RLS sees no tenant);
- *   2. `prisma.$transaction(...)` (or the same client reached through an alias
- *      such as a `db` parameter): the `tx` handed to the callback is itself the
+ *   2. `<anything>.$transaction(...)` on that client (or an alias of it such as a
+ *      `db`/`client` parameter): the `tx` handed to the callback is itself the
  *      extended client, so each op re-wraps instead of sharing one bound
- *      connection (see the note in billing/entitlement-ledger.service.ts).
+ *      connection (see the note in billing/entitlement-ledger.service.ts), and with
+ *      RLS_BIND_SYSTEM_SCOPE on each op is re-dispatched into its OWN transaction.
  * Multi-statement units and raw SQL belong in `tenantTx(tx => ...)` (bound tx).
  *
- * The gate: every such site in non-test source must be listed below WITH a reason.
- * A new bare site fails this test; moving a site into `tenantTx` and lowering its
- * `max` (or deleting the entry) is the fix. `max` is an upper bound, so removing a
- * site never breaks the build. Not scanned: `tx.` / `db.` receivers of raw SQL
- * (those are a caller-supplied transaction client), tests, scripts/live, lib/db.ts
- * (the implementation itself) and comments.
+ * The gate: every such site in non-test source must be listed below WITH a reason,
+ * and the list must be EXACT (a count that is lower or higher than listed fails:
+ * fixing a site means lowering/removing its entry, so the list can never go stale
+ * and a new bare call cannot hide behind a leftover allowance).
+ *
+ * The scan is syntactic (TypeScript AST, no type-checking): it sees through
+ * parentheses/`as` casts/`!`/`?.`, `x["$queryRaw"]`, `ctx.prisma.$queryRaw`,
+ * generics and multi-line calls, and ignores comments and strings by construction.
+ * It cannot follow a client through a variable it was copied to; the receivers it
+ * tracks are RAW_RECEIVERS below.
+ *
+ * Not scanned: `tx.` / `db.` receivers of RAW SQL (a caller-supplied transaction
+ * client; `db.$transaction` itself IS scanned), tests, scripts/live, lib/db.ts (the
+ * implementation) and packages/memory (it owns a separate plain PrismaClient with
+ * no extension; its raw SQL takes the caller's `tx`, see memory/src/db.ts). Memory
+ * tables are RLS tables, so memory callers must pass a `tenantTx` client (BRA-198).
  */
 const SRC = join(__dirname, "..");
 const IMPL = "lib/db.ts";
 
-/** Receivers that are the exported, extended client (or its un-extended base). */
-const RAW_RECEIVERS = new Set(["prisma", "base", "basePrisma"]);
+const RAW_OPS = new Set(["$queryRaw", "$executeRaw", "$queryRawUnsafe", "$executeRawUnsafe"]);
+const TX_OP = "$transaction";
+/** Receivers that are the exported, extended client (or its un-extended base, or a duck-typed alias of it). */
+const RAW_RECEIVERS = new Set(["prisma", "base", "basePrisma", "client"]);
 
-interface Allowed { max: number; reason: string }
+interface Allowed { count: number; reason: string }
 
-/** key: `<path relative to src>:<receiver>.<operation>` */
+/** key: `<path relative to src>:<receiver>.<operation>`; `count` is exact. */
 const ALLOWED: Record<string, Allowed> = {
   "index.ts:prisma.$queryRaw": {
-    max: 1,
+    count: 1,
     reason: "/health liveness probe `SELECT 1`: touches no tenant row; must answer even when tenant context is unhappy (same exclusion as route-marker-census).",
   },
   "modules/company/models-overview.ts:prisma.$queryRaw": {
-    max: 1,
-    reason: "KNOWN, tenant-filtered by an explicit WHERE but unbound (RLS not applied to it). Moved into the tenant transaction by PR #319 (BRA-121); delete this entry when #319 is on main.",
+    count: 1,
+    reason: "KNOWN, tenant-filtered by an explicit WHERE but unbound (RLS not applied to it). Moved into the tenant transaction by PR #319 (BRA-121); lower this entry to 0 (delete it) when #319 is on main.",
   },
   "modules/skills-registry/skills.router.ts:prisma.$transaction": {
-    max: 3,
+    count: 3,
     reason: "Skill registry tables (skill_packages/versions/reports) are tenantless global registry rows with no RLS policy; no tenant variable to bind.",
   },
   "modules/outreach/router.ts:prisma.$transaction": {
-    max: 1,
-    reason: "KNOWN GAP (BRA-204 finding F1): outreach_enrollments + activity_log are RLS tables; the flip + log writes should run in tenantTx so they share one bound connection. Follow-up ticket; behaviour unchanged here.",
+    count: 1,
+    reason: "KNOWN GAP (BRA-204 finding F1): outreach_enrollments + activity_log are RLS tables; the flip + log writes should run in tenantTx so they share one bound connection. Fixed by the follow-up PR; behaviour unchanged here.",
   },
   "modules/run/chat.ts:db.$transaction": {
-    max: 1,
-    reason: "KNOWN GAP (BRA-204 finding F2): postChat receives the extended `prisma` as `db` (run/router.ts); job_messages is an RLS table. Should take a tenantTx client. Follow-up ticket; behaviour unchanged here.",
+    count: 1,
+    reason: "KNOWN GAP (BRA-204 finding F2): postChat receives the extended `prisma` as `db` (run/router.ts); job_messages is an RLS table. Should take a tenantTx client. Fixed by the follow-up PR; behaviour unchanged here.",
   },
   "modules/run/chat-reply.ts:db.$transaction": {
-    max: 1,
-    reason: "KNOWN GAP (BRA-204 finding F3): recordAssistantReply receives the extended `prisma` as `db` (agent/claude.ts); same as F2. Follow-up ticket; behaviour unchanged here.",
+    count: 1,
+    reason: "KNOWN GAP (BRA-204 finding F3): recordAssistantReply receives the extended `prisma` as `db` (agent/claude.ts); same as F2. Fixed by the follow-up PR; behaviour unchanged here.",
+  },
+  "modules/run/receipt.ts:client.$queryRaw": {
+    count: 2,
+    reason: "KNOWN GAP (BRA-204 finding F4): run_steps (RLS) read with an UNBOUND raw query; callers jobs/router.ts, webhook/router.ts, pending-sweeper.ts pass the bare prisma (best-effort read: an empty result is tolerated). Follow-up ticket; behaviour unchanged here.",
+  },
+  "modules/run/receipt.ts:client.$executeRawUnsafe": {
+    count: 1,
+    reason: "Duck-typed savepoint helper for the receipt read above: only used when the client is an interactive tx (no $transaction); with the bare prisma it is skipped. Goes away with F4.",
   },
 };
 
-const RAW_RE = /\b([A-Za-z_$][\w$]*)\s*\.\s*(\$(?:queryRaw|executeRaw|queryRawUnsafe|executeRawUnsafe))\b/g;
-const TX_RE = /\b([A-Za-z_$][\w$]*)\s*\.\s*(\$transaction)\s*\(/g;
+export interface Site { key: string; line: number }
 
-/** Drops comments and string/template CONTENT is kept (SQL lives in templates; a call inside one is not code). */
-export function stripComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|[^:"'`\\])\/\/[^\n]*/g, (_m, p1) => p1);
+function unwrap(e: ts.Expression): ts.Expression {
+  for (;;) {
+    if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    else return e;
+  }
+}
+/** `prisma` -> "prisma"; `ctx.prisma` -> "prisma"; `(prisma as any)` -> "prisma"; anything else -> "<expr>". */
+function receiverName(e: ts.Expression): string {
+  const u = unwrap(e);
+  if (ts.isIdentifier(u)) return u.text;
+  if (ts.isPropertyAccessExpression(u)) return u.name.text;
+  return "<expr>";
 }
 
-/** Returns `receiver.operation` -> occurrences for the given source text. */
-export function scanSource(src: string): Map<string, number> {
-  const text = stripComments(src);
-  const found = new Map<string, number>();
-  const add = (k: string) => found.set(k, (found.get(k) ?? 0) + 1);
-  for (const m of text.matchAll(RAW_RE)) if (RAW_RECEIVERS.has(m[1])) add(`${m[1]}.${m[2]}`);
-  // Any receiver: `db.$transaction` / `client.$transaction` are the same bare client under an alias.
-  for (const m of text.matchAll(TX_RE)) add(`${m[1]}.${m[2]}`);
-  return found;
+/** Returns every flagged site (`receiver.operation`, line) of the given source text. */
+export function scanSource(src: string, fileName = "x.ts"): Site[] {
+  // `export {}` makes snippets a module (top-level `await` is a keyword there, not an identifier); line numbers are unchanged.
+  const sf = ts.createSourceFile(fileName, src + "\nexport {};", ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const sites: Site[] = [];
+  const line = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const add = (recv: string, op: string, n: ts.Node) => sites.push({ key: `${recv}.${op}`, line: line(n) });
+
+  const consider = (recv: string, op: string, n: ts.Node, isCallee: boolean) => {
+    if (RAW_OPS.has(op) && RAW_RECEIVERS.has(recv)) add(recv, op, n);
+    // `$transaction` is flagged on ANY receiver, but only when it is called (a `typeof x.$transaction` probe is not a unit).
+    else if (op === TX_OP && isCallee) add(recv, op, n);
+  };
+
+  const visit = (n: ts.Node) => {
+    if (ts.isPropertyAccessExpression(n)) {
+      const callee = n.parent && ts.isCallExpression(n.parent) && n.parent.expression === n;
+      const tagged = n.parent && ts.isTaggedTemplateExpression(n.parent) && n.parent.tag === n;
+      consider(receiverName(n.expression), n.name.text, n, !!(callee || tagged));
+    } else if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression)) {
+      const callee = n.parent && ts.isCallExpression(n.parent) && n.parent.expression === n;
+      consider(receiverName(n.expression), n.argumentExpression.text, n, !!callee);
+    } else if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && n.initializer) {
+      // const { $queryRaw, $transaction: tx } = prisma;
+      const recv = receiverName(n.initializer);
+      for (const el of n.name.elements) {
+        const prop = el.propertyName && (ts.isIdentifier(el.propertyName) || ts.isStringLiteralLike(el.propertyName)) ? el.propertyName.text : ts.isIdentifier(el.name) ? el.name.text : "";
+        consider(recv, prop, el, prop === TX_OP);
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return sites;
 }
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -91,42 +146,60 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 describe("raw SQL / bare $transaction census (BRA-204)", () => {
-  it("scanner: flags bare prisma raw SQL and any-receiver $transaction, ignores tx raw SQL and comments", () => {
-    const planted = [
+  it("scanner: flags bare client raw SQL and any-receiver $transaction in every spelling, ignores tx raw SQL, comments and strings", () => {
+    const flagged = [
       "await prisma.$queryRaw`SELECT 1`;",
       "await prisma.$executeRawUnsafe('x');",
       "await db.$transaction(async (tx) => {});",
-      "await tx.$queryRaw`SELECT 2`;", // caller-supplied tx client: fine
+      "await prisma.$transaction<number>(async () => 1);", // generic call
+      "await (prisma as any).$queryRaw`x`;", // cast
+      "await prisma?.$queryRaw`x`;", // optional chaining
+      "await prisma['$queryRaw']`x`;", // element access
+      "await prisma\n  .$queryRaw`multi-line`;",
+      "await ctx.prisma.$executeRaw`nested receiver`;",
+      "const { $queryRaw } = prisma;", // destructuring
+      "await client.$queryRaw`duck-typed alias`;",
+    ];
+    for (const src of flagged) expect(scanSource(src).length, src).toBe(1);
+
+    const clean = [
+      "await tx.$queryRaw`SELECT 2`;", // caller-supplied tx client
+      "await tenantTx((tx) => tx.$executeRaw`SELECT 3`);",
       "// prisma.$queryRaw`commented`",
       "/* prisma.$transaction([ ]) */",
-      "await tenantTx((tx) => tx.$executeRaw`SELECT 3`);",
-    ].join("\n");
-    const found = scanSource(planted);
-    expect([...found.keys()].sort()).toEqual(
-      ["db.$transaction", "prisma.$executeRawUnsafe", "prisma.$queryRaw"].sort(),
-    );
+      "const s = \"prisma.$queryRaw`in a string`\"; const t = 'x/*'; // prisma.$queryRaw",
+      "if (typeof (client as any).$transaction !== 'function') {}", // a probe, not a unit
+      "type T = { $transaction?: unknown; $queryRaw?: unknown };",
+      "const q = `SELECT prisma.$queryRaw FROM x`;",
+    ];
+    for (const src of clean) expect(scanSource(src), src).toEqual([]);
+
+    // a quote/comment opener inside a string must not swallow real code after it (stripComments-style regexes did)
+    expect(scanSource("const a = \"x/*\"; prisma.$queryRaw`bad`; const b = \"*/\";")).toHaveLength(1);
+    expect(scanSource("const a = \"a // b\"; prisma.$queryRaw`bad`;")).toHaveLength(1);
   });
 
-  it("every bare site in non-test source is allow-listed with a reason, within its max", () => {
+  it("every bare site in non-test source is allow-listed with a reason, and the list is exact", () => {
     const counts = new Map<string, number>();
     for (const file of walk(SRC)) {
       const rel = relative(SRC, file).split("\\").join("/");
       if (rel === IMPL) continue;
-      for (const [k, n] of scanSource(readFileSync(file, "utf8"))) counts.set(`${rel}:${k}`, n);
+      for (const s of scanSource(readFileSync(file, "utf8"), file)) counts.set(`${rel}:${s.key}`, (counts.get(`${rel}:${s.key}`) ?? 0) + 1);
     }
     const violations: string[] = [];
     for (const [key, n] of counts) {
-      const allowed = ALLOWED[key];
-      if (!allowed) violations.push(`${key} x${n}: not allow-listed (use tenantTx, or add an entry with a reason)`);
-      else if (n > allowed.max) violations.push(`${key} x${n}: exceeds allowed max ${allowed.max}`);
+      const a = ALLOWED[key];
+      if (!a) violations.push(`${key} x${n}: not allow-listed (use tenantTx, or add an entry with a reason)`);
+      else if (n !== a.count) violations.push(`${key}: found ${n}, allow-list says ${a.count} (update the entry: the list must be exact)`);
     }
+    for (const key of Object.keys(ALLOWED)) if (!counts.has(key)) violations.push(`${key}: allow-listed but not found any more (delete the entry)`);
     expect(violations).toEqual([]);
   });
 
   it("every allow-list entry carries a real reason", () => {
     for (const [key, a] of Object.entries(ALLOWED)) {
       expect(a.reason.length, key).toBeGreaterThan(40);
-      expect(a.max, key).toBeGreaterThan(0);
+      expect(a.count, key).toBeGreaterThan(0);
     }
   });
 });
