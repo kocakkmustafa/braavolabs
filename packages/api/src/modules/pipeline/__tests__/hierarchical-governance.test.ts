@@ -9,7 +9,7 @@
  * NOT covered: a real manager LLM, a real database, BullMQ (see hierarchical-governed-tools.test.ts for the
  * real executeTool approval gate on this path).
  */
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const runAgentLoopMock = vi.hoisted(() => vi.fn());
 vi.mock("../../agent/claude", () => ({ runAgentLoop: (...a: unknown[]) => runAgentLoopMock(...a) }));
@@ -81,7 +81,12 @@ beforeEach(() => {
   prismaMock.agent.findUnique.mockResolvedValue({ id: "mgr-1", companyId: "co-1", name: "Mgr", systemPrompt: "m", tools: [], model: "m", autonomy: "BALANCED" });
   prismaMock.run.findUnique.mockResolvedValue(runRow());
   prismaMock.run.update.mockResolvedValue({});
-  prismaMock.run.findFirst.mockResolvedValue({ status: "RUNNING" });
+  // The external-stop read is tenant-scoped (findFirst, select { status } only); the tests below drive it through
+  // run.findUnique. Every other findFirst (lifecycle writer, resume plan) keeps the plain RUNNING answer.
+  prismaMock.run.findFirst.mockImplementation(async (args: { select?: Record<string, unknown> }) => {
+    const keys = Object.keys(args?.select ?? {});
+    return keys.length === 1 && keys[0] === "status" ? prismaMock.run.findUnique(args) : { status: "RUNNING" };
+  });
   prismaMock.run.updateMany.mockResolvedValue({ count: 1 });
   prismaMock.runStep.create.mockResolvedValue({ id: "step-row" });
   prismaMock.runStep.update.mockResolvedValue({});
@@ -92,6 +97,21 @@ beforeEach(() => {
   prismaMock.toolCall.findMany.mockResolvedValue([]);
 });
 afterAll(() => vi.restoreAllMocks());
+
+// Rule #10 (Codex P1): every run-step read/write and every run read the runner issues names the owning tenant.
+// Checked after EVERY test in this file (crash, approval pause, interrupt, completion, manager row, stop reads).
+const hasTenantScope = (where: unknown) => {
+  const w = where as { run?: { pipeline?: { company?: { tenantId?: string } } }; pipeline?: { company?: { tenantId?: string } } } | undefined;
+  return (w?.run?.pipeline?.company?.tenantId ?? w?.pipeline?.company?.tenantId) === "tenant-1";
+};
+afterEach(() => {
+  const unscoped = [
+    ...prismaMock.runStep.update.mock.calls.map((c) => ["runStep.update", (c[0] as { where: unknown }).where] as const),
+    ...prismaMock.runStep.findFirst.mock.calls.map((c) => ["runStep.findFirst", (c[0] as { where: unknown }).where] as const),
+    ...prismaMock.run.findFirst.mock.calls.map((c) => ["run.findFirst", (c[0] as { where: unknown }).where] as const),
+  ].filter(([, where]) => !hasTenantScope(where)).map(([op]) => op);
+  expect(unscoped, "a predicate without the tenant relation (rule #10)").toEqual([]);
+});
 
 describe("Durdur — no new step after pause / cancel / approval wait", () => {
   for (const status of ["PAUSED", "CANCELLED", "WAITING_APPROVAL"]) {
@@ -270,10 +290,16 @@ describe("review fixes: never finalize over an external stop; approval waits are
   });
 
   it("a failing external-stop status read never masks the manager's real error (run still FAILED)", async () => {
-    let n = 0;
-    prismaMock.run.findUnique.mockImplementation(async () => {
-      n++;
-      if (n >= 1) throw new Error("db down");
+    // The external-stop read is the FIRST status-only findFirst after the manager throws; the lifecycle writer's
+    // own read (same shape) comes after it and must still work, so only that first read fails.
+    let stopReadFailed = false;
+    prismaMock.run.findFirst.mockImplementation(async (args: { select?: Record<string, unknown> }) => {
+      const keys = Object.keys(args?.select ?? {});
+      if (keys.length === 1 && keys[0] === "status" && !stopReadFailed) {
+        stopReadFailed = true;
+        throw new Error("db down");
+      }
+      return { status: "RUNNING" };
     });
     runAgentLoopMock.mockRejectedValue(new Error("boom"));
     await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
@@ -384,5 +410,13 @@ describe("loops are governed (govContext)", () => {
     await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
     expect(managerLoops()).toBe(0);
     expect(terminalWrites()).toEqual(["FAILED"]);
+  });
+});
+
+describe("tenant scope: the row-id fallback read", () => {
+  it("a create that returns no id falls back to a tenant-scoped findFirst (checked by the afterEach)", async () => {
+    prismaMock.runStep.create.mockResolvedValue({});
+    await delegations(1);
+    expect(prismaMock.runStep.findFirst).toHaveBeenCalled();
   });
 });

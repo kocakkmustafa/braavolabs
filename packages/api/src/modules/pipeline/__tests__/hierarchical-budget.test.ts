@@ -111,7 +111,7 @@ describe("HIERARCHICAL runner — job budget (BRA-P0-08)", () => {
       return loopResult(0.6);
     });
     await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
-    expect(prismaMock.run.findUnique.mock.calls.length).toBeGreaterThanOrEqual(4); // both delegations were governance-checked before the end-of-run read
+    expect(prismaMock.run.findUnique.mock.calls.length).toBeGreaterThanOrEqual(2); // both delegations were governance-checked (the stop reads moved to the tenant-scoped findFirst)
     expect(workerLoops()).toBe(1);
     expect(lastRunUpdate()).toMatchObject({ status: "FAILED" });
   });
@@ -227,14 +227,13 @@ describe.each([["flag off", undefined], ["flag on", "true"]])("HIERARCHICAL runn
   it("run cancelled from outside (status CANCELLED) → runner does not overwrite or log", async () => {
     prismaMock.run.findFirst.mockResolvedValue({ status: "CANCELLED", state: "CANCELLED" });
     await runWithDelegations(1);
-    if (flag) {
-      expect(prismaMock.run.updateMany).not.toHaveBeenCalled(); // graph: no edge CANCELLED→COMPLETED
-      expect(actions()).not.toContain("run.hierarchical_completed");
-    } else {
-      // legacyUnchecked (legacy parity, ADR-0001): no graph check, so a status already CANCELLED at read time is
-      // still written; only the status CAS (here: the status we read, not RUNNING) guards the read-write window.
-      expect(prismaMock.run.updateMany.mock.calls.at(-1)![0].where).toEqual({ id: "run-1", status: "CANCELLED" });
-    }
+    // The runner's own tenant-scoped stop read (run.findFirst) sees CANCELLED too, so in BOTH modes it exits
+    // without finalizing: no CAS write, no completion activity (the legacy-unchecked CAS parity is covered by
+    // the transition tests, not here).
+    // (recordRunCost may still write the run's cost counter; that is not a status write.)
+    const statusWrites = prismaMock.run.updateMany.mock.calls.filter((c) => "status" in ((c[0] as { data: object }).data));
+    expect(statusWrites).toEqual([]);
+    expect(actions()).not.toContain("run.hierarchical_completed");
   });
 
   it("flag off never names state in the read or the CAS where; flag on does", async () => {

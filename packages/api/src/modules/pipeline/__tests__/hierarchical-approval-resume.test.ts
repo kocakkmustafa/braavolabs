@@ -66,11 +66,25 @@ let approvals: any[] = [];
 let runCost = 0;
 let terminal: any = null;
 let stepSeq = 0;
+// Tenant scope (rule #10): every run / run-step predicate the runner issues must carry the owning tenant. `unscoped`
+// collects the calls that do not; a predicate naming ANOTHER tenant matches nothing (read → null, write → P2025).
+let unscoped: string[] = [];
+const scopeOf = (w: any): string | undefined => w?.run?.pipeline?.company?.tenantId ?? w?.pipeline?.company?.tenantId;
+function checkScope(op: string, w: any): boolean {
+  const t = scopeOf(w);
+  if (t === undefined) {
+    // Caller = first non-test frame inside src/modules (the function that issued the query).
+    const frame = (new Error().stack ?? "").split("\n").find((l) => l.includes("/src/modules/") && !l.includes("__tests__")) ?? "";
+    unscoped.push(`${op} <- ${frame.trim().split(" ")[1] ?? "?"}`);
+    return true;
+  }
+  return t === T;
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.EXACT_ACTION_APPROVAL = "true";
-  runStatus = "RUNNING"; steps = []; approvals = []; runCost = 0; terminal = null; stepSeq = 0;
+  runStatus = "RUNNING"; steps = []; approvals = []; runCost = 0; terminal = null; stepSeq = 0; unscoped = [];
   m.aiCfgFindMany.mockResolvedValue([{
     id: "cfg", tenantId: T, provider: "GROQ", model: "llama-3.3-70b-versatile", encryptedApiKey: "enc:k",
     baseUrl: null, isDefault: true, fallbackOrder: null, allowSystemFallback: false, createdAt: new Date(2026, 0, 1),
@@ -83,8 +97,9 @@ beforeEach(() => {
   m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
   m.agentFindMany.mockResolvedValue([]);
   m.run.update.mockResolvedValue({});
-  m.run.findFirst.mockImplementation(async () => ({ status: runStatus, state: null, costUsd: runCost }));
+  m.run.findFirst.mockImplementation(async (a: any) => (checkScope("run.findFirst", a?.where) ? { status: runStatus, state: null, costUsd: runCost } : null));
   m.run.updateMany.mockImplementation(async (a: any) => {
+    if (!checkScope("run.updateMany", a?.where)) return { count: 0 };
     if (a?.data?.status) runStatus = a.data.status;
     if (a?.data?.costUsd !== undefined) runCost = Math.max(runCost, Number(a.data.costUsd));
     if (a?.data?.status === "COMPLETED" || a?.data?.status === "FAILED") terminal = a.data;
@@ -95,8 +110,11 @@ beforeEach(() => {
     pipeline: { company: { id: "co-1", tenantId: T } },
   }));
   m.runStep.create.mockImplementation(async ({ data }: any) => { const row = { id: `rs-${++stepSeq}`, ...data }; steps.push(row); return { id: row.id }; });
-  m.runStep.update.mockImplementation(async ({ where, data }: any) => { const r = steps.find((s) => s.id === where.id); if (r) Object.assign(r, data); return {}; });
-  m.runStep.findFirst.mockImplementation(async () => (steps.length ? { id: steps[steps.length - 1].id } : null));
+  m.runStep.update.mockImplementation(async ({ where, data }: any) => {
+    if (!checkScope("runStep.update", where)) throw new Error("P2025: record to update not found (another tenant's row)");
+    const r = steps.find((s) => s.id === where.id); if (r) Object.assign(r, data); return {};
+  });
+  m.runStep.findFirst.mockImplementation(async (a: any) => (checkScope("runStep.findFirst", a?.where) && steps.length ? { id: steps[steps.length - 1].id } : null));
   m.runStep.findMany.mockImplementation(async (a: any) => {
     const w = a?.where ?? {};
     return steps
@@ -119,7 +137,11 @@ beforeEach(() => {
   m.toolCallCreate.mockResolvedValue({});
   m.ledgerFindFirst.mockResolvedValue(null);
 });
-afterEach(() => { delete process.env.EXACT_ACTION_APPROVAL; });
+const runnerUnscoped = () => unscoped.filter((u) => !/<- (transitionRun|persistTurnCheckpoint)$/.test(u));
+afterEach(() => {
+  delete process.env.EXACT_ACTION_APPROVAL;
+  expect(runnerUnscoped(), "a run / run-step predicate without the tenant relation (rule #10)").toEqual([]); // every test in this file
+});
 
 const attempt = (script: (n: number) => object) => {
   let n = 0;
@@ -347,5 +369,28 @@ describe("review findings pinned", () => {
     await attempt((n) => (n === 1 ? delegate() : n === 2 ? resp({ content: "ok" }) : resp({ content: "done" })));
     expect(JSON.stringify(chat.mock.calls[1])).toContain("earliest part of this conversation was trimmed");
     expect(delegateRows()).toHaveLength(1);
+  });
+});
+
+describe("tenant scope (rule #10, Codex P1): every run and run-step predicate carries the owning tenant", () => {
+  it("park → decide → resume: no run / run-step read or write was issued without the tenant relation", async () => {
+    await firstAttempt();
+    decide("APPROVED");
+    await attempt((n) => (n === 1 ? delegate() : n === 2 ? resp({ stopReason: "tool_calls", toolCalls: [call("s2", "bra111r_spend", { budgetUsd: 50 })] }) : n === 3 ? resp({ content: "ads bought" }) : resp({ content: "done" })));
+    expect(terminal?.status).toBe("COMPLETED");
+    expect(m.runStep.update.mock.calls.length).toBeGreaterThan(3); // the writes were really exercised
+    // Two callers outside the runner are exempt by design and tracked separately: transitionRun (the lifecycle writer
+    // verifies the tenant with its own scoped read, then does a scalar-only CAS) and persistTurnCheckpoint (the shared
+    // governed loop writes the transcript on a row id the runner created). Everything the runner itself issues is scoped.
+    expect(runnerUnscoped()).toEqual([]);
+  });
+
+  it("another tenant's run is neither readable nor updatable: a foreign predicate matches nothing", async () => {
+    await firstAttempt();
+    const foreign = { run: { pipeline: { company: { tenantId: "tenant-B" } } } };
+    const rowId = delegateRows()[0].id;
+    expect(await m.run.findFirst({ where: { id: "run-1", pipeline: { company: { tenantId: "tenant-B" } } }, select: { status: true } })).toBeNull();
+    await expect(m.runStep.update({ where: { id: rowId, ...foreign }, data: { status: "FAILED" } })).rejects.toThrow("P2025");
+    expect(delegateRows()[0].status).toBe("PENDING"); // untouched
   });
 });
