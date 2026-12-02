@@ -188,7 +188,7 @@ if (( 10#$hour < WINDOW_START_HOUR_UTC || 10#$hour >= WINDOW_END_HOUR_UTC )); th
 
 # The tools the full run relies on must exist in the container (a missing one would otherwise only show
 # up in the middle of a full run). The exit code is read from stdout, as for pgrep below.
-tools_rc="$(dk exec "$BACKUP_CT" sh -c 'command -v timeout gzip gunzip grep psql >/dev/null 2>&1; echo "rc=$?"' || true)"
+tools_rc="$(dk exec "$BACKUP_CT" sh -c 'for t in timeout gzip gunzip grep psql; do command -v "$t" >/dev/null 2>&1 || { echo "rc=1"; exit 0; }; done; echo "rc=0"' || true)"
 [[ "$tools_rc" == "rc=0" ]] || not_run "container-tools"
 
 dump="$(dk exec "$BACKUP_CT" sh -c 'ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort -r | head -n 1' || true)"

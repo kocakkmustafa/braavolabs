@@ -96,7 +96,7 @@ function harness(overrides = {}) {
     '  "stat -c %s "*) echo "$FX_BYTES"; exit 0;;',
     '  "stat -c %Y "*) echo "$FX_MTIME"; exit 0;;',
     '  "sh -c pgrep -x pg_dump"*) echo "rc=$FX_DUMP_RUNNING"; exit 0;;',
-    '  "sh -c command -v "*) echo "rc=$FX_TOOLS_RC"; exit 0;;',
+    '  "sh -c for t in timeout"*) echo "rc=$FX_TOOLS_RC"; exit 0;;',
     '  *"gzip -t"*) exit "$FX_GZIP_RC";;',
     '  *"dump complete"*) exit "$FX_TRAILER_RC";;',
     '  timeout*) shift; shift; exec "$@";;',   // timeout N sh -c '<pipeline>': run the real pipeline
@@ -446,6 +446,6 @@ test("the workflow accepts only the result that belongs to the mode (full: PASS,
 });
 
 test("check mode also proves the container has the tools a full run needs", () => {
-  assert.match(script, /command -v timeout gzip gunzip grep psql/);
+  assert.match(script, /for t in timeout gzip gunzip grep psql; do command -v "\$t"/, "one lookup per tool (busybox ash may check only the first of several names)");
   assert.ok(script.indexOf("container-tools") < script.indexOf('if [[ "$MODE" == check ]]'), "checked before check mode stops");
 });
