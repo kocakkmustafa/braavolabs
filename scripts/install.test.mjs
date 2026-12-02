@@ -19,6 +19,8 @@ function sandbox() {
   exe('docker', 'case "$1" in --version) echo "Docker version test";; compose) if [ "$2" = version ]; then echo "Compose test"; else echo "docker $*" >> "$RECORD"; fi;; esac');
   exe('curl', 'exit 0');
   exe('sleep', 'exit 0');
+  // grep: GREP_FAIL=2 models a read error (exit 2, the case that must never replace .env); otherwise the real grep.
+  exe('grep', 'if [ -n "${GREP_FAIL:-}" ]; then echo "grep: .env: simulated read error" >&2; exit "$GREP_FAIL"; fi; exec /usr/bin/grep "$@"');
   exe('openssl', 'printf "test-placeholder\\n"');
   // git: init/checkout fabricate a release checkout; fetch/checkout fail when GIT_FAIL names them.
   // ONLY_BRANCH=1 models a remote that has a branch named like the version but no such tag.
@@ -201,3 +203,33 @@ test('a non-git copy is used as it is: the image tag is not rewritten', () => {
   assert.equal(r.status, 0, r.out);
   assert.equal(readFileSync(env, 'utf8'), 'KEEP=me\n');
 });
+
+test('an unreadable .env is never replaced: IMAGE_TAG update fails and leaves it untouched', () => {
+  const sb = sandbox();
+  mkdirSync(join(sb.install, '.git'), { recursive: true });
+  mkdirSync(join(sb.install, 'ENV'));
+  writeFileSync(join(sb.install, 'ENV', 'compose.yaml'), '');
+  writeFileSync(join(sb.install, 'ENV', 'compose.prod.yaml'), '');
+  const env = join(sb.install, '.env');
+  writeFileSync(env, 'POSTGRES_PASSWORD=test-placeholder\n');
+  const r = run(sb, { BRAAVOLABS_VERSION: 'v1.2.3', GREP_FAIL: '2' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /could not read \.env/);
+  assert.equal(readFileSync(env, 'utf8'), 'POSTGRES_PASSWORD=test-placeholder\n', '.env is exactly as it was');
+  assert.equal(existsSync(join(sb.install, '.env.new')), false, 'no half-written file is left');
+  assert.doesNotMatch(r.calls, /docker compose -f/, 'nothing is started');
+});
+
+test('an empty .env still gets its IMAGE_TAG (grep exit 1 is not an error)', () => {
+  const sb = sandbox();
+  mkdirSync(join(sb.install, '.git'), { recursive: true });
+  mkdirSync(join(sb.install, 'ENV'));
+  writeFileSync(join(sb.install, 'ENV', 'compose.yaml'), '');
+  writeFileSync(join(sb.install, 'ENV', 'compose.prod.yaml'), '');
+  const env = join(sb.install, '.env');
+  writeFileSync(env, '');
+  const r = run(sb, { BRAAVOLABS_VERSION: 'v1.2.3' });
+  assert.equal(r.status, 0, r.out);
+  assert.equal(readFileSync(env, 'utf8'), 'IMAGE_TAG=v1.2.3\n');
+});
+

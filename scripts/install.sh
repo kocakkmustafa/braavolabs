@@ -108,7 +108,17 @@ fi
 # ghcr.io/.../{api,ui}:<tag>, and ENV/compose.prod.yaml selects ${IMAGE_TAG:-latest}.
 # Without this line a pinned checkout would still run whatever image was pushed last.
 set_image_tag() {
-  { grep -v '^IMAGE_TAG=' .env || true; printf 'IMAGE_TAG=%s\n' "$VERSION"; } > .env.new
+  # grep exits 1 when nothing is left to copy (an empty .env: fine) but 2 when it
+  # cannot READ the file. Then .env must stay exactly as it is: replacing it with a
+  # file that holds only IMAGE_TAG would destroy the generated secrets.
+  local rc=0
+  grep -a -v '^IMAGE_TAG=' .env > .env.new || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    rm -f .env.new
+    echo "Error: could not read .env to set IMAGE_TAG; .env was left unchanged." >&2
+    exit 1
+  fi
+  printf 'IMAGE_TAG=%s\n' "$VERSION" >> .env.new
   chmod 600 .env.new
   mv .env.new .env
 }
