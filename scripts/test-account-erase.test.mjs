@@ -225,6 +225,13 @@ test("tables with a tenant column but no direct relation are all reviewed (casca
   const plain = Object.entries(models).filter(([k, v]) => "tenant_id" in v.cols && !v.tenantRel).map(([k]) => k).sort();
   assert.deepEqual(plain, [...Object.keys(viaParent), ...bSet].sort(), "a new tenant table must be reviewed: cascade via a parent, or added to the script's B set");
   for (const t of bSet) assert.match(script, new RegExp(`FROM ${t} WHERE tenant_id IN`), t + " is not counted");
+  // The user's traces in another tenant: counted only outside the candidates' own tenants.
+  for (const frag of [
+    "FROM company_members WHERE user_id IN (SELECT user_id FROM cand) AND tenant_id NOT IN (${CAND_TENANTS})",
+    "FROM approvals WHERE decided_by IN (SELECT user_id FROM cand) AND (tenant_id IS NULL OR tenant_id NOT IN (${CAND_TENANTS}))",
+    "FROM job_messages WHERE author_user_id IN (SELECT user_id FROM cand) AND tenant_id NOT IN (${CAND_TENANTS})",
+    ":b_fmem + :b_fapp + :b_fmsg",
+  ]) assert.ok(script.includes(frag), "missing foreign-trace count: " + frag);
   // Publisher / user / referral links the script counts.
   assert.ok("publisher_tenant_id" in models.company_templates.cols && "publisher_tenant_id" in models.connectors.cols);
   assert.ok("referrer_tenant_id" in models.referrals.cols && "referred_tenant_id" in models.referrals.cols);
@@ -243,6 +250,9 @@ test("every column the script reads exists in the schema, with the enum names th
     skill_reports: ["reporter_user_id"],
     skill_versions: ["reviewed_by"],
     push_token_fences: ["session_id"],
+    company_members: ["user_id", "tenant_id"],
+    approvals: ["decided_by", "tenant_id"],
+    job_messages: ["author_user_id", "tenant_id"],
     push_sessions: ["id", "user_id"],
     entitlement_events: ["tenant_id"],
     company_templates: ["publisher_tenant_id"],

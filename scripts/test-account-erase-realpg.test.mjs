@@ -73,7 +73,11 @@ CREATE TABLE users (id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tena
 ${DIRECT.map((t) => `CREATE TABLE ${t} (id bigserial PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, note text);`).join("\n")}
 -- a deeper chain (company -> run -> approval), as in production: reached only through the cascade
 CREATE TABLE runs (id bigserial PRIMARY KEY, company_id bigint NOT NULL REFERENCES companies(id) ON DELETE CASCADE, tenant_id text);
-CREATE TABLE approvals (id bigserial PRIMARY KEY, run_id bigint NOT NULL REFERENCES runs(id) ON DELETE CASCADE, tenant_id text);
+CREATE TABLE approvals (id bigserial PRIMARY KEY, run_id bigint NOT NULL REFERENCES runs(id) ON DELETE CASCADE, tenant_id text,
+  decided_by text REFERENCES users(id) ON DELETE SET NULL);
+-- the user-side links of the production schema (company_members.user_id CASCADE, job_messages.author_user_id SET NULL)
+ALTER TABLE company_members ADD COLUMN user_id text REFERENCES users(id) ON DELETE CASCADE;
+ALTER TABLE job_messages ADD COLUMN author_user_id text REFERENCES users(id) ON DELETE SET NULL;
 CREATE TABLE push_sessions (id text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, tenant_id text);
 -- no foreign key to the tenant: the "B set"
 CREATE TABLE referrals (id bigserial PRIMARY KEY, referrer_tenant_id text, referred_tenant_id text);
@@ -172,7 +176,7 @@ function seed(accounts, { extraSql = "" } = {}) {
     acct({ email: "bra-sec-readback-1796130000@example.com" }),             // wrong domain
     acct({ email: "customer@example.test", created: "2026-11-20T10:00:00Z", plan: "PRO", stripeCustomer: "cus_test", payment: "mobile_subscriptions", extraUsers: 2 }),
   ];
-  sql(seedSql([...ordinary, ...accounts]) + "\n" + extraSql);
+  sql(seedSql([...ordinary, ...accounts]) + "\n" + (typeof extraSql === "function" ? extraSql({ ordinary, accounts }) : extraSql));
   return { ordinary, accounts };
 }
 const three = () => [
@@ -535,6 +539,65 @@ test("another session holds a lock on users: the apply gives up after its 5 s lo
   }
   assert.equal(snapshot(), before);
   assert.equal(countAll("erasure_tombstones"), 0);
+});
+
+// ---- the user's traces in ANOTHER tenant (BRA-108 review, Yönetim teyit ORTA-1) ----------------------------------------------------
+// Deleting the user cascades into another tenant's company_members row and sets approvals.decided_by /
+// job_messages.author_user_id of other tenants to NULL: none of that is visible to the "other users/tenants unchanged"
+// counts, so the plan must stop when such a trace exists.
+const FOREIGN = {
+  "company membership in another tenant": ["b foreign members", (u, t) => `INSERT INTO company_members (tenant_id, note, user_id) VALUES (${q(t)}, 'x', ${q(u)});`],
+  "approval decided in another tenant": ["b foreign approvals", (u, t) => `UPDATE approvals SET decided_by = ${q(u)} WHERE tenant_id = ${q(t)};`],
+  "approval decided, row without a tenant": ["b foreign approvals", (u, t) => `INSERT INTO approvals (run_id, tenant_id, decided_by) SELECT id, NULL, ${q(u)} FROM runs WHERE tenant_id = ${q(t)} LIMIT 1;`],
+  "job message authored in another tenant": ["b foreign messages", (u, t) => `UPDATE job_messages SET author_user_id = ${q(u)} WHERE tenant_id = ${q(t)};`],
+};
+for (const [name, [label, make]] of Object.entries(FOREIGN)) {
+  test(`foreign trace "${name}" -> NOT RUN (b-set-nonzero), no row anywhere changes`, T, () => {
+    seed(three(), { extraSql: ({ ordinary, accounts }) => make(accounts[1].userId, ordinary[0].tenantId) });
+    const before = snapshot();
+    withHarness({}, (h) => {
+      const p = planOf(h);
+      assertPublic(p);
+      assert.equal(p.status, 10, p.stdout);
+      assert.equal(p.kv["not run reason"], "b-set-nonzero");
+      assert.equal(p.kv[label], "1", label);
+      assert.equal(p.kv["b rows total"], "1");
+      const a = applyOf(h, 3, p.kv["fingerprint"]);
+      assert.equal(a.status, 10, a.stdout);
+      assert.equal(a.kv["not run reason"], "b-set-nonzero");
+      assert.equal(a.kv["apply committed"], "no");
+    });
+    assert.equal(snapshot(), before);
+  });
+}
+test("the candidates' OWN traces inside their own tenants (membership, approvals, messages) are not foreign: plan passes and the apply deletes them with the tenant", T, () => {
+  const { accounts } = seed(three(), {
+    extraSql: ({ accounts }) => accounts.map((a) => `
+      UPDATE company_members SET user_id = ${q(a.userId)} WHERE tenant_id = ${q(a.tenantId)};
+      UPDATE approvals SET decided_by = ${q(a.userId)} WHERE tenant_id = ${q(a.tenantId)};
+      UPDATE job_messages SET author_user_id = ${q(a.userId)} WHERE tenant_id = ${q(a.tenantId)};`).join("\n"),
+  });
+  withHarness({}, (h) => {
+    const p = planOf(h);
+    assert.equal(p.status, 0, p.stdout);
+    for (const k of ["b foreign members", "b foreign approvals", "b foreign messages"]) assert.equal(p.kv[k], "0", k);
+    const a = applyOf(h, 3, p.kv["fingerprint"]);
+    assert.equal(a.status, 0, a.stdout);
+  });
+  assert.equal(present("tenants", "id", ids(accounts).tenants), 0);
+  assert.equal(countAll("company_members"), 6, "the other tenants' memberships are untouched (6 ordinary accounts)");
+});
+test("mutation: without the foreign-membership count the apply deletes another tenant's membership row (the new check has teeth)", T, () => {
+  const { accounts } = seed(three(), { extraSql: ({ ordinary, accounts }) => FOREIGN["company membership in another tenant"][1](accounts[1].userId, ordinary[0].tenantId) });
+  const mutated = scriptText.replace(" + :b_fmem", "");
+  assert.notEqual(mutated, scriptText);
+  withHarness({}, (h) => {
+    const p = h.run(["plan"], mutated);
+    assert.equal(p.status, 0, p.stdout);
+    const a = h.run(["apply", "3", p.kv["fingerprint"]], mutated);
+    assert.equal(a.status, 0, a.stdout);
+  });
+  assert.equal(present("company_members", "user_id", [accounts[1].userId]), 0, "the cascade removed the other tenant's membership row");
 });
 
 // ---- time zone: the columns are zone-less UTC timestamps; the result must not depend on the session's TimeZone ------------------

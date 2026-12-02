@@ -23,8 +23,9 @@
 # Stop rules: exactly 3 candidates; no pattern-matching account that is NOT a candidate (a near miss means something
 # unexpected exists: NOT RUN, nothing is touched); the "B set" (tables without a foreign key to the tenant:
 # template ratings/installs, tenant connectors, web research sessions, skill publishers, referrals, templates and
-# connectors the tenant published, skill reports/reviews by the user, push token fences of the user's sessions)
-# must hold 0 rows for the candidates (else NOT RUN: such rows would be orphaned, a separate decision); apply needs the approved count
+# connectors the tenant published, skill reports/reviews by the user, push token fences of the user's sessions, and the
+# user's traces in ANOTHER tenant: company membership (would be deleted), approval decisions and job messages
+# (would be set to NULL)) must hold 0 rows for the candidates (else NOT RUN: such rows would be orphaned, a separate decision); apply needs the approved count
 # 3 AND the approved fingerprint (first 12 hex of SHA-256 over the sorted candidate user ids joined by commas, as the
 # plan printed it); the number of users and tenants that are NOT candidates must be unchanged by the transaction.
 #
@@ -189,6 +190,9 @@ COUNTS_SQL="SELECT
   (SELECT count(*) FROM skill_reports WHERE reporter_user_id IN (SELECT user_id FROM cand)) AS b_skrep,
   (SELECT count(*) FROM skill_versions WHERE reviewed_by IN (SELECT user_id FROM cand)) AS b_skrev,
   (SELECT count(*) FROM push_token_fences WHERE session_id IN (SELECT id FROM push_sessions WHERE user_id IN (SELECT user_id FROM cand))) AS b_fence,
+  (SELECT count(*) FROM company_members WHERE user_id IN (SELECT user_id FROM cand) AND tenant_id NOT IN (${CAND_TENANTS})) AS b_fmem,
+  (SELECT count(*) FROM approvals WHERE decided_by IN (SELECT user_id FROM cand) AND (tenant_id IS NULL OR tenant_id NOT IN (${CAND_TENANTS}))) AS b_fapp,
+  (SELECT count(*) FROM job_messages WHERE author_user_id IN (SELECT user_id FROM cand) AND tenant_id NOT IN (${CAND_TENANTS})) AS b_fmsg,
   (SELECT count(*) FROM company_templates WHERE publisher_tenant_id IN (${CAND_TENANTS})) AS b_pubtpl,
   (SELECT count(*) FROM connectors WHERE publisher_tenant_id IN (${CAND_TENANTS})) AS b_pubcon,
   (SELECT count(*) FROM users WHERE id NOT IN (SELECT user_id FROM cand)) AS users_other,
@@ -208,6 +212,9 @@ ECHO_COUNTS='\echo L|pattern matches|:pattern_n
 \echo L|b skill reports|:b_skrep
 \echo L|b skill reviews|:b_skrev
 \echo L|b push token fences|:b_fence
+\echo L|b foreign members|:b_fmem
+\echo L|b foreign approvals|:b_fapp
+\echo L|b foreign messages|:b_fmsg
 \echo L|b published templates|:b_pubtpl
 \echo L|b published connectors|:b_pubcon
 \echo L|b rows total|:b_total
@@ -216,7 +223,7 @@ ECHO_COUNTS='\echo L|pattern matches|:pattern_n
 \echo L|gate|:gate'
 
 # Common derived values: near misses (pattern matches that are not candidates) and the B total.
-DERIVED_SQL="SELECT (:pattern_n - :cand_n) AS near_n, (:b_ref + :b_rat + :b_ins + :b_con + :b_web + :b_skill + :b_skrep + :b_skrev + :b_fence + :b_pubtpl + :b_pubcon) AS b_total \\gset"
+DERIVED_SQL="SELECT (:pattern_n - :cand_n) AS near_n, (:b_ref + :b_rat + :b_ins + :b_con + :b_web + :b_skill + :b_skrep + :b_skrev + :b_fence + :b_fmem + :b_fapp + :b_fmsg + :b_pubtpl + :b_pubcon) AS b_total \\gset"
 
 PLAN_SQL="\\set ON_ERROR_STOP on
 BEGIN READ ONLY;
