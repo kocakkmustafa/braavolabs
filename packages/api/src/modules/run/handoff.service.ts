@@ -133,7 +133,7 @@ export async function captureGitState(companyId: string): Promise<unknown | null
     };
   } catch (err) {
     logger.warn(
-      { companyId, err: (err as Error).message },
+      { companyId, err },
       "captureGitState failed (non-fatal — handoff proceeds with gitState=null)",
     );
     return null;
@@ -246,7 +246,7 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
     });
   } catch (err) {
     logger.warn(
-      { runId: input.runId, handoffId: ledger.id, err: (err as Error).message },
+      { runId: input.runId, handoffId: ledger.id, err },
       "storeEpisodicMemory failed after handoff create (non-fatal)",
     );
   }
@@ -270,7 +270,7 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
     });
   } catch (err) {
     logger.warn(
-      { runId: input.runId, handoffId: ledger.id, err: (err as Error).message },
+      { runId: input.runId, handoffId: ledger.id, err },
       "handoff_created activity log write failed (non-fatal)",
     );
   }
@@ -411,7 +411,7 @@ export async function claimHandoff(input: ClaimHandoffInput): Promise<HandoffLed
     });
   } catch (err) {
     logger.warn(
-      { runId: ledger.runId, handoffId: ledger.id, err: (err as Error).message },
+      { runId: ledger.runId, handoffId: ledger.id, err },
       "handoff_claimed activity log write failed (non-fatal)",
     );
   }
@@ -492,7 +492,7 @@ export async function cancelOpenHandoffForRun(
     });
   } catch (err) {
     logger.warn(
-      { runId, handoffId: open.id, err: (err as Error).message },
+      { runId, handoffId: open.id, err },
       "handoff_cancelled activity log write failed (non-fatal)",
     );
   }

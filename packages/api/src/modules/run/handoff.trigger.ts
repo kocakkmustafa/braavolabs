@@ -101,7 +101,7 @@ export async function maybeOpenAutoHandoff(
     // approval — swallow so a failed approval write never re-throws into the
     // executor and re-runs the step (B6.2).
     logger.warn(
-      { runId, handoffId: ledger.id, err: (approvalErr as Error).message },
+      { runId, handoffId: ledger.id, err: approvalErr },
       "HANDOFF approval create failed (non-fatal — ledger stays OPEN, claimable from web/CLI)",
     );
   }

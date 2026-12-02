@@ -253,7 +253,7 @@ async function enterWaitingApproval(runId: string, tenantId: string, approvalId:
   logger.warn({ runId, approvalId, reason: o.reason }, "Approval gate: run could not enter WAITING_APPROVAL — approval withdrawn");
   await prisma.approval
     .deleteMany({ where: { id: approvalId, status: "PENDING" } })
-    .catch((err) => logger.warn({ approvalId, err: (err as Error).message }, "Approval gate: withdrawing approval failed"));
+    .catch((err) => logger.warn({ approvalId, err }, "Approval gate: withdrawing approval failed"));
   return false;
 }
 
@@ -671,7 +671,7 @@ export async function executeTool(
         }
       } catch (err) {
         // Un-hashable input (BigInt, non-finite number, …): never run it unbound.
-        logger.error({ toolName, err: (err as Error).message }, "Exact-action binding failed — blocking");
+        logger.error({ toolName, err }, "Exact-action binding failed — blocking");
         return {
           output: null,
           status: "FAILED",

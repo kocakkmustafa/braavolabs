@@ -66,6 +66,12 @@ export function errorForLog(err: unknown, depth = 0): unknown {
   // Strings, numbers, undefined and plain objects pass through as before.
   if (!(err instanceof Error)) return err;
   const out = stdSerializers.err(err) as Record<string, unknown>;
+  // pino folds each cause's message and stack into the outer error's own
+  // ("outer: inner") — which would carry a wrapped Zod/Prisma message past the
+  // redaction. Restore this error's OWN message and stack; causes are
+  // serialised separately below.
+  out.message = err.message;
+  out.stack = err.stack;
   if ("cause" in out) delete out.cause;
   const cause = (err as { cause?: unknown }).cause;
   if (cause !== undefined && depth < MAX_CAUSE_DEPTH) out.cause = errorForLog(cause, depth + 1);

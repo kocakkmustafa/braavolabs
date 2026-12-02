@@ -276,7 +276,7 @@ export function initOutreachWorker(): void {
   });
 
   worker.on("failed", (job, err) => {
-    logger.error({ jobId: job?.id, error: err.message }, "Outreach job failed");
+    logger.error({ jobId: job?.id, error: err }, "Outreach job failed");
   });
 
   logger.info("Outreach sequence worker initialized");
