@@ -69,8 +69,8 @@ Does **not** bring back, because of `--no-owner --no-acl`:
    grants were re-issued with the BRA-174 setup script the query worked again and the
    verify script's output was identical to the source database's. Not measured: the
    path on a NEW server where the role does not exist yet (the script creates it
-   `NOLOGIN`; that is read from the script, not run, and is covered by the CI step
-   listed in section 6).
+   `NOLOGIN`; that is read from the script, not run, and will be covered by the CI step
+   listed in section 6, which is not written yet).
 2. **Ownership.** Every object is owned by the role that ran the restore. This
    matters once `FORCE ROW LEVEL SECURITY` is on: the owner is then filtered by the
    tenant policies like anyone else.
@@ -117,9 +117,11 @@ default privileges expect.
    `CREATE ROLE` when the role already exists (roles are cluster-wide, so after a
    restore on the same server it does: the statement would abort the block under
    `ON_ERROR_STOP`), use the real database name wherever it names `aicos_prod`, and do
-   not set a password or `LOGIN` (founder, see above). It also opens
-   `_prisma_migrations` to DML, which the BRA-174 script keeps closed: revoke that
-   again afterwards.
+   not set a password or `LOGIN` (founder, see above). If the role does not exist at all,
+   create it as `CREATE ROLE aicos_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+   NOINHERIT NOBYPASSRLS` and leave out the block's `\password` line. The block also
+   opens `_prisma_migrations` to DML, which the BRA-174 script keeps closed: afterwards
+   run `REVOKE ALL ON TABLE public._prisma_migrations FROM aicos_app`.
 6. Check that the schema version matches the application you will run: compare
    `_prisma_migrations` with `packages/db/prisma/migrations`. If the dump predates the
    release, run the previous release's API and UI images (or apply the newer
