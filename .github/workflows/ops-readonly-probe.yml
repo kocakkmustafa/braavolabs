@@ -69,6 +69,20 @@ name: Ops Read-Only Server Probe
 #                 tenants_nonempty, users_nonempty, runs_nonempty, approvals_nonempty =
 #                 yes|no|unavailable, from `select exists(select 1 ...)` in the existing
 #                 read-only psql; NO row count is ever printed (business information).
+#                 paid_plan_company_present = yes|no|unavailable: is there at least one company
+#                 whose tenant plan is NOT in the free/unset set {FREE, MANUAL_REVIEW}? (FREE is
+#                 the free plan, MANUAL_REVIEW the default of tenants.plan, i.e. no plan; so
+#                 Individual, Team, Creator, Pro, Business and Enterprise count as paid.)
+#                 One exists() query, no count, no name, no id. It means "a paid plan RECORD
+#                 exists", not revenue: company status and subscription state are not checked.
+#                 Note: in plans.ts BUSINESS and ENTERPRISE still carry the zero-run
+#                 manual-review limits.
+#                 agents_with_elevated_tool_present = yes|no|unavailable: does any agent list
+#                 one of the elevated tools (registry.ts meta paidExternalCall: true, or money
+#                 touching by the runtime rule isMoneyTouching: moneyTouching ?? requiresApproval)
+#                 in agents.tools? One exists() with the jsonb ?|
+#                 operator over a fixed name list (a test ties the list to registry.ts;
+#                 BRA-217 tool-policy will become the source). No count, no agent or tool name.
 #   mem-peaks     BRA-183. Memory PEAKS per service from the host's cgroup v2 files (no shell inside a container,
 #                 no stats). Fixed role labels postgres|api|redis|ui|backup:
 #                 <role>_mem_current_mib, _mem_peak_mib (cgroup memory.peak, kernel
@@ -571,6 +585,8 @@ jobs:
           select 'users_nonempty=' || case when exists (select 1 from public.users) then 'yes' else 'no' end;
           select 'runs_nonempty=' || case when exists (select 1 from public.runs) then 'yes' else 'no' end;
           select 'approvals_nonempty=' || case when exists (select 1 from public.approvals) then 'yes' else 'no' end;
+          select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text not in ('FREE', 'MANUAL_REVIEW')) then 'yes' else 'no' end;
+          select 'agents_with_elevated_tool_present=' || case when exists (select 1 from public.agents a where a.tools ?| array['ad_spend', 'create_pull_request', 'external_control', 'generate_image', 'generate_video', 'make_outbound_call', 'text_to_speech', 'web_research_deep']) then 'yes' else 'no' end;
           commit;
           SQLB
           fi
@@ -579,13 +595,14 @@ jobs:
             echo "api_starts_24h=$(ev "$api" start)"
           fi
           REMOTE_BACKUP
-            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows tenants_nonempty users_nonempty runs_nonempty approvals_nonempty postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
+            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows tenants_nonempty users_nonempty runs_nonempty approvals_nonempty paid_plan_company_present agents_with_elevated_tool_present postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 backup_container_state) value_re='(running|not_running|not_found|ambiguous)' ;;
                 newest_dump_non_empty) value_re='(yes|no)' ;;
                 tenants_nonempty|users_nonempty|runs_nonempty|approvals_nonempty) value_re='(yes|no)' ;;
+                paid_plan_company_present|agents_with_elevated_tool_present) value_re='(yes|no|unavailable)' ;;
                 newest_dump_gzip_valid) value_re='(yes|no|unavailable)' ;;
                 offsite_bucket|offsite_key) value_re='(set|empty|unset)' ;;
                 offsite_last_upload_age_hours|offsite_remote_newest_age_hours) value_re='(-?[0-9]+|none|unset|unavailable)' ;;
