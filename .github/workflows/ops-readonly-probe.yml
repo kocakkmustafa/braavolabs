@@ -190,7 +190,7 @@ jobs:
               }
               # true only if host is the local postgres service/container AND the database
               # is aicos_prod (what the probe reads); host/db names are never printed.
-              function dbtarget(v,   r, auth, h, d) {
+              function dbtarget(v,   r, auth, h, d, p) {
                 r = v
                 if (!sub(/^[a-z][a-z0-9+.-]*:\/\//, "", r)) return ""
                 auth = r; sub(/[\/?#].*$/, "", auth)
@@ -199,10 +199,13 @@ jobs:
                 sub(/^.*@/, "", auth)
                 if (auth !~ /^[A-Za-z0-9.-]+(:[0-9]+)?$/) return ""
                 h = auth; sub(/:.*$/, "", h)
+                # Effective port: omitted means 5432. The probe's psql runs inside the
+                # postgres container on its default port, so any other port is a different target.
+                p = 5432; if (auth ~ /:/) { p = auth; sub(/^[^:]*:/, "", p); p = p + 0 }
                 d = r; if (!sub(/^[^\/]*\//, "", d)) return ""
                 sub(/[?#].*$/, "", d)
                 if (h == "" || d == "") return ""
-                return (h ~ /^(postgres|aicos-postgres)$/ && d == "aicos_prod") ? "true" : "false"
+                return (h ~ /^(postgres|aicos-postgres)$/ && d == "aicos_prod" && p == 5432) ? "true" : "false"
               }
               {
                 sub(/\r$/, ""); eq = index($0, "="); if (eq < 2) next

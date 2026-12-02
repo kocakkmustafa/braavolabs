@@ -350,6 +350,12 @@ test("api db target: true only for the local postgres service and aicos_prod; mi
   assert.equal(full("DATABASE_URL=postgresql://aicos:p@ss@postgres:5432/aicos_prod\n"), T("true", "unavailable")); // '@' in password
   assert.equal(full("DATABASE_URL=postgresql://aicos@aicos-postgres/aicos_prod\n"), T("true", "unavailable"));
   assert.equal(full("DATABASE_URL=nonsense\n"), T("unavailable", "unavailable"));
+  // Codex P2 (#301): the port is part of the target; omitted means 5432, any other port is a different target
+  assert.equal(full(`DATABASE_URL=postgresql://aicos:PW@postgres:5433/aicos_prod\nMIGRATE_DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod\n`), T("false", "true"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod\nMIGRATE_DATABASE_URL=postgresql://aicos:PW@postgres:6432/aicos_prod\n"), T("true", "false"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:05432/aicos_prod\n"), T("true", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:0/aicos_prod\n"), T("false", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:/aicos_prod\n"), T("unavailable", "unavailable"));
   // ambiguous shapes are unavailable, never false
   assert.equal(full("DATABASE_URL=postgresql://aicos:p/w@postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
   assert.equal(full("DATABASE_URL=postgresql://aicos:p?w@postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
