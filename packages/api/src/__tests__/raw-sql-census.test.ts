@@ -31,8 +31,10 @@ import ts from "typescript";
  * Not scanned: `tx.` / `db.` receivers of RAW SQL (a caller-supplied transaction
  * client; `db.$transaction` itself IS scanned), tests, scripts/live, lib/db.ts (the
  * implementation) and packages/memory (it owns a separate plain PrismaClient with
- * no extension; its raw SQL takes the caller's `tx`, see memory/src/db.ts). Memory
- * tables are RLS tables, so memory callers must pass a `tenantTx` client (BRA-198).
+ * no extension, so it is not scanned here). Memory tables are RLS tables: a memory
+ * entry point that falls back to that plain client runs unbound. Only after BRA-198
+ * (#327) do the entry points take the caller's `tenantTx` client; until that lands,
+ * this gate does not protect packages/memory.
  */
 const SRC = join(__dirname, "..");
 const IMPL = "lib/db.ts";
