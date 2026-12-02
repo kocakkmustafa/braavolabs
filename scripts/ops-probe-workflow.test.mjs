@@ -1275,11 +1275,13 @@ test("mem-peaks filter: always the fixed labels in order; unknown or malformed l
 });
 
 
-// ---- BRA-244 census mode: fixed-label counts, every value masked below 5 ----
+// ---- BRA-244 census mode: fixed labels, every value one of five buckets (0 | 1-4 | 5-19 | 20-99 | 100+), converted on the server ----
 const censusScript = () => workflow.match(/<<'REMOTE_CENSUS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_CENSUS\n/)[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
 const censusBlocks = () => [...censusScript().matchAll(/pgq <<'(SQLC\d)'\n([\s\S]*?)\n\1\n/g)].map((m) => ({ tag: m[1], sql: m[2] }));
 const censusFilterText = () => workflow.match(/( {12}labels="census_utc_date[\s\S]*?)\n {12}cat "\$probe_out"/)[1];
-const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved"];
+const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total"];
+const CENSUS_BUCKETS = ["0", "1-4", "5-19", "20-99", "100+"];
+const CENSUS_MASK = "case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end";
 function runCensusFilter(raw) {
   const dir = mkdtempSync(join(tmpdir(), "census-filter-"));
   try {
@@ -1304,10 +1306,10 @@ test("census is a dispatch option and a validated mode, has its own remote scrip
   for (const line of others) for (const l of CENSUS_LABELS) assert.ok(!line.split(/[ "=]/).includes(l), `${l} leaked into another mode's label list`);
 });
 
-test("census: six separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
+test("census: seven separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
   const script = censusScript();
   const blocks = censusBlocks();
-  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6"]);
+  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7"]);
   const fn = script.match(/pgq\(\) \{ (.*) \}\n/)[1];
   assert.match(fn, /-e PGOPTIONS='-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=20000 -c idle_in_transaction_session_timeout=20000'/);
   assert.match(fn, /psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null/);
@@ -1325,12 +1327,13 @@ test("census: six separate psql calls, each a READ ONLY transaction in a read-on
   assert.doesNotMatch(blocks[1].sql, /u\.id in \(select/);
 });
 
-test("census: every printed value goes through the same <5 mask; nothing but 'k || = || masked n' is ever selected for output", () => {
+test("census: every printed value goes through the same five-bucket conversion on the server; nothing but 'k || = || bucket of n' is ever selected for output", () => {
   const blocks = censusBlocks();
-  const mask = "select k || '=' || case when n < 5 then '<5' else n::text end\n";
+  const mask = `select k || '=' || ${CENSUS_MASK}\n`;
   for (const b of blocks) {
     assert.equal((b.sql.match(/\|\| '=' \|\|/g) || []).length, 1, `${b.tag}: one output expression`);
-    assert.equal((b.sql.match(/case when n < 5 then '<5' else n::text end/g) || []).length, 1, `${b.tag}: one mask`);
+    assert.equal((b.sql.match(/case when n = 0 then '0'/g) || []).length, 1, `${b.tag}: one bucket conversion`);
+    assert.equal((b.sql.match(/n::text/g) || []).length, 0, `${b.tag}: no exact count is ever cast to text`);
     assert.ok(b.sql.includes(mask), `${b.tag}: the mask is the output statement`);
     // no raw 'label=' literal bypasses the mask, no aggregate that could carry text out
     assert.doesNotMatch(b.sql, /'[a-z_0-9]+=' *\|\|/, b.tag);
@@ -1361,15 +1364,16 @@ test("census: the labels the SQL prints are exactly the labels the filter loops 
   for (const l of filterLabels) assert.match(l, /^[a-z0-9_]+$/);
 });
 
-test('census filter: only whole numbers >= 5, the text "<5" or unavailable pass; 0..4, padded, signed, decimal and trailing text never do', () => {
+test("census filter: only the five bucket tokens (0, 1-4, 5-19, 20-99, 100+) or unavailable pass; every exact count (1..4, 5, 6, 19, 20, 99, 100, 1000), the old <5 text, padded, signed, decimal and trailing text never do", () => {
   const good = CENSUS_LABELS.filter((l) => l !== "census_utc_date");
   // one filter run per value: every label carries the same value in one raw file
   const all = (v) => Object.fromEntries(runCensusFilter(good.map((l) => `${l}=${v}\n`).join("")).split("\n").filter(Boolean).map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)]));
-  for (const v of ["5", "6", "9", "10", "12", "99", "1000", "123456", "<5", "unavailable"]) {
+  for (const v of [...CENSUS_BUCKETS, "unavailable"]) {
     const r = all(v);
     for (const l of good) assert.equal(r[l], v, `${l}=${v}`);
   }
-  for (const v of ["0", "1", "2", "3", "4", "04", "05", "007", "-1", "-5", "5.0", "4.9", "<4", "<6", "<05", "< 5", "<5 ", "5 ", " 5", "<5;ls", "5;id", "12 trailing", "yes", "no", "", "a@b.c", "some_tool_name", "http://x", "<", "Unavailable", "unavailable2"]) {
+  // NEGATIVE: a whole number never gets through (except 0, which IS the 0 bucket), nor the old masked text
+  for (const v of ["1", "2", "3", "4", "5", "6", "9", "10", "12", "19", "20", "21", "50", "99", "100", "101", "1000", "123456", "<5", "00", "01", "04", "05", "007", "-1", "-5", "5.0", "4.9", "1-5", "1-3", "5-20", "5-9", "20-100", "19-99", "0-4", "100", "100+1", "1000+", "99+", "+100", "100 +", "<4", "<6", "<05", "< 5", "<5 ", "5 ", " 5", "0 ", " 0", "<5;ls", "5;id", "5-19;ls", "100+;id", "12 trailing", "yes", "no", "", "a@b.c", "some_tool_name", "http://x", "<", "Unavailable", "unavailable2"]) {
     const r = all(v);
     for (const l of good) assert.equal(r[l], "unavailable", `${l}=${JSON.stringify(v)}`);
   }
@@ -1380,20 +1384,35 @@ test('census filter: only whole numbers >= 5, the text "<5" or unavailable pass;
 
 test("census filter: always every label once, in order; unknown labels, other modes' labels and the first-match rule hold", () => {
   const raw = [
-    "evil_label=7", "aicos-postgres-1=9", "users_total=44", "users_total=3", "users_email_other=<5", "users_active_7d=4",
+    "evil_label=7", "aicos-postgres-1=9", "users_total=44", "users_total=20-99", "users_total=100+", "users_email_other=1-4", "users_active_7d=4",
     "db_size_mb=900", "tenants_nonempty=yes", "templates_published_total=6;ls", "users_created_month_12=8", "census_utc_date=2026-12-02", "",
   ].join("\n");
   const out = runCensusFilter(raw);
   const lines = out.split("\n").filter(Boolean);
   assert.deepEqual(lines.map((l) => l.split("=")[0]), CENSUS_LABELS);
-  assert.match(out, /^users_total=44$/m); // the first well-formed line wins
-  assert.match(out, /^users_email_other=<5$/m);
-  assert.match(out, /^users_active_7d=unavailable$/m); // 4 is never passed
+  assert.match(out, /^users_total=20-99$/m); // 44 is no bucket, so it is skipped; the first well-formed line wins
+  assert.match(out, /^users_email_other=1-4$/m);
+  assert.match(out, /^users_active_7d=unavailable$/m); // a bare 4 is never passed
   assert.match(out, /^templates_published_total=unavailable$/m);
   assert.doesNotMatch(out, /evil|aicos|db_size|nonempty|month_12|;/);
   const empty = runCensusFilter("").split("\n").filter(Boolean);
   assert.deepEqual(empty.map((l) => l.split("=")[0]), CENSUS_LABELS);
   assert.ok(empty.every((l) => l.endsWith("=unavailable")));
+});
+
+test("census: nothing of census is written to the job summary (the log only); every other mode still is", () => {
+  const writes = workflow.match(/>> "\$GITHUB_STEP_SUMMARY"/g) || [];
+  assert.equal(writes.length, 1, "one summary writer, shared by the modes");
+  const at = workflow.indexOf('>> "$GITHUB_STEP_SUMMARY"');
+  const guard = workflow.lastIndexOf('if [[ "$PROBE_MODE" != census ]]; then', at);
+  assert.ok(guard > 0, "the census guard sits before the summary write");
+  const block = workflow.slice(guard, at + '>> "$GITHUB_STEP_SUMMARY"'.length);
+  assert.match(block, /^if \[\[ "\$PROBE_MODE" != census \]\]; then\n\s+\{\n\s+echo "### Read-only probe \(mode: \$PROBE_MODE\)"\n[\s\S]*cat "\$probe_out"[\s\S]*\} >> "\$GITHUB_STEP_SUMMARY"$/);
+  assert.ok(workflow.slice(at, at + 80).includes("\n          fi"), "the guard is closed right after the summary write");
+  // no artifact upload and no other sink for the census output in this workflow
+  assert.doesNotMatch(workflow, /upload-artifact/);
+  const census = workflow.match(/elif \[\[ "\$PROBE_MODE" == census \]\]; then[\s\S]*?elif \[\[ "\$PROBE_MODE" == mem-peaks \]\]/)[0];
+  assert.doesNotMatch(census, /GITHUB_STEP_SUMMARY|GITHUB_OUTPUT|GITHUB_ENV|upload|\btee\b/);
 });
 
 test("census: the e-mail rule is the last @, lowercased, exact domains; the three classes are listed in the header exactly as coded", () => {

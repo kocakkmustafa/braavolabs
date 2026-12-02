@@ -3,7 +3,7 @@
 // executed by bash with only `sudo`, `docker` and `timeout` replaced by tiny shims: `docker ps` lists a fake postgres
 // container name, `docker exec ... psql` runs the real psql against a throw-away cluster (initdb on a free port, trust
 // auth, 127.0.0.1 only, in a test-created temp directory) with the very PGOPTIONS the script passes. Its raw output
-// then goes through the runner-side filter, also taken verbatim from the workflow. So the SQL, the "<5" mask, the
+// then goes through the runner-side filter, also taken verbatim from the workflow. So the SQL, the bucket conversion, the
 // fixed-label filter and the failure behaviour are all exercised as shipped.
 // The fixture holds users (every registration month incl. exact month boundaries, every e-mail domain class incl.
 // look-alike traps), activity_log rows and devices (inside / outside the 7 and 30 day windows), tenants with and
@@ -64,7 +64,9 @@ function sql(query, db = "aicos_prod") {
 }
 const freePort = () => new Promise((res, rej) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); s.on("error", rej); });
 const q = (v) => `'${String(v).replaceAll("'", "''")}'`;
-const mask = (n) => (n < 5 ? "<5" : String(n));
+// the five buckets the census prints instead of a number (0 is its own bucket)
+const mask = (n) => (n === 0 ? "0" : n < 5 ? "1-4" : n < 20 ? "5-19" : n < 100 ? "20-99" : "100+");
+const BUCKET_RE = /^(0|1-4|5-19|20-99|100\+)$/;
 
 // ---- fixture: users ------------------------------------------------------------------------------------------------
 const NOW = new Date();
@@ -79,7 +81,7 @@ const users = [];
 for (const [k, n] of Object.entries(PER_MONTH)) for (let i = 0; i < n; i++) users.push({ created: mid(Number(k)) });
 // exact month boundaries: first instant of this month, last second of last month, first instant of month 11, one second before it
 users.push({ created: monthStart(0) }, { created: new Date(monthStart(0).getTime() - 1000) }, { created: monthStart(11) }, { created: new Date(monthStart(11).getTime() - 1000) });
-const EMAIL_FIRST = ["bra-sec-readback-0000000001@example.invalid", "Bra-Sec@Example.INVALID", ...Array.from({ length: 6 }, (_, i) => `t${i}@example.invalid`), ...Array.from({ length: 4 }, (_, i) => `p${i}@yulalab.com`), "Boss@YulaLab.Com", ...Array.from({ length: 4 }, (_, i) => `r${i}@privaterelay.appleid.com`)];
+const EMAIL_FIRST = ["bra-sec-readback-0000000001@example.invalid", "Bra-Sec@Example.INVALID", ...Array.from({ length: 6 }, (_, i) => `t${i}@example.invalid`), ...Array.from({ length: 1 }, (_, i) => `p${i}@yulalab.com`), "Boss@YulaLab.Com", ...Array.from({ length: 4 }, (_, i) => `r${i}@privaterelay.appleid.com`)];
 const EMAIL_TRAPS = (i) => [`a${i}@gmail.com`, `a${i}@yulalab.com.evil.test`, `a${i}@sub.yulalab.com`, `a${i}@example.invalid.test`, `a${i}@privaterelay.appleid.com.evil`, `nodomain${i}`, `a${i}@x@yulalab.com`, `yulalab.com${i}`, `a${i}@yulalab.co`][i % 9];
 users.forEach((u, i) => { u.id = `u${i}`; u.email = i < EMAIL_FIRST.length ? EMAIL_FIRST[i] : EMAIL_TRAPS(i); u.tenant = `t${(i % 12) + 1}`; });
 // activity: hours ago of rows in activity_log (actor) and of devices.last_seen_at; windows are 168 h and 720 h, every value is >= 1 h away
@@ -95,8 +97,8 @@ const bucket = (d) => { for (let i = 0; i <= 11; i++) if (d >= monthStart(i)) re
 const TENANTS = Array.from({ length: 12 }, (_, i) => `t${i + 1}`);
 const COMPANIES = [...TENANTS.slice(0, 10).map((t) => [`c-${t}`, t])];
 const PIPELINES = [...TENANTS.slice(0, 10).map((t) => [`p-${t}`, `c-${t}`]), ["p-t4b", "c-t4"], ["p-orphan", "c-nowhere"]];
-const RUNS = [["r1", "p-t1"], ["r2", "p-t2"], ["r3", "p-t3"], ["r3b", "p-t3"], ["r3c", "p-t3"], ["r4", "p-t4"], ["r4b", "p-t4b"], ["r5", "p-t5"], ["r6", "p-t6"], ["r7", "p-t7"], ["r-orphan", "p-orphan"], ["r-ghost", "p-ghost"]];
-const RUN_TENANTS = new Set(["t1", "t2", "t3", "t4", "t5", "t6", "t7"]); // t8, t9, t10 have a company and a pipeline but no run
+const RUNS = [["r1", "p-t1"], ["r2", "p-t2"], ["r3", "p-t3"], ["r3b", "p-t3"], ["r3c", "p-t3"], ["r4", "p-t4"], ["r4b", "p-t4b"], ["r-orphan", "p-orphan"], ["r-ghost", "p-ghost"]];
+const RUN_TENANTS = new Set(["t1", "t2", "t3", "t4"]); // t5..t10 have a company and a pipeline but no run
 const SUBS = [["s1", "t2"], ["s2", "t5"], ["s3", "t5"], ["s5", "t5"], ["s6", "t5"], ["s4", "t9"]]; // t5 has four records: the distinct count (3 tenants) is masked, the record count (6) would not be
 const SUB_TENANTS = new Set(SUBS.map((s) => s[1]));
 const CONNS = [["e1", "t1", "http://a.example"], ["e2", "t1", "HTTP://B.example"], ["e3", "t2", "  http://c.example  "], ["e4", "t2", "http://d.example:8080/x"], ["e5", "t3", "http://localhost"], ["e6", "t3", "https://e.example"], ["e7", "t3", "ws://f.example"], ["e8", "t4", ""]];
@@ -144,10 +146,21 @@ const ODD_TEMPLATES = [
 const VERSIONS = [
   ["v1", { tools: LISTS.ok }], ["v2", { tools: LISTS.oldName }], ["v3", { tools: LISTS.connector }], ["v4", {}], ["v5", { tools: null }], ["v6", { tools: LISTS.objects }],
   ["v7", { tools: LISTS.over200 }], ["v8", { tools: LISTS.notArray }], ["v9", { tools: LISTS.connectorAndOld }], ["v10", { tools: LISTS.delegate }], ["v11", { tools: [] }],
-  ["v12", { tools: LISTS.upper }], ["v13", "string snapshot"], ["v14", { tools: LISTS.exactly200 }],
+  ["v12", { tools: LISTS.ok }], ["v13", "string snapshot"], ["v14", { tools: LISTS.exactly200 }],
 ];
-// approvals: [id, status, hours ago created]; the 30 day window is 720 h and every value is >= 1 h away from it
-const APPROVALS = [["ap1", "APPROVED", 2], ["ap2", "APPROVED", 100], ["ap3", "APPROVED", 719], ["ap4", "PENDING", 5], ["ap5", "REJECTED", 721], ["ap6", "EXPIRED", 3000], ["ap7", "APPROVED", 5000], ["ap9", "PENDING", 24 * 40], ["ap10", "APPROVED", 1]];
+// approvals: [id, status, hours ago created, run id, hours from now until expires_at (negative = already expired)]; the 30 day window is 720 h and every value is >= 1 h away from it
+// The rows after ap9 serve the expired-approval group (all created 3000 h ago, so the 30 day count stays 4):
+//   expired + PENDING on a WAITING_APPROVAL run: 4 (1-4; a dropped expiry test adds the two future rows -> 5-19) · on another run: 6 (5-19)
+//   not PENDING but expired: 3 (a dropped status test moves the waiting count to 7) · PENDING, expiry in the future or none: 2 + 2
+const APPROVALS = [["ap1", "APPROVED", 2], ["ap2", "APPROVED", 100], ["ap3", "APPROVED", 719], ["ap4", "PENDING", 5], ["ap5", "REJECTED", 721], ["ap6", "EXPIRED", 3000], ["ap7", "APPROVED", 5000], ["ap9", "PENDING", 24 * 40],
+  ["ew1", "PENDING", 3000, "r1", -5], ["ew2", "PENDING", 3000, "r2", -5], ["ew3", "PENDING", 3000, "r3", -48], ["ew4", "PENDING", 3000, "r3b", -1],
+  ["fw1", "PENDING", 3000, "r3c", 5], ["fw2", "PENDING", 3000, "r1", 48],
+  ["nw1", "REJECTED", 3000, "r1", -5], ["nw2", "EXPIRED", 3000, "r2", -10], ["nw3", "REJECTED", 3000, "r1", -3],
+  ["eo1", "PENDING", 3000, "r4", -1], ["eo2", "PENDING", 3000, "r4", -2], ["eo3", "PENDING", 3000, "r4b", -3], ["eo4", "PENDING", 3000, "r4b", -100], ["eo5", "PENDING", 3000, "r4", -7], ["eo6", "PENDING", 3000, "r-orphan", -9],
+  ["fo1", "PENDING", 3000, "r4", 3], ["fo2", "PENDING", 3000, "r4b"]];
+const RUN_STATUS = { r1: "WAITING_APPROVAL", r2: "WAITING_APPROVAL", r3: "WAITING_APPROVAL", r3b: "WAITING_APPROVAL", r3c: "WAITING_APPROVAL", r4: "COMPLETED", r4b: "FAILED", "r-orphan": "RUNNING", "r-ghost": "WAITING_APPROVAL" };
+const EXPIRED_LABELS = ["approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total"];
+const expiredPending = (a) => a[1] === "PENDING" && a[4] !== undefined && a[4] < 0;
 const ALL_TEMPLATES =[...TEMPLATES, ...ODD_TEMPLATES];
 const published = (t) => t.vis === "PUBLIC" && t.ok === true;
 const agentLists = (t) => (Array.isArray(t.snapshot?.agents) ? t.snapshot.agents.map((a) => (a && typeof a === "object" && !Array.isArray(a) ? a.tools : undefined)) : []);
@@ -183,6 +196,10 @@ function expected() {
   e.approvals_total = APPROVALS.length;
   e.approvals_created_last_30d = APPROVALS.filter((a) => a[2] < 720).length;
   e.approvals_approved = APPROVALS.filter((a) => a[1] === "APPROVED").length;
+  e.approvals_pending_expired_total = APPROVALS.filter(expiredPending).length;
+  e.approvals_pending_expired_run_waiting = APPROVALS.filter((a) => expiredPending(a) && RUN_STATUS[a[3]] === "WAITING_APPROVAL").length;
+  e.approvals_pending_expired_run_other = APPROVALS.filter((a) => expiredPending(a) && RUN_STATUS[a[3]] !== undefined && RUN_STATUS[a[3]] !== "WAITING_APPROVAL").length;
+  e.runs_waiting_approval_total = RUNS.filter((r) => RUN_STATUS[r[0]] === "WAITING_APPROVAL").length;
   return e;
 }
 const expectedMasked = () => Object.fromEntries(Object.entries(expected()).map(([k, v]) => [k, k === "census_utc_date" ? v : mask(v)]));
@@ -201,14 +218,15 @@ before(async () => {
   sql(`
     CREATE TYPE "TemplateVisibility" AS ENUM ('PUBLIC', 'UNLISTED', 'PRIVATE');
     CREATE TYPE "ApprovalStatus" AS ENUM ('PENDING', 'APPROVED', 'REJECTED', 'EXPIRED');
-    CREATE TABLE approvals (id text PRIMARY KEY, status "ApprovalStatus" NOT NULL, created_at timestamp(3) NOT NULL);
+    CREATE TABLE approvals (id text PRIMARY KEY, status "ApprovalStatus" NOT NULL, created_at timestamp(3) NOT NULL, run_id text, expires_at timestamp(3));
     CREATE TABLE tenants (id text PRIMARY KEY);
     CREATE TABLE users (id text PRIMARY KEY, tenant_id text NOT NULL, email text NOT NULL, created_at timestamp(3) NOT NULL);
     CREATE TABLE activity_log (id text PRIMARY KEY, tenant_id text NOT NULL, actor text NOT NULL, action text NOT NULL, created_at timestamp(3) NOT NULL);
     CREATE TABLE devices (id text PRIMARY KEY, user_id text NOT NULL, last_seen_at timestamp(3) NOT NULL);
     CREATE TABLE companies (id text PRIMARY KEY, tenant_id text NOT NULL);
     CREATE TABLE pipelines (id text PRIMARY KEY, company_id text NOT NULL);
-    CREATE TABLE runs (id text PRIMARY KEY, pipeline_id text NOT NULL);
+    CREATE TYPE "RunStatus" AS ENUM ('PENDING', 'RUNNING', 'PAUSED', 'WAITING_APPROVAL', 'COMPLETED', 'FAILED', 'CANCELLED');
+    CREATE TABLE runs (id text PRIMARY KEY, pipeline_id text NOT NULL, status "RunStatus" NOT NULL DEFAULT 'PENDING');
     CREATE TABLE mobile_subscriptions (id text PRIMARY KEY, tenant_id text NOT NULL);
     CREATE TABLE external_connections (id text PRIMARY KEY, tenant_id text NOT NULL, base_url text NOT NULL);
     CREATE TABLE company_templates (id text PRIMARY KEY, slug text, name text, visibility "TemplateVisibility" NOT NULL DEFAULT 'PRIVATE', is_approved boolean NOT NULL DEFAULT false, snapshot jsonb NOT NULL);
@@ -216,7 +234,7 @@ before(async () => {
   `);
   const ins = (table, rows) => sql(`INSERT INTO ${table} VALUES ${rows.join(",\n")}`);
   ins("tenants", TENANTS.map((t) => `(${q(t)})`));
-  ins("approvals", APPROVALS.map(([id, st, h]) => `(${q(id)}, ${q(st)}, ${q(tsOf(agoH(h)))})`));
+  ins("approvals", APPROVALS.map(([id, st, h, run, exp]) => `(${q(id)}, ${q(st)}, ${q(tsOf(agoH(h)))}, ${run === undefined ? "NULL" : q(run)}, ${exp === undefined ? "NULL" : q(tsOf(agoH(-exp)))})`));
   ins("users", users.map((u) => `(${q(u.id)}, ${q(u.tenant)}, ${q(u.email)}, ${q(tsOf(u.created))})`));
   const acts = [["system", 1], ["ghost-user", 2], ["system", 800]].map(([a, h], i) => `('as${i}', 't1', ${q(a)}, 'x', ${q(tsOf(agoH(h)))})`);
   users.forEach((u, i) => (u.act ?? []).forEach((h, j) => acts.push(`('a${i}_${j}', ${q(u.tenant)}, ${q(u.id)}, 'auth.login', ${q(tsOf(agoH(h)))})`)));
@@ -224,7 +242,7 @@ before(async () => {
   ins("devices", [...users.flatMap((u, i) => (u.dev === undefined ? [] : [`('d${i}', ${q(u.id)}, ${q(tsOf(agoH(u.dev)))})`])), `('dg', 'ghost-user', ${q(tsOf(agoH(1)))})`]);
   ins("companies", COMPANIES.map(([id, t]) => `(${q(id)}, ${q(t)})`));
   ins("pipelines", PIPELINES.map(([id, c]) => `(${q(id)}, ${q(c)})`));
-  ins("runs", RUNS.map(([id, p]) => `(${q(id)}, ${q(p)})`));
+  ins("runs", RUNS.map(([id, p]) => `(${q(id)}, ${q(p)}, ${q(RUN_STATUS[id])})`));
   ins("mobile_subscriptions", SUBS.map(([id, t]) => `(${q(id)}, ${q(t)})`));
   ins("external_connections", CONNS.map(([id, t, u]) => `(${q(id)}, ${q(t)}, ${q(u)})`));
   ins("company_templates", ALL_TEMPLATES.map((t) => `(${q(t.id)}, ${q("slug-" + t.id)}, ${q("name-" + t.id)}, ${q(t.vis)}, ${t.ok}, ${q(JSON.stringify(t.snapshot))}::jsonb)`));
@@ -258,10 +276,11 @@ function runCensus({ script = SCRIPT, containers } = {}) {
 }
 const tableDigest = () => sql(`SELECT md5(concat_ws('|', ${["approvals", "tenants", "users", "activity_log", "devices", "companies", "pipelines", "runs", "mobile_subscriptions", "external_connections", "company_templates", "agent_versions"].map((t) => `(SELECT count(*) || md5(string_agg(x::text, '|' ORDER BY x::text)) FROM ${t} x)`).join(", ")}))`);
 
-test("the fixture exercises every case: masked and unmasked values, exactly 5, empty buckets, every e-mail class", T, () => {
+test("the fixture exercises every case: four of the five buckets, exactly 5, empty buckets, every e-mail class", T, () => {
   const e = expected();
   assert.ok(Object.values(e).some((v) => v === 5), "a value of exactly 5");
-  assert.ok(Object.values(e).some((v) => typeof v === "number" && v >= 10), "values >= 10");
+  const seen = new Set(Object.entries(e).filter(([k]) => k !== "census_utc_date").map(([, v]) => mask(v)));
+  for (const b of ["0", "1-4", "5-19", "20-99"]) assert.ok(seen.has(b), `the fixture has a value in bucket ${b} (100+ and every edge: the boundary test below)`);
   assert.equal(e.users_created_month_3, 0);
   assert.equal(e.users_created_month_1, 4); // 3 + the last second of last month
   assert.ok(e.users_created_older_than_12_months >= 7);
@@ -270,7 +289,7 @@ test("the fixture exercises every case: masked and unmasked values, exactly 5, e
   assert.equal(Object.keys(e).length, LABELS.length);
 });
 
-test("the census prints every fixed label once, in order, with the oracle's numbers, any value below 5 as <5", T, () => {
+test("the census prints every fixed label once, in order, with the oracle's numbers as buckets", T, () => {
   const { out, kv } = runCensus();
   assert.deepEqual(out.split("\n").filter(Boolean).map((l) => l.split("=")[0]), LABELS);
   const exp = expectedMasked();
@@ -281,16 +300,16 @@ test("the census prints every fixed label once, in order, with the oracle's numb
   assert.equal(expected().users_email_example_invalid + expected().users_email_yulalab_com + expected().users_email_apple_private_relay + expected().users_email_other, expected().users_total);
 });
 
-test("no value 0..4 ever reaches the output, neither in the raw script output nor after the filter", T, () => {
+test("no exact count ever reaches the output: only the five buckets, neither in the raw script output nor after the filter", T, () => {
   const { raw, out } = runCensus();
   for (const text of [raw, out]) {
     for (const l of text.split("\n").filter(Boolean)) {
       const [label, value] = [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)];
       if (label === "census_utc_date") continue;
-      assert.match(value, /^([5-9]|[1-9][0-9]+|<5)$/, l);
+      assert.match(value, BUCKET_RE, l);
     }
   }
-  assert.ok(out.includes("=<5"), "the fixture does produce masked values");
+  assert.ok(out.includes("=1-4") && out.includes("=0\n") && out.includes("=5-19") && out.includes("=20-99"), "the fixture does produce the buckets");
 });
 
 test("only fixed labels and numbers leave the script: no e-mail, domain, id, slug, URL or tool name", T, () => {
@@ -298,7 +317,7 @@ test("only fixed labels and numbers leave the script: no e-mail, domain, id, slu
   for (const text of [raw, out]) {
     // the label names themselves contain words such as yulalab / http: look at what stands after the "="
     assert.doesNotMatch(text.replace(/^[a-z0-9_]+=/gm, ""), /@|example|yulalab|appleid|gmail|slug-|name-|old_tool_name|web_search|mcp_|http|\bu\d+\b|\bt\d+\b|ghost|aicos|[a-z]/i);
-    for (const l of text.split("\n").filter(Boolean)) assert.match(l, /^[a-z0-9_]+=([0-9]{4}-[0-9]{2}-[0-9]{2}|<5|[5-9]|[1-9][0-9]+)$/, l);
+    for (const l of text.split("\n").filter(Boolean)) assert.match(l, /^[a-z0-9_]+=([0-9]{4}-[0-9]{2}-[0-9]{2}|0|1-4|5-19|20-99|100\+)$/, l);
   }
 });
 
@@ -316,8 +335,10 @@ test("one failing group hides only its own labels: the other four groups still p
   try {
     const { kv } = runCensus();
     const exp = expectedMasked();
-    for (const l of ["tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription"]) assert.equal(kv[l], "unavailable", l);
-    for (const l of LABELS.filter((x) => !x.startsWith("tenants_") && x !== "users_in_tenants_with_store_subscription")) assert.equal(kv[l], exp[l], l);
+    // SQLC3 (tenants, runs join) and SQLC7 (expired approvals, runs) read the renamed table: exactly their labels go
+    const hidden = ["tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", ...EXPIRED_LABELS];
+    for (const l of hidden) assert.equal(kv[l], "unavailable", l);
+    for (const l of LABELS.filter((x) => !hidden.includes(x))) assert.equal(kv[l], exp[l], l);
   } finally {
     sql("ALTER TABLE runs_gone RENAME TO runs");
   }
@@ -331,7 +352,7 @@ test("no postgres container, or two of them, gives unavailable for every number 
   }
 });
 
-test("an empty database prints <5 everywhere (0 is hidden too), and the template / version groups survive empty tables", T, () => {
+test("an empty database prints 0 everywhere (0 is its own bucket), and the template / version groups survive empty tables", T, () => {
   sql("CREATE DATABASE empty_census OWNER aicos TEMPLATE aicos_prod", "postgres"); // same schema
   const tables = ["approvals", "tenants", "users", "activity_log", "devices", "companies", "pipelines", "runs", "mobile_subscriptions", "external_connections", "company_templates", "agent_versions"];
   sql(`TRUNCATE ${tables.join(", ")}`, "empty_census");
@@ -344,7 +365,7 @@ test("an empty database prints <5 everywhere (0 is hidden too), and the template
     assert.equal(r.status, 0, r.stderr);
     const lines = r.stdout.split("\n").filter(Boolean);
     assert.equal(lines.length, LABELS.length);
-    for (const l of lines.filter((x) => !x.startsWith("census_utc_date="))) assert.match(l, /=<5$/, l);
+    for (const l of lines.filter((x) => !x.startsWith("census_utc_date="))) assert.match(l, /=0$/, l);
   } finally {
     sql("ALTER DATABASE aicos_prod RENAME TO empty_census", "postgres");
     sql("ALTER DATABASE aicos_prod_full RENAME TO aicos_prod", "postgres");
@@ -362,13 +383,30 @@ const differs = (script, labels) => {
   const exp = expectedMasked();
   return labels.filter((l) => kv[l] !== exp[l]);
 };
-test("mutation: without the mask the filter still stops small numbers (they become unavailable, never printed)", T, () => {
-  const script = mutated("case when n < 5 then '<5' else n::text end", "n::text");
+test("mutation: without the server-side bucket conversion the filter still stops every exact count (unavailable, never printed)", T, () => {
+  const script = mutated("case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end", "n::text");
   const { raw, kv } = runCensus({ script });
-  assert.match(raw, /^users_created_month_3=0$/m, "the unmasked SQL does print a 0");
-  assert.equal(kv.users_created_month_3, "unavailable");
-  assert.ok(Object.values(kv).every((v) => !/^[0-4]$/.test(v)), "second defence holds");
+  assert.match(raw, /^users_total=\d{2}$/m, "the unconverted SQL does print an exact count");
+  assert.equal(kv.users_total, "unavailable");
+  assert.equal(kv.users_created_month_1, "unavailable");
+  for (const [l, v] of Object.entries(kv)) if (l !== "census_utc_date") assert.match(v, /^(0|unavailable)$/, `${l}: only the 0 bucket (a real 0 is the same text) or unavailable can pass`);
   assert.ok(differs(script, LABELS).length > 0);
+});
+test("the bucket edges 0 / 1 / 4 / 5 / 19 / 20 / 99 / 100 (and 101, 100000) through the script and the filter, end to end", T, () => {
+  const EDGES = [[0, "0"], [1, "1-4"], [4, "1-4"], [5, "5-19"], [19, "5-19"], [20, "20-99"], [99, "20-99"], [100, "100+"], [101, "100+"], [100000, "100+"]];
+  sql("CREATE TABLE approvals_keep AS SELECT * FROM approvals");
+  try {
+    for (const [n, want] of EDGES) {
+      sql(`TRUNCATE approvals; INSERT INTO approvals SELECT 'edge' || g, 'APPROVED', now() at time zone 'utc' FROM generate_series(1, ${n}) g`);
+      const { kv } = runCensus();
+      assert.equal(kv.approvals_total, want, `${n} rows`);
+      assert.equal(kv.approvals_approved, want, `${n} approved rows`);
+      assert.equal(kv.approvals_created_last_30d, want, `${n} recent rows`);
+    }
+  } finally {
+    sql("TRUNCATE approvals; INSERT INTO approvals SELECT * FROM approvals_keep; DROP TABLE approvals_keep");
+  }
+  assert.equal(runCensus().kv.approvals_total, mask(expected().approvals_total));
 });
 test("mutation: e-mail domain by the FIRST @ instead of the last, or case-sensitive, gives different numbers", T, () => {
   assert.ok(differs(mutated("'@([^@]*)$'", "'@(.*)$'"), ["users_email_yulalab_com", "users_email_other"]).length > 0);
@@ -385,8 +423,10 @@ test("the LAST group failing does not fail the script: the other groups still pr
   try {
     const { kv } = runCensus();
     const exp = expectedMasked();
-    for (const l of ["approvals_total", "approvals_created_last_30d", "approvals_approved"]) assert.equal(kv[l], "unavailable", l);
-    for (const l of LABELS.filter((x) => !x.startsWith("approvals_"))) assert.equal(kv[l], exp[l], l);
+    // SQLC6 and SQLC7 (the last group) both read approvals: exactly their labels go
+    const hidden = ["approvals_total", "approvals_created_last_30d", "approvals_approved", ...EXPIRED_LABELS];
+    for (const l of hidden) assert.equal(kv[l], "unavailable", l);
+    for (const l of LABELS.filter((x) => !hidden.includes(x))) assert.equal(kv[l], exp[l], l);
     assert.throws(() => runCensus({ script: mutated("fi\ntrue\n", "fi\n") }), /remote script failed/);
   } finally {
     sql("ALTER TABLE approvals_gone RENAME TO approvals");
@@ -403,6 +443,21 @@ test("mutation: approvals with a 31 day window, or counting every non-pending st
   assert.ok(differs(mutated("status::text = 'APPROVED'", "status::text <> 'PENDING'"), ["approvals_approved"]).length > 0);
 });
 test("mutation: a SQL without the registry check counts fewer unregistered tool lists", T, () => {
-  const script = mutated(" or not ((e #>> '{}') = any (reg.n))", "");
-  assert.ok(differs(script, ["templates_published_unregistered_tool", "agent_versions_unregistered_tool", "templates_unpublished_unregistered_tool"]).length > 0);
+  const script = mutated(" or not ((e #>> '{}') = any (reg.n))", "");  assert.ok(differs(script, ["templates_published_unregistered_tool", "agent_versions_unregistered_tool", "templates_unpublished_unregistered_tool"]).length > 0);
+});
+test("mutation: the expired-approval group - no expiry test, no status test, or an inverted run split each give different numbers", T, () => {
+  assert.ok(differs(mutated("a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc')", "a.status::text = 'PENDING'"), EXPIRED_LABELS).length > 0);
+  assert.ok(differs(mutated("a.status::text = 'PENDING' and", "true and"), EXPIRED_LABELS).length > 0);
+  assert.ok(differs(mutated("and x.status::text = 'WAITING_APPROVAL'", "and x.status::text <> 'WAITING_APPROVAL'"), EXPIRED_LABELS).length > 0);
+});
+test("the fixture puts the mutation-sensitive values at the lower edge of their bucket (a one-off change must cross the edge)", T, () => {
+  const e = expected();
+  assert.equal(e.users_email_yulalab_com, 5);
+  assert.equal(e.tenants_with_run, 4);
+  assert.equal(e.approvals_created_last_30d, 4);
+  assert.equal(e.approvals_pending_expired_run_waiting, 4);
+  assert.equal(e.approvals_pending_expired_run_other, 6);
+  assert.equal(e.approvals_pending_expired_total, 10);
+  assert.equal(e.runs_waiting_approval_total, 6);
+  assert.equal(e.agent_versions_unregistered_tool, 6); // the registry-check mutation removes two (v2, v9): 6 -> 4 crosses 5
 });

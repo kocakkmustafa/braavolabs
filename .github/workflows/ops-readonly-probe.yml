@@ -99,9 +99,10 @@ name: Ops Read-Only Server Probe
 #                 (true|false|unavailable), free_root_mb, free_docker_root_mb. docker system
 #                 df / info / images only READ; nothing is pruned or removed; no image name,
 #                 tag, digest or path is printed.
-#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label COUNTS only, six separate read-only psql calls. Every value
-#                 is a whole number >= 5, the text <5 (any count 0..4 is hidden, so 0 and 1..4 look the same), or
-#                 unavailable. No e-mail, domain, name, id, slug, URL or tool name is ever printed. census_utc_date is the
+#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, seven separate read-only psql calls. Every value
+#                 is one of five buckets, converted on the server (no exact count ever reaches the runner): 0 | 1-4 | 5-19 |
+#                 20-99 | 100+ (0 is its own bucket: the question is "is there any"), or unavailable. Nothing from this
+#                 mode is written to the job summary (the run log only). No e-mail, domain, name, id, slug, URL or tool name is ever printed. census_utc_date is the
 #                 UTC day of the read; month 0 is the current UTC month. Labels:
 #                   users_total, users_created_month_0 .. users_created_month_11, users_created_older_than_12_months
 #                                            users by users.created_at month (UTC); the 13 buckets add up to users_total.
@@ -121,6 +122,10 @@ name: Ops Read-Only Server Probe
 #                                            automation connections (BRA-093) and those whose base_url starts with http://
 #                   approvals_total, approvals_created_last_30d, approvals_approved
 #                                            approval rows (all), rows created in the last 30 days (UTC), rows with status APPROVED
+#                   approvals_pending_expired_total | _run_waiting | _run_other, runs_waiting_approval_total
+#                                            approvals still PENDING whose expires_at is in the past (UTC; no expiry = never
+#                                            expired), split by the status of the run they belong to (WAITING_APPROVAL or any
+#                                            other status), and all runs whose status is WAITING_APPROVAL
 #                   templates_published_total | _unregistered_tool | _connector_tool | templates_unpublished_unregistered_tool |
 #                   agent_versions_total | _unregistered_tool | _connector_tool
 #                                            #355: stored tool lists the BRA-217 tool policy (agent/tool-policy.ts) would refuse.
@@ -439,10 +444,10 @@ jobs:
             cat "$probe_out"
           elif [[ "$PROBE_MODE" == census ]]; then
             # census (BRA-244): fixed-label COUNTS of the user base, approvals and the stored tool lists, for the v0.2.9
-            # label prerequisite. Read only: six separate psql calls (READ ONLY transaction, UTC, 20 s statement
+            # label prerequisite. Read only: seven separate psql calls (READ ONLY transaction, UTC, 20 s statement
             # limit), each group on its own so a timeout in one keeps the rest. Raw output goes ONLY to a private
-            # temp file; a fixed-label filter prints the result. Every value is a whole number >= 5 or the text <5:
-            # the SQL masks it and the filter below accepts nothing else, so no value 0..4 can reach the log.
+            # temp file; a fixed-label filter prints the result. Every value is a bucket (0, 1-4, 5-19, 20-99, 100+):
+            # the SQL converts it on the server and the filter below accepts nothing else, so no exact count can reach the log.
             # No e-mail, domain, name, id, slug or URL is ever selected for output (only counted).
             ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_CENSUS' > "$raw_out"
           set +x; set -u
@@ -452,7 +457,7 @@ jobs:
           if [ "$pg_n" -eq 1 ]; then
             # One psql call per group: a timeout or error in one group cannot hide the others. Every call is a READ ONLY
             # transaction (session default read-only too), UTC, 20 s statement limit. Every printed value goes through the
-            # same mask: a count below 5 is printed as <5.
+            # same bucket conversion: 0 | 1-4 | 5-19 | 20-99 | 100+.
             pgq() { timeout -k 10 90 sudo -n docker exec -i -e PGOPTIONS='-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=20000 -c idle_in_transaction_session_timeout=20000' "$pg" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>/dev/null; }
             # (1) users by registration month (month_0 = current UTC month) and (2) e-mail domain class
             pgq <<'SQLC1'
@@ -462,7 +467,7 @@ jobs:
           ), m as (
             select date_trunc('month', now() at time zone 'utc') as m0
           )
-          select k || '=' || case when n < 5 then '<5' else n::text end
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
           from (
             select 'users_total' as k, count(*) as n from u
             union all
@@ -491,7 +496,7 @@ jobs:
               select v.user_id, max(v.last_seen_at) from public.devices v, w where v.last_seen_at >= w.t - interval '30 days' group by v.user_id
             ) x group by id
           )
-          select k || '=' || case when n < 5 then '<5' else n::text end
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
           from (
             select 'users_active_7d' as k, count(*) as n from public.users u join seen s on s.id = u.id, w where s.ts >= w.t - interval '7 days'
             union all select 'users_active_30d', count(*) from public.users u join seen s on s.id = u.id
@@ -501,7 +506,7 @@ jobs:
             # (4) tenants with at least one run, (5) store-subscription records (the table is per tenant: users are counted through their tenant)
             pgq <<'SQLC3'
           begin read only;
-          select k || '=' || case when n < 5 then '<5' else n::text end
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
           from (
             select 'tenants_total' as k, count(*) as n from public.tenants
             union all select 'tenants_with_run', count(*) from public.tenants t
@@ -514,7 +519,7 @@ jobs:
             # (6) automation connections (BRA-093) registered with plain http://
             pgq <<'SQLC4'
           begin read only;
-          select k || '=' || case when n < 5 then '<5' else n::text end
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
           from (
             select 'external_connections_total' as k, count(*) as n from public.external_connections
             union all select 'external_connections_http', count(*) from public.external_connections where lower(btrim(base_url)) like 'http://%'
@@ -554,7 +559,7 @@ jobs:
               count(distinct k) filter (where s = 'ver' and conn) as av_conn
             from cls
           )
-          select k || '=' || case when n < 5 then '<5' else n::text end
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
           from agg, lateral (values
             ('templates_published_total', tp_total),
             ('templates_published_unregistered_tool', tp_bad),
@@ -568,7 +573,7 @@ jobs:
             # (8) approval rows (Orchestration add-on): all rows, rows created in the last 30 days (UTC), rows with status APPROVED
             pgq <<'SQLC6'
           begin read only;
-          select k || '=' || case when n < 5 then '<5' else n::text end
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
           from (
             select 'approvals_total' as k, count(*) as n from public.approvals
             union all select 'approvals_created_last_30d', count(*) from public.approvals where created_at >= (now() at time zone 'utc') - interval '30 days'
@@ -576,15 +581,27 @@ jobs:
           ) as r;
           commit;
           SQLC6
+            # (9) expired approvals still PENDING (expires_at in the past, UTC), split by the status of the run they belong to, and runs waiting for approval
+            pgq <<'SQLC7'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'approvals_pending_expired_total' as k, count(*) as n from public.approvals a where a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc')
+            union all select 'approvals_pending_expired_run_waiting', count(*) from public.approvals a join public.runs x on x.id = a.run_id where a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc') and x.status::text = 'WAITING_APPROVAL'
+            union all select 'approvals_pending_expired_run_other', count(*) from public.approvals a join public.runs x on x.id = a.run_id where a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc') and x.status::text <> 'WAITING_APPROVAL'
+            union all select 'runs_waiting_approval_total', count(*) from public.runs x where x.status::text = 'WAITING_APPROVAL'
+          ) as r;
+          commit;
+          SQLC7
           fi
           true
           REMOTE_CENSUS
-            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved"
+            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved approvals_pending_expired_total approvals_pending_expired_run_waiting approvals_pending_expired_run_other runs_waiting_approval_total"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 census_utc_date) value_re='([0-9]{4}-[0-9]{2}-[0-9]{2})' ;;
-                *) value_re='([5-9]|[1-9][0-9]+|<5|unavailable)' ;;
+                *) value_re='(0|1-4|5-19|20-99|100\+|unavailable)' ;;
               esac
               line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
               if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
@@ -846,9 +863,12 @@ jobs:
             done
             cat "$probe_out"
           fi
-          {
-            echo "### Read-only probe (mode: $PROBE_MODE)"
-            echo '```'
-            cat "$probe_out"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          # census (BRA-244): the buckets go to the run log only, never to the job summary (Orchestration order).
+          if [[ "$PROBE_MODE" != census ]]; then
+            {
+              echo "### Read-only probe (mode: $PROBE_MODE)"
+              echo '```'
+              cat "$probe_out"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
