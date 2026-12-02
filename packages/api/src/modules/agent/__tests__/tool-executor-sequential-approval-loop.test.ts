@@ -1,11 +1,13 @@
 /**
- * BRA-214, ilk madde: SIRALI yolda EXACT_ACTION_APPROVAL kapalıyken (canlı ayar) harcama onayı verildikten sonra
- * AYNI çağrı kapıya yeniden geldiğinde yeniden onay isteniyor mu?
+ * BRA-214/BRA-226: EXACT_ACTION_APPROVAL kapalıyken (canlı ayar) executeTool onay verildikten sonra
+ * AYNI çağrı kapıya yeniden gelirse yeniden onay ister mi? (EVET: kapı APPROVED satıra bakmaz.)
  *
- * Karakterizasyon testi: onay satırı kuruldu ve APPROVED oldu; koşu yeniden kuyruğa alınınca duraklayan adım baştan
- * çalışır (runner.ts "Resume idempotency": yalnız COMPLETED adımlar atlanır), model aynı aracı aynı girdiyle çağırır.
- * Bayrak kapalıyken tek kullanımlık hibe yoktur (tool-executor.ts, isExactActionApprovalEnabled dalı), yani kapı
- * önceki APPROVED satırına hiç bakmaz.
+ * Karakterizasyon testi (yalnız executeTool halkası). Bayrak kapalıyken tek kullanımlık hibe yoktur
+ * (tool-executor.ts, isExactActionApprovalEnabled dalı), yani kapı önceki APPROVED satırına hiç bakmaz.
+ * DİKKAT: sıralı koşuda bu çağrı onay sonrası ikinci kez GELMEZ: onay bekleyen çağrıyı içeren adım COMPLETED yazılır
+ * ve yeniden kuyruğa girince atlanır (pipeline/__tests__/sequential-approval-fate.test.ts). Yani sıralıda sonuç döngü
+ * değil, onaylanan çağrının hiç çalışmamasıdır; yeniden onay isteme yalnız çağrı başka yoldan yeniden gelirse
+ * (hiyerarşik checkpoint'ten sürme, elle adım yeniden koşma) görülür.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -70,7 +72,7 @@ describe("sıralı yol, bayrak KAPALI: onaylanmış harcama aynı çağrıda yen
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it("onay APPROVED olduktan sonra AYNI çağrı yeniden gelir: ikinci onay satırı açılır (DÖNGÜ), işleyici hiç çalışmaz", async () => {
+  it("onay APPROVED olduktan sonra AYNI çağrı yeniden gelir: ikinci onay satırı açılır (kapı APPROVED satıra bakmaz), işleyici hiç çalışmaz", async () => {
     const first = await executeTool(tool.name, { q: "a" }, ctx);
     expect(first.status).toBe("PENDING_APPROVAL");
     // (onay verildi: approvalRead APPROVED döndürüyor; koşu yeniden kuyruğa alındı; model aynı çağrıyı yineledi)
