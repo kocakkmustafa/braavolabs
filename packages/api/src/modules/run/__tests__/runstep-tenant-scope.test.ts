@@ -5,7 +5,8 @@
  *    (a foreign tenant's step is "not found", exactly like a missing id), and nothing is written for it.
  *  (The handoff reads are covered in handoff.test.ts.)
  * Persistence is an honest in-memory fake: it evaluates the `where` the code sends (id + the run -> pipeline ->
- * company -> tenantId hop), so a query without the tenant would return the foreign row and the tests fail.
+ * company -> tenantId hop). The "read carries the tenant" test is what fails against the old query; the 404 / own-step
+ * tests are behaviour guards that also hold through the post-read tenant compare, which stays as defence in depth.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Router } from "express";

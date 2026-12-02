@@ -36,6 +36,7 @@ import { loadDelegationResumePlan, startingCost, takeInterrupted, takeReusable, 
 // context (see DELEGATION_CTX below) — the run's hierarchical
 // dispatcher seeds the context before invoking the manager loop.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { ownRunStep } from "../run/own-run-step";
 
 interface DelegationContext {
   runId: string;
@@ -94,11 +95,6 @@ async function stoppedFromOutside(runId: string, tenantId: string, opts: { stric
 const APPROVAL_PAUSE_ERROR = /^Action paused — waiting for spend approval/;
 
 type DelegationAutonomy = NonNullable<AgentGovContext["autonomy"]>;
-
-/** Tenant scope for a run-step predicate (rule #10): the step must belong to a run of this tenant's company. */
-function ownRunStep(tenantId: string) {
-  return { run: { pipeline: { company: { tenantId } } } } as const;
-}
 
 /** HandoffInterrupt is thrown by the governed loop at a turn boundary on pause/cancel/handoff. */
 function isTurnBoundaryInterrupt(err: unknown): boolean {
