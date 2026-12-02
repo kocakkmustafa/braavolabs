@@ -46,7 +46,7 @@ export async function publishRunEvent(runId: string, ev: RunEventInput): Promise
       .publish(CHANNEL(runId), payload)
       .exec();
   } catch (err) {
-    logger.warn({ runId, type: ev.type, err: (err as Error).message }, "publishRunEvent failed (non-fatal)");
+    logger.warn({ runId, type: ev.type, err }, "publishRunEvent failed (non-fatal)");
   }
 }
 
@@ -57,7 +57,7 @@ export async function getBufferedRunEvents(runId: string, afterSeq = 0): Promise
     const evs = raw.map((r) => JSON.parse(r) as RunEvent);
     return afterSeq > 0 ? evs.filter((e) => e.seq > afterSeq) : evs;
   } catch (err) {
-    logger.warn({ runId, err: (err as Error).message }, "getBufferedRunEvents failed (non-fatal)");
+    logger.warn({ runId, err }, "getBufferedRunEvents failed (non-fatal)");
     return [];
   }
 }

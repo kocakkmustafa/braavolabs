@@ -1,58 +1,41 @@
 import type { CreateMemoryInput } from "@ai-company-os/core";
-import { prisma } from "./db";
-import { embedMemoryItem } from "./embedding";
-import { logger } from "./logger";
+import type { MemoryDb, TenantScoped } from "./db";
+import { storeMemory, recallMemory } from "./store-common";
 
 /**
  * Procedural Memory — stores learned procedures and skills.
  * "How do we best create LinkedIn posts for B2B?"
  * "What's the best outreach sequence for SaaS leads?"
+ *
+ * Tenant-scoped (BRA-198): `tenantId` is mandatory; the company must belong to
+ * it. Optional trailing `db` = caller's tenantTx client (see ./db MemoryDb).
  */
 
-export async function storeProceduralMemory(input: CreateMemoryInput): Promise<string> {
-  const item = await prisma.memoryItem.create({
-    data: {
-      companyId: input.companyId,
-      type: "PROCEDURAL",
-      status: "CANDIDATE",
-      content: input.content,
-      metadata: (input.metadata ?? {}) as any,
-      source: input.source,
-      confidence: input.confidence ?? 0.5,
-    },
-  });
-
-  embedMemoryItem(item.id).catch((err) =>
-    logger.error({ memoryId: item.id, error: err.message }, "Failed to embed procedural memory"),
-  );
-
-  logger.info({ memoryId: item.id, companyId: input.companyId }, "Procedural memory stored");
-  return item.id;
+export async function storeProceduralMemory(
+  input: TenantScoped<CreateMemoryInput>,
+  db?: MemoryDb,
+): Promise<string> {
+  return storeMemory("storeProceduralMemory", "PROCEDURAL", input, db);
 }
 
 export async function recallProceduralMemory(
+  tenantId: string,
   companyId: string,
   query: string,
   limit = 5,
+  db?: MemoryDb,
 ): Promise<Array<{ id: string; content: string; confidence: number; status: string }>> {
   // Procedural memories: prioritize APPROVED over CANDIDATE
-  const items = await prisma.memoryItem.findMany({
-    where: {
-      companyId,
-      type: "PROCEDURAL",
-      status: { in: ["CANDIDATE", "APPROVED"] },
-      content: { contains: query, mode: "insensitive" },
-    },
-    orderBy: [{ status: "desc" }, { confidence: "desc" }, { useCount: "desc" }],
-    take: limit,
-  });
-
-  if (items.length > 0) {
-    await prisma.memoryItem.updateMany({
-      where: { id: { in: items.map((i) => i.id) } },
-      data: { useCount: { increment: 1 }, lastUsedAt: new Date() },
-    });
-  }
+  const items = await recallMemory(
+    "recallProceduralMemory",
+    "PROCEDURAL",
+    tenantId,
+    companyId,
+    query,
+    limit,
+    [{ status: "desc" }, { confidence: "desc" }, { useCount: "desc" }],
+    db,
+  );
 
   return items.map((i) => ({
     id: i.id,

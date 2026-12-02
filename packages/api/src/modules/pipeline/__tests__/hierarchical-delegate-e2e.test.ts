@@ -19,8 +19,7 @@ vi.mock("../../../lib/db", () => {
   const base: any = {
     agent: { findFirst: m.agentFindFirst, findUnique: m.agentFindUnique, findMany: m.agentFindMany },
     run: m.run, runStep: m.runStep,
-    activityLog: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
-    toolCall: { findMany: vi.fn().mockResolvedValue([]), create: vi.fn().mockResolvedValue({}) },
+    activityLog: { create: vi.fn() },
     userAIConfig: { findMany: m.aiCfgFindMany, findUnique: vi.fn(), upsert: vi.fn() },
     tenant: { findUnique: m.tenantFindUnique },
   };
@@ -80,8 +79,8 @@ async function runManager(agentId: string) {
   return { second, calls: chat.mock.calls.length };
 }
 
-describe("hierarchical manager → delegate through the real GOVERNED guard (BRA-111)", () => {
-  it("delegate WORKS for an agentId in the acting tenant", async () => {
+describe("hierarchical manager → delegate through the real ungoverned guard", () => {
+  it("delegate WORKS for an agentId in the acting tenant (was: 'Unrecognised ... agentId')", async () => {
     m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
     const { second, calls } = await runManager("worker-1");
     expect(m.agentFindFirst).toHaveBeenCalledWith({ where: { id: "worker-1", company: { tenantId: T } }, select: { id: true } });
@@ -92,7 +91,7 @@ describe("hierarchical manager → delegate through the real GOVERNED guard (BRA
   it("delegate to another tenant's agentId is refused before any worker runs", async () => {
     m.agentFindFirst.mockResolvedValue(null);
     const { second, calls } = await runManager("foreign-agent");
-    expect(second).toMatch(/Access denied: referenced record is not in your workspace/);
+    expect(second).toMatch(/Tenant isolation violation: agentId/);
     expect(calls).toBe(2); // manager + manager-final; no worker loop
     expect(m.runStep.create.mock.calls.some((c: any) => String(c[0]?.data?.name ?? "").startsWith("delegate:"))).toBe(false);
   });

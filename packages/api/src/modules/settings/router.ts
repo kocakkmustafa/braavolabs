@@ -152,7 +152,7 @@ settingsRouter.get("/ai-providers/:provider/models", async (req, res) => {
     // this catch is belt-and-suspenders against programmer errors so the
     // never-500 contract holds even then.
     logger.warn(
-      { provider, err: err instanceof Error ? err.message : String(err) },
+      { provider, err },
       "ai-providers/:provider/models fell through to the static catalogue",
     );
     res.json({ provider, models: PROVIDER_MODELS[provider], source: "static" });

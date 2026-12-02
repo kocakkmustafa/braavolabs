@@ -160,7 +160,7 @@ Rules:
           companyId,
           provider: link.config.provider,
           model: link.config.model,
-          err: (err as Error).message,
+          err,
         },
         "Pipeline NL builder provider call failed",
       );

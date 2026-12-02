@@ -3,6 +3,7 @@ import { redis } from "./redis";
 import { logger } from "./logger";
 import { captureException } from "./sentry";
 import { runWithoutTenant } from "./tenant-context";
+import { resolveWorkerDrainTimeoutMs } from "./worker-config";
 
 // Cast to any to avoid ioredis version mismatch between bullmq's peer dep and direct dep
 const connection = redis as any;
@@ -45,6 +46,51 @@ const DEFAULT_WORKER_OPTS: Partial<WorkerOptions> = {
   maxStalledCount: 1,
 };
 
+// Every worker created through createWorker (or registerWorker), so shutdown
+// can drain them.
+const activeWorkers: Worker<any>[] = [];
+
+/** Include a worker built directly with `new Worker` in the shutdown drain. */
+export function registerWorker(worker: Worker<any>): void {
+  if (draining) logger.warn("Worker registered after the shutdown drain started — it will not be drained");
+  activeWorkers.push(worker);
+}
+
+/**
+ * Graceful shutdown: stop taking new jobs and wait for in-flight jobs to
+ * finish (BullMQ Worker.close()). If they do not finish within timeoutMs we
+ * stop waiting and return so the caller can exit. A second close(true) would
+ * be a no-op (BullMQ returns the pending `closing` promise), so none is made:
+ * the interrupted jobs' locks simply expire (lockDuration) and the stalled-job
+ * check re-queues them (maxStalledCount); recovery can therefore take up to
+ * lockDuration after a deploy, but no job is lost.
+ */
+export function closeWorkers(timeoutMs = resolveWorkerDrainTimeoutMs()): Promise<void> {
+  // Concurrent/repeated callers (two signals, API + worker hooks) share ONE
+  // drain, so a second call cannot return early while the first is draining.
+  if (!draining) {
+    const workers = activeWorkers.splice(0);
+    draining = workers.length === 0 ? Promise.resolve() : drainWorkers(workers, timeoutMs);
+  }
+  return draining;
+}
+
+let draining: Promise<void> | undefined;
+
+async function drainWorkers(workers: Worker<any>[], timeoutMs: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const graceful = Promise.allSettled(workers.map((w) => w.close())).then(() => "done" as const);
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+    timer.unref?.();
+  });
+  const outcome = await Promise.race([graceful, timeout]);
+  if (timer) clearTimeout(timer);
+  if (outcome === "timeout") {
+    logger.warn({ timeoutMs }, "Workers did not drain in time — abandoning in-flight jobs to stall recovery");
+  }
+}
+
 /**
  * Create a typed worker for a queue. Caller may override the defaults
  * (e.g. concurrency) via opts; redis connection is always wired here.
@@ -82,7 +128,7 @@ export function createWorker<T>(
   });
 
   worker.on("failed", (job, err) => {
-    logger.error({ jobId: job?.id, queue: queueName, error: err.message }, "Job failed");
+    logger.error({ jobId: job?.id, queue: queueName, error: err }, "Job failed");
     // Failed jobs were log-only; ship them to Sentry too. Context is ids and
     // counters only: job.data is deliberately NOT attached (may hold payloads).
     // No-op when Sentry is not initialized.
@@ -99,5 +145,6 @@ export function createWorker<T>(
     });
   });
 
+  registerWorker(worker);
   return worker;
 }
