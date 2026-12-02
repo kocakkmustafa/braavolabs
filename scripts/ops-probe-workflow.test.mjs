@@ -508,7 +508,7 @@ function runBackupFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
@@ -527,7 +527,7 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
   assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
   assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
-  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
 });
 
@@ -650,4 +650,34 @@ test("backup-health heredoc terminators sit at column 0 after YAML dedent", () =
   const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
   assert.match(dedented, /^REMOTE_BACKUP$/m);
   assert.match(dedented, /^SQLB$/m);
+});
+
+// ---- BRA-007 (i): *_nonempty flags, never a row count ----
+test("backup-health SQL: tenants/users/runs/approvals are existence checks inside the read-only block, no counts", () => {
+  const sql = workflow.match(/<<'SQLB'\n([\s\S]*?)\n\s+SQLB\n/)[1].split("\n").map((l) => l.trim()).filter(Boolean);
+  assert.equal(sql[0], "begin read only;");
+  assert.equal(sql.at(-1), "commit;");
+  for (const t of ["tenants", "users", "runs", "approvals"]) {
+    const l = sql.filter((x) => x.startsWith(`select '${t}_nonempty='`));
+    assert.equal(l.length, 1, t);
+    assert.equal(l[0], `select '${t}_nonempty=' || case when exists (select 1 from public.${t}) then 'yes' else 'no' end;`);
+    assert.doesNotMatch(sql.filter((x) => new RegExp(`public\\.${t}\\b`).test(x)).join("\n"), /count|sum\(|array_agg|string_agg|limit/i);
+  }
+  assert.doesNotMatch(sql.join("\n"), /\b(insert|update|delete|truncate|drop|alter|create|grant|revoke|copy|set |vacuum|analyze)\b/i);
+});
+
+test("backup-health filter: *_nonempty passes only yes|no; counts and hostile values become unavailable", () => {
+  const L = ["tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty"];
+  const ok = runBackupFilter("tenants_nonempty=yes\nusers_nonempty=no\nruns_nonempty=yes\napprovals_nonempty=no\n");
+  assert.match(ok, /^tenants_nonempty=yes$/m);
+  assert.match(ok, /^users_nonempty=no$/m);
+  const bad = runBackupFilter(["tenants_nonempty=12", "users_nonempty=1", "runs_nonempty=true", "approvals_nonempty=yes please", "tenants_nonempty=42"].join("\n") + "\n");
+  for (const l of L) assert.match(bad, new RegExp(`^${l}=unavailable$`, "m"), l);
+  assert.doesNotMatch(bad, /=(12|1|42|true)$|please/m);
+  // a count smuggled in first position never reaches the log, even if a valid line follows later
+  const mixed = runBackupFilter("tenants_nonempty=7\ntenants_nonempty=yes\n");
+  assert.equal(mixed.split("\n").filter((l) => l.startsWith("tenants_nonempty=")).length, 1);
+  assert.match(mixed, /^tenants_nonempty=yes$/m);
+  assert.doesNotMatch(mixed, /=7$/m);
+  assert.deepEqual(runBackupFilter("").split("\n").filter((l) => /_nonempty=/.test(l)), L.map((l) => `${l}=unavailable`));
 });
