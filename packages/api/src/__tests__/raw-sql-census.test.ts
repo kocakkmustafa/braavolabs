@@ -58,17 +58,13 @@ const ALLOWED: Record<string, Allowed> = {
     count: 3,
     reason: "Skill registry tables (skill_packages/versions/reports) are tenantless global registry rows with no RLS policy; no tenant variable to bind.",
   },
-  "modules/outreach/router.ts:prisma.$transaction": {
-    count: 1,
-    reason: "KNOWN GAP (BRA-204 finding F1): outreach_enrollments + activity_log are RLS tables; the flip + log writes should run in tenantTx so they share one bound connection. Fixed by the follow-up PR; behaviour unchanged here.",
-  },
   "modules/run/chat.ts:db.$transaction": {
     count: 1,
-    reason: "KNOWN GAP (BRA-204 finding F2): postChat receives the extended `prisma` as `db` (run/router.ts); job_messages is an RLS table. Should take a tenantTx client. Fixed by the follow-up PR; behaviour unchanged here.",
+    reason: "`db` is injected (test seam): the caller passes tenantTxDb (run/router.ts), so this IS tenantTx (BRA-204 F2, fixed). The caller-side rule is pinned by the 'injected db' test below.",
   },
   "modules/run/chat-reply.ts:db.$transaction": {
     count: 1,
-    reason: "KNOWN GAP (BRA-204 finding F3): recordAssistantReply receives the extended `prisma` as `db` (agent/claude.ts); same as F2. Fixed by the follow-up PR; behaviour unchanged here.",
+    reason: "`db` is injected (test seam): the caller passes tenantTxDb (agent/claude.ts), so this IS tenantTx (BRA-204 F3, fixed). The caller-side rule is pinned by the 'injected db' test below.",
   },
   "modules/run/receipt.ts:client.$queryRaw": {
     count: 2,
@@ -201,5 +197,18 @@ describe("raw SQL / bare $transaction census (BRA-204)", () => {
       expect(a.reason.length, key).toBeGreaterThan(40);
       expect(a.count, key).toBeGreaterThan(0);
     }
+  });
+
+  it("injected db: callers of the `db`-taking multi-statement helpers must not pass the bare prisma", () => {
+    // postChat / recordAssistantReply run `db.$transaction`; the db they get decides whether that is tenantTx.
+    const offenders: string[] = [];
+    for (const file of walk(SRC)) {
+      const rel = relative(SRC, file).split("\\").join("/");
+      const text = readFileSync(file, "utf8");
+      for (const fn of ["postChat", "recordAssistantReply"]) {
+        if (new RegExp(`\\b${fn}\\(\\s*prisma\\b`).test(text)) offenders.push(`${rel}: ${fn}(prisma, ...) - pass tenantTxDb`);
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 });
