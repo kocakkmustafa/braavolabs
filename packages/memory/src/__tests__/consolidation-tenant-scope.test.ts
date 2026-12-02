@@ -30,7 +30,9 @@ vi.mock("../db", async (importOriginal) => {
 });
 
 import { runConsolidation } from "../consolidation";
-import { EMBEDDING_DIM } from "../embedding";
+import type { TenantTxRunner } from "../embedding";
+
+const EMBEDDING_DIM = 1536; // width of memory_embeddings.embedding (vector(1536))
 
 type Row = Record<string, any>;
 const DAY = 24 * 60 * 60 * 1000;
@@ -279,10 +281,15 @@ describe("runConsolidation (BRA-221)", () => {
   });
 
   it("refuses a missing or empty tenantId before any query (undefined would otherwise mean 'every tenant')", async () => {
-    const runInTx = vi.fn(makeRunner());
+    const inner = makeRunner();
+    let runnerCalls = 0;
+    const runInTx: TenantTxRunner = (fn) => {
+      runnerCalls++;
+      return inner(fn);
+    };
     await expect(runConsolidation(undefined as unknown as string, runInTx)).rejects.toThrow(/tenantId is required/);
     await expect(runConsolidation("", runInTx)).rejects.toThrow(/tenantId is required/);
-    expect(runInTx).not.toHaveBeenCalled();
+    expect(runnerCalls).toBe(0);
     expect(fake.db.company.findMany).not.toHaveBeenCalled();
   });
 
