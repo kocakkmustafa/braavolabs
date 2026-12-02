@@ -140,11 +140,13 @@ function harness(overrides = {}) {
     PGPASSWORD: "test-placeholder-pw",
     ...BASE, ...overrides,
   };
+  // The mode is the script's first argument; the tests run `full` unless a test says otherwise.
+  const modeArgs = "DRILL_MODE_ARG" in overrides ? (overrides.DRILL_MODE_ARG === null ? [] : [overrides.DRILL_MODE_ARG]) : ["full"];
   // viaStdin: run it the way production does (`ssh … 'bash -s' < script`): the script text is the shell's stdin.
   const run = (viaStdin = false) => {
     const r = viaStdin
-      ? spawnSync("/bin/bash", ["-s"], { encoding: "utf8", env, timeout: 30000, input: script })
-      : spawnSync("/bin/bash", [SCRIPT], { encoding: "utf8", env, timeout: 30000 });
+      ? spawnSync("/bin/bash", ["-s", "--", ...modeArgs], { encoding: "utf8", env, timeout: 30000, input: script })
+      : spawnSync("/bin/bash", [SCRIPT, ...modeArgs], { encoding: "utf8", env, timeout: 30000 });
     const record = existsSync(env.RECORD) ? readFileSync(env.RECORD, "utf8").split("\n").filter(Boolean) : [];
     const sink = existsSync(env.SINK) ? readFileSync(env.SINK, "utf8") : null;
     return { status: r.status, stdout: r.stdout, stderr: r.stderr, record, sink, exists: readFileSync(join(state, "exists"), "utf8").trim() };
@@ -316,7 +318,9 @@ test("the workflow: manual only, main only, production environment, one run at a
   // Inputs reach the shell through env only, never interpolated into the script body.
   const runBody = workflow.split("        run: |\n")[1];
   assert.ok(runBody && !/\$\{\{/.test(runBody), "no ${{ }} expression inside the run script");
-  assert.match(workflow, /'timeout -k 60 1500 bash -s' < scripts\/restore-drill-remote\.sh/, "the whole remote run is time-boxed");
+  assert.match(workflow, /'timeout -k 60 1500 bash -s -- '"\$DRILL_MODE" < scripts\/restore-drill-remote\.sh/, "the whole remote run is time-boxed; the mode is a validated argument");
+  assert.match(workflow, /\[\[ "\$DRILL_MODE" =~ \^\(check\|full\)\$ \]\]/, "the mode is validated before it reaches the shell command");
+  assert.match(workflow, /mode:\n(?:.*\n)*?        default: check\n/, "check is the default mode");
   assert.match(workflow, /-o ServerAliveInterval=15 -o ServerAliveCountMax=4/, "a dead SSH session is noticed");
   assert.match(workflow, /ref: \$\{\{ github\.sha \}\}/, "checkout names the dispatched commit");
   assert.match(workflow, /\[\[ "\$\(git rev-parse HEAD\)" == "\$APPROVED_SHA" \]\]/, "HEAD is compared with the approved SHA");
@@ -397,4 +401,36 @@ test("watchdog lifetime: the cleanup kills it, it holds no lock descriptor and s
   const nextDrop = script.indexOf("drop_drill_db || true", killAt);
   assert.ok(killAt > 0 && nextDrop > killAt && nextDrop - killAt < 600, "cleanup stops the watchdog right before it drops anything itself");
   assert.match(script, /dk\(\) \{ sudo -n docker "\$@" 2>\/dev\/null <\/dev\/null; \}/, "no child reads the script's stdin");
+});
+
+test("check mode (the default): every precondition runs, nothing is created, result PRECHECK-PASS", () => {
+  for (const o of [{ DRILL_MODE_ARG: "check" }, { DRILL_MODE_ARG: null }]) {
+    const r = drill(o);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^run mode: check$/m);
+    assert.match(r.stdout, /^result: PRECHECK-PASS$/m);
+    assert.match(r.stdout, /^free memory mb: /m, "the preconditions were evaluated");
+    assert.equal(writes(r).length, 0, "no CREATE/ALTER/DROP in check mode");
+    assert.ok(!r.record.some((l) => l.includes("restore-stream")), "no restore stream");
+    assert.equal(r.exists, "0");
+    assertPublicShape(r);
+  }
+});
+
+test("check mode still stops on a failed precondition (NOT RUN, exit 10), full mode is the only one that restores", () => {
+  const r = drill({ DRILL_MODE_ARG: "check", FX_MEM: "399" });
+  assert.equal(r.status, 10, r.stdout + r.stderr);
+  assert.match(r.stdout, /^not run reason: memory$/m);
+  const f = drill({ DRILL_MODE_ARG: "full" });
+  assert.match(f.stdout, /^result: PASS$/m);
+  assert.ok(writes(f).length > 0);
+});
+
+test("an unknown mode is NOT RUN before anything else happens", () => {
+  for (const bad of ["fulll", "FULL", "check;rm", "full check"]) { // (an empty argument is the default, check; the workflow never sends one)
+    const r = drill({ DRILL_MODE_ARG: bad });
+    assert.equal(r.status, 10, bad + " " + r.stdout + r.stderr);
+    assert.match(r.stdout, /^not run reason: mode$/m);
+    assert.equal(r.record.length, 0, "no docker or psql call");
+  }
 });

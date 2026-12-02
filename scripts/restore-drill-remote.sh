@@ -28,7 +28,10 @@
 #     memory every few seconds DURING the restore: on a breach it drops the throw-away database
 #     (WITH FORCE ends the restoring session) and the run is a FAIL ("watchdog tripped: yes");
 #   * no restore while a pg_dump is running in the backup container.
-# Exit: 0 PASS, 10 NOT RUN (a precondition failed, nothing was created), 20 FAIL.
+# Modes (first argument, default check): `check` runs every precondition and stops before anything is
+# created ("result: PRECHECK-PASS", exit 0); `full` does the restore. The first production run is a
+# `check` run, so assumptions about the host (tools, flags, container names) fail closed without a write.
+# Exit: 0 PASS / PRECHECK-PASS, 10 NOT RUN (a precondition failed, nothing was created), 20 FAIL.
 set +x
 set -u
 set -o pipefail
@@ -168,6 +171,10 @@ not_run() { # $1 = reason (fixed token)
   exit 10
 }
 
+MODE="${1:-check}"
+[[ "$MODE" =~ ^(check|full)$ ]] || not_run "mode"
+emit "run mode" "$MODE"
+
 # ---- 0. one run at a time ------------------------------------------------------------------
 exec 9>"$LOCK_FILE" || not_run "lock"
 flock -n 9 || not_run "lock"
@@ -241,6 +248,12 @@ emit "kernel oom lines 24h" "$oom_lines"
 
 existing="$(pgq postgres "SELECT count(*) FROM pg_database WHERE datname = 'aicos_restore_probe'" || true)"
 [[ "$existing" == "0" ]] || not_run "temp-db-exists"
+
+# ---- 1b. check mode stops here: nothing has been created --------------------------------------
+if [[ "$MODE" == check ]]; then
+  finish "PRECHECK-PASS"
+  exit 0
+fi
 
 # ---- 2. restore ----------------------------------------------------------------------------
 # CREATE succeeded => this run created the database => the trap may drop it. If CREATE fails (for

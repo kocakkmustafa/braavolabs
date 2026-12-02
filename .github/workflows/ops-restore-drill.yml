@@ -6,6 +6,7 @@ name: Ops Restore Drill (production host)
 # only fixed `label: value` lines come back (yes/no, counts, seconds, MB). This workflow's log
 # and job summary are PUBLIC, so the output is filtered a second time on the runner (see "Filter").
 #
+# FIRST RUN: mode `check` (preconditions only, nothing is created); `full` only after that came back clean.
 # RUN ONLY WITH Braavolabs Orchestration's approval FOR THE EXACT COMMIT: the dispatcher must type
 # that commit's SHA into `approved_sha`; a run on any other commit stops before touching the server.
 # What the remote script does and refuses to do (UTC window 01:00-05:00, free disk >= 3 x live DB +
@@ -24,6 +25,14 @@ on:
         description: Full 40-character commit SHA that Orchestration approved for this run
         required: true
         type: string
+      mode:
+        description: check = run every precondition and stop before creating anything (use first); full = the restore
+        required: true
+        default: check
+        type: choice
+        options:
+          - check
+          - full
 
 concurrency:
   group: ops-restore-drill
@@ -50,6 +59,7 @@ jobs:
         shell: bash
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          DRILL_MODE: ${{ inputs.mode }}
           DEPLOY_HOST: ${{ secrets.LIGHTSAIL_HOST }}
           DEPLOY_USER: ${{ secrets.LIGHTSAIL_USER }}
           LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
@@ -60,6 +70,7 @@ jobs:
           umask 077
           # The approval names an exact commit. Anything else stops here, before any secret is used.
           [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$DRILL_MODE" =~ ^(check|full)$ ]]
           [[ "$GITHUB_SHA" == "$APPROVED_SHA" ]] || { echo "approved_sha does not match this commit: NOT RUN"; exit 64; }
           [[ "$(git rev-parse HEAD)" == "$APPROVED_SHA" ]] || { echo "checked-out commit is not the approved one: NOT RUN"; exit 64; }
           identity_file="$RUNNER_TEMP/drill-identity"
@@ -81,13 +92,13 @@ jobs:
           # The script is the checked-out file, sent on stdin; no argument carries data. A non-zero
           # remote exit (10 NOT RUN, 20 FAIL) is reported after the filter, not swallowed.
           set +e
-          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 60 1500 bash -s' < scripts/restore-drill-remote.sh > "$raw_out" 2>/dev/null
+          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 60 1500 bash -s -- '"$DRILL_MODE" < scripts/restore-drill-remote.sh > "$raw_out" 2>/dev/null
           remote_rc=$?
           set -e
           # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's
           # emit() can write; a test keeps the two lists equal) and whose value is one short plain token
           # reach the public log. Everything else is dropped.
-          grep -E '^(result|not run reason|dump age hours|dump size mb|live db mb|free disk mb|needed disk mb|free memory mb|postgres container mem pct|kernel oom lines 24h|restore seconds|restore ok|watchdog tripped|hnsw index rebuilt|restored db mb|table count equal|rls table count equal|non-hnsw index count equal|newest migration equal|dump older than live schema|selected tables restored<=live|temp db dropped): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$drill_out" || true
+          grep -E '^(result|not run reason|dump age hours|dump size mb|live db mb|free disk mb|needed disk mb|free memory mb|postgres container mem pct|kernel oom lines 24h|restore seconds|run mode|restore ok|watchdog tripped|hnsw index rebuilt|restored db mb|table count equal|rls table count equal|non-hnsw index count equal|newest migration equal|dump older than live schema|selected tables restored<=live|temp db dropped): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$drill_out" || true
           {
             echo "### Restore drill (remote exit $remote_rc)"
             echo '```'
@@ -96,4 +107,4 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$drill_out"
           [[ "$remote_rc" == 0 ]] || { echo "remote exit code: $remote_rc"; exit 1; }
-          grep -qx 'result: PASS' "$drill_out"
+          grep -Eqx 'result: (PASS|PRECHECK-PASS)' "$drill_out"
