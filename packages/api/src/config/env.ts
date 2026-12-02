@@ -27,6 +27,15 @@ const envShape = z.object({
   // connection rather than fast-failing with P2028.
   DB_TX_MAXWAIT_MS: z.coerce.number().int().positive().default(15_000),
   REDIS_URL: z.string().default("redis://localhost:6379"),
+  // ── Run worker (BRA-117). Read and range-checked in lib/worker-config.ts;
+  // an invalid value falls back to the default there rather than failing boot,
+  // so these are declared here as free-form strings for documentation only.
+  // RUN_WORKER_CONCURRENCY: 1-16 (default 1) · RUN_WORKER_DRAIN_TIMEOUT_MS:
+  // 1000-120000 (default 8000, keep it under the container stop grace period).
+  // RUN_WORKER_ENABLED ("false"/"0" = API-only process) is read straight from
+  // process.env, like the other on/off flags that are not validated here.
+  RUN_WORKER_CONCURRENCY: z.string().optional(),
+  RUN_WORKER_DRAIN_TIMEOUT_MS: z.string().optional(),
   JWT_SECRET: z.string().min(32),
   JWT_EXPIRES_IN: z.string().default("1h"),
   JWT_REFRESH_EXPIRES_IN: z.string().default("7d"),
