@@ -39,6 +39,7 @@ import { listTenantProviderLinks, isProviderTripped } from "../../services/provi
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import type { TranscriptCheckpoint } from "../agent/claude";
 import { buildContextSummary } from "./handoff-summary";
+import { ownRunStep } from "./own-run-step";
 
 // Re-exported so existing callers/tests keep importing the mechanical summariser
 // from the handoff surface; the implementation now lives in the dependency-light
@@ -80,13 +81,13 @@ async function loadRunContext(runId: string): Promise<RunContext | null> {
 /** The interrupted step's live transcript + its stepIndex — the copy source
  * for a non-RUNNING createHandoff and the fromModel probe. Newest RUNNING/
  * PENDING/FAILED step wins (the one a takeover resumes). */
-async function loadLatestStep(runId: string): Promise<{
+async function loadLatestStep(runId: string, tenantId: string): Promise<{
   id: string;
   stepIndex: number;
   transcript: TranscriptCheckpoint | null;
 } | null> {
   const step = await prisma.runStep.findFirst({
-    where: { runId },
+    where: { runId, ...ownRunStep(tenantId) }, // BRA-225: the run's own tenant (loadRunContext) is part of the read
     orderBy: { stepIndex: "desc" },
     select: { id: true, stepIndex: true, transcript: true },
   });
@@ -184,7 +185,7 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
   });
   if (existing) return existing;
 
-  const step = await loadLatestStep(input.runId);
+  const step = await loadLatestStep(input.runId, ctx.tenantId);
   // Leave the checkpoint null ONLY when a LIVE loop can still freeze it: a
   // RUNNING run whose caller did NOT ask us to freeze now (the manual path).
   // On the auto path (freezeFromTranscript) the loop is dead → always copy.
@@ -345,7 +346,7 @@ export async function claimHandoff(input: ClaimHandoffInput): Promise<HandoffLed
     // Stale recovery: freeze from the step's last turn-end checkpoint.
     const step = ledger.runStepId
       ? await prisma.runStep.findUnique({
-          where: { id: ledger.runStepId },
+          where: { id: ledger.runStepId, ...ownRunStep(ledger.tenantId) }, // BRA-225: the ledger's tenant is part of the read
           select: { transcript: true },
         })
       : null;

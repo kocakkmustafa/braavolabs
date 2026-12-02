@@ -453,8 +453,11 @@ registerTool({
     },
     required: ["companyId", "reportType"],
   },
+  // BRA-225: the handler scopes its own reads by the acting tenant (injected by the executors after companyId validation).
+  meta: { requiresApproval: false, riskLevel: "low", injectTenantId: true },
   handler: async (input) => {
-    const { companyId, reportType } = input as { companyId: string; reportType: string };
+    const { companyId, reportType, tenantId } = input as { companyId: string; reportType: string; tenantId?: unknown };
+    if (typeof tenantId !== "string" || !tenantId) throw new Error("Tenant scope required for generate_report");
 
     const daysMap: Record<string, number> = { daily: 1, weekly: 7, monthly: 30 };
     const days = daysMap[reportType] ?? 7;
@@ -462,10 +465,10 @@ registerTool({
     since.setDate(since.getDate() - days);
 
     const [runCount, draftCount, stepCount] = await Promise.all([
-      prisma.run.count({ where: { pipeline: { companyId }, createdAt: { gte: since } } }),
-      prisma.draft.count({ where: { companyId, createdAt: { gte: since } } }),
+      prisma.run.count({ where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since } } }),
+      prisma.draft.count({ where: { companyId, company: { tenantId }, createdAt: { gte: since } } }),
       prisma.runStep.count({
-        where: { run: { pipeline: { companyId } }, createdAt: { gte: since } },
+        where: { run: { pipeline: { companyId, company: { tenantId } } }, createdAt: { gte: since } },
       }),
     ]);
 
@@ -491,12 +494,16 @@ registerTool({
     },
     required: ["companyId"],
   },
+  // BRA-225: same as generate_report: the reads carry the acting tenant.
+  meta: { requiresApproval: false, riskLevel: "low", injectTenantId: true },
   handler: async (input) => {
-    const { companyId, currentDays, previousDays } = input as {
+    const { companyId, currentDays, previousDays, tenantId } = input as {
       companyId: string;
       currentDays?: number;
       previousDays?: number;
+      tenantId?: unknown;
     };
+    if (typeof tenantId !== "string" || !tenantId) throw new Error("Tenant scope required for compare_performance");
 
     const now = new Date();
     const currentStart = new Date(now);
@@ -506,11 +513,11 @@ registerTool({
 
     const [currentRuns, previousRuns] = await Promise.all([
       prisma.run.count({
-        where: { pipeline: { companyId }, createdAt: { gte: currentStart } },
+        where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart } },
       }),
       prisma.run.count({
         where: {
-          pipeline: { companyId },
+          pipeline: { companyId, company: { tenantId } },
           createdAt: { gte: previousStart, lt: currentStart },
         },
       }),
