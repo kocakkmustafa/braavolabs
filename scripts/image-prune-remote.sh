@@ -21,8 +21,9 @@
 #   * if a protected image shows up in the dangling list the run is NOT RUN (plan and apply);
 #   * images are removed ONE AT A TIME by full id with plain `docker image rm` (docker itself refuses to remove an
 #     image a container uses); the first failure stops the run (FAIL);
-#   * the build cache is cleared with `docker builder prune --force` (no --all: only dangling cache records; it
-#     holds no image, container or volume and is rebuilt by the next build);
+#   * the build cache is cleared with `docker builder prune --force` (no --all: BuildKit's unused cache records,
+#     not its internal/frontend images; the cache is not an image, container or volume and the next build rebuilds it;
+#     a record an active build uses is not removed; the deploy guard keeps a build from starting meanwhile);
 #   * after the removal every protected image must still exist and the number of running containers must be unchanged;
 #   * no image name, tag, digest, id or path is ever printed (counts, MB and fixed tokens only); docker stderr is
 #     discarded; nothing but emit() writes to stdout; one run at a time; not while a deploy is running.
@@ -39,6 +40,7 @@ readonly DEPLOY_LOCK="$APP_ROOT/deploy.lock"
 readonly LOCK_FILE="${HOME:-/tmp}/.aicos-image-prune.lock"
 readonly REF_RE='ghcr\.io/kocakkmustafa/braavolabs/(api|ui)@sha256:[0-9a-f]{64}'
 readonly ID_RE='^sha256:[0-9a-f]{64}$'
+readonly COUNT_RE='^(0|[1-9][0-9]{0,3})$'
 readonly CTR_RE='^[0-9a-f]{12,64}$'
 readonly INFO_RE='^([0-9]+)\|([0-9]+)\|([0-9]+)$'
 readonly MIN_PROTECTED_REFS=2
@@ -111,7 +113,7 @@ MODE="${1:-}"
 APPROVED_COUNT="${2:-}"
 [[ "$MODE" =~ ^(plan|apply)$ ]] || not_run "mode"
 if [[ "$MODE" == apply ]]; then
-  [[ "$APPROVED_COUNT" =~ ^[0-9]{1,4}$ ]] || not_run "approved-count"
+  [[ "$APPROVED_COUNT" =~ $COUNT_RE ]] || not_run "approved-count"
 else
   [[ -z "$APPROVED_COUNT" ]] || not_run "mode"
 fi
@@ -121,17 +123,23 @@ emit "run mode" "$MODE"
 exec 9>"$LOCK_FILE" || not_run "lock"
 flock -n 9 || not_run "lock"
 
-if [[ "$MODE" == apply ]]; then
+# Deploy guard (apply only): no deploy process and the deploy lock free. deploy-platform.sh holds
+# $APP_ROOT/deploy.lock for its whole run (flock -n 9); the lock is only probed when the file already exists
+# (flock on an existing file does not change it). Checked before the first removal AND before every removal
+# and before the cache clearing, so the window in which a deploy can start unnoticed is one docker call long.
+# $1 = not_run (nothing removed yet) or fail (something was removed already).
+assert_no_deploy() {
+  local on_block="$1" rc
   pgrep -f 'deploy-platform\.sh' >/dev/null 2>&1; rc=$?
-  case "$rc" in 0) not_run "deploy-running" ;; 1) ;; *) not_run "deploy-check-unreadable" ;; esac
-  pgrep -f 'docker (pull|compose|build)' >/dev/null 2>&1; rc=$?
-  case "$rc" in 0) not_run "deploy-running" ;; 1) ;; *) not_run "deploy-check-unreadable" ;; esac
-  # The deploy lock is only probed when it already exists (flock on an existing file does not change it).
+  case "$rc" in 0) "$on_block" "deploy-running" ;; 1) ;; *) "$on_block" "deploy-check-unreadable" ;; esac
+  pgrep -f 'docker[- ](pull|compose|build|buildx)' >/dev/null 2>&1; rc=$?
+  case "$rc" in 0) "$on_block" "deploy-running" ;; 1) ;; *) "$on_block" "deploy-check-unreadable" ;; esac
   if sudo -n test -e "$DEPLOY_LOCK" 2>/dev/null </dev/null; then
     sudo -n flock -n "$DEPLOY_LOCK" true 2>/dev/null </dev/null; rc=$?
-    case "$rc" in 0) ;; 1) not_run "deploy-running" ;; *) not_run "deploy-check-unreadable" ;; esac
+    case "$rc" in 0) ;; 1) "$on_block" "deploy-running" ;; *) "$on_block" "deploy-check-unreadable" ;; esac
   fi
-fi
+}
+[[ "$MODE" == apply ]] && assert_no_deploy not_run
 
 WORK="$(mktemp -d 2>/dev/null)" || not_run "tmp"
 PROT="$WORK/protected.txt"; CAND="$WORK/candidates.txt"; : > "$PROT"; : > "$CAND"
@@ -155,12 +163,17 @@ emit "containers running" "$ctr_running_before"
 
 # ---- 2. protected list: api/ui digests of previous-good and of the live release journal -----
 pg_json="$(sudo -n cat "$RELEASES/previous-good.json" 2>/dev/null </dev/null)" || not_run "previous-good-unreadable"
-live_sha="$(printf '%s\n' "$pg_json" | sed -n 's/.*"release":"\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1)"
+live_sha="$(printf '%s\n' "$pg_json" | sed -n 's/.*"release"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1)"
 [[ "$live_sha" =~ ^[0-9a-f]{40}$ ]] || not_run "previous-good-invalid"
 journal="$(sudo -n cat "$RELEASES/$live_sha/release.json" 2>/dev/null </dev/null)" || not_run "release-journal-unreadable"
 refs="$( { printf '%s\n' "$pg_json"; printf '%s\n' "$journal"; } | grep -oE "$REF_RE" | sort -u )"
 ref_count="$(printf '%s\n' "$refs" | grep -c . || true)"
 (( ref_count >= MIN_PROTECTED_REFS )) || not_run "protected-refs-missing"
+# Both kinds must be on the record: api and ui in previous-good, and the rollback targets in the journal.
+printf '%s\n' "$pg_json" | grep -Eq "\"api\"[[:space:]]*:[[:space:]]*\"$REF_RE\"" || not_run "protected-refs-missing"
+printf '%s\n' "$pg_json" | grep -Eq "\"ui\"[[:space:]]*:[[:space:]]*\"$REF_RE\"" || not_run "protected-refs-missing"
+printf '%s\n' "$journal" | grep -Eq "\"previousApi\"[[:space:]]*:[[:space:]]*\"$REF_RE\"" || not_run "protected-refs-missing"
+printf '%s\n' "$journal" | grep -Eq "\"previousUi\"[[:space:]]*:[[:space:]]*\"$REF_RE\"" || not_run "protected-refs-missing"
 refs_present=0; refs_absent=0
 while IFS= read -r ref; do
   [[ -n "$ref" ]] || continue
@@ -211,7 +224,7 @@ fi
 
 # ---- 4. apply: only what the plan listed, one image at a time ---------------------------------
 emit "approved count" "$APPROVED_COUNT"
-(( cand_count == APPROVED_COUNT )) || not_run "count-mismatch"
+(( cand_count == 10#$APPROVED_COUNT )) || not_run "count-mismatch"
 removed=0
 while IFS= read -r id; do
   [[ -n "$id" ]] || continue
@@ -219,11 +232,14 @@ while IFS= read -r id; do
   if grep -Fxq -- "$id" "$PROT"; then fail "protected-in-candidates"; fi
   info="$(dk image inspect --format '{{len .RepoTags}}|{{len .RepoDigests}}' "$id")" || fail "candidate-changed"
   [[ "$info" == "0|0" ]] || fail "candidate-changed"
+  assert_no_deploy fail
   dk image rm "$id" >/dev/null || fail "remove-failed"
   removed=$((removed + 1))
 done < "$CAND"
 emit "dangling removed" "$removed"
-dkt builder prune --force >/dev/null || fail "builder-prune-failed"
+assert_no_deploy fail
+# The cache clearing gets its own, longer limit; if it fails the after-check below still runs (images are gone by now).
+timeout 600 sudo -n docker builder prune --force >/dev/null 2>&1 </dev/null 3>&-; prune_rc=$?
 emit "build cache mb after" "$(build_cache_mb)"
 emit "free disk mb after" "$(free_disk_mb)"
 
@@ -237,5 +253,6 @@ run_after="$(dk ps -q)" || fail "docker-unreadable"
 ctr_running_after="$(printf '%s\n' "$run_after" | grep -c . || true)"
 if [[ "$ctr_running_after" != "$ctr_running_before" ]]; then emit "running containers unchanged" "no"; fail "containers-changed"; fi
 emit "running containers unchanged" "yes"
+(( prune_rc == 0 )) || fail "builder-prune-failed"
 finish "APPLY-PASS"
 exit 0

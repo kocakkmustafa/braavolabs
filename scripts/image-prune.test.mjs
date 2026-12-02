@@ -57,7 +57,7 @@ function harness({ images = {}, containers = CONTAINERS, env = {}, journal = tru
 
   exe("timeout", 'shift; exec "$@"');
   exe("flock", 'exit "${FX_LOCK_RC:-0}"');
-  exe("pgrep", 'exit "${FX_PGREP_RC:-1}"');
+  exe("pgrep", 'n=$(cat "$STATE/pgrep-calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$STATE/pgrep-calls"; [ -n "${FX_PGREP_BUSY_AFTER:-}" ] && [ "$n" -ge "$FX_PGREP_BUSY_AFTER" ] && exit 0; exit "${FX_PGREP_RC:-1}"');
   exe("df", 'echo "Filesystem 1048576-blocks Used Available Capacity Mounted on"\necho "/dev/x 20000 1000 $(cat "$STATE/disk" 2>/dev/null || echo 3003) 10% /var/lib/docker"');
   exe("sudo", [
     'if [ "$1" = -n ]; then shift; fi',
@@ -96,7 +96,7 @@ function harness({ images = {}, containers = CONTAINERS, env = {}, journal = tru
     '  images) [ "${FX_DANGLING_FAIL:-0}" = 1 ] && exit 1; [ "$2 $3 $4 $5" = "-f dangling=true -q --no-trunc" ] || exit 98',
     '          awk -F"|" \'$5 == 1 {print $1}\' "$I"; exit 0;;',
     '  system) echo "Images|76|49.29GB"; echo "Build Cache|20|$(cat "$STATE/cache")"; exit 0;;',
-    '  builder) [ "$*" = "builder prune --force" ] || exit 98',
+    '  builder) [ "$*" = "builder prune --force" ] || exit 98; [ "${FX_BUILDER_FAIL:-0}" = 1 ] && exit 1',
     '    echo 0B > "$STATE/cache"; echo 4800 > "$STATE/disk"',
     '    [ -n "${FX_BREAK_PROTECTED:-}" ] && { grep -v "^$FX_BREAK_PROTECTED|" "$I" > "$I.new"; mv "$I.new" "$I"; }',
     '    [ "${FX_STOP_AFTER:-0}" = 1 ] && sed -i.bak \'s/ 1$/ 0/\' "$C"',
@@ -172,7 +172,7 @@ test("apply with a count that differs from the plan removes nothing", () => with
     assert.equal(r.rc, 10); assert.equal(r.out["result"], "NOT-RUN"); assert.equal(r.out["not run reason"], "count-mismatch");
     assert.deepEqual(mutations(r.calls), []);
   }
-  for (const bad of [undefined, "x", "-1", "12345"]) {
+  for (const bad of [undefined, "x", "-1", "12345", "03", "010", "08"]) {
     const r = bad === undefined ? h.run("apply") : h.run("apply", bad);
     assert.equal(r.rc, 10); assert.equal(r.out["not run reason"], "approved-count"); assert.deepEqual(mutations(r.calls), []);
   }
@@ -223,6 +223,8 @@ test("unreadable or invalid inputs fail closed (NOT RUN, nothing removed)", () =
     ["previous-good without a release", { previousGoodText: "{}\n" }, {}, "previous-good-invalid"],
     ["release journal missing", { journal: false }, {}, "release-journal-unreadable"],
     ["too few digest refs", { previousGoodText: JSON.stringify({ release: LIVE_SHA }) + "\n", journalText: JSON.stringify({ api: ref("api", 101) }) + "\n" }, {}, "protected-refs-missing"],
+    ["journal without the rollback targets", { journalText: JSON.stringify({ release: LIVE_SHA, api: ref("api", 101), ui: ref("ui", 102) }) + "\n" }, {}, "protected-refs-missing"],
+    ["previous-good without a ui digest", { previousGoodText: JSON.stringify({ release: LIVE_SHA, api: ref("api", 101), other: ref("ui", 102) }) + "\n" }, {}, "protected-refs-missing"],
     ["docker ps fails", {}, { FX_PS_FAIL: "1" }, "docker-unreadable"],
     ["no containers at all", { containers: [] }, {}, "no-containers"],
     ["container image unreadable", {}, { FX_CTR_INSPECT_BAD: "1" }, "container-image-unreadable"],
@@ -260,6 +262,30 @@ test("a running deploy blocks apply (process or deploy lock), not the plan", () 
     assert.ok(!h.run("plan").calls.includes("sudo-flock"));
   });
 });
+
+test("pretty-printed (whitespace) JSON records are read the same way", () => {
+  const pg = JSON.stringify({ release: LIVE_SHA, api: ref("api", 101), ui: ref("ui", 102) }, null, 2) + "\n";
+  const jr = JSON.stringify({ release: LIVE_SHA, api: ref("api", 101), ui: ref("ui", 102), previousApi: ref("api", 105), previousUi: ref("ui", 106) }, null, 2) + "\n";
+  withHarness({ previousGoodText: pg, journalText: jr }, (h) => {
+    const r = h.run("plan");
+    assert.equal(r.rc, 0, r.raw); assert.equal(r.out["protected refs present"], "4");
+  });
+});
+
+test("the deploy guard is re-checked before EVERY removal: a deploy that starts mid-run stops it (FAIL), later images stay", () => withHarness({ env: { FX_PGREP_BUSY_AFTER: "4" } }, (h) => {
+  // pgrep calls: 2 in the first guard, 2 before the 1st removal, then busy: the 2nd removal is not attempted
+  const r = h.run("apply", "3");
+  assert.equal(r.rc, 20, r.raw); assert.equal(r.out["not run reason"], "deploy-running");
+  assert.deepEqual(rms(r.calls), [`docker image rm ${id(11)}`]);
+  assert.equal(r.calls.filter((c) => c.includes("builder")).length, 0);
+}));
+
+test("a failed or timed-out cache clearing still runs the after-check, then FAILs", () => withHarness({ env: { FX_BUILDER_FAIL: "1" } }, (h) => {
+  const r = h.run("apply", "3");
+  assert.equal(r.rc, 20); assert.equal(r.out["not run reason"], "builder-prune-failed");
+  assert.equal(r.out["protected images intact"], "yes"); assert.equal(r.out["running containers unchanged"], "yes");
+  assert.equal(r.out["dangling removed"], "3");
+}));
 
 test("the first failed removal stops the run (FAIL, later images are not attempted)", () => withHarness({ env: { FX_RM_FAIL: id(12) } }, (h) => {
   const r = h.run("apply", "3");
@@ -300,7 +326,7 @@ test("every docker call, over all scenarios, is on the allowlist: no system/volu
   const code = script.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
   for (const bad of [/system prune/, /volume/, /image prune/, /container (rm|prune)/, /network/, /\brmi\b/, /docker rm\b/, /\bdk\b.* (-a|--all)\b/, /image rm\b[^\n]*\s(-f|--force)\b/]) assert.ok(!bad.test(code), `forbidden: ${bad}`);
   assert.equal((code.match(/--force/g) ?? []).length, 1, "--force only on builder prune");
-  assert.ok(/dkt builder prune --force/.test(code));
+  assert.ok(/timeout 600 sudo -n docker builder prune --force/.test(code));
 });
 
 test("the public output is only fixed labels with plain values; no id, digest, name or path is printed; labels equal the workflow filter", () => {
@@ -365,6 +391,7 @@ test("workflow: main only, production environment, exact-SHA approval, count for
   assert.match(workflow, /\[\[ "\$GITHUB_SHA" == "\$APPROVED_SHA" \]\] \|\| \{ echo "approved_sha does not match this commit: NOT RUN"; exit 64; \}/);
   assert.match(workflow, /\[\[ "\$\(git rev-parse HEAD\)" == "\$APPROVED_SHA" \]\] \|\| \{ echo "checked-out commit is not the approved one: NOT RUN"; exit 64; \}/);
   assert.match(workflow, /apply needs approved_count: NOT RUN/);
+  assert.match(workflow, /\^\(0\|\[1-9\]\[0-9\]\{0,3\}\)\$/);
   assert.match(workflow, /plan takes no approved_count: NOT RUN/);
   assert.match(workflow, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(workflow, /persist-credentials: false/);

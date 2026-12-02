@@ -1,6 +1,6 @@
 name: Ops Image Prune (production host)
 
-# BRA-208 (c). Frees disk on the production host by removing DANGLING images and dangling build cache,
+# BRA-208 (c). Frees disk on the production host by removing DANGLING images and clearing BuildKit's unused build cache (never --all),
 # so the next release pull has room. Two modes: `plan` removes NOTHING and prints counts; `apply` removes
 # only what the same computation lists. The script is piped over SSH and only fixed `label: value` lines come
 # back (counts, MB, yes/no). This workflow's log and job summary are PUBLIC: no image name, tag, digest, id
@@ -23,7 +23,7 @@ on:
         required: true
         type: string
       mode:
-        description: plan = remove nothing, print counts (use first); apply = remove the listed dangling images and dangling build cache
+        description: plan = remove nothing, print counts (use first); apply = remove the listed dangling images and clear the unused build cache
         required: true
         default: plan
         type: choice
@@ -75,7 +75,7 @@ jobs:
           [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$PRUNE_MODE" =~ ^(plan|apply)$ ]]
           if [[ "$PRUNE_MODE" == apply ]]; then
-            [[ "$APPROVED_COUNT" =~ ^[0-9]{1,4}$ ]] || { echo "apply needs approved_count: NOT RUN"; exit 64; }
+            [[ "$APPROVED_COUNT" =~ ^(0|[1-9][0-9]{0,3})$ ]] || { echo "apply needs approved_count: NOT RUN"; exit 64; }
             remote_args="apply $APPROVED_COUNT"
           else
             [[ -z "$APPROVED_COUNT" ]] || { echo "plan takes no approved_count: NOT RUN"; exit 64; }
