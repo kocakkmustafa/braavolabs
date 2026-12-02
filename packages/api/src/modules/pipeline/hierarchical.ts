@@ -113,12 +113,10 @@ export async function recordManagerDispatch(opts: {
   managerId: string;
   workerIds: string[];
   reasoning: string;
-}): Promise<string | undefined> {
+}) {
   // Reuse RunStep as the audit row for the manager's dispatch turn —
-  // stepIndex 0 by convention, agentId points at the manager. BRA-111: the row
-  // id is returned so the manager loop's tool calls are recorded against it
-  // (govContext.runStepId), exactly like a sequential step's.
-  const row = await prisma.runStep.create({
+  // stepIndex 0 by convention, agentId points at the manager.
+  await prisma.runStep.create({
     data: {
       runId: opts.runId,
       agentId: opts.managerId,
@@ -129,7 +127,6 @@ export async function recordManagerDispatch(opts: {
       input: { workerIds: opts.workerIds } as any,
     },
   });
-  return row?.id;
 }
 
 /**

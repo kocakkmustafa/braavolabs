@@ -12,14 +12,13 @@ vi.mock("../../../lib/db", () => ({
     agent: { findUnique: (...a: unknown[]) => m.agentFindUnique(...a) },
     run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
     runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
-    activityLog: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
-  toolCall: { findMany: vi.fn().mockResolvedValue([]) },
+    activityLog: { create: vi.fn() },
   },
 }));
 vi.mock("../../run/write-lifecycle", () => ({ writeLifecycle: (...a: unknown[]) => m.writeLifecycle(...a) }));
 vi.mock("../../run/heartbeat", () => ({ beatRun: vi.fn() }));
 vi.mock("../hierarchical", () => ({
-  buildManagerContext: () => "ctx", loadWorkers: async () => [], recordManagerDispatch: async () => "mgr-step-1",
+  buildManagerContext: () => "ctx", loadWorkers: async () => [], recordManagerDispatch: async () => {},
   resolveWorker: async () => null, trackDelegation: () => {}, clearDelegationCounter: () => {},
 }));
 
