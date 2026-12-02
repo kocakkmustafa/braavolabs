@@ -84,6 +84,12 @@ name: Ops Read-Only Server Probe
 #                 Whole numbers (PSI: a decimal) or unavailable; no container name, id or
 #                 path is ever printed. Event counters such as docker "start" events are
 #                 NOT used (unreliable).
+#                 BRA-208 adds disk/image numbers to the same mode: images_count,
+#                 images_total_mb, build_cache_mb (docker's own display units, decimal, so
+#                 approximate), dangling_images_count, root_and_docker_root_same_fs
+#                 (true|false|unavailable), free_root_mb, free_docker_root_mb. docker system
+#                 df / info / images only READ; nothing is pruned or removed; no image name,
+#                 tag, digest or path is printed.
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -400,16 +406,41 @@ jobs:
             echo "host_psi_mem_${kind}_avg60=$v"
           done
           echo "host_oom_kill_since_boot=$(num "$(awk '$1 == "oom_kill" {print $2}' /proc/vmstat 2>/dev/null | head -n 1)")"
+          # BRA-208: image and disk numbers. Read-only: docker system df / info / images only
+          # read; nothing is pruned or removed. Image names, tags, digests and the docker
+          # root path are never printed (the path only feeds stat and df on the server).
+          # Sizes come from docker's own display units (kB/MB/GB, decimal), so MB values are approximate.
+          # same_fs compares st_dev of / and of the docker root (followed through a symlink via "/.").
+          # On btrfs-style subvolumes the device numbers can differ although space is shared: read
+          # free_root_mb and free_docker_root_mb together with it. docker system df also sizes
+          # containers and volumes, so it can be slow on a big volume (30 s limit; then unavailable).
+          sizemb() { awk -v s="$1" 'BEGIN { if (length(s) !~ /^([1-9]|1[0-9]|20)$/ || s !~ /^[0-9]+(\.[0-9]+)?(B|kB|MB|GB|TB)$/) { print "unavailable"; exit } u = s; sub(/^[0-9.]+/, "", u); f = (u == "B") ? 0.000001 : (u == "kB") ? 0.001 : (u == "MB") ? 1 : (u == "GB") ? 1000 : 1000000; print int((s + 0) * f) }'; }
+          sdf="$(timeout 30 sudo -n docker system df --format '{{.Type}}|{{.TotalCount}}|{{.Size}}' 2>/dev/null)"
+          il="$(printf '%s\n' "$sdf" | grep '^Images|' | head -n 1)"; ic="${il#Images|}"; ic="${ic%%|*}"
+          echo "images_count=$(num "$ic")"
+          echo "images_total_mb=$(sizemb "${il##*|}")"
+          bl="$(printf '%s\n' "$sdf" | grep '^Build Cache|' | head -n 1)"
+          echo "build_cache_mb=$(sizemb "${bl##*|}")"
+          dq="$(timeout 30 sudo -n docker images -f dangling=true -q 2>/dev/null)"; drc=$?
+          if [ "$drc" -eq 0 ]; then echo "dangling_images_count=$(num "$(printf '%s\n' "$dq" | grep -c . || true)")"; else echo "dangling_images_count=unavailable"; fi
+          droot="$(timeout 20 sudo -n docker info --format '{{.DockerRootDir}}' 2>/dev/null)"
+          case "$droot" in *[!A-Za-z0-9._/-]*) droot="" ;; /*) ;; *) droot="" ;; esac
+          if [ "${#droot}" -gt 200 ]; then droot=""; fi
+          r_dev="$(stat -c %d / 2>/dev/null)"; d_dev=""; if [ -n "$droot" ]; then d_dev="$(stat -c %d "$droot/." 2>/dev/null)"; fi
+          case "$r_dev$d_dev" in ""|*[!0-9]*) echo "root_and_docker_root_same_fs=unavailable" ;; *) if [ -z "$r_dev" ] || [ -z "$d_dev" ]; then echo "root_and_docker_root_same_fs=unavailable"; elif [ "$r_dev" = "$d_dev" ]; then echo "root_and_docker_root_same_fs=true"; else echo "root_and_docker_root_same_fs=false"; fi ;; esac
+          echo "free_root_mb=$(num "$(df -Pm / 2>/dev/null | awk 'NR == 2 {print $4}')")"
+          if [ -n "$droot" ]; then echo "free_docker_root_mb=$(num "$(df -Pm "$droot" 2>/dev/null | awk 'NR == 2 {print $4}')")"; else echo "free_docker_root_mb=unavailable"; fi
           REMOTE_MEMPEAKS
             labels="cgroup_mode"
             for role in postgres api redis ui backup; do
               labels="$labels ${role}_mem_current_mib ${role}_mem_peak_mib ${role}_mem_limit_mib ${role}_oom_kill_count ${role}_swap_current_mib ${role}_started_hours_ago"
             done
-            labels="$labels host_mem_available_mib host_swap_used_mib host_psi_mem_some_avg60 host_psi_mem_full_avg60 host_oom_kill_since_boot"
+            labels="$labels host_mem_available_mib host_swap_used_mib host_psi_mem_some_avg60 host_psi_mem_full_avg60 host_oom_kill_since_boot images_count images_total_mb dangling_images_count build_cache_mb root_and_docker_root_same_fs free_root_mb free_docker_root_mb"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 cgroup_mode) value_re='(v2|other)' ;;
+                root_and_docker_root_same_fs) value_re='(true|false|unavailable)' ;;
                 host_psi_mem_*) value_re='([0-9]+\.[0-9]+|unavailable)' ;;
                 *) value_re='([0-9]+|unavailable)' ;;
               esac
