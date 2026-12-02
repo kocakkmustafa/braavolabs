@@ -379,7 +379,7 @@ test("a dropped SSH session cannot kill the script before its cleanup (SIGPIPE i
   const created = script.indexOf("\nCREATED=1 ", create);
   assert.ok(create > 0 && created > create, "CREATED=1 comes after the CREATE DATABASE call");
   assert.ok(script.indexOf("watchdog \"$root\"") > created, "the watchdog starts after the throw-away database exists");
-  assert.match(script, /watchdog "\$root" <\/dev\/null >\/dev\/null 2>&1 9>&- &/);
+  assert.match(script, /watchdog "\$root" <\/dev\/null >\/dev\/null 2>&1 9>&- 3>&- &/);
 });
 
 test("run as production runs it (script text on stdin, `bash -s`): no child eats the rest of the script, same result", () => {
@@ -399,12 +399,12 @@ test("watchdog: blind (every reading unreadable) for six turns in a row counts a
 
 test("watchdog lifetime: the cleanup kills it, it holds no lock descriptor and stops when the main script is gone", () => {
   assert.match(script, /\[\[ -n "\$wd_pid" \]\] && kill "\$wd_pid"/);
-  assert.match(script, /watchdog "\$root" <\/dev\/null >\/dev\/null 2>&1 9>&- &/);
+  assert.match(script, /watchdog "\$root" <\/dev\/null >\/dev\/null 2>&1 9>&- 3>&- &/);
   assert.match(script, /kill -0 "\$MAIN_PID" 2>\/dev\/null \|\| exit 0/);
   const killAt = script.indexOf('[[ -n "$wd_pid" ]] && kill');
   const nextDrop = script.indexOf("drop_drill_db || true", killAt);
   assert.ok(killAt > 0 && nextDrop > killAt && nextDrop - killAt < 600, "cleanup stops the watchdog right before it drops anything itself");
-  assert.match(script, /dk\(\) \{ sudo -n docker "\$@" 2>\/dev\/null <\/dev\/null; \}/, "no child reads the script's stdin");
+  assert.match(script, /dk\(\) \{ sudo -n docker "\$@" 2>\/dev\/null <\/dev\/null 3>&-; \}/, "no child reads the script's stdin");
 });
 
 test("check mode (the default): every precondition runs, nothing is created, result PRECHECK-PASS", () => {

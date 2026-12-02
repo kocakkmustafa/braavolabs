@@ -39,6 +39,10 @@ umask 077
 trap '' PIPE
 readonly MAIN_PID=$$
 export PGDATABASE=
+# Result lines go to fd 3, a copy of the original stdout. bash runs the HUP/INT/TERM trap while the interrupted
+# foreground command (the restore, `>/dev/null`) still has its redirection in force: the cleanup would then drop
+# the throw-away database but print its evidence ("temp db dropped", "result") into /dev/null.
+exec 3>&1
 
 readonly DRILL_DB="aicos_restore_probe"
 readonly LIVE_DB="aicos_prod"
@@ -60,6 +64,10 @@ readonly DISK_FACTOR=3
 readonly MAX_DUMP_AGE_H=36
 readonly RESTORE_TIMEOUT_S=1200
 readonly LOCK_FILE="${HOME:-/tmp}/.aicos-restore-drill.lock"
+# The watchdog creates this file BEFORE it drops the database. The main script reads it instead of the
+# watchdog's exit status: the drop ends the restoring session, the main script then kills the watchdog,
+# which can still be finishing the drop (exit 143 instead of 80) and would hide that it tripped.
+readonly WD_FLAG="${HOME:-/tmp}/.aicos-restore-drill.tripped"
 readonly SELECTED_TABLES="tenants users runs approvals"
 
 CREATED=0
@@ -72,11 +80,11 @@ emit() {
   local label_re='^[a-z0-9][a-z0-9 <>=()-]{1,46}$' value_re='^[A-Za-z0-9._-]{1,40}$'
   [[ "$label" =~ $label_re ]] || label="invalid label"
   [[ "$value" =~ $value_re ]] || value="invalid"
-  printf '%s: %s\n' "$label" "$value"
+  printf '%s: %s\n' "$label" "$value" >&3
 }
 
 # stdin is /dev/null: this script itself arrives on stdin (`bash -s`), no child may eat the rest of it.
-dk() { sudo -n docker "$@" 2>/dev/null </dev/null; }
+dk() { sudo -n docker "$@" 2>/dev/null </dev/null 3>&-; }
 
 # Read-only query. $1 = database (allowlisted), $2 = SQL. The live database gets a read-only session.
 pgq() {
@@ -136,6 +144,7 @@ watchdog() {
       || { [[ "$mem" =~ ^[0-9]+$ ]] && (( mem < WD_MIN_FREE_MEM_MB )); } \
       || { [[ "$disk" =~ ^[0-9]+$ ]] && (( disk < WD_MIN_FREE_DISK_MB )); } \
       || { [[ "$pct" =~ ^[0-9]+$ ]] && (( pct >= WD_MAX_PG_MEM_PCT )); }; then
+      : > "$WD_FLAG" 2>/dev/null || true
       drop_drill_db || true
       exit 80
     fi
@@ -267,7 +276,8 @@ create_drill_db || { emit "restore ok" "no"; finish "FAIL"; exit 20; }
 CREATED=1   # from here on the trap drops the throw-away database
 alter_drill_db || { emit "restore ok" "no"; finish "FAIL"; exit 20; }
 
-watchdog "$root" </dev/null >/dev/null 2>&1 9>&- &   # no inherited pipe: a lingering sleep must not hold the SSH channel open
+rm -f "$WD_FLAG" 2>/dev/null || true   # a flag left by an earlier killed run must not count
+watchdog "$root" </dev/null >/dev/null 2>&1 9>&- 3>&- &   # no inherited pipe: a lingering sleep must not hold the SSH channel open
 wd_pid=$!
 start_s="$(date -u +%s)"
 # HNSW statement filter: anchored to the start of a line and to the exact CREATE INDEX ... USING hnsw
@@ -277,7 +287,8 @@ if dk exec -e PGDATABASE= -e "DUMP=$dump" "$BACKUP_CT" timeout "$RESTORE_TIMEOUT
   >/dev/null; then restore_ok=yes; else restore_ok=no; fi
 kill "$wd_pid" 2>/dev/null || true
 wait "$wd_pid" 2>/dev/null; wd_rc=$?
-if [[ "$wd_rc" == 80 ]]; then wd_tripped=yes; restore_ok=no; else wd_tripped=no; fi
+if [[ "$wd_rc" == 80 || -e "$WD_FLAG" ]]; then wd_tripped=yes; restore_ok=no; else wd_tripped=no; fi
+rm -f "$WD_FLAG" 2>/dev/null || true
 end_s="$(date -u +%s)"
 emit "restore seconds" "$(( end_s - start_s ))"
 emit "restore ok" "$restore_ok"
