@@ -99,6 +99,48 @@ name: Ops Read-Only Server Probe
 #                 (true|false|unavailable), free_root_mb, free_docker_root_mb. docker system
 #                 df / info / images only READ; nothing is pruned or removed; no image name,
 #                 tag, digest or path is printed.
+#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, seven separate read-only psql calls. Every value
+#                 is one of five buckets, converted on the server (no exact count ever reaches the runner): 0 | 1-4 | 5-19 |
+#                 20-99 | 100+ (0 is its own bucket: the question is "is there any"), or unavailable. Nothing from this
+#                 mode is written to the job summary (the run log only). No e-mail, domain, name, id, slug, URL or tool name is ever printed. census_utc_date is the
+#                 UTC day of the read; month 0 is the current UTC month. Labels:
+#                   users_total, users_created_month_0 .. users_created_month_11, users_created_older_than_12_months
+#                                            users by users.created_at month (UTC); the 13 buckets add up to users_total.
+#                                            users_created_older_than_12_months is the "older than 11 months" bucket: everything
+#                                            created before the start of month 11 (the label name is kept as ordered)
+#                   users_email_example_invalid | _yulalab_com | _apple_private_relay | _other
+#                                            e-mail domain class by the part after the last @, lowercased: exactly
+#                                            example.invalid, yulalab.com, privaterelay.appleid.com, everything else
+#                   users_active_7d / _30d   users with ANY activity_log row as actor (login writes auth.login) or a device
+#                                            last_seen_at in the window. A lower bound: a silent token refresh writes nothing.
+#                   tenants_total, tenants_with_run
+#                                            tenants with at least one run (tenant > company > pipeline > run)
+#                   tenants_with_store_subscription, users_in_tenants_with_store_subscription
+#                                            mobile_subscriptions is per TENANT (no user column): tenants with at least one
+#                                            record, and the users of those tenants (a record of any status counts)
+#                   external_connections_total, external_connections_http
+#                                            automation connections (BRA-093) and those whose base_url starts with http://
+#                   approvals_total, approvals_created_last_30d, approvals_approved
+#                                            approval rows (all), rows created in the last 30 days (UTC), rows with status APPROVED
+#                   approvals_pending_expired_total | _run_waiting | _run_other, runs_waiting_approval_total
+#                                            approvals still PENDING whose expires_at is in the past (UTC; no expiry = never
+#                                            expired), split by the status of the run they belong to (WAITING_APPROVAL or any
+#                                            other status), and all runs whose status is WAITING_APPROVAL
+#                   templates_published_total | _unregistered_tool | _connector_tool | templates_unpublished_unregistered_tool |
+#                   agent_versions_total | _unregistered_tool | _connector_tool
+#                                            #355: stored tool lists the BRA-217 tool policy (agent/tool-policy.ts) would refuse.
+#                                            Published = PUBLIC and approved (the catalog). "Unregistered" = what
+#                                            guardAgentTools/evaluateAgentTools refuses as shape or unknown for a list
+#                                            written with previous = []: a list that is not an array (an absent key counts
+#                                            as empty; a JSON null counts as empty in a template, a.tools ?? [], but is refused
+#                                            in an agent version: rollback guards snapshot.tools unless it is undefined), more than MAX_TOOLS_PER_AGENT (200) entries, an entry that is not a
+#                                            string, a name outside [a-z0-9_]{1,64} (or an mcp_ name outside the connector
+#                                            pattern), or a well-formed name that is not registered (registry.ts names + the
+#                                            lazy `delegate`; the name list in the SQL is tied to the code by a test). Role and
+#                                            plan refusals (elevated/paid tiers) are NOT counted. _connector_tool = lists with
+#                                            at least one mcp_* name (valid only for a tenant owning that connector, so it
+#                                            cannot be judged here). Templates are read from snapshot.agents[].tools, agent
+#                                            versions from snapshot.tools; each count is of templates / versions, never names.
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -115,6 +157,7 @@ on:
           - rls-readout
           - backup-health
           - mem-peaks
+          - census
 
 concurrency:
   group: ops-readonly-probe
@@ -154,7 +197,7 @@ jobs:
           raw_out="$RUNNER_TEMP/probe-raw.txt"
           trap 'rm -f -- "$identity_file" "$known_hosts_file" "$probe_out" "$raw_out"' EXIT
           trap 'exit 66' HUP INT TERM
-          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory || "$PROBE_MODE" == rls-readout || "$PROBE_MODE" == backup-health || "$PROBE_MODE" == mem-peaks ]]
+          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory || "$PROBE_MODE" == rls-readout || "$PROBE_MODE" == backup-health || "$PROBE_MODE" == mem-peaks || "$PROBE_MODE" == census ]]
           printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
           printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
           chmod 0600 "$identity_file" "$known_hosts_file"
@@ -398,6 +441,171 @@ jobs:
                 echo "migration_rows_rolled_back_name=unavailable" >> "$probe_out"
               fi
             fi
+            cat "$probe_out"
+          elif [[ "$PROBE_MODE" == census ]]; then
+            # census (BRA-244): fixed-label COUNTS of the user base, approvals and the stored tool lists, for the v0.2.9
+            # label prerequisite. Read only: seven separate psql calls (READ ONLY transaction, UTC, 20 s statement
+            # limit), each group on its own so a timeout in one keeps the rest. Raw output goes ONLY to a private
+            # temp file; a fixed-label filter prints the result. Every value is a bucket (0, 1-4, 5-19, 20-99, 100+):
+            # the SQL converts it on the server and the filter below accepts nothing else, so no exact count can reach the log.
+            # No e-mail, domain, name, id, slug or URL is ever selected for output (only counted).
+            ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_CENSUS' > "$raw_out"
+          set +x; set -u
+          pick() { sudo -n docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E -i "(^|[-_])$1([-_][0-9]+)?\$"; }
+          echo "census_utc_date=$(date -u +%F)"
+          pg="$(pick postgres)"; pg_n="$(printf '%s\n' "$pg" | grep -c . || true)"
+          if [ "$pg_n" -eq 1 ]; then
+            # One psql call per group: a timeout or error in one group cannot hide the others. Every call is a READ ONLY
+            # transaction (session default read-only too), UTC, 20 s statement limit. Every printed value goes through the
+            # same bucket conversion: 0 | 1-4 | 5-19 | 20-99 | 100+.
+            pgq() { timeout -k 10 90 sudo -n docker exec -i -e PGOPTIONS='-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=20000 -c idle_in_transaction_session_timeout=20000' "$pg" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>/dev/null; }
+            # (1) users by registration month (month_0 = current UTC month) and (2) e-mail domain class
+            pgq <<'SQLC1'
+          begin read only;
+          with u as (
+            select created_at as c, lower(coalesce(substring(email from '@([^@]*)$'), '')) as d from public.users
+          ), m as (
+            select date_trunc('month', now() at time zone 'utc') as m0
+          )
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'users_total' as k, count(*) as n from u
+            union all
+            select 'users_created_month_' || g.i, (select count(*) from u, m where u.c >= m.m0 - make_interval(months => g.i) and (g.i = 0 or u.c < m.m0 - make_interval(months => g.i - 1)))
+              from generate_series(0, 11) as g(i)
+            union all select 'users_created_older_than_12_months', count(*) from u, m where u.c < m.m0 - interval '11 months'
+            union all select 'users_email_example_invalid', count(*) from u where d = 'example.invalid'
+            union all select 'users_email_yulalab_com', count(*) from u where d = 'yulalab.com'
+            union all select 'users_email_apple_private_relay', count(*) from u where d = 'privaterelay.appleid.com'
+            union all select 'users_email_other', count(*) from u where d not in ('example.invalid', 'yulalab.com', 'privaterelay.appleid.com')
+          ) as r;
+          commit;
+          SQLC1
+            # (3) users with a login or any activity in the last 7 / 30 days: activity_log actor (login writes auth.login) or a device last seen.
+            # A lower bound: a silent token refresh writes nothing.
+            pgq <<'SQLC2'
+          begin read only;
+          with w as (
+            select now() at time zone 'utc' as t
+          ), seen as (
+            -- the 30 day window is read ONCE per table and reduced to the latest time per id (no per-user probe of the big
+            -- activity_log); the two windows then count from this short list: one row per id with its latest time.
+            select id, max(ts) as ts from (
+              select a.actor as id, max(a.created_at) as ts from public.activity_log a, w where a.created_at >= w.t - interval '30 days' group by a.actor
+              union all
+              select v.user_id, max(v.last_seen_at) from public.devices v, w where v.last_seen_at >= w.t - interval '30 days' group by v.user_id
+            ) x group by id
+          )
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'users_active_7d' as k, count(*) as n from public.users u join seen s on s.id = u.id, w where s.ts >= w.t - interval '7 days'
+            union all select 'users_active_30d', count(*) from public.users u join seen s on s.id = u.id
+          ) as r;
+          commit;
+          SQLC2
+            # (4) tenants with at least one run, (5) store-subscription records (the table is per tenant: users are counted through their tenant)
+            pgq <<'SQLC3'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'tenants_total' as k, count(*) as n from public.tenants
+            union all select 'tenants_with_run', count(*) from public.tenants t
+              where exists (select 1 from public.companies c join public.pipelines p on p.company_id = c.id join public.runs r on r.pipeline_id = p.id where c.tenant_id = t.id)
+            union all select 'tenants_with_store_subscription', count(distinct s.tenant_id) from public.mobile_subscriptions s
+            union all select 'users_in_tenants_with_store_subscription', count(*) from public.users u where u.tenant_id in (select s.tenant_id from public.mobile_subscriptions s)
+          ) as r;
+          commit;
+          SQLC3
+            # (6) automation connections (BRA-093) registered with plain http://
+            pgq <<'SQLC4'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'external_connections_total' as k, count(*) as n from public.external_connections
+            union all select 'external_connections_http', count(*) from public.external_connections where lower(btrim(base_url)) like 'http://%'
+          ) as r;
+          commit;
+          SQLC4
+            # (7) #355 tool lists, read after the BRA-217 tool policy (agent/tool-policy.ts), see the header of this file
+            pgq <<'SQLC5'
+          begin read only;
+          with reg as (select array['ad_spend', 'analyze_trends', 'ask_user', 'compare_performance', 'consolidate_memories', 'content_generate', 'content_generate_image_prompt', 'create_draft', 'create_pull_request', 'crm_create_contact', 'crm_create_deal', 'crm_search_contacts', 'crm_update_contact', 'crm_update_deal_stage', 'delegate', 'email_send', 'email_send_sequence', 'external_control', 'fetch_metrics', 'generate_brand_voice', 'generate_content_strategy', 'generate_icp', 'generate_image', 'generate_outreach_pitch', 'generate_post', 'generate_report', 'generate_video', 'get_github_branch_status', 'get_github_pr_status', 'knowledge_base_search', 'make_outbound_call', 'proposal_generate', 'recall_memory', 'schedule_content', 'social_create_post', 'social_get_analytics', 'store_memory', 'text_to_speech', 'web_research_deep', 'web_search']::text[] as n),
+          src as (
+            select 'tpl' as s, t.id::text as k, (t.visibility::text = 'PUBLIC' and t.is_approved) as pub, a -> 'tools' as x
+            from public.company_templates t
+            cross join lateral jsonb_array_elements(case when jsonb_typeof(t.snapshot -> 'agents') = 'array' then t.snapshot -> 'agents' else '[]'::jsonb end) a
+            union all
+            select 'ver', v.id::text, false, v.snapshot -> 'tools' from public.agent_versions v
+          ),
+          cls as (
+            select s, k, pub,
+              case when x is null then false
+                   when jsonb_typeof(x) = 'null' then s = 'ver'
+                   when jsonb_typeof(x) <> 'array' then true
+                   when jsonb_array_length(x) > 200 then true
+                   else exists (select 1 from jsonb_array_elements(x) e, reg where jsonb_typeof(e) <> 'string'
+                     or ((e #>> '{}') ~ '^mcp_' and (e #>> '{}') !~ '^mcp_[A-Za-z0-9_.-]{1,143}$')
+                     or ((e #>> '{}') !~ '^mcp_' and ((e #>> '{}') !~ '^[a-z0-9_]{1,64}$' or not ((e #>> '{}') = any (reg.n))))) end as bad,
+              case when jsonb_typeof(x) = 'array' then exists (select 1 from jsonb_array_elements(x) e where jsonb_typeof(e) = 'string' and (e #>> '{}') ~ '^mcp_[A-Za-z0-9_.-]{1,143}$') else false end as conn
+            from src
+          ),
+          agg as (
+            select (select count(*) from public.company_templates where visibility::text = 'PUBLIC' and is_approved) as tp_total,
+              count(distinct k) filter (where s = 'tpl' and pub and bad) as tp_bad,
+              count(distinct k) filter (where s = 'tpl' and pub and conn) as tp_conn,
+              count(distinct k) filter (where s = 'tpl' and not pub and bad) as tu_bad,
+              (select count(*) from public.agent_versions) as av_total,
+              count(distinct k) filter (where s = 'ver' and bad) as av_bad,
+              count(distinct k) filter (where s = 'ver' and conn) as av_conn
+            from cls
+          )
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from agg, lateral (values
+            ('templates_published_total', tp_total),
+            ('templates_published_unregistered_tool', tp_bad),
+            ('templates_published_connector_tool', tp_conn),
+            ('templates_unpublished_unregistered_tool', tu_bad),
+            ('agent_versions_total', av_total),
+            ('agent_versions_unregistered_tool', av_bad),
+            ('agent_versions_connector_tool', av_conn)) as v(k, n);
+          commit;
+          SQLC5
+            # (8) approval rows (Orchestration add-on): all rows, rows created in the last 30 days (UTC), rows with status APPROVED
+            pgq <<'SQLC6'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'approvals_total' as k, count(*) as n from public.approvals
+            union all select 'approvals_created_last_30d', count(*) from public.approvals where created_at >= (now() at time zone 'utc') - interval '30 days'
+            union all select 'approvals_approved', count(*) from public.approvals where status::text = 'APPROVED'
+          ) as r;
+          commit;
+          SQLC6
+            # (9) expired approvals still PENDING (expires_at in the past, UTC), split by the status of the run they belong to, and runs waiting for approval
+            pgq <<'SQLC7'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'approvals_pending_expired_total' as k, count(*) as n from public.approvals a where a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc')
+            union all select 'approvals_pending_expired_run_waiting', count(*) from public.approvals a join public.runs x on x.id = a.run_id where a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc') and x.status::text = 'WAITING_APPROVAL'
+            union all select 'approvals_pending_expired_run_other', count(*) from public.approvals a join public.runs x on x.id = a.run_id where a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc') and x.status::text <> 'WAITING_APPROVAL'
+            union all select 'runs_waiting_approval_total', count(*) from public.runs x where x.status::text = 'WAITING_APPROVAL'
+          ) as r;
+          commit;
+          SQLC7
+          fi
+          true
+          REMOTE_CENSUS
+            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved approvals_pending_expired_total approvals_pending_expired_run_waiting approvals_pending_expired_run_other runs_waiting_approval_total"
+            : > "$probe_out"
+            for label in $labels; do
+              case "$label" in
+                census_utc_date) value_re='([0-9]{4}-[0-9]{2}-[0-9]{2})' ;;
+                *) value_re='(0|1-4|5-19|20-99|100\+|unavailable)' ;;
+              esac
+              line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
+              if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
+            done
             cat "$probe_out"
           elif [[ "$PROBE_MODE" == mem-peaks ]]; then
             # mem-peaks (BRA-183): per-service memory peaks from the host's cgroup v2
@@ -655,9 +863,12 @@ jobs:
             done
             cat "$probe_out"
           fi
-          {
-            echo "### Read-only probe (mode: $PROBE_MODE)"
-            echo '```'
-            cat "$probe_out"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          # census (BRA-244): the buckets go to the run log only, never to the job summary (Orchestration order).
+          if [[ "$PROBE_MODE" != census ]]; then
+            {
+              echo "### Read-only probe (mode: $PROBE_MODE)"
+              echo '```'
+              cat "$probe_out"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

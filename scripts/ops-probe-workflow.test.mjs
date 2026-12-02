@@ -147,8 +147,9 @@ test("workflow header describes the real behaviour (memory prints container name
 
 test("probe workflow stays read-only: no write/restart/deploy commands, set +x, main only, dispatch only", () => {
   assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|compose|pull|prune)|systemctl|reboot|shutdown|rm -rf|kill /);
-  // docker exec appears exactly three times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t) and its read-only psql.
-  assert.equal((workflow.match(/docker exec/g) ?? []).length, 3);
+  // docker exec appears exactly four times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t) and its read-only psql,
+  // and BRA-244 census (one read-only psql entry point, pgq, used by its six groups).
+  assert.equal((workflow.match(/docker exec/g) ?? []).length, 4);
   assert.match(workflow, /docker exec -i \\\n\s+-e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000[^']*' \\\n\s+"\$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null <<'SQL'/);
   assert.doesNotMatch(workflow, /printenv/);
   assert.match(workflow, /set \+x/);
@@ -1271,4 +1272,185 @@ test("mem-peaks filter: always the fixed labels in order; unknown or malformed l
   const inj = runMemFilter("cgroup_mode=v2\nredis_mem_current_mib=5\nredis_mem_current_mib=6;id\nhost_mem_available_mib=\nhost_mem_available_mib=1e3\n");
   assert.match(inj, /^redis_mem_current_mib=5$/m);
   assert.match(inj, /^host_mem_available_mib=unavailable$/m);
+});
+
+
+// ---- BRA-244 census mode: fixed labels, every value one of five buckets (0 | 1-4 | 5-19 | 20-99 | 100+), converted on the server ----
+const censusScript = () => workflow.match(/<<'REMOTE_CENSUS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_CENSUS\n/)[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+const censusBlocks = () => [...censusScript().matchAll(/pgq <<'(SQLC\d)'\n([\s\S]*?)\n\1\n/g)].map((m) => ({ tag: m[1], sql: m[2] }));
+const censusFilterText = () => workflow.match(/( {12}labels="census_utc_date[\s\S]*?)\n {12}cat "\$probe_out"/)[1];
+const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total"];
+const CENSUS_BUCKETS = ["0", "1-4", "5-19", "20-99", "100+"];
+const CENSUS_MASK = "case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end";
+function runCensusFilter(raw) {
+  const dir = mkdtempSync(join(tmpdir(), "census-filter-"));
+  try {
+    writeFileSync(join(dir, "raw.txt"), raw);
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\nraw_out=raw.txt\nprobe_out=out.txt\n${censusFilterText()}\ncat out.txt`], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("census is a dispatch option and a validated mode, has its own remote script, and its heredoc terminator sits at column 0", () => {
+  assert.match(workflow, /- census\n/);
+  assert.match(workflow, /"\$PROBE_MODE" == census( \|\| "\$PROBE_MODE" == [a-z-]+)* \]\]/);
+  assert.match(workflow, /elif \[\[ "\$PROBE_MODE" == census \]\]; then/);
+  assert.match(workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n"), /^REMOTE_CENSUS$/m);
+  assert.ok(remoteScripts(workflow).some((s) => s.tag === "REMOTE_CENSUS"), "covered by the bash -n guard above");
+  // The other modes keep their own labels: the census labels exist nowhere else.
+  const others = workflow.split("\n").filter((l) => /^ +labels="/.test(l) && !l.includes('labels="census_utc_date'));
+  assert.ok(others.length >= 2, "the other modes' label lists were found");
+  for (const line of others) for (const l of CENSUS_LABELS) assert.ok(!line.split(/[ "=]/).includes(l), `${l} leaked into another mode's label list`);
+});
+
+test("census: seven separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
+  const script = censusScript();
+  const blocks = censusBlocks();
+  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7"]);
+  const fn = script.match(/pgq\(\) \{ (.*) \}\n/)[1];
+  assert.match(fn, /-e PGOPTIONS='-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=20000 -c idle_in_transaction_session_timeout=20000'/);
+  assert.match(fn, /psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null/);
+  assert.equal((script.match(/docker exec/g) || []).length, 1, "the one psql entry point");
+  assert.equal((script.match(/\bpgq\b/g) || []).length, 1 + blocks.length);
+  for (const b of blocks) {
+    assert.ok(b.sql.startsWith("begin read only;\n") && b.sql.endsWith("\ncommit;"), b.tag);
+    assert.doesNotMatch(b.sql, /\b(insert|update|delete|drop|create|alter|truncate|copy|grant|lock|vacuum|set|do|call|execute)\b/i, b.tag);
+  }
+  // Exactly one postgres container, else nothing is read.
+  assert.match(script, /if \[ "\$pg_n" -eq 1 \]; then/);
+  // The script must exit 0 even when its LAST group fails (else ssh fails and set -e hides the finished groups): a final `true`.
+  assert.ok(script.trimEnd().endsWith("\nfi\ntrue"),"the census script ends with `fi` then `true`");
+  // The activity groups read each big table once (no per-user probe of activity_log).
+  assert.doesNotMatch(blocks[1].sql, /u\.id in \(select/);
+});
+
+test("census: every printed value goes through the same five-bucket conversion on the server; nothing but 'k || = || bucket of n' is ever selected for output", () => {
+  const blocks = censusBlocks();
+  const mask = `select k || '=' || ${CENSUS_MASK}\n`;
+  for (const b of blocks) {
+    assert.equal((b.sql.match(/\|\| '=' \|\|/g) || []).length, 1, `${b.tag}: one output expression`);
+    assert.equal((b.sql.match(/case when n = 0 then '0'/g) || []).length, 1, `${b.tag}: one bucket conversion`);
+    assert.equal((b.sql.match(/n::text/g) || []).length, 0, `${b.tag}: no exact count is ever cast to text`);
+    assert.ok(b.sql.includes(mask), `${b.tag}: the mask is the output statement`);
+    // no raw 'label=' literal bypasses the mask, no aggregate that could carry text out
+    assert.doesNotMatch(b.sql, /'[a-z_0-9]+=' *\|\|/, b.tag);
+    assert.doesNotMatch(b.sql, /string_agg|array_agg|json_agg|jsonb_agg|row_to_json|\bslug\b|\bname\b|\blimit\b|\bid::text\b.*\|\| '='/i, b.tag);
+  }
+  assert.equal(blocks.length, (censusScript().match(/\bpgq <</g) || []).length);
+});
+
+test("census: the labels the SQL prints are exactly the labels the filter loops over, in the order of the shipped list", () => {
+  const sqlLabels = [];
+  for (const b of censusBlocks()) {
+    // literal labels (`'name' as k`, `union all select 'name'`, `('name', n)`), plus the two generated families
+    for (const m of b.sql.matchAll(/(?:select '([a-z_0-9]+)'(?: as k)?|\('([a-z_0-9]+)', [a-z_]+\))/g)) sqlLabels.push(m[1] ?? m[2]);
+    if (b.sql.includes("'users_created_month_' || g.i") && b.sql.includes("generate_series(0, 11)")) {
+      const at = sqlLabels.indexOf("users_total");
+      sqlLabels.splice(at + 1, 0, ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`));
+    }
+  }
+  const filterLabels = censusFilterText().match(/labels="([^"]*)"/)[1].split(" ");
+  assert.deepEqual(filterLabels, CENSUS_LABELS);
+  assert.equal(new Set(filterLabels).size, filterLabels.length, "no duplicate label");
+  // census_utc_date comes from `date -u`, everything else from SQL: same set, same order of groups
+  // (`'tpl'` / `'ver'` are row-kind tags inside the tool-list CTE and `'users_created_month_' ||` / `'users_active_' ||` are prefixes of the generated families: not labels)
+  const printedLabels = sqlLabels.filter((l) => !["tpl", "ver"].includes(l) && !l.endsWith("_"));
+  assert.deepEqual(printedLabels.sort(), filterLabels.filter((l) => l !== "census_utc_date").sort());
+  assert.match(censusScript(), /echo "census_utc_date=\$\(date -u \+%F\)"/);
+  // labels hold no personal wording
+  for (const l of filterLabels) assert.match(l, /^[a-z0-9_]+$/);
+});
+
+test("census filter: only the five bucket tokens (0, 1-4, 5-19, 20-99, 100+) or unavailable pass; every exact count (1..4, 5, 6, 19, 20, 99, 100, 1000), the old <5 text, padded, signed, decimal and trailing text never do", () => {
+  const good = CENSUS_LABELS.filter((l) => l !== "census_utc_date");
+  // one filter run per value: every label carries the same value in one raw file
+  const all = (v) => Object.fromEntries(runCensusFilter(good.map((l) => `${l}=${v}\n`).join("")).split("\n").filter(Boolean).map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)]));
+  for (const v of [...CENSUS_BUCKETS, "unavailable"]) {
+    const r = all(v);
+    for (const l of good) assert.equal(r[l], v, `${l}=${v}`);
+  }
+  // NEGATIVE: a whole number never gets through (except 0, which IS the 0 bucket), nor the old masked text
+  for (const v of ["1", "2", "3", "4", "5", "6", "9", "10", "12", "19", "20", "21", "50", "99", "100", "101", "1000", "123456", "<5", "00", "01", "04", "05", "007", "-1", "-5", "5.0", "4.9", "1-5", "1-3", "5-20", "5-9", "20-100", "19-99", "0-4", "100", "100+1", "1000+", "99+", "+100", "100 +", "<4", "<6", "<05", "< 5", "<5 ", "5 ", " 5", "0 ", " 0", "<5;ls", "5;id", "5-19;ls", "100+;id", "12 trailing", "yes", "no", "", "a@b.c", "some_tool_name", "http://x", "<", "Unavailable", "unavailable2"]) {
+    const r = all(v);
+    for (const l of good) assert.equal(r[l], "unavailable", `${l}=${JSON.stringify(v)}`);
+  }
+  // the date label takes only a plain date
+  assert.match(runCensusFilter("census_utc_date=2026-12-02\n"), /^census_utc_date=2026-12-02$/m);
+  for (const v of ["2026-12-02T10:00", "26-12-02", "2026-1-2", "5", "<5", "2026-12-02 x", "today"]) assert.match(runCensusFilter(`census_utc_date=${v}\n`), /^census_utc_date=unavailable$/m, v);
+});
+
+test("census filter: always every label once, in order; unknown labels, other modes' labels and the first-match rule hold", () => {
+  const raw = [
+    "evil_label=7", "aicos-postgres-1=9", "users_total=44", "users_total=20-99", "users_total=100+", "users_email_other=1-4", "users_active_7d=4",
+    "db_size_mb=900", "tenants_nonempty=yes", "templates_published_total=6;ls", "users_created_month_12=8", "census_utc_date=2026-12-02", "",
+  ].join("\n");
+  const out = runCensusFilter(raw);
+  const lines = out.split("\n").filter(Boolean);
+  assert.deepEqual(lines.map((l) => l.split("=")[0]), CENSUS_LABELS);
+  assert.match(out, /^users_total=20-99$/m); // 44 is no bucket, so it is skipped; the first well-formed line wins
+  assert.match(out, /^users_email_other=1-4$/m);
+  assert.match(out, /^users_active_7d=unavailable$/m); // a bare 4 is never passed
+  assert.match(out, /^templates_published_total=unavailable$/m);
+  assert.doesNotMatch(out, /evil|aicos|db_size|nonempty|month_12|;/);
+  const empty = runCensusFilter("").split("\n").filter(Boolean);
+  assert.deepEqual(empty.map((l) => l.split("=")[0]), CENSUS_LABELS);
+  assert.ok(empty.every((l) => l.endsWith("=unavailable")));
+});
+
+test("census: nothing of census is written to the job summary (the log only); every other mode still is", () => {
+  const writes = workflow.match(/>> "\$GITHUB_STEP_SUMMARY"/g) || [];
+  assert.equal(writes.length, 1, "one summary writer, shared by the modes");
+  const at = workflow.indexOf('>> "$GITHUB_STEP_SUMMARY"');
+  const guard = workflow.lastIndexOf('if [[ "$PROBE_MODE" != census ]]; then', at);
+  assert.ok(guard > 0, "the census guard sits before the summary write");
+  const block = workflow.slice(guard, at + '>> "$GITHUB_STEP_SUMMARY"'.length);
+  assert.match(block, /^if \[\[ "\$PROBE_MODE" != census \]\]; then\n\s+\{\n\s+echo "### Read-only probe \(mode: \$PROBE_MODE\)"\n[\s\S]*cat "\$probe_out"[\s\S]*\} >> "\$GITHUB_STEP_SUMMARY"$/);
+  assert.ok(workflow.slice(at, at + 80).includes("\n          fi"), "the guard is closed right after the summary write");
+  // no artifact upload and no other sink for the census output in this workflow
+  assert.doesNotMatch(workflow, /upload-artifact/);
+  const census = workflow.match(/elif \[\[ "\$PROBE_MODE" == census \]\]; then[\s\S]*?elif \[\[ "\$PROBE_MODE" == mem-peaks \]\]/)[0];
+  assert.doesNotMatch(census, /GITHUB_STEP_SUMMARY|GITHUB_OUTPUT|GITHUB_ENV|upload|\btee\b/);
+});
+
+test("census: the e-mail rule is the last @, lowercased, exact domains; the three classes are listed in the header exactly as coded", () => {
+  const sql = censusBlocks()[0].sql;
+  assert.match(sql, /lower\(coalesce\(substring\(email from '@\(\[\^@\]\*\)\$'\), ''\)\) as d/);
+  assert.match(sql, /where d = 'example\.invalid'/);
+  assert.match(sql, /where d = 'yulalab\.com'/);
+  assert.match(sql, /where d = 'privaterelay\.appleid\.com'/);
+  assert.match(sql, /where d not in \('example\.invalid', 'yulalab\.com', 'privaterelay\.appleid\.com'\)/);
+  const header = workflow.split("\n").filter((l) => l.startsWith("#")).join("\n");
+  for (const t of ["example.invalid", "yulalab.com", "privaterelay.appleid.com", "BRA-093", "mobile_subscriptions is per TENANT", "lower bound"]) assert.ok(header.includes(t), `header mentions ${t}`);
+});
+
+test("census #355: the SQL's registered-name list, name patterns and list limit equal the code (registry.ts, tool-policy-config.ts)", () => {
+  const sql = censusBlocks().find((b) => b.tag === "SQLC5").sql;
+  const registry = readFileSync(join(ROOT, "packages/api/src/modules/agent/registry.ts"), "utf8");
+  const config = readFileSync(join(ROOT, "packages/api/src/modules/agent/tool-policy-config.ts"), "utf8");
+  const heads = [...registry.matchAll(/^ {2}name: "([a-z0-9_]+)",$/gm)].map((m) => m[1]);
+  assert.ok(heads.length >= 30, `registry tools found: ${heads.length}`);
+  const lazy = config.match(/LAZY_REGISTERED_OPEN_TOOLS: readonly string\[\] = \[([^\]]*)\]/)[1].match(/"[a-z0-9_]+"/g).map((s) => s.slice(1, -1));
+  assert.ok(lazy.includes("delegate"));
+  const listed = sql.match(/with reg as \(select array\[([^\]]*)\]::text\[\] as n\)/)[1].match(/'[a-z0-9_]+'/g).map((s) => s.slice(1, -1));
+  assert.deepEqual([...listed].sort(), [...new Set([...heads, ...lazy])].sort());
+  assert.equal(new Set(listed).size, listed.length, "no duplicates");
+  assert.equal((registry.match(/registerZodTool\(\{|registerTool\(\{/g) || []).length >= heads.length, true);
+  const toolRe = config.match(/export const TOOL_NAME_PATTERN = \/(.+)\/;/)[1];
+  const connRe = config.match(/export const CONNECTOR_TOOL_NAME_PATTERN = \/(.+)\/;/)[1];
+  const max = Number(config.match(/export const MAX_TOOLS_PER_AGENT = (\d+);/)[1]);
+  assert.equal(toolRe, "^[a-z0-9_]{1,64}$");
+  assert.equal(connRe, "^mcp_[A-Za-z0-9_.-]{1,143}$");
+  assert.ok(sql.includes(`'${toolRe}'`), "SQL uses TOOL_NAME_PATTERN");
+  assert.ok(sql.includes(`'${connRe}'`), "SQL uses CONNECTOR_TOOL_NAME_PATTERN");
+  assert.ok(sql.includes(`jsonb_array_length(x) > ${max}`), "SQL uses MAX_TOOLS_PER_AGENT");
+  // Where the lists live: template install validates snapshot.agents[].tools, rollback restores snapshot.tools.
+  const svc = readFileSync(join(ROOT, "packages/api/src/modules/templates/templates.service.ts"), "utf8");
+  assert.match(svc, /for \(const a of snapshot\.agents\) \{\n\s+checkedTools\.push\(await guardAgentTools\(\{\n\s+tenantId, role: toolActor\.role, requested: a\.tools \?\? \[\], previous: \[\]/);
+  assert.ok(sql.includes("t.snapshot -> 'agents'") && sql.includes("a -> 'tools'") && sql.includes("v.snapshot -> 'tools'"));
+  // The catalog definition of "published" (templates.service.ts list query).
+  assert.match(svc, /visibility: "PUBLIC", isApproved: true/);
+  assert.ok(sql.includes("t.visibility::text = 'PUBLIC' and t.is_approved"));
 });
