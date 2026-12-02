@@ -17,7 +17,9 @@ set -euo pipefail
 # Environment:
 #   BRAAVOLABS_VERSION       release tag to install or update to (required for
 #                            fresh installs AND for updating a git checkout;
-#                            an existing non-git copy is used as it is)
+#                            an existing non-git copy is used as it is). It is
+#                            also written to .env as IMAGE_TAG so the api/ui
+#                            images match the checkout.
 #   BRAAVOLABS_INSTALL_DIR   target directory (default: $HOME/braavolabs)
 #   BRAAVOLABS_REPO          git URL to clone (default: the public repo)
 #
@@ -33,6 +35,7 @@ umask 077
 INSTALL_DIR="${BRAAVOLABS_INSTALL_DIR:-$HOME/braavolabs}"
 REPO_URL="${BRAAVOLABS_REPO:-https://github.com/kocakkmustafa/braavolabs.git}"
 VERSION="${BRAAVOLABS_VERSION:-}"
+PINNED=0   # 1 once the checkout is at the release tag (image tag follows it)
 
 if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Error: BRAAVOLABS_VERSION must be a release tag like v1.2.3 (got: $VERSION)."
@@ -79,6 +82,7 @@ if [ -d "$INSTALL_DIR/.git" ]; then
   # Real git failures (network, local changes, unknown tag) stop the install.
   git fetch --quiet origin "refs/tags/$VERSION:refs/tags/$VERSION"
   git checkout --quiet "refs/tags/$VERSION"
+  PINNED=1
 elif [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
   # A directory somebody populated without git: use its files as they are.
   if [ ! -f "$INSTALL_DIR/compose.yaml" ] && [ ! -f "$INSTALL_DIR/ENV/compose.yaml" ]; then
@@ -90,9 +94,24 @@ elif [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
 else
   require_version
   echo "2/5  Installing $VERSION into $INSTALL_DIR..."
-  git clone --quiet --depth 1 --branch "$VERSION" -- "$REPO_URL" "$INSTALL_DIR"
+  # No `git clone --branch`: that also accepts a BRANCH named like the tag (BRA-184
+  # review). Fetch the explicit refs/tags/ ref so only a real release tag installs.
+  git init --quiet -- "$INSTALL_DIR"
   cd "$INSTALL_DIR"
+  git remote add -- origin "$REPO_URL"
+  git fetch --quiet --depth 1 origin "refs/tags/$VERSION:refs/tags/$VERSION"
+  git checkout --quiet "refs/tags/$VERSION"
+  PINNED=1
 fi
+
+# The application images follow the pinned release too: deploy.yml publishes
+# ghcr.io/.../{api,ui}:<tag>, and ENV/compose.prod.yaml selects ${IMAGE_TAG:-latest}.
+# Without this line a pinned checkout would still run whatever image was pushed last.
+set_image_tag() {
+  { grep -v '^IMAGE_TAG=' .env || true; printf 'IMAGE_TAG=%s\n' "$VERSION"; } > .env.new
+  chmod 600 .env.new
+  mv .env.new .env
+}
 
 # Generate .env if not exists
 if [ ! -f ".env" ]; then
@@ -178,6 +197,9 @@ else
   echo "3/5  Using existing .env configuration"
   # An .env written by an older installer may be group/world readable.
   chmod 600 .env
+fi
+if [ "$PINNED" = 1 ]; then
+  set_image_tag
 fi
 
 # Copy compose files if needed

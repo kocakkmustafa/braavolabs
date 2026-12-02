@@ -20,12 +20,14 @@ function sandbox() {
   exe('curl', 'exit 0');
   exe('sleep', 'exit 0');
   exe('openssl', 'printf "test-placeholder\\n"');
-  // git: clone fabricates a checkout; fetch/checkout fail when GIT_FAIL names them.
+  // git: init/checkout fabricate a release checkout; fetch/checkout fail when GIT_FAIL names them.
+  // ONLY_BRANCH=1 models a remote that has a branch named like the version but no such tag.
   exe('git', [
     'echo "git $*" >> "$RECORD"',
     'case "$1" in',
-    '  clone) for last; do :; done; mkdir -p "$last/ENV" "$last/.git"; : > "$last/ENV/compose.yaml"; : > "$last/ENV/compose.prod.yaml";;',
-    '  fetch|checkout) if [ "${GIT_FAIL:-}" = "$1" ]; then echo "fatal: simulated $1 failure" >&2; exit 128; fi;;',
+    '  init) for last; do :; done; mkdir -p "$last/.git";;',
+    '  fetch) if [ "${GIT_FAIL:-}" = fetch ] || [ -n "${ONLY_BRANCH:-}" ]; then echo "fatal: couldn\'t find remote ref (simulated fetch failure)" >&2; exit 128; fi;;',
+    '  checkout) if [ "${GIT_FAIL:-}" = checkout ]; then echo "fatal: simulated checkout failure" >&2; exit 128; fi; mkdir -p ENV; : > ENV/compose.yaml; : > ENV/compose.prod.yaml;;',
     'esac',
     'exit 0',
   ].join('\n'));
@@ -62,15 +64,59 @@ test('a branch name or malformed tag is not a version', () => {
   }
 });
 
-test('pinned fresh install clones exactly that tag and writes a 0600 .env', () => {
+test('pinned fresh install fetches exactly the refs/tags/ ref and writes a 0600 .env', () => {
   const sb = sandbox();
   const r = run(sb, { BRAAVOLABS_VERSION: 'v1.2.3' });
   assert.equal(r.status, 0, r.out);
-  assert.match(r.calls, /git clone --quiet --depth 1 --branch v1\.2\.3 /);
+  assert.match(r.calls, /git fetch --quiet --depth 1 origin refs\/tags\/v1\.2\.3:refs\/tags\/v1\.2\.3/);
+  assert.match(r.calls, /git checkout --quiet refs\/tags\/v1\.2\.3/);
+  assert.doesNotMatch(r.calls, /git clone/, 'a --branch clone would also accept a branch named like the tag');
+  assert.doesNotMatch(r.calls, /--branch/);
   assert.match(r.calls, /docker compose -f compose\.yaml -f compose\.prod\.yaml up -d/);
   const env = join(sb.install, '.env');
   assert.equal(mode(env).toString(8), '600');
   assert.match(readFileSync(env, 'utf8'), /^POSTGRES_PASSWORD=/m);
+});
+
+test('a remote with only a branch named like the version is refused and nothing is started', () => {
+  const sb = sandbox();
+  const r = run(sb, { BRAAVOLABS_VERSION: 'v1.2.3', ONLY_BRANCH: '1' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /couldn't find remote ref/);
+  assert.doesNotMatch(r.calls, /git checkout/);
+  assert.doesNotMatch(r.calls, /docker compose -f/);
+  assert.equal(existsSync(join(sb.install, '.env')), false);
+});
+
+test('the pinned version becomes IMAGE_TAG so the container images follow it', () => {
+  const sb = sandbox();
+  const r = run(sb, { BRAAVOLABS_VERSION: 'v1.2.3' });
+  assert.equal(r.status, 0, r.out);
+  const env = join(sb.install, '.env');
+  const lines = readFileSync(env, 'utf8').split('\n').filter((l) => l.startsWith('IMAGE_TAG='));
+  assert.deepEqual(lines, ['IMAGE_TAG=v1.2.3']);
+  assert.equal(mode(env).toString(8), '600');
+});
+
+test('updating a pinned checkout rewrites IMAGE_TAG once and keeps the rest of the .env', () => {
+  for (const before of ['KEEP=me\n', 'KEEP=me\nIMAGE_TAG=v0.9.0\nOTHER=1\n']) {
+    const sb = sandbox();
+    mkdirSync(join(sb.install, '.git'), { recursive: true });
+    mkdirSync(join(sb.install, 'ENV'));
+    writeFileSync(join(sb.install, 'ENV', 'compose.yaml'), '');
+    writeFileSync(join(sb.install, 'ENV', 'compose.prod.yaml'), '');
+    const env = join(sb.install, '.env');
+    writeFileSync(env, before);
+    chmodSync(env, 0o644);
+    const r = run(sb, { BRAAVOLABS_VERSION: 'v1.2.3' });
+    assert.equal(r.status, 0, r.out);
+    const text = readFileSync(env, 'utf8');
+    assert.equal(text.split('\n').filter((l) => l.startsWith('IMAGE_TAG=')).join('|'), 'IMAGE_TAG=v1.2.3');
+    assert.match(text, /^KEEP=me$/m);
+    if (before.includes('OTHER')) assert.match(text, /^OTHER=1$/m);
+    assert.equal(mode(env).toString(8), '600');
+    assert.equal(existsSync(join(sb.install, '.env.new')), false);
+  }
 });
 
 test('.env stays 0600 even under a permissive umask', () => {
@@ -142,4 +188,16 @@ test('a non-empty directory with no Braavolabs files is refused', () => {
   assert.notEqual(r.status, 0);
   assert.match(r.out, /holds no Braavolabs files/);
   assert.doesNotMatch(r.calls, /git clone/);
+});
+
+test('a non-git copy is used as it is: the image tag is not rewritten', () => {
+  const sb = sandbox();
+  mkdirSync(sb.install);
+  writeFileSync(join(sb.install, 'compose.yaml'), '');
+  writeFileSync(join(sb.install, 'compose.prod.yaml'), '');
+  const env = join(sb.install, '.env');
+  writeFileSync(env, 'KEEP=me\n');
+  const r = run(sb, { BRAAVOLABS_VERSION: 'v1.2.3' });
+  assert.equal(r.status, 0, r.out);
+  assert.equal(readFileSync(env, 'utf8'), 'KEEP=me\n');
 });
