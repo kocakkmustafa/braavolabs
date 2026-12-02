@@ -355,6 +355,7 @@ describe("POST /jobs/start", () => {
       m.receipt.mockRejectedValueOnce(new Error("tenantTx could not open"));
       const { nextErr } = await call("/start", { message: MSG, planHash, idempotencyKey: KEY });
       expect(nextErr.message).toBe("redis");
+      expect(m.receipt).toHaveBeenCalledTimes(1); // reddedilen makbuz çağrısı gerçekten tüketildi
       expect(m.releaseQuota).toHaveBeenCalledTimes(1);
     } finally {
       delete process.env.JOB_STATE_DUAL_WRITE;
