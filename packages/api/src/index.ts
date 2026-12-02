@@ -69,6 +69,7 @@ import { collaborationRouter } from "./modules/collaboration/router";
 import { abTestRouter } from "./modules/ab-test/router";
 import { mediaRouter } from "./modules/media/media.router";
 import { initPipelineRunner, initScheduledPipelines, initScheduledTickWorker, stopScheduledPipelines } from "./modules/pipeline/runner";
+import { closeWorkers } from "./lib/queue";
 import { initOutreachWorker } from "./modules/outreach/sequence-runner";
 import { initConsolidationCron, stopConsolidationCron } from "./modules/memory/consolidation-cron";
 import { initApprovalExpiryCron, stopApprovalExpiryCron } from "./modules/approval/expiry-cron";
@@ -450,6 +451,11 @@ process.on("SIGTERM", async () => {
   stopApprovalExpiryCron();
   stopPendingSweeper();
   stopExternalPoller();
+
+  // Drain BullMQ workers first: stop taking jobs and let in-flight runs finish
+  // (bounded; stragglers are re-queued by BullMQ's stall check) BEFORE Redis
+  // and Prisma are closed underneath them.
+  try { await closeWorkers(); } catch (e) { logger.warn({ err: e }, "Worker drain failed during shutdown"); }
 
   // Close Redis
   try { await redis.quit(); } catch (e) { logger.warn({ err: e }, "Redis close failed during shutdown"); }

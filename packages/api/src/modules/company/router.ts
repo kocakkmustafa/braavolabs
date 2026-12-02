@@ -3,6 +3,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { PLAN_LIMITS, MODEL_MODES, type ModelMode } from "@ai-company-os/core";
@@ -78,6 +79,7 @@ companyRouter.get("/", async (req, res, next) => {
           select: { agents: true, pipelines: true },
         },
       },
+      take: LIST_TAKE,
     });
 
     await prisma.activityLog.create({
@@ -89,7 +91,7 @@ companyRouter.get("/", async (req, res, next) => {
       },
     });
 
-    res.json(companies.map((c) => toPublicCompany(c)));
+    res.json(capRows(res, companies).map((c) => toPublicCompany(c)));
   } catch (err) { next(err); }
 });
 
@@ -444,8 +446,9 @@ companyRouter.get("/:id/agents", async (req, res, next) => {
     const agents = await prisma.agent.findMany({
       where: { companyId: company.id },
       orderBy: { createdAt: "desc" },
+      take: LIST_TAKE,
     });
-    res.json(agents);
+    res.json(capRows(res, agents));
   } catch (err) { next(err); }
 });
 
@@ -1032,8 +1035,9 @@ companyRouter.get("/:id/deals", async (req, res, next) => {
       where: { companyId: company.id },
       include: { contact: true },
       orderBy: { createdAt: "desc" },
+      take: LIST_TAKE,
     });
-    res.json(deals);
+    res.json(capRows(res, deals));
   } catch (err) { next(err); }
 });
 
