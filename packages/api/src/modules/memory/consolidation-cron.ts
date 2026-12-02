@@ -6,78 +6,108 @@
  * - Logs all consolidation activity
  */
 
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
-import { runWithoutTenant } from "../../lib/tenant-context";
+import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 
 const CONSOLIDATION_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
-async function runConsolidation() {
-  // BR-P0-004: cross-tenant sweep — see approval/expiry-cron.ts.
+/** Exported for unit tests; initConsolidationCron drives it on the timer. */
+export async function runConsolidation() {
+  // BR-P0-004: the company listing spans tenants — see approval/expiry-cron.ts.
   return runWithoutTenant("cron:memory-consolidation", () => runConsolidationImpl());
+}
+
+type SweepCompany = { id: string; tenantId: string };
+
+/**
+ * One company's promote + deprecate + activity log, as ONE tenant-bound transaction (BRA-ADAY-7
+ * pattern, same as approval/expiry-cron.ts): the writes are RLS-bound to the company's own tenant,
+ * each `where` also names `company.tenantId` (defence in depth, same shape as recallMemory), and a
+ * failure rolls the whole unit back instead of leaving promoted rows without their log.
+ */
+async function consolidateCompany(company: SweepCompany, staleDate: Date) {
+  return tenantTx(async (tx) => {
+    // Promote candidates with high confidence and use count
+    const promoted = await tx.memoryItem.updateMany({
+      where: {
+        companyId: company.id,
+        company: { tenantId: company.tenantId },
+        status: "CANDIDATE",
+        confidence: { gte: 0.8 },
+        useCount: { gte: 3 },
+      },
+      data: { status: "APPROVED", promotedAt: new Date() },
+    });
+
+    // Deprecate stale approved memories (not used in 90 days)
+    const deprecated = await tx.memoryItem.updateMany({
+      where: {
+        companyId: company.id,
+        company: { tenantId: company.tenantId },
+        status: "APPROVED",
+        lastUsedAt: { not: null, lt: staleDate },
+      },
+      data: { status: "DEPRECATED" },
+    });
+
+    if (promoted.count > 0 || deprecated.count > 0) {
+      await tx.activityLog.create({
+        data: {
+          tenantId: company.tenantId,
+          actor: "system",
+          action: "memory.consolidation",
+          resource: "company",
+          resourceId: company.id,
+          details: { promoted: promoted.count, deprecated: deprecated.count },
+        },
+      });
+    }
+    return { promoted: promoted.count, deprecated: deprecated.count };
+  });
 }
 
 async function runConsolidationImpl() {
   logger.info("Starting memory consolidation cron");
 
+  let companies: SweepCompany[];
   try {
-    // Get all tenants with companies
-    const companies = await prisma.company.findMany({
+    // Get all tenants with companies (the only system-scoped statement of the sweep)
+    companies = await prisma.company.findMany({
       where: { status: "ACTIVE" },
       select: { id: true, tenantId: true },
     });
-
-    let totalPromoted = 0;
-    let totalDeprecated = 0;
-
-    for (const company of companies) {
-      // Promote candidates with high confidence and use count
-      const promoted = await prisma.memoryItem.updateMany({
-        where: {
-          companyId: company.id,
-          status: "CANDIDATE",
-          confidence: { gte: 0.8 },
-          useCount: { gte: 3 },
-        },
-        data: { status: "APPROVED", promotedAt: new Date() },
-      });
-
-      // Deprecate stale approved memories (not used in 90 days)
-      const staleDate = new Date();
-      staleDate.setDate(staleDate.getDate() - 90);
-      const deprecated = await prisma.memoryItem.updateMany({
-        where: {
-          companyId: company.id,
-          status: "APPROVED",
-          lastUsedAt: { not: null, lt: staleDate },
-        },
-        data: { status: "DEPRECATED" },
-      });
-
-      totalPromoted += promoted.count;
-      totalDeprecated += deprecated.count;
-
-      if (promoted.count > 0 || deprecated.count > 0) {
-        await prisma.activityLog.create({
-          data: {
-            tenantId: company.tenantId,
-            actor: "system",
-            action: "memory.consolidation",
-            resource: "company",
-            resourceId: company.id,
-            details: { promoted: promoted.count, deprecated: deprecated.count },
-          },
-        });
-      }
-    }
-
-    logger.info(
-      { totalPromoted, totalDeprecated, companiesProcessed: companies.length },
-      "Memory consolidation completed",
-    );
   } catch (err) {
     logger.error({ error: err }, "Memory consolidation failed");
+    return;
   }
+
+  const staleDate = new Date();
+  staleDate.setDate(staleDate.getDate() - 90);
+
+  let totalPromoted = 0;
+  let totalDeprecated = 0;
+  let companiesFailed = 0;
+
+  for (const company of companies) {
+    try {
+      // Each company runs under ITS OWN tenant; one company failing must not stop the others.
+      const done = await runWithTenant(company.tenantId, () => consolidateCompany(company, staleDate));
+      totalPromoted += done.promoted;
+      totalDeprecated += done.deprecated;
+    } catch (err) {
+      companiesFailed += 1;
+      logger.error(
+        { companyId: company.id, tenantId: company.tenantId, error: err },
+        "Memory consolidation failed for company",
+      );
+    }
+  }
+
+  logger.info(
+    { totalPromoted, totalDeprecated, companiesProcessed: companies.length - companiesFailed, companiesFailed },
+    "Memory consolidation completed",
+  );
 }
 
 let consolidationTimer: NodeJS.Timeout | null = null;
