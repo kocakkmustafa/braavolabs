@@ -13,9 +13,10 @@
  *      event and the pino serialisation of the thrown error, for both denial shapes
  *      (missing table privilege, row-level security violation);
  *   3. two real flows that the switch is known to break (BRA-179 referral redeem,
- *      BRA-180 template rating). They are asserted as `it.fails`: the file is green while
- *      they are broken, and turns RED the day a fix lands, so the marker must be removed
- *      with the fix (the assertions then become the regression test).
+ *      BRA-180 template rating). A flow that is still broken is asserted as `it.fails`: the file is
+ *      green while it is broken, and turns RED the day a fix lands, so the marker must be removed
+ *      with the fix (the assertions then become the regression test). BRA-179 is FIXED on this
+ *      branch (plain tests); BRA-180 stays pinned until its own PR merges.
  *
  * Run locally (throwaway database only; see db-harness.ts for the owner database):
  *   psql -d <db> -f packages/db/scripts/app-role-setup.sql
@@ -208,8 +209,8 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       await owner.referral.create({ data: { referrerTenantId: referrer, referralCode: code, status: "PENDING" } });
       return code;
     }
-    async function redeem(code: string): Promise<number> {
-      const token = jwt.sign({ userId: redeemerUser, tenantId: redeemer, role: "OWNER" }, SECRET, { expiresIn: "1h" });
+    async function redeem(code: string, as: { userId: string; tenantId: string } = { userId: redeemerUser, tenantId: redeemer }): Promise<number> {
+      const token = jwt.sign({ userId: as.userId, tenantId: as.tenantId, role: "OWNER" }, SECRET, { expiresIn: "1h" });
       const res = await fetch(`${baseUrl}/api/v1/growth/referral/redeem`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -283,6 +284,25 @@ d("restricted runtime role aicos_app (real Postgres)", () => {
       expect([await meterOf(referrer), await meterOf(redeemer), await meterOf(stranger.tenantId)]).toEqual([refBefore, redBefore, strBefore]);
       const ref = await owner.referral.findUnique({ where: { referralCode: code } });
       expect({ status: ref?.status, referred: ref?.referredTenantId, rewardApplied: ref?.rewardApplied }).toEqual({ status: "CONVERTED", referred: stranger.tenantId, rewardApplied: false });
+    });
+    it("BRA-179: two DIFFERENT tenants redeeming one code at once: exactly one wins, the referrer is rewarded exactly once", async () => {
+      const code = await newReferral();
+      const rival = await seedTenant(owner, "approle-ref-rival");
+      tenants.push(rival.tenantId);
+      const rivalUser = randomUUID();
+      await owner.user.create({
+        data: { id: rivalUser, tenantId: rival.tenantId, email: `rival-${rival.tenantId.slice(0, 8)}@probe.test`, passwordHash: "x", name: "rival", role: "OWNER" },
+      });
+      const meterOf = async (t: string) => (await owner.usageMeter.findFirst({ where: { tenantId: t, metric: "bonus_runs" } }))?.value ?? 0;
+      const [refBefore, redBefore, rivBefore] = [await meterOf(referrer), await meterOf(redeemer), await meterOf(rival.tenantId)];
+      const statuses = await Promise.all([redeem(code), redeem(code, { userId: rivalUser, tenantId: rival.tenantId })]);
+      expect([...statuses].sort()).toEqual([200, 400]); // one winner, the loser is told the code is used
+      expect(await meterOf(referrer)).toBe(refBefore + 5); // never twice
+      const gained = (await meterOf(redeemer)) - redBefore + ((await meterOf(rival.tenantId)) - rivBefore);
+      expect(gained).toBe(5); // exactly one of the two redeemers is rewarded
+      const ref = await owner.referral.findUnique({ where: { referralCode: code } });
+      expect([redeemer, rival.tenantId]).toContain(ref?.referredTenantId);
+      expect(ref?.rewardApplied).toBe(true);
     });
     it("BRA-179: a referrer tenant that no longer exists answers 400 and leaves the code usable (the claim is rolled back)", async () => {
       const code = `AICOS-T${randomUUID().slice(0, 8).toUpperCase()}`;
