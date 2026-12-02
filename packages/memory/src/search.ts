@@ -1,6 +1,6 @@
 import type { MemorySearchInput, MemorySearchResult } from "@ai-company-os/core";
 import { Prisma } from "@prisma/client";
-import { prisma } from "./db";
+import { prisma, assertTenantId, type MemoryDb, type TenantScoped } from "./db";
 import { generateEmbedding } from "./embedding";
 import { logger } from "./logger";
 
@@ -16,15 +16,18 @@ const ALLOWED_STATUSES = new Set(["CANDIDATE", "APPROVED", "DEPRECATED"]);
  * whitelists to ensure ::vector/::text casts never receive attacker strings.
  *
  * 1. Generate embedding for query text
- * 2. Validate & bind filters (tenant-isolated via companyId)
+ * 2. Validate & bind filters (tenant-isolated: companies.tenant_id = tenantId
+ *    via a memory_items -> companies join, plus companyId)
  * 3. Run cosine similarity search via parameterized raw SQL
  * 4. Return ranked results with similarity scores
  */
 export async function searchMemory(
-  input: MemorySearchInput,
+  input: TenantScoped<MemorySearchInput> & { queryEmbedding?: number[] },
+  db: MemoryDb = prisma,
 ): Promise<MemorySearchResult[]> {
-  const { companyId, query, type, status, limit = 10, minConfidence = 0 } = input;
+  const { tenantId, companyId, query, type, status, limit = 10, minConfidence = 0 } = input;
 
+  assertTenantId("searchMemory", tenantId);
   if (!companyId || typeof companyId !== "string") {
     throw new Error("searchMemory: companyId is required");
   }
@@ -37,12 +40,24 @@ export async function searchMemory(
   const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100);
   const safeConfidence = Math.max(0, Math.min(1, minConfidence));
 
-  // Generate query embedding
-  const queryEmbedding = await generateEmbedding(query);
+  // Query embedding: callers that run this inside a transaction (the API) compute
+  // it BEFORE opening the tx and pass it in, so the provider network call never
+  // holds a pooled connection (BRA-202). Without one, generate it here.
+  const queryEmbedding = input.queryEmbedding ?? (await generateEmbedding(query));
+  if (
+    !Array.isArray(queryEmbedding) ||
+    queryEmbedding.length === 0 ||
+    !queryEmbedding.every((n) => typeof n === "number" && Number.isFinite(n))
+  ) {
+    throw new Error("searchMemory: queryEmbedding must be a non-empty array of finite numbers");
+  }
   const vecStr = `[${queryEmbedding.join(",")}]`;
 
   // Build parameterized filter conditions (no string interpolation)
-  const conditions: Prisma.Sql[] = [Prisma.sql`mi.company_id = ${companyId}`];
+  const conditions: Prisma.Sql[] = [
+    Prisma.sql`c.tenant_id = ${tenantId}`,
+    Prisma.sql`mi.company_id = ${companyId}`,
+  ];
   if (type) conditions.push(Prisma.sql`mi.type::text = ${type}`);
   if (status) conditions.push(Prisma.sql`mi.status::text = ${status}`);
   if (safeConfidence > 0) conditions.push(Prisma.sql`mi.confidence >= ${safeConfidence}`);
@@ -51,7 +66,7 @@ export async function searchMemory(
 
   // pgvector cosine similarity search — fully parameterized
   // 1 - (embedding <=> query) gives cosine similarity (0 to 1)
-  const results = await prisma.$queryRaw<
+  const results = await db.$queryRaw<
     Array<{
       id: string;
       content: string;
@@ -61,7 +76,7 @@ export async function searchMemory(
       metadata: any;
       similarity: number;
     }>
-  >`
+  >(Prisma.sql`
     SELECT
       mi.id,
       mi.content,
@@ -71,14 +86,15 @@ export async function searchMemory(
       mi.metadata,
       1 - (me.embedding <=> ${vecStr}::vector) AS similarity
     FROM memory_items mi
+    JOIN companies c ON c.id = mi.company_id
     JOIN memory_embeddings me ON me.memory_item_id = mi.id
     WHERE ${whereClause}
     ORDER BY me.embedding <=> ${vecStr}::vector
     LIMIT ${safeLimit}
-  `;
+  `);
 
   logger.debug(
-    { companyId, query: query.slice(0, 50), results: results.length },
+    { tenantId, companyId, query: query.slice(0, 50), results: results.length },
     "Memory search completed",
   );
 
@@ -97,13 +113,17 @@ export async function searchMemory(
  * Text-based fallback search (when embeddings are not available).
  */
 export async function searchMemoryText(
-  input: MemorySearchInput,
+  input: TenantScoped<MemorySearchInput>,
+  db: MemoryDb = prisma,
 ): Promise<MemorySearchResult[]> {
-  const { companyId, query, type, status, limit = 10 } = input;
+  const { tenantId, companyId, query, type, status, limit = 10 } = input;
 
-  const memories = await prisma.memoryItem.findMany({
+  assertTenantId("searchMemoryText", tenantId);
+
+  const memories = await db.memoryItem.findMany({
     where: {
       companyId,
+      company: { tenantId },
       ...(type && { type }),
       ...(status && { status }),
       content: { contains: query, mode: "insensitive" },

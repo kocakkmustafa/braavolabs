@@ -124,7 +124,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
     action = buildAction(input);
     actionHash = computeActionHash(action);
   } catch (err) {
-    logger.error({ runId: input.runId, err: (err as Error).message }, "Step gate: action cannot be bound — blocking");
+    logger.error({ runId: input.runId, err }, "Step gate: action cannot be bound — blocking");
     return { proceed: false, reason: "gate_unavailable", message: `Step "${input.stepName}" cannot be bound to an approval` };
   }
 
@@ -193,7 +193,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
     if (!existing) {
       await prisma.approval
         .deleteMany({ where: { id: approvalId, status: "PENDING" } })
-        .catch((err) => logger.warn({ approvalId, err: (err as Error).message }, "Step gate: withdrawing approval failed"));
+        .catch((err) => logger.warn({ approvalId, err }, "Step gate: withdrawing approval failed"));
     }
     return { proceed: false, reason: "gate_unavailable", message: "Run is no longer active; step approval was not requested" };
   }
