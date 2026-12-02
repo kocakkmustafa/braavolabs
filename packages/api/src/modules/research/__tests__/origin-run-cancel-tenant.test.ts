@@ -26,7 +26,7 @@ vi.mock("../../../lib/db", () => ({
         db.calls.push(a as unknown as Record<string, unknown>);
         if (db.failWith) throw db.failWith;
         const want = a.where.run?.pipeline?.company?.tenantId;
-        const row = (db.steps as StepRow[]).find((s) => s.id === a.where.id && (want === undefined || s.tenant === want));
+        const row = (db.steps as StepRow[]).find((s) => s.id === a.where.id && s.tenant === want);
         return row ? { run: row.run } : null;
       },
     },
