@@ -472,7 +472,8 @@ test("mem-peaks remote script: fixed read-only command list; no exec, stats, wri
   // every docker call is one of three fixed shapes
   const dockerCalls = [...code.matchAll(/docker [^\n)]*/g)].map((x) => x[0].trim());
   assert.ok(dockerCalls.length >= 2);
-  for (const c of dockerCalls) assert.match(c, /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names")/, c);
+  // anchored: nothing may follow the fixed arguments except the stderr discard (a pipe to grep is cut off first)
+  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names")( 2>\/dev\/null)?$/, c);
   assert.doesNotMatch(code, /docker (exec|stats|events|run|rm|stop|start|restart|kill|pull|prune|compose|cp|update)|\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|kill|reboot|ssh|curl|wget|nc)\b|printenv|\.Config\.Env|_starts_24h|api_starts/);
   // no output redirection except to /dev/null
   assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll(">/dev/null", ""), />/);
@@ -592,6 +593,18 @@ test("mem-peaks remote script: hostile container names, ids, cgroup files and st
   good.containers.postgres.started = "not a time";
   const g = runMem({ containers: good.containers, cgroups: good.cgroups });
   for (const f of ["postgres_mem_current_mib", "postgres_mem_peak_mib", "postgres_mem_limit_mib", "postgres_oom_kill_count", "postgres_swap_current_mib", "postgres_started_hours_ago"]) assert.match(g.out, new RegExp(`^${f}=unavailable$`, "m"), f);
+});
+
+test("mem-peaks remote script: leading zeros are decimal and a multi-line start time is refused", () => {
+  const f = healthyFixture();
+  const id = f.containers.postgres.id;
+  f.cgroups[`system.slice/docker-${id}.scope`]["memory.current"] = "00000008" + "0".repeat(0) + String(9 * MIB).slice(1); // would be octal-invalid (08...) without 10#
+  f.cgroups[`system.slice/docker-${id}.scope`]["memory.peak"] = "0" + String(300 * MIB);
+  f.containers.postgres.started = `${new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 19)}Z\nsecond line`;
+  const r = runMem(f);
+  assert.match(r.out, /^postgres_mem_peak_mib=300$/m);
+  assert.match(r.out, /^postgres_mem_current_mib=\d+$/m);
+  assert.match(r.out, /^postgres_started_hours_ago=unavailable$/m);
 });
 
 // The runner-side filter, exactly as shipped, against hostile raw output.
