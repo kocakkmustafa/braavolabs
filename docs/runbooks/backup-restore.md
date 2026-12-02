@@ -12,11 +12,11 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
 |---|---|
 | A dump loop in its own container: `pg_dump --no-owner --no-acl \| gzip`, then `gzip -t`, written as a `.part` file and renamed. Plain SQL, one database. | `ENV/compose.prod.yaml` `postgres-backup` |
 | One dump when the container starts, then one per loop of dump time plus 86400 s. A restart of the container resets the clock. | same, `sleep 86400` |
-| The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. So a deploy normally takes no dump, neither before nor after its migration. Exception: a release that changes the backup service's definition or environment recreates it, and its first dump then comes after that release's migration. The script's resume path does not start it at all. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
-| Local retention: the loop deletes files older than about 15 days (`-mtime +14`) from the named volume `postgres_backup_data`, i.e. from the same host as the database. This runs every loop **whether or not the dump succeeded**, so 15 days of silent dump failures leave no local file. The compose file sets no retention rule on the S3 side (a bucket lifecycle rule may exist; not knowable from the repository). | compose |
+| The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. So a deploy normally takes no dump, neither before nor after its migration. Exception: a release that changes the backup service's definition or environment recreates it, and its first dump then comes after that release's migration. The script's resume path does not start it at all. The release health check requires the `aicos-backup` container to be running, and the rollback path also runs `up -d postgres-backup`. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
+| Local retention: files older than `BACKUP_RETENTION_DAYS` (default 14; `find -mtime`, so about 15 days) are removed from the named volume `postgres_backup_data`, i.e. from the same host as the database, but only **after a verified new dump**, and the newest `BACKUP_KEEP_MIN` (default 7) files are always kept. Before PR #290 (merge `f7321d1f`) the cleanup ran every loop whether or not the dump succeeded, so 15 days of silent dump failures left no local file; a server running a compose file from before that merge still behaves that way until the backup container is recreated by a release that carries it. The compose file sets no retention rule on the S3 side (a bucket lifecycle rule may exist; not knowable from the repository). | compose |
 | Off-site copy to S3 only when `BACKUP_S3_BUCKET` and `AWS_ACCESS_KEY_ID` are set (the secret key and a successful `aws-cli` install are needed too; a failed install or upload is only a log line, the local copy stays). Whether it is configured in production is not knowable from the repository (read it from the server: BRA-008). | compose |
 | A failed dump is logged (`ERROR: backup creation failed`) and the loop sleeps until the next day. Nothing alerts on it. | compose |
-| Integrity: the script sets `pipefail`, so a failing `pg_dump` fails the step, and `gzip -t` checks that the file is a valid gzip. Nothing checks that the SQL restores. (That `sh` in the alpine image honours `pipefail` was not verified.) | compose |
+| Integrity: the script sets `pipefail`, so a failing `pg_dump` fails the step, and `gzip -t` checks that the file is a valid gzip. Nothing checks that the SQL restores. (That `sh` in the alpine image honours `pipefail` was not verified, and `scripts/backup-service.test.mjs` runs the script body under `bash`, so the failure-path tests, `gzip -t` included, do not prove the alpine `sh` behaviour.) | compose |
 
 ## 2. Recovery point and time (what the numbers mean)
 
@@ -37,30 +37,40 @@ Source: 67 tables, 930,570 rows, 270 MB on disk (synthetic runs, steps, tool cal
 
 | Step | Measured |
 |---|---|
-| `pg_dump \| gzip` | 1.6–9.4 s (three runs), 8.4 MB gzip |
-| `gunzip \| psql -1` into a fresh database | 16–40 s (three runs, load-dependent), no errors |
-| `ANALYZE` after restore | about 3–9 s |
+| `pg_dump \| gzip` | 9.4 s, 8.4 MB gzip (the logged run; earlier runs the same day ranged about 1.6–9.4 s, their logs were not kept) |
+| `gunzip \| psql -1` into a fresh database | 22.3 s, no errors (logged run; earlier runs about 16–40 s, logs not kept; load-dependent) |
+| `ANALYZE` after restore | about 3 s (25.2 s restore + ANALYZE in total) |
 | Row counts, every public table, source vs restored | identical (930,570 rows, 67 tables) |
-| RLS on / FORCE / policies / indexes / functions / extensions, and an md5 of all policy text | identical (51 / 0 / 51 / 226 / 119 / plpgsql, vector; same md5) |
-| A real tenant query on the restored database | same result as the source (checked by hand in the first run; the script does not run a query) |
+| RLS on / FORCE / policies / indexes / functions / extensions, and an md5 of all policy text | identical (51 / 0 / 51 / 226 / 119 / plpgsql, vector; policy text identical). No table had FORCE set in the drill, so a restored FORCE flag is counted (0 = 0) but not demonstrated. |
+| A real tenant query on the restored database | same result as the source (run once by a scratch drill script, `112` rows on both sides; the packaged script `packages/db/scripts/backup-restore-drill.sh` does not run a tenant query) |
 
 What this does **not** tell you: the size of the production database (unknown from
 the repository), restore time of a database with real vector data (the HNSW index on
 `memory_embeddings` is rebuilt during restore and is empty here, so a real restore is
 slower), PostgreSQL 16 behaviour (the production image is `pgvector/pgvector:pg16`,
 the drill ran 18.6), or the network time of fetching an off-site copy. Treat restore
-time as roughly linear in database size as a first estimate (here about 60–150 s per
+time as roughly linear in database size as a first estimate (the logged run: about 80 s per
 GB, very load-dependent) and re-measure on staging before relying on it.
 
 ## 3. What a restore does and does not bring back
 
 Brings back: tables and their rows, indexes, sequences, extensions, functions,
-RLS policies and the `ENABLE`/`FORCE ROW LEVEL SECURITY` flags (checked above).
+RLS policies and the `ENABLE ROW LEVEL SECURITY` flags (counted equal above). `FORCE ROW LEVEL SECURITY` and sequence values were not compared in the drill (no table had FORCE set); verify them on the first real restore.
 
 Does **not** bring back, because of `--no-owner --no-acl`:
 
-1. **Grants.** Every table privilege is dropped. After a restore the runtime role
-   (for example `aicos_app`) has no access until the grants are re-issued.
+1. **Grants.** Every table privilege and every default privilege is dropped. After a
+   restore the runtime role (for example `aicos_app`) has no access until the grants
+   are re-issued. Measured 2026-12-02 on a local PostgreSQL 18.6 copy of the migrated
+   schema: 67 of the 68 tables readable by the runtime role before the dump (the 68th is the
+   migration ledger `_prisma_migrations`, deliberately closed), 0 after the restore
+   (default privilege rows 2 → 0); a query as that role failed with `42501 permission
+   denied` (so a restore without step 5 fails closed, it does not leak). After the
+   grants were re-issued with the BRA-174 setup script the query worked again and the
+   verify script's output was identical to the source database's. Not measured: the
+   path on a NEW server where the role does not exist yet (the script creates it
+   `NOLOGIN`; that is read from the script, not run, and will be covered by the CI step
+   listed in section 6, which is not written yet).
 2. **Ownership.** Every object is owned by the role that ran the restore. This
    matters once `FORCE ROW LEVEL SECURITY` is on: the owner is then filtered by the
    tenant policies like anyone else.
@@ -88,19 +98,38 @@ default privileges expect.
 3. Restore in one transaction, stop at the first error:
    `gunzip -c <file> | psql -X -v ON_ERROR_STOP=1 -1 aicos_prod`
 4. `ANALYZE` the new database.
-5. Create the runtime role if the server does not have it (roles are not in the
-   dump) and re-issue its grants and default privileges: `CONNECT`, `USAGE` on the
-   schema, DML on all tables, `USAGE, SELECT` on all sequences, and
-   `ALTER DEFAULT PRIVILEGES FOR ROLE aicos IN SCHEMA public …`. The block is in
-   `docs/security/tenant-rls-stage2-runbook.md`; no migration on `main` creates the
-   role or issues that block.
+5. Re-issue the runtime role's grants and default privileges. Run as the owner role
+   `aicos` (the same role that ran step 3; the script refuses to run when a public
+   table belongs to someone else, and it must never run as the runtime role):
+   `psql -X -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql <database>`
+   (BRA-174; idempotent, carries no secret). It creates `aicos_app` as `NOLOGIN` if the
+   server does not have it (roles are not in the dump), then `CONNECT`, `USAGE` on the
+   schema, DML on all tables, `USAGE, SELECT` on all sequences and the default
+   privileges. Then compare `psql -X -At -f packages/db/scripts/app-role-verify.sql
+   <database>` with `packages/db/scripts/app-role-verify.expected-nologin.txt`
+   (`app_role_login=true` instead of `false` when the role can log in; the `tables_*`
+   and `current_user_is_superuser` lines are not part of the comparison). On a NEW
+   server the role has no login and no password: enabling it (`\password aicos_app`,
+   `ALTER ROLE aicos_app LOGIN`) is a secret and stays with the founder; the dump
+   never contains it and must not. Until the BRA-174 files are on `main` (the two scripts
+   are in #302, the expected-output file only in #308) the script is not there; use the
+   block in `docs/security/tenant-rls-stage2-runbook.md` with three changes: skip its
+   `CREATE ROLE` when the role already exists (roles are cluster-wide, so after a
+   restore on the same server it does: the statement would abort the block under
+   `ON_ERROR_STOP`), use the real database name wherever it names `aicos_prod`, and do
+   not set a password or `LOGIN` (founder, see above). If the role does not exist at all,
+   create it as `CREATE ROLE aicos_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+   NOINHERIT NOBYPASSRLS` and leave out the block's `\password` line. The block also
+   opens `_prisma_migrations` to DML, which the BRA-174 script keeps closed: afterwards
+   run `REVOKE ALL ON TABLE public._prisma_migrations FROM aicos_app`.
 6. Check that the schema version matches the application you will run: compare
    `_prisma_migrations` with `packages/db/prisma/migrations`. If the dump predates the
    release, run the previous release's API and UI images (or apply the newer
    migrations deliberately), never the newer images on an older schema.
 7. Verify: row counts of the tables you care about against the last known numbers
    (`runs`, `approvals`, `users`, `tenants`), and one tenant-scoped query through the
-   API role (not the owner), so a missing grant shows up now and not in production.
+   API role (not the owner), so a missing grant shows up now and not in production
+   (`42501 permission denied` here means step 5 was skipped or failed).
 8. Only then switch the application: `DATABASE_URL`, `RUNTIME_DATABASE_URL` (if set),
    `MIGRATE_DATABASE_URL` and the backup service's `PGDATABASE` all have to point at
    the new database; restart the API. Keep the old database untouched until the new
@@ -125,9 +154,22 @@ test) is not done and needs approval; its time boxes belong in section 2.
 
 ## 6. Open items
 
+- Grants after a restore (BRA-163): decided 2026-12-02 to keep `--no-owner --no-acl` and
+  re-issue the grants in step 5 (dumping the ACLs would make a restore onto a server
+  without the role fail as a whole under `-1`; dumping roles would put password hashes
+  into the backup). A CI step that dumps, restores, runs the setup and compares the
+  verify output on PostgreSQL 16 is the follow-up (after #308). The production restore
+  drill (BRA-007) deliberately does not run the setup: it restores into a throw-away
+  database inside the production cluster, and the setup script changes cluster-wide
+  role attributes. The 2026-12-02 measurement was PostgreSQL 18, not the production 16.
+
 - Pre-deploy dump (BRA-123): the dump that protects a release from its own migration.
 - Alert when a dump fails or is older than 26 h; today a failure is only a log line.
-- Keep the newest N dumps when dumps fail, instead of cleaning by age every loop.
+- Done in #290: cleanup only after a verified dump and the newest 7 dumps always kept
+  (effective once a release recreates the backup container).
+- Restoring a database with a pgvector HNSW index rebuilds that index; its time and
+  memory on the real data were never measured (the drill data has no vectors), and a
+  restore drill on the small production server must not rebuild it unmeasured.
 - Confirm on the server whether S3 off-site sync is configured and when the last
   object was written (read-only, BRA-008).
 - Restore test of an off-site object, and the real database size, for a real RTO.

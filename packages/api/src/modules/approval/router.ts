@@ -2,6 +2,7 @@ import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
@@ -108,9 +109,10 @@ approvalRouter.get("/", async (req, res, next) => {
       },
       select: APPROVAL_LIST_SELECT,
       orderBy: LIST_ORDER,
-      ...(paged ? { take: limit + 1 } : {}),
+      // Unpaged callers keep the array shape but never load more than the list cap.
+      take: paged ? limit + 1 : LIST_TAKE,
     });
-    const page = paged ? approvals.slice(0, limit) : approvals;
+    const page = paged ? approvals.slice(0, limit) : capRows(res, approvals);
     const nextCursor = paged && approvals.length > limit ? encodeCursor(page[page.length - 1]) : null;
     // BRA-SEC-01: strip Company.config secrets (webhookSecret etc.) from the nested company.
     const safe = page.map((ap) => ({
