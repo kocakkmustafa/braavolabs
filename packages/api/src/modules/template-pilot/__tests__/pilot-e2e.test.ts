@@ -53,7 +53,7 @@ vi.mock("../../../lib/logger", () => ({
 
 // The pilot fixture's tools are synthetic objects ({ name, connector, scopes }), not registered tool names. This
 // suite is about counts, tenant isolation and capacity, so the BRA-217 tool guard is passed through here; the
-// guard itself is covered by agent/__tests__/tool-policy*.test.ts and templates/__tests__/template-tool-policy.test.ts.
+// guard itself is covered by agent/__tests__/tool-policy*.test.ts and agent/__tests__/tool-policy-side-doors.test.ts.
 vi.mock("../../agent/tool-policy", async (orig) => ({
   ...(await orig<typeof import("../../agent/tool-policy")>()),
   guardAgentTools: async (i: { requested: unknown }) => (Array.isArray(i.requested) ? i.requested : []),

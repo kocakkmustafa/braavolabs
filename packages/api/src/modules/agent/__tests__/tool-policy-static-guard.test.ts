@@ -86,6 +86,38 @@ describe("tool policy static guard", () => {
     }
   });
 
+  it("every router call into the policy takes the role from the JWT-derived req.auth, never a literal", () => {
+    // A rota-level mutation ("OWNER" instead of req.auth!.role) would pass every other test.
+    const CALLS = /\b(guardAgentTools|filterAgentTools|installTemplate|rollbackToVersion|confirmBuild|updateAgentWithHistory|persistComposedAgent)\s*\(/g;
+    const seen: string[] = [];
+    for (const f of walk(SRC)) {
+      if (!/(router|routes)\.ts$/.test(f)) continue;
+      const src = code(f);
+      for (const m of src.matchAll(CALLS)) {
+        const before = src.slice(Math.max(0, m.index! - 20), m.index!);
+        if (/function\s+$|import\s+|\{\s*$/.test(before) && /function\s+$/.test(before)) continue; // a declaration
+        if (/^\s*(import|export)/.test(src.slice(src.lastIndexOf("\n", m.index!) + 1, m.index!))) continue;
+        const win = src.slice(m.index!, m.index! + 600);
+        seen.push(`${relative(SRC, f)}:${m[1]}`);
+        expect(win, `${relative(SRC, f)} ${m[1]}( without req.auth role in its arguments`).toMatch(/req\.auth!?\.role|\breq\b[,)]/);
+        expect(win, `${relative(SRC, f)} ${m[1]}( passes a literal role`).not.toMatch(/role:\s*["'`]/);
+      }
+    }
+    // The scanner must have found the real call sites (goes blind -> fails).
+    for (const must of ["company/router.ts:guardAgentTools", "company/router.ts:updateAgentWithHistory", "company/router.ts:confirmBuild",
+      "agent/version-router.ts:rollbackToVersion", "templates/templates.router.ts:installTemplate", "templates/templates.router.ts:guardAgentTools"]) {
+      expect(seen.some((s) => s.endsWith(must)), must).toBe(true);
+    }
+  });
+
+  it("no raw SQL or nested write creates agent rows behind the policy's back", () => {
+    for (const f of walk(SRC)) {
+      const src = code(f);
+      expect(/(INSERT\s+INTO|UPDATE)\s+"?agents"?\b/i.test(src), `${relative(SRC, f)}: raw SQL on agents`).toBe(false);
+      expect(/\bagents\s*:\s*\{\s*(create|createMany|connectOrCreate)\b/.test(src), `${relative(SRC, f)}: nested agents write`).toBe(false);
+    }
+  });
+
   it("the template publish route validates snapshot tools (the install guard is not the only layer)", () => {
     const src = code(join(SRC, "modules/templates/templates.router.ts"));
     expect(src).toMatch(/where:\s*"template\.publish"/);

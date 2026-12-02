@@ -7,9 +7,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   plan: vi.fn(),
   tenantFind: vi.fn(),
+  connectors: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({ prisma: { tenant: { findUnique: h.tenantFind } }, tenantTx: vi.fn() }));
 vi.mock("../../billing/entitlement-ledger.service", () => ({ getEffectivePlan: h.plan }));
+vi.mock("../../marketplace/dynamic-tools", () => ({ listConnectorToolsForTenant: h.connectors }));
 
 import { PRIVILEGED_ACTIONS, ROLE_RANK, roleCan } from "../../../lib/rbac";
 import { getToolNames } from "../registry";
@@ -57,6 +59,73 @@ describe("registry inventory", () => {
     for (const n of ["nope", "constructor", "__proto__", "toString", "hasOwnProperty", ""]) {
       expect(classifyTool(n), n).toBeNull();
     }
+  });
+});
+
+describe("tier table (a tool changing tier must be a visible, reviewed edit here)", () => {
+  const ELEVATED_SET = ["ad_spend", "create_pull_request", "email_send_sequence", "external_control", "make_outbound_call"];
+  const PAID_SET = ["generate_image", "generate_video", "text_to_speech", "web_research_deep"];
+  it("every registered tool has exactly the pinned tier", () => {
+    for (const n of getToolNames()) {
+      const want = ELEVATED_SET.includes(n) ? "elevated" : PAID_SET.includes(n) ? "paid" : "open";
+      expect(classifyTool(n), n).toBe(want);
+    }
+  });
+
+  it("every rule branch of classifyTool, with synthetic meta (no registered tool depends on some of them)", () => {
+    const m = (meta: Record<string, unknown> | undefined) => new Map<string, any>([["mcp_x_t", meta]]);
+    const tier = (meta: Record<string, unknown> | undefined) => classifyTool("mcp_x_t", m(meta));
+    expect(tier({ paidExternalCall: true })).toBe("paid");
+    expect(tier({ moneyTouching: true })).toBe("elevated");
+    expect(tier({ externalControl: true })).toBe("elevated");
+    expect(tier({ alwaysRequiresApproval: true })).toBe("elevated");
+    expect(tier({ riskLevel: "high" })).toBe("elevated");
+    expect(tier({ requiresApproval: true, riskLevel: "high", moneyTouching: true })).toBe("elevated");
+    expect(tier({ riskLevel: "low", moneyTouching: false })).toBe("open");
+    expect(tier({ requiresApproval: true, riskLevel: "medium", moneyTouching: false })).toBe("open");
+    expect(tier(undefined)).toBe("elevated"); // a connector tool without a derived meta is unknown territory
+  });
+});
+
+describe("connector (mcp_) tools are per-tenant names", () => {
+  const meta = (m: Record<string, unknown>) => new Map<string, any>([["mcp_github_Create-Issue", m]]);
+  const ctx = { role: "OWNER", plan: "TEAM" };
+
+  it("a name in the tenant's connector map is accepted (upper case and '-' are legal in the remote part)", () => {
+    const r = evaluateAgentTools(["mcp_github_Create-Issue"], { ...ctx, connectorTools: meta({ riskLevel: "low", moneyTouching: false }) });
+    expect(r.accepted).toEqual(["mcp_github_Create-Issue"]);
+  });
+
+  it("an mcp_ name the tenant does not have is unknown (400), with or without a map", () => {
+    expect(evaluateAgentTools(["mcp_github_Create-Issue"], ctx).rejected[0].reason).toBe("unknown");
+    expect(evaluateAgentTools(["mcp_other_x"], { ...ctx, connectorTools: meta({}) }).rejected[0].reason).toBe("unknown");
+  });
+
+  it("a high-risk connector tool needs the elevated bar: MEMBER refused, ADMIN on TEAM accepted", () => {
+    const c = meta({ requiresApproval: true, riskLevel: "high", moneyTouching: false });
+    expect(evaluateAgentTools(["mcp_github_Create-Issue"], { role: "MEMBER", plan: "TEAM", connectorTools: c }).rejected[0].reason).toBe("role");
+    expect(evaluateAgentTools(["mcp_github_Create-Issue"], { role: "ADMIN", plan: "TEAM", connectorTools: c }).ok).toBe(true);
+  });
+
+  it("a name already on the agent passes even when the connector is gone (delta)", () => {
+    const r = evaluateAgentTools(["mcp_github_Create-Issue"], { role: "MEMBER", plan: "MANUAL_REVIEW", previous: ["mcp_github_Create-Issue"] });
+    expect(r.accepted).toEqual(["mcp_github_Create-Issue"]);
+  });
+
+  it("guardAgentTools resolves the tenant's connectors; an unreadable lookup refuses (fail-closed)", async () => {
+    h.connectors.mockResolvedValue([{ name: "mcp_github_Create-Issue", meta: { riskLevel: "low", moneyTouching: false } }]);
+    await expect(guardAgentTools({ tenantId: "t", role: "MEMBER", requested: ["mcp_github_Create-Issue"], where: "x" }))
+      .resolves.toEqual(["mcp_github_Create-Issue"]);
+    expect(h.connectors).toHaveBeenCalledWith("t");
+    h.connectors.mockRejectedValue(new Error("db down"));
+    await expect(guardAgentTools({ tenantId: "t", role: "OWNER", requested: ["mcp_github_Create-Issue"], where: "x" }))
+      .rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it("the connector lookup is not made for static names or for names already on the agent", async () => {
+    await guardAgentTools({ tenantId: "t", role: "MEMBER", requested: ["delegate"], where: "x" });
+    await guardAgentTools({ tenantId: "t", role: "MEMBER", requested: ["mcp_a_b"], previous: ["mcp_a_b"], where: "x" });
+    expect(h.connectors).not.toHaveBeenCalled();
   });
 });
 
@@ -155,7 +224,7 @@ describe("guardAgentTools / filterAgentTools / resolveToolPlan", () => {
       .rejects.toMatchObject({ statusCode: 403, code: "AGENT_TOOLS_PLAN" });
   });
 
-  it("the error never names the tool (no registry oracle)", async () => {
+  it("the error message never names the tool (status / code still differ by reason: accepted, see PR)", async () => {
     const err: any = await guardAgentTools({ tenantId: "t", role: "MEMBER", requested: [el()], where: "x" }).catch((e) => e);
     expect(String(err.message)).not.toContain(el());
   });

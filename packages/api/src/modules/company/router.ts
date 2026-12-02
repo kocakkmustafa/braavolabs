@@ -392,6 +392,7 @@ companyRouter.post("/build/:sessionId/confirm", async (req, res, next) => {
       status: session.status,
       companyId: session.companyId,
       companySpec: session.companySpec,
+      droppedTools: (session as any).droppedTools ?? [],
     });
   } catch (err) { next(err); }
 });

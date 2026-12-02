@@ -467,11 +467,13 @@ export async function confirmBuild(
   // BRA-217: the agents' tool lists are model output. Filter them with the confirming user's role and plan BEFORE
   // the transaction (names the actor may not assign, unknown names: dropped, logged by filterAgentTools).
   const agentTools: string[][] = [];
+  const droppedTools: string[] = [];
   for (const agentDef of spec.agents) {
-    const { accepted } = await filterAgentTools({
+    const { accepted, dropped } = await filterAgentTools({
       tenantId, role: toolActor.role, requested: agentDef.tools ?? [], previous: [], where: "company.builder.confirm",
     });
     agentTools.push(accepted);
+    for (const name of dropped) if (!droppedTools.includes(name)) droppedTools.push(name);
   }
 
   const company = await tenantTx(async (tx) => {
@@ -549,6 +551,8 @@ export async function confirmBuild(
   session.status = "created";
   session.companyId = company.id;
   (session as any).missingIntegrations = missingIntegrations;
+  // BRA-217: tell the user which model-chosen tools the policy left off (same contract as agent compose).
+  (session as any).droppedTools = droppedTools;
   sessions.set(sessionId, session);
 
   logger.info(

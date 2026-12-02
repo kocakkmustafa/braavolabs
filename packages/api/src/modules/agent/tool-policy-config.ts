@@ -38,5 +38,12 @@ export const LAZY_REGISTERED_OPEN_TOOLS: readonly string[] = ["delegate"];
 /** A tool name is 1-64 chars of [a-z0-9_]. Anything else is refused as malformed before any lookup. */
 export const TOOL_NAME_PATTERN = /^[a-z0-9_]{1,64}$/;
 
+/**
+ * Connector (MCP) tools are named `mcp_<connector-slug>_<remote-name>` (marketplace/dynamic-tools.ts) and exist per
+ * TENANT, not in the static registry: they are resolved from the tenant's enabled, in-scope connector installs.
+ * The remote part follows the MCP tool-name alphabet, so upper case, `-` and `.` are legal there.
+ */
+export const CONNECTOR_TOOL_NAME_PATTERN = /^mcp_[A-Za-z0-9_.-]{1,124}$/;
+
 /** A request with more distinct names than this is malformed (the registry holds well under 100 tools). */
 export const MAX_TOOLS_PER_AGENT = 200;

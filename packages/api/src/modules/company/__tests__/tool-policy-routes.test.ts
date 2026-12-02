@@ -86,6 +86,54 @@ describe("POST /:id/agents", () => {
   });
 });
 
+/** PATCH / nl-edit apply go through updateAgentWithHistory: fake the transaction and record every write. */
+function setupUpdate(current: string[]) {
+  const writes: string[] = [];
+  const w = (n: string) => vi.fn(async (a: any) => { writes.push(n); return { id: "agent-1", ...(a?.data ?? {}) }; });
+  const tx: any = {
+    company: { findFirst: vi.fn(async () => ({ id: "company-a" })) },
+    $queryRaw: vi.fn(async () => [{ id: "agent-1" }]),
+    agent: { findFirst: vi.fn(async () => ({ id: "agent-1", name: "n", tools: current })), update: w("agent.update") },
+    agentVersion: { findFirst: vi.fn(async () => null), create: w("agentVersion.create") },
+    activityLog: { create: w("activityLog.create") },
+  };
+  db.tenantTx.mockImplementation(async (fn: any) => fn(tx));
+  return { tx, writes };
+}
+function routeOf(method: "patch" | "post", path: string) {
+  return (companyRouter as any).stack.find((l: any) => l.route?.path === path && l.route.methods[method]).route.stack.at(-1).handle;
+}
+async function callRoute(method: "patch" | "post", path: string, body: any, role: string) {
+  const out: any = { status: 200, body: undefined, error: undefined };
+  const res = { status(c: number) { out.status = c; return this; }, json(v: any) { out.body = v; return this; } };
+  await routeOf(method, path)({ params: { companyId: "company-a", agentId: "agent-1" }, auth: { tenantId: "tenant-a", userId: "u1", role }, body }, res, (e: any) => { out.error = e; });
+  return out;
+}
+
+describe("PATCH /:companyId/agents/:agentId and nl-edit/apply (the acting role reaches the policy)", () => {
+  it.each([
+    ["patch", "/:companyId/agents/:agentId", (tools: string[]) => ({ tools })],
+    ["post", "/:companyId/agents/:agentId/nl-edit/apply", (tools: string[]) => ({
+      updatedConfig: { name: "n", role: "support_bot", systemPrompt: "Müşteri sorularını nazikçe yanıtla ve çöz.", model: "m", maxTokens: 100, temperature: 0.5, tools },
+    })],
+  ] as const)("%s: MEMBER adding an elevated tool -> 403 and no write; ADMIN (TEAM) -> written", async (method, path, mk) => {
+    const a = setupUpdate([OPEN]);
+    const denied = await callRoute(method, path, mk([OPEN, ELEVATED]), "MEMBER");
+    expect(denied.error).toMatchObject({ statusCode: 403 });
+    expect(a.writes).toEqual([]);
+    const ok = await callRoute(method, path, mk([OPEN, ELEVATED]), "ADMIN");
+    expect(ok.error).toBeUndefined();
+    expect(a.tx.agent.update.mock.calls[0][0].data.tools).toEqual([OPEN, ELEVATED]);
+  });
+
+  it("PATCH by a MEMBER keeps an elevated tool the agent already carries (delta)", async () => {
+    const a = setupUpdate([ELEVATED]);
+    const r = await callRoute("patch", "/:companyId/agents/:agentId", { name: "renamed", tools: [ELEVATED] }, "MEMBER");
+    expect(r.error).toBeUndefined();
+    expect(a.tx.agent.update.mock.calls[0][0].data.tools).toEqual([ELEVATED]);
+  });
+});
+
 describe("POST /:id/agents/compose/confirm (model-chosen list)", () => {
   it("a MEMBER's confirm drops the elevated tool, stores the rest and reports it", async () => {
     const r = await call("/:id/agents/compose/confirm", { draft: { ...AGENT, tools: [OPEN, ELEVATED] } }, "MEMBER");

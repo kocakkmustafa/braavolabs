@@ -30,8 +30,9 @@ import { logger } from "../../lib/logger";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { OUTBOUND_TOOL_GATES, isDeployMergeTool } from "../../lib/outbound-gates";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
-import { getToolMeta, getToolNames, isMoneyTouching } from "./registry";
+import { getToolMeta, getToolNames, isMoneyTouching, type ToolMeta } from "./registry";
 import {
+  CONNECTOR_TOOL_NAME_PATTERN,
   LAZY_REGISTERED_OPEN_TOOLS,
   MAX_TOOLS_PER_AGENT,
   TOOL_NAME_PATTERN,
@@ -63,6 +64,11 @@ export interface ToolPolicyContext {
   plan: string;
   /** Names already stored on the agent. Empty for a create, a rollback and a template install / publish. */
   previous?: readonly string[];
+  /**
+   * This tenant's enabled connector tools (name -> derived meta), see `loadConnectorToolMeta`. Absent = the tenant
+   * has none: any `mcp_` name is then unknown (400), never accepted on faith.
+   */
+  connectorTools?: ReadonlyMap<string, ToolMeta | undefined>;
 }
 
 const KNOWN_PLANS = new Set<string>(Object.keys(TOOL_TIERS_BY_PLAN));
@@ -80,15 +86,20 @@ function registeredNames(): Set<string> {
  *            "high", an outbound-gated contact tool, or a deploy / merge style tool
  *   open     everything else, including tools without meta
  */
-export function classifyTool(name: string): ToolTier | null {
-  if (typeof name !== "string" || !registeredNames().has(name)) return null;
-  const meta = getToolMeta(name);
+export function classifyTool(name: string, connectorTools?: ReadonlyMap<string, ToolMeta | undefined>): ToolTier | null {
+  if (typeof name !== "string") return null;
+  const isStatic = registeredNames().has(name);
+  const isConnector = !isStatic && connectorTools?.has(name) === true;
+  if (!isStatic && !isConnector) return null;
+  const meta = isConnector ? connectorTools!.get(name) : getToolMeta(name);
   if (meta?.paidExternalCall) return "paid";
   if (meta) {
     if (isMoneyTouching(meta) || meta.externalControl || meta.alwaysRequiresApproval || meta.riskLevel === "high") {
       return "elevated";
     }
   }
+  // A remote tool without a derived meta is unknown territory: elevated, not open.
+  if (isConnector) return meta ? "open" : "elevated";
   if (Object.prototype.hasOwnProperty.call(OUTBOUND_TOOL_GATES, name) || isDeployMergeTool(name)) return "elevated";
   return "open";
 }
@@ -116,9 +127,11 @@ export function evaluateAgentTools(requested: unknown, ctx: ToolPolicyContext): 
   }
   const previous = new Set<string>((ctx.previous ?? []).filter((n): n is string => typeof n === "string"));
   const registered = registeredNames();
+  const connectors = ctx.connectorTools;
+  const wellFormed = (n: string) => TOOL_NAME_PATTERN.test(n) || CONNECTOR_TOOL_NAME_PATTERN.test(n);
   const seen = new Set<string>();
   for (const item of requested) {
-    if (typeof item !== "string" || !TOOL_NAME_PATTERN.test(item)) {
+    if (typeof item !== "string" || !wellFormed(item)) {
       // A name the agent already carries stays as it is (legacy values are not rewritten by an unrelated edit);
       // a malformed NEW name is refused. Only strings can be "already carried".
       if (typeof item === "string" && previous.has(item)) {
@@ -131,8 +144,8 @@ export function evaluateAgentTools(requested: unknown, ctx: ToolPolicyContext): 
     if (seen.has(item)) continue;
     seen.add(item);
     if (previous.has(item)) { accepted.push(item); continue; }
-    if (!registered.has(item)) { rejected.push({ name: item, reason: "unknown" }); continue; }
-    const tier = classifyTool(item);
+    if (!registered.has(item) && connectors?.has(item) !== true) { rejected.push({ name: item, reason: "unknown" }); continue; }
+    const tier = classifyTool(item, connectors);
     if (tier === null) { rejected.push({ name: item, reason: "unknown" }); continue; }
     if (tier !== "open" && !roleMayAssignElevated(ctx.role)) { rejected.push({ name: item, reason: "role" }); continue; }
     if (!planAllowsTier(ctx.plan, tier)) { rejected.push({ name: item, reason: "plan" }); continue; }
@@ -142,12 +155,16 @@ export function evaluateAgentTools(requested: unknown, ctx: ToolPolicyContext): 
 }
 
 /** Does any NEW name need the role / plan check? (Skips the plan lookup for lists of open tools.) */
-function needsEntitlement(requested: unknown, previous: readonly string[] | undefined): boolean {
+function needsEntitlement(
+  requested: unknown,
+  previous: readonly string[] | undefined,
+  connectors?: ReadonlyMap<string, ToolMeta | undefined>,
+): boolean {
   if (!Array.isArray(requested)) return false;
   const prev = new Set(previous ?? []);
   return requested.some((n) => {
     if (typeof n !== "string" || prev.has(n)) return false;
-    const tier = classifyTool(n);
+    const tier = classifyTool(n, connectors);
     return tier !== null && tier !== "open";
   });
 }
@@ -166,8 +183,33 @@ export async function resolveToolPlan(tenantId: string): Promise<string> {
   }
 }
 
+/**
+ * The tenant's enabled, in-scope connector tools with their DERIVED risk meta (the same list the executor splices
+ * into a run). Looked up only when a NEW well-formed `mcp_` name is requested; if the lookup fails the map stays
+ * absent, so such names are refused as unknown (fail-closed). The import is lazy: most calls never need it.
+ */
+export async function loadConnectorToolMeta(
+  tenantId: string,
+  requested: unknown,
+  previous: readonly string[] | undefined,
+): Promise<Map<string, ToolMeta | undefined> | undefined> {
+  if (!Array.isArray(requested)) return undefined;
+  const prev = new Set(previous ?? []);
+  const wanted = requested.filter((n): n is string =>
+    typeof n === "string" && !prev.has(n) && CONNECTOR_TOOL_NAME_PATTERN.test(n) && !registeredNames().has(n));
+  if (wanted.length === 0) return undefined;
+  try {
+    const { listConnectorToolsForTenant } = await import("../marketplace/dynamic-tools");
+    const tools = await listConnectorToolsForTenant(tenantId);
+    return new Map(tools.map((t) => [t.name, t.meta ?? undefined] as [string, ToolMeta | undefined]));
+  } catch (err) {
+    logger.warn({ tenantId, err: err instanceof Error ? err.name : "unknown" }, "tool policy: connector tools unreadable, treating mcp_ names as unknown");
+    return undefined;
+  }
+}
+
 function toError(result: ToolPolicyResult, meta: { tenantId: string; role: string; where: string }): AppError {
-  // Names go to the log, not to the response (an error must not become a tool-registry oracle).
+  // Names go to the log, not to the response (status and code still tell the reason apart: accepted).
   logger.warn(
     { tenantId: meta.tenantId, role: meta.role, where: meta.where, rejected: result.rejected.slice(0, 20) },
     "agent tool list refused",
@@ -197,8 +239,9 @@ export interface GuardAgentToolsInput {
  * call it BEFORE any database write of the agent, version or audit row.
  */
 export async function guardAgentTools(input: GuardAgentToolsInput): Promise<string[]> {
-  const plan = needsEntitlement(input.requested, input.previous) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
-  const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous });
+  const connectorTools = await loadConnectorToolMeta(input.tenantId, input.requested, input.previous);
+  const plan = needsEntitlement(input.requested, input.previous, connectorTools) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
+  const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous, connectorTools });
   if (!result.ok) throw toError(result, { tenantId: input.tenantId, role: input.role, where: input.where });
   return result.accepted;
 }
@@ -209,8 +252,9 @@ export async function guardAgentTools(input: GuardAgentToolsInput): Promise<stri
  * guardAgentTools; the caller must surface `dropped` to the user.
  */
 export async function filterAgentTools(input: Omit<GuardAgentToolsInput, "where"> & { where: string }): Promise<{ accepted: string[]; dropped: string[] }> {
-  const plan = needsEntitlement(input.requested, input.previous) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
-  const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous });
+  const connectorTools = await loadConnectorToolMeta(input.tenantId, input.requested, input.previous);
+  const plan = needsEntitlement(input.requested, input.previous, connectorTools) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
+  const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous, connectorTools });
   if (result.rejected.length > 0) {
     logger.warn({ tenantId: input.tenantId, role: input.role, where: input.where, rejected: result.rejected.slice(0, 20) }, "model-chosen agent tools filtered");
   }
