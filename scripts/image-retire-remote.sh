@@ -5,9 +5,10 @@
 # from a laptop). BRA-208 (c) (image-prune-remote.sh) removes dangling images and build cache; this one touches
 # only images that carry an api/ui reference, which (c) never removes.
 #
-# Modes (first argument): `plan <keep>` removes NOTHING and prints fixed `label: value` lines; `apply <keep> <count>`
+# Modes (first argument): `plan <keep>` removes NOTHING and prints fixed `label: value` lines; `apply <keep> <count> <set>`
 # removes only what the same computation lists, and only when <count> equals the number of images the plan reported
-# (the count Orchestration approved). <keep> = how many of the NEWEST releases are kept (2..6). Exit: 0 PLAN-PASS /
+# (the count Orchestration approved) AND only when <set> equals the `candidate set id` the plan printed (a short
+# digest of the exact candidate list). <keep> = how many of the NEWEST releases are kept (2..6). Exit: 0 PLAN-PASS /
 # APPLY-PASS, 10 NOT RUN (a precondition failed, nothing was removed), 20 FAIL.
 #
 # Protected = (a) the image of EVERY container (running or stopped), (b) every api/ui digest named in
@@ -41,7 +42,7 @@ exec 3>&1
 readonly APP_ROOT="/opt/braavolabs"
 readonly RELEASES="$APP_ROOT/releases"
 readonly DEPLOY_LOCK="$APP_ROOT/deploy.lock"
-readonly LOCK_FILE="${HOME:-/tmp}/.aicos-image-retire.lock"
+readonly LOCK_FILE="${HOME:-/tmp}/.aicos-image-prune.lock"   # the SAME lock as image-prune-remote.sh: the two never run together
 readonly REF_RE='ghcr\.io/kocakkmustafa/braavolabs/(api|ui)@sha256:[0-9a-f]{64}'
 readonly REPO_RE='^ghcr\.io/kocakkmustafa/braavolabs/(api|ui)$'
 readonly ID_RE='^sha256:[0-9a-f]{64}$'
@@ -107,12 +108,14 @@ free_disk_mb() {
 MODE="${1:-}"
 KEEP="${2:-}"
 APPROVED_COUNT="${3:-}"
+APPROVED_SET="${4:-}"
 [[ "$MODE" =~ ^(plan|apply)$ ]] || not_run "mode"
 [[ "$KEEP" =~ $KEEP_RE ]] || not_run "keep-releases"
 if [[ "$MODE" == apply ]]; then
   [[ "$APPROVED_COUNT" =~ $COUNT_RE ]] || not_run "approved-count"
+  [[ "$APPROVED_SET" =~ ^[0-9a-f]{12}$ ]] || not_run "approved-set"
 else
-  [[ -z "$APPROVED_COUNT" ]] || not_run "mode"
+  [[ -z "$APPROVED_COUNT" && -z "$APPROVED_SET" ]] || not_run "mode"
 fi
 emit "run mode" "$MODE"
 emit "releases kept" "$KEEP"
@@ -145,7 +148,7 @@ ctr_total=0
 while IFS= read -r c; do
   [[ -n "$c" ]] || continue
   [[ "$c" =~ $CTR_RE ]] || not_run "container-list-invalid"
-  img="$(dk inspect --format '{{.Image}}' "$c")" || not_run "container-image-unreadable"
+  img="$(dk container inspect --format '{{.Image}}' "$c")" || not_run "container-image-unreadable"
   [[ "$img" =~ $ID_RE ]] || not_run "container-image-unreadable"
   printf '%s\n' "$img" >> "$PROT"
   ctr_total=$((ctr_total + 1))
@@ -180,6 +183,7 @@ done <<< "$rel_list"
 refs="$(printf '%s\n' "$all_refs" | sort -u)"
 ref_count="$(printf '%s\n' "$refs" | grep -c . || true)"
 (( ref_count >= MIN_PROTECTED_REFS )) || not_run "protected-refs-missing"
+core_refs="$( { printf '%s\n' "$pg_json"; printf '%s\n' "$journal"; } | grep -oE "$REF_RE" | sort -u )"
 refs_present=0; refs_absent=0
 while IFS= read -r ref; do
   [[ -n "$ref" ]] || continue
@@ -187,6 +191,10 @@ while IFS= read -r ref; do
   if (( rrc == 0 )) && [[ "$rid" =~ $ID_RE ]]; then
     printf '%s\n' "$rid" >> "$PROT"; refs_present=$((refs_present + 1))
   else
+    # A core ref (previous-good + live journal: the live release and its rollback targets) that cannot be resolved
+    # to a local image would silently shrink the protected list (a transient docker error looks the same as "not
+    # pulled"): stop. Refs of OLDER kept releases may legitimately be gone already; they are only counted.
+    if printf '%s\n' "$core_refs" | grep -Fxq -- "$ref"; then not_run "protected-ref-unresolved"; fi
     refs_absent=$((refs_absent + 1))
   fi
 done <<< "$refs"
@@ -215,6 +223,14 @@ emit "app image rows" "$app_rows"
 emit "app rows digest only" "$none_tag_rows"
 emit "app rows with tag" "$real_tag_rows"
 
+# Every protected id must appear in docker's own image list. A container image id and the `images --no-trunc` id
+# could in principle be different kinds of id on some image store; if they were, the protection would silently
+# match nothing, so a protected id that is not listed stops the run.
+while IFS= read -r pid; do
+  [[ -n "$pid" ]] || continue
+  grep -Fq -- "$pid|" "$ROWS" || not_run "protected-id-not-listed"
+done < "$PROT"
+
 app_ids="$(grep -E '\|ghcr\.io/kocakkmustafa/braavolabs/(api|ui)$' "$ROWS" | cut -d'|' -f1 | sort -u)"
 app_total=0; app_protected=0; multi_ref=0; cand_count=0; cand_bytes=0
 while IFS= read -r id; do
@@ -224,6 +240,11 @@ while IFS= read -r id; do
   # Exactly one row for this id across ALL repositories (a second tag, digest or foreign repo = skip).
   nrows="$(grep -c -F -- "$id|" "$ROWS" || true)"
   if [[ "$nrows" != 1 ]]; then multi_ref=$((multi_ref + 1)); continue; fi
+  # The same rule apply uses right before removing (at most one tag and one digest), evaluated in the PLAN too,
+  # so the approved number never counts an image apply would refuse.
+  info="$(dk image inspect --format '{{len .RepoTags}}|{{len .RepoDigests}}' "$id")" || not_run "candidate-inspect-unreadable"
+  [[ "$info" =~ $TAGS_DIGS_RE ]] || not_run "candidate-inspect-unreadable"
+  if (( BASH_REMATCH[1] > 1 || BASH_REMATCH[2] > 1 )); then multi_ref=$((multi_ref + 1)); continue; fi
   size="$(dk image inspect --format '{{.Size}}' "$id")" || not_run "candidate-inspect-unreadable"
   [[ "$size" =~ ^[0-9]{1,15}$ ]] || not_run "candidate-inspect-unreadable"
   printf '%s\n' "$id" >> "$CAND"; cand_count=$((cand_count + 1)); cand_bytes=$((cand_bytes + size))
@@ -233,6 +254,11 @@ emit "app images protected" "$app_protected"
 emit "old images multi ref skipped" "$multi_ref"
 emit "old images to remove" "$cand_count"
 emit "reclaimable mb approx" "$((cand_bytes / 1048576))"
+# Short digest of the sorted candidate ids: the approval names this exact set, not just its size (a deploy
+# between plan and apply could change the set while keeping the count). 12 hex chars; not an image identifier.
+set_id="$(sort "$CAND" | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | cut -c1-12)"
+[[ "$set_id" =~ ^[0-9a-f]{12}$ ]] || not_run "set-id-unavailable"
+emit "candidate set id" "$set_id"
 disk_before="$(free_disk_mb)"
 emit "free disk mb" "$disk_before"
 # A protected image can never be a candidate by construction; the check below makes a bug in that loop loud.
@@ -249,6 +275,7 @@ fi
 # ---- 4. apply: only what the plan listed, one image at a time ---------------------------------
 emit "approved count" "$APPROVED_COUNT"
 (( cand_count == 10#$APPROVED_COUNT )) || not_run "count-mismatch"
+[[ "$set_id" == "$APPROVED_SET" ]] || not_run "set-mismatch"
 removed=0
 while IFS= read -r id; do
   [[ -n "$id" ]] || continue

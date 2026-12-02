@@ -42,6 +42,11 @@ on:
         required: false
         default: ""
         type: string
+      approved_set:
+        description: apply only - the "candidate set id" (12 hex) of the approved plan; names the exact set, not just its size (leave empty for plan)
+        required: false
+        default: ""
+        type: string
 
 concurrency:
   group: ops-image-retire
@@ -71,6 +76,7 @@ jobs:
           RETIRE_MODE: ${{ inputs.mode }}
           KEEP_RELEASES: ${{ inputs.keep_releases }}
           APPROVED_COUNT: ${{ inputs.approved_count }}
+          APPROVED_SET: ${{ inputs.approved_set }}
           DEPLOY_HOST: ${{ secrets.LIGHTSAIL_HOST }}
           DEPLOY_USER: ${{ secrets.LIGHTSAIL_USER }}
           LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
@@ -85,9 +91,10 @@ jobs:
           [[ "$KEEP_RELEASES" =~ ^[2-6]$ ]] || { echo "keep_releases must be 2 to 6: NOT RUN"; exit 64; }
           if [[ "$RETIRE_MODE" == apply ]]; then
             [[ "$APPROVED_COUNT" =~ ^(0|[1-9][0-9]{0,3})$ ]] || { echo "apply needs approved_count: NOT RUN"; exit 64; }
-            remote_args="apply $KEEP_RELEASES $APPROVED_COUNT"
+            [[ "$APPROVED_SET" =~ ^[0-9a-f]{12}$ ]] || { echo "apply needs approved_set: NOT RUN"; exit 64; }
+            remote_args="apply $KEEP_RELEASES $APPROVED_COUNT $APPROVED_SET"
           else
-            [[ -z "$APPROVED_COUNT" ]] || { echo "plan takes no approved_count: NOT RUN"; exit 64; }
+            [[ -z "$APPROVED_COUNT" && -z "$APPROVED_SET" ]] || { echo "plan takes no approved_count or approved_set: NOT RUN"; exit 64; }
             remote_args="plan $KEEP_RELEASES"
           fi
           [[ "$GITHUB_SHA" == "$APPROVED_SHA" ]] || { echo "approved_sha does not match this commit: NOT RUN"; exit 64; }
@@ -111,13 +118,13 @@ jobs:
           # The script is the checked-out file, sent on stdin; the only arguments are the validated mode, keep
           # count and approved count. A non-zero remote exit (10 NOT RUN, 20 FAIL) is reported after the filter.
           set +e
-          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 60 900 bash -s -- '"$remote_args" < scripts/image-retire-remote.sh > "$raw_out" 2>/dev/null
+          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 60 1500 bash -s -- '"$remote_args" < scripts/image-retire-remote.sh > "$raw_out" 2>/dev/null
           remote_rc=$?
           set -e
           # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's
           # emit() can write; a test keeps the two lists equal) and whose value is one short plain token
           # reach the public log. Everything else is dropped.
-          grep -E '^(result|run mode|releases kept|not run reason|containers total|containers running|protected images|protected refs present|protected refs absent|images other repos|app image rows|app rows digest only|app rows with tag|app images total|app images protected|old images multi ref skipped|old images to remove|reclaimable mb approx|free disk mb|approved count|old images removed|free disk mb after|protected images intact|running containers unchanged): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$retire_out" || true
+          grep -E '^(result|run mode|releases kept|not run reason|containers total|containers running|protected images|protected refs present|protected refs absent|images other repos|app image rows|app rows digest only|app rows with tag|app images total|app images protected|old images multi ref skipped|old images to remove|reclaimable mb approx|candidate set id|free disk mb|approved count|old images removed|free disk mb after|protected images intact|running containers unchanged): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$retire_out" || true
           {
             echo "### Image retire, mode $RETIRE_MODE, keep $KEEP_RELEASES (remote exit $remote_rc)"
             echo '```'
