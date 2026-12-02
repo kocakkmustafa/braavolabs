@@ -66,11 +66,11 @@ const ALLOWED: Record<string, Allowed> = {
   },
   "modules/run/receipt.ts:client.$queryRaw": {
     count: 2,
-    reason: "KNOWN GAP (BRA-204 finding F4): run_steps (RLS) read with an UNBOUND raw query; callers jobs/router.ts, webhook/router.ts, pending-sweeper.ts pass the bare prisma (best-effort read: an empty result is tolerated). Follow-up ticket; behaviour unchanged here.",
+    reason: "`client` is injected (test seam): callers jobs/router.ts, webhook/router.ts, pending-sweeper.ts pass the tenantTx tx, so the run_steps (RLS) read IS bound (BRA-204 F4 / BRA-219, fixed). The caller-side rule is pinned by the 'injected db' test below.",
   },
   "modules/run/receipt.ts:client.$executeRawUnsafe": {
     count: 1,
-    reason: "Duck-typed savepoint helper for the receipt read above: only used when the client is an interactive tx (no $transaction); with the bare prisma it is skipped. Goes away with F4.",
+    reason: "Duck-typed savepoint helper for the receipt read above: only used when the client is an interactive tx (no $transaction), which is what the tenantTx callers pass (BRA-219); the bare prisma would skip it.",
   },
 };
 
@@ -199,12 +199,14 @@ describe("raw SQL / bare $transaction census (BRA-204)", () => {
 
   it("injected db: callers of the `db`-taking multi-statement helpers must not pass the bare prisma", () => {
     // postChat / recordAssistantReply run `db.$transaction`; the db they get decides whether that is tenantTx.
+    // tryWriteReceipt / writeReceipt / loadStepModels read run_steps (RLS) with raw SQL on the client they get
+    // (BRA-219, F4): the client must be a tenantTx tx, else app.tenant_id is unbound.
     const offenders: string[] = [];
     for (const file of walk(SRC)) {
       const rel = relative(SRC, file).split("\\").join("/");
       const text = readFileSync(file, "utf8");
-      for (const fn of ["postChat", "recordAssistantReply"]) {
-        if (new RegExp(`\\b${fn}\\(\\s*prisma\\b`).test(text)) offenders.push(`${rel}: ${fn}(prisma, ...) - pass tenantTxDb`);
+      for (const fn of ["postChat", "recordAssistantReply", "tryWriteReceipt", "writeReceipt", "loadStepModels"]) {
+        if (new RegExp(`\\b${fn}\\(\\s*prisma\\b`).test(text)) offenders.push(`${rel}: ${fn}(prisma, ...) - pass tenantTx / tenantTxDb`);
       }
     }
     expect(offenders).toEqual([]);

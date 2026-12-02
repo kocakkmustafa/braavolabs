@@ -1,7 +1,8 @@
 import { Router, raw } from "express";
 import crypto from "crypto";
 import { z } from "zod";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
+import { runWithTenant } from "../../lib/tenant-context";
 import { logger } from "../../lib/logger";
 import { enqueueRun } from "../pipeline/runner";
 import { claimQuota, releaseQuota } from "../billing/metering";
@@ -265,7 +266,10 @@ webhookRouter.post(
                 data: { status: "FAILED", ...(dual ? { state: "FAILED" as const } : {}), error: "enqueue_failed" },
               });
               refund = res.count === 1;
-              if (refund && dual) await tryWriteReceipt(prisma, createdRunId, "FAILED", company.tenantId);
+              // BRA-219 (F4): this path is system-scoped (no tenant context), where tenantTx alone would pass
+              // through unbound. runWithTenant binds the run's tenant so the receipt's raw run_steps read
+              // runs with app.tenant_id set (the bare prisma never did).
+              if (refund && dual) await runWithTenant(company.tenantId, () => tenantTx((tx) => tryWriteReceipt(tx, createdRunId!, "FAILED", company.tenantId)));
             } catch (markErr) {
               refund = false;
               logger.error({ err: markErr, runId: createdRunId }, "Webhook: marking run FAILED after enqueue failure failed — no refund, sweeper owns the run");

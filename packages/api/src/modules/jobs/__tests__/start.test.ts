@@ -339,6 +339,9 @@ describe("POST /jobs/start", () => {
       await call("/start", { message: MSG, planHash, idempotencyKey: KEY });
       expect(m.runUpdateMany).toHaveBeenCalledWith({ where: { id: "run-1", status: "PENDING" }, data: { status: "FAILED", state: "FAILED", error: "enqueue_failed" } });
       expect(m.receipt.mock.calls[0].slice(1)).toEqual(["run-1", "FAILED", "tenant-1"]);
+      // BRA-219 (F4): ilk argüman tenantTx'in tx'i (prisma değil: activityLog modeli yok).
+      expect(m.receipt.mock.calls[0][0]).toHaveProperty("run");
+      expect(m.receipt.mock.calls[0][0]).not.toHaveProperty("activityLog");
     } finally {
       delete process.env.JOB_STATE_DUAL_WRITE;
     }
