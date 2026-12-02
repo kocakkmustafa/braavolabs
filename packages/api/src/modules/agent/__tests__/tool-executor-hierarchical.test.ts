@@ -132,8 +132,20 @@ describe("P1 / A2 — EXACT_ACTION_APPROVAL on", () => {
     expect(m.run.findFirst.mock.calls[0][0].where).toEqual({ id: "run-1", pipeline: { company: { tenantId: T } } });
   });
 
-  it("an unreadable run status does not block a healthy call (the gates still apply)", async () => {
+  it("an unreadable run status is FAIL-CLOSED: the call is deferred, nothing runs, no approval opens (like the runner's strict read)", async () => {
     m.run.findFirst.mockRejectedValue(new Error("db hiccup"));
+    for (const name of ["bra111x_free", "bra111x_spend"]) {
+      const r = await executeTool(name, { budgetUsd: 7 }, ctx("worker"));
+      expect(r.status).toBe("FAILED");
+      expect(r.error).toMatch(/^Deferred: the run status could not be read/);
+      expect(r.error).not.toMatch(/^Action paused/); // must not look like an approval pause to the runner
+    }
+    expect(free).not.toHaveBeenCalled();
+    expect(spend).not.toHaveBeenCalled();
+    expect(m.approvalCreate).not.toHaveBeenCalled();
+  });
+
+  it("a status that reads fine (not waiting) still lets the call through", async () => {
     const r = await executeTool("bra111x_free", {}, ctx("worker"));
     expect(r.status).toBe("COMPLETED");
   });

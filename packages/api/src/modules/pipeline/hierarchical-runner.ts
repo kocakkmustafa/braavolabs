@@ -340,9 +340,11 @@ function ensureDelegateToolRegistered(): void {
           throw err;
         }
         // Pause/cancel/handoff caught the worker at a turn boundary: not a failure. The step
-        // is marked PENDING (not FAILED, not COMPLETED) and no further delegation starts. Known limit: a resumed
-        // run (loadDelegationResumePlan) reuses only COMPLETED rows and opens a NEW row for this delegation; the
-        // PENDING row stays as the record of the interrupted attempt.
+        // is marked PENDING (not FAILED, not COMPLETED) and no further delegation starts. A resumed run
+        // (loadDelegationResumePlan) CONTINUES this same row from its checkpoint (P2, takeInterrupted) when the manager
+        // delegates the same (worker, task) again; COMPLETED rows are reused as before. Known limit: if the manager
+        // words the task differently, or the row has no readable checkpoint, the delegation starts in a NEW row and
+        // free tools that already ran can run again (the PENDING row stays as the record of the interrupted attempt).
         // The interrupted loop already PAID for its completed turns (pause, cancel and handoff all arrive here).
         // Record that on the row (the resume floor, startingCost, sums costUsd over every delegation row) and on
         // the run's counter, exactly like the approval pause below; otherwise a resumed run forgets the spend
@@ -370,9 +372,11 @@ function ensureDelegateToolRegistered(): void {
 
       // BRA-111: a gated tool call opened an approval and the run is WAITING_APPROVAL. That is a pause,
       // not a failure: the step is marked PENDING so it neither poisons the loop stop's FAILED chain nor looks
-      // "successful" to the manager; no further delegation starts. Known limit: after the decision the run is
-      // re-enqueued and re-runs the delegation in a NEW row (only COMPLETED rows are reused); with
-      // EXACT_ACTION_APPROVAL off there is no approval memory, so the same gated tool asks again.
+      // "successful" to the manager; no further delegation starts. After the decision the run is re-enqueued and the
+      // delegation CONTINUES on this same row from its checkpoint (P2); the approved tool then runs once via the
+      // single-use grant (P3). Known limit: a row without a readable checkpoint, or a task the manager words
+      // differently, starts a NEW row and free tools that already ran can run again (pinned by a test). With the
+      // approval flags off (the live setting) a gated tool is refused up front and no approval is ever opened here.
       const approvalPause = workerResult.turns.some((t) => t.toolCalls.some((tc) => tc.error && APPROVAL_PAUSE_ERROR.test(tc.error)));
       if (approvalPause) {
         ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId, ctx.tenantId)) ?? "WAITING_APPROVAL";

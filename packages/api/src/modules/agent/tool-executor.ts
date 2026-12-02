@@ -344,16 +344,21 @@ export async function executeTool(
   // is deliberately NOT the approval-pause text: this call did not open an approval.
   if (context.hierarchical && context.runId) {
     // Tenant-scoped (rule #10): the run must belong to the acting tenant's pipeline/company.
-    const waiting = await prisma.run
+    // Fail-closed, like the runner's strict pre-delegation read: a read that fails starts nothing (the model is told
+    // the call was deferred and may retry); starting a tool on an unreadable status could repeat a side effect.
+    const runStatus = await prisma.run
       .findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } })
-      .then((r) => r?.status === "WAITING_APPROVAL")
-      .catch(() => false);
-    if (waiting) {
+      .then((r) => r?.status ?? null)
+      .catch(() => "UNREADABLE" as const);
+    if (runStatus === "WAITING_APPROVAL" || runStatus === "UNREADABLE") {
       return {
         output: null,
         status: "FAILED",
         durationMs: Date.now() - start,
-        error: `Deferred: the run is waiting for an approval; "${toolName}" was not started`,
+        error:
+          runStatus === "UNREADABLE"
+            ? `Deferred: the run status could not be read; "${toolName}" was not started`
+            : `Deferred: the run is waiting for an approval; "${toolName}" was not started`,
       };
     }
   }
