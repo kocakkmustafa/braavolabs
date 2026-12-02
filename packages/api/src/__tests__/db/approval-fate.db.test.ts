@@ -132,19 +132,53 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
       }
     });
 
-    it("expiry cron on a 25 h old PENDING approval — PINNED (to be confirmed by the run): what happens to the approval and the run", async () => {
+    it("expiry cron on a 25 h old PENDING approval (BRA-250 FIXED): approval REJECTED, run CANCELLED, decided_by NULL, closer in metadata.closedBy", async () => {
       delete process.env.JOB_STATE_DUAL_WRITE;
       const runId = await seedRun(db, seed, "WAITING_APPROVAL");
       const a = await pendingSpend(runId, { createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) });
       await runApprovalExpiry();
       const approval = await db.approval.findUniqueOrThrow({ where: { id: a.id } });
       const run = await db.run.findUniqueOrThrow({ where: { id: runId } });
-      // eslint-disable-next-line no-console
-      console.log(`[PR-0 observed] expiry cron: approval=${approval.status} decidedBy=${approval.decidedBy} run=${run.status}`);
-      // EXPECTED (defect) if the FK blocks the write: the transaction rolls back, the approval stays PENDING and the
-      // run stays WAITING_APPROVAL, so "expired -> rejected" never happens.
-      expect(approval.status).toBe("PENDING");
-      expect(run.status).toBe("WAITING_APPROVAL");
+      // Before BRA-250 the write used decidedBy "system:expiry", the FK rejected it, the transaction rolled back and the
+      // approval stayed PENDING (run stayed WAITING_APPROVAL) forever: "expired -> rejected" never happened.
+      expect(approval.status).toBe("REJECTED");
+      expect(approval.decidedBy).toBeNull();
+      expect((approval.metadata as { closedBy?: string }).closedBy).toBe("system:expiry");
+      expect(run.status).toBe("CANCELLED");
+      const audit = await db.activityLog.findFirst({ where: { tenantId: seed.tenantId, action: "approval.expired", resourceId: a.id } });
+      expect(audit).not.toBeNull();
+    });
+
+    it("expiry cron on a stale HANDOFF approval: approval REJECTED (decided_by NULL), the run is left alone", async () => {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+      const runId = await seedRun(db, seed, "FAILED");
+      const a = await db.approval.create({ data: { id: randomUUID(), runId, type: "HANDOFF", status: "PENDING", description: "handoff", tenantId: seed.tenantId, createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) } });
+      await runApprovalExpiry();
+      const approval = await db.approval.findUniqueOrThrow({ where: { id: a.id } });
+      expect(approval.status).toBe("REJECTED");
+      expect(approval.decidedBy).toBeNull();
+      expect((approval.metadata as { closedBy?: string }).closedBy).toBe("system:expiry");
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("FAILED");
+    });
+
+    it("/continue (dual write ON) closes the run's PENDING HANDOFF proposal on a real database: REJECTED, decided_by NULL, closer in metadata.closedBy", async () => {
+      process.env.JOB_STATE_DUAL_WRITE = "true";
+      const { runRouter } = await import("../../modules/run/router");
+      const cont = getHandler(runRouter as Router, "post", "/:id/continue");
+      const runId = await seedRun(db, seed, "FAILED", "FAILED");
+      const ledger = await db.handoffLedger.create({
+        data: { id: randomUUID(), tenantId: seed.tenantId, runId, stepIndex: 0, fromProvider: "ANTHROPIC", fromModel: "test-model", reason: "MANUAL", status: "OPEN", checkpoint: { messages: [], turn: 0, costSoFarUsd: 0 } },
+      });
+      const a = await db.approval.create({
+        data: { id: randomUUID(), runId, type: "HANDOFF", status: "PENDING", description: "handoff", tenantId: seed.tenantId, metadata: { handoffId: ledger.id } },
+      });
+      const r = await invoke(cont, { params: { id: runId }, body: { provider: "OLLAMA", baseUrl: "http://127.0.0.1:11434" }, auth: auth() }, seed.tenantId);
+      expect(r.nextErr).toBeUndefined();
+      const approval = await db.approval.findUniqueOrThrow({ where: { id: a.id } });
+      expect(approval.status).toBe("REJECTED");
+      expect(approval.decidedBy).toBeNull();
+      expect((approval.metadata as { closedBy?: string; handoffId?: string }).closedBy).toBe("system:continue");
+      expect((approval.metadata as { handoffId?: string }).handoffId).toBe(ledger.id);
     });
 
     it("decide on an approval older than its expiresAt is still refused (409) — the late-decide gate does not depend on the cron", async () => {

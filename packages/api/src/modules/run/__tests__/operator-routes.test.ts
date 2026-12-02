@@ -37,6 +37,7 @@ const activityLogCreate = vi.hoisted(() => vi.fn());
 const approvalFindFirst = vi.hoisted(() => vi.fn());
 const approvalUpdateMany = vi.hoisted(() => vi.fn());
 const approvalFindMany = vi.hoisted(() => vi.fn());
+const approvalUpdate = vi.hoisted(() => vi.fn());
 const handoffFindFirst = vi.hoisted(() => vi.fn());
 const enqueueRunMock = vi.hoisted(() => vi.fn());
 const claimHandoffMock = vi.hoisted(() => vi.fn());
@@ -102,7 +103,7 @@ vi.mock("../../../lib/db", () => {
       store.undo.length = 0;
       const pendingLogs: unknown[][] = [];
       try {
-        const out = await fn({ run: txRun, approval: { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a) }, activityLog: { create: async (...a: unknown[]) => { pendingLogs.push(a); return {}; } } });
+        const out = await fn({ run: txRun, approval: { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a), update: (...a: unknown[]) => approvalUpdate(...a) }, activityLog: { create: async (...a: unknown[]) => { pendingLogs.push(a); return {}; } } });
         for (const a of pendingLogs) await activityLogCreate(...a);
         return out;
       } catch (err) {
@@ -192,6 +193,8 @@ beforeEach(() => {
   approvalFindMany.mockReset();
   approvalFindMany.mockResolvedValue([{ id: "ap-h" }]);
   approvalUpdateMany.mockReset();
+  approvalUpdate.mockReset();
+  approvalUpdate.mockResolvedValue({});
   approvalUpdateMany.mockResolvedValue({ count: 1 });
   handoffFindFirst.mockResolvedValue({ id: "hl-1", status: "OPEN" });
   // Same contract as the real atomic claim: only an OPEN ledger can be claimed (one winner), claimedAt is the token.
@@ -587,8 +590,11 @@ describe("POST /runs/:id/continue", () => {
     expect(approvalFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { runId: "run-1", type: "HANDOFF", status: "PENDING" } }));
     expect(approvalUpdateMany).toHaveBeenCalledWith({
       where: { id: "ap-h", status: "PENDING" },
-      data: expect.objectContaining({ status: "REJECTED", decidedBy: "system:continue" }),
+      data: expect.objectContaining({ status: "REJECTED" }),
     });
+    // BRA-250: decided_by is a FK to users(id): never written for a system closure; the closer goes to metadata.closedBy
+    expect("decidedBy" in (approvalUpdateMany.mock.calls[0][0] as { data: object }).data).toBe(false);
+    expect(approvalUpdate).toHaveBeenCalledWith({ where: { id: "ap-h" }, data: { metadata: expect.objectContaining({ closedBy: "system:continue" }) } });
     // rule #9: the system decision is audited in the same tx
     expect(activityLogCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({ action: "approval.closed_by_continue", resource: "approval", resourceId: "ap-h", tenantId: "tenant-1", details: expect.objectContaining({ runId: "run-1" }) }),

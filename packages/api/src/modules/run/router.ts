@@ -767,14 +767,17 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
       await tenantTx(async (tx) => {
         const open = (await tx.approval.findMany({
           where: { runId: run.id, type: "HANDOFF", status: "PENDING" },
-          select: { id: true },
-        })) as Array<{ id: string }>;
+          select: { id: true, metadata: true },
+        })) as Array<{ id: string; metadata: unknown }>;
         for (const a of open) {
           const closed = await tx.approval.updateMany({
             where: { id: a.id, status: "PENDING" },
-            data: { status: "REJECTED", decidedBy: "system:continue", decidedAt: new Date() },
+            // decidedBy stays NULL (approvals.decided_by is a FK to users(id); BRA-250); the closer goes to metadata.closedBy.
+            data: { status: "REJECTED", decidedAt: new Date() },
           });
           if (closed.count !== 1) continue;
+          const prev = a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata) ? (a.metadata as Record<string, unknown>) : {};
+          await tx.approval.update({ where: { id: a.id }, data: { metadata: { ...prev, closedBy: "system:continue" } as never } });
           // Rule #9: the system decision is logged like approval.rejected / approval.expired.
           await tx.activityLog.create({
             data: {

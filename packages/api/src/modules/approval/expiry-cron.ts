@@ -123,6 +123,15 @@ function logExpired(tx: Prisma.TransactionClient, approval: StaleApproval, tenan
   });
 }
 
+/** Record WHO closed an approval when no user did (decided_by is a FK to users and stays NULL). Same transaction as the claim. */
+async function markClosedBy(tx: Prisma.TransactionClient, approval: StaleApproval, closedBy: string): Promise<void> {
+  const prev =
+    approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
+      ? (approval.metadata as Record<string, unknown>)
+      : {};
+  await tx.approval.update({ where: { id: approval.id }, data: { metadata: { ...prev, closedBy } as Prisma.InputJsonValue } });
+}
+
 /** Expire one approval under its tenant's context. Returns whether this tick won the claim. */
 async function expireOne(approval: StaleApproval, tenantId: string): Promise<boolean> {
   const claimOnce = (tx: Prisma.TransactionClient) =>
@@ -131,7 +140,10 @@ async function expireOne(approval: StaleApproval, tenantId: string): Promise<boo
     // race cleanly and skip the run.update. The tenant filter is defense in depth.
     tx.approval.updateMany({
       where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId } } } },
-      data: { status: "REJECTED", decidedBy: "system:expiry", decidedAt: new Date() },
+      // decidedBy stays NULL: approvals.decided_by is a FOREIGN KEY to users(id), so a "system:*" marker made this
+      // write fail on a real database and an expired approval stayed PENDING forever (BRA-250). The system closure is
+      // recorded in metadata.closedBy (markClosedBy) and in the approval.expired activity row.
+      data: { status: "REJECTED", decidedAt: new Date() },
     });
 
   if (approval.type !== "SANDBOX_ESCAPE") {
@@ -141,6 +153,7 @@ async function expireOne(approval: StaleApproval, tenantId: string): Promise<boo
     return tenantTx(async (tx) => {
       const claim = await claimOnce(tx);
       if (claim.count !== 1) return false;
+      await markClosedBy(tx, approval, "system:expiry");
       let runCancelled = false;
       // HANDOFF exception (B6.1): approval REJECTED, run LEFT ALONE, ledger stays OPEN.
       // BRA-P0-02c-3: the cancel goes through transitionRun (CAS on status); a finished run
@@ -161,7 +174,11 @@ async function expireOne(approval: StaleApproval, tenantId: string): Promise<boo
     });
   }
 
-  const claim = await tenantTx((tx) => claimOnce(tx));
+  const claim = await tenantTx(async (tx) => {
+    const c = await claimOnce(tx);
+    if (c.count === 1) await markClosedBy(tx, approval, "system:expiry");
+    return c;
+  });
   if (claim.count !== 1) {
     return false;
   }

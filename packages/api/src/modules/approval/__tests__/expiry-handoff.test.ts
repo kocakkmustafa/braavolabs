@@ -23,6 +23,7 @@ vi.mock("../../../lib/db", () => {
     approval: {
       findMany: (...a: unknown[]) => approvalFindMany(...a),
       updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
+      update: async () => ({}),
     },
     // 02c-3: the cancel is a transitionRun (findFirst + updateMany CAS); adapted onto the same spy.
     run: {
