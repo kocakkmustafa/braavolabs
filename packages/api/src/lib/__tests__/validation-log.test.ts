@@ -43,7 +43,7 @@ describe("zodIssueSummary / zodErrorForLog", () => {
   it("keeps only the field path and issue code", () => {
     const summary = zodIssueSummary(failure().issues);
     expect(JSON.stringify(summary)).not.toContain(SECRET);
-    expect(summary).toContainEqual({ path: "mode", code: "invalid_enum_value" });
+    expect(summary).toContainEqual({ path: "mode", code: "invalid_value" });
     expect(summary).toContainEqual({ path: "nested.count", code: "invalid_type" });
     for (const i of summary) expect(Object.keys(i).sort()).toEqual(["code", "path"]);
   });
@@ -82,8 +82,13 @@ describe("app logger serializer", () => {
   it("a ZodError passed as `err` is written without the value", () => {
     const line = logLine({ err: failure(), path: "/x" });
     expect(line).not.toContain(SECRET);
-    expect(line).toContain("invalid_enum_value");
+    expect(line).toContain("invalid_value");
     expect(line).toContain("nested.count");
+  });
+
+  it("a ZodError passed as `error` is redacted too; plain strings pass through", () => {
+    expect(logLine({ error: failure() })).not.toContain(SECRET);
+    expect(logLine({ error: "a plain message" })).toContain("a plain message");
   });
 
   it("other errors keep their normal message and stack", () => {
@@ -111,7 +116,7 @@ describe("registerZodTool validation failure log", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     const logged = JSON.stringify(warn.mock.calls[0]);
     expect(logged).not.toContain(SECRET);
-    expect(logged).toContain("invalid_enum_value");
+    expect(logged).toContain("invalid_value");
     expect(warn.mock.calls[0][0]).toMatchObject({ tool: "bra196_probe" });
   });
 });
