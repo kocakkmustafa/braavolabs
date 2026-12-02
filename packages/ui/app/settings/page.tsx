@@ -35,9 +35,10 @@ interface BillingSubscription {
 
 // Pull plan limits from the shared 5-tier source of truth in @ai-company-os/core.
 // Earlier this file hardcoded a stale 3-tier list (FREE / PRO $49 / ENTERPRISE)
-// that disagreed with /pricing's 5-tier offer ($19 / $39 / $99). One import,
+// that disagreed with the public pricing page. One import,
 // one source, no drift.
-import { PLAN_LIMITS as SHARED_PLAN_LIMITS, PLAN_PRICING, PLAN_LABEL, PLAN_ORDER } from "@ai-company-os/core";
+import { PLAN_LIMITS as SHARED_PLAN_LIMITS } from "@ai-company-os/core";
+import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 
 const PLAN_LIMITS: Record<string, { runs: number; companies: number }> = Object.fromEntries(
   (Object.keys(SHARED_PLAN_LIMITS) as Array<keyof typeof SHARED_PLAN_LIMITS>).map((plan) => [
@@ -136,6 +137,7 @@ function SettingsContent() {
   const displayLocale = useDisplayLocale();
   const uiText = useLegacyTranslations("uiCopy");
   const t = useTranslations();
+  const publicCopy = useTranslations("publicPreview");
   const router = useRouter();
   const { token, hydrated } = useAuthGuard();
   const tenantId = useAppStore((s) => s.tenantId);
@@ -343,6 +345,7 @@ function SettingsContent() {
     </div>
   );
 
+  // Hidden in the UI (BRA-006); the checkout endpoint is kept for later.
   async function handleUpgrade(plan: "CREATOR" | "PRO" | "BUSINESS" | "ENTERPRISE") {
     if (!current()) return;
     setUpgradeLoading(true);
@@ -684,72 +687,8 @@ function SettingsContent() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                  {PLAN_ORDER.map((id) => {
-                    const planLimits = SHARED_PLAN_LIMITS[id];
-                    const pricing = PLAN_PRICING[id];
-                    const isFree = id === "FREE";
-                    const isEnt = id === "ENTERPRISE";
-                    const price = isFree ? "$0" : isEnt ?uiText("m81a36cd86bb2") : runtimeCopy("m9d5e808eecb2", { value0: pricing.monthlyUsd });
-                    const features: string[] = [
-                      planLimits.maxCompanies === -1 ?uiText("m70488646d660") : runtimeCopy("workspaces", { count: planLimits.maxCompanies }),
-                      planLimits.maxRunsPerMonth === -1 ?uiText("mc6572473d51f") : runtimeCopy("m26f640894104", { count: planLimits.maxRunsPerMonth }),
-                      planLimits.maxConnectedAutomations === -1 ?uiText("m18629becb717") : runtimeCopy("connectedAutomations", { count: planLimits.maxConnectedAutomations }),
-                      ...(planLimits.localProvider ? [runtimeCopy("m5e369d5a7fd5")] : []),
-                      ...planLimits.features.includes("crm_sync") ? ["CRM sync"] : [],
-                      ...planLimits.features.includes("sso") ? ["SSO"] : [],
-                      ...planLimits.features.includes("sla") ? ["SLA"] : [],
-                    ].slice(0, 5);
-                    const popular = id === "PRO";
-                    return { name: PLAN_LABEL[id], price, id, popular, features };
-                  }).map((plan) => (
-                    <div
-                      key={plan.id}
-                      className="bv-glass rounded-xl p-3.5 flex flex-col"
-                      style={{
-                        background: currentPlan === plan.id
-                          ? "rgba(59,130,246,0.06)"
-                          : "var(--bv-glass-bg)",
-                        borderColor: currentPlan === plan.id
-                          ? "rgba(59,130,246,0.3)"
-                          : "var(--bv-glass-border)",
-                      }}
-                    >
-                      {plan.popular && currentPlan !== plan.id && (
-                        <span className="bv-pill bv-pill-cyan mb-2 self-start">
-                          {t("app.settings.mostPopular")}
-                        </span>
-                      )}
-                      <p className="font-headline font-semibold text-sm text-on-surface mb-0.5">{plan.name}</p>
-                      <p className="bv-numeric text-lg text-primary mb-2">{plan.price}</p>
-                      {currentPlan === plan.id && (
-                        <span className="bv-pill bv-pill-cyan mb-2 self-start">{uiText("m9d2f4b435f53")}</span>
-                      )}
-                      <ul className="text-xs space-y-1 mb-3.5 flex-1 text-on-surface-variant">
-                        {plan.features.map((f) => (
-                          <li key={f} className="flex items-center gap-1.5">
-                            <div className="w-1 h-1 rounded-full bg-primary flex-shrink-0" />
-                            {f}
-                          </li>
-                        ))}
-                      </ul>
-                      {currentPlan !== plan.id && plan.id !== "FREE" && (
-                        plan.id === "ENTERPRISE" ? (
-                          <a
-                            href="mailto:founder@braavolabs.com?subject=Enterprise%20plan%20inquiry"
-                            className="bv-btn bv-btn-primary bv-btn-sm w-full justify-center"
-                          >{uiText("m55b34f1cdcf3")}</a>
-                        ) : (
-                          <button
-                            onClick={() => handleUpgrade(plan.id as "CREATOR" | "PRO" | "BUSINESS")}
-                            disabled={upgradeLoading}
-                            className="bv-btn bv-btn-primary bv-btn-sm w-full justify-center disabled:opacity-50"
-                          >{uiText("m245c12189d91")}</button>
-                        )
-                      )}
-                    </div>
-                  ))}
-                </div>
+                {/* Web checkout is hidden (BRA-006): subscriptions are sold in the iOS app. */}
+                <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} />
               </ForgeSection>
             )}
 

@@ -51,10 +51,6 @@
         "title": "Analitik dan CRM",
         "desc": "Integrasi HubSpot, pelacakan transaksi, riwayat eksekusi lengkap, rincian biaya, dan metrik tingkat keberhasilan."
       },
-      "billing": {
-        "title": "Penagihan penggunaan",
-        "desc": "Harga yang direncanakan adalah $19,99/bulan untuk Individual dan $39/pengguna aktif/bulan untuk Team. Saat ini belum dapat dibeli; inferensi tidak termasuk."
-      },
       "audit": {
         "title": "Log audit lengkap",
         "desc": "Setiap tindakan, panggilan alat, dan keputusan dicatat secara permanen beserta pelaku, waktu, dan biayanya."
@@ -293,7 +289,7 @@
         "disconnect": "Putuskan SSO",
         "confirm_disconnect": "Hapus koneksi SSO? Pengguna SSO yang sudah ada akan kembali masuk menggunakan email/kata sandi.",
         "test_sign_in": "Uji proses masuk →",
-        "plan_gate_body": "SSO organisasi masih dalam pengembangan dan saat ini belum dapat dibeli.",
+        "plan_gate_body": "SSO organisasi masih dalam pengembangan dan belum tersedia.",
         "plan_gate_cta": "Lihat paket →",
         "enterprise_sso": "SSO perusahaan"
       },
@@ -656,7 +652,7 @@
     },
     "billing": {
       "title": "Penagihan dan penggunaan",
-      "subtitle": "Kelola paket, pantau penggunaan, dan tingkatkan saat Anda siap.",
+      "subtitle": "Kelola paket Anda dan pantau penggunaan.",
       "dismiss": "Tutup",
       "planSuffix": "Paket",
       "active": "AKTIF",
@@ -675,8 +671,6 @@
       "usageHistory": "Riwayat penggunaan",
       "thMetric": "Metrik",
       "thValue": "Nilai",
-      "planFreeName": "Pratinjau harga",
-      "planFreeNote": "saat ini belum dapat dibeli",
       "planProName": "Team",
       "planProNote": "/bulan",
       "planEnterpriseName": "Paket lama — tinjauan manual",
@@ -2220,95 +2214,6 @@
       "unavailable": "Layanan masuk untuk sementara tidak tersedia. Coba lagi nanti."
     }
   },
-  "pricing": {
-    "badge": "HARGA TERENCANA · SAAT INI BELUM DAPAT DIBELI",
-    "title": "Harga sederhana dan transparan",
-    "subtitle": "Harga yang direncanakan adalah $19,99/bulan untuk Individual dan $39/pengguna aktif/bulan untuk Team. Inferensi tidak termasuk; langganan saat ini belum dapat dibeli.",
-    "cycle": {
-      "monthly": "Bulanan",
-      "yearly": "Tahunan",
-      "save": "−20%"
-    },
-    "period": {
-      "forever": "selamanya",
-      "monthBilledYearly": "/ bln · ditagih tahunan",
-      "month": "/ bulan"
-    },
-    "mostPopular": "Paling populer",
-    "plans": {
-      "free": {
-        "name": "Pratinjau harga",
-        "desc": "Hanya informasi harga; langganan saat ini belum dapat dibeli.",
-        "features": [
-          "Individual — direncanakan $19,99/bulan",
-          "Team — direncanakan $39/pengguna aktif/bulan",
-          "Inferensi tidak termasuk"
-        ],
-        "cta": "Lihat pratinjau harga"
-      },
-      "creator": {
-        "name": "Individual",
-        "desc": "Langganan terencana untuk satu operator; saat ini belum dapat dibeli.",
-        "features": [
-          "$19,99/bulan — harga terencana",
-          "BYOK milik tenant atau runtime lokal yang dikonfigurasi",
-          "Inferensi tidak termasuk"
-        ],
-        "cta": "Pratinjau Individual"
-      },
-      "pro": {
-        "name": "Team",
-        "desc": "Langganan terencana dengan harga per pengguna aktif; saat ini belum dapat dibeli.",
-        "features": [
-          "$39/pengguna aktif/bulan — harga terencana",
-          "BYOK milik tenant atau runtime lokal yang dikonfigurasi",
-          "Inferensi tidak termasuk"
-        ],
-        "cta": "Pratinjau Team"
-      },
-      "business": {
-        "name": "Kontrol tambahan — dalam pengembangan",
-        "desc": "Kontrol organisasi di luar kedua langganan terencana masih dalam pengembangan.",
-        "features": [
-          "Private Mode — pratinjau",
-          "Cloud Agent Mode — dalam pengembangan",
-          "Persetujuan tindakan spesifik — dalam pengembangan"
-        ],
-        "cta": "Lihat peta jalan"
-      }
-    },
-    "enterprise": {
-      "title": "Butuh lebih banyak?",
-      "desc": "Kontrol organisasi tambahan masih dalam pengembangan; langganan saat ini belum dapat dibeli.",
-      "cta": "Hubungi pendiri"
-    },
-    "faq": [
-      {
-        "q": "Bisakah saya membeli langganan hari ini?",
-        "a": "Tidak. Harga Individual dan Team masih berupa pratinjau dan saat ini belum dapat dibeli. Inferensi tidak termasuk."
-      },
-      {
-        "q": "Apa yang dihitung sebagai satu “eksekusi”?",
-        "a": "Setiap pelaksanaan pipeline dihitung sebagai satu eksekusi. Contoh: pembuatan 1 postingan TikTok = 1 eksekusi. 1 rangkaian penjangkauan email = 1 eksekusi."
-      },
-      {
-        "q": "Siapa yang membayar inferensi?",
-        "a": "Pelanggan. Gunakan kunci penyedia milik tenant atau runtime lokal yang dikonfigurasi; inferensi tidak termasuk."
-      },
-      {
-        "q": "Apa yang terjadi jika saya melampaui kuota eksekusi?",
-        "a": "Pipeline Anda dijeda hingga bulan berikutnya atau sampai Anda meningkatkan paket. Tidak ada tagihan tak terduga."
-      },
-      {
-        "q": "Bisakah saya membatalkan kapan saja?",
-        "a": "Kelola langganan web Stripe di pengaturan penagihan web. Kelola langganan Apple App Store atau Google Play di toko terkait; penagihan, pembatalan, akses, dan pengembalian dana mengikuti aturan kanal yang berlaku."
-      },
-      {
-        "q": "Apakah data saya privat?",
-        "a": "Konten ruang kerja terikat pada tenant di Braavolabs. Konten dapat dikirim ke penyedia AI yang Anda pilih atau hubungkan untuk alur kerja yang diminta. Penanganan data oleh penyedia mengikuti ketentuan dan pengaturan penyedia yang berlaku."
-      }
-    ]
-  },
   "footer": {
     "rights": "© 2026 Braavolabs. Dibuat dengan Claude.",
     "privacy": "Privasi",
@@ -2336,27 +2241,10 @@
     "homeTitle": "AI lintas penyedia, dalam kendali Anda.",
     "homeIntro": "Braavolabs adalah ruang kerja dan bidang kendali AI lintas penyedia untuk eksekusi yang terkelola, tindakan eksplisit, pilihan model, dan persetujuan manusia di desktop, CLI, perangkat seluler, dan cloud.",
     "previewBadge": "Pratinjau produk publik",
-    "pricingBadge": "Pratinjau harga — saat ini belum dapat dibeli",
-    "pricingTitle": "Harga terencana. Komponen biaya jelas.",
+    "pricingBadge": "Harga",
+    "pricingTitle": "Harga. Komponen biaya jelas.",
     "inferenceFunding": "Inferensi tidak termasuk. Gunakan kunci penyedia milik Anda (BYOK) atau model lokal.",
     "individualPeriod": "{price}/bulan",
-    "teamPeriod": "{price}/pengguna aktif/bulan",
-    "individualSummary": "Satu pengguna, dengan pilihan model dan mode data yang sama.",
-    "teamSummary": "Pengguna berbagi kebijakan dan persetujuan ruang kerja.",
-    "individualAudience": "Satu orang yang menjalankan pekerjaan AI terkelola di antarmuka yang didukung.",
-    "teamAudience": "Pengguna yang berbagi kebijakan ruang kerja, persetujuan, dan konteks operasional.",
-    "individualItems": [
-      "Satu pengguna",
-      "Perutean model BYOK atau lokal",
-      "Peta jalan mode data dengan label kematangan",
-      "Cakupan persetujuan yang dipasangkan"
-    ],
-    "teamItems": [
-      "Penagihan per pengguna",
-      "Peran ruang kerja bersama",
-      "Kebijakan dan persetujuan bersama",
-      "Konteks operasional tim"
-    ],
     "dataMode": "Mode data",
     "privateMode": "Private Mode — pratinjau",
     "privateModeCopy": "Kontrak lengkap penanganan dan keamanan datanya masih dalam pengembangan dan tidak dinyatakan tersedia secara umum.",
@@ -2365,7 +2253,7 @@
     "maturity": "Kematangan",
     "holding": "Holding — pratinjau premium/privat",
     "holdingCopy": "Paket agen persisten bukan bagian dari paket publik.",
-    "holdingSubscription": "Holding tidak disertakan dalam kedua langganan publik.",
+    "holdingSubscription": "Holding tidak disertakan dalam langganan.",
     "verification": "Verifikasi",
     "signedEvidence": "Bukti bertanda tangan — dalam pengembangan",
     "signedEvidenceCopy": "Klaim verifikasi offline publik menunggu bukti yang telah diterima.",
@@ -2373,9 +2261,6 @@
     "readDocs": "Baca dokumentasi",
     "signIn": "Masuk",
     "signUp": "Daftar",
-    "subscription": "Langganan",
-    "unavailable": "Saat ini belum dapat dibeli",
-    "unavailableLabel": "{plan} saat ini belum dapat dibeli",
     "links": {
       "features": "Fitur",
       "pricing": "Harga",
@@ -2384,7 +2269,11 @@
       "cli": "Ketersediaan CLI",
       "status": "Status",
       "support": "Dukungan"
-    }
+    },
+    "appSubscribeTitle": "Berlangganan di aplikasi",
+    "appSubscribeBody": "Langganan Braavolabs hanya dijual di aplikasi iOS melalui App Store. Individual — {price} (harga di AS; harga di negara Anda ditampilkan di aplikasi sebelum Anda membeli). Inferensi tidak termasuk. Pembelian lewat web dan Android belum tersedia.",
+    "appSubscribeCta": "Dapatkan aplikasi iOS",
+    "appSubscribeSignedIn": "Sudah berlangganan? Masuk, dan paket Anda akan muncul otomatis."
   },
   "uiCopy": {
     "m938c91ff1f31": "braavolabs",
@@ -2622,14 +2511,14 @@
     "md2c8631b73dd": "Hukum",
     "mf2c79d7c83e6": "Harga",
     "m3aaa432f7378": "Buka aplikasi",
-    "m9680189524a4": "Pratinjau harga — saat ini belum dapat dibeli",
-    "m58ba90a040a3": "Harga langganan yang direncanakan",
-    "mfdf38497de3a": "Migrasi penagihan masih dikembangkan, jadi halaman ini tidak menghitung penawaran yang dapat dibayar atau memulai pembelian. Katalog yang direncanakan hanya berisi Individual dan Team.",
+    "m9680189524a4": "Harga",
+    "m58ba90a040a3": "Harga. Komponen biaya jelas.",
+    "mfdf38497de3a": "Inferensi tidak termasuk. Gunakan kunci penyedia milik Anda (BYOK) atau model lokal.",
     "m0a048a01849e": "Paket yang direncanakan",
     "m865128d3e4d4": "Paket yang direncanakan",
     "m4d17edf4bcc6": "Pemberitahuan biaya inferensi",
     "m17a77e8ea42f": "Inferensi tidak termasuk",
-    "m52f120c3db8b": "Penggunaan model dibayar kepada penyedia yang Anda konfigurasi melalui BYOK, atau berjalan melalui rute model lokal Anda sendiri. Braavolabs saat ini belum menjual langganan yang direncanakan ini.",
+    "m52f120c3db8b": "Penggunaan model dibayar kepada penyedia yang Anda konfigurasi melalui BYOK, atau berjalan melalui rute model lokal Anda sendiri.",
     "me587bca8ef51": "Eksekusi aktif",
     "m975cf8ab658e": "Tingkat keberhasilan eksekusi",
     "m1ca31645c880": "Aktivitas",
@@ -2663,7 +2552,7 @@
     "m074fdba85cf1": "← SEBELUMNYA",
     "m1388671ac3bc": "BERIKUTNYA →",
     "m90aeded95734": "Kendalikan agen yang sudah Anda jalankan.",
-    "mf8873bd65493": "Harga ini merupakan pratinjau dan belum dapat dibeli. Inferensi tidak termasuk.",
+    "mf8873bd65493": "Langganan hanya dijual di aplikasi iOS melalui App Store. Inferensi terpisah dari langganan.",
     "m906152f47b4f": "Kendalikan agen AI dan otomatisasi yang sudah Anda jalankan.",
     "m1ec39ca165b6": "Produk",
     "mbb3043a7f2cf": "Catatan perubahan",
@@ -2805,8 +2694,6 @@
     "m38c2aea0c076": "langkah 3 dari",
     "m4cab4d533f77": "langkah 4 dari",
     "m6c1c3f135744": "langkah 5 dari",
-    "me9694a186010": "Individual —",
-    "m032b7cca868a": "Team —",
     "m37d5c6a2c645": "© 2026 Braavolabs",
     "m4c15cd976fb7": "Jenis langkah · seret masuk",
     "ma71448498846": "Inspektur",
@@ -3135,7 +3022,7 @@
             "text": "Paket dan inferensi"
           },
           "4": {
-            "text": "Individual ($19,99/bulan) dan Team ($39/pengguna aktif/bulan) adalah deskripsi paket pratinjau dan saat ini belum dapat dibeli. Inferensi terpisah: biaya penyedia, perangkat keras lokal, dan biaya operasional tidak termasuk."
+            "text": "Langganan hanya dijual di aplikasi iOS melalui App Store. Inferensi terpisah: biaya penyedia, perangkat keras lokal, dan biaya operasional tidak termasuk."
           },
           "5": {
             "text": "Private Mode adalah pratinjau. Cloud Agent Mode dan bukti bertanda tangan masih dikembangkan. Holding adalah pratinjau premium/privat. Jangan anggap label ini sebagai jaminan keamanan atau ketersediaan yang lengkap."
@@ -3347,7 +3234,7 @@
             "items": [
               {
                 "q": "Apakah saya bisa membeli paket sekarang?",
-                "a": "Individual ($19,99/bulan) dan Team ($39/pengguna aktif/bulan) adalah deskripsi pratinjau dan saat ini belum dapat dibeli. Inferensi terpisah dari langganan yang diusulkan."
+                "a": "Langganan hanya dijual di aplikasi iOS melalui App Store. Pembelian lewat web dan Android belum tersedia. Inferensi terpisah dari langganan."
               },
               {
                 "q": "Apakah setiap biaya memerlukan persetujuan?",
@@ -4034,11 +3921,11 @@
     "m5d4c651fc9a1": "Hubungi Braavolabs",
     "m224950150646": "Kanal kontak untuk dukungan, kemitraan, keamanan, dan pertanyaan privasi.",
     "m18c6bf133be5": "Kalkulator biaya — Braavolabs",
-    "md250d02e7765": "Pratinjau statis harga langganan Individual dan Team yang direncanakan; inferensi tidak termasuk.",
-    "m63664d2ded81": "Pratinjau harga Individual dan Team yang direncanakan; langganan belum dapat dibeli.",
+    "md250d02e7765": "Langganan dijual di aplikasi iOS melalui App Store. Individual $19,99/bulan (AS). Inferensi tidak termasuk.",
+    "m63664d2ded81": "Langganan dijual di aplikasi iOS melalui App Store. Individual $19,99/bulan (AS). Inferensi tidak termasuk.",
     "m3ca87fbbac15": "Pratinjau harga — Braavolabs",
-    "m4bd9b811878a": "Lihat harga langganan Braavolabs Individual dan Team yang direncanakan. Pembelian belum tersedia dan inferensi tidak termasuk.",
-    "m81acc1f0380d": "Harga yang direncanakan untuk Individual dan Team. Pembelian belum tersedia dan inferensi tidak termasuk.",
+    "m4bd9b811878a": "Langganan dijual di aplikasi iOS melalui App Store. Individual $19,99/bulan (AS). Inferensi tidak termasuk.",
+    "m81acc1f0380d": "Langganan dijual di aplikasi iOS melalui App Store. Individual $19,99/bulan (AS). Inferensi tidak termasuk.",
     "ma9faa242317f": "Dokumentasi — Braavolabs",
     "m365f82802c67": "Dokumentasi Braavolabs: memulai, penyiapan BYOK dan rute lokal, pengarahan saat eksekusi, webhook, koneksi otomasi eksternal, aplikasi seluler, dan FAQ.",
     "mee84ba24e941": "Dokumentasi Braavolabs",
@@ -4060,7 +3947,7 @@
     "m265910871d03": "Cara menghapus akun Braavolabs secara permanen, data yang dihapus, dan cara meminta bantuan.",
     "m7221097dfb51": "Penghapusan akun Braavolabs",
     "md6e50ceecc93": "Harga — Braavolabs",
-    "m907e61f93ecc": "Pratinjau harga yang direncanakan: Individual $19,99/bulan dan Team $39/pengguna aktif/bulan. Belum dapat dibeli; inferensi tidak termasuk.",
+    "m907e61f93ecc": "Langganan dijual di aplikasi iOS melalui App Store. Individual $19,99/bulan (AS). Inferensi tidak termasuk.",
     "mae42d1776ea3": "Atur ulang kata sandi",
     "m81bf5e60c133": "Tetapkan kata sandi baru untuk akun Braavolabs Anda.",
     "m8931468be759": "Keamanan — Braavolabs",

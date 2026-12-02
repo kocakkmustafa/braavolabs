@@ -134,13 +134,12 @@ test("actual next-intl handles plural branches and new transactional copy in all
     }
     for (const key of ["app.exportBundle.plainConfigurationHelp", "static.contact.draftHelp", "auth.register.inferenceFunding"]) assert.notEqual(t(key), key);
     assert.ok(t("publicPreview.individualPeriod", { price: "USD 19" }).includes("USD 19"));
-    assert.ok(t("publicPreview.teamPeriod", { price: "USD 39" }).includes("USD 39"));
-    assert.ok(t("publicPreview.unavailableLabel", { plan: "Team" }).includes("Team"));
-    for (const key of ["individualItems", "teamItems"]) {
-      const items = t.raw(`publicPreview.${key}`);
-      assert.ok(Array.isArray(items)); assert.equal(items.length, 4);
-      assert.ok(items.every(item => typeof item === "string" && item.trim().length > 0));
+    // BRA-006: the single "subscribe in the app" box exists in every locale and carries the price.
+    for (const key of ["appSubscribeTitle", "appSubscribeCta", "appSubscribeSignedIn"]) {
+      const text = t(`publicPreview.${key}`); assert.ok(typeof text === "string" && text.trim().length > 0, `${code}: ${key}`);
     }
+    assert.ok(t("publicPreview.appSubscribeBody", { price: "USD 19" }).includes("USD 19"), `${code}: appSubscribeBody price`);
+    for (const key of ["teamPeriod", "unavailable", "unavailableLabel", "teamItems"]) assert.equal(messages(code).publicPreview[key], undefined, `${code}: retired ${key}`);
   }
 });
 test("actual request loads canonical messages for old cookies and header fallback", async () => {

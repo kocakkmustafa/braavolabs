@@ -51,10 +51,6 @@
         "title": "Analityka i CRM",
         "desc": "Integracja z HubSpot, śledzenie transakcji, pełna historia wykonań, zestawienie kosztów i wskaźniki skuteczności."
       },
-      "billing": {
-        "title": "Rozliczanie użycia",
-        "desc": "Planowane ceny to $19,99/miesiąc za Individual i $39/aktywnego użytkownika/miesiąc za Team. Obecnie nie można ich kupić; inferencja nie jest wliczona."
-      },
       "audit": {
         "title": "Pełny dziennik audytu",
         "desc": "Każde działanie, wywołanie narzędzia i decyzja są trwale zapisywane wraz z wykonawcą, czasem i kosztem."
@@ -293,7 +289,7 @@
         "disconnect": "Odłącz SSO",
         "confirm_disconnect": "Usunąć połączenie SSO? Obecni użytkownicy SSO wrócą do logowania adresem e-mail i hasłem.",
         "test_sign_in": "Przetestuj logowanie →",
-        "plan_gate_body": "SSO organizacji jest w opracowaniu i nie jest obecnie dostępne w sprzedaży.",
+        "plan_gate_body": "SSO organizacji jest w opracowaniu i nie jest jeszcze dostępne.",
         "plan_gate_cta": "Zobacz plany →",
         "enterprise_sso": "Firmowe SSO"
       },
@@ -656,7 +652,7 @@
     },
     "billing": {
       "title": "Rozliczenia i użycie",
-      "subtitle": "Zarządzaj planem, monitoruj użycie i przejdź na wyższy plan, gdy zechcesz.",
+      "subtitle": "Zarządzaj planem i monitoruj zużycie.",
       "dismiss": "Zamknij",
       "planSuffix": "Plan",
       "active": "AKTYWNY",
@@ -675,8 +671,6 @@
       "usageHistory": "Historia użycia",
       "thMetric": "Metryka",
       "thValue": "Wartość",
-      "planFreeName": "Podgląd cennika",
-      "planFreeNote": "obecnie niedostępne w sprzedaży",
       "planProName": "Team",
       "planProNote": "/miesiąc",
       "planEnterpriseName": "Plan historyczny — ręczna weryfikacja",
@@ -2220,95 +2214,6 @@
       "unavailable": "Logowanie jest chwilowo niedostępne. Spróbuj ponownie później."
     }
   },
-  "pricing": {
-    "badge": "PLANOWANE CENY · OBECNIE NIEDOSTĘPNE W SPRZEDAŻY",
-    "title": "Proste, przejrzyste ceny",
-    "subtitle": "Planowane ceny to $19,99/miesiąc za Individual i $39/aktywnego użytkownika/miesiąc za Team. Inferencja nie jest wliczona; subskrypcje nie są obecnie dostępne w sprzedaży.",
-    "cycle": {
-      "monthly": "Miesięcznie",
-      "yearly": "Rocznie",
-      "save": "−20%"
-    },
-    "period": {
-      "forever": "na zawsze",
-      "monthBilledYearly": "/ mies. · rozliczenie roczne",
-      "month": "/ miesiąc"
-    },
-    "mostPopular": "Najpopularniejszy",
-    "plans": {
-      "free": {
-        "name": "Podgląd cennika",
-        "desc": "Wyłącznie informacje o cenach; subskrypcje nie są obecnie dostępne w sprzedaży.",
-        "features": [
-          "Individual — planowane $19,99/miesiąc",
-          "Team — planowane $39/aktywnego użytkownika/miesiąc",
-          "Inferencja nie jest wliczona"
-        ],
-        "cta": "Zobacz podgląd cennika"
-      },
-      "creator": {
-        "name": "Individual",
-        "desc": "Planowana subskrypcja dla jednej osoby; obecnie niedostępna w sprzedaży.",
-        "features": [
-          "$19,99/miesiąc — planowana cena",
-          "BYOK należący do tenanta lub skonfigurowane lokalne środowisko wykonawcze",
-          "Inferencja nie jest wliczona"
-        ],
-        "cta": "Podgląd Individual"
-      },
-      "pro": {
-        "name": "Team",
-        "desc": "Planowana subskrypcja rozliczana za aktywnego użytkownika; obecnie niedostępna w sprzedaży.",
-        "features": [
-          "$39/aktywnego użytkownika/miesiąc — planowana cena",
-          "BYOK należący do tenanta lub skonfigurowane lokalne środowisko wykonawcze",
-          "Inferencja nie jest wliczona"
-        ],
-        "cta": "Podgląd Team"
-      },
-      "business": {
-        "name": "Dodatkowe mechanizmy kontroli — w opracowaniu",
-        "desc": "Mechanizmy kontroli organizacji wykraczające poza dwie planowane subskrypcje pozostają w opracowaniu.",
-        "features": [
-          "Private Mode — podgląd",
-          "Cloud Agent Mode — w opracowaniu",
-          "Zatwierdzanie dokładnej akcji — w opracowaniu"
-        ],
-        "cta": "Zobacz plan rozwoju"
-      }
-    },
-    "enterprise": {
-      "title": "Potrzebujesz więcej?",
-      "desc": "Dodatkowe mechanizmy kontroli organizacji są w opracowaniu; subskrypcje nie są obecnie dostępne w sprzedaży.",
-      "cta": "Porozmawiaj z założycielem"
-    },
-    "faq": [
-      {
-        "q": "Czy mogę kupić subskrypcję już dziś?",
-        "a": "Nie. Cennik Individual i Team jest podglądem, a subskrypcje nie są obecnie dostępne w sprzedaży. Inferencja nie jest wliczona."
-      },
-      {
-        "q": "Co liczy się jako „wykonanie”?",
-        "a": "Każde wykonanie pipeline’u to jedno wykonanie. Przykład: wygenerowanie 1 posta na TikToku = 1 wykonanie. 1 sekwencja kontaktu e-mailowego = 1 wykonanie."
-      },
-      {
-        "q": "Kto płaci za inferencję?",
-        "a": "Klient. Używaj kluczy dostawców należących do tenanta lub skonfigurowanego lokalnego środowiska wykonawczego; inferencja nie jest wliczona."
-      },
-      {
-        "q": "Co się stanie po przekroczeniu limitu wykonań?",
-        "a": "Pipeline’y zostaną wstrzymane do następnego miesiąca lub do zmiany planu na wyższy. Bez niespodziewanych opłat."
-      },
-      {
-        "q": "Czy mogę anulować w dowolnym momencie?",
-        "a": "Subskrypcjami internetowymi Stripe zarządzaj w ustawieniach rozliczeń w aplikacji webowej. Subskrypcjami Apple App Store lub Google Play zarządzaj w danym sklepie; rozliczenia, anulowanie, dostęp i zwroty podlegają zasadom właściwego kanału."
-      },
-      {
-        "q": "Czy moje dane są prywatne?",
-        "a": "Treści obszaru roboczego są w Braavolabs przypisane do tenanta. Mogą być wysyłane do wybranych lub podłączonych przez Ciebie dostawców AI na potrzeby zamówionych przepływów pracy. Przetwarzanie przez dostawcę podlega jego właściwym warunkom i ustawieniom."
-      }
-    ]
-  },
   "footer": {
     "rights": "© 2026 Braavolabs. Stworzone z Claude.",
     "privacy": "Prywatność",
@@ -2336,27 +2241,10 @@
     "homeTitle": "AI od wielu dostawców pod Twoją kontrolą.",
     "homeIntro": "Braavolabs to środowisko pracy i warstwa sterowania AI od wielu dostawców, obsługujące nadzorowane wykonania, jawne działania, wybór modeli i zatwierdzanie przez człowieka na komputerze, w CLI, na urządzeniach mobilnych i w chmurze.",
     "previewBadge": "Publiczny podgląd produktu",
-    "pricingBadge": "Podgląd cennika — obecnie niedostępne w sprzedaży",
-    "pricingTitle": "Planowane ceny. Jasne składniki.",
+    "pricingBadge": "Cennik",
+    "pricingTitle": "Ceny. Jasne składniki.",
     "inferenceFunding": "Inferencja nie jest wliczona. Używaj własnych kluczy dostawców (BYOK) lub modeli lokalnych.",
     "individualPeriod": "{price}/miesiąc",
-    "teamPeriod": "{price}/aktywnego użytkownika/miesiąc",
-    "individualSummary": "Jeden użytkownik z tym samym wyborem modeli i trybów danych.",
-    "teamSummary": "Użytkownicy współdzielą zasady i zatwierdzenia obszaru roboczego.",
-    "individualAudience": "Jedna osoba prowadząca nadzorowane działania AI w obsługiwanych interfejsach.",
-    "teamAudience": "Użytkownicy współdzielący zasady obszaru roboczego, zatwierdzenia i kontekst operacyjny.",
-    "individualItems": [
-      "Jeden użytkownik",
-      "Routing do modeli BYOK lub lokalnych",
-      "Plan trybów danych z oznaczonym poziomem dojrzałości",
-      "Powiązany zakres zatwierdzenia"
-    ],
-    "teamItems": [
-      "Rozliczenie za użytkownika",
-      "Współdzielone role obszaru roboczego",
-      "Wspólne zasady i zatwierdzenia",
-      "Kontekst operacyjny zespołu"
-    ],
     "dataMode": "Tryb danych",
     "privateMode": "Private Mode — podgląd",
     "privateModeCopy": "Pełny kontrakt dotyczący przetwarzania i bezpieczeństwa danych pozostaje w opracowaniu i nie jest przedstawiany jako ogólnie dostępny.",
@@ -2365,7 +2253,7 @@
     "maturity": "Dojrzałość",
     "holding": "Holding — podgląd premium/prywatny",
     "holdingCopy": "Pakiet agentów trwałych nie jest częścią planów publicznych.",
-    "holdingSubscription": "Holding nie jest zawarty w żadnej z dwóch publicznych subskrypcji.",
+    "holdingSubscription": "Holding nie jest zawarty w subskrypcji.",
     "verification": "Weryfikacja",
     "signedEvidence": "Podpisane dowody — w opracowaniu",
     "signedEvidenceCopy": "Publiczne deklaracje weryfikacji offline czekają na zaakceptowane dowody.",
@@ -2373,9 +2261,6 @@
     "readDocs": "Czytaj dokumentację",
     "signIn": "Zaloguj się",
     "signUp": "Zarejestruj się",
-    "subscription": "Subskrypcja",
-    "unavailable": "Obecnie niedostępne w sprzedaży",
-    "unavailableLabel": "{plan} nie jest obecnie dostępny w sprzedaży",
     "links": {
       "features": "Funkcje",
       "pricing": "Cennik",
@@ -2384,7 +2269,11 @@
       "cli": "Dostępność CLI",
       "status": "Status",
       "support": "Pomoc"
-    }
+    },
+    "appSubscribeTitle": "Subskrybuj w aplikacji",
+    "appSubscribeBody": "Subskrypcje Braavolabs są sprzedawane wyłącznie w aplikacji na iOS, za pośrednictwem App Store. Individual — {price} (cena w USA; cenę w Twoim kraju zobaczysz w aplikacji przed zakupem). Inferencja nie jest wliczona. Zakup przez internet i na Androidzie nie jest jeszcze dostępny.",
+    "appSubscribeCta": "Pobierz aplikację na iOS",
+    "appSubscribeSignedIn": "Masz już subskrypcję? Zaloguj się, a Twój plan pojawi się automatycznie."
   },
   "uiCopy": {
     "m938c91ff1f31": "braavolabs",
@@ -2622,14 +2511,14 @@
     "md2c8631b73dd": "Informacje prawne",
     "mf2c79d7c83e6": "Cennik",
     "m3aaa432f7378": "Otwórz aplikację",
-    "m9680189524a4": "Podgląd cennika — obecnie niedostępne w sprzedaży",
-    "m58ba90a040a3": "Planowane ceny subskrypcji",
-    "mfdf38497de3a": "Migracja rozliczeń jest nadal w przygotowaniu, więc ta strona nie wylicza oferty do zapłaty ani nie rozpoczyna zakupu. Planowany katalog obejmuje tylko Individual i Team.",
+    "m9680189524a4": "Cennik",
+    "m58ba90a040a3": "Ceny. Jasne składniki.",
+    "mfdf38497de3a": "Inferencja nie jest wliczona. Używaj własnych kluczy dostawców (BYOK) lub modeli lokalnych.",
     "m0a048a01849e": "Planowane plany",
     "m865128d3e4d4": "Planowany plan",
     "m4d17edf4bcc6": "Informacja o kosztach inferencji",
     "m17a77e8ea42f": "Inferencja nie jest wliczona",
-    "m52f120c3db8b": "Za użycie modelu płacisz dostawcy skonfigurowanemu przez BYOK lub uruchamiasz go przez własną lokalną ścieżkę. Braavolabs obecnie nie sprzedaje tych planowanych subskrypcji.",
+    "m52f120c3db8b": "Za użycie modelu płacisz dostawcy skonfigurowanemu przez BYOK lub uruchamiasz go przez własną lokalną ścieżkę.",
     "me587bca8ef51": "Aktywne uruchomienia",
     "m975cf8ab658e": "Wskaźnik powodzenia uruchomień",
     "m1ca31645c880": "Aktywność",
@@ -2663,7 +2552,7 @@
     "m074fdba85cf1": "← POPRZEDNI",
     "m1388671ac3bc": "NASTĘPNY →",
     "m90aeded95734": "Kieruj agentami, których już używasz.",
-    "mf8873bd65493": "Ceny to podgląd — zakup nie jest obecnie możliwy. Inferencja nie jest wliczona.",
+    "mf8873bd65493": "Subskrypcje są sprzedawane wyłącznie w aplikacji na iOS, za pośrednictwem App Store. Inferencja jest odrębna od subskrypcji.",
     "m906152f47b4f": "Steruj agentami AI i automatyzacjami, z których już korzystasz.",
     "m1ec39ca165b6": "Produkt",
     "mbb3043a7f2cf": "Historia zmian",
@@ -2805,8 +2694,6 @@
     "m38c2aea0c076": "krok 3 z",
     "m4cab4d533f77": "krok 4 z",
     "m6c1c3f135744": "krok 5 z",
-    "me9694a186010": "Individual —",
-    "m032b7cca868a": "Team —",
     "m37d5c6a2c645": "© 2026 Braavolabs",
     "m4c15cd976fb7": "Typy kroków · przeciągnij",
     "ma71448498846": "Inspektor",
@@ -3135,7 +3022,7 @@
             "text": "Plany i inferencja"
           },
           "4": {
-            "text": "Individual ($19,99/miesiąc) i Team ($39/aktywnego użytkownika/miesiąc) to opisy planów w wersji podglądowej, których obecnie nie można kupić. Inferencja jest rozliczana oddzielnie: opłaty dostawców, lokalny sprzęt i koszty działania nie są wliczone."
+            "text": "Subskrypcje są sprzedawane wyłącznie w aplikacji na iOS, za pośrednictwem App Store. Inferencja jest rozliczana oddzielnie: opłaty dostawców, lokalny sprzęt i koszty działania nie są wliczone."
           },
           "5": {
             "text": "Private Mode jest wersją podglądową. Cloud Agent Mode i podpisane dowody pozostają w rozwoju. Holding to podgląd premium/prywatny. Nie traktuj tych nazw jako pełnej gwarancji bezpieczeństwa lub dostępności."
@@ -3347,7 +3234,7 @@
             "items": [
               {
                 "q": "Czy mogę teraz kupić plan?",
-                "a": "Individual ($19,99/miesiąc) i Team ($39/aktywnego użytkownika/miesiąc) to opisy podglądowe, których obecnie nie można kupić. Inferencja jest odrębna od proponowanej subskrypcji."
+                "a": "Subskrypcje są sprzedawane wyłącznie w aplikacji na iOS, za pośrednictwem App Store. Zakup przez internet i na Androidzie nie jest jeszcze dostępny. Inferencja jest odrębna od subskrypcji."
               },
               {
                 "q": "Czy każda opłata wymaga zatwierdzenia?",
@@ -4034,11 +3921,11 @@
     "m5d4c651fc9a1": "Skontaktuj się z Braavolabs",
     "m224950150646": "Kanały kontaktu w sprawie pomocy, partnerstw, bezpieczeństwa i prywatności.",
     "m18c6bf133be5": "Kalkulator kosztów — Braavolabs",
-    "md250d02e7765": "Statyczny podgląd planowanych cen subskrypcji Individual i Team; inferencja nie jest wliczona.",
-    "m63664d2ded81": "Podgląd planowanych cen Individual i Team; subskrypcji obecnie nie można kupić.",
+    "md250d02e7765": "Subskrypcje są sprzedawane w aplikacji na iOS przez App Store. Individual $19,99/miesiąc (USA). Inferencja nie jest wliczona.",
+    "m63664d2ded81": "Subskrypcje są sprzedawane w aplikacji na iOS przez App Store. Individual $19,99/miesiąc (USA). Inferencja nie jest wliczona.",
     "m3ca87fbbac15": "Podgląd cen — Braavolabs",
-    "m4bd9b811878a": "Sprawdź planowane ceny subskrypcji Braavolabs Individual i Team. Zakup jest obecnie niedostępny, a inferencja nie jest wliczona.",
-    "m81acc1f0380d": "Planowane ceny Individual i Team. Zakup jest obecnie niedostępny, a inferencja nie jest wliczona.",
+    "m4bd9b811878a": "Subskrypcje są sprzedawane w aplikacji na iOS przez App Store. Individual $19,99/miesiąc (USA). Inferencja nie jest wliczona.",
+    "m81acc1f0380d": "Subskrypcje są sprzedawane w aplikacji na iOS przez App Store. Individual $19,99/miesiąc (USA). Inferencja nie jest wliczona.",
     "ma9faa242317f": "Dokumentacja — Braavolabs",
     "m365f82802c67": "Dokumentacja Braavolabs: pierwsze kroki, konfiguracja BYOK i ścieżek lokalnych, kierowanie w trakcie działania, webhooki, połączenia automatyzacji zewnętrznych, aplikacja mobilna i FAQ.",
     "mee84ba24e941": "Dokumentacja Braavolabs",
@@ -4060,7 +3947,7 @@
     "m265910871d03": "Jak trwale usunąć konto Braavolabs, jakie dane są usuwane i jak poprosić o pomoc.",
     "m7221097dfb51": "Usuwanie konta Braavolabs",
     "md6e50ceecc93": "Ceny — Braavolabs",
-    "m907e61f93ecc": "Podgląd planowanych cen: Individual $19,99/miesiąc i Team $39/aktywnego użytkownika/miesiąc. Obecnie niedostępne do zakupu; inferencja nie jest wliczona.",
+    "m907e61f93ecc": "Subskrypcje są sprzedawane w aplikacji na iOS przez App Store. Individual $19,99/miesiąc (USA). Inferencja nie jest wliczona.",
     "mae42d1776ea3": "Zresetuj hasło",
     "m81bf5e60c133": "Ustaw nowe hasło konta Braavolabs.",
     "m8931468be759": "Bezpieczeństwo — Braavolabs",

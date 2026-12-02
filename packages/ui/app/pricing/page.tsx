@@ -1,13 +1,12 @@
 import type { Metadata } from "next";
 import { getLocale, getTranslations } from "next-intl/server";
-import { PLAN_PRICING } from "@ai-company-os/core";
-import { bidiIsolate, formatCurrency, localeDirection } from "../../i18n/locales";
 import LanguageSwitcher from "../../components/LanguageSwitcher";
+import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import { brandTitle } from "../../lib/brand-title";
 
 export async function generateMetadata(): Promise<Metadata> {
   const [t, seo] = await Promise.all([getTranslations("publicPreview"), getTranslations("seo")]);
-  // Page metadata replaces the layout's: keep the planned-pricing maturity line.
+  // Page metadata replaces the layout's: keep the subscription-channel line.
   const description = seo("m907e61f93ecc");
   return { title: brandTitle(`${t("pricingTitle")} | Braavolabs`), description,
     alternates: { canonical: "https://www.braavolabs.com/pricing" },
@@ -16,12 +15,7 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function PricingPage() {
   const [t, locale] = await Promise.all([getTranslations("publicPreview"), getLocale()]);
-  const plans = (["INDIVIDUAL", "TEAM"] as const).map(id => ({
-    name: id === "INDIVIDUAL" ? "Individual" : "Team",
-    price: t(id === "INDIVIDUAL" ? "individualPeriod" : "teamPeriod", { price: bidiIsolate(formatCurrency(PLAN_PRICING[id].monthlyUsd, "USD", locale, { minimumFractionDigits: 0, maximumFractionDigits: 2 }), locale) }),
-    audience: t(id === "INDIVIDUAL" ? "individualAudience" : "teamAudience"),
-    items: t.raw(id === "INDIVIDUAL" ? "individualItems" : "teamItems") as string[],
-  }));
+  const box = appSubscribeCopy(t, locale, { signInHint: true });
   return (
     <div className="min-h-screen bv-mesh" data-public-surface="pricing">
       <nav className="border-b border-outline-variant bg-surface/80 backdrop-blur-xl">
@@ -45,25 +39,7 @@ export default async function PricingPage() {
           </p>
         </header>
 
-        <section className="grid md:grid-cols-2 gap-6 mt-14">
-          {plans.map((plan) => (
-            <article key={plan.name} className="bv-glass p-8 flex flex-col">
-              <p className="bv-micro text-primary mb-3">{t("subscription")}</p>
-              <h2 className="font-headline font-semibold text-3xl"><bdi dir={localeDirection(locale)}>{`${plan.name} — ${plan.price}`}</bdi></h2>
-              <p className="text-on-surface-variant mt-4 leading-relaxed">{plan.audience}</p>
-              <ul className="mt-7 flex-1 space-y-3 text-on-surface-variant">
-                {plan.items.map((item) => (
-                  <li key={item} className="flex gap-2">
-                    <span aria-hidden className="text-primary">✓</span>{item}
-                  </li>
-                ))}
-              </ul>
-              <p className="bv-btn bv-btn-ghost justify-center mt-8" aria-label={t("unavailableLabel", { plan: plan.name })}>
-                {t("unavailable")}
-              </p>
-            </article>
-          ))}
-        </section>
+        <AppSubscribeBox copy={box} className="mt-14" />
 
         <section className="bv-glass p-8 mt-6 grid md:grid-cols-2 gap-8">
           <div>
