@@ -33,6 +33,7 @@ import {
 import { priceForModel, FREE_PROVIDERS } from "../../lib/modelPricing";
 import { commitTrialRun, refundTrialReservation } from "../../services/trial-llm";
 import { prisma } from "../../lib/db";
+import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
@@ -1159,7 +1160,8 @@ export async function runProviderAgentLoop(
       !toolCallResults.some((tc) => tc.error)
     ) {
       try {
-        await recordAssistantReply(prisma, {
+        // tenantTxDb (BRA-204 F3): advisory lock + JobMessage + idempotency ActivityLog are ONE unit on one bound connection.
+        await recordAssistantReply(tenantTxDb, {
           tenantId: govContext.tenantId, runId: govContext.runId, steers: pendingReplySteers.splice(0), content: result.content ?? "",
         });
       } catch (err) {
