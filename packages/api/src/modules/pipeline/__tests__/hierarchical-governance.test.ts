@@ -451,7 +451,7 @@ describe("BRA-210 — a crashed loop's PAID turns are recorded (the error carrie
     expect(failed?.data.costUsd).toBeCloseTo(0.6, 9);
   });
 
-  it("the same error rethrown through the manager loop is counted ONCE (consumed at the worker), not twice", async () => {
+  it("DEFENSIVE (executeTool normally turns a handler throw into a string result, so this path is not reachable today): the same error rethrown through the manager loop is counted ONCE, not twice", async () => {
     runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
       if (cfg.toolNames.includes("delegate")) {
         await getTool("delegate")!.handler({ agentId: "worker-1", task: "a" }); // rejects with the worker's error object

@@ -1200,6 +1200,9 @@ async function runProviderAgentLoopInner(
       result.inputTokens,
       result.outputTokens,
     );
+    // BRA-210: this turn is PAID the moment the provider answered. Record it before anything below can throw
+    // (tool executor DB writes, forbidden-tools check): a loop that dies later in the turn still carries it.
+    ledger.usd = totalCost + costUsd;
 
     const requestedCalls = result.toolCalls ?? [];
     if (toolsForbidden && requestedCalls.length > 0) {
@@ -1221,7 +1224,6 @@ async function runProviderAgentLoopInner(
       stopReason: toLegacyStopReason(result),
     });
     totalCost += costUsd;
-    ledger.usd = totalCost; // BRA-210
 
     // BRA-UX-API-05b: ONE ASSISTANT reply, only from the tool-free final turn's own text (no mid-run narration),
     // bound to every steer accumulated so far. Tool turns / errors / PENDING_APPROVAL / over budget → no write

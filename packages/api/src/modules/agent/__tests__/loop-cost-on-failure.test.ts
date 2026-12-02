@@ -260,6 +260,30 @@ describe("BRA-210 — the spend of finished turns rides on the error of a dying 
     expect(costOf(err)).toBeCloseTo(oneTurn, 12);
   });
 
+  it("the TOOL layer throws after the provider answered (DB write in executeTool): that turn was paid and is carried", async () => {
+    chatCompletionMock.mockResolvedValueOnce(finalTurn());
+    const oneTurn = (await run()).totalCostUsd;
+    chatCompletionMock.mockReset();
+    // turn 1 answers with a tool call; the executor itself throws (not a tool error result)
+    chatCompletionMock.mockResolvedValueOnce(toolTurn("c1"));
+    executeToolMock.mockRejectedValueOnce(new Error("prisma: connection lost"));
+    const err = await run().then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(costOf(err)).toBeCloseTo(oneTurn, 12); // turn 1 paid, then the tool layer threw
+  });
+
+  it("two turns, the tool layer throws in turn 2: both paid turns are carried", async () => {
+    chatCompletionMock.mockResolvedValueOnce(finalTurn());
+    const oneTurn = (await run()).totalCostUsd;
+    chatCompletionMock.mockReset();
+    chatCompletionMock.mockResolvedValueOnce(toolTurn("c1")).mockResolvedValueOnce(toolTurn("c2"));
+    executeToolMock
+      .mockResolvedValueOnce({ status: "SUCCESS", output: { ok: true }, durationMs: 2 })
+      .mockRejectedValueOnce(new Error("prisma: connection lost"));
+    const err = await run().then(() => null, (e: unknown) => e);
+    expect(costOf(err)).toBeCloseTo(2 * oneTurn, 12);
+  });
+
   it("the success path is unchanged: totalCostUsd is the sum, nothing is thrown", async () => {
     chatCompletionMock.mockResolvedValueOnce(toolTurn("c1")).mockResolvedValueOnce(finalTurn());
     const r = await run();
