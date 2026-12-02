@@ -42,7 +42,7 @@ test.describe("research stays off the network", () => {
     expect(await sessions.json()).toEqual([]);
   });
 
-  test("web_research_deep opens a session but, with no search provider, nothing is searched or fetched", async ({ request }) => {
+  test("web_research_deep with no search provider fails fast: no session, nothing searched or fetched", async ({ request }) => {
     await resetFakeLlm();
     const t = await newPaidTenant(request);
     await useFakeLlmProvider(request, t);
@@ -55,29 +55,18 @@ test.describe("research stays off the network", () => {
     const pipeline = await createPipeline(request, t, company.id, "deep_researcher");
     const started = await startRun(request, t, pipeline.id, { brief: "market research" });
 
+    // BRA-213: with no search provider key the tool call is recorded as FAILED (it used to report a PENDING
+    // session that could never run). The run carries on: the model sees the failure and answers.
     const run = await waitForRun(request, t, started.id, ["COMPLETED", "FAILED"]);
     expect(run.status, `run error: ${run.error ?? run.steps[0]?.error}`).toBe("COMPLETED");
     const calls = run.steps[0]!.toolCalls.filter((c) => c.toolName === "web_research_deep");
     expect(calls.length).toBeGreaterThan(0);
-    expect(calls.every((c) => c.status === "COMPLETED")).toBe(true);
-    expect(JSON.stringify(run.steps[0]!.output)).toContain("E2E-RESEARCH-STARTED");
+    expect(calls.every((c) => c.status === "FAILED")).toBe(true);
+    expect(JSON.stringify(run.steps[0]!.output)).toContain("E2E-RESEARCH-TOOL-FAILED");
 
-    const list = (await (await request.get(`${API}/research`, { headers: t.headers })).json()) as Array<{ id: string; status: string }>;
-    expect(list).toHaveLength(1);
-
-    // Observe the session until the background loop has started (RUNNING) or failed; it must never be COMPLETED
-    // at any observation, and must never gather sources or findings.
-    const observed: string[] = [];
-    await expect.poll(async () => {
-      const res = await request.get(`${API}/research/${list[0]!.id}`, { headers: t.headers });
-      expect(res.status()).toBe(200);
-      const session = (await res.json()) as { status: string; sources: unknown[]; findings?: unknown };
-      observed.push(session.status);
-      expect(session.sources).toEqual([]);
-      expect(session.findings == null || (Array.isArray(session.findings) && session.findings.length === 0)).toBe(true);
-      return session.status;
-    }, { timeout: 15_000, intervals: [250, 500, 1000] }).toMatch(/^(RUNNING|FAILED)$/);
-    expect(observed).not.toContain("COMPLETED");
+    // No research session was created for this tenant, so nothing can run in the background.
+    const list = (await (await request.get(`${API}/research`, { headers: t.headers })).json()) as unknown[];
+    expect(list).toEqual([]);
 
     // Only the fake model was called (tool turn + final answer).
     const seen = await fakeLlmRequests();
