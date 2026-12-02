@@ -61,7 +61,11 @@ vi.mock("../../../lib/db", () => {
           if (it.status !== a.where.status) continue;
           if (a.where.confidence && !(it.confidence >= a.where.confidence.gte)) continue;
           if (a.where.useCount && !(it.useCount >= a.where.useCount.gte)) continue;
-          if (a.where.lastUsedAt && !(it.lastUsedAt !== null && it.lastUsedAt < a.where.lastUsedAt.lt)) continue;
+          if (a.where.lastUsedAt) {
+            // honest fake of { not: null, lt }: both parts are read from the where-clause
+            if (a.where.lastUsedAt.not === null && it.lastUsedAt === null) continue;
+            if (it.lastUsedAt !== null && !(it.lastUsedAt < a.where.lastUsedAt.lt)) continue;
+          }
           it.status = a.data.status;
           count += 1;
         }
@@ -142,6 +146,28 @@ describe("memory consolidation cron — tenant scoping", () => {
     expect(state.logs).toEqual([]);
   });
 
+  it("thresholds: confidence 0.8 and use count 3 promote; below either does not; stale needs a lastUsedAt older than 90 days", async () => {
+    state.items = [
+      item("edge", "c1", { confidence: 0.8, useCount: 3 }),
+      item("lowc", "c1", { confidence: 0.79, useCount: 9 }),
+      item("lowu", "c1", { confidence: 0.99, useCount: 2 }),
+      item("never-used", "c1", { status: "APPROVED", lastUsedAt: null }),
+      item("recent", "c1", { status: "APPROVED", lastUsedAt: new Date() }),
+      item("stale", "c1", { status: "APPROVED", lastUsedAt: OLD }),
+    ];
+    await runConsolidation();
+    expect(statusOf("edge")).toBe("APPROVED");
+    expect(statusOf("lowc")).toBe("CANDIDATE");
+    expect(statusOf("lowu")).toBe("CANDIDATE");
+    expect(statusOf("never-used")).toBe("APPROVED"); // lastUsedAt null is never deprecated
+    expect(statusOf("recent")).toBe("APPROVED");
+    expect(statusOf("stale")).toBe("DEPRECATED");
+    expect(vi.mocked(logger.info)).toHaveBeenCalledWith(
+      expect.objectContaining({ totalPromoted: 1, totalDeprecated: 1, companiesProcessed: 2, companiesFailed: 0 }),
+      "Memory consolidation completed",
+    );
+  });
+
   it("does not write an activity log when nothing changed", async () => {
     state.items = [item("low", "c1", { confidence: 0.5 })];
     await runConsolidation();
@@ -157,10 +183,12 @@ describe("memory consolidation cron — tenant scoping", () => {
       expect.objectContaining({ companyId: "c1", tenantId: "t1" }),
       "Memory consolidation failed for company",
     );
-    expect(vi.mocked(logger.info)).toHaveBeenCalledWith(
+    // a sweep with failures is a WARN (not the normal "completed" info line)
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
       expect.objectContaining({ totalPromoted: 1, companiesProcessed: 1, companiesFailed: 1 }),
-      "Memory consolidation completed",
+      "Memory consolidation completed with failures",
     );
+    expect(vi.mocked(logger.info)).not.toHaveBeenCalledWith(expect.anything(), "Memory consolidation completed");
   });
 
   it("a failing company listing is logged and no tenant unit starts", async () => {

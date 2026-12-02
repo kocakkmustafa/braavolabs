@@ -104,10 +104,16 @@ async function runConsolidationImpl() {
     }
   }
 
-  logger.info(
-    { totalPromoted, totalDeprecated, companiesProcessed: companies.length - companiesFailed, companiesFailed },
-    "Memory consolidation completed",
-  );
+  const summary = {
+    totalPromoted,
+    totalDeprecated,
+    companiesProcessed: companies.length - companiesFailed,
+    companiesFailed,
+  };
+  // A sweep where every company failed (RLS role, database outage) must not read as a normal
+  // "completed" info line: warn as soon as any company failed.
+  if (companiesFailed > 0) logger.warn(summary, "Memory consolidation completed with failures");
+  else logger.info(summary, "Memory consolidation completed");
 }
 
 let consolidationTimer: NodeJS.Timeout | null = null;
