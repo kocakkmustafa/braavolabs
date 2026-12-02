@@ -61,20 +61,20 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 
 // Tables the script names (single source: its own DIRECT_TABLES array).
 const DIRECT = scriptText.match(/readonly -a DIRECT_TABLES=\(([^)]+)\)/)[1].split(/\s+/).filter(Boolean);
-const PAYMENT_TABLES = ["mobile_subscriptions", "google_purchase_aliases", "pipeline_licenses"];
+const PAYMENT_TABLES = ["mobile_subscriptions", "google_purchase_aliases", "pipeline_licenses", "entitlement_events"];
 
 const SCHEMA = `
 CREATE ROLE aicos LOGIN SUPERUSER;
 CREATE TYPE "Plan" AS ENUM ('INDIVIDUAL','TEAM','MANUAL_REVIEW','FREE','CREATOR','PRO','BUSINESS','ENTERPRISE');
 CREATE TYPE "UserRole" AS ENUM ('OWNER','ADMIN','MEMBER');
-CREATE TABLE tenants (id text PRIMARY KEY, plan "Plan" NOT NULL DEFAULT 'FREE', stripe_customer_id text, stripe_subscription_id text, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE tenants (id text PRIMARY KEY, plan "Plan" NOT NULL DEFAULT 'FREE', stripe_customer_id text, stripe_subscription_id text, created_at timestamp(3) NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'));
 CREATE TABLE users (id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, email text NOT NULL UNIQUE,
-  role "UserRole" NOT NULL DEFAULT 'MEMBER', apple_id text, google_id text, github_id text, oidc_subject text, created_at timestamptz NOT NULL DEFAULT now());
+  role "UserRole" NOT NULL DEFAULT 'MEMBER', apple_id text, google_id text, github_id text, oidc_subject text, created_at timestamp(3) NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'));
 ${DIRECT.map((t) => `CREATE TABLE ${t} (id bigserial PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, note text);`).join("\n")}
 -- a deeper chain (company -> run -> approval), as in production: reached only through the cascade
 CREATE TABLE runs (id bigserial PRIMARY KEY, company_id bigint NOT NULL REFERENCES companies(id) ON DELETE CASCADE, tenant_id text);
 CREATE TABLE approvals (id bigserial PRIMARY KEY, run_id bigint NOT NULL REFERENCES runs(id) ON DELETE CASCADE, tenant_id text);
-CREATE TABLE push_sessions (id bigserial PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, tenant_id text);
+CREATE TABLE push_sessions (id text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, tenant_id text);
 -- no foreign key to the tenant: the "B set"
 CREATE TABLE referrals (id bigserial PRIMARY KEY, referrer_tenant_id text, referred_tenant_id text);
 CREATE TABLE template_ratings (id bigserial PRIMARY KEY, tenant_id text);
@@ -82,9 +82,12 @@ CREATE TABLE template_installs (id bigserial PRIMARY KEY, tenant_id text);
 CREATE TABLE tenant_connectors (id bigserial PRIMARY KEY, tenant_id text);
 CREATE TABLE web_research_sessions (id bigserial PRIMARY KEY, tenant_id text);
 CREATE TABLE skill_publishers (id bigserial PRIMARY KEY, user_id text);
+CREATE TABLE skill_reports (id bigserial PRIMARY KEY, reporter_user_id text NOT NULL);
+CREATE TABLE skill_versions (id bigserial PRIMARY KEY, reviewed_by text);
+CREATE TABLE push_token_fences (token_hash text PRIMARY KEY, session_id text);
 CREATE TABLE company_templates (id bigserial PRIMARY KEY, publisher_tenant_id text);
 CREATE TABLE connectors (id bigserial PRIMARY KEY, publisher_tenant_id text);
-CREATE TABLE erasure_tombstones (subject_kind text NOT NULL, subject_hash text NOT NULL, erased_at timestamptz NOT NULL, expires_at timestamptz NOT NULL, PRIMARY KEY (subject_kind, subject_hash));
+CREATE TABLE erasure_tombstones (subject_kind text NOT NULL, subject_hash text NOT NULL, erased_at timestamp(3) NOT NULL, expires_at timestamp(3) NOT NULL, PRIMARY KEY (subject_kind, subject_hash));
 `;
 
 before(async () => {
@@ -141,12 +144,15 @@ function seedSql(accounts) {
     }
     out.push(`INSERT INTO runs (company_id, tenant_id) SELECT id, tenant_id FROM companies WHERE tenant_id = ${q(a.tenantId)};`);
     out.push(`INSERT INTO approvals (run_id, tenant_id) SELECT id, tenant_id FROM runs WHERE tenant_id = ${q(a.tenantId)};`);
-    out.push(`INSERT INTO push_sessions (user_id, tenant_id) VALUES (${q(a.userId)}, ${q(a.tenantId)});`);
+    out.push(`INSERT INTO push_sessions (id, user_id, tenant_id) VALUES (${q("ps-" + a.userId)}, ${q(a.userId)}, ${q(a.tenantId)});`);
     for (const [table, n] of Object.entries(a.b)) {
       for (let i = 0; i < n; i++) {
         if (table === "referrals_out") out.push(`INSERT INTO referrals (referrer_tenant_id, referred_tenant_id) VALUES (${q(a.tenantId)}, 'other');`);
         else if (table === "referrals_in") out.push(`INSERT INTO referrals (referrer_tenant_id, referred_tenant_id) VALUES ('other', ${q(a.tenantId)});`);
         else if (table === "skill_publishers") out.push(`INSERT INTO skill_publishers (user_id) VALUES (${q(a.userId)});`);
+        else if (table === "skill_reports") out.push(`INSERT INTO skill_reports (reporter_user_id) VALUES (${q(a.userId)});`);
+        else if (table === "skill_versions") out.push(`INSERT INTO skill_versions (reviewed_by) VALUES (${q(a.userId)});`);
+        else if (table === "push_token_fences") out.push(`INSERT INTO push_token_fences (token_hash, session_id) VALUES (${q("th-" + a.userId)}, ${q("ps-" + a.userId)});`);
         else if (table === "company_templates" || table === "connectors") out.push(`INSERT INTO ${table} (publisher_tenant_id) VALUES (${q(a.tenantId)});`);
         else out.push(`INSERT INTO ${table} (tenant_id) VALUES (${q(a.tenantId)});`);
       }
@@ -326,6 +332,7 @@ const TRAPS = {
   "mobile subscription": () => acct({ payment: "mobile_subscriptions" }),
   "google purchase alias": () => acct({ payment: "google_purchase_aliases" }),
   "pipeline licence": () => acct({ payment: "pipeline_licenses" }),
+  "entitlement event": () => acct({ payment: "entitlement_events" }),
   "apple identity": () => acct({ apple: "apple-sub" }),
   "google identity": () => acct({ google: "g-sub" }),
   "github identity": () => acct({ github: "gh-sub" }),
@@ -397,7 +404,7 @@ test("a near miss on its own is enough to STOP (a 4th pattern account that is no
 });
 
 // ---- the B set ---------------------------------------------------------------------------------------------------------
-for (const t of ["template_ratings", "template_installs", "tenant_connectors", "web_research_sessions", "company_templates", "connectors"]) {
+for (const t of ["template_ratings", "template_installs", "tenant_connectors", "web_research_sessions", "company_templates", "connectors", "skill_reports", "skill_versions", "push_token_fences"]) {
   test(`B set: a ${t} row of a candidate -> NOT RUN (b-set-nonzero), nothing deleted`, T, () => {
     const accts = three();
     accts[1].b = { [t]: 1 };
@@ -530,13 +537,55 @@ test("another session holds a lock on users: the apply gives up after its 5 s lo
   assert.equal(countAll("erasure_tombstones"), 0);
 });
 
+// ---- time zone: the columns are zone-less UTC timestamps; the result must not depend on the session's TimeZone ------------------
+const ZONES = ["UTC", "Europe/Istanbul", "America/Los_Angeles", "Pacific/Kiritimati"];
+test("the window and the tombstone times do not depend on the session time zone (client PGTZ varied)", T, () => {
+  for (const zone of ZONES) {
+    // (a) three accounts created 3 hours AFTER the window (the e-mail suffixes match their creation time): never candidates.
+    seed([acct({ created: "2026-12-01T15:56:00Z" }), acct({ created: "2026-12-01T15:58:00Z" }), acct({ created: "2026-12-01T16:00:00Z" })]);
+    const before = snapshot();
+    withHarness({ env: { PGTZ: zone } }, (h) => {
+      const p = planOf(h);
+      assert.equal(p.status, 10, `${zone}: ${p.stdout}`);
+      assert.equal(p.kv["candidates"], "0", zone);
+      assert.equal(p.kv["not run reason"], "candidate-count", zone);
+    });
+    assert.equal(snapshot(), before, zone);
+    // (b) the real three: always found, and the tombstone times are UTC "now".
+    const { accounts } = seed(three());
+    withHarness({ env: { PGTZ: zone } }, (h) => {
+      const p = planOf(h);
+      assert.equal(p.status, 0, `${zone}: ${p.stdout}`);
+      assert.equal(p.kv["fingerprint"], sha12(ids(accounts).users), zone);
+      const a = applyOf(h, 3, p.kv["fingerprint"]);
+      assert.equal(a.status, 0, `${zone}: ${a.stdout}`);
+    });
+    const skew = Number(sql("SELECT abs(extract(epoch from (erased_at - (now() AT TIME ZONE 'UTC'))))::int FROM erasure_tombstones LIMIT 1"));
+    assert.ok(skew < 300, `${zone}: tombstone erased_at is not UTC now (off by ${skew} s)`);
+    assert.equal(Number(sql("SELECT round(extract(epoch from (expires_at - erased_at)) / 86400)::int FROM erasure_tombstones LIMIT 1")), 37, zone);
+  }
+});
+test("an existing tombstone is kept and only its expiry is extended (same upsert as the application)", T, () => {
+  const { accounts } = seed(three(), { extraSql: "" });
+  const u = accounts[0].userId;
+  sql(`INSERT INTO erasure_tombstones VALUES ('user', '${sha(u)}', '2026-11-01 00:00:00', '2026-12-05 00:00:00')`);
+  withHarness({}, (h) => {
+    const p = planOf(h);
+    const a = applyOf(h, 3, p.kv["fingerprint"]);
+    assert.equal(a.status, 0, a.stdout);
+    assert.equal(a.kv["tombstones recorded"], "6");
+  });
+  const row = sql(`SELECT erased_at::text || ' ' || (expires_at > '2027-01-01')::text FROM erasure_tombstones WHERE subject_kind = 'user' AND subject_hash = '${sha(u)}'`);
+  assert.equal(row, "2026-11-01 00:00:00 true", "erased_at kept, expiry extended");
+});
+
 // ---- the tests have teeth: remove a condition and the trap is deleted --------------------------------------------------------
 // For each eligibility condition, a copy of the script without it must delete the account that condition protects
 // (2 test accounts + 1 trap -> the mutated script sees 3). If this stops being true, the "trap" tests above no longer
 // prove what they claim.
 const MUTATIONS = [
   ["sole user", () => acct({ extraUsers: 1 }), (s) => s.replace("AND (SELECT count(*) FROM users x WHERE x.tenant_id = t.id) = 1", "AND true")],
-  ["window", () => acct({ created: "2026-12-01T14:00:00Z" }), (s) => s.replace("readonly WINDOW_TO='2026-12-01 13:05:00+00'", "readonly WINDOW_TO='2026-12-01 15:00:00+00'")],
+  ["window", () => acct({ created: "2026-12-01T14:00:00Z" }), (s) => s.replace("readonly WINDOW_TO='2026-12-01 13:05:00'", "readonly WINDOW_TO='2026-12-01 15:00:00'")],
   ["stripe", () => acct({ stripeCustomer: "cus_x" }), (s) => s.replace("AND coalesce(t.stripe_customer_id, '') = '' AND coalesce(t.stripe_subscription_id, '') = ''", "AND true")],
   ["external identity", () => acct({ google: "g-sub" }), (s) => s.replace("AND coalesce(u.apple_id, '') = '' AND coalesce(u.google_id, '') = ''", "AND true")],
   ["owner role", () => acct({ role: "ADMIN" }), (s) => s.replace("AND u.role = 'OWNER'", "AND true")],
@@ -596,4 +645,15 @@ test("a plan cannot write even if its SQL were edited (read-only session default
   // (b) with that default removed too, the write lands and the snapshot comparison sees it (so (a) above is meaningful).
   withHarness({}, (h) => h.run(["plan"], editedSql.replace("default_transaction_read_only=on", "default_transaction_read_only=off")));
   assert.notEqual(snapshot(), before, "a writing plan changes the snapshot");
+});
+test("mutation: a zone-aware window comparison (timestamptz) without the UTC pin would miss the real accounts in another zone", T, () => {
+  seed(three());
+  const mutated = scriptText.replaceAll("-c TimeZone=UTC ", "").replaceAll("timestamp '${WINDOW_FROM}'", "timestamptz '${WINDOW_FROM}+00'").replaceAll("timestamp '${WINDOW_TO}'", "timestamptz '${WINDOW_TO}+00'");
+  assert.notEqual(mutated, scriptText);
+  assert.ok(!mutated.includes("TimeZone=UTC") && mutated.includes("timestamptz"));
+  withHarness({ env: { PGTZ: "Pacific/Kiritimati" } }, (h) => {
+    const p = h.run(["plan"], mutated);
+    assert.equal(p.status, 10, p.stdout);
+    assert.equal(p.kv["candidates"], "0", "the bug the review found: a zone-aware comparison shifts the window");
+  });
 });

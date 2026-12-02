@@ -17,14 +17,14 @@
 #     time of the user's creation within 120 s;
 #   * the user is the tenant's ONLY user and is its OWNER;
 #   * no payment trace: no Stripe customer/subscription, plan FREE or MANUAL_REVIEW, no mobile subscription, Google
-#     purchase alias or pipeline licence;
+#     purchase alias, pipeline licence or entitlement event;
 #   * no outside identity: no Apple, Google, GitHub or OIDC subject;
 #   * no link to another tenant: no referral in either direction, no skill publisher row.
 # Stop rules: exactly 3 candidates; no pattern-matching account that is NOT a candidate (a near miss means something
 # unexpected exists: NOT RUN, nothing is touched); the "B set" (tables without a foreign key to the tenant:
 # template ratings/installs, tenant connectors, web research sessions, skill publishers, referrals, templates and
-# connectors the tenant published) must hold 0 rows
-# for the candidates (else NOT RUN: such rows would be orphaned, a separate decision); apply needs the approved count
+# connectors the tenant published, skill reports/reviews by the user, push token fences of the user's sessions)
+# must hold 0 rows for the candidates (else NOT RUN: such rows would be orphaned, a separate decision); apply needs the approved count
 # 3 AND the approved fingerprint (first 12 hex of SHA-256 over the sorted candidate user ids joined by commas, as the
 # plan printed it); the number of users and tenants that are NOT candidates must be unchanged by the transaction.
 #
@@ -46,8 +46,10 @@ readonly EXPECTED_COUNT=3
 readonly COUNT_RE='^[0-9]{1,4}$'
 readonly FP_RE='^[0-9a-f]{12}$'
 readonly EMAIL_RE='^bra-sec-readback-[0-9]{10}@example\.invalid$'
-readonly WINDOW_FROM='2026-12-01 12:55:00+00'
-readonly WINDOW_TO='2026-12-01 13:05:00+00'
+# The columns are `timestamp(3) without time zone` holding UTC (Prisma). The window is compared as plain
+# timestamps, so the result cannot depend on the session's TimeZone (the session is also pinned to UTC below).
+readonly WINDOW_FROM='2026-12-01 12:55:00'
+readonly WINDOW_TO='2026-12-01 13:05:00'
 readonly SUFFIX_SKEW_SECONDS=120
 readonly TOMBSTONE_DAYS=37
 # Tables with a tenant_id column and ON DELETE CASCADE to tenants (users is handled on its own).
@@ -147,8 +149,8 @@ pgrun() {
 CAND_SQL="SELECT u.id AS user_id, u.tenant_id AS tenant_id
 FROM users u JOIN tenants t ON t.id = u.tenant_id
 WHERE u.email ~ '${EMAIL_RE}'
-  AND u.created_at >= timestamptz '${WINDOW_FROM}' AND u.created_at < timestamptz '${WINDOW_TO}'
-  AND t.created_at >= timestamptz '${WINDOW_FROM}' AND t.created_at < timestamptz '${WINDOW_TO}'
+  AND u.created_at >= timestamp '${WINDOW_FROM}' AND u.created_at < timestamp '${WINDOW_TO}'
+  AND t.created_at >= timestamp '${WINDOW_FROM}' AND t.created_at < timestamp '${WINDOW_TO}'
   AND abs(substring(u.email from '[0-9]{10}')::bigint - extract(epoch from u.created_at)) <= ${SUFFIX_SKEW_SECONDS}
   AND u.role = 'OWNER'
   AND (SELECT count(*) FROM users x WHERE x.tenant_id = t.id) = 1
@@ -159,6 +161,7 @@ WHERE u.email ~ '${EMAIL_RE}'
   AND NOT EXISTS (SELECT 1 FROM mobile_subscriptions m WHERE m.tenant_id = t.id)
   AND NOT EXISTS (SELECT 1 FROM google_purchase_aliases g WHERE g.tenant_id = t.id)
   AND NOT EXISTS (SELECT 1 FROM pipeline_licenses p WHERE p.tenant_id = t.id)
+  AND NOT EXISTS (SELECT 1 FROM entitlement_events v WHERE v.tenant_id = t.id)
   AND NOT EXISTS (SELECT 1 FROM referrals r WHERE r.referred_tenant_id = t.id OR r.referrer_tenant_id = t.id)
   AND NOT EXISTS (SELECT 1 FROM skill_publishers s WHERE s.user_id = u.id)"
 
@@ -183,6 +186,9 @@ COUNTS_SQL="SELECT
   (SELECT count(*) FROM tenant_connectors WHERE tenant_id IN (${CAND_TENANTS})) AS b_con,
   (SELECT count(*) FROM web_research_sessions WHERE tenant_id IN (${CAND_TENANTS})) AS b_web,
   (SELECT count(*) FROM skill_publishers WHERE user_id IN (SELECT user_id FROM cand)) AS b_skill,
+  (SELECT count(*) FROM skill_reports WHERE reporter_user_id IN (SELECT user_id FROM cand)) AS b_skrep,
+  (SELECT count(*) FROM skill_versions WHERE reviewed_by IN (SELECT user_id FROM cand)) AS b_skrev,
+  (SELECT count(*) FROM push_token_fences WHERE session_id IN (SELECT id FROM push_sessions WHERE user_id IN (SELECT user_id FROM cand))) AS b_fence,
   (SELECT count(*) FROM company_templates WHERE publisher_tenant_id IN (${CAND_TENANTS})) AS b_pubtpl,
   (SELECT count(*) FROM connectors WHERE publisher_tenant_id IN (${CAND_TENANTS})) AS b_pubcon,
   (SELECT count(*) FROM users WHERE id NOT IN (SELECT user_id FROM cand)) AS users_other,
@@ -199,6 +205,9 @@ ECHO_COUNTS='\echo L|pattern matches|:pattern_n
 \echo L|b tenant connectors|:b_con
 \echo L|b web research sessions|:b_web
 \echo L|b skill publishers|:b_skill
+\echo L|b skill reports|:b_skrep
+\echo L|b skill reviews|:b_skrev
+\echo L|b push token fences|:b_fence
 \echo L|b published templates|:b_pubtpl
 \echo L|b published connectors|:b_pubcon
 \echo L|b rows total|:b_total
@@ -207,7 +216,7 @@ ECHO_COUNTS='\echo L|pattern matches|:pattern_n
 \echo L|gate|:gate'
 
 # Common derived values: near misses (pattern matches that are not candidates) and the B total.
-DERIVED_SQL="SELECT (:pattern_n - :cand_n) AS near_n, (:b_ref + :b_rat + :b_ins + :b_con + :b_web + :b_skill + :b_pubtpl + :b_pubcon) AS b_total \\gset"
+DERIVED_SQL="SELECT (:pattern_n - :cand_n) AS near_n, (:b_ref + :b_rat + :b_ins + :b_con + :b_web + :b_skill + :b_skrep + :b_skrev + :b_fence + :b_pubtpl + :b_pubcon) AS b_total \\gset"
 
 PLAN_SQL="\\set ON_ERROR_STOP on
 BEGIN READ ONLY;
@@ -244,10 +253,10 @@ ${ECHO_COUNTS}
 \\echo L|approved fingerprint matches|:fp_ok
 \\if :gate_ok
   INSERT INTO erasure_tombstones (subject_kind, subject_hash, erased_at, expires_at)
-    SELECT 'user', encode(sha256(convert_to(user_id, 'UTF8')), 'hex'), now(), now() + interval '${TOMBSTONE_DAYS} days' FROM cand
+    SELECT 'user', encode(sha256(convert_to(user_id, 'UTF8')), 'hex'), (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC') + interval '${TOMBSTONE_DAYS} days' FROM cand
     UNION ALL
-    SELECT 'tenant', encode(sha256(convert_to(tenant_id, 'UTF8')), 'hex'), now(), now() + interval '${TOMBSTONE_DAYS} days' FROM cand
-    ON CONFLICT DO NOTHING;
+    SELECT 'tenant', encode(sha256(convert_to(tenant_id, 'UTF8')), 'hex'), (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC') + interval '${TOMBSTONE_DAYS} days' FROM cand
+    ON CONFLICT (subject_kind, subject_hash) DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at);
   WITH d AS (DELETE FROM tenants WHERE id IN (${CAND_TENANTS}) RETURNING 1) SELECT count(*) AS removed_n FROM d \\gset
   SELECT
     (SELECT count(*) FROM tenants WHERE id IN (${CAND_TENANTS})) AS t_left,
@@ -297,10 +306,10 @@ emit_lines() { # every well-formed `L|label|value` line except the internal gate
 }
 
 if [[ "$MODE" == plan ]]; then
-  pgrun '-c default_transaction_read_only=on -c statement_timeout=30000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=30000' <<< "$PLAN_SQL" > "$OUT"
+  pgrun '-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=30000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=30000' <<< "$PLAN_SQL" > "$OUT"
   rc=$?
 else
-  pgrun '-c statement_timeout=60000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=60000' \
+  pgrun '-c TimeZone=UTC -c statement_timeout=60000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=60000' \
     -v "approved_count=$APPROVED_COUNT" -v "approved_fp=$APPROVED_FP" <<< "$APPLY_SQL" > "$OUT"
   rc=$?
 fi

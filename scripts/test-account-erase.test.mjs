@@ -93,8 +93,12 @@ test("workflow: strict SSH, key only in a 0600 temp file, script piped on stdin,
 test("script constants pin the account pattern, the window, the count and the retention", () => {
   assert.match(script, /^readonly EXPECTED_COUNT=3$/m);
   assert.match(script, /^readonly EMAIL_RE='\^bra-sec-readback-\[0-9\]\{10\}@example\\\.invalid\$'$/m);
-  assert.match(script, /^readonly WINDOW_FROM='2026-12-01 12:55:00\+00'$/m);
-  assert.match(script, /^readonly WINDOW_TO='2026-12-01 13:05:00\+00'$/m);
+  // Plain (zone-less) timestamps: the columns are `timestamp(3) without time zone` holding UTC.
+  assert.match(script, /^readonly WINDOW_FROM='2026-12-01 12:55:00'$/m);
+  assert.match(script, /^readonly WINDOW_TO='2026-12-01 13:05:00'$/m);
+  assert.doesNotMatch(code, /timestamptz/);
+  assert.match(script, /-c TimeZone=UTC -c default_transaction_read_only=on/);
+  assert.match(script, /pgrun '-c TimeZone=UTC -c statement_timeout=60000/);
   assert.match(script, /^readonly SUFFIX_SKEW_SECONDS=120$/m);
   assert.match(script, /^readonly TOMBSTONE_DAYS=37$/m);
   assert.match(script, /\(\( 10#\$APPROVED_COUNT == EXPECTED_COUNT \)\) \|\| not_run "approved-count"/);
@@ -104,8 +108,9 @@ test("candidate query carries every eligibility condition", () => {
   const cand = script.slice(script.indexOf('CAND_SQL="'), script.indexOf("direct_rows_sql()"));
   for (const frag of [
     "u.email ~ '${EMAIL_RE}'",
-    "u.created_at >= timestamptz '${WINDOW_FROM}' AND u.created_at < timestamptz '${WINDOW_TO}'",
-    "t.created_at >= timestamptz '${WINDOW_FROM}' AND t.created_at < timestamptz '${WINDOW_TO}'",
+    "u.created_at >= timestamp '${WINDOW_FROM}' AND u.created_at < timestamp '${WINDOW_TO}'",
+    "t.created_at >= timestamp '${WINDOW_FROM}' AND t.created_at < timestamp '${WINDOW_TO}'",
+    "FROM entitlement_events v WHERE v.tenant_id = t.id",
     "abs(substring(u.email from '[0-9]{10}')::bigint - extract(epoch from u.created_at)) <= ${SUFFIX_SKEW_SECONDS}",
     "u.role = 'OWNER'",
     "(SELECT count(*) FROM users x WHERE x.tenant_id = t.id) = 1",
@@ -145,9 +150,12 @@ test("SQL write surface: INSERT only into erasure_tombstones, DELETE only from t
   const create = [...code.matchAll(/\bCREATE\s+((?:[A-Z]+\s+)+\w+)/g)].map((m) => m[1]);
   assert.deepEqual(create, ["TEMP TABLE cand"]);
   // DROP appears once, as `ON COMMIT DROP` of the temp table; DO only as `DO NOTHING`.
-  assert.doesNotMatch(code.replace("ON COMMIT DROP", ""), /\b(UPDATE|TRUNCATE|DROP|ALTER|GRANT|REVOKE|COPY|VACUUM|REINDEX|CLUSTER|DO)\b\s+(?!NOTHING)/);
+  // The tombstone upsert is the same statement the application uses (erasure-tombstones.ts): extend the expiry only.
+  const UPSERT = "ON CONFLICT (subject_kind, subject_hash) DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at);";
+  assert.equal(code.split(UPSERT).length - 1, 1, "exactly one tombstone upsert");
+  assert.doesNotMatch(code.replace("ON COMMIT DROP", "").replace(UPSERT, ""), /\b(UPDATE|TRUNCATE|DROP|ALTER|GRANT|REVOKE|COPY|VACUUM|REINDEX|CLUSTER|DO)\b/);
   assert.equal(code.split("ON COMMIT DROP").length - 1, 1);
-  assert.doesNotMatch(code, /\bON CONFLICT\b(?! DO NOTHING)/);
+  assert.equal(code.split("ON CONFLICT").length - 1, 1);
   assert.match(code, /\\echo L\|apply committed\|yes/);
 });
 test("plan SQL is one READ ONLY transaction that always rolls back and contains no write verb", () => {
@@ -232,6 +240,11 @@ test("every column the script reads exists in the schema, with the enum names th
     tenants: ["id", "plan", "stripe_customer_id", "stripe_subscription_id", "created_at"],
     referrals: ["referrer_tenant_id", "referred_tenant_id"],
     skill_publishers: ["user_id"],
+    skill_reports: ["reporter_user_id"],
+    skill_versions: ["reviewed_by"],
+    push_token_fences: ["session_id"],
+    push_sessions: ["id", "user_id"],
+    entitlement_events: ["tenant_id"],
     company_templates: ["publisher_tenant_id"],
     connectors: ["publisher_tenant_id"],
     erasure_tombstones: ["subject_kind", "subject_hash", "erased_at", "expires_at"],
@@ -254,4 +267,12 @@ test("the script does not delete or write outside the manifest: tombstone shape 
   assert.match(script, /encode\(sha256\(convert_to\(tenant_id, 'UTF8'\)\), 'hex'\)/);
   assert.match(script, /'user', encode/);
   assert.match(script, /'tenant', encode/);
+});
+test("the compared timestamps are zone-less UTC columns in the schema (no @db.Timestamptz): the script compares plain timestamps", () => {
+  for (const [table, col] of [["users", "created_at"], ["tenants", "created_at"], ["erasure_tombstones", "erased_at"], ["erasure_tombstones", "expires_at"]]) {
+    const line = models[table].body.split("\n").find((l) => new RegExp(`@map\\("${col}"\\)`).test(l));
+    assert.ok(line, `${table}.${col} not found`);
+    assert.match(line, /\bDateTime\b/);
+    assert.doesNotMatch(line, /@db\.Timestamptz/i, `${table}.${col} must stay a zone-less timestamp`);
+  }
 });

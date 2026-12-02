@@ -120,7 +120,7 @@ jobs:
           # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's
           # emit() can write; a test keeps the two lists equal) and whose value is one short plain token
           # reach the public log. Everything else is dropped.
-          grep -E '^(result|run mode|not run reason|pattern matches|candidates|near misses|fingerprint|direct table rows|b referrals|b template ratings|b template installs|b tenant connectors|b web research sessions|b skill publishers|b published templates|b published connectors|b rows total|users other|tenants other|approved count|approved fingerprint matches|tenants removed|tenants left|users left|direct table rows left|users other unchanged|tenants other unchanged|tombstones recorded|apply committed): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$erase_out" || true
+          grep -E '^(result|run mode|not run reason|pattern matches|candidates|near misses|fingerprint|direct table rows|b referrals|b template ratings|b template installs|b tenant connectors|b web research sessions|b skill publishers|b skill reports|b skill reviews|b push token fences|b published templates|b published connectors|b rows total|users other|tenants other|approved count|approved fingerprint matches|tenants removed|tenants left|users left|direct table rows left|users other unchanged|tenants other unchanged|tombstones recorded|apply committed): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$erase_out" || true
           {
             echo "### Test account erase, mode $ERASE_MODE (remote exit $remote_rc)"
             echo '```'
