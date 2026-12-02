@@ -181,7 +181,7 @@ test("rls-readout SQL is a fixed read-only list: begin read only, selects, commi
 test("rls-readout never selects role names, table names or connection strings", () => {
   const all = rlsSql().join("\n");
   // Only label-prefixed aggregates/booleans, plus the migration list that stays in a private file.
-  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|migration_rows_|prisma_ledger_present=|MIG\|)/);
+  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|migration_rows_|prisma_ledger_present=|MIG\||RB\||RBEND|stripe_webhook_events_(table|indexes)_present=|template_rating_counter_consistent=)/);
   assert.doesNotMatch(all, /rolname\s*\|\||relname\s*\|\||tablename|usename|current_user\s*\|\||inet_|pg_get_userbyid\(c\.relowner\)\s*\|\|/i);
 });
 
@@ -247,8 +247,8 @@ test("rls-readout writes raw output only to a private temp file and removes it",
 });
 
 test("rls-readout SQL uses only allowlisted relations and functions (no pg_*/set_config/nextval/advisory side effects)", () => {
-  const RELATIONS = new Set(["pg_roles", "pg_class", "pg_namespace", "public.runs", "public.approvals", "public._prisma_migrations"]);
-  const FUNCTIONS = new Set(["count", "coalesce", "bool_or", "pg_get_userbyid"]);
+  const RELATIONS = new Set(["pg_roles", "pg_class", "pg_namespace", "public.runs", "public.approvals", "public._prisma_migrations", "public.company_templates", "public.template_ratings"]);
+  const FUNCTIONS = new Set(["count", "coalesce", "bool_or", "pg_get_userbyid", "to_regclass", "avg", "abs", "exists"]);
   for (const l of rlsSql().slice(1, -1)) {
     for (const rel of l.match(/\b(?:from|join)\s+([a-z_.]+)/gi) ?? []) {
       assert.ok(RELATIONS.has(rel.replace(/^(from|join)\s+/i, "")), `relation not allowlisted: ${rel} in ${l}`);
@@ -418,6 +418,95 @@ test("migration readout: counter SQL is fixed, runner counts skipped rows instea
   assert.match(none, /^migration_repo_not_applied_name=unavailable$/m);
 });
 
+// ---- BRA-223 migration ledger diagnostics ----
+const LEDGER = ["migration_rows_total=67", "migration_rows_finished=66", "migration_rows_rolled_back=1", "migration_rows_unfinished=1", "migration_rows_distinct_names=66"];
+const lineOf = (out, k) => out.split("\n").filter((l) => l.startsWith(`${k}=`));
+
+test("BRA-223: a row with a non-standard checksum is named only from the repo list, otherwise other; the checksum never prints", () => {
+  const upper = sha("A").toUpperCase();
+  const raw = [...LEDGER, `MIG|a_one|${upper}`, "MIG|b_two|", "MIG|b_two_x", `MIG|gone_x|${"z".repeat(64)}`, `MIG|bad-name|${upper}`, `MIG|c_three|${sha("C")}`, "RBEND"].join("\n") + "\n";
+  const out = runRlsFilter(raw, { a_one: "A", b_two: "B", c_three: "C" });
+  // uppercase hex, empty checksum and a missing checksum field are all "not standard"; names come from the repo list
+  assert.deepEqual(lineOf(out, "migration_rows_bad_checksum_name"), ["migration_rows_bad_checksum_name=a_one", "migration_rows_bad_checksum_name=b_two", "migration_rows_bad_checksum_name=other", "migration_rows_bad_checksum_name=other"]);
+  assert.match(out, /^migration_rows_skipped_bad_checksum=4$/m);
+  assert.match(out, /^migration_rows_skipped_bad_name=1$/m);
+  assert.doesNotMatch(out, /bad-name|gone_x|b_two_x|zzzz|[0-9a-fA-F]{64}/);
+  // an empty checksum is "other" only when the repo has no such directory; a repo directory name is printed
+  assert.deepEqual(lineOf(runRlsFilter([...LEDGER, "MIG|b_two|", "RBEND"].join("\n") + "\n", { b_two: "B" }), "migration_rows_bad_checksum_name"), ["migration_rows_bad_checksum_name=b_two"]);
+  // none, and at most five lines
+  assert.deepEqual(lineOf(runRlsFilter([...LEDGER, `MIG|a_one|${sha("A")}`, "RBEND"].join("\n") + "\n", { a_one: "A" }), "migration_rows_bad_checksum_name"), ["migration_rows_bad_checksum_name=none"]);
+  const many = runRlsFilter([...LEDGER, ...Array.from({ length: 8 }, (_, i) => `MIG|m_${i}|short`), "RBEND"].join("\n") + "\n", {});
+  assert.equal(lineOf(many, "migration_rows_bad_checksum_name").length, 5);
+  assert.match(many, /^migration_rows_skipped_bad_checksum=8$/m);
+  // no ledger counters at all: unknown, not "none"
+  assert.deepEqual(lineOf(runRlsFilter("probe_role_superuser=false\n", {}), "migration_rows_bad_checksum_name"), ["migration_rows_bad_checksum_name=unavailable"]);
+});
+
+test("BRA-223: rolled-back / unfinished rows are named only from the repo list; no end marker means unavailable", () => {
+  const raw = [...LEDGER, "RB|c_three", "RB|zzz_db_only", "RB|bad name", "RB|a_one|extra", "RBEND"].join("\n") + "\n";
+  const out = runRlsFilter(raw, { a_one: "A", c_three: "C" });
+  assert.deepEqual(lineOf(out, "migration_rows_rolled_back_name"), ["migration_rows_rolled_back_name=c_three", "migration_rows_rolled_back_name=other", "migration_rows_rolled_back_name=other", "migration_rows_rolled_back_name=a_one"]);
+  assert.doesNotMatch(out, /zzz_db_only|bad name|extra/);
+  assert.deepEqual(lineOf(runRlsFilter([...LEDGER, "RBEND"].join("\n") + "\n", {}), "migration_rows_rolled_back_name"), ["migration_rows_rolled_back_name=none"]);
+  // the RB query did not finish (no end marker): unavailable, never "none"
+  assert.deepEqual(lineOf(runRlsFilter([...LEDGER, "RB|c_three"].join("\n") + "\n", { c_three: "C" }), "migration_rows_rolled_back_name"), ["migration_rows_rolled_back_name=unavailable"]);
+  assert.deepEqual(lineOf(runRlsFilter("RBEND\n", {}), "migration_rows_rolled_back_name"), ["migration_rows_rolled_back_name=unavailable"]);
+  assert.equal(lineOf(runRlsFilter([...LEDGER, ...Array.from({ length: 9 }, (_, i) => `RB|r_${i}`), "RBEND"].join("\n") + "\n", {}), "migration_rows_rolled_back_name").length, 5);
+});
+
+test("BRA-223: stripe table / index presence and the template rating consistency pass only yes|no|unavailable", () => {
+  for (const k of ["stripe_webhook_events_table_present", "stripe_webhook_events_indexes_present", "template_rating_counter_consistent"]) {
+    for (const v of ["yes", "no", "unavailable"]) assert.deepEqual(lineOf(runRlsFilter(`${k}=${v}\n`, {}), k), [`${k}=${v}`]);
+    for (const v of ["true", "false", "1", "37", "yes please", "YES", ""]) assert.deepEqual(lineOf(runRlsFilter(`${k}=${v}\n`, {}), k), [`${k}=unavailable`], `${k}=${v}`);
+    assert.deepEqual(lineOf(runRlsFilter("probe_role_superuser=true\n", {}), k), [`${k}=unavailable`]);
+    // a count in first position is dropped (never printed); the first line that is exactly yes|no|unavailable wins
+    const mixed = runRlsFilter(`${k}=7\n${k}=yes\n`, {});
+    assert.deepEqual(lineOf(mixed, k), [`${k}=yes`]);
+    assert.doesNotMatch(mixed, new RegExp(`${k}=7`));
+  }
+});
+
+test("BRA-223: a huge ledger does not break the pipe: five lines out, filter exits 0 under pipefail (Codex P2)", () => {
+  const long = (i) => `r${i}_${"x".repeat(200)}`;
+  const rb = runRlsFilter([...LEDGER, ...Array.from({ length: 3000 }, (_, i) => `RB|${long(i)}`), "RBEND"].join("\n") + "\n", {});
+  assert.equal(lineOf(rb, "migration_rows_rolled_back_name").length, 5);
+  const bad = runRlsFilter([...LEDGER, ...Array.from({ length: 3000 }, (_, i) => `MIG|${long(i)}|short`), "RBEND"].join("\n") + "\n", {});
+  assert.equal(lineOf(bad, "migration_rows_bad_checksum_name").length, 5);
+  assert.match(bad, /^migration_rows_skipped_bad_checksum=3000$/m);
+});
+
+test("BRA-223: a failing SQL statement (missing table) cannot kill the step; the filter then prints unavailable for what is missing", () => {
+  // psql runs with ON_ERROR_STOP; its exit status would be the remote script's (and ssh's) and the step would die
+  // under set -e before the filter ran. The remote script must end with a command that always succeeds.
+  const block = workflow.match(/<<'REMOTE_RLS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_RLS\n/)[1].split("\n").map((l) => l.replace(/^ {10}/, ""));
+  const lastCode = block.filter((l) => l.trim() !== "" && !l.trim().startsWith("#")).at(-1);
+  assert.equal(lastCode, "true");
+  assert.equal(block[block.lastIndexOf("SQL") + 1 + 2], "true", "true directly follows the SQL terminator (after its comment)");
+  // and the filter, given output cut off before the new statements, reports them unavailable (not yes/no, not a crash)
+  const cut = runRlsFilter([...LEDGER, `MIG|a_one|${sha("A")}`, "RBEND"].join("\n") + "\n", { a_one: "A" });
+  for (const k of ["stripe_webhook_events_table_present", "stripe_webhook_events_indexes_present", "template_rating_counter_consistent"]) assert.deepEqual(lineOf(cut, k), [`${k}=unavailable`]);
+});
+
+test("BRA-223: the stripe objects are the ones the migration creates; the rating check reads the columns the schema maps", () => {
+  const mig = readFileSync(join(ROOT, "packages/db/prisma/migrations/20260429_stripe_webhook_events/migration.sql"), "utf8");
+  assert.match(mig, /CREATE TABLE IF NOT EXISTS "stripe_webhook_events"/);
+  const idx = [...mig.matchAll(/CREATE INDEX IF NOT EXISTS "([a-z_]+)"/g)].map((m) => m[1]).sort();
+  assert.deepEqual(idx, ["stripe_webhook_events_created_at_idx", "stripe_webhook_events_type_idx"]);
+  const sql = rlsSql().join("\n");
+  assert.match(sql, /to_regclass\('public\.stripe_webhook_events'\)/);
+  for (const i of idx) assert.match(sql, new RegExp(`to_regclass\\('public\\.${i}'\\)`));
+  // read-only: no write keyword anywhere in the rls SQL, and the PGOPTIONS keep statement_timeout and read-only
+  assert.doesNotMatch(sql, /\b(insert|update|delete|alter|create|drop|truncate|grant|revoke|analyze|vacuum|refresh|copy)\b/i);
+  assert.match(workflow, /PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000 -c idle_in_transaction_session_timeout=5000'[^\n]*\n[^\n]*"\$names" psql/);
+  const schema = readFileSync(join(ROOT, "packages/db/prisma/schema.prisma"), "utf8");
+  for (const f of ['@map("rating_avg")', '@map("rating_count")', '@map("template_id")', '@@map("company_templates")', '@@map("template_ratings")']) assert.ok(schema.includes(f), f);
+  const q = sql.split("\n").find((l) => l.includes("'template_rating_counter_consistent="));
+  assert.ok(q, "rating query present");
+  assert.match(q, /t\.rating_count <> \(select count\(\*\) from public\.template_ratings r where r\.template_id = t\.id\)/);
+  assert.match(q, /abs\(t\.rating_avg - coalesce\(\(select avg\(r\.rating\) from public\.template_ratings r where r\.template_id = t\.id\), 0\)\) >= 1e-6/);
+  assert.match(q, /case when exists \(.*\) then 'no' else 'yes' end;$/);
+});
+
 // ---- BRA-162 backup-health ----
 const backupBlock = () => workflow.match(/<<'REMOTE_BACKUP' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_BACKUP\n/)[1];
 
@@ -547,7 +636,7 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
   assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
   assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
-  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|(paid_plan_company_present|agents_with_elevated_tool_present)=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z_]+_nonempty=(yes|no|unavailable)|(paid_plan_company_present|agents_with_elevated_tool_present)=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
   // memory_embeddings_nonempty passes only yes|no; a count (the old memory_embeddings_rows style) never reaches the log
   for (const v of ["yes", "no"]) assert.match(runBackupFilter(`memory_embeddings_nonempty=${v}\n`), new RegExp(`^memory_embeddings_nonempty=${v}$`, "m"));
@@ -1117,7 +1206,7 @@ test("mem-peaks disk fields: failures and hostile docker output give unavailable
   assert.match(hostile.out, /^build_cache_mb=unavailable$/m);
   assert.doesNotMatch(hostile.out, /example|secret|deadbeef|touch|pwned/);
   assert.match(runMem({ containers, cgroups, disk: { sdf: `Images|${"9".repeat(30)}|1MB\nBuild Cache|0|1e9MB\n` } }).out, /^images_count=unavailable$/m);
-  // an absurdly long size is refused (reviewer note), and the docker root is stat-ed through a symlink ("/.")
+  // an absurdly long size is refused (reviewer note), and the docker root is stat-ed with -L (follows a symlink, no trailing "/.")
   assert.match(runMem({ containers, cgroups, disk: { sdf: `Images|3|${"9".repeat(25)}MB\nBuild Cache|0|0B\n` } }).out, /^images_total_mb=unavailable$/m);
   // same_fs: the docker root is stat-ed with -L and WITHOUT a trailing "/." (that needs search permission inside the
   // docker root; the live SSH user has none, which made the first live run print unavailable)
