@@ -77,10 +77,10 @@ vi.mock("../../../lib/runEvents", () => ({
 }));
 
 const storeEpisodicMemoryMock = vi.hoisted(() => vi.fn());
-const embedMemoryItemMock = vi.hoisted(() => vi.fn());
+const embedMemoryItemOutsideTxMock = vi.hoisted(() => vi.fn());
 vi.mock("@ai-company-os/memory", () => ({
   storeEpisodicMemory: (...a: unknown[]) => storeEpisodicMemoryMock(...a),
-  embedMemoryItem: (...a: unknown[]) => embedMemoryItemMock(...a),
+  embedMemoryItemOutsideTx: (...a: unknown[]) => embedMemoryItemOutsideTxMock(...a),
 }));
 
 const listTenantProviderLinksMock = vi.hoisted(() => vi.fn());
@@ -156,7 +156,7 @@ beforeEach(() => {
   approvalCreate.mockResolvedValue({ id: "ap-1" });
   activityLogCreate.mockResolvedValue({});
   storeEpisodicMemoryMock.mockResolvedValue("mem-1");
-  embedMemoryItemMock.mockResolvedValue(undefined);
+  embedMemoryItemOutsideTxMock.mockResolvedValue(undefined);
   getActiveIntegrationMock.mockResolvedValue(null); // no GITHUB integration
   listTenantProviderLinksMock.mockResolvedValue([]);
   isProviderTrippedMock.mockReturnValue(false);
@@ -294,9 +294,14 @@ describe("createHandoff", () => {
     const [memInput, memDb] = storeEpisodicMemoryMock.mock.calls[0];
     expect(memInput.tenantId).toBe(RUN_CTX.pipeline.company.tenantId);
     expect(memDb).toBe(TX);
-    // embedding runs AFTER the storing tx, in its own tenantTx, tenant re-verified
+    // BRA-202: embedding runs AFTER the storing tx, tenant re-verified, with the provider call OUTSIDE any tx:
+    // the memory package gets a tenantTx runner (it opens a short tx per DB step itself).
     await new Promise((r) => setImmediate(r));
-    expect(embedMemoryItemMock).toHaveBeenCalledWith("tenant-1", "mem-1", TX);
+    expect(embedMemoryItemOutsideTxMock).toHaveBeenCalledTimes(1);
+    const [embTenant, embMem, runInTx] = embedMemoryItemOutsideTxMock.mock.calls[0];
+    expect([embTenant, embMem]).toEqual(["tenant-1", "mem-1"]);
+    // the runner opens a real tenantTx (mock: hands the callback TX) and returns the callback's result
+    await expect(runInTx(async (tx: unknown) => tx)).resolves.toBe(TX);
   });
 
   it("gitState is null when the company has no GITHUB integration", async () => {
