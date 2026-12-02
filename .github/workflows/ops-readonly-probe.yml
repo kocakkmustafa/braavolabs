@@ -99,7 +99,7 @@ name: Ops Read-Only Server Probe
 #                 (true|false|unavailable), free_root_mb, free_docker_root_mb. docker system
 #                 df / info / images only READ; nothing is pruned or removed; no image name,
 #                 tag, digest or path is printed.
-#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, seven separate read-only psql calls. Every value
+#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, eight separate read-only psql calls. Every value
 #                 is one of five buckets, converted on the server (no exact count ever reaches the runner): 0 | 1-4 | 5-19 |
 #                 20-99 | 100+ (0 is its own bucket: the question is "is there any"), or unavailable. Nothing from this
 #                 mode is written to the job summary (the run log only). No e-mail, domain, name, id, slug, URL or tool name is ever printed. census_utc_date is the
@@ -126,6 +126,17 @@ name: Ops Read-Only Server Probe
 #                                            approvals still PENDING whose expires_at is in the past (UTC; no expiry = never
 #                                            expired), split by the status of the run they belong to (WAITING_APPROVAL or any
 #                                            other status), and all runs whose status is WAITING_APPROVAL
+#                   mobile_subscriptions_total, _status_active | _in_grace_period | _expired | _revoked | _paused | _other
+#                                            store subscription RECORDS (not tenants) and their status (_other = any other text);
+#                   mobile_subscriptions_auto_renew, _updated_30d, _verified_30d
+#                                            records with auto_renew set, updated_at / last_verified_at in the last 30 days (UTC);
+#                   mobile_subscriptions_plan_tier_paid
+#                                            records whose plan_tier is not FREE or MANUAL_REVIEW (empty text counts as not paid);
+#                   tenants_with_store_subscription_plan_paid
+#                                            tenants with at least one record whose tenants.plan is not FREE or MANUAL_REVIEW.
+#                                            There is NO environment (Production / Sandbox, Google test purchase) column in
+#                                            mobile_subscriptions or entitlement_events: a test purchase cannot be told from a
+#                                            real one, so no environment label exists.
 #                   templates_published_total | _unregistered_tool | _connector_tool | templates_unpublished_unregistered_tool |
 #                   agent_versions_total | _unregistered_tool | _connector_tool
 #                                            #355: stored tool lists the BRA-217 tool policy (agent/tool-policy.ts) would refuse.
@@ -444,7 +455,7 @@ jobs:
             cat "$probe_out"
           elif [[ "$PROBE_MODE" == census ]]; then
             # census (BRA-244): fixed-label COUNTS of the user base, approvals and the stored tool lists, for the v0.2.9
-            # label prerequisite. Read only: seven separate psql calls (READ ONLY transaction, UTC, 20 s statement
+            # label prerequisite. Read only: eight separate psql calls (READ ONLY transaction, UTC, 20 s statement
             # limit), each group on its own so a timeout in one keeps the rest. Raw output goes ONLY to a private
             # temp file; a fixed-label filter prints the result. Every value is a bucket (0, 1-4, 5-19, 20-99, 100+):
             # the SQL converts it on the server and the filter below accepts nothing else, so no exact count can reach the log.
@@ -593,10 +604,31 @@ jobs:
           ) as r;
           commit;
           SQLC7
+            # (10) store subscription records (BRA-252). There is NO environment column (Production / Sandbox, Google test purchase) in
+            # mobile_subscriptions or in entitlement_events, so no environment label exists: a test purchase cannot be told from a real one here.
+            pgq <<'SQLC8'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'mobile_subscriptions_total' as k, count(*) as n from public.mobile_subscriptions
+            union all select 'mobile_subscriptions_status_active', count(*) from public.mobile_subscriptions where status = 'active'
+            union all select 'mobile_subscriptions_status_in_grace_period', count(*) from public.mobile_subscriptions where status = 'in_grace_period'
+            union all select 'mobile_subscriptions_status_expired', count(*) from public.mobile_subscriptions where status = 'expired'
+            union all select 'mobile_subscriptions_status_revoked', count(*) from public.mobile_subscriptions where status = 'revoked'
+            union all select 'mobile_subscriptions_status_paused', count(*) from public.mobile_subscriptions where status = 'paused'
+            union all select 'mobile_subscriptions_status_other', count(*) from public.mobile_subscriptions where status not in ('active', 'in_grace_period', 'expired', 'revoked', 'paused')
+            union all select 'mobile_subscriptions_auto_renew', count(*) from public.mobile_subscriptions where auto_renew
+            union all select 'mobile_subscriptions_updated_30d', count(*) from public.mobile_subscriptions where updated_at >= (now() at time zone 'utc') - interval '30 days'
+            union all select 'mobile_subscriptions_verified_30d', count(*) from public.mobile_subscriptions where last_verified_at >= (now() at time zone 'utc') - interval '30 days'
+            union all select 'mobile_subscriptions_plan_tier_paid', count(*) from public.mobile_subscriptions where upper(btrim(plan_tier)) not in ('', 'FREE', 'MANUAL_REVIEW')
+            union all select 'tenants_with_store_subscription_plan_paid', count(*) from public.tenants t where t.plan::text not in ('FREE', 'MANUAL_REVIEW') and exists (select 1 from public.mobile_subscriptions s where s.tenant_id = t.id)
+          ) as r;
+          commit;
+          SQLC8
           fi
           true
           REMOTE_CENSUS
-            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved approvals_pending_expired_total approvals_pending_expired_run_waiting approvals_pending_expired_run_other runs_waiting_approval_total"
+            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved approvals_pending_expired_total approvals_pending_expired_run_waiting approvals_pending_expired_run_other runs_waiting_approval_total mobile_subscriptions_total mobile_subscriptions_status_active mobile_subscriptions_status_in_grace_period mobile_subscriptions_status_expired mobile_subscriptions_status_revoked mobile_subscriptions_status_paused mobile_subscriptions_status_other mobile_subscriptions_auto_renew mobile_subscriptions_updated_30d mobile_subscriptions_verified_30d mobile_subscriptions_plan_tier_paid tenants_with_store_subscription_plan_paid"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
