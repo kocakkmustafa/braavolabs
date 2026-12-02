@@ -9,6 +9,9 @@ name: Ops Read-Only Server Probe
 #                 only, for a fixed allowlist of flag names, the raw state:
 #                   flags (boolean-like):       true | false | other | unset
 #                   URL/DSN/KEY/BUCKET names:   set | empty | unset
+#                 (BRA-222/BRA-213: the search/embedding provider keys VOYAGE_API_KEY,
+#                 TAVILY_API_KEY, SERPER_API_KEY, BRAVE_API_KEY use the same set|empty|unset
+#                 shape; the value is never printed.)
 #                 No container name, DB user, host, other variable name or value
 #                 ever reaches the log. docker stderr is discarded. If more than
 #                 one container matches the API name it prints
@@ -189,7 +192,7 @@ jobs:
           if test "$count" -lt 1; then echo "api container: not found"; exit 0; fi
           sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$names" 2>/dev/null | awk '
             BEGIN {
-              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET", order, " ")
+              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET VOYAGE_API_KEY TAVILY_API_KEY SERPER_API_KEY BRAVE_API_KEY", order, " ")
               for (i = 1; i <= n; i++) allow[order[i]] = 1
             }
             {
