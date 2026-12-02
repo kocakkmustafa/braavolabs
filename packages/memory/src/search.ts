@@ -22,7 +22,7 @@ const ALLOWED_STATUSES = new Set(["CANDIDATE", "APPROVED", "DEPRECATED"]);
  * 4. Return ranked results with similarity scores
  */
 export async function searchMemory(
-  input: TenantScoped<MemorySearchInput>,
+  input: TenantScoped<MemorySearchInput> & { queryEmbedding?: number[] },
   db: MemoryDb = prisma,
 ): Promise<MemorySearchResult[]> {
   const { tenantId, companyId, query, type, status, limit = 10, minConfidence = 0 } = input;
@@ -40,8 +40,17 @@ export async function searchMemory(
   const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100);
   const safeConfidence = Math.max(0, Math.min(1, minConfidence));
 
-  // Generate query embedding
-  const queryEmbedding = await generateEmbedding(query);
+  // Query embedding: callers that run this inside a transaction (the API) compute
+  // it BEFORE opening the tx and pass it in, so the provider network call never
+  // holds a pooled connection (BRA-202). Without one, generate it here.
+  const queryEmbedding = input.queryEmbedding ?? (await generateEmbedding(query));
+  if (
+    !Array.isArray(queryEmbedding) ||
+    queryEmbedding.length === 0 ||
+    !queryEmbedding.every((n) => typeof n === "number" && Number.isFinite(n))
+  ) {
+    throw new Error("searchMemory: queryEmbedding must be a non-empty array of finite numbers");
+  }
   const vecStr = `[${queryEmbedding.join(",")}]`;
 
   // Build parameterized filter conditions (no string interpolation)

@@ -17,15 +17,36 @@ export async function generateEmbedding(text: string): Promise<number[]> {
   return hashEmbed(text);
 }
 
+/** Default per-request budget for the embedding provider call (BRA-202). */
+export const DEFAULT_EMBEDDING_TIMEOUT_MS = 10_000;
+
+/** Provider timeout: VOYAGE_TIMEOUT_MS if it is a sane positive number, else the default. */
+function embeddingTimeoutMs(): number {
+  const raw = Number(process.env.VOYAGE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 100 && raw <= 120_000 ? raw : DEFAULT_EMBEDDING_TIMEOUT_MS;
+}
+
 async function voyageEmbed(text: string): Promise<number[]> {
-  const res = await fetch("https://api.voyageai.com/v1/embeddings", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.VOYAGE_API_KEY}`,
-    },
-    body: JSON.stringify({ input: [text], model: "voyage-3" }),
-  });
+  const timeoutMs = embeddingTimeoutMs();
+  let res: Response;
+  try {
+    res = await fetch("https://api.voyageai.com/v1/embeddings", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.VOYAGE_API_KEY}`,
+      },
+      body: JSON.stringify({ input: [text], model: "voyage-3" }),
+      // A stalled provider must not hold the caller (and any pool connection it
+      // holds) forever: abort after the budget and fail with a clear error.
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new Error(`Voyage API timeout after ${timeoutMs}ms`);
+    }
+    throw err;
+  }
   if (!res.ok) throw new Error(`Voyage API error: ${res.status}`);
   const data = (await res.json()) as { data: Array<{ embedding: number[] }> };
   return data.data[0].embedding;
@@ -80,8 +101,40 @@ export async function storeEmbedding(
   logger.debug({ tenantId, memoryItemId }, "Embedding stored");
 }
 
+/** Runs `fn` in a short, tenant-bound transaction (the API passes its `tenantTx`). */
+export type TenantTxRunner = <T>(fn: (tx: MemoryDb) => Promise<T>) => Promise<T>;
+
+/**
+ * Embed a memory item WITHOUT holding a transaction (pool connection) across the
+ * provider network call (BRA-202):
+ *   1. short tx: read the item's content (tenant-verified);
+ *   2. NO tx: generate the embedding (Voyage fetch, bounded by a timeout);
+ *   3. short tx: store it (tenant-verified INSERT…SELECT).
+ * Throws if the item does not belong to the tenant.
+ */
+export async function embedMemoryItemOutsideTx(
+  tenantId: string,
+  memoryItemId: string,
+  runInTx: TenantTxRunner,
+): Promise<void> {
+  assertTenantId("embedMemoryItemOutsideTx", tenantId);
+  const content = await runInTx(async (tx) => {
+    const item = await tx.memoryItem.findFirst({
+      where: { id: memoryItemId, company: { tenantId } },
+      select: { content: true },
+    });
+    return item ? item.content : null;
+  });
+  if (content === null) throw new Error(`Memory item ${memoryItemId} not found`);
+  const embedding = await generateEmbedding(content);
+  await runInTx((tx) => storeEmbedding(tenantId, memoryItemId, embedding, tx));
+}
+
 /**
  * Generate + store embedding for a memory item (tenant-verified).
+ *
+ * NOTE: with a transaction `db` this holds the transaction across the provider
+ * call; API paths use `embedMemoryItemOutsideTx` instead.
  */
 export async function embedMemoryItem(
   tenantId: string,

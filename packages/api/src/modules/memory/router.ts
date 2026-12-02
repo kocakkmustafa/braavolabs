@@ -6,6 +6,7 @@ import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { z } from "zod";
 import {
+  generateEmbedding,
   searchMemory,
   searchMemoryText,
   storeEpisodicMemory,
@@ -46,9 +47,13 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
     // Defence in depth (BRA-198): the package re-filters by tenantId and runs on
     // the tenantTx connection (app.tenant_id bound). The company check above stays.
     const tenantId = req.auth!.tenantId;
+    // BRA-202: the query embedding (provider network call) is computed BEFORE the
+    // transaction opens, so the call never holds a pooled connection.
+    const queryEmbedding =
+      params.mode === "vector" ? await generateEmbedding(params.query) : undefined;
     const results = await tenantTx((tx) =>
       params.mode === "vector"
-        ? searchMemory({ ...params, tenantId }, tx)
+        ? searchMemory({ ...params, tenantId, queryEmbedding }, tx)
         : searchMemoryText({ ...params, tenantId }, tx),
     );
 
