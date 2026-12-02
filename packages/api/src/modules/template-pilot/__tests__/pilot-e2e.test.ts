@@ -3,7 +3,7 @@
  * install → şirket materialise → run taslağı. Sayılar senaryo sabitinden okunur.
  * Üretim koduna dokunmaz; gerçek DB gerekmez.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Row = Record<string, any>;
 const store = vi.hoisted(() => ({
@@ -12,6 +12,7 @@ const store = vi.hoisted(() => ({
   txCount: 0,
   seq: 0,
   plan: "TEAM" as string,
+  realPolicy: false,
 }));
 
 function fakeTx() {
@@ -51,13 +52,18 @@ vi.mock("../../../lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-// The pilot fixture's tools are synthetic objects ({ name, connector, scopes }), not registered tool names. This
-// suite is about counts, tenant isolation and capacity, so the BRA-217 tool guard is passed through here; the
-// guard itself is covered by agent/__tests__/tool-policy*.test.ts and agent/__tests__/tool-policy-side-doors.test.ts.
-vi.mock("../../agent/tool-policy", async (orig) => ({
-  ...(await orig<typeof import("../../agent/tool-policy")>()),
-  guardAgentTools: async (i: { requested: unknown }) => (Array.isArray(i.requested) ? i.requested : []),
-}));
+// The pilot fixture's tools are synthetic objects ({ name, connector, scopes }) with names that are not registered
+// tools. The count / isolation / capacity tests below are about the install mechanics, so the BRA-217 tool guard is
+// passed through for them (store.realPolicy = false). The last describe turns the REAL policy on for the same install
+// path (store.realPolicy = true): what the policy does with the pilot snapshot is pinned there, not hidden.
+vi.mock("../../agent/tool-policy", async (orig) => {
+  const actual = await orig<typeof import("../../agent/tool-policy")>();
+  return {
+    ...actual,
+    guardAgentTools: async (i: Parameters<typeof actual.guardAgentTools>[0]) =>
+      store.realPolicy ? actual.guardAgentTools(i) : (Array.isArray(i.requested) ? i.requested : []),
+  };
+});
 
 import { installTemplate } from "../../templates/templates.service";
 import { toMicroAppManifest } from "../../templates/micro-app-manifest";
@@ -208,5 +214,34 @@ describe("pilot e2e: install → materialise → run taslağı", () => {
     store.template = { ...store.template!, visibility: "PRIVATE", isApproved: true };
     await expect(installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" })).rejects.toMatchObject({ statusCode: 404 });
     expect(store.txCount).toBe(0);
+  });
+});
+
+describe("pilot install through the REAL tool policy (BRA-217)", () => {
+  beforeEach(() => { store.realPolicy = true; });
+  afterEach(() => { store.realPolicy = false; });
+
+  it("the pilot snapshot as shipped (object-valued, unregistered tools) is REFUSED with 400 and writes nothing", async () => {
+    await expect(installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" })).rejects.toMatchObject({ statusCode: 400, code: "AGENT_TOOLS_INVALID" });
+    expect(store.txCount).toBe(0);
+    expect(store.tables.company ?? []).toHaveLength(0);
+    expect(store.tables.agent ?? []).toHaveLength(0);
+  });
+
+  it("the same scenario with registered tool NAMES installs through the real policy with the same counts", async () => {
+    const snap = pilotScenarioSnapshot();
+    store.template!.snapshot = { ...snap, agents: snap.agents.map((a) => ({ ...a, tools: ["recall_memory"] })) };
+    const { companyId } = await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "MEMBER" });
+    expect(store.tables.agent).toHaveLength(snap.agents.length);
+    expect(store.tables.agent.every((a) => a.companyId === companyId && JSON.stringify(a.tools) === JSON.stringify(["recall_memory"]))).toBe(true);
+    expect(store.txCount).toBe(1);
+  });
+
+  it("an elevated tool in the scenario is refused for a MEMBER installer before any write", async () => {
+    const snap = pilotScenarioSnapshot();
+    store.template!.snapshot = { ...snap, agents: snap.agents.map((a) => ({ ...a, tools: ["ad_spend"] })) };
+    await expect(installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "MEMBER" })).rejects.toMatchObject({ statusCode: 403 });
+    expect(store.txCount).toBe(0);
+    expect(store.tables.company ?? []).toHaveLength(0);
   });
 });
