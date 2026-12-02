@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
@@ -869,7 +870,8 @@ runRouter.get("/:id/chat", async (req, res, next) => {
 });
 runRouter.post("/:id/chat", chatLimiter, async (req, res, next) => {
   try {
-    const out = await postChat(prisma, { tenantId: req.auth!.tenantId, userId: req.auth!.userId, runId: req.params.id as string, body: req.body });
+    // tenantTxDb (BRA-204 F2): the chat insert (count + create + steer) is one unit on one tenant-bound connection.
+    const out = await postChat(tenantTxDb, { tenantId: req.auth!.tenantId, userId: req.auth!.userId, runId: req.params.id as string, body: req.body });
     res.status(201).json(out);
   } catch (err) { next(err); }
 });
