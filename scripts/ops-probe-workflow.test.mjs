@@ -800,6 +800,97 @@ test("backup-health filter: paid_plan_company_present passes only yes|no|unavail
   assert.match(runBackupFilter(""), /^paid_plan_company_present=unavailable$/m);
 });
 
+// ---- Guard: every remote script must PARSE the way the server's bash will parse it ----
+// Live run 46820157325 (rls-readout) failed with a bash syntax error: an apostrophe in an awk comment ended the
+// single-quoted awk program. The tests ran that awk program directly, never through bash, so nothing caught it.
+// Here every `ssh ... 'bash -s' <<'TAG'` heredoc body is extracted exactly as the runner sends it (the YAML
+// `run: |` indentation removed) and parsed with `bash -n` (parse only, nothing is executed).
+const probeModes = (text) => {
+  const m = text.match(/^ +options:\n((?: +- [a-z-]+\n)+)/m);
+  assert.ok(m, "mode options list present");
+  return [...m[1].matchAll(/- ([a-z-]+)/g)].map((x) => x[1]);
+};
+function remoteScripts(text) {
+  const lines = text.split("\n");
+  const out = [];
+  lines.forEach((l, i) => {
+    const m = l.match(/'bash -s' <<'([A-Z_]+)'/);
+    if (!m) return;
+    const end = lines.findIndex((x, j) => j > i && x.trim() === m[1]);
+    assert.ok(end > i, `heredoc ${m[1]} has no terminator`);
+    let r = i;
+    while (r >= 0 && !/^\s*run:\s*\|/.test(lines[r])) r--;
+    assert.ok(r >= 0, `no "run: |" block above heredoc ${m[1]}`);
+    let f = r + 1;
+    while (lines[f].trim() === "") f++;
+    const indent = lines[f].match(/^ */)[0].length; // the block's common YAML indentation
+    const body = lines.slice(i + 1, end).map((x) => x.slice(Math.min(indent, x.match(/^ */)[0].length))).join("\n") + "\n";
+    out.push({ tag: m[1], body });
+  });
+  return out;
+}
+function bashParses(body) {
+  const dir = mkdtempSync(join(tmpdir(), "remote-syntax-"));
+  try {
+    const f = join(dir, "remote.sh");
+    writeFileSync(f, body);
+    const r = spawnSync("bash", ["-n", f], { encoding: "utf8" });
+    return { ok: r.status === 0, err: r.stderr.replaceAll(dir, "").trim().split("\n").slice(0, 2).join(" | ") };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("every mode's remote script parses with bash -n (one script per mode in the dispatch list)", () => {
+  const modes = probeModes(workflow);
+  assert.ok(modes.length >= 5, `modes: ${modes.join(",")}`);
+  const scripts = remoteScripts(workflow);
+  // A new mode must come with its own remote script, which is then covered here; a mode without one needs a human look.
+  assert.equal(scripts.length, modes.length, `modes (${modes.join(",")}) vs remote scripts (${scripts.map((s) => s.tag).join(",")})`);
+  for (const s of scripts) {
+    assert.ok(s.body.length > 200, `${s.tag}: suspiciously short script`);
+    const p = bashParses(s.body);
+    assert.ok(p.ok, `${s.tag} does not parse: ${p.err}`);
+  }
+});
+
+test("the parse guard can fail: the historical apostrophe-in-awk-comment bug and an unterminated quote are both rejected", () => {
+  const scripts = remoteScripts(workflow);
+  // Mutation 1 (the real bug): an apostrophe inside a comment of the single-quoted awk program of rls-readout.
+  const rls = scripts.find((s) => s.tag === "REMOTE_RLS");
+  assert.ok(rls, "rls-readout script present");
+  const lines = rls.body.split("\n");
+  const start = lines.findIndex((l) => l.includes("awk -v probe=aicos '"));
+  assert.ok(start >= 0, "awk program found");
+  const comment = lines.findIndex((l, i) => i > start && l.trim().startsWith("#"));
+  assert.ok(comment > start, "a comment inside the awk program found");
+  const mutated = lines.map((l, i) => (i === comment ? `${l} the probe's psql` : l)).join("\n");
+  const bad = bashParses(mutated);
+  assert.equal(bad.ok, false, "an apostrophe in the awk comment must make bash -n fail");
+  assert.match(bad.err, /syntax error|unexpected/);
+  // Mutation 2: any script with an unterminated quote at the end must fail too (proves the guard parses every script).
+  for (const s of scripts) assert.equal(bashParses(`${s.body}echo 'oops\n`).ok, false, `${s.tag}: unterminated quote accepted`);
+});
+
+test("shellcheck (errors only) on every remote script, when shellcheck is on the PATH", (t) => {
+  const have = spawnSync("shellcheck", ["--version"], { encoding: "utf8" });
+  if (have.error || have.status !== 0) {
+    t.skip("shellcheck is not installed here (GitHub's ubuntu runners ship it); bash -n above is the always-on guard");
+    return;
+  }
+  for (const s of remoteScripts(workflow)) {
+    const dir = mkdtempSync(join(tmpdir(), "remote-shellcheck-"));
+    try {
+      const f = join(dir, "remote.sh");
+      writeFileSync(f, s.body);
+      const r = spawnSync("shellcheck", ["-s", "bash", "-S", "error", f], { encoding: "utf8" });
+      assert.equal(r.status, 0, `${s.tag}: ${r.stdout.replaceAll(dir, "").slice(0, 400)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 // ---- BRA-183 mem-peaks ----
 const memBlock = () => workflow.match(/<<'REMOTE_MEMPEAKS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_MEMPEAKS\n/)[1];
 const MIB = 1048576;
