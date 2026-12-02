@@ -323,8 +323,11 @@ jobs:
               emit_repo_names() {
                 en_label="$1"; en_count=0
                 while IFS= read -r en_name; do
-                  if test "$en_count" -ge 5; then break; fi
-                  if [[ "$en_name" =~ ^[0-9A-Za-z_]+$ ]] && test -d "packages/db/prisma/migrations/$en_name"; then echo "$en_label=$en_name"; else echo "$en_label=other"; fi
+                  # Keep reading after five (no break): an early exit would close the pipe while the
+                  # writer is still sending and pipefail would turn that SIGPIPE into a failed step.
+                  if test "$en_count" -lt 5; then
+                    if [[ "$en_name" =~ ^[0-9A-Za-z_]+$ ]] && test -d "packages/db/prisma/migrations/$en_name"; then echo "$en_label=$en_name"; else echo "$en_label=other"; fi
+                  fi
                   en_count=$((en_count + 1))
                 done
                 if test "$en_count" -eq 0; then echo "$en_label=none"; fi

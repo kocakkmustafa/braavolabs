@@ -466,6 +466,15 @@ test("BRA-223: stripe table / index presence and the template rating consistency
   }
 });
 
+test("BRA-223: a huge ledger does not break the pipe: five lines out, filter exits 0 under pipefail (Codex P2)", () => {
+  const long = (i) => `r${i}_${"x".repeat(200)}`;
+  const rb = runRlsFilter([...LEDGER, ...Array.from({ length: 3000 }, (_, i) => `RB|${long(i)}`), "RBEND"].join("\n") + "\n", {});
+  assert.equal(lineOf(rb, "migration_rows_rolled_back_name").length, 5);
+  const bad = runRlsFilter([...LEDGER, ...Array.from({ length: 3000 }, (_, i) => `MIG|${long(i)}|short`), "RBEND"].join("\n") + "\n", {});
+  assert.equal(lineOf(bad, "migration_rows_bad_checksum_name").length, 5);
+  assert.match(bad, /^migration_rows_skipped_bad_checksum=3000$/m);
+});
+
 test("BRA-223: a failing SQL statement (missing table) cannot kill the step; the filter then prints unavailable for what is missing", () => {
   // psql runs with ON_ERROR_STOP; its exit status would be the remote script's (and ssh's) and the step would die
   // under set -e before the filter ran. The remote script must end with a command that always succeeds.
