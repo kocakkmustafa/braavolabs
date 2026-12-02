@@ -30,10 +30,11 @@
  */
 
 import type { AIProvider, HandoffReason, HandoffLedger } from "@prisma/client";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { publishRunEvent } from "../../lib/runEvents";
 import { storeEpisodicMemory } from "@ai-company-os/memory";
+import { embedInBackground } from "../memory/embed-background";
 import { listTenantProviderLinks, isProviderTripped } from "../../services/provider-chain";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import type { TranscriptCheckpoint } from "../agent/claude";
@@ -237,13 +238,18 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
   // ties the record to the run. Fire-and-forget: a memory miss never blocks a
   // handoff (B6.2).
   try {
-    await storeEpisodicMemory({
+    // BRA-198: tenantId comes from the run's own company (loadRunContext), never
+    // from caller input; the package re-verifies company->tenant on the tenantTx
+    // connection, then the embedding runs after commit.
+    const memoryId = await tenantTx((tx) => storeEpisodicMemory({
+      tenantId: ctx.tenantId,
       companyId: ctx.companyId,
       type: "EPISODIC",
       content: `Run handed off from ${input.fromProvider}/${input.fromModel} (${input.reason}). ${contextSummary}`,
       source: input.runId,
       metadata: { handoffId: ledger.id, reason: input.reason },
-    });
+    }, tx));
+    embedInBackground(ctx.tenantId, memoryId);
   } catch (err) {
     logger.warn(
       { runId: input.runId, handoffId: ledger.id, err },
