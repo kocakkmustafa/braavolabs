@@ -455,12 +455,20 @@ export async function augmentFindingsWithMultiModel(
  * True when the run that started this session (via its step) was cancelled —
  * either the legacy status or the job state. A failing lookup never stops the
  * research (same stance as the agent loop's turn-boundary check).
+ *
+ * Tenant-scoped (BRA-213a): the step is only read when its run belongs to the
+ * session's own, verified tenant (run → pipeline → company → tenantId, the same
+ * chain the approval and agent paths use). A step of another tenant is "not
+ * cancelled" (false), exactly like a step that does not exist. Exported for tests.
  */
-async function isOriginRunCancelled(initiatedByRunStepId: string | null | undefined): Promise<boolean> {
+export async function isOriginRunCancelled(
+  initiatedByRunStepId: string | null | undefined,
+  tenantId: string,
+): Promise<boolean> {
   if (!initiatedByRunStepId) return false;
   try {
-    const step = await prisma.runStep.findUnique({
-      where: { id: initiatedByRunStepId },
+    const step = await prisma.runStep.findFirst({
+      where: { id: initiatedByRunStepId, run: { pipeline: { company: { tenantId } } } },
       select: { run: { select: { status: true, state: true } } },
     });
     return step?.run?.status === "CANCELLED" || step?.run?.state === "CANCELLED";
@@ -500,7 +508,7 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
 
   // Stop paid work once the run that started this session is cancelled.
   const stopIfCancelled = async (): Promise<boolean> => {
-    if (!(await isOriginRunCancelled(session.initiatedByRunStepId))) return false;
+    if (!(await isOriginRunCancelled(session.initiatedByRunStepId, tenantId))) return false;
     await prisma.webResearchSession.update({
       where: { id: sessionId },
       data: {

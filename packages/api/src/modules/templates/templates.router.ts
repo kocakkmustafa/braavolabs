@@ -18,6 +18,7 @@ import { AppError } from "../../middleware/error";
 import { guardAgentTools } from "../agent/tool-policy";
 import {
   exportCompanyToTemplate,
+  assertSnapshotPublishable,
   installTemplate,
   listPublicTemplates,
   rateTemplate,
@@ -123,6 +124,7 @@ tenantRouter.post("/publish", authMiddleware, async (req, res, next) => {
       throw new AppError(400, "PAID templates require priceUsd");
     }
     const snapshot = await exportCompanyToTemplate(body.sourceCompanyId, req.auth!.tenantId);
+    assertSnapshotPublishable(snapshot); // BRA-111b
     // BRA-217: a template other tenants install must not carry a tool the publisher may not assign (publisher role
     // and plan; every name counts as newly added). The installer is checked again at install time.
     for (const agentSnapshot of snapshot.agents) {

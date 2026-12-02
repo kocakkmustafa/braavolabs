@@ -4,6 +4,7 @@ import { env } from "../../config/env";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
+import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { slugify } from "@ai-company-os/core";
 import { PRIMITIVES, PLAN_LIMITS } from "@ai-company-os/core";
 import { assertCompanyCapacity } from "./company-capacity";
@@ -505,6 +506,7 @@ export async function confirmBuild(
     }
 
     for (const pipelineDef of spec.pipelines) {
+      assertNoReservedStepNames(pipelineDef.steps); // BRA-111b (LLM-generated spec)
       await tx.pipeline.create({
         data: {
           companyId: created.id,

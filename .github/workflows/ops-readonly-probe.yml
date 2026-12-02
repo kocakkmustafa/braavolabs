@@ -53,7 +53,7 @@ name: Ops Read-Only Server Probe
 #                 lines, age (hours) of the last successful off-site upload from the
 #                 log timestamp (none | unset when no bucket), plus database size (MB), free disk (MB), available memory
 #                 (MB), postgres container memory limit (MB, 0 = none),
-#                 memory_embeddings row count, and OOM / start event counts of the
+#                 memory_embeddings_nonempty (yes|no, no row count), and OOM / start event counts of the
 #                 postgres and api containers over the last 24 hours (docker event
 #                 history; approximate). No file name, path, URL, bucket or container
 #                 name, and no log text ever reaches the public log; raw output goes
@@ -293,10 +293,18 @@ jobs:
           select 'migration_rows_unfinished=' || count(*) from public._prisma_migrations where finished_at is null;
           select 'migration_rows_distinct_names=' || count(distinct migration_name) from public._prisma_migrations;
           select 'MIG|' || migration_name || '|' || checksum from public._prisma_migrations where finished_at is not null and rolled_back_at is null;
+          select 'RB|' || migration_name from public._prisma_migrations where finished_at is null or rolled_back_at is not null;
+          select 'RBEND';
+          select 'stripe_webhook_events_table_present=' || case when to_regclass('public.stripe_webhook_events') is not null then 'yes' else 'no' end;
+          select 'stripe_webhook_events_indexes_present=' || case when to_regclass('public.stripe_webhook_events_type_idx') is not null and to_regclass('public.stripe_webhook_events_created_at_idx') is not null then 'yes' else 'no' end;
+          select 'template_rating_counter_consistent=' || case when exists (select 1 from public.company_templates t where t.rating_count <> (select count(*) from public.template_ratings r where r.template_id = t.id) or abs(t.rating_avg - coalesce((select avg(r.rating) from public.template_ratings r where r.template_id = t.id), 0)) >= 1e-6) then 'no' else 'yes' end;
           commit;
           SQL
+          # A failing statement (for example a table that is not there yet) stops psql, but the
+          # labels already printed must still reach the filter: unprinted labels become unavailable.
+          true
           REMOTE_RLS
-            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names prisma_ledger_present probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
+            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names prisma_ledger_present probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant stripe_webhook_events_table_present stripe_webhook_events_indexes_present template_rating_counter_consistent"
             : > "$probe_out"
             if grep -E -q '^postgres container: (ambiguous|not found)$' "$raw_out"; then
               grep -E '^postgres container: (ambiguous|not found)$' "$raw_out" >> "$probe_out"
@@ -304,17 +312,33 @@ jobs:
               for label in $labels; do
                 case "$label" in
                   api_db_user_matches_probe_role|api_db_target_matches_probe_db|migrate_db_target_matches_probe_db) value_re='(true|false|unavailable)' ;;
+                  stripe_webhook_events_table_present|stripe_webhook_events_indexes_present|template_rating_counter_consistent) value_re='(yes|no|unavailable)' ;;
                   *) value_re='(true|false|[0-9]+)' ;;
                 esac
                 line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
                 if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
               done
+              # A migration name leaves this script ONLY as the name of a directory of the public repo
+              # (never the database value): any other name prints as "other". At most five per label.
+              emit_repo_names() {
+                en_label="$1"; en_count=0
+                while IFS= read -r en_name; do
+                  # Keep reading after five (no break): an early exit would close the pipe while the
+                  # writer is still sending and pipefail would turn that SIGPIPE into a failed step.
+                  if test "$en_count" -lt 5; then
+                    if [[ "$en_name" =~ ^[0-9A-Za-z_]+$ ]] && test -d "packages/db/prisma/migrations/$en_name"; then echo "$en_label=$en_name"; else echo "$en_label=other"; fi
+                  fi
+                  en_count=$((en_count + 1))
+                done
+                if test "$en_count" -eq 0; then echo "$en_label=none"; fi
+              }
               mig_ok=0; mig_bad=0; mig_missing=0; skip_name=0; skip_sum=0
               mig_seen=" "
+              bad_sum_names=""
               while IFS='|' read -r _ mig_name mig_sum; do
                 # Rows that fail the shape checks are COUNTED (never silently dropped).
                 if ! [[ "$mig_name" =~ ^[0-9A-Za-z_]+$ ]]; then skip_name=$((skip_name + 1)); continue; fi
-                if ! [[ "$mig_sum" =~ ^[0-9a-f]{64}$ ]]; then skip_sum=$((skip_sum + 1)); continue; fi
+                if ! [[ "$mig_sum" =~ ^[0-9a-f]{64}$ ]]; then skip_sum=$((skip_sum + 1)); bad_sum_names="$bad_sum_names$mig_name"$'\n'; continue; fi
                 mig_file="packages/db/prisma/migrations/$mig_name/migration.sql"
                 if test -f "$mig_file"; then
                   mig_seen="$mig_seen$mig_name "
@@ -360,6 +384,18 @@ jobs:
                   fi
                 done < <(find packages/db/prisma/migrations -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
                 if test "$shown" -eq 0; then echo "migration_repo_not_applied_name=none" >> "$probe_out"; fi
+              fi
+              # Rows whose checksum is not 64 lowercase hex, and rows rolled back or unfinished: which
+              # repo migration they are (names only from the repo list, never the checksum or any value).
+              if grep -q '^migration_rows_total=[0-9]' "$probe_out"; then
+                printf '%s' "$bad_sum_names" | emit_repo_names migration_rows_bad_checksum_name >> "$probe_out"
+              else
+                echo "migration_rows_bad_checksum_name=unavailable" >> "$probe_out"
+              fi
+              if grep -q '^migration_rows_total=[0-9]' "$probe_out" && grep -q '^RBEND$' "$raw_out"; then
+                { grep -E '^RB\|' "$raw_out" || true; } | cut -d'|' -f2 | emit_repo_names migration_rows_rolled_back_name >> "$probe_out"
+              else
+                echo "migration_rows_rolled_back_name=unavailable" >> "$probe_out"
               fi
             fi
             cat "$probe_out"
@@ -420,7 +456,9 @@ jobs:
           # read; nothing is pruned or removed. Image names, tags, digests and the docker
           # root path are never printed (the path only feeds stat and df on the server).
           # Sizes come from docker's own display units (kB/MB/GB, decimal), so MB values are approximate.
-          # same_fs compares st_dev of / and of the docker root (followed through a symlink via "/.").
+          # same_fs compares st_dev of / and of the docker root (stat -L follows a symlink without
+          # entering the directory: a trailing "/." needs search permission inside the docker root,
+          # which the SSH user lacks, and made the first live run print unavailable).
           # On btrfs-style subvolumes the device numbers can differ although space is shared: read
           # free_root_mb and free_docker_root_mb together with it. docker system df also sizes
           # containers and volumes, so it can be slow on a big volume (30 s limit; then unavailable).
@@ -436,7 +474,7 @@ jobs:
           droot="$(timeout 20 sudo -n docker info --format '{{.DockerRootDir}}' 2>/dev/null)"
           case "$droot" in *[!A-Za-z0-9._/-]*) droot="" ;; /*) ;; *) droot="" ;; esac
           if [ "${#droot}" -gt 200 ]; then droot=""; fi
-          r_dev="$(stat -c %d / 2>/dev/null)"; d_dev=""; if [ -n "$droot" ]; then d_dev="$(stat -c %d "$droot/." 2>/dev/null)"; fi
+          r_dev="$(stat -c %d / 2>/dev/null)"; d_dev=""; if [ -n "$droot" ]; then d_dev="$(stat -L -c %d "$droot" 2>/dev/null)"; fi
           case "$r_dev$d_dev" in ""|*[!0-9]*) echo "root_and_docker_root_same_fs=unavailable" ;; *) if [ -z "$r_dev" ] || [ -z "$d_dev" ]; then echo "root_and_docker_root_same_fs=unavailable"; elif [ "$r_dev" = "$d_dev" ]; then echo "root_and_docker_root_same_fs=true"; else echo "root_and_docker_root_same_fs=false"; fi ;; esac
           echo "free_root_mb=$(num "$(df -Pm / 2>/dev/null | awk 'NR == 2 {print $4}')")"
           if [ -n "$droot" ]; then echo "free_docker_root_mb=$(num "$(df -Pm "$droot" 2>/dev/null | awk 'NR == 2 {print $4}')")"; else echo "free_docker_root_mb=unavailable"; fi
@@ -581,7 +619,7 @@ jobs:
               "$pg" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>/dev/null <<'SQLB'
           begin read only;
           select 'db_size_mb=' || (pg_database_size(current_database()) / 1048576)::bigint;
-          select 'memory_embeddings_rows=' || count(*) from public.memory_embeddings;
+          select 'memory_embeddings_nonempty=' || case when exists (select 1 from public.memory_embeddings) then 'yes' else 'no' end;
           select 'tenants_nonempty=' || case when exists (select 1 from public.tenants) then 'yes' else 'no' end;
           select 'users_nonempty=' || case when exists (select 1 from public.users) then 'yes' else 'no' end;
           select 'runs_nonempty=' || case when exists (select 1 from public.runs) then 'yes' else 'no' end;
@@ -596,13 +634,13 @@ jobs:
             echo "api_starts_24h=$(ev "$api" start)"
           fi
           REMOTE_BACKUP
-            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows tenants_nonempty users_nonempty runs_nonempty approvals_nonempty paid_plan_company_present agents_with_elevated_tool_present postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
+            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_nonempty tenants_nonempty users_nonempty runs_nonempty approvals_nonempty paid_plan_company_present agents_with_elevated_tool_present postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 backup_container_state) value_re='(running|not_running|not_found|ambiguous)' ;;
                 newest_dump_non_empty) value_re='(yes|no)' ;;
-                tenants_nonempty|users_nonempty|runs_nonempty|approvals_nonempty) value_re='(yes|no)' ;;
+                tenants_nonempty|users_nonempty|runs_nonempty|approvals_nonempty|memory_embeddings_nonempty) value_re='(yes|no)' ;;
                 paid_plan_company_present|agents_with_elevated_tool_present) value_re='(yes|no|unavailable)' ;;
                 newest_dump_gzip_valid) value_re='(yes|no|unavailable)' ;;
                 offsite_bucket|offsite_key) value_re='(set|empty|unset)' ;;

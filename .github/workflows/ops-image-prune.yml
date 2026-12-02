@@ -1,0 +1,124 @@
+name: Ops Image Prune (production host)
+
+# BRA-208 (c). Frees disk on the production host by removing DANGLING images and clearing BuildKit's unused build cache (never --all),
+# so the next release pull has room. Two modes: `plan` removes NOTHING and prints counts; `apply` removes
+# only what the same computation lists. The script is piped over SSH and only fixed `label: value` lines come
+# back (counts, MB, yes/no). This workflow's log and job summary are PUBLIC: no image name, tag, digest, id
+# or path is ever printed (the output is filtered a second time on the runner, see "Filter").
+#
+# RUN ONLY WITH Braavolabs Orchestration's approval FOR THE EXACT COMMIT, SEPARATELY for each mode: the
+# dispatcher types that commit's SHA into `approved_sha`; a run on any other commit stops before touching the
+# server (NOT RUN). `apply` additionally needs `approved_count` = the "dangling to remove" number of the plan
+# that Orchestration approved; if the host's own number differs, nothing is removed.
+#
+# What the remote script does and refuses to do (the protected list, one-at-a-time removal by full id, no
+# prune of images, no -a, no volumes/containers/networks, stop on overlap): scripts/image-prune-remote.sh.
+# Its tests: scripts/image-prune.test.mjs. No other write, restart or deploy command exists in this file.
+# Secrets are never printed (set +x; the key only lives in a 0600 temp file that is removed).
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Full 40-character commit SHA that Orchestration approved for this run
+        required: true
+        type: string
+      mode:
+        description: plan = remove nothing, print counts (use first); apply = remove the listed dangling images and clear the unused build cache
+        required: true
+        default: plan
+        type: choice
+        options:
+          - plan
+          - apply
+      approved_count:
+        description: apply only - the "dangling to remove" count of the approved plan (leave empty for plan)
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: ops-image-prune
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prune:
+    name: Image prune
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The commit that was dispatched, named explicitly (the next step also checks HEAD against approved_sha).
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prune (script is piped over SSH; output filtered)
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          PRUNE_MODE: ${{ inputs.mode }}
+          APPROVED_COUNT: ${{ inputs.approved_count }}
+          DEPLOY_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          DEPLOY_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          LIGHTSAIL_KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          # The approval names an exact commit. Anything else stops here, before any secret is used.
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PRUNE_MODE" =~ ^(plan|apply)$ ]]
+          if [[ "$PRUNE_MODE" == apply ]]; then
+            [[ "$APPROVED_COUNT" =~ ^(0|[1-9][0-9]{0,3})$ ]] || { echo "apply needs approved_count: NOT RUN"; exit 64; }
+            remote_args="apply $APPROVED_COUNT"
+          else
+            [[ -z "$APPROVED_COUNT" ]] || { echo "plan takes no approved_count: NOT RUN"; exit 64; }
+            remote_args="plan"
+          fi
+          [[ "$GITHUB_SHA" == "$APPROVED_SHA" ]] || { echo "approved_sha does not match this commit: NOT RUN"; exit 64; }
+          [[ "$(git rev-parse HEAD)" == "$APPROVED_SHA" ]] || { echo "checked-out commit is not the approved one: NOT RUN"; exit 64; }
+          identity_file="$RUNNER_TEMP/prune-identity"
+          known_hosts_file="$RUNNER_TEMP/prune-known-hosts"
+          raw_out="$RUNNER_TEMP/prune-raw.txt"
+          prune_out="$RUNNER_TEMP/prune.txt"
+          trap 'rm -f -- "$identity_file" "$known_hosts_file" "$raw_out" "$prune_out"' EXIT
+          trap 'exit 66' HUP INT TERM
+          printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
+          printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 0600 "$identity_file" "$known_hosts_file"
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
+          [[ "$DEPLOY_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]
+          ssh_args=(-p 22 -i "$identity_file" -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts_file"
+            -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            -o GlobalKnownHostsFile=/dev/null -o ForwardAgent=no -o ControlPath=none)
+          echo "script sha256: $(sha256sum scripts/image-prune-remote.sh | cut -d' ' -f1)"
+          # The script is the checked-out file, sent on stdin; the only arguments are the validated mode and
+          # count. A non-zero remote exit (10 NOT RUN, 20 FAIL) is reported after the filter, not swallowed.
+          set +e
+          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 60 900 bash -s -- '"$remote_args" < scripts/image-prune-remote.sh > "$raw_out" 2>/dev/null
+          remote_rc=$?
+          set -e
+          # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's
+          # emit() can write; a test keeps the two lists equal) and whose value is one short plain token
+          # reach the public log. Everything else is dropped.
+          grep -E '^(result|run mode|not run reason|containers total|containers running|protected images|protected refs present|protected refs absent|dangling listed|dangling protected overlap|dangling with digest ref|dangling with tag|dangling to remove|reclaimable mb approx|build cache mb|free disk mb|approved count|dangling removed|build cache mb after|free disk mb after|protected images intact|running containers unchanged): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$prune_out" || true
+          {
+            echo "### Image prune, mode $PRUNE_MODE (remote exit $remote_rc)"
+            echo '```'
+            cat "$prune_out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$prune_out"
+          [[ "$remote_rc" == 0 ]] || { echo "remote exit code: $remote_rc"; exit 1; }
+          if [[ "$PRUNE_MODE" == apply ]]; then
+            grep -Eqx 'result: APPLY-PASS' "$prune_out"
+          else
+            grep -Eqx 'result: PLAN-PASS' "$prune_out"
+          fi
