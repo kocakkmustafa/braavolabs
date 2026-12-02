@@ -289,6 +289,7 @@ function ensureDelegateToolRegistered(): void {
       // as the manager.
       // 04j: önceki denemelerin satırlarıyla aynı stepIndex çakışmasın diye kimlik satır id'si.
       const stepRowId =
+        resumedRow?.id ??
         created?.id ??
         (await prisma.runStep.findFirst({
           where: { runId: ctx.runId, stepIndex },
