@@ -104,7 +104,9 @@ name: Ops Read-Only Server Probe
 #                 unavailable. No e-mail, domain, name, id, slug, URL or tool name is ever printed. census_utc_date is the
 #                 UTC day of the read; month 0 is the current UTC month. Labels:
 #                   users_total, users_created_month_0 .. users_created_month_11, users_created_older_than_12_months
-#                                            users by users.created_at month (UTC); the 13 buckets add up to users_total
+#                                            users by users.created_at month (UTC); the 13 buckets add up to users_total.
+#                                            users_created_older_than_12_months is the "older than 11 months" bucket: everything
+#                                            created before the start of month 11 (the label name is kept as ordered)
 #                   users_email_example_invalid | _yulalab_com | _apple_private_relay | _other
 #                                            e-mail domain class by the part after the last @, lowercased: exactly
 #                                            example.invalid, yulalab.com, privaterelay.appleid.com, everything else
