@@ -129,7 +129,7 @@ beforeEach(() => {
       metadata: { reason: "original approval trigger" },
       run: { pipeline: { company: { tenantId } } },
     },
-    run: { status: "AWAITING_APPROVAL" }, logs: [], answers: [],
+    run: { status: "WAITING_APPROVAL" }, logs: [], answers: [],
   };
   m.member.mockImplementation(async ({ where }) => {
     assertTenant();
@@ -293,7 +293,7 @@ it("audit failure rolls back the winning decision and run before dispatch", asyn
   m.audit.mockRejectedValue(new Error("synthetic audit storage failure"));
   expect((await decide({ decision: "REJECTED", reason: "cannot partially commit" })).status).toBe(500);
   expect(database.approval.status).toBe("PENDING");
-  expect(database.run.status).toBe("AWAITING_APPROVAL");
+  expect(database.run.status).toBe("WAITING_APPROVAL");
   expect(database.logs).toEqual([]);
   noWork();
 });

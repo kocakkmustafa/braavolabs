@@ -79,7 +79,7 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
 
   describe("A. /stop, then a late approve on the same approval", () => {
     // LIVE MODE FIRST (JOB_STATE_DUAL_WRITE unset = off).
-    it("dual write OFF (live) — PINNED (defect): /stop leaves the approval PENDING and a late approve moves the CANCELLED run back to RUNNING and enqueues it", async () => {
+    it("dual write OFF (live) — FIXED (BRA-227 PR-1a): /stop closes the undecided approval (REJECTED, decided_by NULL); a late approve cannot revive the CANCELLED run", async () => {
       delete process.env.JOB_STATE_DUAL_WRITE;
       const runId = await seedRun(db, seed, "WAITING_APPROVAL");
       const a = await pendingSpend(runId);
@@ -87,24 +87,36 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
       const s = await invoke(stop, { params: { id: runId }, auth: auth() }, seed.tenantId);
       expect(s.nextErr).toBeUndefined();
       expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("CANCELLED");
-      // The stop did not close the undecided approval:
-      expect((await db.approval.findUniqueOrThrow({ where: { id: a.id } })).status).toBe("PENDING");
+      // Before PR-1a the stop left the approval PENDING. Now it is closed, with an audit row:
+      const closed = await db.approval.findUniqueOrThrow({ where: { id: a.id } });
+      expect(closed.status).toBe("REJECTED");
+      expect(closed.decidedBy).toBeNull();
+      expect(await db.activityLog.findFirst({ where: { tenantId: seed.tenantId, action: "approval.closed_by_stop", resourceId: a.id } })).not.toBeNull();
 
+      // The late approve no longer finds a PENDING approval, and the run stays CANCELLED, nothing is enqueued.
       const dres = await invoke(decide, { params: { id: a.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId);
-      expect(dres.nextErr).toBeUndefined();
-      const after = await db.run.findUniqueOrThrow({ where: { id: runId } });
-      // DEFECT: a cancelled run is alive again and queued.
-      expect(after.status).toBe("RUNNING");
-      expect(enqueueRunMock).toHaveBeenCalledTimes(1);
+      expect(dres.nextErr?.statusCode).toBe(409);
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("CANCELLED");
+      expect(enqueueRunMock).not.toHaveBeenCalled();
     });
 
-    it("dual write ON — the state machine refuses: run stays CANCELLED, nothing is enqueued (the approval is still left PENDING by /stop)", async () => {
+    it("dual write OFF (live) — defence in depth: an approval that is still PENDING on an already CANCELLED run (opened after the stop) cannot revive the run", async () => {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+      const runId = await seedRun(db, seed, "CANCELLED");
+      const a = await pendingSpend(runId);
+      const dres = await invoke(decide, { params: { id: a.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId);
+      expect(dres.nextErr).toBeUndefined();
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("CANCELLED");
+      expect(enqueueRunMock).not.toHaveBeenCalled();
+    });
+
+    it("dual write ON — /stop closes the approval too; run stays CANCELLED, nothing is enqueued", async () => {
       process.env.JOB_STATE_DUAL_WRITE = "true";
       const runId = await seedRun(db, seed, "WAITING_APPROVAL", "NEEDS_APPROVAL");
       const a = await pendingSpend(runId);
       const s = await invoke(stop, { params: { id: runId }, auth: auth() }, seed.tenantId);
       expect(s.nextErr).toBeUndefined();
-      expect((await db.approval.findUniqueOrThrow({ where: { id: a.id } })).status).toBe("PENDING");
+      expect((await db.approval.findUniqueOrThrow({ where: { id: a.id } })).status).toBe("REJECTED");
 
       await invoke(decide, { params: { id: a.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId);
       const after = await db.run.findUniqueOrThrow({ where: { id: runId } });
