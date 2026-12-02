@@ -15,10 +15,22 @@ import { logger } from "../../lib/logger";
  * thrown — same non-blocking contract as before.
  */
 export function embedInBackground(tenantId: string, memoryId: string): void {
-  void embedMemoryItemOutsideTx(tenantId, memoryId, (fn) => tenantTx(fn)).catch((err: unknown) =>
+  void embedMemoryItemOutsideTx(tenantId, memoryId, (fn) => tenantTx(fn)).catch((err: unknown) => {
+    // BRA-222: a dimension mismatch (Voyage 1024 vs vector(1536)) is a configuration fault that
+    // affects EVERY write, not a transient error: it is logged under its own code and message
+    // so it is findable, never folded into a generic "Failed to embed" line.
+    // (Matched by `code`, not instanceof: the memory package is mocked wholesale in API tests.)
+    const dim = err as { code?: unknown; actual?: unknown; source?: unknown; message?: unknown };
+    if (dim && dim.code === "EMBEDDING_DIM_MISMATCH") {
+      logger.error(
+        { memoryId, tenantId, code: dim.code, actual: dim.actual, source: dim.source, error: dim.message },
+        "Memory NOT embedded: embedding dimension does not fit memory_embeddings.embedding",
+      );
+      return;
+    }
     logger.error(
       { memoryId, tenantId, error: (err as Error).message },
       "Failed to embed memory after store",
-    ),
-  );
+    );
+  });
 }

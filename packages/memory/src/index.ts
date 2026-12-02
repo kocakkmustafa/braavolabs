@@ -8,6 +8,9 @@ export {
   storeEmbedding,
   embedMemoryItem,
   embedMemoryItemOutsideTx,
+  assertEmbeddingDim,
+  EmbeddingDimensionError,
+  EMBEDDING_DIM,
   type TenantTxRunner,
 } from "./embedding";
 export { searchMemory, searchMemoryText } from "./search";

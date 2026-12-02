@@ -2,7 +2,33 @@ import { Prisma } from "@prisma/client";
 import { prisma, assertTenantId, type MemoryDb } from "./db";
 import { logger } from "./logger";
 
-const EMBEDDING_DIM = 1536;
+/** Width of `memory_embeddings.embedding` (`vector(1536)`: migration 20260324210323_init, schema.prisma). */
+export const EMBEDDING_DIM = 1536;
+
+/**
+ * An embedding whose length differs from the column (BRA-222). Voyage `voyage-3` returns 1024
+ * numbers; pgvector would reject the write/compare with a bare dimension error that the
+ * fire-and-forget caller used to log without context. This names the cause and carries a code.
+ */
+export class EmbeddingDimensionError extends Error {
+  readonly code = "EMBEDDING_DIM_MISMATCH";
+  constructor(
+    readonly actual: number,
+    readonly source: string,
+  ) {
+    super(
+      `Embedding dimension mismatch (${source}): got ${actual}, expected ${EMBEDDING_DIM} ` +
+        "(memory_embeddings.embedding is vector(1536)). The embedding model/provider output does " +
+        "not fit the column; fix the model or the column, do not pad or truncate.",
+    );
+    this.name = "EmbeddingDimensionError";
+  }
+}
+
+/** Throws EmbeddingDimensionError unless `embedding` has exactly EMBEDDING_DIM numbers. */
+export function assertEmbeddingDim(embedding: readonly number[], source: string): void {
+  if (embedding.length !== EMBEDDING_DIM) throw new EmbeddingDimensionError(embedding.length, source);
+}
 
 /**
  * Generate a vector embedding for text.
@@ -49,7 +75,9 @@ async function voyageEmbed(text: string): Promise<number[]> {
   }
   if (!res.ok) throw new Error(`Voyage API error: ${res.status}`);
   const data = (await res.json()) as { data: Array<{ embedding: number[] }> };
-  return data.data[0].embedding;
+  const embedding = data.data[0].embedding;
+  assertEmbeddingDim(embedding, "voyage-3");
+  return embedding;
 }
 
 function hashEmbed(text: string): number[] {
@@ -85,6 +113,7 @@ export async function storeEmbedding(
   db: MemoryDb = prisma,
 ): Promise<void> {
   assertTenantId("storeEmbedding", tenantId);
+  assertEmbeddingDim(embedding, "storeEmbedding");
   const vecStr = `[${embedding.join(",")}]`;
   const affected = await db.$executeRaw(
     Prisma.sql`INSERT INTO memory_embeddings (id, memory_item_id, embedding, created_at)

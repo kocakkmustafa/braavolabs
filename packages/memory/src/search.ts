@@ -1,7 +1,7 @@
 import type { MemorySearchInput, MemorySearchResult } from "@ai-company-os/core";
 import { Prisma } from "@prisma/client";
 import { prisma, assertTenantId, type MemoryDb, type TenantScoped } from "./db";
-import { generateEmbedding } from "./embedding";
+import { generateEmbedding, assertEmbeddingDim } from "./embedding";
 import { logger } from "./logger";
 
 // Whitelists to prevent injection via enum-like fields
@@ -51,6 +51,7 @@ export async function searchMemory(
   ) {
     throw new Error("searchMemory: queryEmbedding must be a non-empty array of finite numbers");
   }
+  assertEmbeddingDim(queryEmbedding, "searchMemory queryEmbedding");
   const vecStr = `[${queryEmbedding.join(",")}]`;
 
   // Build parameterized filter conditions (no string interpolation)

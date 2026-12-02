@@ -7,11 +7,19 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { MemoryDb } from "../db";
-import { embedMemoryItemOutsideTx, generateEmbedding } from "../embedding";
+import {
+  embedMemoryItemOutsideTx,
+  generateEmbedding,
+  storeEmbedding,
+  EMBEDDING_DIM,
+  EmbeddingDimensionError,
+} from "../embedding";
 import { searchMemory } from "../search";
 
 const TENANT = "tenant-A";
 const ITEM = "item-1";
+/** A vector with the width of the column (BRA-222: shorter vectors are rejected). */
+const vec = (v = 0.1, n = EMBEDDING_DIM) => Array.from({ length: n }, () => v);
 
 function makeTx(events: string[], opts: { content?: string | null; affected?: number } = {}) {
   const content = opts.content === undefined ? "hello world" : opts.content;
@@ -52,7 +60,7 @@ describe("embedMemoryItemOutsideTx", () => {
     const events: string[] = [];
     const fetchMock = vi.fn(async () => {
       events.push("fetch");
-      return { ok: true, status: 200, json: async () => ({ data: [{ embedding: [0.1, 0.2] }] }) };
+      return { ok: true, status: 200, json: async () => ({ data: [{ embedding: vec() }] }) };
     });
     vi.stubGlobal("fetch", fetchMock);
     const { runInTx } = makeTx(events);
@@ -140,7 +148,7 @@ describe("provider timeout", () => {
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [{ embedding: [1] }] }) })),
+      vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [{ embedding: vec(1) }] }) })),
     );
     await generateEmbedding("x");
     expect(timeoutSpy).toHaveBeenCalledWith(10_000);
@@ -161,13 +169,13 @@ describe("searchMemory with a precomputed queryEmbedding", () => {
     const { tx } = makeTx([]);
 
     await searchMemory(
-      { tenantId: TENANT, companyId: "co-A", query: "q", queryEmbedding: [0.5, 0.25] },
+      { tenantId: TENANT, companyId: "co-A", query: "q", queryEmbedding: vec(0.5) },
       tx as unknown as MemoryDb,
     );
 
     expect(fetchMock).not.toHaveBeenCalled();
     const sql = tx.$queryRaw.mock.calls[0][0] as { values: unknown[] };
-    expect(sql.values).toContain("[0.5,0.25]");
+    expect(sql.values).toContain(`[${vec(0.5).join(",")}]`);
   });
 
   it("rejects a queryEmbedding that is empty or not finite numbers", async () => {
@@ -183,5 +191,71 @@ describe("searchMemory with a precomputed queryEmbedding", () => {
       searchMemory({ ...base, queryEmbedding: ["1); DROP TABLE x;--" as unknown as number] }, tx as unknown as MemoryDb),
     ).rejects.toThrow(/queryEmbedding/);
     expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+// ── BRA-222: embedding width guard (vector(1536)) ───────────────────────────────────────────────
+describe("embedding dimension guard (BRA-222)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  const voyage1024 = () =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [{ embedding: vec(0.1, 1024) }] }) })),
+    );
+
+  it("voyage-3 returns 1024 numbers: generateEmbedding fails with a named, coded error (no silent bad vector)", async () => {
+    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
+    voyage1024();
+    const err = await generateEmbedding("x").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(EmbeddingDimensionError);
+    const e = err as EmbeddingDimensionError;
+    expect(e.code).toBe("EMBEDDING_DIM_MISMATCH");
+    expect(e.actual).toBe(1024);
+    expect(e.message).toMatch(/got 1024, expected 1536/);
+  });
+
+  it("embedMemoryItemOutsideTx rejects with the dimension error and opens NO store transaction", async () => {
+    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
+    voyage1024();
+    const events: string[] = [];
+    const { tx, runInTx } = makeTx(events);
+    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx)).rejects.toBeInstanceOf(EmbeddingDimensionError);
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+    expect(events).toEqual(["tx:open", "tx:read", "tx:close"]);
+  });
+
+  it("storeEmbedding refuses a wrong-width vector before it reaches the database", async () => {
+    const { tx } = makeTx([]);
+    await expect(
+      storeEmbedding(TENANT, ITEM, vec(0.1, 1024), tx as unknown as MemoryDb),
+    ).rejects.toBeInstanceOf(EmbeddingDimensionError);
+    await expect(
+      storeEmbedding(TENANT, ITEM, vec(0.1, EMBEDDING_DIM + 1), tx as unknown as MemoryDb),
+    ).rejects.toBeInstanceOf(EmbeddingDimensionError);
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("searchMemory refuses a wrong-width queryEmbedding and runs no query", async () => {
+    const { tx } = makeTx([]);
+    await expect(
+      searchMemory(
+        { tenantId: TENANT, companyId: "co-A", query: "q", queryEmbedding: vec(0.5, 1024) },
+        tx as unknown as MemoryDb,
+      ),
+    ).rejects.toBeInstanceOf(EmbeddingDimensionError);
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it("the default path (no VOYAGE_API_KEY, hash embedding) is exactly the column width and stores", async () => {
+    vi.stubEnv("VOYAGE_API_KEY", "");
+    const events: string[] = [];
+    const { tx, runInTx } = makeTx(events);
+    expect(await generateEmbedding("hello world")).toHaveLength(EMBEDDING_DIM);
+    await embedMemoryItemOutsideTx(TENANT, ITEM, runInTx);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
   });
 });
