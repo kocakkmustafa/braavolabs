@@ -887,6 +887,9 @@ test("mem-peaks disk fields: failures and hostile docker output give unavailable
   assert.match(hostile.out, /^build_cache_mb=unavailable$/m);
   assert.doesNotMatch(hostile.out, /example|secret|deadbeef|touch|pwned/);
   assert.match(runMem({ containers, cgroups, disk: { sdf: `Images|${"9".repeat(30)}|1MB\nBuild Cache|0|1e9MB\n` } }).out, /^images_count=unavailable$/m);
+  // an absurdly long size is refused (reviewer note), and the docker root is stat-ed through a symlink ("/.")
+  assert.match(runMem({ containers, cgroups, disk: { sdf: `Images|3|${"9".repeat(25)}MB\nBuild Cache|0|0B\n` } }).out, /^images_total_mb=unavailable$/m);
+  assert.match(workflow, /stat -c %d "\$droot\/\."/);
   // dangling: docker failure is unavailable, not 0
   assert.match(runMem({ containers, cgroups, disk: { dangling: "", danglingRc: 1 } }).out, /^dangling_images_count=unavailable$/m);
   assert.match(runMem({ containers, cgroups, disk: { dangling: "", danglingRc: 0 } }).out, /^dangling_images_count=0$/m);

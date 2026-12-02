@@ -402,7 +402,11 @@ jobs:
           # read; nothing is pruned or removed. Image names, tags, digests and the docker
           # root path are never printed (the path only feeds stat and df on the server).
           # Sizes come from docker's own display units (kB/MB/GB, decimal), so MB values are approximate.
-          sizemb() { awk -v s="$1" 'BEGIN { if (s !~ /^[0-9]+(\.[0-9]+)?(B|kB|MB|GB|TB)$/) { print "unavailable"; exit } u = s; sub(/^[0-9.]+/, "", u); f = (u == "B") ? 0.000001 : (u == "kB") ? 0.001 : (u == "MB") ? 1 : (u == "GB") ? 1000 : 1000000; print int((s + 0) * f) }'; }
+          # same_fs compares st_dev of / and of the docker root (followed through a symlink via "/.").
+          # On btrfs-style subvolumes the device numbers can differ although space is shared: read
+          # free_root_mb and free_docker_root_mb together with it. docker system df also sizes
+          # containers and volumes, so it can be slow on a big volume (30 s limit; then unavailable).
+          sizemb() { awk -v s="$1" 'BEGIN { if (length(s) !~ /^([1-9]|1[0-9]|20)$/ || s !~ /^[0-9]+(\.[0-9]+)?(B|kB|MB|GB|TB)$/) { print "unavailable"; exit } u = s; sub(/^[0-9.]+/, "", u); f = (u == "B") ? 0.000001 : (u == "kB") ? 0.001 : (u == "MB") ? 1 : (u == "GB") ? 1000 : 1000000; print int((s + 0) * f) }'; }
           sdf="$(timeout 30 sudo -n docker system df --format '{{.Type}}|{{.TotalCount}}|{{.Size}}' 2>/dev/null)"
           il="$(printf '%s\n' "$sdf" | grep '^Images|' | head -n 1)"; ic="${il#Images|}"; ic="${ic%%|*}"
           echo "images_count=$(num "$ic")"
@@ -414,7 +418,7 @@ jobs:
           droot="$(timeout 20 sudo -n docker info --format '{{.DockerRootDir}}' 2>/dev/null)"
           case "$droot" in *[!A-Za-z0-9._/-]*) droot="" ;; /*) ;; *) droot="" ;; esac
           if [ "${#droot}" -gt 200 ]; then droot=""; fi
-          r_dev="$(stat -c %d / 2>/dev/null)"; d_dev=""; if [ -n "$droot" ]; then d_dev="$(stat -c %d "$droot" 2>/dev/null)"; fi
+          r_dev="$(stat -c %d / 2>/dev/null)"; d_dev=""; if [ -n "$droot" ]; then d_dev="$(stat -c %d "$droot/." 2>/dev/null)"; fi
           case "$r_dev$d_dev" in ""|*[!0-9]*) echo "root_and_docker_root_same_fs=unavailable" ;; *) if [ -z "$r_dev" ] || [ -z "$d_dev" ]; then echo "root_and_docker_root_same_fs=unavailable"; elif [ "$r_dev" = "$d_dev" ]; then echo "root_and_docker_root_same_fs=true"; else echo "root_and_docker_root_same_fs=false"; fi ;; esac
           echo "free_root_mb=$(num "$(df -Pm / 2>/dev/null | awk 'NR == 2 {print $4}')")"
           if [ -n "$droot" ]; then echo "free_docker_root_mb=$(num "$(df -Pm "$droot" 2>/dev/null | awk 'NR == 2 {print $4}')")"; else echo "free_docker_root_mb=unavailable"; fi
