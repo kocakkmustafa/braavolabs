@@ -194,8 +194,14 @@ describe("paid outside calls (meta.paidExternalCall) are refused in every hierar
     }
   }
 
-  it("the sequential runner (no `hierarchical`) is not refused by this guard (it goes on to the normal gates)", async () => {
+  it("the sequential runner (no `hierarchical`) is refused too since BRA-214(a), with its own message (tool-executor-paid-refusal.test.ts has the matrix)", async () => {
+    const handler = vi.spyOn(getTool("text_to_speech")!, "handler").mockResolvedValue({ ok: true } as any);
     const r = await executeTool("text_to_speech", { text: "hi" }, ctx());
+    expect(r.status).toBe("FAILED");
+    expect(r.error).toContain("approval grant that is not enabled");
     expect(r.error ?? "").not.toContain("not available in hierarchical runs");
+    expect(handler).not.toHaveBeenCalled();
+    expect(m.approvalCreate).not.toHaveBeenCalled();
+    handler.mockRestore();
   });
 });

@@ -47,7 +47,7 @@ export interface ToolMeta {
    * BRA-111 (Orchestration decision 2026-12-02): the tool makes a PAID call to an outside provider with the
    * company's own key (image / video / voice generation, deep web research) but is not money-gated, budgeted or
    * rate-limited. A hierarchical (manager / worker) loop REFUSES it, as live (v0.2.7) did, until BRA-213 / BRA-214
-   * govern it. The sequential runner is unaffected.
+   * govern it. Refused in every loop (hierarchical since BRA-111, sequential since BRA-214(a)) until BRA-214(b).
    */
   paidExternalCall?: boolean;
 }
