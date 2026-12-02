@@ -64,11 +64,11 @@ describe("POST /:id/agents", () => {
     expect(db.prisma.agent.create).not.toHaveBeenCalled();
   });
 
-  it("ADMIN on a TEAM plan + elevated tool -> created; INDIVIDUAL plan -> 403", async () => {
+  it("ADMIN on a paid plan (TEAM or INDIVIDUAL) + elevated tool -> created; unreadable/free plan (MANUAL_REVIEW) -> 403", async () => {
     const ok = await call("/:id/agents", { ...AGENT, tools: [ELEVATED] }, "ADMIN");
     expect(ok.status).toBe(201);
     expect(db.prisma.agent.create.mock.calls[0][0].data.tools).toEqual([ELEVATED]);
-    billing.plan.mockResolvedValue("INDIVIDUAL");
+    billing.plan.mockResolvedValue("MANUAL_REVIEW");
     expect((await call("/:id/agents", { ...AGENT, tools: [ELEVATED] }, "ADMIN")).error).toMatchObject({ statusCode: 403 });
     expect(db.prisma.agent.create).toHaveBeenCalledTimes(1);
   });
