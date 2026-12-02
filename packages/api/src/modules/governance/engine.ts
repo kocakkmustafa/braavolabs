@@ -18,6 +18,9 @@ import {
   sumStepTokens,
 } from "../run/job-budget";
 
+/** Name of the run-step row the hierarchical runner writes for its manager (pipeline/hierarchical.ts recordManagerDispatch). */
+export const MANAGER_DISPATCH_STEP_NAME = "manager:dispatch";
+
 export interface GovernanceCheckResult {
   allowed: boolean;
   stopType?: RiskStopType;
@@ -36,7 +39,9 @@ export async function runGovernanceChecks(
   const run = await prisma.run.findUnique({
     where: { id: runId },
     include: {
-      steps: { orderBy: { stepIndex: "desc" } },
+      // BRA-111: the hierarchical runner's `manager:dispatch` bookkeeping row is not a step of work: counting it would feed
+      // the loop stop's FAILED chain and the job budget's step counter. Sequential runs have no such row (no-op there).
+      steps: { where: { name: { not: MANAGER_DISPATCH_STEP_NAME } }, orderBy: { stepIndex: "desc" } },
       pipeline: { include: { company: true } },
     },
   });
@@ -114,11 +119,10 @@ async function reportGovernanceStop(
 }
 
 /**
- * Job-budget-only check (BRA-P0-08) for runners that do not go through
- * runGovernanceChecks — the HIERARCHICAL runner never has: widening it to the
- * five org-wide risk stops would change behaviour for every hierarchical run,
- * while the job budget is inert (allowed) for a run with no jobBudget and no
- * scope mismatch. Same fail-closed rules and same audit/push on a stop.
+ * Job-budget-only check (BRA-P0-08). The HIERARCHICAL runner uses it for its FINAL strict check
+ * (an overshoot of the job budget after the last delegation); since BRA-111 it runs the full
+ * runGovernanceChecks (job budget + the five risk stops) before each delegation. Inert (allowed)
+ * for a run with no jobBudget and no scope mismatch. Same fail-closed rules and same audit/push on a stop.
  */
 export async function runJobBudgetCheck(
   runId: string,
@@ -129,7 +133,9 @@ export async function runJobBudgetCheck(
   const run = await prisma.run.findUnique({
     where: { id: runId },
     include: {
-      steps: { orderBy: { stepIndex: "desc" } },
+      // BRA-111: the hierarchical runner's `manager:dispatch` bookkeeping row is not a step of work: counting it would feed
+      // the loop stop's FAILED chain and the job budget's step counter. Sequential runs have no such row (no-op there).
+      steps: { where: { name: { not: MANAGER_DISPATCH_STEP_NAME } }, orderBy: { stepIndex: "desc" } },
       pipeline: { include: { company: true } },
     },
   });

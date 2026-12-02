@@ -21,14 +21,15 @@ const prismaMock = vi.hoisted(() => ({
   agent: { findUnique: vi.fn() },
   run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
   runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
-  activityLog: { create: vi.fn() },
+  activityLog: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
+  toolCall: { findMany: vi.fn().mockResolvedValue([]) },
 }));
 vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
 
 vi.mock("../hierarchical", () => ({
   buildManagerContext: () => "team context",
   loadWorkers: async () => [],
-  recordManagerDispatch: async () => {},
+  recordManagerDispatch: async () => "mgr-step-1",
   resolveWorker: async (id: string) => ({ id, name: id, systemPrompt: "w", tools: [], model: "m", companyId: "co-1" }),
   trackDelegation: () => {},
   clearDelegationCounter: () => {},
