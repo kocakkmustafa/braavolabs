@@ -96,6 +96,17 @@ describe("connector (mcp_) tools are per-tenant names", () => {
     expect(r.accepted).toEqual(["mcp_github_Create-Issue"]);
   });
 
+  it("the longest name the manifest contracts allow (62-char slug + 80-char remote name = 147 chars) is accepted; one more is malformed", () => {
+    const longest = `mcp_${"s".repeat(62)}_${"T".repeat(80)}`;
+    expect(longest).toHaveLength(147);
+    const c = new Map<string, any>([[longest, { riskLevel: "low", moneyTouching: false }]]);
+    expect(evaluateAgentTools([longest], { ...ctx, connectorTools: c }).accepted).toEqual([longest]);
+    const tooLong = `${longest}x`;
+    const c2 = new Map<string, any>([[tooLong, { riskLevel: "low", moneyTouching: false }]]);
+    expect(evaluateAgentTools([tooLong], { ...ctx, connectorTools: c2 }).rejected[0].reason).not.toBe(undefined);
+    expect(evaluateAgentTools([tooLong], { ...ctx, connectorTools: c2 }).accepted).toEqual([]);
+  });
+
   it("an mcp_ name the tenant does not have is unknown (400), with or without a map", () => {
     expect(evaluateAgentTools(["mcp_github_Create-Issue"], ctx).rejected[0].reason).toBe("unknown");
     expect(evaluateAgentTools(["mcp_other_x"], { ...ctx, connectorTools: meta({}) }).rejected[0].reason).toBe("unknown");
