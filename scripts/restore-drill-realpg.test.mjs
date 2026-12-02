@@ -51,6 +51,12 @@ const skipReason =
   : "";
 const SKIP = skipReason ? { skip: skipReason } : {};
 if (skipReason) console.log("# restore-drill real-PG smoke tests skipped: " + skipReason);
+// CI sets REQUIRE_REAL_PG=1: there a skip is a failure (a green run must mean the real-Postgres tests ran).
+if (skipReason && process.env.REQUIRE_REAL_PG === "1") {
+  test("real PG tests are required here (REQUIRE_REAL_PG=1) and must not be skipped", () => {
+    assert.fail("real-Postgres restore-drill tests cannot run: " + skipReason);
+  });
+}
 
 let tmp, pgdata, port, liveDumpSql;
 const pg = (bin) => join(PGBIN, bin);
