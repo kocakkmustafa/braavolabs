@@ -15,8 +15,9 @@ set -euo pipefail
 # refused: an unpinned install would run whatever was pushed last).
 #
 # Environment:
-#   BRAAVOLABS_VERSION       release tag to install or update to (required
-#                            unless INSTALL_DIR is an existing non-git copy)
+#   BRAAVOLABS_VERSION       release tag to install or update to (required for
+#                            fresh installs AND for updating a git checkout;
+#                            an existing non-git copy is used as it is)
 #   BRAAVOLABS_INSTALL_DIR   target directory (default: $HOME/braavolabs)
 #   BRAAVOLABS_REPO          git URL to clone (default: the public repo)
 #
@@ -89,7 +90,7 @@ elif [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
 else
   require_version
   echo "2/5  Installing $VERSION into $INSTALL_DIR..."
-  git clone --quiet --depth 1 --branch "$VERSION" "$REPO_URL" "$INSTALL_DIR"
+  git clone --quiet --depth 1 --branch "$VERSION" -- "$REPO_URL" "$INSTALL_DIR"
   cd "$INSTALL_DIR"
 fi
 

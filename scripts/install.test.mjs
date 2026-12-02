@@ -121,6 +121,19 @@ test('a real git failure stops the install instead of being reported as "not a g
   }
 });
 
+test('updating a git checkout without a version is refused and changes nothing', () => {
+  const sb = sandbox();
+  mkdirSync(join(sb.install, '.git'), { recursive: true });
+  const env = join(sb.install, '.env');
+  writeFileSync(env, 'KEEP=me\n');
+  chmodSync(env, 0o644);
+  const r = run(sb);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /BRAAVOLABS_VERSION/);
+  assert.doesNotMatch(r.calls, /git /);
+  assert.equal(mode(env).toString(8), '644', 'a refused run touches nothing');
+});
+
 test('a non-empty directory with no Braavolabs files is refused', () => {
   const sb = sandbox();
   mkdirSync(sb.install);
