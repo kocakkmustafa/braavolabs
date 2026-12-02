@@ -39,7 +39,11 @@ const approvalFindMany = vi.hoisted(() => vi.fn());
 const approvalUpdateMany = vi.hoisted(() => vi.fn());
 const activityLogCreate = vi.hoisted(() => vi.fn());
 
+// BRA-198: the memory write runs inside tenantTx; the mock hands the callback a
+// sentinel tx so tests can assert the tx reaches the memory package.
+const TX = vi.hoisted(() => ({ __tx: true }));
 vi.mock("../../../lib/db", () => ({
+  tenantTx: (fn: (tx: unknown) => Promise<unknown>) => fn(TX),
   prisma: {
     run: {
       findUnique: (...a: unknown[]) => runFindUnique(...a),
@@ -73,8 +77,10 @@ vi.mock("../../../lib/runEvents", () => ({
 }));
 
 const storeEpisodicMemoryMock = vi.hoisted(() => vi.fn());
+const embedMemoryItemMock = vi.hoisted(() => vi.fn());
 vi.mock("@ai-company-os/memory", () => ({
   storeEpisodicMemory: (...a: unknown[]) => storeEpisodicMemoryMock(...a),
+  embedMemoryItem: (...a: unknown[]) => embedMemoryItemMock(...a),
 }));
 
 const listTenantProviderLinksMock = vi.hoisted(() => vi.fn());
@@ -150,6 +156,7 @@ beforeEach(() => {
   approvalCreate.mockResolvedValue({ id: "ap-1" });
   activityLogCreate.mockResolvedValue({});
   storeEpisodicMemoryMock.mockResolvedValue("mem-1");
+  embedMemoryItemMock.mockResolvedValue(undefined);
   getActiveIntegrationMock.mockResolvedValue(null); // no GITHUB integration
   listTenantProviderLinksMock.mockResolvedValue([]);
   isProviderTrippedMock.mockReturnValue(false);
@@ -275,6 +282,21 @@ describe("createHandoff", () => {
       type: "EPISODIC",
       source: "run-1",
     });
+  });
+
+  it("BRA-198: tenantId derives from the run's company and the tenantTx client is passed through", async () => {
+    await createHandoff({
+      runId: "run-1",
+      reason: "MANUAL",
+      fromProvider: "ANTHROPIC",
+      fromModel: "m",
+    });
+    const [memInput, memDb] = storeEpisodicMemoryMock.mock.calls[0];
+    expect(memInput.tenantId).toBe(RUN_CTX.pipeline.company.tenantId);
+    expect(memDb).toBe(TX);
+    // embedding runs AFTER the storing tx, in its own tenantTx, tenant re-verified
+    await new Promise((r) => setImmediate(r));
+    expect(embedMemoryItemMock).toHaveBeenCalledWith("tenant-1", "mem-1", TX);
   });
 
   it("gitState is null when the company has no GITHUB integration", async () => {

@@ -48,7 +48,7 @@ export async function runConsolidation(tenantId: string): Promise<ConsolidationR
   });
 
   for (const company of companies) {
-    const companyResult = await consolidateCompany(company.id);
+    const companyResult = await consolidateCompany(tenantId, company.id);
     result.promoted += companyResult.promoted;
     result.deprecated += companyResult.deprecated;
     result.edgesCreated += companyResult.edgesCreated;
@@ -70,7 +70,7 @@ export async function runConsolidation(tenantId: string): Promise<ConsolidationR
 /**
  * Consolidate memories for a single company.
  */
-async function consolidateCompany(companyId: string): Promise<{
+async function consolidateCompany(tenantId: string, companyId: string): Promise<{
   promoted: number;
   deprecated: number;
   edgesCreated: number;
@@ -152,7 +152,7 @@ async function consolidateCompany(companyId: string): Promise<{
   for (const item of withoutEmbeddings) {
     try {
       const embedding = await generateEmbedding(item.content);
-      await storeEmbedding(item.id, embedding);
+      await storeEmbedding(tenantId, item.id, embedding);
       embeddingsGenerated++;
     } catch (err) {
       logger.error(
@@ -180,6 +180,7 @@ async function consolidateCompany(companyId: string): Promise<{
           approved[i].type === approved[j].type ? "supports" : "derives_from";
         try {
           await addEdge({
+            tenantId,
             fromId: approved[i].id,
             toId: approved[j].id,
             relation,

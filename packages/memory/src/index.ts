@@ -5,6 +5,7 @@ export { runConsolidation, type ConsolidationResult } from "./consolidation";
 export { addEdge, removeEdge, getRelatedMemories, findContradictions, getSubgraph } from "./graph";
 export { generateEmbedding, storeEmbedding, embedMemoryItem } from "./embedding";
 export { searchMemory, searchMemoryText } from "./search";
+export type { MemoryDb, TenantScoped } from "./db";
 
 // Obsidian-native project-memory vault writer (Forge P1a — least-token memory moat).
 // Pure Markdown renderers + an injectable-FS MarkdownVault; logic verified by

@@ -1,4 +1,5 @@
-import { prisma } from "./db";
+import { Prisma } from "@prisma/client";
+import { prisma, assertTenantId, type MemoryDb } from "./db";
 import { logger } from "./logger";
 
 const EMBEDDING_DIM = 1536;
@@ -51,29 +52,47 @@ function hashEmbed(text: string): number[] {
 
 /**
  * Store embedding in memory_embeddings via raw SQL (pgvector).
+ *
+ * Tenant-scoped: the row is inserted with INSERT ... SELECT from memory_items
+ * joined to companies and filtered by `c.tenant_id = tenantId`, so an item that
+ * belongs to another tenant inserts/updates nothing and the call throws.
  */
 export async function storeEmbedding(
+  tenantId: string,
   memoryItemId: string,
   embedding: number[],
+  db: MemoryDb = prisma,
 ): Promise<void> {
+  assertTenantId("storeEmbedding", tenantId);
   const vecStr = `[${embedding.join(",")}]`;
-  await prisma.$executeRawUnsafe(
-    `INSERT INTO memory_embeddings (id, memory_item_id, embedding, created_at)
-     VALUES (gen_random_uuid(), $1, $2::vector, NOW())
+  const affected = await db.$executeRaw(
+    Prisma.sql`INSERT INTO memory_embeddings (id, memory_item_id, embedding, created_at)
+     SELECT gen_random_uuid(), mi.id, ${vecStr}::vector, NOW()
+     FROM memory_items mi
+     JOIN companies c ON c.id = mi.company_id
+     WHERE mi.id = ${memoryItemId} AND c.tenant_id = ${tenantId}
      ON CONFLICT (memory_item_id)
-     DO UPDATE SET embedding = $2::vector`,
-    memoryItemId,
-    vecStr,
+     DO UPDATE SET embedding = ${vecStr}::vector`,
   );
-  logger.debug({ memoryItemId }, "Embedding stored");
+  if (affected === 0) {
+    throw new Error(`Memory item ${memoryItemId} not found for tenant`);
+  }
+  logger.debug({ tenantId, memoryItemId }, "Embedding stored");
 }
 
 /**
- * Generate + store embedding for a memory item.
+ * Generate + store embedding for a memory item (tenant-verified).
  */
-export async function embedMemoryItem(memoryItemId: string): Promise<void> {
-  const item = await prisma.memoryItem.findUnique({ where: { id: memoryItemId } });
+export async function embedMemoryItem(
+  tenantId: string,
+  memoryItemId: string,
+  db: MemoryDb = prisma,
+): Promise<void> {
+  assertTenantId("embedMemoryItem", tenantId);
+  const item = await db.memoryItem.findFirst({
+    where: { id: memoryItemId, company: { tenantId } },
+  });
   if (!item) throw new Error(`Memory item ${memoryItemId} not found`);
   const embedding = await generateEmbedding(item.content);
-  await storeEmbedding(memoryItemId, embedding);
+  await storeEmbedding(tenantId, memoryItemId, embedding, db);
 }
