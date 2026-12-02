@@ -133,8 +133,10 @@ Plus product context for Claude / coding agents in [`CLAUDE.md`](CLAUDE.md).
 Operators who want to run their own instance:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/kocakkmustafa/braavolabs/main/scripts/install.sh | bash
+curl -sSL https://raw.githubusercontent.com/kocakkmustafa/braavolabs/<tag>/scripts/install.sh | BRAAVOLABS_VERSION=<tag> bash
 ```
+
+Replace `<tag>` with a release tag (for example `v1.2.3`; see the repository's Releases). Pinning both the script and the checkout to the same tag keeps an install from running whatever was pushed last; the installer refuses branch names and an unset version. The generated `.env` (database, Redis and signing secrets) is created readable by your user only (`0600`).
 
 The installer drops a working `docker compose` stack with all 4 services. You bring your own:
 - Cloudflare or Caddy for TLS

@@ -5,17 +5,38 @@ set -euo pipefail
 # Braavolabs — Self-Hosted Install Script
 # ──────────────────────────────────────────────────────────
 #
-# Usage:
-#   curl -sSL https://raw.githubusercontent.com/<repo>/main/scripts/install.sh | bash
+# Usage (pin BOTH the script and the checkout to one release tag; BRA-184):
+#   curl -sSL https://raw.githubusercontent.com/<repo>/<tag>/scripts/install.sh \
+#     | BRAAVOLABS_VERSION=<tag> bash
 #   OR
-#   ./scripts/install.sh
+#   BRAAVOLABS_VERSION=<tag> ./scripts/install.sh
+#
+# <tag> is a release tag such as v1.2.3 (a branch name such as "main" is
+# refused: an unpinned install would run whatever was pushed last).
+#
+# Environment:
+#   BRAAVOLABS_VERSION       release tag to install or update to (required
+#                            unless INSTALL_DIR is an existing non-git copy)
+#   BRAAVOLABS_INSTALL_DIR   target directory (default: $HOME/braavolabs)
+#   BRAAVOLABS_REPO          git URL to clone (default: the public repo)
 #
 # Prerequisites:
 #   - Docker + Docker Compose v2
 #   - Git
 # ──────────────────────────────────────────────────────────
 
+# Everything this installer creates (the .env with generated secrets above all)
+# is private to the current user from the first byte, never world-readable.
+umask 077
+
 INSTALL_DIR="${BRAAVOLABS_INSTALL_DIR:-$HOME/braavolabs}"
+REPO_URL="${BRAAVOLABS_REPO:-https://github.com/kocakkmustafa/braavolabs.git}"
+VERSION="${BRAAVOLABS_VERSION:-}"
+
+if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Error: BRAAVOLABS_VERSION must be a release tag like v1.2.3 (got: $VERSION)."
+  exit 1
+fi
 
 echo "╔═══════════════════════════════════════════════╗"
 echo "║        Braavolabs — Self-Hosted Setup         ║"
@@ -41,14 +62,34 @@ echo "     Docker: $(docker --version | head -1)"
 echo "     Compose: $($COMPOSE_CMD version | head -1)"
 echo ""
 
-# Clone or update
-if [ -d "$INSTALL_DIR" ]; then
-  echo "2/5  Updating existing installation..."
+require_version() {
+  if [ -z "$VERSION" ]; then
+    echo "Error: set BRAAVOLABS_VERSION to the release tag to install (for example v1.2.3)."
+    echo "       An unpinned install is refused on purpose."
+    exit 1
+  fi
+}
+
+# Clone or update, always at the pinned release tag
+if [ -d "$INSTALL_DIR/.git" ]; then
+  require_version
+  echo "2/5  Updating existing installation to $VERSION..."
   cd "$INSTALL_DIR"
-  git pull --ff-only 2>/dev/null || echo "     (skipped git pull — not a git repo)"
+  # Real git failures (network, local changes, unknown tag) stop the install.
+  git fetch --quiet origin "refs/tags/$VERSION:refs/tags/$VERSION"
+  git checkout --quiet "refs/tags/$VERSION"
+elif [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
+  # A directory somebody populated without git: use its files as they are.
+  if [ ! -f "$INSTALL_DIR/compose.yaml" ] && [ ! -f "$INSTALL_DIR/ENV/compose.yaml" ]; then
+    echo "Error: $INSTALL_DIR is not empty and holds no Braavolabs files."
+    exit 1
+  fi
+  echo "2/5  Using existing non-git directory as is (version not enforced)"
+  cd "$INSTALL_DIR"
 else
-  echo "2/5  Creating installation directory..."
-  mkdir -p "$INSTALL_DIR"
+  require_version
+  echo "2/5  Installing $VERSION into $INSTALL_DIR..."
+  git clone --quiet --depth 1 --branch "$VERSION" "$REPO_URL" "$INSTALL_DIR"
   cd "$INSTALL_DIR"
 fi
 
@@ -69,6 +110,10 @@ if [ ! -f ".env" ]; then
   # pipeline exports. Independent secret so it can be rotated without
   # invalidating user sessions.
   LICENSE_JWT_SECRET=$(openssl rand -hex 32 2>/dev/null || head -c 64 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 64)
+
+  # Create the file private BEFORE any secret is written into it.
+  : > .env
+  chmod 600 .env
 
   cat > .env <<ENVEOF
 # Braavolabs — Self-Hosted Environment
@@ -130,6 +175,8 @@ ENVEOF
   echo "     IMPORTANT: Add your ANTHROPIC_API_KEY to .env for AI agents to work"
 else
   echo "3/5  Using existing .env configuration"
+  # An .env written by an older installer may be group/world readable.
+  chmod 600 .env
 fi
 
 # Copy compose files if needed
