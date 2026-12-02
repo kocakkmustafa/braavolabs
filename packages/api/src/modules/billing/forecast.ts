@@ -19,7 +19,7 @@
  * non-UTC API servers.
  */
 
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 
 export interface SpendForecast {
   /** UTC month start (inclusive) — e.g. 2026-05-01T00:00:00Z. */
@@ -74,29 +74,84 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
   const now = new Date();
   const { start, end } = utcMonthBounds(now);
 
-  // Pull every completed/failed/running run for this tenant in the
-  // current month. Joining through Pipeline → Company → tenantId
-  // matches the rest of the codebase's tenant-scoping pattern.
-  const runs = await prisma.run.findMany({
-    where: {
-      pipeline: { company: { tenantId } },
-      createdAt: { gte: start, lt: end },
-    },
-    select: { costUsd: true, createdAt: true },
-  });
-
-  const currentSpendUsd = runs.reduce(
-    (sum, r) => sum + (r.costUsd ? Number(r.costUsd) : 0),
-    0,
-  );
-
   // Rolling 7-day average, clamped to "days since period start" so a
   // brand-new tenant on day 3 doesn't divide by 7.
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const windowStart = sevenDaysAgo > start ? sevenDaysAgo : start;
-  const windowSpend = runs
-    .filter((r) => r.createdAt >= windowStart)
-    .reduce((sum, r) => sum + (r.costUsd ? Number(r.costUsd) : 0), 0);
+
+  // 14-day sparkline window: from UTC midnight of day (now - 13d), but never
+  // before the period start (the month's runs are the only ones counted).
+  const sparklineStart = new Date(now.getTime() - 13 * 24 * 60 * 60 * 1000);
+  const sparklineDayStart = new Date(
+    Date.UTC(sparklineStart.getUTCFullYear(), sparklineStart.getUTCMonth(), sparklineStart.getUTCDate()),
+  );
+  const sparklineFrom = sparklineDayStart > start ? sparklineDayStart : start;
+
+  // The database does the summing; nothing here loads the month's rows.
+  // Joining through Pipeline → Company → tenantId matches the rest of the
+  // codebase's tenant-scoping pattern (raw SQL runs in tenantTx so the RLS
+  // binding applies to it as well).
+  // One transaction (one connection, one RLS binding) for all five statements.
+  // Date bounds go in as ISO text cast to `timestamp`: the columns are
+  // `timestamp without time zone` holding UTC, so the comparison must not depend
+  // on the session time zone.
+  const runScope = { pipeline: { company: { tenantId } } };
+  const startIso = start.toISOString();
+  const endIso = end.toISOString();
+  const sparklineFromIso = sparklineFrom.toISOString();
+  const { monthAgg, windowAgg, dayRows, toolRows, tenant } = await tenantTx(async (tx) => {
+    const monthAgg = await tx.run.aggregate({
+      where: { ...runScope, createdAt: { gte: start, lt: end } },
+      _sum: { costUsd: true },
+    });
+    const windowAgg = await tx.run.aggregate({
+      where: { ...runScope, createdAt: { gte: windowStart, lt: end } },
+      _sum: { costUsd: true },
+    });
+    const dayRows = await tx.$queryRaw<Array<{ day: string; cost: number }>>`
+        SELECT to_char(r.created_at, 'YYYY-MM-DD') AS day,
+               COALESCE(SUM(r.cost_usd), 0)::float8 AS cost
+          FROM runs r
+          JOIN pipelines p ON p.id = r.pipeline_id
+          JOIN companies co ON co.id = p.company_id
+         WHERE co.tenant_id = ${tenantId}
+           AND r.created_at >= ${sparklineFromIso}::timestamp
+           AND r.created_at < ${endIso}::timestamp
+         GROUP BY 1`;
+    // Top 3 tools by cost. ToolCall carries no cost column, so a step's cost is
+    // attributed evenly across its tool calls (the dominant cost driver per step
+    // is the tool call, plus the LLM round-trip). A pragmatic estimate; a future
+    // schema bump can add a real tool_calls.cost_usd column for exact attribution.
+    const toolRows = await tx.$queryRaw<Array<{ toolName: string; costUsd: number; callCount: number }>>`
+        SELECT t.tool_name AS "toolName",
+               SUM(t.n * COALESCE(s.cost_usd, 0) / t.tot)::float8 AS "costUsd",
+               SUM(t.n)::int AS "callCount"
+          FROM (
+                SELECT tc.run_step_id, tc.tool_name, COUNT(*) AS n,
+                       SUM(COUNT(*)) OVER (PARTITION BY tc.run_step_id) AS tot
+                  FROM tool_calls tc
+                  JOIN run_steps rs ON rs.id = tc.run_step_id
+                  JOIN runs r ON r.id = rs.run_id
+                  JOIN pipelines p ON p.id = r.pipeline_id
+                  JOIN companies co ON co.id = p.company_id
+                 WHERE co.tenant_id = ${tenantId}
+                   AND r.created_at >= ${startIso}::timestamp
+                   AND r.created_at < ${endIso}::timestamp
+                 GROUP BY tc.run_step_id, tc.tool_name
+               ) t
+          JOIN run_steps s ON s.id = t.run_step_id
+         GROUP BY t.tool_name
+         ORDER BY 2 DESC, 1 ASC
+         LIMIT 3`;
+    const tenant = await tx.tenant.findUnique({
+      where: { id: tenantId },
+      select: { monthlyBudgetUsd: true },
+    });
+    return { monthAgg, windowAgg, dayRows, toolRows, tenant };
+  });
+
+  const currentSpendUsd = Number(monthAgg._sum.costUsd ?? 0);
+  const windowSpend = Number(windowAgg._sum.costUsd ?? 0);
   const windowDays = Math.max(
     1,
     Math.ceil((now.getTime() - windowStart.getTime()) / (24 * 60 * 60 * 1000)),
@@ -110,10 +165,6 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
   );
   const projectedMonthEndUsd = currentSpendUsd + dailyAverageUsd * daysRemaining;
 
-  const tenant = await prisma.tenant.findUnique({
-    where: { id: tenantId },
-    select: { monthlyBudgetUsd: true },
-  });
   const budgetUsd = tenant?.monthlyBudgetUsd ? Number(tenant.monthlyBudgetUsd) : null;
 
   // Status bucket. Thresholds match the dashboard's three-tier
@@ -124,58 +175,25 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
   else if (projectedMonthEndUsd > budgetUsd * 0.7) status = "nearing_budget";
   else status = "under_budget";
 
-  // 14-day sparkline. Bucket runs by ISO date — keeping the math in
-  // JS (rather than a `groupBy` SQL) avoids a second round-trip and
-  // the result set is tiny.
-  const sparklineStart = new Date(now.getTime() - 13 * 24 * 60 * 60 * 1000);
-  const sparklineStartIso = isoDate(sparklineStart);
+  // 14-day sparkline: a zero for every day, filled from the grouped rows.
   const byDay = new Map<string, number>();
   for (let i = 0; i < 14; i++) {
     const d = new Date(sparklineStart.getTime() + i * 24 * 60 * 60 * 1000);
     byDay.set(isoDate(d), 0);
   }
-  for (const r of runs) {
-    const key = isoDate(r.createdAt);
-    if (key < sparklineStartIso) continue;
-    if (!byDay.has(key)) continue;
-    byDay.set(key, (byDay.get(key) ?? 0) + (r.costUsd ? Number(r.costUsd) : 0));
+  for (const row of dayRows) {
+    if (byDay.has(row.day)) byDay.set(row.day, (byDay.get(row.day) ?? 0) + row.cost);
   }
   const sparkline = Array.from(byDay.entries()).map(([date, costUsd]) => ({
     date,
     costUsd,
   }));
 
-  // Top 3 tools by cost. We need to walk run_steps → tool_calls →
-  // and aggregate per toolName. ToolCall doesn't currently carry a
-  // cost column, so we approximate by attributing the step's cost
-  // proportionally across its tool calls (the dominant cost driver
-  // per step IS the tool call, plus the LLM round-trip). This is a
-  // pragmatic estimate; a future schema bump can add a real
-  // tool_calls.cost_usd column for exact attribution.
-  const stepsWithTools = await prisma.runStep.findMany({
-    where: {
-      run: { pipeline: { company: { tenantId } }, createdAt: { gte: start, lt: end } },
-    },
-    select: { costUsd: true, toolCalls: { select: { toolName: true } } },
-  });
-
-  const toolAgg = new Map<string, { costUsd: number; callCount: number }>();
-  for (const step of stepsWithTools) {
-    const stepCost = step.costUsd ? Number(step.costUsd) : 0;
-    const tcCount = step.toolCalls.length;
-    if (tcCount === 0) continue;
-    const perTool = stepCost / tcCount;
-    for (const tc of step.toolCalls) {
-      const cur = toolAgg.get(tc.toolName) ?? { costUsd: 0, callCount: 0 };
-      cur.costUsd += perTool;
-      cur.callCount += 1;
-      toolAgg.set(tc.toolName, cur);
-    }
-  }
-  const topToolsByCost = Array.from(toolAgg.entries())
-    .map(([toolName, v]) => ({ toolName, costUsd: v.costUsd, callCount: v.callCount }))
-    .sort((a, b) => b.costUsd - a.costUsd)
-    .slice(0, 3);
+  const topToolsByCost = toolRows.map((r) => ({
+    toolName: r.toolName,
+    costUsd: Number(r.costUsd),
+    callCount: Number(r.callCount),
+  }));
 
   return {
     periodStart: start,
