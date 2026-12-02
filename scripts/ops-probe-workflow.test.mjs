@@ -473,8 +473,8 @@ test("mem-peaks remote script: fixed read-only command list; no exec, stats, wri
   const dockerCalls = [...code.matchAll(/docker [^\n)]*/g)].map((x) => x[0].trim());
   assert.ok(dockerCalls.length >= 2);
   // anchored: nothing may follow the fixed arguments except the stderr discard (a pipe to grep is cut off first)
-  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names")( 2>\/dev\/null)?$/, c);
-  assert.doesNotMatch(code, /docker (exec|stats|events|run|rm|stop|start|restart|kill|pull|prune|compose|cp|update)|\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|kill|reboot|ssh|curl|wget|nc)\b|printenv|\.Config\.Env|_starts_24h|api_starts/);
+  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names"|system df --format '\{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}'|info --format '\{\{\.DockerRootDir\}\}'|images -f dangling=true -q)( 2>\/dev\/null)?$/, c);
+  assert.doesNotMatch(code, /docker (exec|stats|events|image\b|rmi|builder|buildx|network|volume|container|system prune|run|rm|stop|start|restart|kill|pull|prune|compose|cp|update)|\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|kill|reboot|ssh|curl|wget|nc)\b|printenv|\.Config\.Env|_starts_24h|api_starts/);
   // no output redirection except to /dev/null
   assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll(">/dev/null", ""), />/);
   // sudo is only ever used for docker
@@ -482,7 +482,8 @@ test("mem-peaks remote script: fixed read-only command list; no exec, stats, wri
 });
 
 // Run the remote script against a fake docker, fake cgroup tree, fake /proc and fake free.
-function runMem({ containers = {}, cgroups = {}, psi = null, vmstat = null, controllers = true, free = "              total        used        free      shared  buff/cache   available\nMem:           1910        1100         100          10         700         790\nSwap:          4095         300        3795\n" }) {
+const DISK_DEFAULT = { sdf: "Images|12|3.456GB\nContainers|5|120MB\nLocal Volumes|3|2.1GB\nBuild Cache|0|0B\n", sdfRc: 0, info: "/var/lib/docker\n", dangling: "sha256aaaa\nsha256bbbb\n", danglingRc: 0, rootDev: "64769", dockerDev: "64769", freeRoot: 5000, freeDocker: 5000 };
+function runMem({ containers = {}, cgroups = {}, psi = null, vmstat = null, controllers = true, disk = {}, free ="              total        used        free      shared  buff/cache   available\nMem:           1910        1100         100          10         700         790\nSwap:          4095         300        3795\n" }) {
   const dir = mkdtempSync(join(tmpdir(), "mem-peaks-"));
   try {
     const bin = join(dir, "bin"), cg = join(dir, "cg"), fx = join(dir, "fx");
@@ -506,7 +507,17 @@ enc() { printf %s "$1" | "${process.execPath}" -e "process.stdin.on('data',d=>pr
 if [ "$1" = ps ] && [ "$2" = -a ] && [ "$3" = --format ] && [ "$4" = '{{.Names}}' ]; then cat "${fx}/names"
 elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.Id}}' ]; then cat "${fx}/id/$(enc "$4")"
 elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.State.StartedAt}}' ]; then cat "${fx}/started/$(enc "$4")"
+elif [ "$1" = system ] && [ "$2" = df ] && [ "$3" = --format ] && [ "$4" = '{{.Type}}|{{.TotalCount}}|{{.Size}}' ]; then cat "${fx}/sdf"; exit $(cat "${fx}/sdf.rc")
+elif [ "$1" = info ] && [ "$2" = --format ] && [ "$3" = '{{.DockerRootDir}}' ]; then cat "${fx}/info"
+elif [ "$1" = images ] && [ "$2" = -f ] && [ "$3" = dangling=true ] && [ "$4" = -q ]; then cat "${fx}/dangling"; exit $(cat "${fx}/dangling.rc")
 else exit 1; fi`);
+    const dk = { ...DISK_DEFAULT, ...disk };
+    writeFileSync(join(fx, "sdf"), dk.sdf); writeFileSync(join(fx, "sdf.rc"), String(dk.sdfRc));
+    writeFileSync(join(fx, "info"), dk.info);
+    writeFileSync(join(fx, "dangling"), dk.dangling); writeFileSync(join(fx, "dangling.rc"), String(dk.danglingRc));
+    // stat -c %d PATH and df -Pm PATH: "/" is the root fs, any other path is the docker root
+    sh("stat", `if [ "$1" = -c ] && [ "$2" = %d ]; then v="${dk.dockerDev ?? ""}"; if [ "$3" = / ]; then v="${dk.rootDev ?? ""}"; fi; if [ -z "$v" ]; then exit 1; fi; echo "$v"; else exit 1; fi`);
+    sh("df", `if [ "$1" = -Pm ]; then v="${dk.freeDocker ?? ""}"; if [ "$2" = / ]; then v="${dk.freeRoot ?? ""}"; fi; if [ -z "$v" ]; then exit 1; fi; echo "Filesystem 1M-blocks Used Available Capacity Mounted on"; echo "/dev/x 99999 1 $v 5% /mnt"; else exit 1; fi`);
     sh("free", `printf '%s' '${free.replaceAll("'", "")}'`);
     sh("date", `if [ "$1" = -d ]; then "${process.execPath}" -e "const t=Date.parse(process.argv[1]); if(Number.isNaN(t)) process.exit(1); console.log(Math.floor(t/1000))" "$2"; else exec /bin/date "$@"; fi`);
     const script = memBlock().replaceAll("/sys/fs/cgroup", cg).replaceAll("/proc/pressure/memory", join(dir, "psi")).replaceAll("/proc/vmstat", join(dir, "vmstat"));
@@ -530,7 +541,7 @@ const healthyFixture = (startedMs = Date.now() - 5 * 3600 * 1000 - 120000) => {
   });
   return { containers, cgroups };
 };
-const MEM_LINE = /^(cgroup_mode=(v2|other)|[a-z_0-9]+=([0-9]+|[0-9]+\.[0-9]+|unavailable))$/;
+const MEM_LINE = /^(cgroup_mode=(v2|other)|root_and_docker_root_same_fs=(true|false|unavailable)|[a-z_0-9]+=([0-9]+|[0-9]+\.[0-9]+|unavailable))$/;
 
 test("mem-peaks remote script: healthy host prints per-role numbers under fixed role labels and nothing else", () => {
   const { containers, cgroups } = healthyFixture();
@@ -550,9 +561,9 @@ test("mem-peaks remote script: healthy host prints per-role numbers under fixed 
   assert.match(r.out, /^host_psi_mem_full_avg60=0\.05$/m);
   assert.match(r.out, /^host_oom_kill_since_boot=7$/m);
   for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
-  assert.doesNotMatch(r.out, /aicos|docker|scope|cg\/|0{20}|1{20}/);
+  assert.doesNotMatch(r.out.split("\n").map((l) => l.split("=")[1]).join("\n"), /aicos|docker|scope|cg\/|0{20}|1{20}/);
   // "postgres" must not capture the backup container and vice versa; only the fixed commands ran
-  for (const l of r.log.split("\n").filter(Boolean)) assert.match(l, /^(ps -a --format \{\{\.Names\}\}|inspect -f \{\{\.(Id|State\.StartedAt)\}\} aicos-[a-z-]+-1)$/, l);
+  for (const l of r.log.split("\n").filter(Boolean)) assert.match(l, /^(system df --format \{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}|info --format \{\{\.DockerRootDir\}\}|images -f dangling=true -q|ps -a --format \{\{\.Names\}\}|inspect -f \{\{\.(Id|State\.StartedAt)\}\} aicos-[a-z-]+-1)$/, l);
 });
 
 test("mem-peaks remote script: old kernel (no memory.peak), missing files, ambiguous or absent containers are not guessed", () => {
@@ -607,6 +618,67 @@ test("mem-peaks remote script: leading zeros are decimal and a multi-line start 
   assert.match(r.out, /^postgres_started_hours_ago=unavailable$/m);
 });
 
+// ---- BRA-208: image and disk numbers (read-only; no names, tags, digests, paths) ----
+test("mem-peaks disk fields: healthy host prints image count and sizes, same-fs flag and free space as plain numbers", () => {
+  const { containers, cgroups } = healthyFixture();
+  const r = runMem({ containers, cgroups });
+  assert.match(r.out, /^images_count=12$/m);
+  assert.match(r.out, /^images_total_mb=3456$/m);
+  assert.match(r.out, /^build_cache_mb=0$/m);
+  assert.match(r.out, /^dangling_images_count=2$/m);
+  assert.match(r.out, /^root_and_docker_root_same_fs=true$/m);
+  assert.match(r.out, /^free_root_mb=5000$/m);
+  assert.match(r.out, /^free_docker_root_mb=5000$/m);
+  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
+  assert.doesNotMatch(r.out.split("\n").map((l) => l.split("=")[1]).join("\n"), /sha256|var\/lib|docker/);
+  // a separate docker data disk
+  const sep = runMem({ containers, cgroups, disk: { dockerDev: "64800", freeDocker: 1200 } });
+  assert.match(sep.out, /^root_and_docker_root_same_fs=false$/m);
+  assert.match(sep.out, /^free_docker_root_mb=1200$/m);
+  // docker sizes: kB / MB / GB / TB and plain B, decimal, truncated
+  const units = (s) => Number(runMem({ containers, cgroups, disk: { sdf: s } }).out.match(/^images_total_mb=(\w+)$/m)[1]);
+  assert.equal(units("Images|1|512kB\nBuild Cache|0|0B\n"), 0);
+  assert.equal(units("Images|1|250MB\nBuild Cache|0|0B\n"), 250);
+  assert.equal(units("Images|1|1.5GB\nBuild Cache|0|0B\n"), 1500);
+  assert.equal(units("Images|1|2TB\nBuild Cache|0|0B\n"), 2000000);
+  assert.match(runMem({ containers, cgroups, disk: { sdf: "Images|1|1GB\nBuild Cache|3|7.25GB\n" } }).out, /^build_cache_mb=7250$/m);
+});
+
+test("mem-peaks disk fields: failures and hostile docker output give unavailable, never a guess or a leak", () => {
+  const { containers, cgroups } = healthyFixture();
+  // docker system df fails / prints nothing
+  const none = runMem({ containers, cgroups, disk: { sdf: "", sdfRc: 1 } }).out;
+  for (const f of ["images_count", "images_total_mb", "build_cache_mb"]) assert.match(none, new RegExp(`^${f}=unavailable$`, "m"), f);
+  // hostile lines: image names, digests, shell text, huge or malformed numbers, a second Images row
+  const hostile = runMem({ containers, cgroups, disk: { sdf: "Images|12abc|3GB; touch pwned\nImages|9|1GB\nBuild Cache|x|$(touch x)\nregistry.example.com/secret/app:tag@sha256:deadbeef|1|1MB\n" } });
+  assert.equal(hostile.touched, false);
+  assert.match(hostile.out, /^images_count=unavailable$/m);
+  assert.match(hostile.out, /^images_total_mb=unavailable$/m);
+  assert.match(hostile.out, /^build_cache_mb=unavailable$/m);
+  assert.doesNotMatch(hostile.out, /example|secret|deadbeef|touch|pwned/);
+  assert.match(runMem({ containers, cgroups, disk: { sdf: `Images|${"9".repeat(30)}|1MB\nBuild Cache|0|1e9MB\n` } }).out, /^images_count=unavailable$/m);
+  // dangling: docker failure is unavailable, not 0
+  assert.match(runMem({ containers, cgroups, disk: { dangling: "", danglingRc: 1 } }).out, /^dangling_images_count=unavailable$/m);
+  assert.match(runMem({ containers, cgroups, disk: { dangling: "", danglingRc: 0 } }).out, /^dangling_images_count=0$/m);
+  // docker root path: unreadable or hostile => the same-fs and free numbers are unavailable, and the path never prints
+  for (const info of ["", "relative/path\n", "/var/lib/docker; touch pwned\n", "/var/lib/docker\n/etc\n", `/${"a".repeat(300)}\n`, "/var/lib/$(touch x)\n"]) {
+    const o = runMem({ containers, cgroups, disk: { info } });
+    assert.equal(o.touched, false, JSON.stringify(info));
+    assert.match(o.out, /^root_and_docker_root_same_fs=unavailable$/m, JSON.stringify(info));
+    assert.match(o.out, /^free_docker_root_mb=unavailable$/m, JSON.stringify(info));
+    assert.match(o.out, /^free_root_mb=5000$/m);
+    assert.doesNotMatch(o.out, /var|lib|etc|touch|relative/);
+  }
+  // stat / df unavailable
+  const nostat = runMem({ containers, cgroups, disk: { rootDev: "", dockerDev: "" } }).out;
+  assert.match(nostat, /^root_and_docker_root_same_fs=unavailable$/m);
+  const nodf = runMem({ containers, cgroups, disk: { freeRoot: "", freeDocker: "" } }).out;
+  assert.match(nodf, /^free_root_mb=unavailable$/m);
+  assert.match(nodf, /^free_docker_root_mb=unavailable$/m);
+  // junk device ids are not compared
+  assert.match(runMem({ containers, cgroups, disk: { rootDev: "12abc", dockerDev: "12abc" } }).out, /^root_and_docker_root_same_fs=unavailable$/m);
+});
+
 // The runner-side filter, exactly as shipped, against hostile raw output.
 function runMemFilter(raw) {
   const m = workflow.match(/( {12}labels="cgroup_mode"[\s\S]*?)\n {12}cat "\$probe_out"/);
@@ -621,7 +693,7 @@ function runMemFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const MEM_LABELS = ["cgroup_mode", ...ROLES.flatMap((r) => ["mem_current_mib", "mem_peak_mib", "mem_limit_mib", "oom_kill_count", "swap_current_mib", "started_hours_ago"].map((s) => `${r}_${s}`)), "host_mem_available_mib", "host_swap_used_mib", "host_psi_mem_some_avg60", "host_psi_mem_full_avg60", "host_oom_kill_since_boot"];
+const MEM_LABELS = ["cgroup_mode", ...ROLES.flatMap((r) => ["mem_current_mib", "mem_peak_mib", "mem_limit_mib", "oom_kill_count", "swap_current_mib", "started_hours_ago"].map((s) => `${r}_${s}`)), "host_mem_available_mib", "host_swap_used_mib", "host_psi_mem_some_avg60", "host_psi_mem_full_avg60", "host_oom_kill_since_boot", "images_count", "images_total_mb", "dangling_images_count", "build_cache_mb", "root_and_docker_root_same_fs", "free_root_mb", "free_docker_root_mb"];
 
 test("mem-peaks filter: always the fixed labels in order; unknown or malformed lines become unavailable", () => {
   const { containers, cgroups } = healthyFixture();
