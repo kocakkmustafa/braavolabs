@@ -276,7 +276,9 @@ export async function rateTemplate(
   rating: number,
   review?: string,
 ): Promise<void> {
-  if (rating < 1 || rating > 5) {
+  // `Number.isInteger` also rejects NaN (both range comparisons are false for NaN) and fractions:
+  // the average below is exact only for integer ratings.
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
     throw new AppError(400, "rating must be between 1 and 5");
   }
   const exists = await prisma.companyTemplate.findUnique({ where: { id: templateId } });
