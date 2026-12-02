@@ -387,9 +387,10 @@ jobs:
           REQUIRE_DB_TESTS: "1"
           REQUIRE_APP_ROLE_TESTS: "1"
           REDIS_URL: "redis://localhost:6379"
-          # Same CI-only values as the existing steps above (no new key-like constant, no pragma).
-          JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"
-          ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"
+          # Same CI-only values as the existing steps above (no new key-like constant); the pragma
+          # is per-line because the secret scan reads each commit's diff, not the final tree.
+          JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"  # gitleaks:allow
+          ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"  # gitleaks:allow
           NODE_ENV: "test"
         run: pnpm --filter @ai-company-os/api test:db
       - name: Cross-tenant isolation matrix as the restricted runtime role aicos_app

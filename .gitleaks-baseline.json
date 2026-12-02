@@ -1531,5 +1531,26 @@
     "Message": "chore(ops): backup-health probe mode (BRA-162), numbers and yes/no only\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>",
     "Tags": [],
     "Fingerprint": "0148f66e89783fc4bf7455bb2883f0b8a15d5088:scripts/ops-probe-workflow.test.mjs:generic-api-key:432"
+  },
+  {
+    "RuleID": "generic-api-key",
+    "Description": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
+    "StartLine": 391,
+    "EndLine": 391,
+    "StartColumn": 12,
+    "EndColumn": 82,
+    "Match": "JWT_SECRET: \"REDACTED\"",
+    "Secret": "REDACTED",
+    "File": ".github/workflows/ci.yml",
+    "SymlinkFile": "",
+    "Commit": "a36a56c9766d795e435ad7cc64ddadd2f3bf8843",
+    "Link": "https://github.com/kocakkmustafa/braavolabs/blob/a36a56c9766d795e435ad7cc64ddadd2f3bf8843/.github/workflows/ci.yml#L391",
+    "Entropy": 3.8341522,
+    "Author": "kocakkmustafa",
+    "Email": "108697339+kocakkmustafa@users.noreply.github.com",
+    "Date": "2026-12-02T05:20:43Z",
+    "Message": "ci(db): generate the aicos_app role password per run (masked); drop redundant gitleaks:allow pragmas (BRA-174)\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>",
+    "Tags": [],
+    "Fingerprint": "a36a56c9766d795e435ad7cc64ddadd2f3bf8843:.github/workflows/ci.yml:generic-api-key:391"
   }
 ]
