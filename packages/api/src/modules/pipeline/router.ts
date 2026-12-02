@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { toPublicCompany } from "../company/redact";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -159,7 +160,7 @@ Rules:
           companyId,
           provider: link.config.provider,
           model: link.config.model,
-          err: (err as Error).message,
+          err,
         },
         "Pipeline NL builder provider call failed",
       );
@@ -294,8 +295,9 @@ pipelineRouter.get("/", async (req, res, next) => {
     const pipelines = await prisma.pipeline.findMany({
       where: { companyId: company.id },
       orderBy: { createdAt: "desc" },
+      take: LIST_TAKE,
     });
-    res.json(pipelines);
+    res.json(capRows(res, pipelines));
   } catch (err) { next(err); }
 });
 

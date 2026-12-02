@@ -126,6 +126,7 @@ import {
   type ChatCompletionResult,
   type AIClientConfig,
 } from "../../../services/ai-client";
+import { tenantTxDb } from "../../../lib/tenant-tx-db";
 import { resetProviderCircuits } from "../../../services/provider-chain";
 import { runTenantCascade } from "../../research/cascade.service";
 import { compareAcrossModels } from "../../../services/multi-model";
@@ -343,6 +344,8 @@ describe("unified loop — assistant chat reply (BRA-UX-API-05b)", () => {
     expect(chatCompletionMock).toHaveBeenCalledTimes(1);
     expect(recordReplyMock).toHaveBeenCalledOnce();
     expect(recordReplyMock.mock.calls[0][1]).toMatchObject({ tenantId: GOV.tenantId, runId: "run-1", content: "done, shortened", steers: [{ kind: "STEER", content: "shorten it" }] });
+    // BRA-204 F3: the reply unit runs on tenantTx (tenantTxDb), never on the extended `prisma` client.
+    expect(recordReplyMock.mock.calls[0][0]).toBe(tenantTxDb);
   });
   it("no steer -> no reply", async () => {
     steeringFindMany.mockResolvedValue([]);

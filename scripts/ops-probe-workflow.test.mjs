@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { randomBytes } from "node:crypto";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const workflow = readFileSync(join(ROOT, ".github/workflows/ops-readonly-probe.yml"), "utf8");
@@ -128,8 +130,8 @@ test("workflow header describes the real behaviour (memory prints container name
 
 test("probe workflow stays read-only: no write/restart/deploy commands, set +x, main only, dispatch only", () => {
   assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|compose|pull|prune)|systemctl|reboot|shutdown|rm -rf|kill /);
-  // BRA-159: the only docker exec is the read-only psql session in the rls-readout block.
-  assert.equal((workflow.match(/docker exec/g) ?? []).length, 1);
+  // docker exec appears exactly three times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t) and its read-only psql.
+  assert.equal((workflow.match(/docker exec/g) ?? []).length, 3);
   assert.match(workflow, /docker exec -i \\\n\s+-e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000[^']*' \\\n\s+"\$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null <<'SQL'/);
   assert.doesNotMatch(workflow, /printenv/);
   assert.match(workflow, /set \+x/);
@@ -162,7 +164,7 @@ test("rls-readout SQL is a fixed read-only list: begin read only, selects, commi
 test("rls-readout never selects role names, table names or connection strings", () => {
   const all = rlsSql().join("\n");
   // Only label-prefixed aggregates/booleans, plus the migration list that stays in a private file.
-  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|MIG\|)/);
+  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|migration_rows_|prisma_ledger_present=|MIG\|)/);
   assert.doesNotMatch(all, /rolname\s*\|\||relname\s*\|\||tablename|usename|current_user\s*\|\||inet_|pg_get_userbyid\(c\.relowner\)\s*\|\|/i);
 });
 
@@ -197,7 +199,10 @@ test("rls-readout public output is bound to fixed labels; hostile raw lines and 
   ].join("\n") + "\n";
   const out = runRlsFilter(raw, { a_one: "A", b_two: "B", c_three: "C" });
   const lines = out.split("\n").filter(Boolean);
-  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|unavailable)$/, `unsafe line: ${l}`);
+  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|unavailable|c_three)$/, `unsafe line: ${l}`);
+  assert.equal(lines.find((l) => l.startsWith("migration_repo_not_applied_name=")), "migration_repo_not_applied_name=c_three");
+  assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_name=")), "migration_rows_skipped_bad_name=2");
+  assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_checksum=")), "migration_rows_skipped_bad_checksum=0");
   const get = (k) => lines.find((l) => l.startsWith(`${k}=`));
   assert.equal(get("probe_role_superuser"), "probe_role_superuser=false");
   assert.equal(get("probe_role_bypassrls"), "probe_role_bypassrls=unavailable");
@@ -277,6 +282,13 @@ function runApiRoleAwk(input) {
   assert.ok(m, "api role awk present");
   const r = spawnSync("awk", ["-v", "probe=aicos", m[1]], { input, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
+  return r.stdout.split("\n")[0] + "\n"; // role line only; target lines are tested separately
+}
+function runApiAwkFull(input) {
+  const m = workflow.match(/awk -v probe=aicos '([\s\S]*?)' 2>\/dev\/null\n\s+else\n\s+echo "api_db_user_matches_probe_role=unavailable"/);
+  assert.ok(m, "api role awk present");
+  const r = spawnSync("awk", ["-v", "probe=aicos", m[1]], { input, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 }
 const MATCH = (v) => `api_db_user_matches_probe_role=${v}\n`;
@@ -325,4 +337,616 @@ test("api role block: awk stderr is discarded and only a single api container is
   assert.match(block, /-eq 1/);
   assert.match(block, /docker inspect[^\n]*2>\/dev\/null/);
   assert.match(block, /' 2>\/dev\/null\n/);
+});
+
+// ---- BRA-165: DB target match, migration row counters, missing repo name ----
+test("api db target: true only for the local postgres service and aicos_prod; migrate URL checked separately; no names leak", () => {
+  const T = (a, b) => `api_db_target_matches_probe_db=${a}\nmigrate_db_target_matches_probe_db=${b}\n`;
+  const full = (input) => runApiAwkFull(input).split("\n").slice(1).join("\n");
+  const ok = "postgresql://aicos:PW@postgres:5432/aicos_prod?schema=public";
+  assert.equal(full(`DATABASE_URL=${ok}\nMIGRATE_DATABASE_URL=${ok}\n`), T("true", "true"));
+  assert.equal(full(`DATABASE_URL=postgresql://aicos:PW@postgres:5432/other\nMIGRATE_DATABASE_URL=${ok}\n`), T("false", "true"));
+  assert.equal(full(`DATABASE_URL=postgresql://aicos:PW@db.example.com:5432/aicos_prod\nMIGRATE_DATABASE_URL=${ok}\n`), T("false", "true"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:p@ss@postgres:5432/aicos_prod\n"), T("true", "unavailable")); // '@' in password
+  assert.equal(full("DATABASE_URL=postgresql://aicos@aicos-postgres/aicos_prod\n"), T("true", "unavailable"));
+  assert.equal(full("DATABASE_URL=nonsense\n"), T("unavailable", "unavailable"));
+  // Codex P2 (#301): the port is part of the target; omitted means 5432, any other port is a different target
+  assert.equal(full(`DATABASE_URL=postgresql://aicos:PW@postgres:5433/aicos_prod\nMIGRATE_DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod\n`), T("false", "true"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod\nMIGRATE_DATABASE_URL=postgresql://aicos:PW@postgres:6432/aicos_prod\n"), T("true", "false"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:05432/aicos_prod\n"), T("true", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:0/aicos_prod\n"), T("false", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:/aicos_prod\n"), T("unavailable", "unavailable"));
+  // ambiguous shapes are unavailable, never false
+  assert.equal(full("DATABASE_URL=postgresql://aicos:p/w@postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:p?w@postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres.evil.com:5432/aicos_prod\n"), T("false", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres%40evil/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full(""), T("unavailable", "unavailable"));
+  const out = runApiAwkFull("DATABASE_URL=postgresql://aicos:SECRETPW@evilhost:5432/privdb\nMIGRATE_DATABASE_URL=postgresql://x:y@h2/d2\n");
+  for (const bad of ["SECRETPW", "evilhost", "privdb", "h2", "d2"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+test("table counts exclude the Prisma ledger table; its presence is a separate true/false line", () => {
+  const lines = rlsSql();
+  for (const label of ["tables_total=", "tables_owned_by_connection_role=", "tables_rls_enabled=", "tables_rls_forced="]) {
+    const l = lines.find((x) => x.startsWith(`select '${label}`));
+    assert.ok(l, label);
+    assert.match(l, /c\.relname <> '_prisma_migrations'/, `${label} must exclude the ledger`);
+  }
+  assert.ok(lines.some((l) => /^select 'prisma_ledger_present=' \|\| \(count\(\*\) > 0\)::text .*c\.relname = '_prisma_migrations';$/.test(l)));
+  assert.match(runRlsFilter("prisma_ledger_present=true\n", {}), /^prisma_ledger_present=true$/m);
+  assert.match(runRlsFilter("prisma_ledger_present=yes\n", {}), /^prisma_ledger_present=unavailable$/m);
+});
+
+test("migration readout: counter SQL is fixed, runner counts skipped rows instead of dropping them, repo names only from the repo list", () => {
+  const sql = rlsSql().join("\n");
+  for (const l of ["total", "finished", "rolled_back", "unfinished", "distinct_names"]) assert.match(sql, new RegExp(`'migration_rows_${l}=`));
+  const out = runRlsFilter(["migration_rows_total=67", "migration_rows_finished=66", "migration_rows_rolled_back=1", "migration_rows_unfinished=1", "migration_rows_distinct_names=66",
+    `MIG|a_one|${sha("A")}`, "MIG|b_two|NOTHEX", `MIG|bad-name|${sha("Q")}`, `MIG|zzz_db_only|${sha("Z")}`].join("\n") + "\n", { a_one: "A", b_two: "B", c_three: "C" });
+  assert.match(out, /^migration_rows_total=67$/m);
+  assert.match(out, /^migration_rows_rolled_back=1$/m);
+  assert.match(out, /^migration_rows_skipped_bad_name=1$/m);
+  assert.match(out, /^migration_rows_skipped_bad_checksum=1$/m);
+  assert.match(out, /^migration_checksum_match=1$/m);
+  assert.match(out, /^migration_repo_not_applied=2$/m);
+  assert.match(out, /^migration_repo_not_applied_name=b_two$/m);
+  assert.match(out, /^migration_repo_not_applied_name=c_three$/m);
+  assert.doesNotMatch(out, /zzz_db_only|bad-name|NOTHEX/);
+  const all = runRlsFilter(`MIG|a_one|${sha("A")}\nMIG|b_two|${sha("B")}\nMIG|c_three|${sha("C")}\n`, { a_one: "A", b_two: "B", c_three: "C" });
+  assert.match(all, /^migration_repo_not_applied_name=none$/m);
+  assert.match(all, /^migration_repo_not_applied=0$/m);
+  const none = runRlsFilter("migration_rows_total=0\n", { a_one: "A" });
+  assert.match(none, /^migration_repo_not_applied=unavailable$/m);
+  assert.match(none, /^migration_repo_not_applied_name=unavailable$/m);
+});
+
+// ---- BRA-162 backup-health ----
+const backupBlock = () => workflow.match(/<<'REMOTE_BACKUP' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_BACKUP\n/)[1];
+
+test("backup-health is a dispatch option and a validated mode", () => {
+  assert.match(workflow, /- backup-health\n/);
+  assert.match(workflow, /"\$PROBE_MODE" == backup-health( \|\| "\$PROBE_MODE" == [a-z-]+)* \]\]/);
+  assert.match(workflow, /BRA-162\. Is the production backup healthy TODAY/);
+});
+
+test("backup-health remote script is read-only: no write/delete/restart/dump, only fixed-label echoes", () => {
+  const b = backupBlock();
+  assert.doesNotMatch(b, /\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|pg_restore|kill|reboot)\b|docker (restart|stop|start|kill|rm|run|pull|prune|compose)|printenv|\.Config\.Env/);
+  // BRA-166: the aws tool may appear ONLY as the capability probe and ONE read-only listing call.
+  const code = b.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  // split on ; && || | and $( so a second aws command on the same line is counted separately
+  const awsUses = code.split(/;|&&|\|\||\||\$\(|\(/).flatMap((seg) => [...seg.matchAll(/\baws\b[^\n]*/g)].map((x) => x[0]));
+  assert.equal(awsUses.length, 2, awsUses.join(" | "));
+  assert.match(awsUses[0], /^aws >\/dev\/null/); // command -v aws >/dev/null
+  assert.match(awsUses[1], /^aws s3api list-objects-v2 --bucket "\$BACKUP_S3_BUCKET" --prefix "\$\{BACKUP_S3_PREFIX\}aicos_prod_" --query "Contents\[\]\.LastModified" --output text 2>\/dev\/null/);
+  assert.doesNotMatch(b, /\bs3 (cp|mv|rm|sync|mb|rb)\b|s3api (put|delete|copy|create|upload|restore)|--delete|--acl/);
+  assert.doesNotMatch(b, /> *\/backups/);
+  for (const l of b.split("\n").filter((x) => !x.trim().startsWith("num()"))) {
+    for (const m of l.matchAll(/echo "([^"]*)"/g)) assert.match(m[1], /^[a-z0-9_]+=(\$|[a-z_]+$)/, `unsafe echo: ${l.trim()}`);
+  }
+  assert.match(b, /docker exec "\$bk" sh -c '/);
+  assert.match(b, /timeout 60 nice -n 19 \$IO gzip -t/);
+  assert.match(b, /default_transaction_read_only=on -c statement_timeout=5000/);
+  assert.match(b, /begin read only;[\s\S]*pg_database_size[\s\S]*public\.memory_embeddings[\s\S]*commit;/);
+});
+
+// Run the inner container script against a fake /backups, with portable stat/timeout/nice shims.
+let lastAwsCalls = "";
+function runInner({ files = {}, partial = [], env = {}, ageHours = 1, ages = {}, aws = null }) {
+  const m = backupBlock().match(/docker exec "\$bk" sh -c '\n([\s\S]*?)\n\s+' 2>\/dev\/null/);
+  assert.ok(m, "inner script present");
+  const dir = mkdtempSync(join(tmpdir(), "backup-health-"));
+  try {
+    mkdirSync(join(dir, "backups"));
+    mkdirSync(join(dir, "bin"));
+    for (const [n, c] of Object.entries(files)) {
+      writeFileSync(join(dir, "backups", n), c);
+      const t = new Date(Date.now() - (ages[n] ?? ageHours) * 3600 * 1000 - 60000);
+      spawnSync("touch", ["-t", [t.getFullYear(), t.getMonth() + 1, t.getDate(), t.getHours(), t.getMinutes()].map((n, i) => String(n).padStart(i ? 2 : 4, "0")).join(""), join(dir, "backups", n)]);
+    }
+    for (const p of partial) writeFileSync(join(dir, "backups", p), "x");
+    const mac = process.platform === "darwin";
+    writeFileSync(join(dir, "bin/stat"), `#!/bin/sh\ncase "$2" in %s) exec /usr/bin/stat ${mac ? "-f %z" : "-c %s"} "$3";; %Y) exec /usr/bin/stat ${mac ? "-f %m" : "-c %Y"} "$3";; esac\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "bin/timeout"), "#!/bin/sh\nshift\nexec \"$@\"\n", { mode: 0o755 });
+    writeFileSync(join(dir, "bin/nice"), "#!/bin/sh\nshift 2\nexec \"$@\"\n", { mode: 0o755 });
+    // Fake aws (BRA-166): records its arguments, prints canned output, exits with the given code. Absent = no aws tool.
+    if (aws) writeFileSync(join(dir, "bin/aws"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/aws.log"\ncat "${dir}/aws.out"\nexit ${aws.rc ?? 0}\n`, { mode: 0o755 });
+    if (aws) writeFileSync(join(dir, "aws.out"), aws.out ?? "");
+    const script = m[1].replaceAll("/backups", `${dir}/backups`);
+    const r = spawnSync("sh", ["-c", script], { env: { PATH: `${dir}/bin:/usr/bin:/bin`, ...env }, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    try { lastAwsCalls = readFileSync(join(dir, "aws.log"), "utf8").replaceAll(dir, "<dir>"); } catch { lastAwsCalls = ""; }
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const goodGz = () => gzipSync(randomBytes(6000));
+
+test("backup-health inner script: healthy dump is reported with numbers and yes only", () => {
+  const out = runInner({ files: { "aicos_prod_20261201-100000.sql.gz": goodGz() }, ageHours: 3, env: { BACKUP_S3_BUCKET: "", AWS_ACCESS_KEY_ID: "placeholder-not-a-real-id" } });
+  assert.match(out, /^local_dumps=1$/m);
+  assert.match(out, /^partial_files_left=0$/m);
+  assert.match(out, /^newest_dump_age_hours=[234]$/m);
+  assert.match(out, /^newest_dump_non_empty=yes$/m);
+  assert.match(out, /^newest_dump_gzip_valid=yes$/m);
+  assert.match(out, /^offsite_bucket=empty$/m);
+  assert.match(out, /^offsite_key=set$/m);
+  assert.doesNotMatch(out, /placeholder|aicos_prod_|sql\.gz|\//);
+});
+
+test("backup-health inner script: corrupt and header-only dumps are not healthy; leftovers counted; unset env", () => {
+  const out = runInner({ files: { "aicos_prod_20261201-100000.sql.gz": Buffer.from("not gzip".repeat(300)), "aicos_prod_20261130-100000.sql.gz": goodGz() }, partial: ["aicos_prod_20261201-110000.sql.gz.part.123"] });
+  assert.match(out, /^local_dumps=2$/m);
+  assert.match(out, /^partial_files_left=1$/m);
+  assert.match(out, /^newest_dump_non_empty=yes$/m);
+  assert.match(out, /^newest_dump_gzip_valid=no$/m);
+  assert.match(out, /^offsite_bucket=unset$/m);
+  assert.match(out, /^offsite_key=unset$/m);
+  const tiny = runInner({ files: { "aicos_prod_20261201-100000.sql.gz": gzipSync(Buffer.alloc(0)) } });
+  assert.match(tiny, /^newest_dump_non_empty=no$/m);
+});
+
+test("backup-health inner script: no dumps prints only counters", () => {
+  const out = runInner({});
+  assert.match(out, /^local_dumps=0$/m);
+  assert.doesNotMatch(out, /newest_dump_/);
+});
+
+// Run the runner-side filter exactly as shipped, against hostile raw output.
+function runBackupFilter(raw) {
+  const m = workflow.match(/( {12}labels="backup_container_state[\s\S]*?)\n {12}cat "\$probe_out"/);
+  assert.ok(m, "backup-health runner filter present");
+  const dir = mkdtempSync(join(tmpdir(), "backup-filter-"));
+  try {
+    writeFileSync(join(dir, "raw.txt"), raw);
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\nraw_out=raw.txt\nprobe_out=out.txt\n${m[1]}\ncat out.txt`], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+
+test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
+  const raw = [
+    "backup_container_state=running", "local_dumps=7", "newest_dump_age_hours=5", "newest_dump_non_empty=yes",
+    "newest_dump_gzip_valid=yes", "offsite_bucket=some-bucket-name", "offsite_key=set", "log_dump_done=3",
+    "log_dump_failed=0 trailing words", "db_size_mb=1234", "evil_label=whatever", "scheme-like/path.gz", "api_oom_24h=-",
+  ].join("\n");
+  const out = runBackupFilter(raw);
+  const lines = out.split("\n").filter(Boolean);
+  assert.deepEqual(lines.map((l) => l.split("=")[0]), BH_LABELS);
+  assert.match(out, /^offsite_bucket=unavailable$/m);
+  assert.match(out, /^log_dump_failed=unavailable$/m);
+  assert.match(out, /^api_oom_24h=unavailable$/m);
+  assert.match(out, /^db_size_mb=1234$/m);
+  assert.match(runBackupFilter("offsite_last_upload_age_hours=none\n"), /^offsite_last_upload_age_hours=none$/m);
+  assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
+  assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
+  assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  for (const l of lines) assert.match(l, re);
+});
+
+// ---- BRA-166 backup-health additions ----
+const fmtTs = (ms, offsetMin = 0, style = "colon") => {
+  const base = new Date(ms + offsetMin * 60000).toISOString();
+  const sign = offsetMin < 0 ? "-" : "+";
+  const a = Math.abs(offsetMin);
+  const off = `${sign}${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}`;
+  return style === "z" ? base : base.slice(0, 19) + off;
+};
+const H = 3600 * 1000;
+const dumpNames = Array.from({ length: 10 }, (_, i) => `aicos_prod_202611${String(i + 1).padStart(2, "0")}-100000.sql.gz`);
+// name 01 is the oldest name; ages in hours. 04 is old on disk but inside the newest 7.
+const dumpAges = [480, 408, 300, 500, 100, 80, 60, 40, 20, 1];
+
+test("backup-health inner script: oldest dump age and dumps eligible for removal follow the retention rule", () => {
+  const files = Object.fromEntries(dumpNames.map((n) => [n, goodGz()]));
+  const ages = Object.fromEntries(dumpNames.map((n, i) => [n, dumpAges[i]]));
+  // default 7 / 14 days: outside the newest 7 = names 01,02,03; >= 15 full days = 01 (480 h), 02 (408 h) => 2. 03 is 12.5 days. 04 is 500 h but kept.
+  const d = runInner({ files, ages });
+  assert.match(d, /^local_dumps=10$/m);
+  assert.match(d, /^oldest_dump_age_hours=(479|480|481)$/m);
+  assert.match(d, /^dumps_eligible_for_removal=2$/m);
+  // custom settings are honoured exactly as the backup loop reads them: keep 3, 10 days => names 01..04 are beyond 3 and older than 10 days.
+  assert.match(runInner({ files, ages, env: { BACKUP_KEEP_MIN: "3", BACKUP_RETENTION_DAYS: "10" } }), /^dumps_eligible_for_removal=4$/m);
+  // invalid / zero settings fall back to 7 and 14 (never "remove everything")
+  for (const env of [{ BACKUP_KEEP_MIN: "0" }, { BACKUP_KEEP_MIN: "abc", BACKUP_RETENTION_DAYS: "-5" }, { BACKUP_KEEP_MIN: "$(id)", BACKUP_RETENTION_DAYS: "1; touch x" }]) {
+    assert.match(runInner({ files, ages, env }), /^dumps_eligible_for_removal=2$/m, JSON.stringify(env));
+  }
+  // fewer dumps than KEEP: nothing eligible; hostile file name (space, quote) never breaks the count nor reaches the output
+  const few = runInner({ files: { "aicos_prod_20261101-100000.sql.gz": goodGz(), "aicos_prod_20261102 evil';x.sql.gz": goodGz() }, ageHours: 900 });
+  assert.match(few, /^dumps_eligible_for_removal=0$/m);
+  assert.match(few, /^oldest_dump_age_hours=(89[89]|90[01])$/m);
+  assert.doesNotMatch(few, /evil|aicos_prod_|;/);
+  assert.doesNotMatch(runInner({}), /oldest_dump_age_hours|dumps_eligible_for_removal/);
+});
+
+test("backup-health inner script: offsite_prefix is only set|unset and offsite_region is printed only when region-shaped", () => {
+  const out = runInner({ env: { BACKUP_S3_PREFIX: "secret-team/path/", AWS_DEFAULT_REGION: "eu-central-1" } });
+  assert.match(out, /^offsite_prefix=set$/m);
+  assert.match(out, /^offsite_region=eu-central-1$/m);
+  assert.doesNotMatch(out, /secret-team|path/);
+  assert.match(runInner({ env: { BACKUP_S3_PREFIX: "" } }), /^offsite_prefix=unset$/m);
+  assert.match(runInner({}), /^offsite_prefix=unset$/m);
+  assert.match(runInner({}), /^offsite_region=unset$/m);
+  assert.match(runInner({ env: { AWS_DEFAULT_REGION: "" } }), /^offsite_region=unset$/m);
+  assert.match(runInner({ env: { AWS_DEFAULT_REGION: "us-gov-west-1" } }), /^offsite_region=us-gov-west-1$/m);
+  const hostile = ["EU-CENTRAL-1", "eu-central-1; rm -rf /", "eu-central-1\nbucket_name=leaked", "my-minio-region", "eu_central_1", "eu-central-1 ", "https://s3.example.com", "eu-central-12", "x".repeat(300), "$(id)", "eu-central-1\n", "..", "a-1"];
+  for (const region of hostile) {
+    const o = runInner({ env: { AWS_DEFAULT_REGION: region } });
+    assert.match(o, /^offsite_region=other$/m, JSON.stringify(region));
+    assert.doesNotMatch(o, /leaked|minio|example|rm -rf|xxxx|EU-CENTRAL/);
+    assert.equal(o.split("\n").filter((l) => l.startsWith("offsite_region=")).length, 1);
+  }
+});
+
+test("backup-health inner script: remote object count and newest age come from ONE read-only listing, only numbers printed", () => {
+  const now = Date.now();
+  const env = { BACKUP_S3_BUCKET: "my-private-bucket-name", AWS_ACCESS_KEY_ID: "placeholder-not-a-real-id", BACKUP_S3_PREFIX: "aicos-prod/" };
+  // timestamps in several offset styles; the newest is 5 h ago (written with +02:00). Garbage and hostile tokens are ignored.
+  const outTxt = [fmtTs(now - 30 * H), fmtTs(now - 5 * H, 120), fmtTs(now - 9 * H, -300), fmtTs(now - 12 * H, 0, "z"), "s3://my-private-bucket-name/aicos-prod/aicos_prod_x.sql.gz", "AccessDenied", "2026-13-45T25:61:61+00:00", "1970-01-01T00:00:00+00:00"].join("\t") + "\n" + fmtTs(now - 40 * H) + "\n";
+  const o = runInner({ env, aws: { out: outTxt } });
+  assert.match(o, /^offsite_remote_objects=5$/m);
+  assert.match(o, /^offsite_remote_newest_age_hours=[456]$/m);
+  assert.doesNotMatch(o, /my-private-bucket-name|aicos-prod|s3:|AccessDenied/);
+  assert.equal(lastAwsCalls.trim(), "s3api list-objects-v2 --bucket my-private-bucket-name --prefix aicos-prod/aicos_prod_ --query Contents[].LastModified --output text");
+  // date arithmetic across a leap day and in January/February (days-from-civil edge cases)
+  for (const iso of ["2024-02-29T23:59:59+00:00", "2023-01-01T00:00:00Z", "2022-03-01T00:00:00+00:00", "2000-01-31T10:00:00-05:00", "2024-06-30T10:00:00.123456+02:00", "2024-06-30T10:00:00.5Z"]) {
+    const m = iso.match(/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|([+-])(\d\d):(\d\d))$/);
+    let epoch = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+    if (m[8]) epoch -= (m[8] === "-" ? -1 : 1) * (+m[9] * 3600 + +m[10] * 60) * 1000;
+    const expected = Math.floor((Date.now() - epoch) / H);
+    const got = Number(runInner({ env, aws: { out: iso + "\n" } }).match(/^offsite_remote_newest_age_hours=(-?\d+)$/m)?.[1]);
+    assert.ok(Math.abs(got - expected) <= 1, `${iso}: got ${got}, expected ${expected}`);
+  }
+  // listing denied / failed => unavailable (never a guess); empty bucket => 0 and none
+  const denied = runInner({ env, aws: { out: "AccessDenied: User is not authorized to perform s3:ListBucket on my-private-bucket-name\n", rc: 255 } });
+  assert.match(denied, /^offsite_remote_objects=unavailable$/m);
+  assert.match(denied, /^offsite_remote_newest_age_hours=unavailable$/m);
+  assert.doesNotMatch(denied, /my-private|AccessDenied|ListBucket/);
+  const none = runInner({ env, aws: { out: "None\n" } });
+  assert.match(none, /^offsite_remote_objects=0$/m);
+  assert.match(none, /^offsite_remote_newest_age_hours=none$/m);
+  // rc 0 but garbage or empty output is NOT "zero objects": unavailable
+  for (const garbage of ["<html>proxy error</html>\n", "", "none\n", "0\n"]) {
+    const junk = runInner({ env, aws: { out: garbage } });
+    assert.match(junk, /^offsite_remote_objects=unavailable$/m, JSON.stringify(garbage));
+    assert.match(junk, /^offsite_remote_newest_age_hours=unavailable$/m);
+  }
+  // no aws tool in the container => unavailable
+  const noTool = runInner({ env });
+  assert.match(noTool, /^offsite_remote_objects=unavailable$/m);
+  assert.match(noTool, /^offsite_remote_newest_age_hours=unavailable$/m);
+  // bucket empty / key empty => unset and aws is not even called
+  const noBucket = runInner({ env: { ...env, BACKUP_S3_BUCKET: "" }, aws: { out: fmtTs(now) } });
+  assert.match(noBucket, /^offsite_remote_objects=unset$/m);
+  assert.match(noBucket, /^offsite_remote_newest_age_hours=unset$/m);
+  assert.equal(lastAwsCalls, "");
+  const noKey = runInner({ env: { ...env, AWS_ACCESS_KEY_ID: "" }, aws: { out: fmtTs(now) } });
+  assert.match(noKey, /^offsite_remote_objects=unset$/m);
+  assert.equal(lastAwsCalls, "");
+});
+
+test("backup-health filter: BRA-166 labels accept only their fixed words and never echo hostile values", () => {
+  const ok = runBackupFilter(["offsite_prefix=set", "offsite_region=eu-central-1", "offsite_remote_objects=12", "offsite_remote_newest_age_hours=3", "oldest_dump_age_hours=400", "dumps_eligible_for_removal=2"].join("\n") + "\n");
+  for (const l of ["offsite_prefix=set", "offsite_region=eu-central-1", "offsite_remote_objects=12", "offsite_remote_newest_age_hours=3", "oldest_dump_age_hours=400", "dumps_eligible_for_removal=2"]) assert.match(ok, new RegExp(`^${l}$`, "m"));
+  for (const l of ["offsite_region=other", "offsite_region=unset", "offsite_remote_objects=unset", "offsite_remote_newest_age_hours=none", "offsite_remote_newest_age_hours=unset", "offsite_prefix=unset"]) assert.match(runBackupFilter(l + "\n"), new RegExp(`^${l}$`, "m"), l);
+  const bad = runBackupFilter(["offsite_prefix=aicos-prod/", "offsite_region=eu-central-1; echo hi", "offsite_remote_objects=12abc", "offsite_remote_newest_age_hours=s3://x", "oldest_dump_age_hours=many", "dumps_eligible_for_removal=1 2"].join("\n") + "\n");
+  for (const l of ["offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal"]) assert.match(bad, new RegExp(`^${l}=unavailable$`, "m"), l);
+  assert.doesNotMatch(bad, /aicos-prod|echo|12abc|s3:|many/);
+  // a multi-line region value in the raw log cannot smuggle a second label or an unknown line
+  const inj = runBackupFilter("offsite_region=EU\nbucket_name=leaked\nsome/path.gz\n");
+  assert.match(inj, /^offsite_region=unavailable$/m);
+  assert.doesNotMatch(inj, /leaked|path/);
+  assert.equal(inj.split("\n").filter((l) => l.startsWith("offsite_region=")).length, 1);
+});
+
+test("backup-health heredoc terminators sit at column 0 after YAML dedent", () => {
+  const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  assert.match(dedented, /^REMOTE_BACKUP$/m);
+  assert.match(dedented, /^SQLB$/m);
+});
+
+// ---- BRA-007 (i): *_nonempty flags, never a row count ----
+test("backup-health SQL: tenants/users/runs/approvals are existence checks inside the read-only block, no counts", () => {
+  const sql = workflow.match(/<<'SQLB'\n([\s\S]*?)\n\s+SQLB\n/)[1].split("\n").map((l) => l.trim()).filter(Boolean);
+  assert.equal(sql[0], "begin read only;");
+  assert.equal(sql.at(-1), "commit;");
+  for (const t of ["tenants", "users", "runs", "approvals"]) {
+    const l = sql.filter((x) => x.startsWith(`select '${t}_nonempty='`));
+    assert.equal(l.length, 1, t);
+    assert.equal(l[0], `select '${t}_nonempty=' || case when exists (select 1 from public.${t}) then 'yes' else 'no' end;`);
+    assert.doesNotMatch(sql.filter((x) => new RegExp(`public\\.${t}\\b`).test(x)).join("\n"), /count|sum\(|array_agg|string_agg|limit/i);
+  }
+  assert.doesNotMatch(sql.join("\n"), /\b(insert|update|delete|truncate|drop|alter|create|grant|revoke|copy|set |vacuum|analyze)\b/i);
+});
+
+test("backup-health filter: *_nonempty passes only yes|no; counts and hostile values become unavailable", () => {
+  const L = ["tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty"];
+  const ok = runBackupFilter("tenants_nonempty=yes\nusers_nonempty=no\nruns_nonempty=yes\napprovals_nonempty=no\n");
+  assert.match(ok, /^tenants_nonempty=yes$/m);
+  assert.match(ok, /^users_nonempty=no$/m);
+  const bad = runBackupFilter(["tenants_nonempty=12", "users_nonempty=1", "runs_nonempty=true", "approvals_nonempty=yes please", "tenants_nonempty=42"].join("\n") + "\n");
+  for (const l of L) assert.match(bad, new RegExp(`^${l}=unavailable$`, "m"), l);
+  assert.doesNotMatch(bad, /=(12|1|42|true)$|please/m);
+  // a count smuggled in first position never reaches the log, even if a valid line follows later
+  const mixed = runBackupFilter("tenants_nonempty=7\ntenants_nonempty=yes\n");
+  assert.equal(mixed.split("\n").filter((l) => l.startsWith("tenants_nonempty=")).length, 1);
+  assert.match(mixed, /^tenants_nonempty=yes$/m);
+  assert.doesNotMatch(mixed, /=7$/m);
+  assert.deepEqual(runBackupFilter("").split("\n").filter((l) => /_nonempty=/.test(l)), L.map((l) => `${l}=unavailable`));
+});
+
+// ---- BRA-183 mem-peaks ----
+const memBlock = () => workflow.match(/<<'REMOTE_MEMPEAKS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_MEMPEAKS\n/)[1];
+const MIB = 1048576;
+const ROLES = ["postgres", "api", "redis", "ui", "backup"];
+const hexId = (c) => c.repeat(64);
+
+test("mem-peaks is a dispatch option, a validated mode, and its heredoc terminator sits at column 0", () => {
+  assert.match(workflow, /- mem-peaks\n/);
+  assert.match(workflow, /"\$PROBE_MODE" == mem-peaks( \|\| "\$PROBE_MODE" == [a-z-]+)* \]\]/);
+  assert.match(workflow, /elif \[\[ "\$PROBE_MODE" == mem-peaks \]\]; then/);
+  const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  assert.match(dedented, /^REMOTE_MEMPEAKS$/m);
+});
+
+test("mem-peaks remote script: fixed read-only command list; no exec, stats, writes, or event counters", () => {
+  const b = memBlock();
+  const code = b.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  // every docker call is one of three fixed shapes
+  const dockerCalls = [...code.matchAll(/docker [^\n)]*/g)].map((x) => x[0].trim());
+  assert.ok(dockerCalls.length >= 2);
+  // anchored: nothing may follow the fixed arguments except the stderr discard (a pipe to grep is cut off first)
+  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names"|system df --format '\{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}'|info --format '\{\{\.DockerRootDir\}\}'|images -f dangling=true -q)( 2>\/dev\/null)?$/, c);
+  assert.doesNotMatch(code, /docker (exec|stats|events|image\b|rmi|builder|buildx|network|volume|container|system prune|run|rm|stop|start|restart|kill|pull|prune|compose|cp|update)|\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|kill|reboot|ssh|curl|wget|nc)\b|printenv|\.Config\.Env|_starts_24h|api_starts/);
+  // no output redirection except to /dev/null
+  assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll(">/dev/null", ""), />/);
+  // sudo is only ever used for docker
+  for (const m of code.matchAll(/sudo -n (\S+)/g)) assert.equal(m[1], "docker");
+});
+
+// Run the remote script against a fake docker, fake cgroup tree, fake /proc and fake free.
+const DISK_DEFAULT = { sdf: "Images|12|3.456GB\nContainers|5|120MB\nLocal Volumes|3|2.1GB\nBuild Cache|0|0B\n", sdfRc: 0, info: "/var/lib/docker\n", dangling: "sha256aaaa\nsha256bbbb\n", danglingRc: 0, rootDev: "64769", dockerDev: "64769", freeRoot: 5000, freeDocker: 5000 };
+function runMem({ containers = {}, cgroups = {}, psi = null, vmstat = null, controllers = true, disk = {}, free ="              total        used        free      shared  buff/cache   available\nMem:           1910        1100         100          10         700         790\nSwap:          4095         300        3795\n" }) {
+  const dir = mkdtempSync(join(tmpdir(), "mem-peaks-"));
+  try {
+    const bin = join(dir, "bin"), cg = join(dir, "cg"), fx = join(dir, "fx");
+    for (const d of [bin, cg, fx, join(fx, "id"), join(fx, "started")]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(fx, "names"), Object.values(containers).map((c) => c.name).join("\n") + (Object.keys(containers).length ? "\n" : ""));
+    for (const c of Object.values(containers)) {
+      writeFileSync(join(fx, "id", encodeURIComponent(c.name)), c.id ?? "");
+      writeFileSync(join(fx, "started", encodeURIComponent(c.name)), c.started ?? "");
+    }
+    for (const [rel, files] of Object.entries(cgroups)) {
+      mkdirSync(join(cg, rel), { recursive: true });
+      for (const [f, content] of Object.entries(files)) writeFileSync(join(cg, rel, f), content);
+    }
+    if (controllers) writeFileSync(join(cg, "cgroup.controllers"), "cpuset cpu io memory pids\n");
+    if (psi !== null) writeFileSync(join(dir, "psi"), psi);
+    if (vmstat !== null) writeFileSync(join(dir, "vmstat"), vmstat);
+    const sh = (n, body) => writeFileSync(join(bin, n), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    sh("sudo", 'if [ "$1" = -n ]; then shift; fi\nexec "$@"');
+    sh("docker", `echo "$*" >> "${dir}/docker.log"
+enc() { printf %s "$1" | "${process.execPath}" -e "process.stdin.on('data',d=>process.stdout.write(encodeURIComponent(d.toString())))"; }
+if [ "$1" = ps ] && [ "$2" = -a ] && [ "$3" = --format ] && [ "$4" = '{{.Names}}' ]; then cat "${fx}/names"
+elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.Id}}' ]; then cat "${fx}/id/$(enc "$4")"
+elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.State.StartedAt}}' ]; then cat "${fx}/started/$(enc "$4")"
+elif [ "$1" = system ] && [ "$2" = df ] && [ "$3" = --format ] && [ "$4" = '{{.Type}}|{{.TotalCount}}|{{.Size}}' ]; then cat "${fx}/sdf"; exit $(cat "${fx}/sdf.rc")
+elif [ "$1" = info ] && [ "$2" = --format ] && [ "$3" = '{{.DockerRootDir}}' ]; then cat "${fx}/info"
+elif [ "$1" = images ] && [ "$2" = -f ] && [ "$3" = dangling=true ] && [ "$4" = -q ]; then cat "${fx}/dangling"; exit $(cat "${fx}/dangling.rc")
+else exit 1; fi`);
+    const dk = { ...DISK_DEFAULT, ...disk };
+    writeFileSync(join(fx, "sdf"), dk.sdf); writeFileSync(join(fx, "sdf.rc"), String(dk.sdfRc));
+    writeFileSync(join(fx, "info"), dk.info);
+    writeFileSync(join(fx, "dangling"), dk.dangling); writeFileSync(join(fx, "dangling.rc"), String(dk.danglingRc));
+    // stat -c %d PATH and df -Pm PATH: "/" is the root fs, any other path is the docker root
+    sh("stat", `if [ "$1" = -c ] && [ "$2" = %d ]; then v="${dk.dockerDev ?? ""}"; if [ "$3" = / ]; then v="${dk.rootDev ?? ""}"; fi; if [ -z "$v" ]; then exit 1; fi; echo "$v"; else exit 1; fi`);
+    sh("df", `if [ "$1" = -Pm ]; then v="${dk.freeDocker ?? ""}"; if [ "$2" = / ]; then v="${dk.freeRoot ?? ""}"; fi; if [ -z "$v" ]; then exit 1; fi; echo "Filesystem 1M-blocks Used Available Capacity Mounted on"; echo "/dev/x 99999 1 $v 5% /mnt"; else exit 1; fi`);
+    sh("free", `printf '%s' '${free.replaceAll("'", "")}'`);
+    sh("date", `if [ "$1" = -d ]; then "${process.execPath}" -e "const t=Date.parse(process.argv[1]); if(Number.isNaN(t)) process.exit(1); console.log(Math.floor(t/1000))" "$2"; else exec /bin/date "$@"; fi`);
+    const script = memBlock().replaceAll("/sys/fs/cgroup", cg).replaceAll("/proc/pressure/memory", join(dir, "psi")).replaceAll("/proc/vmstat", join(dir, "vmstat"));
+    const r = spawnSync("bash", ["-c", script], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return { out: r.stdout, dir, log: existsSync(join(dir, "docker.log")) ? readFileSync(join(dir, "docker.log"), "utf8") : "", touched: existsSync(join(dir, "x")) || existsSync(join(dir, "pwned")) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const healthyFixture = (startedMs = Date.now() - 5 * 3600 * 1000 - 120000) => {
+  const containers = {}, cgroups = {};
+  const names = { postgres: "aicos-postgres-1", api: "aicos-api-1", redis: "aicos-redis-1", ui: "aicos-ui-1", backup: "aicos-postgres-backup-1" };
+  ROLES.forEach((role, i) => {
+    const id = hexId("0123456789abcdef"[i + 1]);
+    containers[role] = { name: names[role], id, started: new Date(startedMs).toISOString().replace("Z", "123456Z") };
+    cgroups[`system.slice/docker-${id}.scope`] = {
+      "memory.current": String((100 + i) * MIB), "memory.peak": String((800 + i) * MIB), "memory.max": role === "ui" ? "max" : String(1024 * MIB),
+      "memory.events": `low 0\nhigh 0\nmax 3\noom ${i}\noom_kill ${i}\n`, "memory.swap.current": String((5 + i) * MIB),
+    };
+  });
+  return { containers, cgroups };
+};
+const MEM_LINE = /^(cgroup_mode=(v2|other)|root_and_docker_root_same_fs=(true|false|unavailable)|[a-z_0-9]+=([0-9]+|[0-9]+\.[0-9]+|unavailable))$/;
+
+test("mem-peaks remote script: healthy host prints per-role numbers under fixed role labels and nothing else", () => {
+  const { containers, cgroups } = healthyFixture();
+  const r = runMem({ containers, cgroups, psi: "some avg10=0.10 avg60=1.25 avg300=0.50 total=99\nfull avg10=0.00 avg60=0.05 avg300=0.00 total=1\n", vmstat: "nr_free_pages 1\noom_kill 7\npgfault 3\n" });
+  assert.match(r.out, /^cgroup_mode=v2$/m);
+  ROLES.forEach((role, i) => {
+    assert.match(r.out, new RegExp(`^${role}_mem_current_mib=${100 + i}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_mem_peak_mib=${800 + i}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_mem_limit_mib=${role === "ui" ? 0 : 1024}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_oom_kill_count=${i}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_swap_current_mib=${5 + i}$`, "m"));
+    assert.match(r.out, new RegExp(`^${role}_started_hours_ago=[45]$`, "m"));
+  });
+  assert.match(r.out, /^host_mem_available_mib=790$/m);
+  assert.match(r.out, /^host_swap_used_mib=300$/m);
+  assert.match(r.out, /^host_psi_mem_some_avg60=1\.25$/m);
+  assert.match(r.out, /^host_psi_mem_full_avg60=0\.05$/m);
+  assert.match(r.out, /^host_oom_kill_since_boot=7$/m);
+  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
+  assert.doesNotMatch(r.out.split("\n").map((l) => l.split("=")[1]).join("\n"), /aicos|docker|scope|cg\/|0{20}|1{20}/);
+  // "postgres" must not capture the backup container and vice versa; only the fixed commands ran
+  for (const l of r.log.split("\n").filter(Boolean)) assert.match(l, /^(system df --format \{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}|info --format \{\{\.DockerRootDir\}\}|images -f dangling=true -q|ps -a --format \{\{\.Names\}\}|inspect -f \{\{\.(Id|State\.StartedAt)\}\} aicos-[a-z-]+-1)$/, l);
+});
+
+test("mem-peaks remote script: old kernel (no memory.peak), missing files, ambiguous or absent containers are not guessed", () => {
+  const { containers, cgroups } = healthyFixture();
+  for (const k of Object.keys(cgroups)) delete cgroups[k]["memory.peak"];
+  delete cgroups[`system.slice/docker-${containers.api.id}.scope`]["memory.events"];
+  containers.redis = { name: "aicos-redis-1\nother-redis-2", id: hexId("a") }; // two matches => ambiguous
+  delete containers.ui; // absent
+  const r = runMem({ containers, cgroups, controllers: false });
+  assert.match(r.out, /^cgroup_mode=other$/m);
+  assert.doesNotMatch(r.out, /_mem_peak_mib=\d/);
+  assert.match(r.out, /^postgres_mem_current_mib=100$/m);
+  assert.match(r.out, /^api_oom_kill_count=unavailable$/m);
+  assert.doesNotMatch(r.out, /^redis_|^ui_/m); // nothing printed; the runner filter reports unavailable
+  assert.match(r.out, /^host_psi_mem_some_avg60=unavailable$/m);
+  assert.match(r.out, /^host_oom_kill_since_boot=unavailable$/m);
+});
+
+test("mem-peaks remote script: hostile container names, ids, cgroup files and start times never leak or execute", () => {
+  // matching container names but hostile ids (short, traversal, non-hex, upper-case, empty) and start times
+  const evilId = [hexId("a").slice(1), "../../../etc", hexId("g"), hexId("A"), ""];
+  const containers = {};
+  ROLES.forEach((role, i) => { containers[role] = { name: `aicos-${role}-1`, id: evilId[i], started: "2026-12-01T10:00:00Z; touch pwned" }; });
+  // plus container names that look like commands: they match no role and must be ignored
+  ["$(touch x)", "aicos-api-1; touch pwned", "`touch x`", "aicos-ui-1 evil"].forEach((n, i) => { containers[`x${i}`] = { name: n, id: hexId("c"), started: "" }; });
+  const junkCg = { "memory.current": "12abc", "memory.peak": "-5", "memory.max": "9".repeat(40), "memory.events": "oom_kill $(touch x)\n", "memory.swap.current": "max" };
+  const cgroups = { [`system.slice/docker-${hexId("b")}.scope`]: junkCg, [`docker/${hexId("0")}`]: junkCg };
+  const r = runMem({ containers, cgroups, psi: "some avg60=abc;touch x\nfull avg60=1.2.3\n", vmstat: "oom_kill 99999999999999999999\n" });
+  assert.equal(r.touched, false);
+  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
+  assert.doesNotMatch(r.out, /touch|pwned|evil|etc|\$\(|`/);
+  assert.match(r.out, /^host_psi_mem_some_avg60=unavailable$/m);
+  assert.match(r.out, /^host_psi_mem_full_avg60=unavailable$/m);
+  assert.match(r.out, /^host_oom_kill_since_boot=unavailable$/m);
+  // junk numbers in a real cgroup are unavailable, never a partial number
+  const good = healthyFixture();
+  good.cgroups[`system.slice/docker-${good.containers.postgres.id}.scope`] = junkCg;
+  good.containers.postgres.started = "not a time";
+  const g = runMem({ containers: good.containers, cgroups: good.cgroups });
+  for (const f of ["postgres_mem_current_mib", "postgres_mem_peak_mib", "postgres_mem_limit_mib", "postgres_oom_kill_count", "postgres_swap_current_mib", "postgres_started_hours_ago"]) assert.match(g.out, new RegExp(`^${f}=unavailable$`, "m"), f);
+});
+
+test("mem-peaks remote script: leading zeros are decimal and a multi-line start time is refused", () => {
+  const f = healthyFixture();
+  const id = f.containers.postgres.id;
+  f.cgroups[`system.slice/docker-${id}.scope`]["memory.current"] = "00000008" + "0".repeat(0) + String(9 * MIB).slice(1); // would be octal-invalid (08...) without 10#
+  f.cgroups[`system.slice/docker-${id}.scope`]["memory.peak"] = "0" + String(300 * MIB);
+  f.containers.postgres.started = `${new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 19)}Z\nsecond line`;
+  const r = runMem(f);
+  assert.match(r.out, /^postgres_mem_peak_mib=300$/m);
+  assert.match(r.out, /^postgres_mem_current_mib=\d+$/m);
+  assert.match(r.out, /^postgres_started_hours_ago=unavailable$/m);
+});
+
+// ---- BRA-208: image and disk numbers (read-only; no names, tags, digests, paths) ----
+test("mem-peaks disk fields: healthy host prints image count and sizes, same-fs flag and free space as plain numbers", () => {
+  const { containers, cgroups } = healthyFixture();
+  const r = runMem({ containers, cgroups });
+  assert.match(r.out, /^images_count=12$/m);
+  assert.match(r.out, /^images_total_mb=3456$/m);
+  assert.match(r.out, /^build_cache_mb=0$/m);
+  assert.match(r.out, /^dangling_images_count=2$/m);
+  assert.match(r.out, /^root_and_docker_root_same_fs=true$/m);
+  assert.match(r.out, /^free_root_mb=5000$/m);
+  assert.match(r.out, /^free_docker_root_mb=5000$/m);
+  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
+  assert.doesNotMatch(r.out.split("\n").map((l) => l.split("=")[1]).join("\n"), /sha256|var\/lib|docker/);
+  // a separate docker data disk
+  const sep = runMem({ containers, cgroups, disk: { dockerDev: "64800", freeDocker: 1200 } });
+  assert.match(sep.out, /^root_and_docker_root_same_fs=false$/m);
+  assert.match(sep.out, /^free_docker_root_mb=1200$/m);
+  // docker sizes: kB / MB / GB / TB and plain B, decimal, truncated
+  const units = (s) => Number(runMem({ containers, cgroups, disk: { sdf: s } }).out.match(/^images_total_mb=(\w+)$/m)[1]);
+  assert.equal(units("Images|1|512kB\nBuild Cache|0|0B\n"), 0);
+  assert.equal(units("Images|1|250MB\nBuild Cache|0|0B\n"), 250);
+  assert.equal(units("Images|1|1.5GB\nBuild Cache|0|0B\n"), 1500);
+  assert.equal(units("Images|1|2TB\nBuild Cache|0|0B\n"), 2000000);
+  assert.match(runMem({ containers, cgroups, disk: { sdf: "Images|1|1GB\nBuild Cache|3|7.25GB\n" } }).out, /^build_cache_mb=7250$/m);
+});
+
+test("mem-peaks disk fields: failures and hostile docker output give unavailable, never a guess or a leak", () => {
+  const { containers, cgroups } = healthyFixture();
+  // docker system df fails / prints nothing
+  const none = runMem({ containers, cgroups, disk: { sdf: "", sdfRc: 1 } }).out;
+  for (const f of ["images_count", "images_total_mb", "build_cache_mb"]) assert.match(none, new RegExp(`^${f}=unavailable$`, "m"), f);
+  // hostile lines: image names, digests, shell text, huge or malformed numbers, a second Images row
+  const hostile = runMem({ containers, cgroups, disk: { sdf: "Images|12abc|3GB; touch pwned\nImages|9|1GB\nBuild Cache|x|$(touch x)\nregistry.example.com/secret/app:tag@sha256:deadbeef|1|1MB\n" } });
+  assert.equal(hostile.touched, false);
+  assert.match(hostile.out, /^images_count=unavailable$/m);
+  assert.match(hostile.out, /^images_total_mb=unavailable$/m);
+  assert.match(hostile.out, /^build_cache_mb=unavailable$/m);
+  assert.doesNotMatch(hostile.out, /example|secret|deadbeef|touch|pwned/);
+  assert.match(runMem({ containers, cgroups, disk: { sdf: `Images|${"9".repeat(30)}|1MB\nBuild Cache|0|1e9MB\n` } }).out, /^images_count=unavailable$/m);
+  // an absurdly long size is refused (reviewer note), and the docker root is stat-ed through a symlink ("/.")
+  assert.match(runMem({ containers, cgroups, disk: { sdf: `Images|3|${"9".repeat(25)}MB\nBuild Cache|0|0B\n` } }).out, /^images_total_mb=unavailable$/m);
+  assert.match(workflow, /stat -c %d "\$droot\/\."/);
+  // dangling: docker failure is unavailable, not 0
+  assert.match(runMem({ containers, cgroups, disk: { dangling: "", danglingRc: 1 } }).out, /^dangling_images_count=unavailable$/m);
+  assert.match(runMem({ containers, cgroups, disk: { dangling: "", danglingRc: 0 } }).out, /^dangling_images_count=0$/m);
+  // docker root path: unreadable or hostile => the same-fs and free numbers are unavailable, and the path never prints
+  for (const info of ["", "relative/path\n", "/var/lib/docker; touch pwned\n", "/var/lib/docker\n/etc\n", `/${"a".repeat(300)}\n`, "/var/lib/$(touch x)\n"]) {
+    const o = runMem({ containers, cgroups, disk: { info } });
+    assert.equal(o.touched, false, JSON.stringify(info));
+    assert.match(o.out, /^root_and_docker_root_same_fs=unavailable$/m, JSON.stringify(info));
+    assert.match(o.out, /^free_docker_root_mb=unavailable$/m, JSON.stringify(info));
+    assert.match(o.out, /^free_root_mb=5000$/m);
+    assert.doesNotMatch(o.out, /var|lib|etc|touch|relative/);
+  }
+  // stat / df unavailable
+  const nostat = runMem({ containers, cgroups, disk: { rootDev: "", dockerDev: "" } }).out;
+  assert.match(nostat, /^root_and_docker_root_same_fs=unavailable$/m);
+  const nodf = runMem({ containers, cgroups, disk: { freeRoot: "", freeDocker: "" } }).out;
+  assert.match(nodf, /^free_root_mb=unavailable$/m);
+  assert.match(nodf, /^free_docker_root_mb=unavailable$/m);
+  // junk device ids are not compared
+  assert.match(runMem({ containers, cgroups, disk: { rootDev: "12abc", dockerDev: "12abc" } }).out, /^root_and_docker_root_same_fs=unavailable$/m);
+});
+
+// The runner-side filter, exactly as shipped, against hostile raw output.
+function runMemFilter(raw) {
+  const m = workflow.match(/( {12}labels="cgroup_mode"[\s\S]*?)\n {12}cat "\$probe_out"/);
+  assert.ok(m, "mem-peaks runner filter present");
+  const dir = mkdtempSync(join(tmpdir(), "mem-filter-"));
+  try {
+    writeFileSync(join(dir, "raw.txt"), raw);
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\nraw_out=raw.txt\nprobe_out=out.txt\n${m[1]}\ncat out.txt`], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const MEM_LABELS = ["cgroup_mode", ...ROLES.flatMap((r) => ["mem_current_mib", "mem_peak_mib", "mem_limit_mib", "oom_kill_count", "swap_current_mib", "started_hours_ago"].map((s) => `${r}_${s}`)), "host_mem_available_mib", "host_swap_used_mib", "host_psi_mem_some_avg60", "host_psi_mem_full_avg60", "host_oom_kill_since_boot", "images_count", "images_total_mb", "dangling_images_count", "build_cache_mb", "root_and_docker_root_same_fs", "free_root_mb", "free_docker_root_mb"];
+
+test("mem-peaks filter: always the fixed labels in order; unknown or malformed lines become unavailable", () => {
+  const { containers, cgroups } = healthyFixture();
+  const raw = runMem({ containers, cgroups, psi: "some avg60=0.50\nfull avg60=0.00\n", vmstat: "oom_kill 0\n" }).out;
+  const out = runMemFilter(raw + "evil_label=1\naicos-api-1=5\napi_mem_peak_mib=12 MiB\npostgres_oom_kill_count=3; ls\nhost_psi_mem_some_avg60=high\ncgroup_mode=v1\nui_mem_limit_mib=/sys/fs/cgroup/x\n");
+  const lines = out.split("\n").filter(Boolean);
+  assert.deepEqual(lines.map((l) => l.split("=")[0]), MEM_LABELS);
+  for (const l of lines) assert.match(l, MEM_LINE, l);
+  assert.match(out, /^api_mem_peak_mib=801$/m); // first well-formed line wins over a later malformed one
+  assert.match(out, /^postgres_oom_kill_count=0$/m);
+  assert.match(out, /^host_psi_mem_some_avg60=0\.50$/m);
+  assert.match(out, /^cgroup_mode=v2$/m);
+  assert.match(out, /^ui_mem_limit_mib=0$/m);
+  assert.doesNotMatch(out, /evil|aicos|12 MiB|; ls|sys\/fs/);
+  // all-missing raw output still yields every label, all unavailable
+  const empty = runMemFilter("").split("\n").filter(Boolean);
+  assert.deepEqual(empty.map((l) => l.split("=")[0]), MEM_LABELS);
+  assert.ok(empty.every((l) => l.endsWith("=unavailable")));
+  // injected value shapes are refused
+  const inj = runMemFilter("cgroup_mode=v2\nredis_mem_current_mib=5\nredis_mem_current_mib=6;id\nhost_mem_available_mib=\nhost_mem_available_mib=1e3\n");
+  assert.match(inj, /^redis_mem_current_mib=5$/m);
+  assert.match(inj, /^host_mem_available_mib=unavailable$/m);
 });

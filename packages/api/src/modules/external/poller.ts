@@ -209,7 +209,7 @@ async function tickImpl(epoch: number): Promise<void> {
       if (!c.lastPolledAt || now - c.lastPolledAt.getTime() >= c.pollIntervalSec * 1000) {
         polled++;
         await pollConnection(c).catch((err) =>
-          logger.warn({ connectionId: c.id, err: (err as Error).message }, "pollConnection threw (isolated)"),
+          logger.warn({ connectionId: c.id, err }, "pollConnection threw (isolated)"),
         );
       }
       if (scanned >= MAX_SCAN_PER_TICK || polled >= MAX_POLLS_PER_TICK) return;
@@ -225,7 +225,7 @@ async function tickImpl(epoch: number): Promise<void> {
 export function initExternalPoller(): void {
   if (timer) return;
   timer = setInterval(() => {
-    tick().catch((err) => logger.error({ err: (err as Error).message }, "External poller tick failed"));
+    tick().catch((err) => logger.error({ err }, "External poller tick failed"));
   }, 30_000);
   logger.info("External automation poller initialized (30s tick)");
 }
