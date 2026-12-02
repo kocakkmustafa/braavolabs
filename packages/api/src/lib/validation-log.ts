@@ -15,23 +15,28 @@ export interface ZodIssueLike {
 export interface SafeIssue {
   /** Dotted field path ("<root>" when the issue is on the whole value). */
   path: string;
-  /** Zod issue code, e.g. invalid_type, too_small, invalid_enum_value. */
+  /** Zod issue code, e.g. invalid_type, too_small, invalid_value. */
   code: string;
 }
 
 /** Field name + error code per issue. Never the message, received value or expected list. */
+const MAX_PATH_LENGTH = 120;
+
 export function zodIssueSummary(issues: ReadonlyArray<ZodIssueLike>): SafeIssue[] {
   return issues.map((i) => ({
-    path: (i.path ?? []).map((p) => String(p)).join(".") || "<root>",
+    // A z.record() key is caller-supplied text, so the path is length-capped.
+    path: (i.path ?? []).map((p) => String(p)).join(".").slice(0, MAX_PATH_LENGTH) || "<root>",
     code: typeof i.code === "string" ? i.code : "unknown",
   }));
 }
+
+const ZOD_ERROR_NAMES = new Set(["ZodError", "$ZodError"]);
 
 function isZodErrorLike(err: unknown): err is { issues: ZodIssueLike[] } {
   return (
     typeof err === "object" &&
     err !== null &&
-    (err as { name?: unknown }).name === "ZodError" &&
+    ZOD_ERROR_NAMES.has(String((err as { name?: unknown }).name)) &&
     Array.isArray((err as { issues?: unknown }).issues)
   );
 }
