@@ -716,8 +716,11 @@ test("backup-health SQL: agents_with_elevated_tool_present is one exists() over 
   assert.doesNotMatch(l[0], /count|sum\(|array_agg|string_agg|limit|\.name|\bid\b/i);
   assert.equal(sql.at(-1), "commit;");
   assert.equal(sql.at(-2), l[0], "the new line is last, so an error here cannot hide the earlier fields");
-  // The set is derived from the code: a tool whose meta says paidExternalCall: true or moneyTouching: true
-  // (explicit flag; the requiresApproval fallback of isMoneyTouching is NOT included).
+  // The set is derived from the code with the runtime's own rule: a tool whose meta says paidExternalCall: true,
+  // or that isMoneyTouching() treats as money-touching: `meta.moneyTouching ?? meta.requiresApproval`
+  // (registry.ts isMoneyTouching), so an approval-gated tool without an explicit moneyTouching is included.
+  const isMoneyTouchingRule = readFileSync(join(ROOT, "packages/api/src/modules/agent/registry.ts"), "utf8");
+  assert.match(isMoneyTouchingRule, /return meta\.moneyTouching \?\? meta\.requiresApproval;/, "the runtime rule changed: update this test's derivation");
   const registry = readFileSync(join(ROOT, "packages/api/src/modules/agent/registry.ts"), "utf8");
   const heads = [...registry.matchAll(/^ {2}name: "([a-z0-9_]+)",$/gm)];
   assert.ok(heads.length >= 30, `expected to find the registry tools, got ${heads.length}`);
@@ -725,12 +728,16 @@ test("backup-health SQL: agents_with_elevated_tool_present is one exists() over 
   heads.forEach((h, i) => {
     const block = registry.slice(h.index, i + 1 < heads.length ? heads[i + 1].index : registry.length);
     const meta = block.match(/^ {2}meta: \{([^}]*)\}/m);
-    if (meta && /\b(paidExternalCall|moneyTouching):\s*true\b/.test(meta[1])) elevated.push(h[1]);
+    if (!meta) return; // no meta: isMoneyTouching(undefined) is false
+    const m = meta[1];
+    const flag = (k) => { const x = m.match(new RegExp(`\\b${k}:\\s*(true|false)\\b`)); return x ? x[1] === "true" : undefined; };
+    const money = flag("moneyTouching") ?? flag("requiresApproval") ?? false; // moneyTouching ?? requiresApproval
+    if (flag("paidExternalCall") === true || money) elevated.push(h[1]);
   });
-  assert.ok(elevated.length >= 7, `registry elevated tools: ${elevated.join(",")}`);
+  assert.ok(elevated.length >= 8, `registry elevated tools: ${elevated.join(",")}`);
   const listed = l[0].match(/array\[([^\]]*)\]/)[1].match(/'[a-z_]+'/g).map((x) => x.slice(1, -1)).sort();
   assert.deepEqual(listed, [...elevated].sort());
-  for (const must of ["generate_image", "generate_video", "text_to_speech", "web_research_deep", "ad_spend", "make_outbound_call", "external_control"]) assert.ok(listed.includes(must), must);
+  for (const must of ["generate_image", "generate_video", "text_to_speech", "web_research_deep", "ad_spend", "make_outbound_call", "external_control", "create_pull_request"]) assert.ok(listed.includes(must), must);
 });
 
 test("backup-health filter: agents_with_elevated_tool_present passes only yes|no|unavailable", () => {
