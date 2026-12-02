@@ -164,7 +164,7 @@ test("rls-readout SQL is a fixed read-only list: begin read only, selects, commi
 test("rls-readout never selects role names, table names or connection strings", () => {
   const all = rlsSql().join("\n");
   // Only label-prefixed aggregates/booleans, plus the migration list that stays in a private file.
-  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|MIG\|)/);
+  for (const l of rlsSql().slice(1, -1)) assert.match(l, /^select '(probe_role_|app_role_|tables_|runs_null_tenant=|approvals_null_tenant=|migration_rows_|prisma_ledger_present=|MIG\|)/);
   assert.doesNotMatch(all, /rolname\s*\|\||relname\s*\|\||tablename|usename|current_user\s*\|\||inet_|pg_get_userbyid\(c\.relowner\)\s*\|\|/i);
 });
 
@@ -199,7 +199,10 @@ test("rls-readout public output is bound to fixed labels; hostile raw lines and 
   ].join("\n") + "\n";
   const out = runRlsFilter(raw, { a_one: "A", b_two: "B", c_three: "C" });
   const lines = out.split("\n").filter(Boolean);
-  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|unavailable)$/, `unsafe line: ${l}`);
+  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|unavailable|c_three)$/, `unsafe line: ${l}`);
+  assert.equal(lines.find((l) => l.startsWith("migration_repo_not_applied_name=")), "migration_repo_not_applied_name=c_three");
+  assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_name=")), "migration_rows_skipped_bad_name=2");
+  assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_checksum=")), "migration_rows_skipped_bad_checksum=0");
   const get = (k) => lines.find((l) => l.startsWith(`${k}=`));
   assert.equal(get("probe_role_superuser"), "probe_role_superuser=false");
   assert.equal(get("probe_role_bypassrls"), "probe_role_bypassrls=unavailable");
@@ -279,6 +282,13 @@ function runApiRoleAwk(input) {
   assert.ok(m, "api role awk present");
   const r = spawnSync("awk", ["-v", "probe=aicos", m[1]], { input, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
+  return r.stdout.split("\n")[0] + "\n"; // role line only; target lines are tested separately
+}
+function runApiAwkFull(input) {
+  const m = workflow.match(/awk -v probe=aicos '([\s\S]*?)' 2>\/dev\/null\n\s+else\n\s+echo "api_db_user_matches_probe_role=unavailable"/);
+  assert.ok(m, "api role awk present");
+  const r = spawnSync("awk", ["-v", "probe=aicos", m[1]], { input, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 }
 const MATCH = (v) => `api_db_user_matches_probe_role=${v}\n`;
@@ -327,6 +337,68 @@ test("api role block: awk stderr is discarded and only a single api container is
   assert.match(block, /-eq 1/);
   assert.match(block, /docker inspect[^\n]*2>\/dev\/null/);
   assert.match(block, /' 2>\/dev\/null\n/);
+});
+
+// ---- BRA-165: DB target match, migration row counters, missing repo name ----
+test("api db target: true only for the local postgres service and aicos_prod; migrate URL checked separately; no names leak", () => {
+  const T = (a, b) => `api_db_target_matches_probe_db=${a}\nmigrate_db_target_matches_probe_db=${b}\n`;
+  const full = (input) => runApiAwkFull(input).split("\n").slice(1).join("\n");
+  const ok = "postgresql://aicos:PW@postgres:5432/aicos_prod?schema=public";
+  assert.equal(full(`DATABASE_URL=${ok}\nMIGRATE_DATABASE_URL=${ok}\n`), T("true", "true"));
+  assert.equal(full(`DATABASE_URL=postgresql://aicos:PW@postgres:5432/other\nMIGRATE_DATABASE_URL=${ok}\n`), T("false", "true"));
+  assert.equal(full(`DATABASE_URL=postgresql://aicos:PW@db.example.com:5432/aicos_prod\nMIGRATE_DATABASE_URL=${ok}\n`), T("false", "true"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:p@ss@postgres:5432/aicos_prod\n"), T("true", "unavailable")); // '@' in password
+  assert.equal(full("DATABASE_URL=postgresql://aicos@aicos-postgres/aicos_prod\n"), T("true", "unavailable"));
+  assert.equal(full("DATABASE_URL=nonsense\n"), T("unavailable", "unavailable"));
+  // Codex P2 (#301): the port is part of the target; omitted means 5432, any other port is a different target
+  assert.equal(full(`DATABASE_URL=postgresql://aicos:PW@postgres:5433/aicos_prod\nMIGRATE_DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod\n`), T("false", "true"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:5432/aicos_prod\nMIGRATE_DATABASE_URL=postgresql://aicos:PW@postgres:6432/aicos_prod\n"), T("true", "false"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:05432/aicos_prod\n"), T("true", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:0/aicos_prod\n"), T("false", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres:/aicos_prod\n"), T("unavailable", "unavailable"));
+  // ambiguous shapes are unavailable, never false
+  assert.equal(full("DATABASE_URL=postgresql://aicos:p/w@postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:p?w@postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://postgres:5432/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres.evil.com:5432/aicos_prod\n"), T("false", "unavailable"));
+  assert.equal(full("DATABASE_URL=postgresql://aicos:PW@postgres%40evil/aicos_prod\n"), T("unavailable", "unavailable"));
+  assert.equal(full(""), T("unavailable", "unavailable"));
+  const out = runApiAwkFull("DATABASE_URL=postgresql://aicos:SECRETPW@evilhost:5432/privdb\nMIGRATE_DATABASE_URL=postgresql://x:y@h2/d2\n");
+  for (const bad of ["SECRETPW", "evilhost", "privdb", "h2", "d2"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+test("table counts exclude the Prisma ledger table; its presence is a separate true/false line", () => {
+  const lines = rlsSql();
+  for (const label of ["tables_total=", "tables_owned_by_connection_role=", "tables_rls_enabled=", "tables_rls_forced="]) {
+    const l = lines.find((x) => x.startsWith(`select '${label}`));
+    assert.ok(l, label);
+    assert.match(l, /c\.relname <> '_prisma_migrations'/, `${label} must exclude the ledger`);
+  }
+  assert.ok(lines.some((l) => /^select 'prisma_ledger_present=' \|\| \(count\(\*\) > 0\)::text .*c\.relname = '_prisma_migrations';$/.test(l)));
+  assert.match(runRlsFilter("prisma_ledger_present=true\n", {}), /^prisma_ledger_present=true$/m);
+  assert.match(runRlsFilter("prisma_ledger_present=yes\n", {}), /^prisma_ledger_present=unavailable$/m);
+});
+
+test("migration readout: counter SQL is fixed, runner counts skipped rows instead of dropping them, repo names only from the repo list", () => {
+  const sql = rlsSql().join("\n");
+  for (const l of ["total", "finished", "rolled_back", "unfinished", "distinct_names"]) assert.match(sql, new RegExp(`'migration_rows_${l}=`));
+  const out = runRlsFilter(["migration_rows_total=67", "migration_rows_finished=66", "migration_rows_rolled_back=1", "migration_rows_unfinished=1", "migration_rows_distinct_names=66",
+    `MIG|a_one|${sha("A")}`, "MIG|b_two|NOTHEX", `MIG|bad-name|${sha("Q")}`, `MIG|zzz_db_only|${sha("Z")}`].join("\n") + "\n", { a_one: "A", b_two: "B", c_three: "C" });
+  assert.match(out, /^migration_rows_total=67$/m);
+  assert.match(out, /^migration_rows_rolled_back=1$/m);
+  assert.match(out, /^migration_rows_skipped_bad_name=1$/m);
+  assert.match(out, /^migration_rows_skipped_bad_checksum=1$/m);
+  assert.match(out, /^migration_checksum_match=1$/m);
+  assert.match(out, /^migration_repo_not_applied=2$/m);
+  assert.match(out, /^migration_repo_not_applied_name=b_two$/m);
+  assert.match(out, /^migration_repo_not_applied_name=c_three$/m);
+  assert.doesNotMatch(out, /zzz_db_only|bad-name|NOTHEX/);
+  const all = runRlsFilter(`MIG|a_one|${sha("A")}\nMIG|b_two|${sha("B")}\nMIG|c_three|${sha("C")}\n`, { a_one: "A", b_two: "B", c_three: "C" });
+  assert.match(all, /^migration_repo_not_applied_name=none$/m);
+  assert.match(all, /^migration_repo_not_applied=0$/m);
+  const none = runRlsFilter("migration_rows_total=0\n", { a_one: "A" });
+  assert.match(none, /^migration_repo_not_applied=unavailable$/m);
+  assert.match(none, /^migration_repo_not_applied_name=unavailable$/m);
 });
 
 // ---- BRA-162 backup-health ----
