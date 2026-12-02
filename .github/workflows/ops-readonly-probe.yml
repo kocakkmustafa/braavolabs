@@ -244,8 +244,9 @@ jobs:
                 sub(/^.*@/, "", auth)
                 if (auth !~ /^[A-Za-z0-9.-]+(:[0-9]+)?$/) return ""
                 h = auth; sub(/:.*$/, "", h)
-                # Effective port: omitted means 5432. The probe's psql runs inside the
+                # Effective port: omitted means 5432. The psql of this probe runs inside the
                 # postgres container on its default port, so any other port is a different target.
+                # (No apostrophe in a comment here: this awk program sits inside single quotes.)
                 p = 5432; if (auth ~ /:/) { p = auth; sub(/^[^:]*:/, "", p); p = p + 0 }
                 d = r; if (!sub(/^[^\/]*\//, "", d)) return ""
                 sub(/[?#].*$/, "", d)
