@@ -1319,6 +1319,10 @@ test("census: six separate psql calls, each a READ ONLY transaction in a read-on
   }
   // Exactly one postgres container, else nothing is read.
   assert.match(script, /if \[ "\$pg_n" -eq 1 \]; then/);
+  // The script must exit 0 even when its LAST group fails (else ssh fails and set -e hides the finished groups): a final `true`.
+  assert.ok(script.trimEnd().endsWith("\nfi\ntrue"),"the census script ends with `fi` then `true`");
+  // The activity groups read each big table once (no per-user probe of activity_log).
+  assert.doesNotMatch(blocks[1].sql, /u\.id in \(select/);
 });
 
 test("census: every printed value goes through the same <5 mask; nothing but 'k || = || masked n' is ever selected for output", () => {
@@ -1344,7 +1348,6 @@ test("census: the labels the SQL prints are exactly the labels the filter loops 
       const at = sqlLabels.indexOf("users_total");
       sqlLabels.splice(at + 1, 0, ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`));
     }
-    if (b.sql.includes("'users_active_' || d.days || 'd'") && b.sql.includes("(values (7), (30))")) sqlLabels.push("users_active_7d", "users_active_30d");
   }
   const filterLabels = censusFilterText().match(/labels="([^"]*)"/)[1].split(" ");
   assert.deepEqual(filterLabels, CENSUS_LABELS);

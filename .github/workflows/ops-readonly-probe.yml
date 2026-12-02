@@ -83,7 +83,7 @@ name: Ops Read-Only Server Probe
 #                 in agents.tools? One exists() with the jsonb ?|
 #                 operator over a fixed name list (a test ties the list to registry.ts;
 #                 BRA-217 tool-policy will become the source). No count, no agent or tool name.
-#   mem-peaks    BRA-183. Memory PEAKS per service from the host's cgroup v2 files (no shell inside a container,
+#   mem-peaks     BRA-183. Memory PEAKS per service from the host's cgroup v2 files (no shell inside a container,
 #                 no stats). Fixed role labels postgres|api|redis|ui|backup:
 #                 <role>_mem_current_mib, _mem_peak_mib (cgroup memory.peak, kernel
 #                 >= 5.19; else unavailable), _mem_limit_mib (0 = none), _oom_kill_count,
@@ -126,8 +126,9 @@ name: Ops Read-Only Server Probe
 #                                            #355: stored tool lists the BRA-217 tool policy (agent/tool-policy.ts) would refuse.
 #                                            Published = PUBLIC and approved (the catalog). "Unregistered" = what
 #                                            guardAgentTools/evaluateAgentTools refuses as shape or unknown for a list
-#                                            written with previous = []: a list that is not an array (JSON null/absent counts
-#                                            as empty), more than MAX_TOOLS_PER_AGENT (200) entries, an entry that is not a
+#                                            written with previous = []: a list that is not an array (an absent key counts
+#                                            as empty; a JSON null counts as empty in a template, a.tools ?? [], but is refused
+#                                            in an agent version: rollback guards snapshot.tools unless it is undefined), more than MAX_TOOLS_PER_AGENT (200) entries, an entry that is not a
 #                                            string, a name outside [a-z0-9_]{1,64} (or an mcp_ name outside the connector
 #                                            pattern), or a well-formed name that is not registered (registry.ts names + the
 #                                            lazy `delegate`; the name list in the SQL is tied to the code by a test). Role and
@@ -481,14 +482,19 @@ jobs:
           begin read only;
           with w as (
             select now() at time zone 'utc' as t
+          ), seen as (
+            -- the 30 day window is read ONCE per table and reduced to the latest time per id (no per-user probe of the big
+            -- activity_log); the two windows then count from this short list: one row per id with its latest time.
+            select id, max(ts) as ts from (
+              select a.actor as id, max(a.created_at) as ts from public.activity_log a, w where a.created_at >= w.t - interval '30 days' group by a.actor
+              union all
+              select v.user_id, max(v.last_seen_at) from public.devices v, w where v.last_seen_at >= w.t - interval '30 days' group by v.user_id
+            ) x group by id
           )
           select k || '=' || case when n < 5 then '<5' else n::text end
           from (
-            select 'users_active_' || d.days || 'd' as k,
-              (select count(*) from public.users u, w
-                where u.id in (select a.actor from public.activity_log a where a.created_at >= w.t - make_interval(days => d.days))
-                   or u.id in (select v.user_id from public.devices v where v.last_seen_at >= w.t - make_interval(days => d.days))) as n
-            from (values (7), (30)) as d(days)
+            select 'users_active_7d' as k, count(*) as n from public.users u join seen s on s.id = u.id, w where s.ts >= w.t - interval '7 days'
+            union all select 'users_active_30d', count(*) from public.users u join seen s on s.id = u.id
           ) as r;
           commit;
           SQLC2
@@ -528,7 +534,8 @@ jobs:
           ),
           cls as (
             select s, k, pub,
-              case when x is null or jsonb_typeof(x) = 'null' then false
+              case when x is null then false
+                   when jsonb_typeof(x) = 'null' then s = 'ver'
                    when jsonb_typeof(x) <> 'array' then true
                    when jsonb_array_length(x) > 200 then true
                    else exists (select 1 from jsonb_array_elements(x) e, reg where jsonb_typeof(e) <> 'string'
@@ -570,6 +577,7 @@ jobs:
           commit;
           SQLC6
           fi
+          true
           REMOTE_CENSUS
             labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved"
             : > "$probe_out"

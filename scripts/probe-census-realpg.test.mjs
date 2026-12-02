@@ -176,7 +176,9 @@ function expected() {
   e.templates_published_connector_tool = tpl.filter((t) => t.pub && t.lists.some(hasConnector)).length;
   e.templates_unpublished_unregistered_tool = tpl.filter((t) => !t.pub && t.lists.some(refuses)).length;
   e.agent_versions_total = VERSIONS.length;
-  e.agent_versions_unregistered_tool = VERSIONS.filter((v) => refuses(verList(v))).length;
+  // A JSON null `tools` in a version snapshot is refused (rollback: `snap.tools === undefined ? skip : guardAgentTools(snap.tools)`
+  // and evaluateAgentTools(null) is a shape refusal); in a template `a.tools ?? []` makes it empty. An absent key is skipped.
+  e.agent_versions_unregistered_tool = VERSIONS.filter((v) => { const l = verList(v); return l === null ? true : refuses(l); }).length;
   e.agent_versions_connector_tool = VERSIONS.filter((v) => hasConnector(verList(v))).length;
   e.approvals_total = APPROVALS.length;
   e.approvals_created_last_30d = APPROVALS.filter((a) => a[2] < 720).length;
@@ -373,9 +375,22 @@ test("mutation: e-mail domain by the FIRST @ instead of the last, or case-sensit
   assert.ok(differs(mutated("lower(coalesce(substring(email from '@([^@]*)$'), ''))", "coalesce(substring(email from '@([^@]*)$'), '')"), ["users_email_example_invalid", "users_email_yulalab_com"]).length > 0);
 });
 test("mutation: activity without the devices branch, or with a 7 day window for 30 days, gives different numbers", T, () => {
-  const noDev = mutated("         or u.id in (select v.user_id from public.devices v where v.last_seen_at >= w.t - make_interval(days => d.days))", "");
+  const noDev = mutated("from public.devices v, w where v.last_seen_at", "from public.devices v, w where false and v.last_seen_at");
   assert.ok(differs(noDev, ["users_active_7d", "users_active_30d"]).length > 0);
-  assert.ok(differs(mutated("(values (7), (30))", "(values (7), (7))"), ["users_active_30d"]).length > 0);
+  assert.ok(differs(mutated("interval '30 days'", "interval '7 days'"), ["users_active_30d"]).length > 0);
+  assert.ok(differs(mutated("where s.ts >= w.t - interval '7 days'", "where s.ts >= w.t - interval '30 days'"), ["users_active_7d"]).length > 0);
+});
+test("the LAST group failing does not fail the script: the other groups still print (exit status is true), and without the trailing `true` it would", T, () => {
+  sql("ALTER TABLE approvals RENAME TO approvals_gone");
+  try {
+    const { kv } = runCensus();
+    const exp = expectedMasked();
+    for (const l of ["approvals_total", "approvals_created_last_30d", "approvals_approved"]) assert.equal(kv[l], "unavailable", l);
+    for (const l of LABELS.filter((x) => !x.startsWith("approvals_"))) assert.equal(kv[l], exp[l], l);
+    assert.throws(() => runCensus({ script: mutated("fi\ntrue\n", "fi\n") }), /remote script failed/);
+  } finally {
+    sql("ALTER TABLE approvals_gone RENAME TO approvals");
+  }
 });
 test("mutation: month buckets, run join, subscription and http rules each have teeth", T, () => {
   assert.ok(differs(mutated("(g.i = 0 or u.c < m.m0 - make_interval(months => g.i - 1))", "true"), Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`)).length > 0);
