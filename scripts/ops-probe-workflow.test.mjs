@@ -340,7 +340,14 @@ test("backup-health is a dispatch option and a validated mode", () => {
 
 test("backup-health remote script is read-only: no write/delete/restart/dump, only fixed-label echoes", () => {
   const b = backupBlock();
-  assert.doesNotMatch(b, /\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|pg_restore|aws|kill|reboot)\b|docker (restart|stop|start|kill|rm|run|pull|prune|compose)|printenv|\.Config\.Env/);
+  assert.doesNotMatch(b, /\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|pg_restore|kill|reboot)\b|docker (restart|stop|start|kill|rm|run|pull|prune|compose)|printenv|\.Config\.Env/);
+  // BRA-166: the aws tool may appear ONLY as the capability probe and ONE read-only listing call.
+  const code = b.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  const awsUses = [...code.matchAll(/\baws\b[^\n]*/g)].map((x) => x[0]);
+  assert.equal(awsUses.length, 2, awsUses.join(" | "));
+  assert.match(awsUses[0], /^aws >\/dev\/null/); // command -v aws >/dev/null
+  assert.match(awsUses[1], /^aws s3api list-objects-v2 --bucket "\$BACKUP_S3_BUCKET" --prefix "\$\{BACKUP_S3_PREFIX\}aicos_prod_" --query "Contents\[\]\.LastModified" --output text 2>\/dev\/null/);
+  assert.doesNotMatch(b, /\bs3 (cp|mv|rm|sync|mb|rb)\b|s3api (put|delete|copy|create|upload|restore)|--delete|--acl/);
   assert.doesNotMatch(b, /> *\/backups/);
   for (const l of b.split("\n").filter((x) => !x.trim().startsWith("num()"))) {
     for (const m of l.matchAll(/echo "([^"]*)"/g)) assert.match(m[1], /^[a-z0-9_]+=(\$|[a-z_]+$)/, `unsafe echo: ${l.trim()}`);
@@ -352,7 +359,8 @@ test("backup-health remote script is read-only: no write/delete/restart/dump, on
 });
 
 // Run the inner container script against a fake /backups, with portable stat/timeout/nice shims.
-function runInner({ files = {}, partial = [], env = {}, ageHours = 1 }) {
+let lastAwsCalls = "";
+function runInner({ files = {}, partial = [], env = {}, ageHours = 1, ages = {}, aws = null }) {
   const m = backupBlock().match(/docker exec "\$bk" sh -c '\n([\s\S]*?)\n\s+' 2>\/dev\/null/);
   assert.ok(m, "inner script present");
   const dir = mkdtempSync(join(tmpdir(), "backup-health-"));
@@ -361,7 +369,7 @@ function runInner({ files = {}, partial = [], env = {}, ageHours = 1 }) {
     mkdirSync(join(dir, "bin"));
     for (const [n, c] of Object.entries(files)) {
       writeFileSync(join(dir, "backups", n), c);
-      const t = new Date(Date.now() - ageHours * 3600 * 1000 - 60000);
+      const t = new Date(Date.now() - (ages[n] ?? ageHours) * 3600 * 1000 - 60000);
       spawnSync("touch", ["-t", [t.getFullYear(), t.getMonth() + 1, t.getDate(), t.getHours(), t.getMinutes()].map((n, i) => String(n).padStart(i ? 2 : 4, "0")).join(""), join(dir, "backups", n)]);
     }
     for (const p of partial) writeFileSync(join(dir, "backups", p), "x");
@@ -369,9 +377,13 @@ function runInner({ files = {}, partial = [], env = {}, ageHours = 1 }) {
     writeFileSync(join(dir, "bin/stat"), `#!/bin/sh\ncase "$2" in %s) exec /usr/bin/stat ${mac ? "-f %z" : "-c %s"} "$3";; %Y) exec /usr/bin/stat ${mac ? "-f %m" : "-c %Y"} "$3";; esac\n`, { mode: 0o755 });
     writeFileSync(join(dir, "bin/timeout"), "#!/bin/sh\nshift\nexec \"$@\"\n", { mode: 0o755 });
     writeFileSync(join(dir, "bin/nice"), "#!/bin/sh\nshift 2\nexec \"$@\"\n", { mode: 0o755 });
+    // Fake aws (BRA-166): records its arguments, prints canned output, exits with the given code. Absent = no aws tool.
+    if (aws) writeFileSync(join(dir, "bin/aws"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/aws.log"\ncat "${dir}/aws.out"\nexit ${aws.rc ?? 0}\n`, { mode: 0o755 });
+    if (aws) writeFileSync(join(dir, "aws.out"), aws.out ?? "");
     const script = m[1].replaceAll("/backups", `${dir}/backups`);
     const r = spawnSync("sh", ["-c", script], { env: { PATH: `${dir}/bin:/usr/bin:/bin`, ...env }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
+    try { lastAwsCalls = readFileSync(join(dir, "aws.log"), "utf8").replaceAll(dir, "<dir>"); } catch { lastAwsCalls = ""; }
     return r.stdout;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -423,7 +435,7 @@ function runBackupFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
@@ -442,8 +454,123 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
   assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
   assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
-  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_last_upload_age_hours=(none|unset)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
+});
+
+// ---- BRA-166 backup-health additions ----
+const fmtTs = (ms, offsetMin = 0, style = "colon") => {
+  const base = new Date(ms + offsetMin * 60000).toISOString();
+  const sign = offsetMin < 0 ? "-" : "+";
+  const a = Math.abs(offsetMin);
+  const off = `${sign}${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}`;
+  return style === "z" ? base : base.slice(0, 19) + off;
+};
+const H = 3600 * 1000;
+const dumpNames = Array.from({ length: 10 }, (_, i) => `aicos_prod_202611${String(i + 1).padStart(2, "0")}-100000.sql.gz`);
+// name 01 is the oldest name; ages in hours. 04 is old on disk but inside the newest 7.
+const dumpAges = [480, 408, 300, 500, 100, 80, 60, 40, 20, 1];
+
+test("backup-health inner script: oldest dump age and dumps eligible for removal follow the retention rule", () => {
+  const files = Object.fromEntries(dumpNames.map((n) => [n, goodGz()]));
+  const ages = Object.fromEntries(dumpNames.map((n, i) => [n, dumpAges[i]]));
+  // default 7 / 14 days: outside the newest 7 = names 01,02,03; >= 15 full days = 01 (480 h), 02 (408 h) => 2. 03 is 12.5 days. 04 is 500 h but kept.
+  const d = runInner({ files, ages });
+  assert.match(d, /^local_dumps=10$/m);
+  assert.match(d, /^oldest_dump_age_hours=(479|480|481)$/m);
+  assert.match(d, /^dumps_eligible_for_removal=2$/m);
+  // custom settings are honoured exactly as the backup loop reads them: keep 3, 10 days => names 01..04 are beyond 3 and older than 10 days.
+  assert.match(runInner({ files, ages, env: { BACKUP_KEEP_MIN: "3", BACKUP_RETENTION_DAYS: "10" } }), /^dumps_eligible_for_removal=4$/m);
+  // invalid / zero settings fall back to 7 and 14 (never "remove everything")
+  for (const env of [{ BACKUP_KEEP_MIN: "0" }, { BACKUP_KEEP_MIN: "abc", BACKUP_RETENTION_DAYS: "-5" }, { BACKUP_KEEP_MIN: "$(id)", BACKUP_RETENTION_DAYS: "1; touch x" }]) {
+    assert.match(runInner({ files, ages, env }), /^dumps_eligible_for_removal=2$/m, JSON.stringify(env));
+  }
+  // fewer dumps than KEEP: nothing eligible; hostile file name (space, quote) never breaks the count nor reaches the output
+  const few = runInner({ files: { "aicos_prod_20261101-100000.sql.gz": goodGz(), "aicos_prod_20261102 evil';x.sql.gz": goodGz() }, ageHours: 900 });
+  assert.match(few, /^dumps_eligible_for_removal=0$/m);
+  assert.match(few, /^oldest_dump_age_hours=(89[89]|90[01])$/m);
+  assert.doesNotMatch(few, /evil|aicos_prod_|;/);
+  assert.doesNotMatch(runInner({}), /oldest_dump_age_hours|dumps_eligible_for_removal/);
+});
+
+test("backup-health inner script: offsite_prefix is only set|unset and offsite_region is printed only when region-shaped", () => {
+  const out = runInner({ env: { BACKUP_S3_PREFIX: "secret-team/path/", AWS_DEFAULT_REGION: "eu-central-1" } });
+  assert.match(out, /^offsite_prefix=set$/m);
+  assert.match(out, /^offsite_region=eu-central-1$/m);
+  assert.doesNotMatch(out, /secret-team|path/);
+  assert.match(runInner({ env: { BACKUP_S3_PREFIX: "" } }), /^offsite_prefix=unset$/m);
+  assert.match(runInner({}), /^offsite_prefix=unset$/m);
+  assert.match(runInner({}), /^offsite_region=unset$/m);
+  assert.match(runInner({ env: { AWS_DEFAULT_REGION: "" } }), /^offsite_region=unset$/m);
+  assert.match(runInner({ env: { AWS_DEFAULT_REGION: "us-gov-west-1" } }), /^offsite_region=us-gov-west-1$/m);
+  const hostile = ["EU-CENTRAL-1", "eu-central-1; rm -rf /", "eu-central-1\nbucket_name=leaked", "my-minio-region", "eu_central_1", "eu-central-1 ", "https://s3.example.com", "eu-central-12", "x".repeat(300), "$(id)", "eu-central-1\n", "..", "a-1"];
+  for (const region of hostile) {
+    const o = runInner({ env: { AWS_DEFAULT_REGION: region } });
+    assert.match(o, /^offsite_region=other$/m, JSON.stringify(region));
+    assert.doesNotMatch(o, /leaked|minio|example|rm -rf|xxxx|EU-CENTRAL/);
+    assert.equal(o.split("\n").filter((l) => l.startsWith("offsite_region=")).length, 1);
+  }
+});
+
+test("backup-health inner script: remote object count and newest age come from ONE read-only listing, only numbers printed", () => {
+  const now = Date.now();
+  const env = { BACKUP_S3_BUCKET: "my-private-bucket-name", AWS_ACCESS_KEY_ID: "placeholder-not-a-real-id", BACKUP_S3_PREFIX: "aicos-prod/" };
+  // timestamps in several offset styles; the newest is 5 h ago (written with +02:00). Garbage and hostile tokens are ignored.
+  const outTxt = [fmtTs(now - 30 * H), fmtTs(now - 5 * H, 120), fmtTs(now - 9 * H, -300), fmtTs(now - 12 * H, 0, "z"), "s3://my-private-bucket-name/aicos-prod/aicos_prod_x.sql.gz", "AccessDenied", "2026-13-45T25:61:61+00:00", "1970-01-01T00:00:00+00:00"].join("\t") + "\n" + fmtTs(now - 40 * H) + "\n";
+  const o = runInner({ env, aws: { out: outTxt } });
+  assert.match(o, /^offsite_remote_objects=5$/m);
+  assert.match(o, /^offsite_remote_newest_age_hours=[456]$/m);
+  assert.doesNotMatch(o, /my-private-bucket-name|aicos-prod|s3:|AccessDenied/);
+  assert.equal(lastAwsCalls.trim(), "s3api list-objects-v2 --bucket my-private-bucket-name --prefix aicos-prod/aicos_prod_ --query Contents[].LastModified --output text");
+  // date arithmetic across a leap day and in January/February (days-from-civil edge cases)
+  for (const iso of ["2024-02-29T23:59:59+00:00", "2023-01-01T00:00:00Z", "2022-03-01T00:00:00+00:00", "2000-01-31T10:00:00-05:00"]) {
+    const m = iso.match(/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(Z|([+-])(\d\d):(\d\d))$/);
+    let epoch = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+    if (m[8]) epoch -= (m[8] === "-" ? -1 : 1) * (+m[9] * 3600 + +m[10] * 60) * 1000;
+    const expected = Math.floor((Date.now() - epoch) / H);
+    const got = Number(runInner({ env, aws: { out: iso + "\n" } }).match(/^offsite_remote_newest_age_hours=(-?\d+)$/m)?.[1]);
+    assert.ok(Math.abs(got - expected) <= 1, `${iso}: got ${got}, expected ${expected}`);
+  }
+  // listing denied / failed => unavailable (never a guess); empty bucket => 0 and none
+  const denied = runInner({ env, aws: { out: "AccessDenied: User is not authorized to perform s3:ListBucket on my-private-bucket-name\n", rc: 255 } });
+  assert.match(denied, /^offsite_remote_objects=unavailable$/m);
+  assert.match(denied, /^offsite_remote_newest_age_hours=unavailable$/m);
+  assert.doesNotMatch(denied, /my-private|AccessDenied|ListBucket/);
+  const none = runInner({ env, aws: { out: "None\n" } });
+  assert.match(none, /^offsite_remote_objects=0$/m);
+  assert.match(none, /^offsite_remote_newest_age_hours=none$/m);
+  // rc 0 but garbage or empty output is NOT "zero objects": unavailable
+  for (const garbage of ["<html>proxy error</html>\n", "", "none\n", "0\n"]) {
+    const junk = runInner({ env, aws: { out: garbage } });
+    assert.match(junk, /^offsite_remote_objects=unavailable$/m, JSON.stringify(garbage));
+    assert.match(junk, /^offsite_remote_newest_age_hours=unavailable$/m);
+  }
+  // no aws tool in the container => unavailable
+  const noTool = runInner({ env });
+  assert.match(noTool, /^offsite_remote_objects=unavailable$/m);
+  assert.match(noTool, /^offsite_remote_newest_age_hours=unavailable$/m);
+  // bucket empty / key empty => unset and aws is not even called
+  const noBucket = runInner({ env: { ...env, BACKUP_S3_BUCKET: "" }, aws: { out: fmtTs(now) } });
+  assert.match(noBucket, /^offsite_remote_objects=unset$/m);
+  assert.match(noBucket, /^offsite_remote_newest_age_hours=unset$/m);
+  assert.equal(lastAwsCalls, "");
+  const noKey = runInner({ env: { ...env, AWS_ACCESS_KEY_ID: "" }, aws: { out: fmtTs(now) } });
+  assert.match(noKey, /^offsite_remote_objects=unset$/m);
+  assert.equal(lastAwsCalls, "");
+});
+
+test("backup-health filter: BRA-166 labels accept only their fixed words and never echo hostile values", () => {
+  const ok = runBackupFilter(["offsite_prefix=set", "offsite_region=eu-central-1", "offsite_remote_objects=12", "offsite_remote_newest_age_hours=3", "oldest_dump_age_hours=400", "dumps_eligible_for_removal=2"].join("\n") + "\n");
+  for (const l of ["offsite_prefix=set", "offsite_region=eu-central-1", "offsite_remote_objects=12", "offsite_remote_newest_age_hours=3", "oldest_dump_age_hours=400", "dumps_eligible_for_removal=2"]) assert.match(ok, new RegExp(`^${l}$`, "m"));
+  for (const l of ["offsite_region=other", "offsite_region=unset", "offsite_remote_objects=unset", "offsite_remote_newest_age_hours=none", "offsite_remote_newest_age_hours=unset", "offsite_prefix=unset"]) assert.match(runBackupFilter(l + "\n"), new RegExp(`^${l}$`, "m"), l);
+  const bad = runBackupFilter(["offsite_prefix=aicos-prod/", "offsite_region=eu-central-1; echo hi", "offsite_remote_objects=12abc", "offsite_remote_newest_age_hours=s3://x", "oldest_dump_age_hours=many", "dumps_eligible_for_removal=1 2"].join("\n") + "\n");
+  for (const l of ["offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal"]) assert.match(bad, new RegExp(`^${l}=unavailable$`, "m"), l);
+  assert.doesNotMatch(bad, /aicos-prod|echo|12abc|s3:|many/);
+  // a multi-line region value in the raw log cannot smuggle a second label or an unknown line
+  const inj = runBackupFilter("offsite_region=EU\nbucket_name=leaked\nsome/path.gz\n");
+  assert.match(inj, /^offsite_region=unavailable$/m);
+  assert.doesNotMatch(inj, /leaked|path/);
+  assert.equal(inj.split("\n").filter((l) => l.startsWith("offsite_region=")).length, 1);
 });
 
 test("backup-health heredoc terminators sit at column 0 after YAML dedent", () => {
