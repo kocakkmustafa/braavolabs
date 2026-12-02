@@ -589,12 +589,12 @@ describe("POST /runs/:id/continue", () => {
     expect(approvalUpdateMany).toHaveBeenCalledTimes(1);
     expect(approvalFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { runId: "run-1", type: "HANDOFF", status: "PENDING" } }));
     expect(approvalUpdateMany).toHaveBeenCalledWith({
-      where: { id: "ap-h", status: "PENDING" },
+      where: { id: "ap-h", status: "PENDING", run: { pipeline: { company: { tenantId: "tenant-1" } } } },
       data: expect.objectContaining({ status: "REJECTED" }),
     });
     // BRA-250: decided_by is a FK to users(id): never written for a system closure; the closer goes to metadata.closedBy
     expect("decidedBy" in (approvalUpdateMany.mock.calls[0][0] as { data: object }).data).toBe(false);
-    expect(approvalUpdate).toHaveBeenCalledWith({ where: { id: "ap-h" }, data: { metadata: expect.objectContaining({ closedBy: "system:continue" }) } });
+    expect(approvalUpdate).toHaveBeenCalledWith({ where: { id: "ap-h", run: { pipeline: { company: { tenantId: "tenant-1" } } } }, data: { metadata: expect.objectContaining({ closedBy: "system:continue" }) } });
     // rule #9: the system decision is audited in the same tx
     expect(activityLogCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({ action: "approval.closed_by_continue", resource: "approval", resourceId: "ap-h", tenantId: "tenant-1", details: expect.objectContaining({ runId: "run-1" }) }),

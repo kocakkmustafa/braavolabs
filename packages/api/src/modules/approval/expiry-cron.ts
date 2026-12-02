@@ -7,8 +7,8 @@
  *
  * Behaviour:
  *   1. Find approvals where status=PENDING and createdAt < now - 24h.
- *   2. Atomically flip them to REJECTED with a synthetic actor.
- *   3. Cancel the linked run.
+ *   2. Atomically flip them to REJECTED (decided_by stays NULL; the closer goes to metadata.closedBy).
+ *   3. Cancel the linked run, ONLY if it is still WAITING_APPROVAL (a finished/running/paused run is left alone).
  *   4. Log the auto-action so the user sees it in their activity feed.
  *
  * HANDOFF exception (E3 §2.5 — B6.1): a HANDOFF approval is a devir PROPOSAL,
@@ -79,6 +79,7 @@ async function runApprovalExpiryImpl(): Promise<void> {
   }
 
   let rejected = 0;
+  let failed = 0;
   for (const approval of stale) {
     const tenantId = approval.run.pipeline.company.tenantId;
     // BRA-ADAY-7: the sweep above is system-scoped (it spans tenants), but every
@@ -90,11 +91,17 @@ async function runApprovalExpiryImpl(): Promise<void> {
       if (done) rejected += 1;
     } catch (err) {
       // One approval failing must not kill the tick or the summary log.
+      failed += 1;
       logger.error({ approvalId: approval.id, runId: approval.runId, err }, "Approval expiry: expiring approval failed");
     }
   }
 
-  logger.info({ scanned: stale.length, rejected }, "Approval expiry cron tick");
+  // A failing approval used to be visible only as a per-row error while the tick said "rejected 0" at info level
+  // (BRA-250: the FK failure hid for months). One greppable summary line carries the failure count.
+  if (failed > 0) {
+    logger.error({ scanned: stale.length, rejected, failed }, `approval.expiry.failed count=${failed}`);
+  }
+  logger.info({ scanned: stale.length, rejected, failed }, "Approval expiry cron tick");
 }
 
 type StaleApproval = {
@@ -124,12 +131,15 @@ function logExpired(tx: Prisma.TransactionClient, approval: StaleApproval, tenan
 }
 
 /** Record WHO closed an approval when no user did (decided_by is a FK to users and stays NULL). Same transaction as the claim. */
-async function markClosedBy(tx: Prisma.TransactionClient, approval: StaleApproval, closedBy: string): Promise<void> {
+async function markClosedBy(tx: Prisma.TransactionClient, approval: StaleApproval, tenantId: string, closedBy: string): Promise<void> {
   const prev =
     approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
       ? (approval.metadata as Record<string, unknown>)
       : {};
-  await tx.approval.update({ where: { id: approval.id }, data: { metadata: { ...prev, closedBy } as Prisma.InputJsonValue } });
+  await tx.approval.update({
+    where: { id: approval.id, run: { pipeline: { company: { tenantId } } } },
+    data: { metadata: { ...prev, closedBy } as Prisma.InputJsonValue },
+  });
 }
 
 /** Expire one approval under its tenant's context. Returns whether this tick won the claim. */
@@ -153,16 +163,19 @@ async function expireOne(approval: StaleApproval, tenantId: string): Promise<boo
     return tenantTx(async (tx) => {
       const claim = await claimOnce(tx);
       if (claim.count !== 1) return false;
-      await markClosedBy(tx, approval, "system:expiry");
+      await markClosedBy(tx, approval, tenantId, "system:expiry");
       let runCancelled = false;
       // HANDOFF exception (B6.1): approval REJECTED, run LEFT ALONE, ledger stays OPEN.
-      // BRA-P0-02c-3: the cancel goes through transitionRun (CAS on status); a finished run
-      // or lost race is left as is and reported in the activity row.
+      // BRA-P0-02c-3: the cancel goes through transitionRun (CAS on status). With JOB_STATE_DUAL_WRITE off (live) the
+      // state graph is skipped, so the status guard MUST be explicit: only a run still WAITING_APPROVAL is cancelled
+      // (same pattern as escape-denied.ts); a COMPLETED/FAILED/RUNNING/PAUSED/CANCELLED run keeps its state and its
+      // completedAt. Skipped runs are reported in the activity row (runCancelled=false).
       if (approval.type !== "HANDOFF") {
         const o = await transitionRun(tx, approval.runId, "CANCELLED", {
           tenantId,
           extra: { completedAt: new Date() },
           legacyUnchecked: true,
+          onlyIfStatus: ["WAITING_APPROVAL"],
         });
         runCancelled = o.ok;
         if (!o.ok) {
@@ -176,7 +189,7 @@ async function expireOne(approval: StaleApproval, tenantId: string): Promise<boo
 
   const claim = await tenantTx(async (tx) => {
     const c = await claimOnce(tx);
-    if (c.count === 1) await markClosedBy(tx, approval, "system:expiry");
+    if (c.count === 1) await markClosedBy(tx, approval, tenantId, "system:expiry");
     return c;
   });
   if (claim.count !== 1) {

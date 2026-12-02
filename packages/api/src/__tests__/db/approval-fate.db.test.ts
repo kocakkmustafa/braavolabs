@@ -149,6 +149,27 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
       expect(audit).not.toBeNull();
     });
 
+    it.each(["COMPLETED", "FAILED", "RUNNING", "PAUSED", "CANCELLED"] as const)(
+      "expiry cron, dual write OFF (live): a stale PENDING SPEND approval on a %s run -> approval REJECTED, the run and its completedAt are NOT touched",
+      async (status) => {
+        delete process.env.JOB_STATE_DUAL_WRITE;
+        const runId = await seedRun(db, seed, status === "CANCELLED" ? "FAILED" : status);
+        const finishedAt = new Date("2026-01-02T03:04:05.000Z");
+        await db.run.update({ where: { id: runId }, data: { status, completedAt: finishedAt } });
+        const a = await pendingSpend(runId, { createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) });
+        await runApprovalExpiry();
+        const approval = await db.approval.findUniqueOrThrow({ where: { id: a.id } });
+        const run = await db.run.findUniqueOrThrow({ where: { id: runId } });
+        expect(approval.status).toBe("REJECTED");
+        expect(approval.decidedBy).toBeNull();
+        expect((approval.metadata as { closedBy?: string }).closedBy).toBe("system:expiry");
+        expect(run.status).toBe(status);
+        expect(run.completedAt?.toISOString()).toBe(finishedAt.toISOString());
+        const audit = await db.activityLog.findFirst({ where: { tenantId: seed.tenantId, action: "approval.expired", resourceId: a.id } });
+        expect((audit?.details as { runCancelled?: boolean }).runCancelled).toBe(false);
+      },
+    );
+
     it("expiry cron on a stale HANDOFF approval: approval REJECTED (decided_by NULL), the run is left alone", async () => {
       delete process.env.JOB_STATE_DUAL_WRITE;
       const runId = await seedRun(db, seed, "FAILED");

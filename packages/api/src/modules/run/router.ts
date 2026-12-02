@@ -759,8 +759,8 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
       }
     }
     // BRA-P0-02c-3 (flag on): the takeover is done, so a still-PENDING HANDOFF
-    // proposal for this run is obsolete — close it (REJECTED by "system:continue";
-    // the enum has no CANCELLED and 02c adds no migration). Otherwise a later
+    // proposal for this run is obsolete — close it (REJECTED, decided_by NULL, closer in
+    // metadata.closedBy = "system:continue"; the enum has no CANCELLED and 02c adds no migration). Otherwise a later
     // `decide` on it would act on a run that is already running. Best-effort:
     // `decide`'s run-state guard covers the gap if this write fails.
     if (dual) {
@@ -770,14 +770,15 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
           select: { id: true, metadata: true },
         })) as Array<{ id: string; metadata: unknown }>;
         for (const a of open) {
+          const tenantScope = { pipeline: { company: { tenantId: req.auth!.tenantId } } };
           const closed = await tx.approval.updateMany({
-            where: { id: a.id, status: "PENDING" },
+            where: { id: a.id, status: "PENDING", run: tenantScope },
             // decidedBy stays NULL (approvals.decided_by is a FK to users(id); BRA-250); the closer goes to metadata.closedBy.
             data: { status: "REJECTED", decidedAt: new Date() },
           });
           if (closed.count !== 1) continue;
           const prev = a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata) ? (a.metadata as Record<string, unknown>) : {};
-          await tx.approval.update({ where: { id: a.id }, data: { metadata: { ...prev, closedBy: "system:continue" } as never } });
+          await tx.approval.update({ where: { id: a.id, run: tenantScope }, data: { metadata: { ...prev, closedBy: "system:continue" } as never } });
           // Rule #9: the system decision is logged like approval.rejected / approval.expired.
           await tx.activityLog.create({
             data: {
