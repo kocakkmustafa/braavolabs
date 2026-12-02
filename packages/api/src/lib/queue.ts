@@ -3,6 +3,7 @@ import { redis } from "./redis";
 import { logger } from "./logger";
 import { captureException } from "./sentry";
 import { runWithoutTenant } from "./tenant-context";
+import { resolveWorkerDrainTimeoutMs } from "./worker-config";
 
 // Cast to any to avoid ioredis version mismatch between bullmq's peer dep and direct dep
 const connection = redis as any;
@@ -45,8 +46,15 @@ const DEFAULT_WORKER_OPTS: Partial<WorkerOptions> = {
   maxStalledCount: 1,
 };
 
-// Every worker created through createWorker, so shutdown can drain them.
+// Every worker created through createWorker (or registerWorker), so shutdown
+// can drain them.
 const activeWorkers: Worker<any>[] = [];
+
+/** Include a worker built directly with `new Worker` in the shutdown drain. */
+export function registerWorker(worker: Worker<any>): void {
+  if (draining) logger.warn("Worker registered after the shutdown drain started — it will not be drained");
+  activeWorkers.push(worker);
+}
 
 /**
  * Graceful shutdown: stop taking new jobs and wait for in-flight jobs to
@@ -57,7 +65,7 @@ const activeWorkers: Worker<any>[] = [];
  * check re-queues them (maxStalledCount); recovery can therefore take up to
  * lockDuration after a deploy, but no job is lost.
  */
-export function closeWorkers(timeoutMs = 25_000): Promise<void> {
+export function closeWorkers(timeoutMs = resolveWorkerDrainTimeoutMs()): Promise<void> {
   // Concurrent/repeated callers (two signals, API + worker hooks) share ONE
   // drain, so a second call cannot return early while the first is draining.
   if (!draining) {
@@ -137,7 +145,6 @@ export function createWorker<T>(
     });
   });
 
-  activeWorkers.push(worker);
-  draining = undefined; // a new worker re-arms the drain
+  registerWorker(worker);
   return worker;
 }

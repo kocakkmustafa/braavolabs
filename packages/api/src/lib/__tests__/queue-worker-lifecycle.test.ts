@@ -24,7 +24,8 @@ vi.mock("../logger", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-beforeEach(() => { h.ctor.mockClear(); h.closeImpl = null; });
+// Fresh queue.ts per test: its drain state is module-level and deliberately not re-armed.
+beforeEach(() => { h.ctor.mockClear(); h.closeImpl = null; vi.resetModules(); });
 
 describe("resolveRunWorkerConcurrency", () => {
   it("defaults to 1 when unset or blank", async () => {
@@ -54,6 +55,19 @@ describe("isWorkerEnabled", () => {
   });
 });
 
+describe("resolveWorkerDrainTimeoutMs", () => {
+  it("defaults to 8 s (under Docker's 10 s stop grace period)", async () => {
+    const { resolveWorkerDrainTimeoutMs } = await import("../worker-config");
+    expect(resolveWorkerDrainTimeoutMs(undefined)).toBe(8000);
+    expect(resolveWorkerDrainTimeoutMs("  ")).toBe(8000);
+  });
+  it("accepts 1000..120000 and falls back on junk", async () => {
+    const { resolveWorkerDrainTimeoutMs } = await import("../worker-config");
+    expect(resolveWorkerDrainTimeoutMs("30000")).toBe(30000);
+    for (const v of ["0", "999", "120001", "1.5", "abc"]) expect(resolveWorkerDrainTimeoutMs(v)).toBe(8000);
+  });
+});
+
 describe("createWorker concurrency passthrough", () => {
   it("forwards concurrency to the BullMQ worker", async () => {
     const { createWorker } = await import("../queue");
@@ -75,6 +89,28 @@ describe("closeWorkers", () => {
     calls.length = 0;
     await closeWorkers(1000); // already drained → no-op
     expect(calls).toHaveLength(0);
+  });
+
+  it("also drains a worker built directly with new Worker (registerWorker, e.g. outreach)", async () => {
+    const calls: string[] = [];
+    h.closeImpl = async () => { calls.push("closed"); };
+    const { registerWorker, closeWorkers } = await import("../queue");
+    const { Worker } = await import("bullmq");
+    registerWorker(new (Worker as any)("direct", async () => {}, {}));
+    await closeWorkers(1000);
+    expect(calls).toEqual(["closed"]);
+  });
+
+  it("a second closeWorkers during the drain waits for the same drain (no re-arm)", async () => {
+    let release!: () => void;
+    h.closeImpl = () => new Promise<void>((r) => { release = r; });
+    const { createWorker, closeWorkers } = await import("../queue");
+    createWorker("slow2", async () => {});
+    const first = closeWorkers(5000);
+    const second = closeWorkers(5000);
+    expect(second).toBe(first);
+    release();
+    await first;
   });
 
   it("stops waiting after the timeout when in-flight jobs never drain (no second close)", async () => {

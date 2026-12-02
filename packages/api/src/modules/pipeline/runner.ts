@@ -12,7 +12,7 @@ import {
   createWorker,
   closeWorkers,
 } from "../../lib/queue";
-import { isWorkerEnabled, resolveRunWorkerConcurrency } from "../../lib/worker-config";
+import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
@@ -743,11 +743,21 @@ export function runStandaloneWorker(afterDrain?: () => Promise<void>): () => Pro
     await closeWorkers();
     if (afterDrain) await afterDrain().catch(() => undefined);
   };
+  let signalled = false;
   const onSignal = () => {
+    // A repeated signal while draining is ignored (one drain, not a second kill);
+    // the force-exit timer below bounds the whole shutdown, including afterDrain.
+    if (signalled) return;
+    signalled = true;
+    const force = setTimeout(() => {
+      logger.error("Forced worker exit — shutdown did not finish in time");
+      process.exit(1);
+    }, resolveWorkerDrainTimeoutMs() + 5_000);
+    force.unref();
     void shutdown().finally(() => process.exit(0));
   };
-  process.once("SIGTERM", onSignal);
-  process.once("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
   return shutdown;
 }
 
