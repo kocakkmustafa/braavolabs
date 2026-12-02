@@ -2,9 +2,10 @@
  * BRA-111 — END-TO-END through the REAL hierarchical runner, REAL runAgentLoop / executeTool and REAL
  * governance engine: a delegated worker that calls an approval-gated (money) tool WITHOUT an approval
  *   - never executes the tool handler,
- *   - opens exactly one SPEND approval and drives the run to WAITING_APPROVAL,
- *   - and the manager's next delegation is refused ("Durdur"); the runner never finalizes the run.
- * Both approval flags are exercised (EXACT_ACTION_APPROVAL on / off): the gate is the same either way.
+ *   - (flag on) opens exactly one SPEND approval, drives the run to WAITING_APPROVAL and stops; the runner
+ *     never finalizes the run.
+ * With EXACT_ACTION_APPROVAL on the worker then STOPS (P1); with it off (the live setting) the call is refused
+ * without opening an approval and the run goes on (P3 = A).
  * Only prisma, the provider and push are synthetic. NOT covered: a real database, BullMQ, the approver UI.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -121,28 +122,54 @@ async function runScenario() {
 const terminalWrites = () => m.run.updateMany.mock.calls.map((c: any) => c[0]?.data?.status).filter((s: string) => s === "FAILED" || s === "COMPLETED");
 const delegateRows = () => m.runStep.create.mock.calls.filter((c: any) => String(c[0]?.data?.name ?? "").startsWith("delegate:"));
 
-for (const exact of ["false", "true"]) {
-  describe(`approval-gated tool in a delegated worker (EXACT_ACTION_APPROVAL=${exact})`, () => {
-    beforeEach(() => { process.env.EXACT_ACTION_APPROVAL = exact; });
+// BRA-111 P1 (flag ON): the worker stops at the approval; nothing else runs until it is decided.
+describe("approval-gated tool in a delegated worker (EXACT_ACTION_APPROVAL=true)", () => {
+  beforeEach(() => { process.env.EXACT_ACTION_APPROVAL = "true"; });
 
-    it("tool does NOT run without approval; one SPEND approval; run → WAITING_APPROVAL", async () => {
-      await runScenario();
-      expect(spendHandler).not.toHaveBeenCalled();
-      expect(m.approvalCreate).toHaveBeenCalledTimes(1);
-      expect(m.approvalCreate.mock.calls[0][0].data).toMatchObject({ runId: "run-1", tenantId: T, type: "SPEND", status: "PENDING" });
-      expect(runStatus).toBe("WAITING_APPROVAL");
-      // the approval carries the gated tool's name (the worker's call really reached the executor's gate)
-      expect(m.approvalCreate.mock.calls[0][0].data.metadata).toMatchObject({ toolName: "bra111_spend" });
-    });
-
-    it("after the approval wait begins the manager's next delegation is refused; the run is not finalized", async () => {
-      await runScenario();
-      expect(delegateRows()).toHaveLength(1); // only the first delegation ever got a step
-      expect(chat.mock.calls.length).toBe(5); // manager, worker, worker-final, manager (2nd delegate refused), manager-final
-      expect(terminalWrites()).toEqual([]);
-    });
+  it("tool does NOT run without approval; one SPEND approval; run → WAITING_APPROVAL", async () => {
+    await runScenario();
+    expect(spendHandler).not.toHaveBeenCalled();
+    expect(m.approvalCreate).toHaveBeenCalledTimes(1);
+    expect(m.approvalCreate.mock.calls[0][0].data).toMatchObject({ runId: "run-1", tenantId: T, type: "SPEND", status: "PENDING" });
+    expect(runStatus).toBe("WAITING_APPROVAL");
+    // the approval carries the gated tool's name (the worker's call really reached the executor's gate)
+    expect(m.approvalCreate.mock.calls[0][0].data.metadata).toMatchObject({ toolName: "bra111_spend" });
+    // ...and the delegation's own run-step, so a resumed run finds ITS decisions (P2)
+    expect(m.approvalCreate.mock.calls[0][0].data.metadata).toMatchObject({ runStepId: "rs" });
   });
-}
+
+  it("the worker STOPS at the approval (no further turn), the manager starts nothing new, the run is not finalized", async () => {
+    await runScenario();
+    expect(delegateRows()).toHaveLength(1); // only the first delegation ever got a step
+    expect(chat.mock.calls.length).toBe(2); // manager (delegates), worker (gated call); no worker-final, no manager turn
+    expect(terminalWrites()).toEqual([]);
+    // the delegation row is parked PENDING, keeping its transcript for the resume
+    const parked = m.runStep.update.mock.calls.map((c: any) => c[0]?.data).find((d: any) => d?.status === "PENDING");
+    expect(parked).toBeDefined();
+    expect(parked).not.toHaveProperty("transcript");
+  });
+});
+
+// BRA-111 P3 = A (flag OFF, the live setting): an approval-needing call is refused WITHOUT opening an approval;
+// the run goes on, exactly like the pre-BRA-111 hierarchical runner did.
+describe("approval-gated tool in a delegated worker (EXACT_ACTION_APPROVAL=false)", () => {
+  beforeEach(() => { process.env.EXACT_ACTION_APPROVAL = "false"; });
+
+  it("money tool is refused, no approval row, no spend, the run is NOT parked", async () => {
+    await runScenario();
+    expect(spendHandler).not.toHaveBeenCalled();
+    expect(m.approvalCreate).not.toHaveBeenCalled();
+    expect(runStatus).not.toBe("WAITING_APPROVAL");
+    // the refusal text reached the worker model on its next turn
+    expect(JSON.stringify(chat.mock.calls[2])).toContain("requires approval, which is not available in hierarchical runs");
+  });
+
+  it("the worker's loop and the manager's plan continue after the refusal", async () => {
+    await runScenario();
+    expect(chat.mock.calls.length).toBeGreaterThanOrEqual(5); // manager, worker, worker-final, manager (2nd delegate), ...
+    expect(delegateRows()).toHaveLength(2); // the second delegation is allowed: nothing is waiting
+  });
+});
 
 describe("tool allowlist survives governance (the worker may call ONLY the tools it was given)", () => {
   async function workerCalls(toolName: string) {

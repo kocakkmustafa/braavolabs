@@ -19,9 +19,28 @@ export interface PriorDelegation {
   costUsd: number;
 }
 
+/**
+ * BRA-111 P2: a delegation interrupted at a turn boundary (approval wait, pause, cancel, handoff)
+ * left its row PENDING with the loop's checkpoint (`transcript`) and the cost it already paid.
+ * A resumed run continues THAT row from the checkpoint instead of re-running the task from the
+ * start (which would repeat the side effects of tools that already ran).
+ */
+export interface InterruptedDelegation {
+  id: string;
+  stepIndex: number;
+  agentId: string | null;
+  task: string | null;
+  /** Paid by the loop before it was interrupted; already inside the resume floor (`delegationCost`). */
+  costUsd: number;
+  /** Validated checkpoint messages; an unreadable checkpoint never gets here (the row is just not resumed). */
+  messages: Array<{ role: string; content: unknown }>;
+}
+
 export interface DelegationResumePlan {
   /** Anahtar → kuyruk (stepIndex artan). Tüketildikçe kısalır. */
   reusable: Map<string, PriorDelegation[]>;
+  /** BRA-111 P2: key → interrupted (PENDING + readable checkpoint) delegations, stepIndex ascending; each is consumed at most once. */
+  interrupted: Map<string, InterruptedDelegation[]>;
   /** Önceki denemelerde tamamlanan TÜM delegasyonların maliyet toplamı. */
   seededCost: number;
   /**
@@ -52,9 +71,11 @@ export function planDelegationResume(
     input: unknown;
     output: unknown;
     costUsd: unknown;
+    transcript?: unknown;
   }>,
 ): DelegationResumePlan {
   const reusable = new Map<string, PriorDelegation[]>();
+  const interrupted = new Map<string, InterruptedDelegation[]>();
   let seededCost = 0;
   let delegationCost = 0;
   let maxStepIndex = 0;
@@ -64,6 +85,24 @@ export function planDelegationResume(
     if (r.stepIndex > maxStepIndex) maxStepIndex = r.stepIndex;
     const rowCost = Number(r.costUsd ?? 0);
     delegationCost += Number.isFinite(rowCost) && rowCost > 0 ? rowCost : 0;
+    if (r.status === "PENDING") {
+      const inp = (r.input ?? {}) as { agentId?: unknown; task?: unknown };
+      const messages = readCheckpointMessages(r.transcript);
+      if (messages && typeof inp.agentId === "string" && typeof inp.task === "string") {
+        const key = delegationKey(inp.agentId, inp.task);
+        const q = interrupted.get(key) ?? [];
+        q.push({
+          id: r.id,
+          stepIndex: r.stepIndex,
+          agentId: r.agentId,
+          task: inp.task,
+          costUsd: Number.isFinite(rowCost) && rowCost > 0 ? rowCost : 0,
+          messages,
+        });
+        interrupted.set(key, q);
+      }
+      continue;
+    }
     if (r.status !== "COMPLETED") continue;
     const inp = (r.input ?? {}) as { agentId?: unknown; task?: unknown };
     const cost = Number(r.costUsd ?? 0) || 0;
@@ -75,7 +114,28 @@ export function planDelegationResume(
     q.push({ id: r.id, stepIndex: r.stepIndex, agentId: r.agentId, task: inp.task, output: r.output, costUsd: cost });
     reusable.set(key, q);
   }
-  return { reusable, seededCost, delegationCost, priorRunCost: 0, maxStepIndex, completedCount };
+  return { reusable, interrupted, seededCost, delegationCost, priorRunCost: 0, maxStepIndex, completedCount };
+}
+
+/**
+ * The messages of a persisted checkpoint (`run_steps.transcript`, claude.ts TranscriptCheckpoint), or null when it
+ * is missing / not shaped like one. A null checkpoint means "do not resume this row": the delegation then starts
+ * fresh in a new row (the documented fallback, with the repeat-side-effects limit of a restart).
+ */
+export function readCheckpointMessages(transcript: unknown): InterruptedDelegation["messages"] | null {
+  if (!transcript || typeof transcript !== "object") return null;
+  const messages = (transcript as { messages?: unknown }).messages;
+  if (!Array.isArray(messages) || messages.length === 0) return null;
+  for (const m of messages) {
+    if (!m || typeof m !== "object" || typeof (m as { role?: unknown }).role !== "string") return null;
+    if (!("content" in (m as object))) return null;
+  }
+  // The loop was interrupted before it asked for another turn: the transcript must not end on an assistant
+  // message with unanswered tool calls, which providers reject; a checkpoint is written at a turn START, so
+  // it ends with tool results (user/tool role) or the first user message.
+  const last = messages[messages.length - 1] as { role: string };
+  if (last.role === "assistant") return null;
+  return messages as InterruptedDelegation["messages"];
 }
 
 /**
@@ -96,6 +156,13 @@ export function takeReusable(plan: DelegationResumePlan, agentId: string, task: 
   return q.shift() ?? null;
 }
 
+/** BRA-111 P2: first (lowest stepIndex) unconsumed interrupted delegation for this key, consumed; null when none. */
+export function takeInterrupted(plan: DelegationResumePlan, agentId: string, task: string): InterruptedDelegation | null {
+  const q = plan.interrupted.get(delegationKey(agentId, task));
+  if (!q || q.length === 0) return null;
+  return q.shift() ?? null;
+}
+
 /** Aynı koşu + kiracı kapsamlı önceki delegasyon satırlarını yükler (başka koşu/kiracı asla). */
 export async function loadDelegationResumePlan(runId: string, tenantId: string): Promise<DelegationResumePlan> {
   const [rows, run] = await Promise.all([
@@ -106,7 +173,7 @@ export async function loadDelegationResumePlan(runId: string, tenantId: string):
         name: { startsWith: "delegate:" },
         run: { pipeline: { company: { tenantId } } },
       },
-      select: { id: true, stepIndex: true, status: true, agentId: true, input: true, output: true, costUsd: true },
+      select: { id: true, stepIndex: true, status: true, agentId: true, input: true, output: true, costUsd: true, transcript: true },
       orderBy: { stepIndex: "asc" },
     }),
     // Kiracı kapsamlı (rule #10): yalnız bu kiracının koşusunun kayıtlı maliyeti.

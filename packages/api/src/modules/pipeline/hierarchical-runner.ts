@@ -29,7 +29,7 @@ import {
   trackDelegation,
   clearDelegationCounter,
 } from "./hierarchical";
-import { loadDelegationResumePlan, startingCost, takeReusable, type DelegationResumePlan } from "./hierarchical-resume";
+import { loadDelegationResumePlan, startingCost, takeInterrupted, takeReusable, type DelegationResumePlan } from "./hierarchical-resume";
 
 // Register the `delegate` tool exactly once on module load. The
 // underlying implementation is keyed on a per-run AsyncLocalStorage
@@ -100,10 +100,64 @@ function isTurnBoundaryInterrupt(err: unknown): boolean {
   return err instanceof Error && err.name === "HandoffInterrupt";
 }
 
-/** Money the interrupted worker loop already spent (its completed turns); anything unreadable counts as 0. */
+/** Money an interrupted loop (worker or manager) already spent (its completed turns); anything unreadable counts as 0. */
 function interruptedWorkerCostUsd(err: unknown): number {
   const cost = Number((err as { costSoFarUsd?: unknown } | null)?.costSoFarUsd);
   return Number.isFinite(cost) && cost > 0 ? cost : 0;
+}
+
+/**
+ * BRA-111 P2: the decisions taken on this delegation's approvals while it was paused, written for the
+ * model as one message appended to its checkpoint. Approvals carry the delegation's run-step id in their
+ * metadata (tool-executor, hierarchical callers only). With EXACT_ACTION_APPROVAL on, an APPROVED call is a
+ * single-use grant: calling the tool again with the same input runs it exactly once; a changed input needs a
+ * new approval. Nothing is run on the model's behalf here.
+ */
+export async function buildResumeGuidance(runId: string, tenantId: string, stepRowId: string): Promise<string> {
+  let rows: Array<{ status: string; metadata: unknown }> = [];
+  try {
+    rows = (await prisma.approval.findMany({
+      // SPEND only: an ask_user answer and an external-control decision reach the loop through the steering
+      // channel / the decide handler, not through "call it again".
+      where: { runId, tenantId, type: "SPEND", metadata: { path: ["runStepId"], equals: stepRowId } },
+      select: { status: true, metadata: true },
+      orderBy: { createdAt: "asc" },
+    })) as Array<{ status: string; metadata: unknown }>;
+  } catch (err) {
+    logger.warn({ runId, err: (err as Error).message }, "resume guidance: approval read failed (non-fatal) — resuming without decisions");
+  }
+  const lines = rows.map((a) => {
+    const tool = String((a.metadata as { toolName?: unknown } | null)?.toolName ?? "a tool").slice(0, 80);
+    if (a.status === "APPROVED") return `- ${tool}: APPROVED. Call it again with exactly the same input to run it once.`;
+    if (a.status === "PENDING") return `- ${tool}: still waiting for a decision. Do not call it again.`;
+    return `- ${tool}: ${a.status === "REJECTED" ? "REJECTED" : "EXPIRED"}. It was not run; do not retry it, continue without it or report that it was refused.`;
+  });
+  return [
+    "Your task was paused and is now resumed from where you stopped. Everything above already happened; do not repeat the tool calls that already succeeded.",
+    ...(lines.length > 0 ? ["Decisions on your approval requests:", ...lines] : []),
+  ].join("\n");
+}
+
+/**
+ * BRA-111 P4b: a run that STOPS without a terminal write (approval wait, pause, cancel, handoff) still owes the
+ * ledger what it spent, including the manager's own loop; otherwise a resumed run starts from a floor that
+ * forgot the manager's money and the job budget can be spent twice. Monotonic (never lowers the stored cost) and
+ * tenant-scoped (rule #10); a failed write is logged, never thrown (the stop itself must still complete).
+ */
+async function recordRunCost(runId: string, tenantId: string, costUsd: number): Promise<void> {
+  if (!Number.isFinite(costUsd) || costUsd <= 0) return;
+  try {
+    await prisma.run.updateMany({
+      where: {
+        id: runId,
+        pipeline: { company: { tenantId } },
+        OR: [{ costUsd: null }, { costUsd: { lt: costUsd } }],
+      },
+      data: { costUsd },
+    });
+  } catch (err) {
+    logger.warn({ runId, err: (err as Error).message }, "run cost write at a stop failed (non-fatal)");
+  }
 }
 
 let delegateToolRegistered = false;
@@ -190,20 +244,37 @@ function ensureDelegateToolRegistered(): void {
       const refusal = await mine;
       if (refusal !== null) return { error: `Delegation refused: ${refusal}` };
       await beatRun(ctx.runId, ctx.tenantId); // BRA-P0-04d: delegasyon başı
-      const stepIndex = ++ctx.stepCounter.value;
+      // BRA-111 P2: an interrupted delegation (approval wait, pause, cancel, handoff) of the SAME (worker, task)
+      // continues from its checkpoint on its own row; tools that already ran do not run again.
+      const resumedRow = takeInterrupted(ctx.resume, worker.id, args.task);
+      const stepIndex = resumedRow ? resumedRow.stepIndex : ++ctx.stepCounter.value;
       const startedAt = new Date();
-      const created = await prisma.runStep.create({
-        data: {
-          runId: ctx.runId,
-          agentId: worker.id,
-          stepIndex,
-          name: `delegate:${worker.name}`,
-          status: "RUNNING",
-          reasoning: `Manager delegated task: ${args.task.slice(0, 200)}`,
-          input: args as any,
-          startedAt,
-        },
-      });
+      const created = resumedRow
+        ? await prisma.runStep.update({
+            where: { id: resumedRow.id },
+            data: {
+              status: "RUNNING",
+              reasoning: "Resumed from its checkpoint after an interruption (no tool that already ran is repeated).",
+              error: null,
+              startedAt,
+              completedAt: null,
+            },
+          })
+        : await prisma.runStep.create({
+            data: {
+              runId: ctx.runId,
+              agentId: worker.id,
+              stepIndex,
+              name: `delegate:${worker.name}`,
+              status: "RUNNING",
+              reasoning: `Manager delegated task: ${args.task.slice(0, 200)}`,
+              input: args as any,
+              startedAt,
+            },
+          });
+      // What this row already paid (it is inside the resume floor): the row keeps the running sum, the run's
+      // counter only gets the NEW cost, so nothing is counted twice and nothing is lost.
+      const priorRowCostUsd = resumedRow?.costUsd ?? 0;
 
       // Spawn the worker loop. AsyncLocalStorage.exit() drops the
       // context for this nested invocation so a worker can't itself
@@ -229,9 +300,13 @@ function ensureDelegateToolRegistered(): void {
       // row on this delegation's run-step) and the loop honours pause/cancel at turn boundaries.
       let workerResult: Awaited<ReturnType<typeof runAgentLoop>>;
       try {
+        const resumeMessages = resumedRow
+          ? [...resumedRow.messages, { role: "user", content: await buildResumeGuidance(ctx.runId, ctx.tenantId, stepRowId) }]
+          : undefined;
         workerResult = await runAgentLoop({
           systemPrompt: worker.systemPrompt,
           userMessage: args.task,
+          ...(resumeMessages ? { resumeMessages: resumeMessages as never } : {}),
           toolNames: (worker.tools as string[] | null) ?? [],
           model: worker.model ?? undefined,
           tenantId: ctx.tenantId,
@@ -241,6 +316,7 @@ function ensureDelegateToolRegistered(): void {
             runId: ctx.runId,
             runStepId: stepRowId,
             autonomy: worker.autonomy,
+            hierarchical: "worker",
           },
         });
       } catch (err) {
@@ -271,9 +347,12 @@ function ensureDelegateToolRegistered(): void {
           where: { id: stepRowId },
           data: {
             status: "PENDING",
-            reasoning: "Interrupted at a turn boundary (pause/handoff) — delegation not completed.",
+            reasoning:
+              ctx.runStop.status === "WAITING_APPROVAL"
+                ? "Paused: a tool call is waiting for approval — delegation not completed; it resumes from its checkpoint."
+                : "Interrupted at a turn boundary (pause/handoff) — delegation not completed.",
             error: null,
-            costUsd: paidUsd,
+            costUsd: priorRowCostUsd + paidUsd,
             startedAt: null,
             completedAt: null,
           },
@@ -296,7 +375,7 @@ function ensureDelegateToolRegistered(): void {
             status: "PENDING",
             reasoning: "Paused: a tool call is waiting for approval — delegation not completed.",
             error: null,
-            costUsd: workerResult.totalCostUsd ?? 0,
+            costUsd: priorRowCostUsd + (workerResult.totalCostUsd ?? 0),
             startedAt: null,
             completedAt: null,
           },
@@ -320,7 +399,7 @@ function ensureDelegateToolRegistered(): void {
             ...(workerResult.provider ? { provider: workerResult.provider } : {}),
             ...(workerResult.model ? { model: workerResult.model } : {}),
           } as any,
-          costUsd: workerResult.totalCostUsd ?? 0,
+          costUsd: priorRowCostUsd + (workerResult.totalCostUsd ?? 0),
           // Forge P1: real per-call token counts, same call site as
           // cost_usd — see run_steps.prompt_tokens doc comment in schema.
           promptTokens: workerResult.totalInputTokens,
@@ -352,6 +431,7 @@ function requireManagerGovContext(ctx: DelegationContext, autonomy: DelegationAu
     runId: ctx.runId,
     runStepId: ctx.managerStepId,
     autonomy,
+    hierarchical: "manager",
   };
 }
 
@@ -459,6 +539,9 @@ export async function processHierarchicalRun(opts: {
     // in the status the operator set, exactly like the sequential runner does.
     if (isTurnBoundaryInterrupt(err)) {
       managerOutcome = { status: "PENDING" };
+      // The manager's completed turns were paid for (HandoffInterrupt carries them); delegations already added theirs.
+      ctx.totalCost.value += interruptedWorkerCostUsd(err);
+      await recordRunCost(runId, tenantId, ctx.totalCost.value);
       logger.info({ runId, status: await stoppedFromOutside(runId) }, "Hierarchical run interrupted at a turn boundary — exiting without finalize");
       return;
     }
@@ -466,6 +549,7 @@ export async function processHierarchicalRun(opts: {
     // BRA-111: never overwrite a run the operator paused / cancelled (or the approval gate parked).
     const outside = await stoppedFromOutside(runId);
     if (outside !== null) {
+      await recordRunCost(runId, tenantId, ctx.totalCost.value);
       logger.info({ runId, status: outside }, "Hierarchical run failed after an external stop — leaving the run as it is");
       return;
     }
@@ -514,6 +598,7 @@ export async function processHierarchicalRun(opts: {
   // BRA-111 ("Durdur"): the run was paused / cancelled / put to WAITING_APPROVAL while the manager was
   // still working. Leave it as the operator (or the approval gate) set it: no FAILED, no COMPLETED.
   if (ctx.runStop.status !== null) {
+    await recordRunCost(runId, tenantId, ctx.totalCost.value);
     logger.info({ runId, status: ctx.runStop.status }, "Hierarchical run stopped externally — exiting without finalize");
     return;
   }
@@ -522,6 +607,7 @@ export async function processHierarchicalRun(opts: {
   // or a pause between the last delegation and the end): fresh read before any terminal write.
   const outsideAtEnd = await stoppedFromOutside(runId);
   if (outsideAtEnd !== null) {
+    await recordRunCost(runId, tenantId, ctx.totalCost.value);
     logger.info({ runId, status: outsideAtEnd }, "Hierarchical run stopped externally at the end — exiting without finalize");
     return;
   }

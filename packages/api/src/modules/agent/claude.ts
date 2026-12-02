@@ -57,6 +57,19 @@ export interface AgentGovContext {
    * BALANCED in the executor when absent (preserves historical behaviour).
    */
   autonomy?: "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
+  /**
+   * BRA-111: set ONLY by the hierarchical runner. Such a loop
+   *   - stops at the next turn boundary once the run is WAITING_APPROVAL (a sequential step
+   *     has the runner for that; a delegated loop has nobody else, so without this it keeps
+   *     calling tools after a gate opened),
+   *   - refuses to START a tool call once the run is waiting (executeTool),
+   *   - never opens an approval while EXACT_ACTION_APPROVAL is off: a gated call is refused
+   *     (the live behaviour), because without the grant a resumed loop would ask forever.
+   * A "worker" additionally runs its calls one at a time, so calls queued behind a gated one
+   * never start; the "manager" keeps its parallel `delegate` calls (that is the point of it).
+   * Absent (sequential runner, bare calls) = unchanged behaviour.
+   */
+  hierarchical?: "manager" | "worker";
 }
 
 const isLocalMode = env.LLM_PROVIDER === "local";
@@ -296,7 +309,10 @@ async function executeToolCalls(
   // on the ungoverned path secondary *Id fields are also validated against tenantId.
   ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string },
 ): Promise<AgentTurnResult["toolCalls"]> {
-  return mapWithConcurrency(toolCalls, TOOL_PARALLELISM, async (call) => {
+  // BRA-111 P1: a hierarchical WORKER executes its calls one at a time, so a call queued behind
+  // a gated one sees the run WAITING_APPROVAL (executeTool) and is deferred instead of running.
+  const parallelism = govContext?.hierarchical === "worker" ? 1 : TOOL_PARALLELISM;
+  return mapWithConcurrency(toolCalls, parallelism, async (call) => {
     const input = parseToolArgs(call.argumentsJson);
 
     // SEC-BRA-06c / BRA-111: the model may call ONLY the tools it was offered — on the governed
@@ -583,7 +599,11 @@ async function checkTurnBoundaryInterrupt(
   }
 
   const interrupted =
-    runStatus === "PAUSED" || runStatus === "CANCELLED" || openLedger !== null;
+    runStatus === "PAUSED" ||
+    runStatus === "CANCELLED" ||
+    openLedger !== null ||
+    // BRA-111 P1: a hierarchical loop has no runner above it that notices the gate.
+    (govContext.hierarchical !== undefined && runStatus === "WAITING_APPROVAL");
   if (!interrupted) return;
 
   const checkpoint = buildCheckpoint();

@@ -373,9 +373,9 @@ describe("loops are governed (govContext)", () => {
     prismaMock.runStep.create.mockImplementation(async (a: { data: { name: string } }) => ({ id: `row-${a.data.name}` }));
     await delegations(1);
     const mgr = runAgentLoopMock.mock.calls.find((c) => (c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
-    expect(mgr.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "mgr-step-1", autonomy: "BALANCED" });
+    expect(mgr.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "mgr-step-1", autonomy: "BALANCED", hierarchical: "manager" });
     const wrk = runAgentLoopMock.mock.calls.find((c) => !(c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
-    expect(wrk.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "row-delegate:Researcher", autonomy: "SUPERVISED" });
+    expect(wrk.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "row-delegate:Researcher", autonomy: "SUPERVISED", hierarchical: "worker" });
   });
 
   it("no dispatch row id → manager loop refused (fail-closed), run FAILED, nothing ran ungoverned", async () => {
