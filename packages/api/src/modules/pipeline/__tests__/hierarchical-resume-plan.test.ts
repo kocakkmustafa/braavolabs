@@ -23,6 +23,11 @@ describe("readCheckpointMessages — what may be resumed", () => {
   it("accepts a size-truncated checkpoint (first user message + last turns are still a valid transcript)", () => {
     expect(readCheckpointMessages({ ...cp("user", "assistant", "tool"), truncated: true })).toHaveLength(3);
   });
+  it("a size-truncated checkpoint is flagged so the runner can tell the model", () => {
+    const plan = planDelegationResume([row({ transcript: { ...cp("user", "assistant", "tool"), truncated: true } })] as never);
+    expect(takeInterrupted(plan, "w1", "t")?.truncated).toBe(true);
+    expect(takeInterrupted(planDelegationResume([row({})] as never), "w1", "t")?.truncated).toBe(false);
+  });
   it("refuses anything unreadable: null, no messages, bad shapes, an ending assistant message with open tool calls", () => {
     for (const bad of [null, undefined, "x", 7, {}, { messages: [] }, { messages: "no" }, { messages: [null] }, { messages: [{ content: "x" }] },
       { messages: [{ role: "user" }] }, cp("user", "assistant")]) {

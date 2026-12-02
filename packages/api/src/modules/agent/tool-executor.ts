@@ -343,8 +343,9 @@ export async function executeTool(
   // new (calls queued behind the gated one, a second worker racing the first). The error text
   // is deliberately NOT the approval-pause text: this call did not open an approval.
   if (context.hierarchical && context.runId) {
+    // Tenant-scoped (rule #10): the run must belong to the acting tenant's pipeline/company.
     const waiting = await prisma.run
-      .findUnique({ where: { id: context.runId }, select: { status: true } })
+      .findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } })
       .then((r) => r?.status === "WAITING_APPROVAL")
       .catch(() => false);
     if (waiting) {

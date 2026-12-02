@@ -107,7 +107,7 @@ beforeEach(() => {
   m.approvalFindMany.mockImplementation(async (a: any) => {
     const w = a?.where ?? {};
     if (w.actionHash) return approvals.filter((x) => x.actionHash === w.actionHash && x.status === "APPROVED" && x.consumedAt === null && x.runId === w.runId && x.tenantId === w.tenantId);
-    if (w.metadata?.path) return approvals.filter((x) => x.runId === w.runId && x.type === w.type && x.metadata?.[w.metadata.path[0]] === w.metadata.equals);
+    if (w.metadata?.path) return approvals.filter((x) => x.runId === w.runId && x.tenantId === w.tenantId && x.type === w.type && x.metadata?.[w.metadata.path[0]] === w.metadata.equals);
     return [];
   });
   m.approvalUpdateMany.mockImplementation(async (a: any) => {
@@ -297,5 +297,55 @@ describe("an interrupted worker's paid cost is kept (pause, cancel, open handoff
       expect(a.where.OR).toEqual([{ costUsd: null }, { costUsd: { lt: a.data.costUsd } }]);
       expect(a.where.pipeline).toEqual({ company: { tenantId: T } });
     }
+  });
+});
+
+describe("review findings pinned", () => {
+  it("several calls in ONE worker turn run one at a time: after the gated call the rest are deferred (free tool never runs)", async () => {
+    await attempt((n) => {
+      if (n === 1) return delegate();
+      if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [call("s1", "bra111r_spend", { budgetUsd: 50 }), call("f1", "bra111r_free", {}), call("f2", "bra111r_free", {})] });
+      throw new Error("no provider call may follow the approval");
+    });
+    expect(approvals).toHaveLength(1);
+    expect(spendHandler).not.toHaveBeenCalled();
+    expect(freeHandler).not.toHaveBeenCalled(); // queued behind the gated call: deferred, never started
+  });
+
+  it("the SAME delegation interrupted twice keeps one row whose cost is the running sum; the finished run counts every call once", async () => {
+    // attempt 1: pause after one worker turn
+    freeHandler.mockImplementationOnce(async () => { runStatus = "PAUSED"; return { drafted: true }; });
+    await attempt((n) => {
+      if (n === 1) return delegate();
+      if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [call("f1", "bra111r_free", {})] });
+      throw new Error("stop");
+    });
+    const c = runCost / 2;
+    // attempt 2: resumed, one more worker turn, paused again
+    runStatus = "RUNNING";
+    freeHandler.mockImplementationOnce(async () => { runStatus = "PAUSED"; return { drafted: true }; });
+    await attempt((n) => {
+      if (n === 1) return delegate();
+      if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [call("f2", "bra111r_free", {})] });
+      throw new Error("stop");
+    });
+    expect(delegateRows()).toHaveLength(1);
+    expect(Number(delegateRows()[0].costUsd)).toBeCloseTo(2 * c, 9); // 1 turn before + 1 turn now, NOT just the latest 1
+    // attempt 3: resumed and finished
+    runStatus = "RUNNING";
+    await attempt((n) => (n === 1 ? delegate() : n === 2 ? resp({ content: "finished" }) : resp({ content: "done" })));
+    expect(delegateRows()[0].status).toBe("COMPLETED");
+    // calls: (m,w) + (m,w) + (m,w,m) = 7
+    expect(Number(terminal.costUsd)).toBeCloseTo(7 * c, 9);
+    expect(Number(delegateRows()[0].costUsd)).toBeCloseTo(3 * c, 9);
+  });
+
+  it("a size-truncated checkpoint is resumed but the model is told its earliest turns are gone", async () => {
+    await firstAttempt();
+    delegateRows()[0].transcript = { ...delegateRows()[0].transcript, truncated: true };
+    decide("APPROVED");
+    await attempt((n) => (n === 1 ? delegate() : n === 2 ? resp({ content: "ok" }) : resp({ content: "done" })));
+    expect(JSON.stringify(chat.mock.calls[1])).toContain("earliest part of this conversation was trimmed");
+    expect(delegateRows()).toHaveLength(1);
   });
 });

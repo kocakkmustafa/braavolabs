@@ -127,8 +127,13 @@ describe("P1 / A2 — EXACT_ACTION_APPROVAL on", () => {
     expect(m.approvalCreate).toHaveBeenCalledTimes(1);
   });
 
+  it("the run-status read is tenant scoped (rule #10)", async () => {
+    await executeTool("bra111x_free", {}, ctx("worker"));
+    expect(m.run.findFirst.mock.calls[0][0].where).toEqual({ id: "run-1", pipeline: { company: { tenantId: T } } });
+  });
+
   it("an unreadable run status does not block a healthy call (the gates still apply)", async () => {
-    m.run.findUnique.mockRejectedValue(new Error("db hiccup"));
+    m.run.findFirst.mockRejectedValue(new Error("db hiccup"));
     const r = await executeTool("bra111x_free", {}, ctx("worker"));
     expect(r.status).toBe("COMPLETED");
   });

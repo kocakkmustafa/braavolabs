@@ -34,6 +34,8 @@ export interface InterruptedDelegation {
   costUsd: number;
   /** Validated checkpoint messages; an unreadable checkpoint never gets here (the row is just not resumed). */
   messages: Array<{ role: string; content: unknown }>;
+  /** The checkpoint was cut to fit its size cap: the oldest turns are gone and the model must be told. */
+  truncated: boolean;
 }
 
 export interface DelegationResumePlan {
@@ -98,6 +100,7 @@ export function planDelegationResume(
           task: inp.task,
           costUsd: Number.isFinite(rowCost) && rowCost > 0 ? rowCost : 0,
           messages,
+          truncated: (r.transcript as { truncated?: unknown }).truncated === true,
         });
         interrupted.set(key, q);
       }

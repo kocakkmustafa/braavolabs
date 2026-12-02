@@ -113,7 +113,7 @@ function interruptedWorkerCostUsd(err: unknown): number {
  * single-use grant: calling the tool again with the same input runs it exactly once; a changed input needs a
  * new approval. Nothing is run on the model's behalf here.
  */
-export async function buildResumeGuidance(runId: string, tenantId: string, stepRowId: string): Promise<string> {
+export async function buildResumeGuidance(runId: string, tenantId: string, stepRowId: string, truncated = false): Promise<string> {
   let rows: Array<{ status: string; metadata: unknown }> = [];
   try {
     rows = (await prisma.approval.findMany({
@@ -134,6 +134,7 @@ export async function buildResumeGuidance(runId: string, tenantId: string, stepR
   });
   return [
     "Your task was paused and is now resumed from where you stopped. Everything above already happened; do not repeat the tool calls that already succeeded.",
+    ...(truncated ? ["The earliest part of this conversation was trimmed to fit its size limit; rely on the recent turns and do not assume what was trimmed."] : []),
     ...(lines.length > 0 ? ["Decisions on your approval requests:", ...lines] : []),
   ].join("\n");
 }
@@ -302,7 +303,7 @@ function ensureDelegateToolRegistered(): void {
       let workerResult: Awaited<ReturnType<typeof runAgentLoop>>;
       try {
         const resumeMessages = resumedRow
-          ? [...resumedRow.messages, { role: "user", content: await buildResumeGuidance(ctx.runId, ctx.tenantId, stepRowId) }]
+          ? [...resumedRow.messages, { role: "user", content: await buildResumeGuidance(ctx.runId, ctx.tenantId, stepRowId, resumedRow.truncated) }]
           : undefined;
         workerResult = await runAgentLoop({
           systemPrompt: worker.systemPrompt,
