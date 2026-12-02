@@ -302,6 +302,14 @@ jobs:
           DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
         run: pnpm --filter @ai-company-os/db exec prisma validate
 
+      # RLS pgTAP suite (BRA-112) against the same throwaway service database
+      # the migrations were just applied to. The script refuses to run unless the
+      # database is declared disposable and local; production is never a target.
+      - name: RLS pgTAP suite
+        env:
+          RLS_TEST_DATABASE_IS_DISPOSABLE: "1"
+        run: packages/db/tests/rls/run.sh postgresql://aicos:aicos_ci@localhost:5432/aicos_ci
+
       # BRA-P0-02c-6: real-Postgres tests (CAS races, RLS, A/B write-skew) against the
       # SAME throwaway database the migrations were just applied to.
       - name: Generate Prisma Client
