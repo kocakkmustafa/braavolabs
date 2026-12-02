@@ -15,6 +15,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { guardAgentTools } from "../agent/tool-policy";
 import {
   exportCompanyToTemplate,
   installTemplate,
@@ -71,7 +72,7 @@ tenantRouter.post("/:slug/install", authMiddleware, async (req, res, next) => {
         "Paid template installation is unavailable until verified checkout is implemented.",
       );
     }
-    const result = await installTemplate(t.id, req.auth!.tenantId, body, req.auth!.userId);
+    const result = await installTemplate(t.id, req.auth!.tenantId, body, req.auth!.userId, { role: req.auth!.role });
     res.status(201).json(result);
   } catch (err) { next(err); }
 });
@@ -122,6 +123,13 @@ tenantRouter.post("/publish", authMiddleware, async (req, res, next) => {
       throw new AppError(400, "PAID templates require priceUsd");
     }
     const snapshot = await exportCompanyToTemplate(body.sourceCompanyId, req.auth!.tenantId);
+    // BRA-217: a template other tenants install must not carry a tool the publisher may not assign (publisher role
+    // and plan; every name counts as newly added). The installer is checked again at install time.
+    for (const agentSnapshot of snapshot.agents) {
+      await guardAgentTools({
+        tenantId: req.auth!.tenantId, role: req.auth!.role, requested: agentSnapshot.tools ?? [], previous: [], where: "template.publish",
+      });
+    }
     const existing = await prisma.companyTemplate.findUnique({ where: { slug: body.slug } });
     if (existing && existing.publisherTenantId !== req.auth!.tenantId) {
       throw new AppError(409, "Template slug already taken by another publisher");

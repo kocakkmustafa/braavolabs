@@ -27,6 +27,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { assertCompanyCapacity } from "../company/company-capacity";
 import { assertAgentBatchCapacity } from "../company/agent-capacity";
 import { seedCreatorAsOwner } from "../company/owner-seed";
+import { guardAgentTools } from "../agent/tool-policy";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
@@ -142,8 +143,10 @@ export async function exportCompanyToTemplate(
 export async function installTemplate(
   templateId: string,
   tenantId: string,
-  opts: { companyNameOverride?: string } = {},
-  userId?: string,
+  opts: { companyNameOverride?: string },
+  userId: string | undefined,
+  /** BRA-217: REQUIRED. The installing user's role: a template is foreign state, see materialiseTemplate. */
+  toolActor: { role: string },
 ): Promise<{ companyId: string; slug: string }> {
   const template = await prisma.companyTemplate.findUnique({ where: { id: templateId } });
   if (!template) throw new AppError(404, "Template not found");
@@ -159,16 +162,28 @@ export async function installTemplate(
   }
 
   const snapshot = template.snapshot as unknown as CompanyTemplateSnapshot;
-  return materialiseTemplate(template.id, tenantId, snapshot, opts, userId);
+  return materialiseTemplate(template.id, tenantId, snapshot, opts, userId, toolActor);
 }
 
 export async function materialiseTemplate(
   templateId: string,
   tenantId: string,
   snapshot: CompanyTemplateSnapshot,
-  opts: { companyNameOverride?: string } = {},
-  userId?: string, // oluşturan; yoksa (sistem yolu) OWNER eklenmez
+  opts: { companyNameOverride?: string },
+  userId: string | undefined, // oluşturan; yoksa (sistem yolu) OWNER eklenmez
+  /**
+   * BRA-217: REQUIRED. A template snapshot is FOREIGN state (another tenant may have published it), so this is a
+   * side door around the agent write routes: every tool name in it is validated as newly added (`previous = []`)
+   * with the INSTALLER's role and plan, before anything is written. Refusal = no company, agent or pipeline.
+   */
+  toolActor: { role: string },
 ): Promise<{ companyId: string; slug: string }> {
+  const checkedTools: string[][] = [];
+  for (const a of snapshot.agents) {
+    checkedTools.push(await guardAgentTools({
+      tenantId, role: toolActor.role, requested: a.tools ?? [], previous: [], where: "template.install",
+    }));
+  }
   const name = opts.companyNameOverride ?? snapshot.name;
   const slug =
     `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}` +
@@ -192,7 +207,7 @@ export async function materialiseTemplate(
     await seedCreatorAsOwner(tx, { tenantId, companyId: company.id, userId });
 
     const handleToNewId = new Map<string, string>();
-    for (const a of snapshot.agents) {
+    for (const [index, a] of snapshot.agents.entries()) {
       const created = await tx.agent.create({
         data: {
           companyId: company.id,
@@ -201,7 +216,7 @@ export async function materialiseTemplate(
           systemPrompt: a.systemPrompt,
           model: a.model,
           maxTokens: a.maxTokens,
-          tools: a.tools as any,
+          tools: checkedTools[index] as any,
         },
       });
       handleToNewId.set(a.handle, created.id);

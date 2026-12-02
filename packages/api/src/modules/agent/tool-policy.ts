@@ -1,0 +1,232 @@
+/**
+ * BRA-217: the ONE validator every path that writes an agent's `tools` list goes through.
+ *
+ * Before this, the agent write routes asked only for a login (no `requirePermission`), the `tools` field was a
+ * bare `z.array(z.string())` that was never checked against the registry, and rollback / template install wrote
+ * the stored list back unchecked. A MEMBER could therefore attach a paid or externally acting tool to an agent
+ * and run it. What this module decides:
+ *
+ *   1. SHAPE      a name is 1-64 chars of [a-z0-9_]; anything else is refused (400), never silently dropped.
+ *   2. REGISTRY   the name must be a registered tool (exact match; no prototype keys); unknown = 400.
+ *   3. ROLE       an `elevated` or `paid` tool needs `roleCan(role, "agent:assign-elevated-tool")` (lib/rbac.ts,
+ *                 ADMIN today); 403 with a generic message (the tool name is logged, not returned).
+ *   4. PLAN       the tenant's effective plan must allow the tier (tool-policy-config.ts); 403.
+ *
+ * Only the DELTA is checked: a name that is already on the agent (`previous`) is accepted as is, so a MEMBER
+ * renaming an agent that already carries an elevated tool is not blocked and nothing already stored is
+ * rewritten. Paths that restore OLD state (rollback) or copy foreign state (template install / publish) pass
+ * `previous = []`: every stored name counts as newly added there. That is the side-door rule; it has named
+ * negative tests and a mutation check.
+ *
+ * Classification is derived from the tool's own `meta` (registry.ts) and the outbound gate table, so a new
+ * tool lands in the right tier by itself. Tools without meta are `open` (many existing content tools have none
+ * and run unchanged); the test suite pins that every registered tool classifies and matches the name pattern.
+ *
+ * This module does NOT change the run-time executor, existing agents' stored tools, or the UI.
+ */
+import { AppError } from "../../middleware/error";
+import { prisma } from "../../lib/db";
+import { logger } from "../../lib/logger";
+import { roleCan, type AppRole } from "../../lib/rbac";
+import { OUTBOUND_TOOL_GATES, isDeployMergeTool } from "../../lib/outbound-gates";
+import { getEffectivePlan } from "../billing/entitlement-ledger.service";
+import { getToolMeta, getToolNames, isMoneyTouching } from "./registry";
+import {
+  LAZY_REGISTERED_OPEN_TOOLS,
+  MAX_TOOLS_PER_AGENT,
+  TOOL_NAME_PATTERN,
+  TOOL_TIERS_BY_PLAN,
+  type ToolPolicyPlan,
+  type ToolTier,
+} from "./tool-policy-config";
+
+export type { ToolTier } from "./tool-policy-config";
+
+export type ToolRejectReason = "shape" | "unknown" | "role" | "plan";
+
+export interface ToolRejection {
+  name: string;
+  reason: ToolRejectReason;
+}
+
+export interface ToolPolicyResult {
+  ok: boolean;
+  /** Distinct accepted names, in request order. */
+  accepted: string[];
+  rejected: ToolRejection[];
+}
+
+export interface ToolPolicyContext {
+  /** The acting user's role (JWT / DB role). Unknown values have no privileges. */
+  role: string;
+  /** The tenant's EFFECTIVE plan, already normalised (see resolveToolPlan). Unknown values are `open` only. */
+  plan: string;
+  /** Names already stored on the agent. Empty for a create, a rollback and a template install / publish. */
+  previous?: readonly string[];
+}
+
+const KNOWN_PLANS = new Set<string>(Object.keys(TOOL_TIERS_BY_PLAN));
+
+function registeredNames(): Set<string> {
+  const names = new Set<string>(getToolNames());
+  for (const lazy of LAZY_REGISTERED_OPEN_TOOLS) names.add(lazy);
+  return names;
+}
+
+/**
+ * Tier of a registered tool, or null when the name is not a known tool. Pure: reads the registry only.
+ *   paid     meta.paidExternalCall
+ *   elevated money-touching (moneyTouching ?? requiresApproval), external control, approval-forced, riskLevel
+ *            "high", an outbound-gated contact tool, or a deploy / merge style tool
+ *   open     everything else, including tools without meta
+ */
+export function classifyTool(name: string): ToolTier | null {
+  if (typeof name !== "string" || !registeredNames().has(name)) return null;
+  const meta = getToolMeta(name);
+  if (meta?.paidExternalCall) return "paid";
+  if (meta) {
+    if (isMoneyTouching(meta) || meta.externalControl || meta.alwaysRequiresApproval || meta.riskLevel === "high") {
+      return "elevated";
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(OUTBOUND_TOOL_GATES, name) || isDeployMergeTool(name)) return "elevated";
+  return "open";
+}
+
+/** Does `plan` allow `tier`? Unknown plan = open tools only. */
+export function planAllowsTier(plan: string, tier: ToolTier): boolean {
+  const key = typeof plan === "string" && KNOWN_PLANS.has(plan) ? (plan as ToolPolicyPlan) : "MANUAL_REVIEW";
+  return TOOL_TIERS_BY_PLAN[key][tier] === true;
+}
+
+/** May `role` put an elevated / paid tool on an agent? The bar lives in lib/rbac.ts only. */
+export function roleMayAssignElevated(role: string): boolean {
+  return roleCan(role as AppRole, "agent:assign-elevated-tool");
+}
+
+/** Pure evaluation of a requested tool list. Never throws; never touches the database. */
+export function evaluateAgentTools(requested: unknown, ctx: ToolPolicyContext): ToolPolicyResult {
+  const accepted: string[] = [];
+  const rejected: ToolRejection[] = [];
+  if (!Array.isArray(requested)) {
+    return { ok: false, accepted, rejected: [{ name: "<list>", reason: "shape" }] };
+  }
+  if (requested.length > MAX_TOOLS_PER_AGENT) {
+    return { ok: false, accepted, rejected: [{ name: "<list>", reason: "shape" }] };
+  }
+  const previous = new Set<string>((ctx.previous ?? []).filter((n): n is string => typeof n === "string"));
+  const registered = registeredNames();
+  const seen = new Set<string>();
+  for (const item of requested) {
+    if (typeof item !== "string" || !TOOL_NAME_PATTERN.test(item)) {
+      // A name the agent already carries stays as it is (legacy values are not rewritten by an unrelated edit);
+      // a malformed NEW name is refused. Only strings can be "already carried".
+      if (typeof item === "string" && previous.has(item)) {
+        if (!seen.has(item)) { seen.add(item); accepted.push(item); }
+        continue;
+      }
+      rejected.push({ name: typeof item === "string" ? item.slice(0, 64) : "<non-string>", reason: "shape" });
+      continue;
+    }
+    if (seen.has(item)) continue;
+    seen.add(item);
+    if (previous.has(item)) { accepted.push(item); continue; }
+    if (!registered.has(item)) { rejected.push({ name: item, reason: "unknown" }); continue; }
+    const tier = classifyTool(item);
+    if (tier === null) { rejected.push({ name: item, reason: "unknown" }); continue; }
+    if (tier !== "open" && !roleMayAssignElevated(ctx.role)) { rejected.push({ name: item, reason: "role" }); continue; }
+    if (!planAllowsTier(ctx.plan, tier)) { rejected.push({ name: item, reason: "plan" }); continue; }
+    accepted.push(item);
+  }
+  return { ok: rejected.length === 0, accepted, rejected };
+}
+
+/** Does any NEW name need the role / plan check? (Skips the plan lookup for lists of open tools.) */
+function needsEntitlement(requested: unknown, previous: readonly string[] | undefined): boolean {
+  if (!Array.isArray(requested)) return false;
+  const prev = new Set(previous ?? []);
+  return requested.some((n) => {
+    if (typeof n !== "string" || prev.has(n)) return false;
+    const tier = classifyTool(n);
+    return tier !== null && tier !== "open";
+  });
+}
+
+/**
+ * The tenant's effective plan for tool tiers. Fail-closed: if the plan cannot be read the answer is
+ * MANUAL_REVIEW (open tools only), never a permissive default.
+ */
+export async function resolveToolPlan(tenantId: string): Promise<string> {
+  try {
+    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { plan: true } });
+    return await getEffectivePlan(tenantId, tenant?.plan);
+  } catch (err) {
+    logger.warn({ tenantId, err: err instanceof Error ? err.name : "unknown" }, "tool policy: plan unreadable, treating as MANUAL_REVIEW");
+    return "MANUAL_REVIEW";
+  }
+}
+
+function toError(result: ToolPolicyResult, meta: { tenantId: string; role: string; where: string }): AppError {
+  // Names go to the log, not to the response (an error must not become a tool-registry oracle).
+  logger.warn(
+    { tenantId: meta.tenantId, role: meta.role, where: meta.where, rejected: result.rejected.slice(0, 20) },
+    "agent tool list refused",
+  );
+  if (result.rejected.some((r) => r.reason === "shape" || r.reason === "unknown")) {
+    return new AppError(400, "Invalid tool list: unknown or malformed tool name", undefined, "AGENT_TOOLS_INVALID");
+  }
+  if (result.rejected.some((r) => r.reason === "role")) {
+    return new AppError(403, "Insufficient permissions", undefined, "AGENT_TOOLS_ROLE");
+  }
+  return new AppError(403, "Your plan does not include one or more of the selected tools", undefined, "AGENT_TOOLS_PLAN");
+}
+
+export interface GuardAgentToolsInput {
+  tenantId: string;
+  role: string;
+  requested: unknown;
+  /** Names already on the agent; `[]` (the default) for create, rollback, template install and publish. */
+  previous?: readonly string[];
+  /** Call-site label for the log, e.g. "company.agent.create". */
+  where: string;
+}
+
+/**
+ * Validate a CLIENT-supplied (or stored, for restore / copy paths) tool list. Returns the distinct accepted
+ * names to persist; throws AppError 400 (unknown / malformed) or 403 (role / plan). Nothing is written here:
+ * call it BEFORE any database write of the agent, version or audit row.
+ */
+export async function guardAgentTools(input: GuardAgentToolsInput): Promise<string[]> {
+  const plan = needsEntitlement(input.requested, input.previous) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
+  const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous });
+  if (!result.ok) throw toError(result, { tenantId: input.tenantId, role: input.role, where: input.where });
+  return result.accepted;
+}
+
+/**
+ * For tool lists a MODEL chose (composer, company builder): the user did not type these names, so a name the
+ * actor may not assign is dropped and reported rather than failing the whole request. Same rules as
+ * guardAgentTools; the caller must surface `dropped` to the user.
+ */
+export async function filterAgentTools(input: Omit<GuardAgentToolsInput, "where"> & { where: string }): Promise<{ accepted: string[]; dropped: string[] }> {
+  const plan = needsEntitlement(input.requested, input.previous) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
+  const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous });
+  if (result.rejected.length > 0) {
+    logger.warn({ tenantId: input.tenantId, role: input.role, where: input.where, rejected: result.rejected.slice(0, 20) }, "model-chosen agent tools filtered");
+  }
+  return { accepted: result.accepted, dropped: result.rejected.map((r) => r.name) };
+}
+
+/**
+ * For SYSTEM-defined tool lists (starter packs, onboarding): no role check (the platform wrote them), but every
+ * name must be a registered tool. A miss is a configuration bug, so it is a 500, not a client error.
+ */
+export function assertSystemToolsRegistered(tools: readonly string[], where: string): string[] {
+  const registered = registeredNames();
+  const bad = tools.filter((t) => typeof t !== "string" || !registered.has(t));
+  if (bad.length > 0) {
+    logger.error({ where, bad: bad.slice(0, 20) }, "system tool list names an unregistered tool");
+    throw new AppError(500, "Internal error");
+  }
+  return [...new Set(tools)];
+}

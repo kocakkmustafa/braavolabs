@@ -266,7 +266,7 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     queryRaw.mockResolvedValue([{ plan: "MANUAL_REVIEW" }]);
     companyCount.mockResolvedValue(0);
 
-    await expect(confirmBuild(session.sessionId, "tenant-1")).rejects.toMatchObject({ statusCode: 402 });
+    await expect(confirmBuild(session.sessionId, "tenant-1", undefined, { role: "OWNER" })).rejects.toMatchObject({ statusCode: 402 });
     expect(companyCount).toHaveBeenCalledWith({ where: { tenantId: "tenant-1" } });
     expect(companyCreate).not.toHaveBeenCalled();
     expect(agentCreate).not.toHaveBeenCalled();
@@ -279,7 +279,7 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     activityLogCreate.mockResolvedValue({});
     userFindFirst.mockResolvedValue({ id: "user-1" });
     memberUpsert.mockResolvedValue({});
-    const created = await confirmBuild(session.sessionId, "tenant-1", "user-1");
+    const created = await confirmBuild(session.sessionId, "tenant-1", "user-1", { role: "OWNER" });
     expect(created.status).toBe("created");
     expect(created.companyId).toBe("co-1");
     expect(companyCreate).toHaveBeenCalledOnce();

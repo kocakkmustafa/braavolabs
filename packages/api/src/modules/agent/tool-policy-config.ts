@@ -1,0 +1,42 @@
+/**
+ * BRA-217: which plan may put which TIER of tool on an agent. Deliberately NOT part of
+ * `@ai-company-os/core` `plans.ts` / `PLAN_LIMITS` (Orchestration decision 2026-12-02): the tool tiers are a
+ * server-side policy, not a marketing feature list, and changing them must not touch billing data.
+ *
+ * Tiers (classification: tool-policy.ts `classifyTool`):
+ *   open     - no special authority needed (content, analytics, memory, read-style tools)
+ *   elevated - money-touching, externally acting, approval-forced, high risk or outbound-gated tools
+ *   paid     - tools that make a PAID call to an outside provider with the company's own key
+ *              (`paidExternalCall`); a subset of what needs ADMIN, with its own plan switch
+ *
+ * The role bar for `elevated` and `paid` is `PRIVILEGED_ACTIONS["agent:assign-elevated-tool"]` (lib/rbac.ts).
+ * Both the role bar and this table must allow a tool; a tier that is not listed for a plan is refused.
+ *
+ * `paid` is OFF for every plan until BRA-214 puts those tools behind approval, a budget share and a rate limit
+ * (v0.2.9). Flipping it is the single line in each plan below. An unknown plan (or MANUAL_REVIEW / FREE /
+ * legacy values that normalise to it) gets `open` only: fail-closed.
+ *
+ * PRODUCT DECISION (open question in bra-217/tasarim.md section 5-1): the table below is the proposal
+ * (INDIVIDUAL = open; TEAM = open + elevated). The mechanism does not depend on its content.
+ */
+export type ToolTier = "open" | "elevated" | "paid";
+
+export type ToolPolicyPlan = "INDIVIDUAL" | "TEAM" | "MANUAL_REVIEW";
+
+export const TOOL_TIERS_BY_PLAN: Readonly<Record<ToolPolicyPlan, Readonly<Record<ToolTier, boolean>>>> = {
+  INDIVIDUAL: { open: true, elevated: false, paid: false },
+  TEAM: { open: true, elevated: true, paid: false },
+  MANUAL_REVIEW: { open: true, elevated: false, paid: false },
+};
+
+/**
+ * Tools that exist at run time but are not in the static registry when this process starts (the hierarchical
+ * runner registers `delegate` lazily on its first use). They are known and `open`.
+ */
+export const LAZY_REGISTERED_OPEN_TOOLS: readonly string[] = ["delegate"];
+
+/** A tool name is 1-64 chars of [a-z0-9_]. Anything else is refused as malformed before any lookup. */
+export const TOOL_NAME_PATTERN = /^[a-z0-9_]{1,64}$/;
+
+/** A request with more distinct names than this is malformed (the registry holds well under 100 tools). */
+export const MAX_TOOLS_PER_AGENT = 200;

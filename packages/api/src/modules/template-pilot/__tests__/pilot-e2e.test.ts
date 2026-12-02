@@ -51,6 +51,14 @@ vi.mock("../../../lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+// The pilot fixture's tools are synthetic objects ({ name, connector, scopes }), not registered tool names. This
+// suite is about counts, tenant isolation and capacity, so the BRA-217 tool guard is passed through here; the
+// guard itself is covered by agent/__tests__/tool-policy*.test.ts and templates/__tests__/template-tool-policy.test.ts.
+vi.mock("../../agent/tool-policy", async (orig) => ({
+  ...(await orig<typeof import("../../agent/tool-policy")>()),
+  guardAgentTools: async (i: { requested: unknown }) => (Array.isArray(i.requested) ? i.requested : []),
+}));
+
 import { installTemplate } from "../../templates/templates.service";
 import { toMicroAppManifest } from "../../templates/micro-app-manifest";
 import {
@@ -103,7 +111,7 @@ beforeEach(() => {
 describe("pilot e2e: install → materialise → run taslağı", () => {
   it("install: şirket/ajan/boru hattı sayıları senaryo sabitinden gelir, hepsi tenant'a bağlı", async () => {
     const snap = pilotScenarioSnapshot();
-    const { companyId, slug } = await installTemplate("tpl-pilot", TENANT, {}, undefined);
+    const { companyId, slug } = await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" });
     const t = store.tables;
     expect(slug).toMatch(/^haftal.*-[a-z0-9]+$/);
     expect(t.company).toHaveLength(1);
@@ -122,7 +130,7 @@ describe("pilot e2e: install → materialise → run taslağı", () => {
 
   it("run: adım sırası ve sayısı sabitle eşit; her adımda tenantId; taslak sentetik veriyle üretilir", async () => {
     const snap = pilotScenarioSnapshot();
-    const { companyId } = await installTemplate("tpl-pilot", TENANT);
+    const { companyId } = await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" });
     const { log, draft, records } = runDraft(TENANT, companyId);
     expect(log).toHaveLength(snap.pipelines[0].steps.length);
     expect((snap.pipelines[0].steps as any[]).map((s) => s.name)).toEqual(log.map((l) => l.step));
@@ -150,7 +158,7 @@ describe("pilot e2e: install → materialise → run taslağı", () => {
   });
 
   it("materialise çıktısında sır/ham içerik yok: manifest ve satırlar", async () => {
-    await installTemplate("tpl-pilot", TENANT);
+    await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" });
     const manifestText = JSON.stringify(toMicroAppManifest(pilotScenarioSnapshot(), { version: PILOT_SCENARIO_VERSION, syntheticDataRef: PILOT_SCENARIO_ID }));
     for (const trap of ["systemPrompt", "tenantId", "companyId", "http", "@", "sk-", "Bearer", "apiKey", "password"]) {
       expect(manifestText, trap).not.toContain(trap);
@@ -166,8 +174,8 @@ describe("pilot e2e: install → materialise → run taslağı", () => {
   });
 
   it("idempotent değil (mevcut davranış): ikinci install ikinci şirket yaratır, installCount 2, slug farklı olabilir", async () => {
-    const a = await installTemplate("tpl-pilot", TENANT);
-    const b = await installTemplate("tpl-pilot", TENANT);
+    const a = await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" });
+    const b = await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" });
     expect(b.companyId).not.toBe(a.companyId);
     expect(store.tables.company).toHaveLength(2);
     expect(store.tables.templateInstall).toHaveLength(2);
@@ -179,8 +187,8 @@ describe("pilot e2e: install → materialise → run taslağı", () => {
   });
 
   it("tenant izolasyonu: farklı tenant'ın install'ı ayrı şirket; run başka tenant'a sızmaz", async () => {
-    const a = await installTemplate("tpl-pilot", TENANT);
-    const b = await installTemplate("tpl-pilot", OTHER);
+    const a = await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" });
+    const b = await installTemplate("tpl-pilot", OTHER, {}, undefined, { role: "OWNER" });
     expect(store.tables.company.find((c) => c.id === a.companyId)!.tenantId).toBe(TENANT);
     expect(store.tables.company.find((c) => c.id === b.companyId)!.tenantId).toBe(OTHER);
     expect(runDraft(OTHER, b.companyId).log.every((l) => l.tenantId === OTHER)).toBe(true);
@@ -189,16 +197,16 @@ describe("pilot e2e: install → materialise → run taslağı", () => {
 
   it("kapasite: MANUAL_REVIEW planında 402 ve hiçbir satır yazılmaz", async () => {
     store.plan = "MANUAL_REVIEW";
-    await expect(installTemplate("tpl-pilot", TENANT)).rejects.toMatchObject({ statusCode: 402 });
+    await expect(installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" })).rejects.toMatchObject({ statusCode: 402 });
     expect(store.tables.company ?? []).toHaveLength(0);
     expect(store.template!.installCount).toBe(0);
   });
 
   it("onaysız PUBLIC şablon ve başkasının PRIVATE şablonu 404; hiçbir yazma olmaz", async () => {
     store.template!.isApproved = false;
-    await expect(installTemplate("tpl-pilot", TENANT)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" })).rejects.toMatchObject({ statusCode: 404 });
     store.template = { ...store.template!, visibility: "PRIVATE", isApproved: true };
-    await expect(installTemplate("tpl-pilot", TENANT)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" })).rejects.toMatchObject({ statusCode: 404 });
     expect(store.txCount).toBe(0);
   });
 });
