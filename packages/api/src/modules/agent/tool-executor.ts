@@ -340,15 +340,20 @@ export async function executeTool(
     };
   }
 
-  // BRA-111: a paid outside call (meta.paidExternalCall) is refused in EVERY hierarchical loop, whatever the flags.
-  // Live (v0.2.7) refused these for workers; the governed path would run them without approval, budget or rate limit
-  // (BRA-213 / BRA-214). The sequential runner (no `hierarchical`) is unchanged. Read from the tool's own meta.
-  if (context.hierarchical && meta?.paidExternalCall) {
+  // BRA-111 / BRA-214(a): a paid outside call (meta.paidExternalCall) is refused in EVERY loop, whatever the flags:
+  // hierarchical (live v0.2.7 refused these for workers) and, since BRA-214(a), SEQUENTIAL too. The governed path would
+  // otherwise run them without approval, budget or rate limit, and an approval cannot carry them yet: a sequential step
+  // that is waiting for approval is written COMPLETED and skipped on resume (BRA-226), so an approved paid call would
+  // never run. One rule, one place; BRA-214(b) (approval grant + budget share + rate limit) lifts it per tool.
+  // Read from the tool's own meta.
+  if (meta?.paidExternalCall) {
     return {
       output: null,
       status: "FAILED",
       durationMs: Date.now() - start,
-      error: `Tool "${toolName}" is not available in hierarchical runs`,
+      error: context.hierarchical
+        ? `Tool "${toolName}" is not available in hierarchical runs`
+        : `Tool "${toolName}" is not available yet: paid outside calls need an approval grant that is not enabled`,
     };
   }
 

@@ -1,8 +1,12 @@
 /**
- * BRA-213 — web_research_deep through the REAL executeTool: the executor hands
- * the calling run step to the handler (tool-call context), so the research
- * session is tied to that step and stops when its run is cancelled. Without the
- * context the session would have no originating step and never be cancelled.
+ * BRA-213 — web_research_deep: the handler gets the calling run step through the tool-call context, so the research
+ * session is tied to that step and stops when its run is cancelled. Without the context the session would have no
+ * originating step and never be cancelled.
+ *
+ * BRA-214(a): executeTool now REFUSES every paid outside-call tool in every loop (sequential too), so the handler
+ * behaviours are pinned by running the registered handler inside the same tool-call context executeTool sets up; the
+ * refusal itself is pinned in tool-executor-paid-refusal.test.ts. Remove the refusal (BRA-214(b)) and these go back
+ * through executeTool.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -31,6 +35,8 @@ vi.mock("../../research/research.service", () => ({
 }));
 
 import { executeTool } from "../tool-executor";
+import { getTool } from "../registry";
+import { runWithToolCallContext } from "../../../lib/tool-call-context";
 
 const ctx = { runId: "run-1", runStepId: "step-7", companyId: "company-1", tenantId: "tenant-1" };
 
@@ -43,20 +49,40 @@ beforeEach(() => {
   startResearch.mockResolvedValue({ sessionId: "sess-1" });
 });
 
-describe("executeTool → web_research_deep", () => {
+const handlerOf = () => getTool("web_research_deep")!.handler;
+const inCtx = <T,>(fn: () => Promise<T>) =>
+  runWithToolCallContext({ runId: "run-1", runStepId: "step-7", tenantId: "tenant-1", companyId: "company-1" }, fn);
+
+describe("web_research_deep handler (inside the tool-call context)", () => {
   it("passes the calling run step to the research session and clamps the model's limits", async () => {
-    const r = await executeTool(
-      "web_research_deep",
+    await inCtx(() => handlerOf()(
       { companyId: "company-1", query: "what changed in the market", maxRounds: 40, maxSources: 900, maxCostUsd: 500 },
-      ctx,
-    );
-    expect(r.status).toBe("COMPLETED");
+    ));
     expect(startResearch).toHaveBeenCalledWith(
       expect.objectContaining({ initiatedByRunStepId: "step-7", maxRounds: 6, maxSources: 40, maxCostUsd: 10 }),
     );
   });
 
-  it("is still refused in a hierarchical loop (#330 paid-call guard runs before the handler/context)", async () => {
+  it("throws (a FAILED tool call, not a success) when no search provider key is configured", async () => {
+    assertSearchProviderConfigured.mockImplementation(() => {
+      throw new Error("No web-research search provider configured. Set WEB_RESEARCH_PROVIDER + the matching API key.");
+    });
+    await expect(inCtx(() => handlerOf()({ companyId: "company-1", query: "what changed in the market" })))
+      .rejects.toThrow(/No web-research search provider configured/);
+    expect(startResearch).not.toHaveBeenCalled();
+  });
+});
+
+describe("executeTool → web_research_deep is refused in every loop (BRA-214(a))", () => {
+  it("sequential: refused before the handler", async () => {
+    const r = await executeTool("web_research_deep", { companyId: "company-1", query: "what changed in the market" }, ctx);
+    expect(r.status).toBe("FAILED");
+    expect(r.error).toMatch(/not available/);
+    expect(startResearch).not.toHaveBeenCalled();
+    expect(assertSearchProviderConfigured).not.toHaveBeenCalled();
+  });
+
+  it("hierarchical: refused before the handler/context (#330 paid-call guard)", async () => {
     const r = await executeTool(
       "web_research_deep",
       { companyId: "company-1", query: "what changed in the market" },
@@ -65,15 +91,5 @@ describe("executeTool → web_research_deep", () => {
     expect(r.status).toBe("FAILED");
     expect(startResearch).not.toHaveBeenCalled();
     expect(assertSearchProviderConfigured).not.toHaveBeenCalled();
-  });
-
-  it("is a FAILED tool call (not a success) when no search provider key is configured", async () => {
-    assertSearchProviderConfigured.mockImplementation(() => {
-      throw new Error("No web-research search provider configured. Set WEB_RESEARCH_PROVIDER + the matching API key.");
-    });
-    const r = await executeTool("web_research_deep", { companyId: "company-1", query: "what changed in the market" }, ctx);
-    expect(r.status).toBe("FAILED");
-    expect(r.error).toMatch(/No web-research search provider configured/);
-    expect(startResearch).not.toHaveBeenCalled();
   });
 });

@@ -11,7 +11,7 @@ import {
  * external search provider (Tavily/Serper/Brave key) and then fetches pages over the network. `web_search` is a
  * stub that returns no results. E2E configures no search provider (playwright.config blanks the keys), so:
  *  1. a research run with NO web tool produces a sourced summary from the model's own text (no network);
- *  2. the deep-research tool fails fast (BRA-213: tool call FAILED, no session is created), so nothing is searched or fetched.
+ *  2. the deep-research tool is refused (BRA-214(a): tool call FAILED, no session is created), so nothing is searched or fetched.
  */
 test.describe("research stays off the network", () => {
   test("a tool-less research agent returns a sourced summary and calls no tool", async ({ request }) => {
@@ -55,8 +55,8 @@ test.describe("research stays off the network", () => {
     const pipeline = await createPipeline(request, t, company.id, "deep_researcher");
     const started = await startRun(request, t, pipeline.id, { brief: "market research" });
 
-    // BRA-213: with no search provider key the tool call is recorded as FAILED (it used to report a PENDING
-    // session that could never run). The run carries on: the model sees the failure and answers.
+    // BRA-214(a): the paid deep-research tool is refused in every loop (before it could even look for a search
+    // provider key), so the tool call is recorded as FAILED. The run carries on: the model sees the refusal and answers.
     const run = await waitForRun(request, t, started.id, ["COMPLETED", "FAILED"]);
     expect(run.status, `run error: ${run.error ?? run.steps[0]?.error}`).toBe("COMPLETED");
     const calls = run.steps[0]!.toolCalls.filter((c) => c.toolName === "web_research_deep");
@@ -72,8 +72,8 @@ test.describe("research stays off the network", () => {
     const seen = await fakeLlmRequests();
     expect(seen).toHaveLength(2); // exactly two: tool turn + final answer, no search/fetch peer
     expect(seen.every((r) => r.path === "/v1/chat/completions")).toBe(true);
-    // The failure the model was shown is the missing search provider, not some other FAILED cause.
+    // The failure the model was shown is the BRA-214(a) refusal, not some other FAILED cause.
     const toolMessages = seen[1]!.messages.filter((m) => m.role === "tool").map((m) => m.content).join("\n");
-    expect(toolMessages).toContain("search provider");
+    expect(toolMessages).toContain("paid outside calls need an approval grant");
   });
 });
