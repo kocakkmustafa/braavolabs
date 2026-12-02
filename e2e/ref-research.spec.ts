@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { API } from "./helpers";
 import { fakeLlmRequests, resetFakeLlm } from "./support/fake-llm-client";
 import {
-  createAgent, createCompany, createPipeline, newPaidTenant, startRun, useFakeLlmProvider, waitForRun,
+  createAgent, createCompany, createPipeline, newPaidTenant, setAgentToolsDirect, startRun, useFakeLlmProvider, waitForRun,
 } from "./support/journey";
 
 /**
@@ -47,11 +47,19 @@ test.describe("research stays off the network", () => {
     const t = await newPaidTenant(request);
     await useFakeLlmProvider(request, t);
     const company = await createCompany(request, t);
-    await createAgent(request, t, company.id, {
+    const deep = {
       name: "E2E Deep Researcher", role: "deep_researcher",
       systemPrompt: `[e2e:research-deep;companyId=${company.id}] You research the web.`,
-      tools: ["web_research_deep"],
+    };
+    // BRA-217: web_research_deep is a PAID-tier tool, refused by the agent write route in every plan until BRA-214.
+    const refused = await request.post(`${API}/companies/${company.id}/agents`, {
+      headers: t.headers, data: { ...deep, tools: ["web_research_deep"] }, failOnStatusCode: false,
     });
+    expect(refused.status()).toBe(403);
+    expect(((await refused.json()) as { code?: string }).code).toBe("AGENT_TOOLS_PLAN");
+    // The run-time behaviour under test needs the tool on the agent: seed it directly (test-state shortcut).
+    const agent = await createAgent(request, t, company.id, { ...deep, tools: [] });
+    setAgentToolsDirect(agent.id, ["web_research_deep"]);
     const pipeline = await createPipeline(request, t, company.id, "deep_researcher");
     const started = await startRun(request, t, pipeline.id, { brief: "market research" });
 

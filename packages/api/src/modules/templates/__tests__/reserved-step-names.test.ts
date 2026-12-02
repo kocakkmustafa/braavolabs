@@ -95,14 +95,14 @@ describe("publish snapshot", () => {
 
 describe("materialiseTemplate (install)", () => {
   it.each(["manager:dispatch", "Delegate:x"])("a snapshot with a %s step is rejected (422), no pipeline written", async (name) => {
-    await expect(materialiseTemplate("tpl-1", "tenant-1", snapshot(stepsOf("ok", name)))).rejects.toMatchObject({
+    await expect(materialiseTemplate("tpl-1", "tenant-1", snapshot(stepsOf("ok", name)), {}, undefined, { role: "OWNER" })).rejects.toMatchObject({
       statusCode: 422,
     });
     expect(m.pipelineCreate).not.toHaveBeenCalled();
   });
 
   it("a clean snapshot installs", async () => {
-    await expect(materialiseTemplate("tpl-1", "tenant-1", snapshot(stepsOf("a", "b")))).resolves.toMatchObject({
+    await expect(materialiseTemplate("tpl-1", "tenant-1", snapshot(stepsOf("a", "b")), {}, undefined, { role: "OWNER" })).resolves.toMatchObject({
       companyId: "co-new",
     });
     expect(m.pipelineCreate).toHaveBeenCalledTimes(1);
