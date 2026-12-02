@@ -550,7 +550,7 @@ jobs:
       # These hermetic root suites are not found by pnpm's workspace test task.
       # No install, service, network credential or optional/continue-on-error path.
       - name: Release contract regressions
-        run: node --test scripts/require-green-ci.test.mjs scripts/public-claims.test.mjs scripts/deploy-platform.test.mjs scripts/backup-service.test.mjs scripts/restore-drill.test.mjs scripts/bounded-evidence.test.mjs scripts/install.test.mjs
+        run: node --test scripts/require-green-ci.test.mjs scripts/public-claims.test.mjs scripts/deploy-platform.test.mjs scripts/backup-service.test.mjs scripts/restore-drill.test.mjs scripts/bounded-evidence.test.mjs scripts/install.test.mjs scripts/image-prune.test.mjs scripts/image-retire.test.mjs
       # BRA-007: real PostgreSQL (throw-away initdb cluster from the runner's preinstalled server
       # binaries; no service container, no network, no secret). A skip is a failure here.
       - name: Restore drill real-Postgres smoke tests

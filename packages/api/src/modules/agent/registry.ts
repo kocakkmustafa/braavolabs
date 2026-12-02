@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
+import { getToolCallContext } from "../../lib/tool-call-context";
 
 export interface ToolMeta {
   requiresApproval: boolean;
@@ -1708,18 +1709,25 @@ registerTool({
       maxSources?: number;
       maxCostUsd?: number;
     };
-    const { startResearch } = await import("../research/research.service");
+    const { startResearch, assertSearchProviderConfigured } = await import("../research/research.service");
+    const { clampResearchLimits } = await import("../research/research-limits");
     const company = await prisma.company.findUnique({ where: { id: companyId } });
     if (!company) {
       return { error: "Company not found" };
     }
+    // BRA-213: without a search provider key the session could never run. Throw
+    // (the tool call is recorded as FAILED) instead of reporting "PENDING".
+    assertSearchProviderConfigured();
+    // The model chooses these values: clamp them with the same bounds the HTTP
+    // route enforces (a larger value is cut down, never trusted).
+    const limits = clampResearchLimits({ maxRounds, maxSources, maxCostUsd });
     const result = await startResearch({
       tenantId: company.tenantId,
       companyId,
       query,
-      maxRounds,
-      maxSources,
-      maxCostUsd,
+      ...limits,
+      // Ties the session to the calling step so a cancelled run stops it.
+      initiatedByRunStepId: getToolCallContext()?.runStepId,
     });
     return { sessionId: result.sessionId, status: "PENDING" };
   },

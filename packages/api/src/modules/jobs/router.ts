@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { env } from "../../config/env";
@@ -224,7 +224,16 @@ jobsRouter.post("/start", startLimiter, async (req, res, next) => {
           data: { status: "FAILED", ...(dual ? { state: "FAILED" as const } : {}), error: "enqueue_failed" },
         });
         refund = res.count === 1;
-        if (refund && dual) await tryWriteReceipt(prisma, started.runId, "FAILED", tenantId);
+        // BRA-219 (F4): on a tenantTx connection, not the bare prisma (the receipt's raw run_steps read
+        // would otherwise run with app.tenant_id unbound). tryWriteReceipt never throws; a rejection
+        // here (tx could not open) is caught separately so it does not look like a failed FAILED-mark.
+        if (refund && dual) {
+          try {
+            await tenantTx((tx) => tryWriteReceipt(tx, started.runId, "FAILED", tenantId));
+          } catch (receiptErr) {
+            logger.warn({ err: receiptErr, runId: started.runId }, "jobs/start: receipt transaction failed after enqueue failure (non-fatal, quota still refunded)");
+          }
+        }
       } catch (markErr) {
         logger.error({ err: markErr, runId: started.runId }, "jobs/start: marking run FAILED after enqueue failure failed — no refund, sweeper owns the run");
       }

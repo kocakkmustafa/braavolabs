@@ -29,6 +29,7 @@ import { assertAgentBatchCapacity } from "../company/agent-capacity";
 import { seedCreatorAsOwner } from "../company/owner-seed";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
+import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 
 // ── Snapshot shape ──────────────────────────────────────────
@@ -137,6 +138,15 @@ export async function exportCompanyToTemplate(
   };
 }
 
+/**
+ * BRA-111b: a PUBLISHED snapshot is what other tenants install, so it must not carry step names the hierarchical runner
+ * reserves. Checked on the publish route only: the read-only micro-app export reuses exportCompanyToTemplate and must keep
+ * working for a company whose older pipelines already carry such a name.
+ */
+export function assertSnapshotPublishable(snapshot: Pick<CompanyTemplateSnapshot, "pipelines">): void {
+  for (const p of snapshot.pipelines) assertNoReservedStepNames(p.steps);
+}
+
 // ── Install ─────────────────────────────────────────────────
 
 export async function installTemplate(
@@ -208,6 +218,7 @@ export async function materialiseTemplate(
     }
 
     for (const p of snapshot.pipelines) {
+      assertNoReservedStepNames(p.steps); // BRA-111b: published/older snapshots too; throwing here aborts the install transaction
       await tx.pipeline.create({
         data: {
           companyId: company.id,
