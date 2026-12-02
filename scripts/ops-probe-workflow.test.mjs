@@ -466,6 +466,18 @@ test("BRA-223: stripe table / index presence and the template rating consistency
   }
 });
 
+test("BRA-223: a failing SQL statement (missing table) cannot kill the step; the filter then prints unavailable for what is missing", () => {
+  // psql runs with ON_ERROR_STOP; its exit status would be the remote script's (and ssh's) and the step would die
+  // under set -e before the filter ran. The remote script must end with a command that always succeeds.
+  const block = workflow.match(/<<'REMOTE_RLS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_RLS\n/)[1].split("\n").map((l) => l.replace(/^ {10}/, ""));
+  const lastCode = block.filter((l) => l.trim() !== "" && !l.trim().startsWith("#")).at(-1);
+  assert.equal(lastCode, "true");
+  assert.equal(block[block.lastIndexOf("SQL") + 1 + 2], "true", "true directly follows the SQL terminator (after its comment)");
+  // and the filter, given output cut off before the new statements, reports them unavailable (not yes/no, not a crash)
+  const cut = runRlsFilter([...LEDGER, `MIG|a_one|${sha("A")}`, "RBEND"].join("\n") + "\n", { a_one: "A" });
+  for (const k of ["stripe_webhook_events_table_present", "stripe_webhook_events_indexes_present", "template_rating_counter_consistent"]) assert.deepEqual(lineOf(cut, k), [`${k}=unavailable`]);
+});
+
 test("BRA-223: the stripe objects are the ones the migration creates; the rating check reads the columns the schema maps", () => {
   const mig = readFileSync(join(ROOT, "packages/db/prisma/migrations/20260429_stripe_webhook_events/migration.sql"), "utf8");
   assert.match(mig, /CREATE TABLE IF NOT EXISTS "stripe_webhook_events"/);

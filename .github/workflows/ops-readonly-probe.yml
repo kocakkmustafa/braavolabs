@@ -300,6 +300,9 @@ jobs:
           select 'template_rating_counter_consistent=' || case when exists (select 1 from public.company_templates t where t.rating_count <> (select count(*) from public.template_ratings r where r.template_id = t.id) or abs(t.rating_avg - coalesce((select avg(r.rating) from public.template_ratings r where r.template_id = t.id), 0)) >= 1e-6) then 'no' else 'yes' end;
           commit;
           SQL
+          # A failing statement (for example a table that is not there yet) stops psql, but the
+          # labels already printed must still reach the filter: unprinted labels become unavailable.
+          true
           REMOTE_RLS
             labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names prisma_ledger_present probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant stripe_webhook_events_table_present stripe_webhook_events_indexes_present template_rating_counter_consistent"
             : > "$probe_out"
