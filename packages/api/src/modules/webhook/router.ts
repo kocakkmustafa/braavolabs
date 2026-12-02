@@ -269,7 +269,15 @@ webhookRouter.post(
               // BRA-219 (F4): this path is system-scoped (no tenant context), where tenantTx alone would pass
               // through unbound. runWithTenant binds the run's tenant so the receipt's raw run_steps read
               // runs with app.tenant_id set (the bare prisma never did).
-              if (refund && dual) await runWithTenant(company.tenantId, () => tenantTx((tx) => tryWriteReceipt(tx, createdRunId!, "FAILED", company.tenantId)));
+              // The CAS already won here: a receipt-transaction failure must not flip `refund` (the run is
+              // FAILED and the sweeper only handles PENDING, so the quota would never come back).
+              if (refund && dual) {
+                try {
+                  await runWithTenant(company.tenantId, () => tenantTx((tx) => tryWriteReceipt(tx, createdRunId!, "FAILED", company.tenantId)));
+                } catch (receiptErr) {
+                  logger.warn({ err: receiptErr, runId: createdRunId }, "Webhook: receipt transaction failed after enqueue failure (non-fatal, quota still refunded)");
+                }
+              }
             } catch (markErr) {
               refund = false;
               logger.error({ err: markErr, runId: createdRunId }, "Webhook: marking run FAILED after enqueue failure failed — no refund, sweeper owns the run");

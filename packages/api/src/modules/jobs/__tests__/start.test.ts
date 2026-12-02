@@ -347,6 +347,20 @@ describe("POST /jobs/start", () => {
     }
   });
 
+  it("BRA-219: makbuz transaction'ı reddedilse de CAS kazanılmıştır → iade yapılır, asıl hata döner", async () => {
+    process.env.JOB_STATE_DUAL_WRITE = "true";
+    try {
+      const planHash = await planHashFor(MSG);
+      m.enqueueRun.mockRejectedValue(new Error("redis"));
+      m.receipt.mockRejectedValueOnce(new Error("tenantTx could not open"));
+      const { nextErr } = await call("/start", { message: MSG, planHash, idempotencyKey: KEY });
+      expect(nextErr.message).toBe("redis");
+      expect(m.releaseQuota).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+    }
+  });
+
   it("enqueue hatası + bayrak KAPALI: `state` adlandırılmaz, makbuz yok", async () => {
     const planHash = await planHashFor(MSG);
     m.enqueueRun.mockRejectedValue(new Error("redis"));

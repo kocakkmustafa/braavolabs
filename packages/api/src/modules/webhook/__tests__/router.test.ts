@@ -359,6 +359,21 @@ describe("POST /hooks/:companySlug/:event", () => {
     }
   });
 
+  it("BRA-219: makbuz transaction'ı reddedilse de CAS kazanılmıştır → kota yine iade edilir", async () => {
+    process.env.JOB_STATE_DUAL_WRITE = "true";
+    try {
+      pipelineFindMany.mockResolvedValue([{ id: "pipe-1", companyId: "company-1", trigger: "WEBHOOK", enabled: true }]);
+      runCreate.mockResolvedValue({ id: "run-1" });
+      enqueueRunMock.mockRejectedValue(new Error("queue unavailable"));
+      receiptMock.mockRejectedValueOnce(new Error("tenantTx could not open"));
+      await invoke(handler, validReq());
+      expect(receiptMock).toHaveBeenCalledTimes(1);
+      expect(releaseQuotaMock).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+    }
+  });
+
   it("BRA-P0-03e-b: bayrak KAPALI → `state` adlandırılmaz, makbuz yok", async () => {
     pipelineFindMany.mockResolvedValue([{ id: "pipe-1", companyId: "company-1", trigger: "WEBHOOK", enabled: true }]);
     runCreate.mockResolvedValue({ id: "run-1" });
