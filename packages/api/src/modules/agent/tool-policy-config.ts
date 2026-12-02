@@ -12,19 +12,21 @@
  * The role bar for `elevated` and `paid` is `PRIVILEGED_ACTIONS["agent:assign-elevated-tool"]` (lib/rbac.ts).
  * Both the role bar and this table must allow a tool; a tier that is not listed for a plan is refused.
  *
- * `paid` is OFF for every plan until BRA-214 puts those tools behind approval, a budget share and a rate limit
- * (v0.2.9). Flipping it is the single line in each plan below. An unknown plan (or MANUAL_REVIEW / FREE /
+ * `paid` is OFF for every plan until BRA-214(b) (approval grant, budget share and rate limit for those tools)
+ * (after v0.2.9). Flipping it is the single line in each plan below. An unknown plan (or MANUAL_REVIEW / FREE /
  * legacy values that normalise to it) gets `open` only: fail-closed.
  *
- * PRODUCT DECISION (open question in bra-217/tasarim.md section 5-1): the table below is the proposal
- * (INDIVIDUAL = open; TEAM = open + elevated). The mechanism does not depend on its content.
+ * DECISION (Orchestration K2, 2026-12-02): a plan difference here would be a PRICING decision and is not made. Every
+ * paid plan (INDIVIDUAL, TEAM) gets the same row: `open` + `elevated`, with elevated assignment gated by the ADMIN
+ * role bar only. `paid` stays off everywhere until BRA-214(b). The table stays as data so a later pricing decision
+ * is one line per plan; the mechanism does not depend on its content.
  */
 export type ToolTier = "open" | "elevated" | "paid";
 
 export type ToolPolicyPlan = "INDIVIDUAL" | "TEAM" | "MANUAL_REVIEW";
 
 export const TOOL_TIERS_BY_PLAN: Readonly<Record<ToolPolicyPlan, Readonly<Record<ToolTier, boolean>>>> = {
-  INDIVIDUAL: { open: true, elevated: false, paid: false },
+  INDIVIDUAL: { open: true, elevated: true, paid: false },
   TEAM: { open: true, elevated: true, paid: false },
   MANUAL_REVIEW: { open: true, elevated: false, paid: false },
 };

@@ -190,7 +190,13 @@ describe("role x plan x tier matrix (bar read from PRIVILEGED_ACTIONS)", () => {
     expect(roleMayAssignElevated(undefined as any)).toBe(false);
   });
 
-  it("paid tools are off in every plan until BRA-214", () => {
+  it("no plan difference between the paid plans (Orchestration K2: it would be a pricing decision): INDIVIDUAL row = TEAM row", () => {
+    expect(TOOL_TIERS_BY_PLAN.INDIVIDUAL).toEqual(TOOL_TIERS_BY_PLAN.TEAM);
+    expect(planAllowsTier("INDIVIDUAL", "elevated")).toBe(true);
+    expect(planAllowsTier("MANUAL_REVIEW", "elevated")).toBe(false);
+  });
+
+  it("paid tools are off in every plan until BRA-214(b)", () => {
     for (const plan of PLANS) expect(planAllowsTier(plan, "paid")).toBe(false);
   });
 
@@ -230,7 +236,7 @@ describe("guardAgentTools / filterAgentTools / resolveToolPlan", () => {
       .rejects.toMatchObject({ statusCode: 400, code: "AGENT_TOOLS_INVALID" });
     await expect(guardAgentTools({ tenantId: "t", role: "MEMBER", requested: [el()], where: "x" }))
       .rejects.toMatchObject({ statusCode: 403, code: "AGENT_TOOLS_ROLE" });
-    h.plan.mockResolvedValue("INDIVIDUAL");
+    h.plan.mockResolvedValue("MANUAL_REVIEW");
     await expect(guardAgentTools({ tenantId: "t", role: "OWNER", requested: [el()], where: "x" }))
       .rejects.toMatchObject({ statusCode: 403, code: "AGENT_TOOLS_PLAN" });
   });
