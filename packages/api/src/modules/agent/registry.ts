@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { zodIssueSummary } from "../../lib/validation-log";
 
 export interface ToolMeta {
   requiresApproval: boolean;
@@ -153,7 +154,8 @@ export function registerZodTool<T>(tool: ZodToolDefinition<T>) {
         const issues = parsed.error.issues
           .map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`)
           .join("; ");
-        logger.warn({ tool: tool.name, issues }, "Tool input validation failed");
+        // Field names + codes only; messages can echo the rejected input (M-35).
+        logger.warn({ tool: tool.name, issues: zodIssueSummary(parsed.error.issues) }, "Tool input validation failed");
         return {
           error: `Invalid input for ${tool.name}: ${issues}`,
           status: "FAILED",
