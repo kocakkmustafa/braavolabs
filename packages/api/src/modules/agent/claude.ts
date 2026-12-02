@@ -892,6 +892,43 @@ export async function runProviderAgentLoop(
   aiConfig: AIClientConfig,
   failover?: ProviderFailoverOptions,
 ): Promise<AgentLoopResult> {
+  // BRA-210: a loop that dies mid-run (provider 5xx / exhausted chain, a throwing checkpoint or steering read, ...)
+  // abandons its own result, but the turns it already finished were PAID. Carry that spend on the error so callers
+  // with a cost ledger (the hierarchical runner) can record it. HandoffInterrupt already carries its own.
+  const ledger = { usd: 0 };
+  try {
+    return await runProviderAgentLoopInner(config, aiConfig, failover, ledger);
+  } catch (err) {
+    throw withCostSoFar(err, ledger.usd);
+  }
+}
+
+/**
+ * BRA-210: stamp the spend of a failed loop onto its error (`costSoFarUsd`, non-enumerable). Always overwrites, even
+ * with 0, so an error that already crossed an inner loop (a worker's) cannot leak that loop's figure into an outer
+ * one (the manager's). HandoffInterrupt (own constructor field) and non-Error throws are returned unchanged.
+ */
+export function withCostSoFar<E>(err: E, costUsd: number): E {
+  if (!(err instanceof Error) || err instanceof HandoffInterrupt) return err;
+  try {
+    Object.defineProperty(err, "costSoFarUsd", {
+      value: Number.isFinite(costUsd) && costUsd > 0 ? costUsd : 0,
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+  } catch {
+    /* frozen error object: the spend is simply not carried (callers read 0) */
+  }
+  return err;
+}
+
+async function runProviderAgentLoopInner(
+  config: ProviderAgentLoopConfig,
+  aiConfig: AIClientConfig,
+  failover: ProviderFailoverOptions | undefined,
+  ledger: { usd: number },
+): Promise<AgentLoopResult> {
   const {
     systemPrompt,
     userMessage,
@@ -1166,6 +1203,9 @@ export async function runProviderAgentLoop(
       result.inputTokens,
       result.outputTokens,
     );
+    // BRA-210: this turn is PAID the moment the provider answered. Record it before anything below can throw
+    // (tool executor DB writes, forbidden-tools check): a loop that dies later in the turn still carries it.
+    ledger.usd = totalCost + costUsd;
 
     const requestedCalls = result.toolCalls ?? [];
     if (toolsForbidden && requestedCalls.length > 0) {

@@ -30,7 +30,8 @@ const allowlist = () => {
   assert.ok(m, "allowlist present");
   return m[1].split(" ");
 };
-const SECRET_SHAPED = ["RUNTIME_DATABASE_URL", "SENTRY_DSN", "SENDGRID_API_KEY", "BACKUP_S3_BUCKET"];
+const SECRET_SHAPED = ["RUNTIME_DATABASE_URL", "SENTRY_DSN", "SENDGRID_API_KEY", "BACKUP_S3_BUCKET", "VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY"];
+const PROVIDER_KEYS = ["VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY"];
 // Flags read straight from process.env (not in env.ts) per source.
 const PROCESS_ENV_FLAGS = ["EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "JOB_STATE_DUAL_WRITE"];
 
@@ -83,6 +84,22 @@ test("env-inventory reports raw flag state and set/empty/unset for URL/DSN/KEY/B
   assert.match(out, /^TENANT_CONTEXT_FAIL_CLOSED=unset$/m);
   assert.match(out, /^OFFLINE_MODE=unset$/m);
   for (const bad of ["aicos_app", "PASSW0RD", "dbhost", "SG.", "verysecret"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+test("env-inventory prints the four provider keys (BRA-222/BRA-213) only as set|empty|unset, never the value", () => {
+  for (const k of PROVIDER_KEYS) assert.ok(allowlist().includes(k), `${k} missing from allowlist`);
+  // all four are KEY-shaped, so the awk regex gives set|empty|unset, never true|false|other
+  const out = run(["VOYAGE_API_KEY=placeholder-value-one", "TAVILY_API_KEY=", "SERPER_API_KEY=true", "OFFLINE_MODE=true"].join("\n") + "\n");
+  assertShape(out);
+  assert.match(out, /^VOYAGE_API_KEY=set$/m);
+  assert.match(out, /^TAVILY_API_KEY=empty$/m);
+  assert.match(out, /^SERPER_API_KEY=set$/m);
+  assert.match(out, /^BRAVE_API_KEY=unset$/m);
+  for (const bad of ["placeholder-value-one"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+  // look-alike names and values never produce a line of their own
+  const odd = run(["VOYAGE_API_KEY_2=x", "XVOYAGE_API_KEY=x", "voyage_api_key=x", "BRAVE_API_KEY =x", "TAVILY_API_KEY\n"].join("\n") + "\n");
+  assertShape(odd);
+  for (const k of PROVIDER_KEYS) assert.match(odd, new RegExp(`^${k}=unset$`, "m"), k);
 });
 
 test("env-inventory hostile input never changes the output shape or leaks", () => {
@@ -508,7 +525,7 @@ function runBackupFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "paid_plan_company_present", "agents_with_elevated_tool_present", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
@@ -527,7 +544,7 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
   assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
   assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
-  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|(paid_plan_company_present|agents_with_elevated_tool_present)=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
 });
 
@@ -680,6 +697,198 @@ test("backup-health filter: *_nonempty passes only yes|no; counts and hostile va
   assert.match(mixed, /^tenants_nonempty=yes$/m);
   assert.doesNotMatch(mixed, /=7$/m);
   assert.deepEqual(runBackupFilter("").split("\n").filter((l) => /_nonempty=/.test(l)), L.map((l) => `${l}=unavailable`));
+});
+
+// ---- paid_plan_company_present: one exists() query, yes|no|unavailable, never a count ----
+test("backup-health SQL: paid_plan_company_present is one exists() over companies joined to tenants.plan, no count, name or id", () => {
+  const sql = workflow.match(/<<'SQLB'\n([\s\S]*?)\n\s+SQLB\n/)[1].split("\n").map((l) => l.trim()).filter(Boolean);
+  const l = sql.filter((x) => x.startsWith("select 'paid_plan_company_present='"));
+  assert.equal(l.length, 1);
+  assert.equal(l[0], "select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text not in ('FREE', 'MANUAL_REVIEW')) then 'yes' else 'no' end;");
+  assert.doesNotMatch(l[0], /count|sum\(|array_agg|string_agg|limit|slug|\.name/i);
+  assert.equal(sql.at(-1), "commit;");
+  assert.equal(sql.at(-3), l[0], "the plan line comes right after the *_nonempty lines, before agents_with_elevated_tool_present");
+  // The free/unset set is derived from the code: every value of the Plan enum (schema.prisma) that is
+  // neither a new-sale plan (PLAN_ORDER in plans.ts) nor an InternalPaidPlan (iap/catalog.ts).
+  const schema = readFileSync(join(ROOT, "packages/db/prisma/schema.prisma"), "utf8");
+  const enumNames = schema.match(/enum Plan \{([^}]*)\}/)[1].split("\n").map((x) => x.trim()).filter(Boolean);
+  const plans = readFileSync(join(ROOT, "packages/core/src/constants/plans.ts"), "utf8");
+  const catalog = readFileSync(join(ROOT, "packages/api/src/modules/billing/iap/catalog.ts"), "utf8");
+  const newSale = plans.match(/NEW_SALE_PLAN_ORDER = \[([^\]]*)\]/)[1].match(/"[A-Z_]+"/g).map((x) => x.slice(1, -1));
+  const internalPaid = catalog.match(/InternalPaidPlan = ([^;]*);/)[1].match(/"[A-Z_]+"/g).map((x) => x.slice(1, -1));
+  const free = enumNames.filter((n) => !newSale.includes(n) && !internalPaid.includes(n)).sort();
+  assert.deepEqual(free, ["FREE", "MANUAL_REVIEW"]);
+  const listed = l[0].match(/not in \(([^)]*)\)/)[1].match(/'[A-Z_]+'/g).map((x) => x.slice(1, -1)).sort();
+  assert.deepEqual(listed, free);
+  // and the schema default is the unset value
+  assert.match(schema, /plan\s+Plan\s+@default\(MANUAL_REVIEW\)/);
+});
+
+// ---- agents_with_elevated_tool_present: fixed name list tied to registry.ts ToolMeta ----
+test("backup-health SQL: agents_with_elevated_tool_present is one exists() over agents.tools with a list equal to the registry's elevated tools", () => {
+  const sql = workflow.match(/<<'SQLB'\n([\s\S]*?)\n\s+SQLB\n/)[1].split("\n").map((l) => l.trim()).filter(Boolean);
+  const l = sql.filter((x) => x.startsWith("select 'agents_with_elevated_tool_present='"));
+  assert.equal(l.length, 1);
+  assert.match(l[0], /^select 'agents_with_elevated_tool_present=' \|\| case when exists \(select 1 from public\.agents a where a\.tools \?\| array\[('[a-z_]+'(, )?)+\]\) then 'yes' else 'no' end;$/);
+  assert.doesNotMatch(l[0], /count|sum\(|array_agg|string_agg|limit|\.name|\bid\b/i);
+  assert.equal(sql.at(-1), "commit;");
+  assert.equal(sql.at(-2), l[0], "the new line is last, so an error here cannot hide the earlier fields");
+  // The set is derived from the code with the runtime's own rule: a tool whose meta says paidExternalCall: true,
+  // or that isMoneyTouching() treats as money-touching: `meta.moneyTouching ?? meta.requiresApproval`
+  // (registry.ts isMoneyTouching), so an approval-gated tool without an explicit moneyTouching is included.
+  const isMoneyTouchingRule = readFileSync(join(ROOT, "packages/api/src/modules/agent/registry.ts"), "utf8");
+  assert.match(isMoneyTouchingRule, /return meta\.moneyTouching \?\? meta\.requiresApproval;/, "the runtime rule changed: update this test's derivation");
+  const registry = readFileSync(join(ROOT, "packages/api/src/modules/agent/registry.ts"), "utf8");
+  const heads = [...registry.matchAll(/^ {2}name: "([a-z0-9_]+)",$/gm)];
+  assert.ok(heads.length >= 30, `expected to find the registry tools, got ${heads.length}`);
+  // Guards against a registry shape this parser cannot read: every 2-space `meta:` must be an object literal
+  // (no spread or shared constant), and every one of them must be matched to a tool below.
+  // (`meta: ToolMeta | undefined,` is the parameter of a helper function, not a tool.)
+  assert.doesNotMatch(registry, /^ {2}meta:(?! \{|\s*ToolMeta\b)/m, "a tool meta is not an object literal: update the derivation");
+  const metaCount = (registry.match(/^ {2}meta: \{/gm) || []).length;
+  // Balanced-brace body of the 2-space `meta: { ... }` in a tool block (handles nested braces and many lines).
+  const metaBody = (block) => {
+    const at = block.search(/^ {2}meta: \{/m);
+    if (at < 0) return null;
+    const open = block.indexOf("{", at);
+    let depth = 0;
+    for (let j = open; j < block.length; j++) {
+      if (block[j] === "{") depth++;
+      else if (block[j] === "}" && --depth === 0) return block.slice(open + 1, j);
+    }
+    assert.fail("unbalanced meta braces");
+  };
+  const elevated = [];
+  let metaSeen = 0;
+  heads.forEach((h, i) => {
+    const block = registry.slice(h.index, i + 1 < heads.length ? heads[i + 1].index : registry.length);
+    const m = metaBody(block);
+    if (m === null) return; // no meta: isMoneyTouching(undefined) is false
+    metaSeen++;
+    const flag = (k) => { const x = m.match(new RegExp(`\\b${k}:\\s*(true|false)\\b`)); return x ? x[1] === "true" : undefined; };
+    const money = flag("moneyTouching") ?? flag("requiresApproval") ?? false; // moneyTouching ?? requiresApproval
+    if (flag("paidExternalCall") === true || money) elevated.push(h[1]);
+  });
+  assert.equal(metaSeen, metaCount, "a tool block with a meta was not matched (single-quoted name, other indentation, ...)");
+  assert.ok(elevated.length >= 8, `registry elevated tools: ${elevated.join(",")}`);
+  const listed = l[0].match(/array\[([^\]]*)\]/)[1].match(/'[a-z_]+'/g).map((x) => x.slice(1, -1)).sort();
+  assert.deepEqual(listed, [...elevated].sort());
+  for (const must of ["generate_image", "generate_video", "text_to_speech", "web_research_deep", "ad_spend", "make_outbound_call", "external_control", "create_pull_request"]) assert.ok(listed.includes(must), must);
+});
+
+test("backup-health filter: agents_with_elevated_tool_present passes only yes|no|unavailable", () => {
+  assert.match(runBackupFilter("agents_with_elevated_tool_present=yes\n"), /^agents_with_elevated_tool_present=yes$/m);
+  assert.match(runBackupFilter("agents_with_elevated_tool_present=no\n"), /^agents_with_elevated_tool_present=no$/m);
+  for (const v of ["2", "true", "ad_spend", "yes please"]) {
+    const o = runBackupFilter(`agents_with_elevated_tool_present=${v}\n`);
+    assert.match(o, /^agents_with_elevated_tool_present=unavailable$/m, v);
+    assert.doesNotMatch(o, /ad_spend|please|=2$|=true$/m);
+  }
+  assert.match(runBackupFilter(""), /^agents_with_elevated_tool_present=unavailable$/m);
+});
+
+test("backup-health filter: paid_plan_company_present passes only yes|no|unavailable", () => {
+  assert.match(runBackupFilter("paid_plan_company_present=yes\n"), /^paid_plan_company_present=yes$/m);
+  assert.match(runBackupFilter("paid_plan_company_present=no\n"), /^paid_plan_company_present=no$/m);
+  for (const v of ["3", "true", "yes please", "Acme Inc"]) {
+    const o = runBackupFilter(`paid_plan_company_present=${v}\n`);
+    assert.match(o, /^paid_plan_company_present=unavailable$/m, v);
+    assert.doesNotMatch(o, /Acme|please|=3$|=true$/m);
+  }
+  const mixed = runBackupFilter("paid_plan_company_present=5\npaid_plan_company_present=yes\n");
+  assert.equal(mixed.split("\n").filter((x) => x.startsWith("paid_plan_company_present=")).length, 1);
+  assert.match(runBackupFilter(""), /^paid_plan_company_present=unavailable$/m);
+});
+
+// ---- Guard: every remote script must PARSE the way the server's bash will parse it ----
+// Live run 46820157325 (rls-readout) failed with a bash syntax error: an apostrophe in an awk comment ended the
+// single-quoted awk program. The tests ran that awk program directly, never through bash, so nothing caught it.
+// Here every `ssh ... 'bash -s' <<'TAG'` heredoc body is extracted exactly as the runner sends it (the YAML
+// `run: |` indentation removed) and parsed with `bash -n` (parse only, nothing is executed).
+const probeModes = (text) => {
+  const m = text.match(/^ +options:\n((?: +- [a-z-]+\n)+)/m);
+  assert.ok(m, "mode options list present");
+  return [...m[1].matchAll(/- ([a-z-]+)/g)].map((x) => x[1]);
+};
+function remoteScripts(text) {
+  const lines = text.split("\n");
+  const out = [];
+  lines.forEach((l, i) => {
+    const m = l.match(/'bash -s' <<'([A-Z_]+)'/);
+    if (!m) return;
+    const end = lines.findIndex((x, j) => j > i && x.trim() === m[1]);
+    assert.ok(end > i, `heredoc ${m[1]} has no terminator`);
+    let r = i;
+    while (r >= 0 && !/^\s*run:\s*\|/.test(lines[r])) r--;
+    assert.ok(r >= 0, `no "run: |" block above heredoc ${m[1]}`);
+    let f = r + 1;
+    while (lines[f].trim() === "") f++;
+    const indent = lines[f].match(/^ */)[0].length; // the block's common YAML indentation
+    const body = lines.slice(i + 1, end).map((x) => x.slice(Math.min(indent, x.match(/^ */)[0].length))).join("\n") + "\n";
+    out.push({ tag: m[1], body });
+  });
+  return out;
+}
+function bashParses(body) {
+  const dir = mkdtempSync(join(tmpdir(), "remote-syntax-"));
+  try {
+    const f = join(dir, "remote.sh");
+    writeFileSync(f, body);
+    const r = spawnSync("bash", ["-n", f], { encoding: "utf8" });
+    return { ok: r.status === 0, err: r.stderr.replaceAll(dir, "").trim().split("\n").slice(0, 2).join(" | ") };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("every mode's remote script parses with bash -n (one script per mode in the dispatch list)", () => {
+  const modes = probeModes(workflow);
+  assert.ok(modes.length >= 5, `modes: ${modes.join(",")}`);
+  const scripts = remoteScripts(workflow);
+  // A new mode must come with its own remote script, which is then covered here; a mode without one needs a human look.
+  assert.equal(scripts.length, modes.length, `modes (${modes.join(",")}) vs remote scripts (${scripts.map((s) => s.tag).join(",")})`);
+  for (const s of scripts) {
+    assert.ok(s.body.length > 200, `${s.tag}: suspiciously short script`);
+    const p = bashParses(s.body);
+    assert.ok(p.ok, `${s.tag} does not parse: ${p.err}`);
+  }
+});
+
+test("the parse guard can fail: the historical apostrophe-in-awk-comment bug and an unterminated quote are both rejected", () => {
+  const scripts = remoteScripts(workflow);
+  // Mutation 1 (the real bug): an apostrophe inside a comment of the single-quoted awk program of rls-readout.
+  const rls = scripts.find((s) => s.tag === "REMOTE_RLS");
+  assert.ok(rls, "rls-readout script present");
+  const lines = rls.body.split("\n");
+  const start = lines.findIndex((l) => l.includes("awk -v probe=aicos '"));
+  assert.ok(start >= 0, "awk program found");
+  const comment = lines.findIndex((l, i) => i > start && l.trim().startsWith("#"));
+  assert.ok(comment > start, "a comment inside the awk program found");
+  const mutated = lines.map((l, i) => (i === comment ? `${l} the probe's psql` : l)).join("\n");
+  const bad = bashParses(mutated);
+  assert.equal(bad.ok, false, "an apostrophe in the awk comment must make bash -n fail");
+  assert.match(bad.err, /syntax error|unexpected/);
+  // Mutation 2: any script with an unterminated quote at the end must fail too (proves the guard parses every script).
+  for (const s of scripts) assert.equal(bashParses(`${s.body}echo 'oops\n`).ok, false, `${s.tag}: unterminated quote accepted`);
+});
+
+test("shellcheck (errors only) on every remote script, when shellcheck is on the PATH", (t) => {
+  const have = spawnSync("shellcheck", ["--version"], { encoding: "utf8" });
+  if (have.error || have.status !== 0) {
+    t.skip("shellcheck is not installed here (GitHub's ubuntu runners ship it); bash -n above is the always-on guard");
+    return;
+  }
+  for (const s of remoteScripts(workflow)) {
+    const dir = mkdtempSync(join(tmpdir(), "remote-shellcheck-"));
+    try {
+      const f = join(dir, "remote.sh");
+      writeFileSync(f, s.body);
+      const r = spawnSync("shellcheck", ["-s", "bash", "-S", "error", f], { encoding: "utf8" });
+      assert.equal(r.status, 0, `${s.tag}: ${r.stdout.replaceAll(dir, "").slice(0, 400)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });
 
 // ---- BRA-183 mem-peaks ----

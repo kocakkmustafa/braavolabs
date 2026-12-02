@@ -193,7 +193,9 @@ memoryRouter.post("/edges", async (req, res, next) => {
 // POST /api/v1/memory/consolidate — trigger consolidation
 memoryRouter.post("/consolidate", memoryConsolidateLimiter, async (req, res, next) => {
   try {
-    const result = await runConsolidation(req.auth!.tenantId);
+    // BRA-221: every database step of the consolidation runs through tenantTx (app.tenant_id
+    // bound, short transactions; the embedding provider is called outside any of them).
+    const result = await runConsolidation(req.auth!.tenantId, (fn) => tenantTx(fn));
 
     await prisma.activityLog.create({
       data: {

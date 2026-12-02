@@ -9,6 +9,9 @@ name: Ops Read-Only Server Probe
 #                 only, for a fixed allowlist of flag names, the raw state:
 #                   flags (boolean-like):       true | false | other | unset
 #                   URL/DSN/KEY/BUCKET names:   set | empty | unset
+#                 (BRA-222/BRA-213: the search/embedding provider keys VOYAGE_API_KEY,
+#                 TAVILY_API_KEY, SERPER_API_KEY, BRAVE_API_KEY use the same set|empty|unset
+#                 shape; the value is never printed.)
 #                 No container name, DB user, host, other variable name or value
 #                 ever reaches the log. docker stderr is discarded. If more than
 #                 one container matches the API name it prints
@@ -66,6 +69,20 @@ name: Ops Read-Only Server Probe
 #                 tenants_nonempty, users_nonempty, runs_nonempty, approvals_nonempty =
 #                 yes|no|unavailable, from `select exists(select 1 ...)` in the existing
 #                 read-only psql; NO row count is ever printed (business information).
+#                 paid_plan_company_present = yes|no|unavailable: is there at least one company
+#                 whose tenant plan is NOT in the free/unset set {FREE, MANUAL_REVIEW}? (FREE is
+#                 the free plan, MANUAL_REVIEW the default of tenants.plan, i.e. no plan; so
+#                 Individual, Team, Creator, Pro, Business and Enterprise count as paid.)
+#                 One exists() query, no count, no name, no id. It means "a paid plan RECORD
+#                 exists", not revenue: company status and subscription state are not checked.
+#                 Note: in plans.ts BUSINESS and ENTERPRISE still carry the zero-run
+#                 manual-review limits.
+#                 agents_with_elevated_tool_present = yes|no|unavailable: does any agent list
+#                 one of the elevated tools (registry.ts meta paidExternalCall: true, or money
+#                 touching by the runtime rule isMoneyTouching: moneyTouching ?? requiresApproval)
+#                 in agents.tools? One exists() with the jsonb ?|
+#                 operator over a fixed name list (a test ties the list to registry.ts;
+#                 BRA-217 tool-policy will become the source). No count, no agent or tool name.
 #   mem-peaks     BRA-183. Memory PEAKS per service from the host's cgroup v2 files (no shell inside a container,
 #                 no stats). Fixed role labels postgres|api|redis|ui|backup:
 #                 <role>_mem_current_mib, _mem_peak_mib (cgroup memory.peak, kernel
@@ -175,7 +192,7 @@ jobs:
           if test "$count" -lt 1; then echo "api container: not found"; exit 0; fi
           sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$names" 2>/dev/null | awk '
             BEGIN {
-              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET", order, " ")
+              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET VOYAGE_API_KEY TAVILY_API_KEY SERPER_API_KEY BRAVE_API_KEY", order, " ")
               for (i = 1; i <= n; i++) allow[order[i]] = 1
             }
             {
@@ -227,8 +244,9 @@ jobs:
                 sub(/^.*@/, "", auth)
                 if (auth !~ /^[A-Za-z0-9.-]+(:[0-9]+)?$/) return ""
                 h = auth; sub(/:.*$/, "", h)
-                # Effective port: omitted means 5432. The probe's psql runs inside the
+                # Effective port: omitted means 5432. The psql of this probe runs inside the
                 # postgres container on its default port, so any other port is a different target.
+                # (No apostrophe in a comment here: this awk program sits inside single quotes.)
                 p = 5432; if (auth ~ /:/) { p = auth; sub(/^[^:]*:/, "", p); p = p + 0 }
                 d = r; if (!sub(/^[^\/]*\//, "", d)) return ""
                 sub(/[?#].*$/, "", d)
@@ -568,6 +586,8 @@ jobs:
           select 'users_nonempty=' || case when exists (select 1 from public.users) then 'yes' else 'no' end;
           select 'runs_nonempty=' || case when exists (select 1 from public.runs) then 'yes' else 'no' end;
           select 'approvals_nonempty=' || case when exists (select 1 from public.approvals) then 'yes' else 'no' end;
+          select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text not in ('FREE', 'MANUAL_REVIEW')) then 'yes' else 'no' end;
+          select 'agents_with_elevated_tool_present=' || case when exists (select 1 from public.agents a where a.tools ?| array['ad_spend', 'create_pull_request', 'external_control', 'generate_image', 'generate_video', 'make_outbound_call', 'text_to_speech', 'web_research_deep']) then 'yes' else 'no' end;
           commit;
           SQLB
           fi
@@ -576,13 +596,14 @@ jobs:
             echo "api_starts_24h=$(ev "$api" start)"
           fi
           REMOTE_BACKUP
-            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows tenants_nonempty users_nonempty runs_nonempty approvals_nonempty postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
+            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows tenants_nonempty users_nonempty runs_nonempty approvals_nonempty paid_plan_company_present agents_with_elevated_tool_present postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 backup_container_state) value_re='(running|not_running|not_found|ambiguous)' ;;
                 newest_dump_non_empty) value_re='(yes|no)' ;;
                 tenants_nonempty|users_nonempty|runs_nonempty|approvals_nonempty) value_re='(yes|no)' ;;
+                paid_plan_company_present|agents_with_elevated_tool_present) value_re='(yes|no|unavailable)' ;;
                 newest_dump_gzip_valid) value_re='(yes|no|unavailable)' ;;
                 offsite_bucket|offsite_key) value_re='(set|empty|unset)' ;;
                 offsite_last_upload_age_hours|offsite_remote_newest_age_hours) value_re='(-?[0-9]+|none|unset|unavailable)' ;;

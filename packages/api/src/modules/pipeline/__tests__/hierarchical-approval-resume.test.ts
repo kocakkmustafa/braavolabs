@@ -394,3 +394,25 @@ describe("tenant scope (rule #10, Codex P1): every run and run-step predicate ca
     expect(delegateRows()[0].status).toBe("PENDING"); // untouched
   });
 });
+
+describe("BRA-210 — a RESUMED delegation that then crashes keeps prior + newly paid cost", () => {
+  it("attempt 1 parks (2c on the row); attempt 2 resumes, pays one worker turn, then the provider 503s: row FAILED at 3c, run counts every call once", async () => {
+    await firstAttempt();
+    const c = runCost / 3;
+    const rowId = delegateRows()[0].id;
+    decide("APPROVED");
+    await attempt((n) => {
+      if (n === 1) return delegate(); // manager (c)
+      if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [call("f2", "bra111r_free", {})] }); // worker turn, paid (c)
+      if (n === 3) throw new Error("GROQ API error 503: upstream unavailable"); // worker dies: NOT paid
+      return resp({ content: "gave up" }); // manager final (c)
+    });
+    expect(delegateRows()).toHaveLength(1);
+    expect(delegateRows()[0].id).toBe(rowId);
+    expect(delegateRows()[0].status).toBe("FAILED");
+    expect(Number(delegateRows()[0].costUsd)).toBeCloseTo(3 * c, 9); // 2c before + 1c paid in the crashed attempt
+    // run total: attempt 1 (3c) + attempt 2 (manager c + worker c + manager c); the crashed call cost nothing
+    expect(terminal?.status).toBe("COMPLETED");
+    expect(Number(terminal.costUsd)).toBeCloseTo(6 * c, 9);
+  });
+});
