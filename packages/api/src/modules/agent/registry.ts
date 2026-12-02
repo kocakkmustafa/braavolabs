@@ -42,6 +42,13 @@ export interface ToolMeta {
    * when DEPLOY_MERGE_TOOLS_ENABLED is on — founder-approval requirement.
    */
   alwaysRequiresApproval?: boolean;
+  /**
+   * BRA-111 (Orchestration decision 2026-12-02): the tool makes a PAID call to an outside provider with the
+   * company's own key (image / video / voice generation, deep web research) but is not money-gated, budgeted or
+   * rate-limited. A hierarchical (manager / worker) loop REFUSES it, as live (v0.2.7) did, until BRA-213 / BRA-214
+   * govern it. The sequential runner is unaffected.
+   */
+  paidExternalCall?: boolean;
 }
 
 export type AgentAutonomyLevel = "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
@@ -1301,7 +1308,7 @@ registerTool({
     },
     required: ["prompt", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "medium" },
+  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true },
   handler: async (input) => {
     const { prompt, style, size, companyId } = input as {
       prompt: string; style?: string; size?: string; companyId: string;
@@ -1359,7 +1366,7 @@ registerTool({
     },
     required: ["prompt", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "medium" },
+  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true },
   handler: async (input) => {
     const { prompt, duration, imageUrl, companyId } = input as {
       prompt: string; duration?: number; imageUrl?: string; companyId: string;
@@ -1417,7 +1424,7 @@ registerTool({
     },
     required: ["text", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "low" },
+  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true },
   handler: async (input) => {
     const { text, voiceId, companyId } = input as {
       text: string; voiceId?: string; companyId: string;
@@ -1692,7 +1699,7 @@ registerTool({
     },
     required: ["companyId", "query"],
   },
-  meta: { requiresApproval: false, riskLevel: "low" },
+  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true },
   handler: async (input) => {
     const { companyId, query, maxRounds, maxSources, maxCostUsd } = input as {
       companyId: string;

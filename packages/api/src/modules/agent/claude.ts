@@ -58,6 +58,19 @@ export interface AgentGovContext {
    * BALANCED in the executor when absent (preserves historical behaviour).
    */
   autonomy?: "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
+  /**
+   * BRA-111: set ONLY by the hierarchical runner. Such a loop
+   *   - stops at the next turn boundary once the run is WAITING_APPROVAL (a sequential step
+   *     has the runner for that; a delegated loop has nobody else, so without this it keeps
+   *     calling tools after a gate opened),
+   *   - refuses to START a tool call once the run is waiting (executeTool),
+   *   - never opens an approval while EXACT_ACTION_APPROVAL is off: a gated call is refused
+   *     (the live behaviour), because without the grant a resumed loop would ask forever.
+   * A "worker" additionally runs its calls one at a time, so calls queued behind a gated one
+   * never start; the "manager" keeps its parallel `delegate` calls (that is the point of it).
+   * Absent (sequential runner, bare calls) = unchanged behaviour.
+   */
+  hierarchical?: "manager" | "worker";
 }
 
 const isLocalMode = env.LLM_PROVIDER === "local";
@@ -293,12 +306,35 @@ async function executeToolCalls(
   toolCalls: ChatToolCall[],
   govContext?: AgentGovContext,
   extraTools?: Map<string, ToolDefinition>,
-  // SEC-BRA-06c: ungoverned path only — the model may call ONLY the tools it
-  // was offered, and secondary *Id fields are validated against tenantId.
+  // SEC-BRA-06c: the model may call ONLY the tools it was offered (both paths since BRA-111);
+  // on the ungoverned path secondary *Id fields are also validated against tenantId.
   ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string },
 ): Promise<AgentTurnResult["toolCalls"]> {
-  return mapWithConcurrency(toolCalls, TOOL_PARALLELISM, async (call) => {
+  // BRA-111 P1: a hierarchical WORKER executes its calls one at a time, so a call queued behind
+  // a gated one sees the run WAITING_APPROVAL (executeTool) and is deferred instead of running.
+  const parallelism = govContext?.hierarchical === "worker" ? 1 : TOOL_PARALLELISM;
+  return mapWithConcurrency(toolCalls, parallelism, async (call) => {
     const input = parseToolArgs(call.argumentsJson);
+
+    // SEC-BRA-06c / BRA-111: the model may call ONLY the tools it was offered — on the governed
+    // path too (a hierarchical worker used to be protected by this on the ungoverned path and lost it
+    // when it became governed). Checked BEFORE any executor work.
+    if (ungoverned && !ungoverned.allowedNames.has(call.name)) {
+      // Calling a tool that was never offered is a prompt-injection / hallucination signal; this refusal
+      // writes no tool_calls row (the executor is not reached), so leave a trace in the logs.
+      logger.warn(
+        { tool: call.name, runId: govContext?.runId, tenantId: govContext?.tenantId ?? ungoverned.tenantId },
+        "Tool call refused: not in this agent's allowed tool list",
+      );
+      return {
+        id: call.id,
+        name: call.name,
+        input,
+        output: null,
+        durationMs: 0,
+        error: `Tool "${call.name}" is not in this agent's allowed tool list`,
+      };
+    }
 
     // Governed path: approvals, tenant isolation, rate limits, audit log.
     if (govContext) {
@@ -329,16 +365,6 @@ async function executeToolCalls(
     // completeness means an approval-required connector tool is blocked below
     // rather than silently missing.
     const start = Date.now();
-    if (ungoverned && !ungoverned.allowedNames.has(call.name)) {
-      return {
-        id: call.id,
-        name: call.name,
-        input,
-        output: null,
-        durationMs: Date.now() - start,
-        error: `Tool "${call.name}" is not in this agent's allowed tool list`,
-      };
-    }
     const registeredTool = extraTools?.get(call.name) ?? getTool(call.name);
 
     if (!registeredTool) {
@@ -496,6 +522,12 @@ export class HandoffInterrupt extends Error {
     public readonly runId: string,
     public readonly runStatus: string,
     public readonly handoffLedgerId: string | null,
+    /**
+     * Cost (USD) of the turns this loop already completed (and paid for) before the
+     * interrupt. The interrupt abandons the loop's own result, so callers that keep a
+     * cost ledger (the hierarchical runner's delegation rows) read it from here.
+     */
+    public readonly costSoFarUsd: number = 0,
   ) {
     super(
       `Run ${runId} interrupted at a turn boundary (status=${runStatus}` +
@@ -570,7 +602,11 @@ async function checkTurnBoundaryInterrupt(
   }
 
   const interrupted =
-    runStatus === "PAUSED" || runStatus === "CANCELLED" || openLedger !== null;
+    runStatus === "PAUSED" ||
+    runStatus === "CANCELLED" ||
+    openLedger !== null ||
+    // BRA-111 P1: a hierarchical loop has no runner above it that notices the gate.
+    (govContext.hierarchical !== undefined && runStatus === "WAITING_APPROVAL");
   if (!interrupted) return;
 
   const checkpoint = buildCheckpoint();
@@ -626,7 +662,7 @@ async function checkTurnBoundaryInterrupt(
     }
   }
 
-  throw new HandoffInterrupt(govContext.runId, runStatus ?? "RUNNING", openLedger?.id ?? null);
+  throw new HandoffInterrupt(govContext.runId, runStatus ?? "RUNNING", openLedger?.id ?? null, checkpoint.costSoFarUsd);
 }
 
 /**
