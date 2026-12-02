@@ -724,16 +724,35 @@ test("backup-health SQL: agents_with_elevated_tool_present is one exists() over 
   const registry = readFileSync(join(ROOT, "packages/api/src/modules/agent/registry.ts"), "utf8");
   const heads = [...registry.matchAll(/^ {2}name: "([a-z0-9_]+)",$/gm)];
   assert.ok(heads.length >= 30, `expected to find the registry tools, got ${heads.length}`);
+  // Guards against a registry shape this parser cannot read: every 2-space `meta:` must be an object literal
+  // (no spread or shared constant), and every one of them must be matched to a tool below.
+  // (`meta: ToolMeta | undefined,` is the parameter of a helper function, not a tool.)
+  assert.doesNotMatch(registry, /^ {2}meta:\s*(?!\{|ToolMeta\b)/m, "a tool meta is not an object literal: update the derivation");
+  const metaCount = (registry.match(/^ {2}meta: \{/gm) || []).length;
+  // Balanced-brace body of the 2-space `meta: { ... }` in a tool block (handles nested braces and many lines).
+  const metaBody = (block) => {
+    const at = block.search(/^ {2}meta: \{/m);
+    if (at < 0) return null;
+    const open = block.indexOf("{", at);
+    let depth = 0;
+    for (let j = open; j < block.length; j++) {
+      if (block[j] === "{") depth++;
+      else if (block[j] === "}" && --depth === 0) return block.slice(open + 1, j);
+    }
+    assert.fail("unbalanced meta braces");
+  };
   const elevated = [];
+  let metaSeen = 0;
   heads.forEach((h, i) => {
     const block = registry.slice(h.index, i + 1 < heads.length ? heads[i + 1].index : registry.length);
-    const meta = block.match(/^ {2}meta: \{([^}]*)\}/m);
-    if (!meta) return; // no meta: isMoneyTouching(undefined) is false
-    const m = meta[1];
+    const m = metaBody(block);
+    if (m === null) return; // no meta: isMoneyTouching(undefined) is false
+    metaSeen++;
     const flag = (k) => { const x = m.match(new RegExp(`\\b${k}:\\s*(true|false)\\b`)); return x ? x[1] === "true" : undefined; };
     const money = flag("moneyTouching") ?? flag("requiresApproval") ?? false; // moneyTouching ?? requiresApproval
     if (flag("paidExternalCall") === true || money) elevated.push(h[1]);
   });
+  assert.equal(metaSeen, metaCount, "a tool block with a meta was not matched (single-quoted name, other indentation, ...)");
   assert.ok(elevated.length >= 8, `registry elevated tools: ${elevated.join(",")}`);
   const listed = l[0].match(/array\[([^\]]*)\]/)[1].match(/'[a-z_]+'/g).map((x) => x.slice(1, -1)).sort();
   assert.deepEqual(listed, [...elevated].sort());
