@@ -444,7 +444,7 @@ export async function augmentFindingsWithMultiModel(
       addedCostUsd: compare.totalCostUsd };
   } catch (err) {
     logger.warn(
-      { sessionId: session.id, err: (err as Error).message },
+      { sessionId: session.id, err },
       "multiModel augment failed (non-fatal) — research findings stand without it",
     );
     return { findings: stripUntrustedMetrics(findings), addedCostUsd: 0 };

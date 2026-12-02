@@ -90,7 +90,7 @@ async function runApprovalExpiryImpl(): Promise<void> {
       if (done) rejected += 1;
     } catch (err) {
       // One approval failing must not kill the tick or the summary log.
-      logger.error({ approvalId: approval.id, runId: approval.runId, err: err instanceof Error ? err.message : String(err) }, "Approval expiry: expiring approval failed");
+      logger.error({ approvalId: approval.id, runId: approval.runId, err }, "Approval expiry: expiring approval failed");
     }
   }
 
@@ -183,11 +183,11 @@ async function expireOne(approval: StaleApproval, tenantId: string): Promise<boo
           const reverted = await tenantTx((tx) =>
             revertRunAfterEnqueueFailure(tx, approval.runId, tenantId, r.from),
           ).catch(() => false);
-          logger.error({ approvalId: approval.id, runId: approval.runId, reverted, err: err instanceof Error ? err.message : String(err) }, "Approval expiry: re-enqueue after escape denial failed — run put back");
+          logger.error({ approvalId: approval.id, runId: approval.runId, reverted, err }, "Approval expiry: re-enqueue after escape denial failed — run put back");
         }
       }
     } catch (err) {
-      logger.warn({ approvalId: approval.id, runId: approval.runId, err: err instanceof Error ? err.message : String(err) }, "Approval expiry: escape-denied resume failed (approval already REJECTED)");
+      logger.warn({ approvalId: approval.id, runId: approval.runId, err }, "Approval expiry: escape-denied resume failed (approval already REJECTED)");
     }
   }
 

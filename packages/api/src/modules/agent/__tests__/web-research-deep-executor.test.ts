@@ -56,6 +56,17 @@ describe("executeTool → web_research_deep", () => {
     );
   });
 
+  it("is still refused in a hierarchical loop (#330 paid-call guard runs before the handler/context)", async () => {
+    const r = await executeTool(
+      "web_research_deep",
+      { companyId: "company-1", query: "what changed in the market" },
+      { ...ctx, hierarchical: true },
+    );
+    expect(r.status).toBe("FAILED");
+    expect(startResearch).not.toHaveBeenCalled();
+    expect(assertSearchProviderConfigured).not.toHaveBeenCalled();
+  });
+
   it("is a FAILED tool call (not a success) when no search provider key is configured", async () => {
     assertSearchProviderConfigured.mockImplementation(() => {
       throw new Error("No web-research search provider configured. Set WEB_RESEARCH_PROVIDER + the matching API key.");

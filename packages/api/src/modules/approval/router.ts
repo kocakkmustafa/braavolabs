@@ -426,7 +426,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           await prisma.handoffLedger
             .updateMany({ where: { id: handoffId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } })
             .catch((err) =>
-              logger.warn({ handoffId, err: (err as Error).message }, "HANDOFF reject: ledger cancel failed (non-fatal)"),
+              logger.warn({ handoffId, err }, "HANDOFF reject: ledger cancel failed (non-fatal)"),
             );
         }
         return res.json({ success: true, decision });
@@ -468,7 +468,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           } else {
             if (claimed?.claimedAt instanceof Date) {
               await reopenClaimedHandoff(claimed.id, claimed.claimedAt).catch((re) =>
-                logger.warn({ handoffId, err: (re as Error).message }, "HANDOFF approve: ledger reopen failed (non-fatal)"));
+                logger.warn({ handoffId, err: re }, "HANDOFF approve: ledger reopen failed (non-fatal)"));
             }
             throw e;
           }
@@ -485,7 +485,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             ).catch(() => false);
             if (reverted && claimed?.claimedAt instanceof Date) {
               await reopenClaimedHandoff(claimed.id, claimed.claimedAt).catch((re) =>
-                logger.warn({ handoffId, err: (re as Error).message }, "HANDOFF approve: ledger reopen after enqueue failure failed"));
+                logger.warn({ handoffId, err: re }, "HANDOFF approve: ledger reopen after enqueue failure failed"));
             }
             throw new EnqueueFailedError((enqueueErr as Error).message);
           }
@@ -534,7 +534,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           revertRunAfterEnqueueFailure(tx, approval.runId, req.auth!.tenantId, result.from),
         ).catch(() => false);
         logger.error(
-          { runId: approval.runId, reverted, err: err instanceof Error ? err.message : String(err) },
+          { runId: approval.runId, reverted, err },
           "Failed to re-enqueue run after approval — run put back, manual /resume required",
         );
       }

@@ -254,7 +254,7 @@ async function enterWaitingApproval(runId: string, tenantId: string, approvalId:
   logger.warn({ runId, approvalId, reason: o.reason }, "Approval gate: run could not enter WAITING_APPROVAL — approval withdrawn");
   await prisma.approval
     .deleteMany({ where: { id: approvalId, status: "PENDING" } })
-    .catch((err) => logger.warn({ approvalId, err: (err as Error).message }, "Approval gate: withdrawing approval failed"));
+    .catch((err) => logger.warn({ approvalId, err }, "Approval gate: withdrawing approval failed"));
   return false;
 }
 
@@ -267,6 +267,27 @@ function gateTransitionFailed(start: number): ToolExecResult {
   };
 }
 
+
+/**
+ * BRA-111 P3 (flag-off behaviour of a hierarchical loop). An approval-needing call from a
+ * manager/worker loop is refused WITHOUT opening an approval unless EXACT_ACTION_APPROVAL is
+ * on: only the exact-action grant lets a resumed loop run the approved call once; without it
+ * the same call would ask again after every decision. The live (pre-BRA-111) behaviour was the
+ * same refusal, so nothing is lost; with the flag on the loop pauses (P1) and resumes (P2).
+ */
+function refuseApprovalInHierarchical(
+  context: { hierarchical?: "manager" | "worker" },
+  toolName: string,
+  start: number,
+): ToolExecResult | null {
+  if (!context.hierarchical || isExactActionApprovalEnabled()) return null;
+  return {
+    output: null,
+    status: "FAILED",
+    durationMs: Date.now() - start,
+    error: `Tool "${toolName}" requires approval, which is not available in hierarchical runs`,
+  };
+}
 
 /**
  * Execute a tool call with governance checks.
@@ -295,6 +316,12 @@ export async function executeTool(
      * exactly like a static tool's.
      */
     extraTools?: Map<string, ToolDefinition>;
+    /**
+     * BRA-111: the call comes from a hierarchical-runner loop (see AgentGovContext.hierarchical).
+     * Such a call is deferred while the run is WAITING_APPROVAL and, with EXACT_ACTION_APPROVAL
+     * off, an approval-needing tool is refused instead of opening an approval nobody can resume.
+     */
+    hierarchical?: "manager" | "worker";
   },
 ): Promise<ToolExecResult> {
   const start = Date.now();
@@ -311,6 +338,42 @@ export async function executeTool(
       durationMs: Date.now() - start,
       error: `Tool "${toolName}" not found in registry`,
     };
+  }
+
+  // BRA-111: a paid outside call (meta.paidExternalCall) is refused in EVERY hierarchical loop, whatever the flags.
+  // Live (v0.2.7) refused these for workers; the governed path would run them without approval, budget or rate limit
+  // (BRA-213 / BRA-214). The sequential runner (no `hierarchical`) is unchanged. Read from the tool's own meta.
+  if (context.hierarchical && meta?.paidExternalCall) {
+    return {
+      output: null,
+      status: "FAILED",
+      durationMs: Date.now() - start,
+      error: `Tool "${toolName}" is not available in hierarchical runs`,
+    };
+  }
+
+  // BRA-111 P1: a hierarchical loop whose run is already waiting for a decision starts nothing
+  // new (calls queued behind the gated one, a second worker racing the first). The error text
+  // is deliberately NOT the approval-pause text: this call did not open an approval.
+  if (context.hierarchical && context.runId) {
+    // Tenant-scoped (rule #10): the run must belong to the acting tenant's pipeline/company.
+    // Fail-closed, like the runner's strict pre-delegation read: a read that fails starts nothing (the model is told
+    // the call was deferred and may retry); starting a tool on an unreadable status could repeat a side effect.
+    const runStatus = await prisma.run
+      .findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } })
+      .then((r) => r?.status ?? null)
+      .catch(() => "UNREADABLE" as const);
+    if (runStatus === "WAITING_APPROVAL" || runStatus === "UNREADABLE") {
+      return {
+        output: null,
+        status: "FAILED",
+        durationMs: Date.now() - start,
+        error:
+          runStatus === "UNREADABLE"
+            ? `Deferred: the run status could not be read; "${toolName}" was not started`
+            : `Deferred: the run is waiting for an approval; "${toolName}" was not started`,
+      };
+    }
   }
 
   // B-06: outbound-contact tools (outreach enrollment, voice dialing) are
@@ -441,6 +504,8 @@ export async function executeTool(
         error: `Tool "${toolName}" requires a run context`,
       };
     }
+    const refusedInput = refuseApprovalInHierarchical(context, toolName, start);
+    if (refusedInput) return refusedInput;
     const question =
       typeof (scopedInput as any)?.question === "string"
         ? (scopedInput as any).question
@@ -514,6 +579,8 @@ export async function executeTool(
         error: `Tool "${toolName}" requires a run context`,
       };
     }
+    const refusedControl = refuseApprovalInHierarchical(context, toolName, start);
+    if (refusedControl) return refusedControl;
     const ci = (scopedInput ?? {}) as Record<string, unknown>;
     const connectionId = typeof ci.connectionId === "string" ? ci.connectionId : "";
     const action = typeof ci.action === "string" ? ci.action.toUpperCase() : "";
@@ -604,6 +671,8 @@ export async function executeTool(
   // BALANCED is the safe default when no autonomy is threaded (bare calls).
   const autonomy: AgentAutonomyLevel = context.autonomy ?? "BALANCED";
   if (requiresApprovalForAutonomy(meta, autonomy)) {
+    const refusedGate = refuseApprovalInHierarchical(context, toolName, start);
+    if (refusedGate) return refusedGate;
     if (!context.runId) {
       logger.error({ toolName }, "Approval required but no runId in context — blocking");
       return {
@@ -672,7 +741,7 @@ export async function executeTool(
         }
       } catch (err) {
         // Un-hashable input (BigInt, non-finite number, …): never run it unbound.
-        logger.error({ toolName, err: (err as Error).message }, "Exact-action binding failed — blocking");
+        logger.error({ toolName, err }, "Exact-action binding failed — blocking");
         return {
           output: null,
           status: "FAILED",
@@ -698,6 +767,8 @@ export async function executeTool(
             costField,
             moneyTouching: money,
             autonomy,
+            // BRA-111 P2: lets the hierarchical runner find the decisions of ITS delegation on resume.
+            ...(context.hierarchical && context.runStepId ? { runStepId: context.runStepId } : {}),
             riskLevel: meta?.riskLevel,
             ...(money ? { reversible: false } : {}),
           } as any,
