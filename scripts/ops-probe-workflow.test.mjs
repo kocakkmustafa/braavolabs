@@ -508,7 +508,7 @@ function runBackupFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "paid_plan_company_present", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_rows", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "paid_plan_company_present", "agents_with_elevated_tool_present", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
@@ -527,7 +527,7 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
   assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
   assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
-  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|paid_plan_company_present=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z]+_nonempty=(yes|no|unavailable)|(paid_plan_company_present|agents_with_elevated_tool_present)=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
 });
 
@@ -690,7 +690,7 @@ test("backup-health SQL: paid_plan_company_present is one exists() over companie
   assert.equal(l[0], "select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text not in ('FREE', 'MANUAL_REVIEW')) then 'yes' else 'no' end;");
   assert.doesNotMatch(l[0], /count|sum\(|array_agg|string_agg|limit|slug|\.name/i);
   assert.equal(sql.at(-1), "commit;");
-  assert.equal(sql.at(-2), l[0], "the new line is last, so an error here cannot hide the earlier fields");
+  assert.equal(sql.at(-3), l[0], "the plan line comes right after the *_nonempty lines, before agents_with_elevated_tool_present");
   // The free/unset set is derived from the code: every value of the Plan enum (schema.prisma) that is
   // neither a new-sale plan (PLAN_ORDER in plans.ts) nor an InternalPaidPlan (iap/catalog.ts).
   const schema = readFileSync(join(ROOT, "packages/db/prisma/schema.prisma"), "utf8");
@@ -705,6 +705,43 @@ test("backup-health SQL: paid_plan_company_present is one exists() over companie
   assert.deepEqual(listed, free);
   // and the schema default is the unset value
   assert.match(schema, /plan\s+Plan\s+@default\(MANUAL_REVIEW\)/);
+});
+
+// ---- agents_with_elevated_tool_present: fixed name list tied to registry.ts ToolMeta ----
+test("backup-health SQL: agents_with_elevated_tool_present is one exists() over agents.tools with a list equal to the registry's elevated tools", () => {
+  const sql = workflow.match(/<<'SQLB'\n([\s\S]*?)\n\s+SQLB\n/)[1].split("\n").map((l) => l.trim()).filter(Boolean);
+  const l = sql.filter((x) => x.startsWith("select 'agents_with_elevated_tool_present='"));
+  assert.equal(l.length, 1);
+  assert.match(l[0], /^select 'agents_with_elevated_tool_present=' \|\| case when exists \(select 1 from public\.agents a where a\.tools \?\| array\[('[a-z_]+'(, )?)+\]\) then 'yes' else 'no' end;$/);
+  assert.doesNotMatch(l[0], /count|sum\(|array_agg|string_agg|limit|\.name|\bid\b/i);
+  assert.equal(sql.at(-1), "commit;");
+  assert.equal(sql.at(-2), l[0], "the new line is last, so an error here cannot hide the earlier fields");
+  // The set is derived from the code: a tool whose meta says paidExternalCall: true or moneyTouching: true
+  // (explicit flag; the requiresApproval fallback of isMoneyTouching is NOT included).
+  const registry = readFileSync(join(ROOT, "packages/api/src/modules/agent/registry.ts"), "utf8");
+  const heads = [...registry.matchAll(/^ {2}name: "([a-z0-9_]+)",$/gm)];
+  assert.ok(heads.length >= 30, `expected to find the registry tools, got ${heads.length}`);
+  const elevated = [];
+  heads.forEach((h, i) => {
+    const block = registry.slice(h.index, i + 1 < heads.length ? heads[i + 1].index : registry.length);
+    const meta = block.match(/^ {2}meta: \{([^}]*)\}/m);
+    if (meta && /\b(paidExternalCall|moneyTouching):\s*true\b/.test(meta[1])) elevated.push(h[1]);
+  });
+  assert.ok(elevated.length >= 7, `registry elevated tools: ${elevated.join(",")}`);
+  const listed = l[0].match(/array\[([^\]]*)\]/)[1].match(/'[a-z_]+'/g).map((x) => x.slice(1, -1)).sort();
+  assert.deepEqual(listed, [...elevated].sort());
+  for (const must of ["generate_image", "generate_video", "text_to_speech", "web_research_deep", "ad_spend", "make_outbound_call", "external_control"]) assert.ok(listed.includes(must), must);
+});
+
+test("backup-health filter: agents_with_elevated_tool_present passes only yes|no|unavailable", () => {
+  assert.match(runBackupFilter("agents_with_elevated_tool_present=yes\n"), /^agents_with_elevated_tool_present=yes$/m);
+  assert.match(runBackupFilter("agents_with_elevated_tool_present=no\n"), /^agents_with_elevated_tool_present=no$/m);
+  for (const v of ["2", "true", "ad_spend", "yes please"]) {
+    const o = runBackupFilter(`agents_with_elevated_tool_present=${v}\n`);
+    assert.match(o, /^agents_with_elevated_tool_present=unavailable$/m, v);
+    assert.doesNotMatch(o, /ad_spend|please|=2$|=true$/m);
+  }
+  assert.match(runBackupFilter(""), /^agents_with_elevated_tool_present=unavailable$/m);
 });
 
 test("backup-health filter: paid_plan_company_present passes only yes|no|unavailable", () => {
