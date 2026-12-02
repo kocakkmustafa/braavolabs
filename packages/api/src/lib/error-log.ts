@@ -59,6 +59,22 @@ function prismaErrorForLog(err: Error & { code?: unknown; meta?: unknown; client
   };
 }
 
+/**
+ * Message for an exception already captured by Sentry (`exception.values[]`:
+ * the type name plus the message string). Same rules as the log serializer:
+ * a ZodError's message is JSON of its issues (values included) and a Prisma
+ * client error's message dumps the call arguments.
+ */
+export function safeExceptionValue(type: unknown, value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const name = typeof type === "string" ? type : "";
+  if (name === "ZodError" || name === "$ZodError") return "Validation failed";
+  if (name.startsWith("PrismaClient")) {
+    return value.split("\n").find((l) => l.trim() !== "")?.trim().slice(0, MAX_FIRST_LINE) ?? "";
+  }
+  return value;
+}
+
 export function errorForLog(err: unknown, depth = 0): unknown {
   const zod = zodErrorForLog(err);
   if (zod) return zod;
