@@ -907,7 +907,7 @@ export async function requestPasswordReset(email: string, locale?: string): Prom
   void sendPasswordResetEmail({ to: email, resetUrl, locale }).catch(async (err) => {
     const { logger } = await import("../../lib/logger");
     logger.error(
-      { email: email.replace(/(?<=.{2}).+(?=@)/, "***"), error: err instanceof Error ? err.message : String(err) },
+      { email: email.replace(/(?<=.{2}).+(?=@)/, "***"), error: err },
       "Failed to send password reset email — token written to DB but email not delivered",
     );
   });

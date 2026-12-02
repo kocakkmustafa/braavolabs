@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
@@ -273,7 +274,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       );
     } catch (err) {
       logger.warn(
-        { runId: run.id, tenantId: req.auth!.tenantId, err: (err as Error).message },
+        { runId: run.id, tenantId: req.auth!.tenantId, err },
         "run explain LLM call failed",
       );
       // Refund an unused hosted-trial cost reservation before rethrowing —
@@ -752,7 +753,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
         // The run did not start (lost CAS / finished meanwhile): give the ledger
         // back so the operator can retry /continue instead of "No open handoff".
         await reopenClaimedHandoff(claimed.id, claimed.claimedAt as Date).catch((e) =>
-          logger.warn({ runId: run.id, handoffId: claimed.id, err: (e as Error).message }, "handoff reopen after lost /continue failed"));
+          logger.warn({ runId: run.id, handoffId: claimed.id, err: e }, "handoff reopen after lost /continue failed"));
         throw err;
       }
     }
@@ -786,7 +787,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
           });
         }
       }).catch((e) =>
-        logger.warn({ runId: run.id, err: (e as Error).message }, "close pending HANDOFF approval after /continue failed"));
+        logger.warn({ runId: run.id, err: e }, "close pending HANDOFF approval after /continue failed"));
     }
 
     if (!alreadyRunning) {
@@ -801,7 +802,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
         const reverted = await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom)).catch(() => false);
         if (reverted) {
           await reopenClaimedHandoff(claimed.id, claimed.claimedAt as Date).catch((e) =>
-            logger.warn({ runId: run.id, handoffId: claimed.id, err: (e as Error).message }, "handoff reopen after enqueue failure failed"));
+            logger.warn({ runId: run.id, handoffId: claimed.id, err: e }, "handoff reopen after enqueue failure failed"));
         }
         throw err;
       }
@@ -869,7 +870,8 @@ runRouter.get("/:id/chat", async (req, res, next) => {
 });
 runRouter.post("/:id/chat", chatLimiter, async (req, res, next) => {
   try {
-    const out = await postChat(prisma, { tenantId: req.auth!.tenantId, userId: req.auth!.userId, runId: req.params.id as string, body: req.body });
+    // tenantTxDb (BRA-204 F2): the chat insert (count + create + steer) is one unit on one tenant-bound connection.
+    const out = await postChat(tenantTxDb, { tenantId: req.auth!.tenantId, userId: req.auth!.userId, runId: req.params.id as string, body: req.body });
     res.status(201).json(out);
   } catch (err) { next(err); }
 });
@@ -1088,7 +1090,7 @@ runRouter.get("/:id/stream", async (req, res) => {
       requestEnd();
     }
   } catch (err) {
-    logger.warn({ runId, err: (err as Error).message }, "run stream subscribe failed");
+    logger.warn({ runId, err }, "run stream subscribe failed");
     cleanup();
   }
 });

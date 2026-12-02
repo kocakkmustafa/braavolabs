@@ -7,11 +7,12 @@ import type { Router } from "express";
 
 const approvalFindMany = vi.hoisted(() => vi.fn());
 const runFindMany = vi.hoisted(() => vi.fn());
+const draftFindFirst = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({
   prisma: {
     approval: { findMany: (...a: unknown[]) => approvalFindMany(...a) },
     run: { findMany: (...a: unknown[]) => runFindMany(...a) },
-    draft: { findFirst: vi.fn().mockResolvedValue(null) },
+    draft: { findFirst: (...a: unknown[]) => draftFindFirst(...a) },
   },
   tenantTx: vi.fn(),
 }));
@@ -61,6 +62,8 @@ function ap(i: number, runId = `run-${i}`) {
 beforeEach(() => {
   approvalFindMany.mockReset();
   runFindMany.mockReset();
+  draftFindFirst.mockReset();
+  draftFindFirst.mockResolvedValue(null);
   runFindMany.mockResolvedValue([]);
   approvalFindMany.mockResolvedValue([]);
 });
@@ -156,5 +159,29 @@ describe("GET /approvals", () => {
     const { res } = await invoke({ groupBy: "run", limit: "2" });
     expect(res.body.groups).toHaveLength(1);
     expect(decodeCursor(res.body.nextCursor)?.id).toBe("ap-2");
+  });
+});
+
+describe("GET /approvals: artifact lookup is per company, not per approval (BRA-121)", () => {
+  it("four approvals of two companies run two draft queries and each approval gets its own company's draft", async () => {
+    const mk = (i: number, runId: string) => ap(i, runId);
+    approvalFindMany.mockResolvedValue([mk(1, "run-a1"), mk(2, "run-a2"), mk(3, "run-b1"), mk(4, "run-a3")]);
+    runFindMany.mockResolvedValue([
+      { id: "run-a1", pipeline: { companyId: "co-a" }, createdAt: new Date() },
+      { id: "run-a2", pipeline: { companyId: "co-a" }, createdAt: new Date() },
+      { id: "run-a3", pipeline: { companyId: "co-a" }, createdAt: new Date() },
+      { id: "run-b1", pipeline: { companyId: "co-b" }, createdAt: new Date() },
+    ]);
+    draftFindFirst.mockImplementation(async (a: any) => ({
+      type: "EMAIL", title: "draft of " + a.where.companyId, channel: "email", content: { body: "body of " + a.where.companyId },
+    }));
+    const { res, nextErr } = await invoke();
+    expect(nextErr).toBeUndefined();
+    expect(draftFindFirst).toHaveBeenCalledTimes(2);
+    expect(draftFindFirst.mock.calls.map((c: any[]) => c[0].where.companyId).sort()).toEqual(["co-a", "co-b"]);
+    const byId = new Map((res.body as any[]).map((r) => [r.id, r]));
+    expect(JSON.stringify(byId.get("ap-1").artifact)).toContain("co-a");
+    expect(JSON.stringify(byId.get("ap-4").artifact)).toContain("co-a");
+    expect(JSON.stringify(byId.get("ap-3").artifact)).toContain("co-b");
   });
 });

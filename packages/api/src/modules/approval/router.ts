@@ -62,17 +62,26 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
     });
     const runToCompany = new Map(runs.map((r) => [r.id, r.pipeline.companyId]));
 
+    // The lookup depends only on the company, so it runs once per distinct company
+    // (approvals of the same company share the answer); each query is its own
+    // RLS-bound transaction, so one per approval was an N+1 on the connection pool.
+    const draftByCompany = new Map<string, Promise<Parameters<typeof artifactFromDraft>[0] | null>>();
     for (const o of needsDraft) {
       const companyId = runToCompany.get(o.runId);
       if (!companyId) continue;
       // Most recent pending/approved draft for this company is the best guess at
       // "the content this approval is about". Tenant isolation holds because the
       // company was reached only through this tenant's run.
-      const draft = await prisma.draft.findFirst({
-        where: { companyId, status: { in: ["PENDING", "APPROVED"] } },
-        orderBy: { createdAt: "desc" },
-        select: { type: true, title: true, channel: true, content: true },
-      });
+      let pending = draftByCompany.get(companyId);
+      if (!pending) {
+        pending = prisma.draft.findFirst({
+          where: { companyId, status: { in: ["PENDING", "APPROVED"] } },
+          orderBy: { createdAt: "desc" },
+          select: { type: true, title: true, channel: true, content: true },
+        });
+        draftByCompany.set(companyId, pending);
+      }
+      const draft = await pending;
       if (draft) o.artifact = artifactFromDraft(draft);
     }
   }
@@ -417,7 +426,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           await prisma.handoffLedger
             .updateMany({ where: { id: handoffId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } })
             .catch((err) =>
-              logger.warn({ handoffId, err: (err as Error).message }, "HANDOFF reject: ledger cancel failed (non-fatal)"),
+              logger.warn({ handoffId, err }, "HANDOFF reject: ledger cancel failed (non-fatal)"),
             );
         }
         return res.json({ success: true, decision });
@@ -459,7 +468,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           } else {
             if (claimed?.claimedAt instanceof Date) {
               await reopenClaimedHandoff(claimed.id, claimed.claimedAt).catch((re) =>
-                logger.warn({ handoffId, err: (re as Error).message }, "HANDOFF approve: ledger reopen failed (non-fatal)"));
+                logger.warn({ handoffId, err: re }, "HANDOFF approve: ledger reopen failed (non-fatal)"));
             }
             throw e;
           }
@@ -476,7 +485,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             ).catch(() => false);
             if (reverted && claimed?.claimedAt instanceof Date) {
               await reopenClaimedHandoff(claimed.id, claimed.claimedAt).catch((re) =>
-                logger.warn({ handoffId, err: (re as Error).message }, "HANDOFF approve: ledger reopen after enqueue failure failed"));
+                logger.warn({ handoffId, err: re }, "HANDOFF approve: ledger reopen after enqueue failure failed"));
             }
             throw new EnqueueFailedError((enqueueErr as Error).message);
           }
@@ -525,7 +534,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           revertRunAfterEnqueueFailure(tx, approval.runId, req.auth!.tenantId, result.from),
         ).catch(() => false);
         logger.error(
-          { runId: approval.runId, reverted, err: err instanceof Error ? err.message : String(err) },
+          { runId: approval.runId, reverted, err },
           "Failed to re-enqueue run after approval — run put back, manual /resume required",
         );
       }

@@ -31,7 +31,7 @@ vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));
 vi.mock("../../../lib/ssrf", () => ({ assertSafeExternalUrl: async () => {}, SsrfError: class extends Error {} }));
 
 import { executeTool } from "../tool-executor";
-import { registerTool } from "../registry";
+import { registerTool, getTool, getToolNames } from "../registry";
 
 const T = "tenant-A";
 const spend = vi.fn(async () => ({ spent: true }));
@@ -165,5 +165,37 @@ describe("guard — a call without `hierarchical` is unchanged", () => {
     const r = await executeTool("bra111x_free", {}, ctx());
     expect(r.status).toBe("COMPLETED");
     expect(free).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("paid outside calls (meta.paidExternalCall) are refused in every hierarchical loop", () => {
+  const PAID = ["generate_image", "generate_video", "text_to_speech", "web_research_deep"] as const;
+
+  it("exactly these four registry tools carry the marker (the refusal list comes from the meta field)", () => {
+    const marked = getToolNames().filter((n) => (getTool(n)!.meta as any)?.paidExternalCall).sort();
+    expect(marked).toEqual([...PAID].sort());
+  });
+
+  for (const flag of ["false", "true"]) {
+    for (const who of ["worker", "manager"] as const) {
+      for (const name of PAID) {
+        it(`${who}, EXACT_ACTION_APPROVAL=${flag}: ${name} is refused, its handler never runs, no approval, no tool_calls spend`, async () => {
+          process.env.EXACT_ACTION_APPROVAL = flag;
+          const handler = vi.spyOn(getTool(name)!, "handler").mockResolvedValue({ ok: true } as any);
+          const r = await executeTool(name, { prompt: "p", text: "t", query: "q" }, ctx(who));
+          expect(r.status).toBe("FAILED");
+          expect(r.error).toContain("not available in hierarchical runs");
+          expect(handler).not.toHaveBeenCalled();
+          expect(m.approvalCreate).not.toHaveBeenCalled();
+          expect(runStatus).toBe("RUNNING");
+          handler.mockRestore();
+        });
+      }
+    }
+  }
+
+  it("the sequential runner (no `hierarchical`) is not refused by this guard (it goes on to the normal gates)", async () => {
+    const r = await executeTool("text_to_speech", { text: "hi" }, ctx());
+    expect(r.error ?? "").not.toContain("not available in hierarchical runs");
   });
 });

@@ -253,7 +253,7 @@ async function enterWaitingApproval(runId: string, tenantId: string, approvalId:
   logger.warn({ runId, approvalId, reason: o.reason }, "Approval gate: run could not enter WAITING_APPROVAL — approval withdrawn");
   await prisma.approval
     .deleteMany({ where: { id: approvalId, status: "PENDING" } })
-    .catch((err) => logger.warn({ approvalId, err: (err as Error).message }, "Approval gate: withdrawing approval failed"));
+    .catch((err) => logger.warn({ approvalId, err }, "Approval gate: withdrawing approval failed"));
   return false;
 }
 
@@ -336,6 +336,18 @@ export async function executeTool(
       status: "FAILED",
       durationMs: Date.now() - start,
       error: `Tool "${toolName}" not found in registry`,
+    };
+  }
+
+  // BRA-111: a paid outside call (meta.paidExternalCall) is refused in EVERY hierarchical loop, whatever the flags.
+  // Live (v0.2.7) refused these for workers; the governed path would run them without approval, budget or rate limit
+  // (BRA-213 / BRA-214). The sequential runner (no `hierarchical`) is unchanged. Read from the tool's own meta.
+  if (context.hierarchical && meta?.paidExternalCall) {
+    return {
+      output: null,
+      status: "FAILED",
+      durationMs: Date.now() - start,
+      error: `Tool "${toolName}" is not available in hierarchical runs`,
     };
   }
 
@@ -728,7 +740,7 @@ export async function executeTool(
         }
       } catch (err) {
         // Un-hashable input (BigInt, non-finite number, …): never run it unbound.
-        logger.error({ toolName, err: (err as Error).message }, "Exact-action binding failed — blocking");
+        logger.error({ toolName, err }, "Exact-action binding failed — blocking");
         return {
           output: null,
           status: "FAILED",

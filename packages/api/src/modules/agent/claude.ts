@@ -33,6 +33,7 @@ import {
 import { priceForModel, FREE_PROVIDERS } from "../../lib/modelPricing";
 import { commitTrialRun, refundTrialReservation } from "../../services/trial-llm";
 import { prisma } from "../../lib/db";
+import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
@@ -420,8 +421,10 @@ async function executeToolCalls(
         durationMs: Date.now() - start,
       };
     } catch (err) {
+      // The returned `error` string is the tool result the model sees (unchanged);
+      // the log gets the error object so errorForLog can redact it (BRA-205).
       const error = err instanceof Error ? err.message : String(err);
-      logger.error({ tool: call.name, error }, "Tool execution failed");
+      logger.error({ tool: call.name, err }, "Tool execution failed");
       return {
         id: call.id,
         name: call.name,
@@ -548,7 +551,7 @@ async function persistTurnCheckpoint(
     });
   } catch (err) {
     logger.warn(
-      { runId: govContext.runId, runStepId: govContext.runStepId, err: (err as Error).message },
+      { runId: govContext.runId, runStepId: govContext.runStepId, err },
       "turn checkpoint persist failed (non-fatal — next turn retries)",
     );
   }
@@ -592,7 +595,7 @@ async function checkTurnBoundaryInterrupt(
     openLedger = ledger;
   } catch (err) {
     logger.warn(
-      { runId: govContext.runId, err: (err as Error).message },
+      { runId: govContext.runId, err },
       "turn-boundary interrupt check failed (non-fatal — continuing the turn)",
     );
     return;
@@ -631,7 +634,7 @@ async function checkTurnBoundaryInterrupt(
         .filter(Boolean) as string[];
     } catch (err) {
       logger.warn(
-        { runId: govContext.runId, err: (err as Error).message },
+        { runId: govContext.runId, err },
         "completed-step read for handoff summary failed (non-fatal — summary built from checkpoint only)",
       );
     }
@@ -653,7 +656,7 @@ async function checkTurnBoundaryInterrupt(
       });
     } catch (err) {
       logger.warn(
-        { runId: govContext.runId, handoffId: openLedger.id, err: (err as Error).message },
+        { runId: govContext.runId, handoffId: openLedger.id, err },
         "handoff checkpoint freeze failed (non-fatal — claim's 120s stale path recovers from run_steps.transcript)",
       );
     }
@@ -699,7 +702,7 @@ async function drainSteeringText(govContext?: AgentGovContext, drained?: Drained
     return text;
   } catch (err) {
     logger.warn(
-      { runId: govContext.runId, err: (err as Error).message },
+      { runId: govContext.runId, err },
       "steering drain failed (non-fatal)",
     );
     return null;
@@ -1043,7 +1046,7 @@ async function runProviderAgentLoopInner(
         });
       } catch (err) {
         logger.warn(
-          { tenantId: cbTenant, err: (err as Error).message },
+          { tenantId: cbTenant, err },
           "provider_failover activity log write failed (non-fatal)",
         );
       }
@@ -1233,11 +1236,12 @@ async function runProviderAgentLoopInner(
       !toolCallResults.some((tc) => tc.error)
     ) {
       try {
-        await recordAssistantReply(prisma, {
+        // tenantTxDb (BRA-204 F3): advisory lock + JobMessage + idempotency ActivityLog are ONE unit on one bound connection.
+        await recordAssistantReply(tenantTxDb, {
           tenantId: govContext.tenantId, runId: govContext.runId, steers: pendingReplySteers.splice(0), content: result.content ?? "",
         });
       } catch (err) {
-        logger.warn({ runId: govContext.runId, err: (err as Error).message }, "assistant chat reply failed (non-fatal)");
+        logger.warn({ runId: govContext.runId, err }, "assistant chat reply failed (non-fatal)");
       }
     }
 
@@ -1470,7 +1474,7 @@ export async function runAgentLoop(config: {
         // A counter miss is cheaper than failing a successful run — the
         // race-window comment in trial-llm.ts already accepts ±1 accuracy.
         logger.warn(
-          { tenantId: config.tenantId, err: (err as Error).message },
+          { tenantId: config.tenantId, err },
           "commitTrialRun failed after a successful trial-served run (non-fatal)",
         );
       }
