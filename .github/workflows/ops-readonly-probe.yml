@@ -67,9 +67,13 @@ name: Ops Read-Only Server Probe
 #                 yes|no|unavailable, from `select exists(select 1 ...)` in the existing
 #                 read-only psql; NO row count is ever printed (business information).
 #                 paid_plan_company_present = yes|no|unavailable: is there at least one company
-#                 whose tenant plan is paid (Individual, Team, or their price-equivalent legacy
-#                 names Creator, Pro; see normalizePlanForEntitlement)? One exists() query, no
-#                 count, no name, no id.
+#                 whose tenant plan is NOT in the free/unset set {FREE, MANUAL_REVIEW}? (FREE is
+#                 the free plan, MANUAL_REVIEW the default of tenants.plan, i.e. no plan; so
+#                 Individual, Team, Creator, Pro, Business and Enterprise count as paid.)
+#                 One exists() query, no count, no name, no id. It means "a paid plan RECORD
+#                 exists", not revenue: company status and subscription state are not checked.
+#                 Note: in plans.ts BUSINESS and ENTERPRISE still carry the zero-run
+#                 manual-review limits.
 #   mem-peaks     BRA-183. Memory PEAKS per service from the host's cgroup v2 files (no shell inside a container,
 #                 no stats). Fixed role labels postgres|api|redis|ui|backup:
 #                 <role>_mem_current_mib, _mem_peak_mib (cgroup memory.peak, kernel
@@ -541,7 +545,7 @@ jobs:
           select 'users_nonempty=' || case when exists (select 1 from public.users) then 'yes' else 'no' end;
           select 'runs_nonempty=' || case when exists (select 1 from public.runs) then 'yes' else 'no' end;
           select 'approvals_nonempty=' || case when exists (select 1 from public.approvals) then 'yes' else 'no' end;
-          select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text in ('INDIVIDUAL', 'TEAM', 'CREATOR', 'PRO')) then 'yes' else 'no' end;
+          select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text not in ('FREE', 'MANUAL_REVIEW')) then 'yes' else 'no' end;
           commit;
           SQLB
           fi

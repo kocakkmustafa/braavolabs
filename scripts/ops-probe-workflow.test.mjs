@@ -687,13 +687,24 @@ test("backup-health SQL: paid_plan_company_present is one exists() over companie
   const sql = workflow.match(/<<'SQLB'\n([\s\S]*?)\n\s+SQLB\n/)[1].split("\n").map((l) => l.trim()).filter(Boolean);
   const l = sql.filter((x) => x.startsWith("select 'paid_plan_company_present='"));
   assert.equal(l.length, 1);
-  assert.equal(l[0], "select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text in ('INDIVIDUAL', 'TEAM', 'CREATOR', 'PRO')) then 'yes' else 'no' end;");
+  assert.equal(l[0], "select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text not in ('FREE', 'MANUAL_REVIEW')) then 'yes' else 'no' end;");
   assert.doesNotMatch(l[0], /count|sum\(|array_agg|string_agg|limit|slug|\.name/i);
   assert.equal(sql.at(-1), "commit;");
-  // the plan names must exist in the code's Plan enum
+  assert.equal(sql.at(-2), l[0], "the new line is last, so an error here cannot hide the earlier fields");
+  // The free/unset set is derived from the code: every value of the Plan enum (schema.prisma) that is
+  // neither a new-sale plan (PLAN_ORDER in plans.ts) nor an InternalPaidPlan (iap/catalog.ts).
   const schema = readFileSync(join(ROOT, "packages/db/prisma/schema.prisma"), "utf8");
-  const planEnum = schema.match(/enum Plan \{([^}]*)\}/)[1];
-  for (const p of ["INDIVIDUAL", "TEAM", "CREATOR", "PRO"]) assert.match(planEnum, new RegExp(`\\b${p}\\b`));
+  const enumNames = schema.match(/enum Plan \{([^}]*)\}/)[1].split("\n").map((x) => x.trim()).filter(Boolean);
+  const plans = readFileSync(join(ROOT, "packages/core/src/constants/plans.ts"), "utf8");
+  const catalog = readFileSync(join(ROOT, "packages/api/src/modules/billing/iap/catalog.ts"), "utf8");
+  const newSale = plans.match(/NEW_SALE_PLAN_ORDER = \[([^\]]*)\]/)[1].match(/"[A-Z_]+"/g).map((x) => x.slice(1, -1));
+  const internalPaid = catalog.match(/InternalPaidPlan = ([^;]*);/)[1].match(/"[A-Z_]+"/g).map((x) => x.slice(1, -1));
+  const free = enumNames.filter((n) => !newSale.includes(n) && !internalPaid.includes(n)).sort();
+  assert.deepEqual(free, ["FREE", "MANUAL_REVIEW"]);
+  const listed = l[0].match(/not in \(([^)]*)\)/)[1].match(/'[A-Z_]+'/g).map((x) => x.slice(1, -1)).sort();
+  assert.deepEqual(listed, free);
+  // and the schema default is the unset value
+  assert.match(schema, /plan\s+Plan\s+@default\(MANUAL_REVIEW\)/);
 });
 
 test("backup-health filter: paid_plan_company_present passes only yes|no|unavailable", () => {
