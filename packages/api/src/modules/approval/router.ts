@@ -62,17 +62,26 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
     });
     const runToCompany = new Map(runs.map((r) => [r.id, r.pipeline.companyId]));
 
+    // The lookup depends only on the company, so it runs once per distinct company
+    // (approvals of the same company share the answer); each query is its own
+    // RLS-bound transaction, so one per approval was an N+1 on the connection pool.
+    const draftByCompany = new Map<string, Promise<Parameters<typeof artifactFromDraft>[0] | null>>();
     for (const o of needsDraft) {
       const companyId = runToCompany.get(o.runId);
       if (!companyId) continue;
       // Most recent pending/approved draft for this company is the best guess at
       // "the content this approval is about". Tenant isolation holds because the
       // company was reached only through this tenant's run.
-      const draft = await prisma.draft.findFirst({
-        where: { companyId, status: { in: ["PENDING", "APPROVED"] } },
-        orderBy: { createdAt: "desc" },
-        select: { type: true, title: true, channel: true, content: true },
-      });
+      let pending = draftByCompany.get(companyId);
+      if (!pending) {
+        pending = prisma.draft.findFirst({
+          where: { companyId, status: { in: ["PENDING", "APPROVED"] } },
+          orderBy: { createdAt: "desc" },
+          select: { type: true, title: true, channel: true, content: true },
+        });
+        draftByCompany.set(companyId, pending);
+      }
+      const draft = await pending;
       if (draft) o.artifact = artifactFromDraft(draft);
     }
   }
