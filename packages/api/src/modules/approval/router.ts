@@ -7,7 +7,7 @@ import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
-import { decideResume, type JobState } from "../run/job-state";
+import { decideResume, isTerminal, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { z } from "zod";
@@ -205,6 +205,14 @@ export async function driveApprovedRun(
   tenantId: string,
 ): Promise<{ enqueue: boolean; from: JobState }> {
   if (!isJobStateDualWriteEnabled()) {
+    // BRA-227 PR-1a: the legacy write below is unchecked (transitionRun skips the graph while the flag is off), so
+    // an approval decided on a run that already ENDED (/stop, completed) used to move it back to RUNNING and
+    // enqueue it: a cancelled run came back to life. A finished run is never started by a decision; the decision
+    // itself stands (same as the flag-ON path, where decideResume refuses it). Every other state keeps the legacy
+    // behaviour (A/B, PAUSED, FAILED, already RUNNING) unchanged.
+    const cur = await readRunState(tx, runId, tenantId);
+    if (!cur) throw new AppError(404, "Run not found");
+    if (isTerminal(cur)) return { enqueue: false, from: cur };
     const r = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: false });
     return { enqueue: true, from: r.from };
   }

@@ -212,6 +212,65 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("POST /runs/:id/stop", () => {
   const stop = getHandler(runRouter, "post", "/:id/stop");
+  // The shared default (one open HANDOFF row, for /continue) is not a /stop gate: no open approval unless a test adds one.
+  beforeEach(() => { approvalFindMany.mockResolvedValue([]); });
+
+  // BRA-227 PR-1a: stopping a run closes its undecided approvals in the same transaction (a later "approve" must have
+  // nothing to decide and can never revive the run).
+  it.each([false, true])("flag %s: stop closes the run's PENDING approvals (REJECTED, decidedBy untouched, audit row each)", async (on) => {
+    flag(on);
+    setRun("WAITING_APPROVAL");
+    approvalFindMany.mockResolvedValue([{ id: "ap-1" }, { id: "ap-2" }]);
+    // LOCK ORDER (Codex P1 / Yönetim DÜŞÜK-3): the decide path takes approval -> run, so /stop must close the approvals
+    // BEFORE it writes the run. Record how many run writes had happened when each approval closure ran.
+    const runWritesWhenApprovalClosed: number[] = [];
+    approvalUpdateMany.mockImplementation(async () => { runWritesWhenApprovalClosed.push(store.writes.length); return { count: 1 }; });
+    const { res, nextErr } = await invoke(stop, {});
+    expect(nextErr).toBeUndefined();
+    expect(runWritesWhenApprovalClosed).toEqual([0, 0]);
+    expect(store.writes).toHaveLength(1);
+    // deterministic order across two open approvals (no crosswise locking between two concurrent /stop calls)
+    expect(approvalFindMany).toHaveBeenCalledWith(expect.objectContaining({ orderBy: { id: "asc" } }));
+    expect(res.body).toEqual({ success: true, status: "CANCELLED" });
+    expect(approvalFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      // Codex P1: the lookup carries the run -> pipeline -> company -> tenantId scope
+      where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId: "tenant-1" } } } },
+    }));
+    expect(approvalUpdateMany).toHaveBeenCalledTimes(2);
+    for (const call of approvalUpdateMany.mock.calls) {
+      const arg = call[0] as { where: { status: string; run: unknown }; data: Record<string, unknown> };
+      expect(arg.where.status).toBe("PENDING");
+      expect(arg.where.run).toEqual({ pipeline: { company: { tenantId: "tenant-1" } } });
+      expect(arg.data.status).toBe("REJECTED");
+      // approvals.decided_by is a FK to users(id): a "system:*" marker would fail in a real database
+      expect("decidedBy" in arg.data).toBe(false);
+    }
+    const actions = activityLogCreate.mock.calls.map((c) => (c[0] as { data: { action: string } }).data.action);
+    expect(actions.filter((a) => a === "approval.closed_by_stop")).toHaveLength(2);
+    expect(actions.filter((a) => a === "run.stop")).toHaveLength(1);
+  });
+
+  it("an approval another request already decided (lost CAS) is skipped: no audit row for it", async () => {
+    flag(false);
+    setRun("WAITING_APPROVAL");
+    approvalFindMany.mockResolvedValue([{ id: "ap-1" }]);
+    approvalUpdateMany.mockResolvedValue({ count: 0 });
+    const { nextErr } = await invoke(stop, {});
+    expect(nextErr).toBeUndefined();
+    const actions = activityLogCreate.mock.calls.map((c) => (c[0] as { data: { action: string } }).data.action);
+    expect(actions).toEqual(["run.stop"]);
+  });
+
+  it("a stop that loses the run CAS (409) leaves no audit row: approvals are closed FIRST (lock order approval -> run) inside the tenantTx, the throw rolls them back", async () => {
+    flag(false);
+    raceTo("COMPLETED");
+    approvalFindMany.mockResolvedValue([{ id: "ap-1" }]);
+    const { nextErr } = await invoke(stop, {});
+    expect(nextErr?.statusCode).toBe(409);
+    // the unit fake has no rollback; what matters here: the closure is attempted before the run transition and no
+    // "approval.closed_by_stop" / "run.stop" audit row is written once the transition is refused.
+    expect(activityLogCreate).not.toHaveBeenCalled();
+  });
 
   it.each(["RUNNING", "PAUSED", "WAITING_APPROVAL"])("flag OFF: %s → CANCELLED, status-only write, audit row, same body", async (st) => {
     flag(false);
