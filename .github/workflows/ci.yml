@@ -550,13 +550,15 @@ jobs:
       # These hermetic root suites are not found by pnpm's workspace test task.
       # No install, service, network credential or optional/continue-on-error path.
       - name: Release contract regressions
-        run: node --test scripts/require-green-ci.test.mjs scripts/public-claims.test.mjs scripts/deploy-platform.test.mjs scripts/backup-service.test.mjs scripts/restore-drill.test.mjs scripts/bounded-evidence.test.mjs scripts/install.test.mjs scripts/image-prune.test.mjs scripts/image-retire.test.mjs
+        run: node --test scripts/require-green-ci.test.mjs scripts/public-claims.test.mjs scripts/deploy-platform.test.mjs scripts/backup-service.test.mjs scripts/restore-drill.test.mjs scripts/bounded-evidence.test.mjs scripts/install.test.mjs scripts/image-prune.test.mjs scripts/image-retire.test.mjs scripts/test-account-erase.test.mjs
       # BRA-007: real PostgreSQL (throw-away initdb cluster from the runner's preinstalled server
       # binaries; no service container, no network, no secret). A skip is a failure here.
+      # BRA-108: the same cluster also runs scripts/test-account-erase-remote.sh against fixture data.
+      # BRA-244: scripts/probe-census-realpg.test.mjs runs the probe's `census` mode (as shipped, with docker/sudo shims) on fixture rows.
       - name: Restore drill real-Postgres smoke tests
         env:
           REQUIRE_REAL_PG: "1"
-        run: node --test scripts/restore-drill-realpg.test.mjs
+        run: node --test scripts/restore-drill-realpg.test.mjs scripts/test-account-erase-realpg.test.mjs scripts/probe-census-realpg.test.mjs
       # BRA-218: the measurement workflow's contract (ops-readonly-probe.yml, env inventory
       # allowlist) and the guard that every scripts/*.test.mjs is listed in a node --test
       # step above. The node:test summary in the log ("tests N / pass N") shows they ran.
