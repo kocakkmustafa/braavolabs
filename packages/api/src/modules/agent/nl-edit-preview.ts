@@ -20,15 +20,41 @@ export interface PreviewNaturalLanguageEditInput {
 
 const sameList = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
-export async function previewNaturalLanguageEdit(input: PreviewNaturalLanguageEditInput): Promise<NLEditResult> {
-  const result = applyNaturalLanguageEdit({
-    instruction: input.instruction,
-    currentConfig: input.currentConfig,
-    registeredTools: registeredNames(),
-  });
+/**
+ * The tenant's enabled connector (mcp_) tools by LOWER-CASE name -> real name. The editor lower-cases what the user typed,
+ * connector names are case-sensitive, so the real name is put back after the edit. Read only when the instruction names
+ * an `mcp_` tool; an unreadable list = no connector tools (fail-closed, the same as the policy).
+ */
+async function connectorToolsByLowerName(tenantId: string, instruction: string): Promise<Map<string, string>> {
+  const byLower = new Map<string, string>();
+  if (!/\bmcp_/i.test(instruction)) return byLower;
+  try {
+    const { listConnectorToolsForTenant } = await import("../marketplace/dynamic-tools");
+    for (const t of await listConnectorToolsForTenant(tenantId)) byLower.set(t.name.toLowerCase(), t.name);
+  } catch {
+    // treated as "this tenant has no connector tools"
+  }
+  return byLower;
+}
 
+export async function previewNaturalLanguageEdit(input: PreviewNaturalLanguageEditInput): Promise<NLEditResult> {
   const previous = input.currentConfig.tools;
   const before = new Set(previous);
+  const registered = registeredNames();
+  const connectors = await connectorToolsByLowerName(input.tenantId, input.instruction);
+  const edited = applyNaturalLanguageEdit({
+    instruction: input.instruction,
+    currentConfig: input.currentConfig,
+    registeredTools: new Set([...registered, ...connectors.keys()]),
+  });
+  // a connector tool the editor added under its lower-case spelling goes back to its real name
+  const realName = (t: string) => (!before.has(t) && !registered.has(t) && connectors.has(t) ? connectors.get(t)! : t);
+  const result: NLEditResult = {
+    ...edited,
+    updatedConfig: { ...edited.updatedConfig, tools: edited.updatedConfig.tools.map(realName) },
+    changes: edited.changes.map((c) => (c.field === "tools" && Array.isArray(c.newValue) ? { ...c, newValue: (c.newValue as string[]).map(realName) } : c)),
+  };
+
   if (!result.updatedConfig.tools.some((t) => !before.has(t))) return result; // nothing new to check
 
   const { dropped } = await filterAgentTools({

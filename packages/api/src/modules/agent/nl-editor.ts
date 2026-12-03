@@ -96,6 +96,41 @@ export const TOOL_ALIASES: Record<string, string> = {
   "image": "generate_image",
 };
 
+// The invented names v0.2.8 stored for these phrases. Used ONLY to recognise a name an agent may still carry, so
+// "remove <phrase>" keeps finding it; nothing is ever ADDED under one of these names.
+const LEGACY_TOOL_ALIASES: Record<string, string> = {
+  "linkedin posting": "post_to_linkedin",
+  "linkedin post": "post_to_linkedin",
+  "linkedin": "post_to_linkedin",
+  "tiktok posting": "post_to_tiktok",
+  "tiktok post": "post_to_tiktok",
+  "tiktok": "post_to_tiktok",
+  "twitter posting": "post_to_twitter",
+  "twitter post": "post_to_twitter",
+  "twitter": "post_to_twitter",
+  "email sending": "send_email",
+  "email send": "send_email",
+  "email": "send_email",
+  "hubspot": "hubspot_crm",
+  "crm": "hubspot_crm",
+  "analytics": "run_analytics",
+  "schedule": "schedule_post",
+  "scheduling": "schedule_post",
+  "seo": "seo_analysis",
+  "seo analysis": "seo_analysis",
+  "content calendar": "content_calendar",
+  "calendar": "content_calendar",
+  "a/b testing": "ab_test",
+  "ab testing": "ab_test",
+  "ab test": "ab_test",
+  "sentiment analysis": "sentiment_analysis",
+  "sentiment": "sentiment_analysis",
+  "translation": "translate",
+  "translate": "translate",
+  "summarize": "summarize",
+  "summarization": "summarize",
+};
+
 // ─── Language names ───────────────────────────────────────
 
 const LANGUAGE_MAP: Record<string, string> = {
@@ -143,7 +178,12 @@ const NOT_A_TOOL_REQUEST = /^(?:more_)?(?:emojis?|hashtags?)$|^(?:to_)?(?:system
 type Rule = (instruction: string, config: AgentConfig, ctx: RuleContext) => ConfigChange | null;
 
 /** A phrase that can be a tool name (letters, digits, underscore) once its spaces became underscores. */
-const TOOL_NAME_LIKE = /^[a-z][a-z0-9_]{1,63}$/;
+const TOOL_NAME_LIKE = /^[a-z][a-z0-9_.-]{1,146}$/; // static names are [a-z0-9_]; connector names may carry . and -
+
+/** Trim, lower-case, and drop the combining dot a Turkish capital İ leaves behind ("LİNKEDİN" -> "linkedin"). */
+function normalizePhrase(text: string): string {
+  return text.trim().toLowerCase().replace(/̇/g, "");
+}
 
 function appendToSystemPrompt(config: AgentConfig, addition: string): string {
   const current = config.systemPrompt.trim();
@@ -311,7 +351,9 @@ const rules: Rule[] = [
 
     // The tool phrase ends at a comma / semicolon / "and" / "then": the rest of the sentence is another instruction
     // ("add linkedin posting tool and use sonnet") that its own rule handles.
-    const requested = match[1].split(/\s*[,;]\s*|\s+(?:and|then)\s+/i)[0].replace(/\s+tool$/i, "").trim().toLowerCase();
+    const phrase = match[1].split(/\s*[,;]\s*|\s+(?:and|then)\s+/i)[0].trim();
+    const saidTool = /\s+tool$/i.test(phrase) || /\s+tool$/i.test(match[0]);
+    const requested = normalizePhrase(phrase.replace(/\s+tool$/i, ""));
     // Check aliases
     const alias = TOOL_ALIASES[requested];
     const toolName = alias || requested.replace(/\s+/g, "_");
@@ -320,7 +362,9 @@ const rules: Rule[] = [
     // BRA-261: only a name the registry knows may be added. Anything else is dropped here and reported, never
     // written into the preview (it would fail the whole apply with a 400).
     if (!ctx.registeredTools.has(toolName)) {
-      if (TOOL_NAME_LIKE.test(toolName)) ctx.dropped.push({ name: toolName });
+      // Reported as "not an available tool" only when it reads like a tool request: the word "tool" was said, or the
+      // phrase is short ("add sentiment analysis"). A long sentence that merely starts with "add" is not a tool request.
+      if (TOOL_NAME_LIKE.test(toolName) && (saidTool || requested.split(/\s+/).length <= 3)) ctx.dropped.push({ name: toolName });
       return null;
     }
     return {
@@ -336,11 +380,17 @@ const rules: Rule[] = [
     const match = inst.match(/\b(?:remove|delete|disable)\s+(?:the\s+)?(?:a\s+)?(.+?)(?:\s+tool)?$/i);
     if (!match) return null;
 
-    const requested = match[1].trim().toLowerCase();
-    const toolName = TOOL_ALIASES[requested] || requested.replace(/\s+/g, "_");
-
-    // Try exact match first, then fuzzy
-    let idx = config.tools.indexOf(toolName);
+    const requested = normalizePhrase(match[1]);
+    // Exact names first: the registered alias target, the invented name v0.2.8 stored for the same phrase (an agent
+    // may still carry it), then the phrase itself with underscores; then a fuzzy match on the phrase.
+    const candidates = [TOOL_ALIASES[requested], LEGACY_TOOL_ALIASES[requested], requested.replace(/\s+/g, "_")].filter(
+      (c): c is string => typeof c === "string" && c.length > 0,
+    );
+    let idx = -1;
+    for (const candidate of candidates) {
+      idx = config.tools.indexOf(candidate);
+      if (idx !== -1) break;
+    }
     if (idx === -1) {
       idx = config.tools.findIndex((t) => t.toLowerCase().includes(requested.replace(/\s+/g, "_")));
     }
