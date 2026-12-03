@@ -307,6 +307,41 @@ describe("decide APPROVED (non-HANDOFF)", () => {
     expect(store.row.status).toBe("CANCELLED");
     expect(enqueueRunMock).not.toHaveBeenCalled();
   });
+
+  // BRA-227 PR-1a: an approval decided AFTER the run ended (stopped / completed) never starts it again, in BOTH
+  // flag modes. Flag OFF used to write RUNNING over CANCELLED (the legacy write skips the graph) and enqueue.
+  it.each([
+    [false, "CANCELLED", null],
+    [false, "COMPLETED", null],
+    [true, "CANCELLED", "CANCELLED"],
+    [true, "COMPLETED", "COMPLETED"],
+  ] as const)("flag %s: APPROVED on an ended run (%s) → decision stands (200), run untouched, no enqueue", async (on, status, state) => {
+    flag(on);
+    setRun(status, state);
+    const a = addApproval({ id: "a" }); serve(a);
+    const { res, nextErr } = await decide("a", "APPROVED");
+    expect(nextErr).toBeUndefined();
+    expect(res.body).toEqual({ success: true, decision: "APPROVED" });
+    expect(store.approvals[0].status).toBe("APPROVED");
+    expect(store.writes).toHaveLength(0);
+    expect(store.row).toEqual({ status, state });
+    expect(enqueueRunMock).not.toHaveBeenCalled();
+  });
+
+  it("flag OFF: every non-ended state keeps the legacy start (WAITING_APPROVAL, PAUSED, FAILED)", async () => {
+    flag(false);
+    for (const st of ["WAITING_APPROVAL", "PAUSED", "FAILED"]) {
+      vi.clearAllMocks();
+      enqueueRunMock.mockResolvedValue(undefined);
+      store.approvals = []; store.writes = [];
+      setRun(st);
+      const a = addApproval({ id: `a-${st}` }); serve(a);
+      const { nextErr } = await decide(`a-${st}`, "APPROVED");
+      expect(nextErr).toBeUndefined();
+      expect(store.row.status).toBe("RUNNING");
+      expect(enqueueRunMock).toHaveBeenCalledTimes(1);
+    }
+  });
 });
 
 describe("decide APPROVED (non-HANDOFF) — enqueue fails after the commit", () => {

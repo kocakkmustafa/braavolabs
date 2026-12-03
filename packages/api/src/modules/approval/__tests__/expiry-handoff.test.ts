@@ -23,6 +23,7 @@ vi.mock("../../../lib/db", () => {
     approval: {
       findMany: (...a: unknown[]) => approvalFindMany(...a),
       updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
+      update: async () => ({}),
     },
     // 02c-3: the cancel is a transitionRun (findFirst + updateMany CAS); adapted onto the same spy.
     run: {
@@ -98,8 +99,9 @@ describe("expiry cron — HANDOFF branch (B6.1)", () => {
     await runApprovalExpiry();
     failRunId = null;
     expect(runUpdate.mock.calls.map((c) => c[0].where.id)).toEqual(["run-b1", "run-b2", "run-b4", "run-b5"]);
-    expect(logger.error).toHaveBeenCalledTimes(1);
-    expect(logger.info).toHaveBeenCalledWith({ scanned: 5, rejected: 4 }, "Approval expiry cron tick");
+    expect(logger.error).toHaveBeenCalledTimes(2); // the failing row + the one-line failure summary
+    expect(logger.error).toHaveBeenLastCalledWith({ scanned: 5, rejected: 4, failed: 1 }, "approval.expiry.failed count=1");
+    expect(logger.info).toHaveBeenCalledWith({ scanned: 5, rejected: 4, failed: 1 }, "Approval expiry cron tick");
   });
 
   it("a stale SPEND approval STILL cancels its run (generic branch unchanged)", async () => {

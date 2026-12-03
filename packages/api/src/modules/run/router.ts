@@ -343,12 +343,49 @@ runRouter.post("/:id/stop", async (req, res, next) => {
     }
 
     await tenantTx(async (tx) => {
+      // BRA-227 PR-1a: a stopped run must not keep an undecided approval. Left PENDING, a later "approve" used to
+      // be able to move the CANCELLED run back to RUNNING and enqueue it (flag OFF). The gate is closed with the
+      // stop itself (REJECTED), in the same transaction; HANDOFF proposals are not gates here
+      // (they live on FAILED runs, which /stop refuses) and are left to their own paths.
+      // LOCK ORDER (Codex P1): the decide path (approval/router.ts) claims the approval row first and then locks the
+      // run (driveApprovedRun / cancelRunAfterReject). /stop therefore closes the approvals FIRST and transitions the
+      // run SECOND, so both paths take approval -> run and a concurrent stop + decide cannot deadlock. A refused
+      // transition (400) throws inside this tenantTx and rolls the approval closures back.
+      const tenantScope = { pipeline: { company: { tenantId: req.auth!.tenantId } } };
+      const open = (await tx.approval.findMany({
+        where: { runId: run.id, status: "PENDING", type: { not: "HANDOFF" }, run: tenantScope },
+        select: { id: true },
+        // deterministic lock order when a run has 2+ open approvals (two concurrent /stop calls must not lock them crosswise)
+        orderBy: { id: "asc" },
+      })) as Array<{ id: string }>;
+      const closedIds: string[] = [];
+      for (const a of open) {
+        const closed = await tx.approval.updateMany({
+          where: { id: a.id, status: "PENDING", run: tenantScope },
+          // decidedBy stays NULL on purpose: approvals.decided_by is a FOREIGN KEY to users(id) (init migration), a
+          // "system:*" marker would be rejected by the database. The actor is the operator who stopped the run.
+          data: { status: "REJECTED", decidedAt: new Date() },
+        });
+        if (closed.count === 1) closedIds.push(a.id);
+      }
       const o = await transitionRun(tx, run.id, "CANCELLED", {
         tenantId: req.auth!.tenantId,
         extra: { completedAt: new Date() },
         legacyUnchecked: true,
       });
       assertTransitioned(o, { status: 400, message: "Run is not in a stoppable state" });
+      for (const id of closedIds) {
+        await tx.activityLog.create({
+          data: {
+            tenantId: req.auth!.tenantId,
+            actor: req.auth!.userId,
+            action: "approval.closed_by_stop",
+            resource: "approval",
+            resourceId: id,
+            details: { runId: run.id, closedBy: "system:stop" },
+          },
+        });
+      }
       if (o.ok && o.noop) return;
       await tx.activityLog.create({
         data: {
@@ -759,22 +796,26 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
       }
     }
     // BRA-P0-02c-3 (flag on): the takeover is done, so a still-PENDING HANDOFF
-    // proposal for this run is obsolete — close it (REJECTED by "system:continue";
-    // the enum has no CANCELLED and 02c adds no migration). Otherwise a later
+    // proposal for this run is obsolete — close it (REJECTED, decided_by NULL, closer in
+    // metadata.closedBy = "system:continue"; the enum has no CANCELLED and 02c adds no migration). Otherwise a later
     // `decide` on it would act on a run that is already running. Best-effort:
     // `decide`'s run-state guard covers the gap if this write fails.
     if (dual) {
       await tenantTx(async (tx) => {
         const open = (await tx.approval.findMany({
           where: { runId: run.id, type: "HANDOFF", status: "PENDING" },
-          select: { id: true },
-        })) as Array<{ id: string }>;
+          select: { id: true, metadata: true },
+        })) as Array<{ id: string; metadata: unknown }>;
         for (const a of open) {
+          const tenantScope = { pipeline: { company: { tenantId: req.auth!.tenantId } } };
           const closed = await tx.approval.updateMany({
-            where: { id: a.id, status: "PENDING" },
-            data: { status: "REJECTED", decidedBy: "system:continue", decidedAt: new Date() },
+            where: { id: a.id, status: "PENDING", run: tenantScope },
+            // decidedBy stays NULL (approvals.decided_by is a FK to users(id); BRA-250); the closer goes to metadata.closedBy.
+            data: { status: "REJECTED", decidedAt: new Date() },
           });
           if (closed.count !== 1) continue;
+          const prev = a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata) ? (a.metadata as Record<string, unknown>) : {};
+          await tx.approval.update({ where: { id: a.id, run: tenantScope }, data: { metadata: { ...prev, closedBy: "system:continue" } as never } });
           // Rule #9: the system decision is logged like approval.rejected / approval.expired.
           await tx.activityLog.create({
             data: {
