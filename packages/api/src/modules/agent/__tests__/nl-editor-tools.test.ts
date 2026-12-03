@@ -81,6 +81,48 @@ describe("invariant: whatever the instruction, every ADDED tool is registered", 
   });
 });
 
+describe("remove tool: the FULL phrases v0.2.8 understood still find the invented names it stored (review of #372, ORTA-1)", () => {
+  it.each([
+    ["remove linkedin posting tool", "post_to_linkedin"],
+    ["remove twitter posting tool", "post_to_twitter"],
+    ["remove tiktok post tool", "post_to_tiktok"],
+    ["remove email sending tool", "send_email"],
+    ["remove scheduling tool", "schedule_post"],
+    ["remove translation tool", "translate"],
+    ["remove summarization tool", "summarize"],
+    ["remove a/b testing tool", "ab_test"],
+    ["remove hubspot tool", "hubspot_crm"],
+    ["remove sentiment analysis tool", "sentiment_analysis"],
+    ["remove content calendar tool", "content_calendar"],
+  ])("%j removes the stored %j and nothing else", (instruction, stored) => {
+    const r = edit(instruction, ["web_search", stored]);
+    expect(r.updatedConfig.tools).toEqual(["web_search"]);
+    expect(r.changes).toHaveLength(1);
+  });
+  it("a registered alias target is removed by the full phrase too", () => {
+    expect(edit("remove email sending tool", ["email_send", "web_search"]).updatedConfig.tools).toEqual(["web_search"]);
+    expect(edit("remove linkedin posting tool", ["web_search", "social_create_post"]).updatedConfig.tools).toEqual(["web_search"]);
+  });
+  it("it never removes an unrelated tool", () => {
+    expect(edit("remove linkedin posting tool", ["web_search", "email_send"]).changes).toEqual([]);
+  });
+});
+
+describe("phrase normalisation and reporting (review of #372, low items)", () => {
+  it("a Turkish capital İ (LİNKEDİN) lower-cases to the same word", () => {
+    expect(edit("add LİNKEDİN posting tool").updatedConfig.tools).toEqual(["web_search", "social_create_post"]);
+    expect(edit("remove LİNKEDİN tool", ["web_search", "post_to_linkedin"]).updatedConfig.tools).toEqual(["web_search"]);
+  });
+  it("a long sentence that merely starts with 'add' is not reported as an unavailable tool", () => {
+    expect(edit("add more detail about pricing").droppedTools).toEqual([]);
+    expect(edit("add some context about our customers").droppedTools).toEqual([]);
+  });
+  it("a short phrase without the word 'tool', or any phrase that says 'tool', IS reported", () => {
+    expect(edit("add sentiment analysis").droppedTools).toEqual(["sentiment_analysis"]);
+    expect(edit("add the thing that checks our brand tool").droppedTools).toEqual(["thing_that_checks_our_brand"]);
+  });
+});
+
 describe("remove tool still finds names stored by v0.2.8 (legacy, unregistered)", () => {
   it("'remove linkedin' removes the stored post_to_linkedin (fuzzy), the rest stays", () => {
     const r = edit("remove linkedin tool", ["web_search", "post_to_linkedin"]);

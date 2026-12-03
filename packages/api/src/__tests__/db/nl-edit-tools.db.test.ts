@@ -114,6 +114,20 @@ d("NL-edit tool adding (BRA-261), real Postgres + real router + real tool policy
     expect((await agentRow()).tools).toEqual(["web_search", "email_send_sequence"]);
   });
 
+  it("a tenant WITHOUT a paid plan (MANUAL_REVIEW): even an OWNER's preview drops the elevated tool (plan), the rest of the instruction is applied", async () => {
+    await db.tenant.update({ where: { id: seed.tenantId }, data: { plan: "MANUAL_REVIEW" } });
+    try {
+      const { p, a } = await previewThenApply("OWNER", "add email send sequence tool and use sonnet");
+      expect(p.droppedTools).toEqual(["email_send_sequence"]);
+      expect(a.err).toBeUndefined();
+      const row = await agentRow();
+      expect(row.model).toBe("claude-sonnet-5-5");
+      expect(row.tools).toEqual(BASE_TOOLS);
+    } finally {
+      await db.tenant.update({ where: { id: seed.tenantId }, data: { plan: "INDIVIDUAL" } });
+    }
+  });
+
   it("a paid tool (image generation) is dropped for every role in the preview (plan), the rest is applied", async () => {
     const { p, a } = await previewThenApply("OWNER", "add image generation tool and use sonnet");
     expect(p.droppedTools).toEqual(["generate_image"]);
