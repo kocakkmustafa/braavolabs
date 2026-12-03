@@ -298,8 +298,8 @@
       "saveFailedToast": "无法保存，请重试。",
       "localPlanRequired": "请选择支持的套餐以配置本地提供商",
       "planRequired": "需要套餐",
-      "localPlanDescription": "Individual 和 Team 支持已配置的本地端点。不包含推理费用。",
-      "viewPlans": "查看套餐",
+      "localPlanDescription": "Individual 支持已配置的本地端点。不包含推理费用。",
+      "viewPlans": "查看订阅方式",
       "aiStorageDescription": "提供商凭据在存储前会进行加密。网络访问和数据处理取决于所配置的提供商与端点。",
       "localEndpointDescription": "本地端点在您配置的环境中运行。其他产品功能可能仍需访问网络；此设置不保证完全离线运行。"
     },

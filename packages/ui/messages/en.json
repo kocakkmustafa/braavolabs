@@ -298,8 +298,8 @@
       "saveFailedToast": "Couldn't save — try again.",
       "localPlanRequired": "Choose a supported plan to configure a local provider",
       "planRequired": "Plan required",
-      "localPlanDescription": "Individual and Team support configured local endpoints. Inference is not included.",
-      "viewPlans": "View plans",
+      "localPlanDescription": "Individual supports configured local endpoints. Inference is not included.",
+      "viewPlans": "How to subscribe",
       "aiStorageDescription": "Provider credentials are encrypted before storage. Network access and data handling depend on the configured provider and endpoint.",
       "localEndpointDescription": "Local endpoints run where you configure them. Other product features may still require network access; this setting does not guarantee full offline operation."
     },

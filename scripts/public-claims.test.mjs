@@ -195,7 +195,13 @@ function renderedEnglishPricing() {
   assert.match(box, /apps\.apple\.com\/app\/id6771440905/, "box: App Store link");
   for (const path of ["packages/ui/app/page.tsx", "packages/ui/app/pricing/page.tsx", "packages/ui/app/cost-calculator/page.tsx", "packages/ui/app/billing/page.tsx", "packages/ui/app/settings/page.tsx"]) {
     assert.match(read(path), /<AppSubscribeBox /, `${path}: uses the one subscribe-in-the-app box`);
-    assert.doesNotMatch(read(path), /handleUpgrade\((?:p|plan)\.id|upgradeTo|app\.billing\.comparePlans/, `${path}: no web upgrade control`);
+    // No web upgrade control in any form (the dead handler may stay defined, but nothing may call it),
+    // no per-plan price lookup (a legacy Team tenant must not see "$39 / active seat" built at run time).
+    assert.doesNotMatch(read(path), /(?<!function )handleUpgrade\(|upgradeTo|app\.billing\.comparePlans|PLAN_PRICING\[|PLAN_PRICING\.TEAM|m10a01ee78fc0/, `${path}: web upgrade control or Team price remains`);
+  }
+  // Signed-in pages offer the box only to a loaded, unsubscribed tenant (lib/plan-gate.ts, unit-tested).
+  for (const path of ["packages/ui/app/billing/page.tsx", "packages/ui/app/settings/page.tsx"]) {
+    assert.match(read(path), /showAppSubscribeBox\(/, `${path}: box is not gated on loaded usage and an unsubscribed plan`);
   }
   assert.equal(usd("INDIVIDUAL"), 19.99, "Individual price is 19.99 (owner decision Y18)");
   return `${preview.appSubscribeTitle}\n${preview.appSubscribeBody.replace("{price}", preview.individualPeriod.replace("{price}", `$${usd("INDIVIDUAL")}`))}`;

@@ -12,6 +12,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useEffect, useState, useRef } from "react";
 import { useTranslations } from "next-intl";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
+import { showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import {
@@ -161,18 +162,20 @@ export default function BillingPage() {
               </div>
 
               {/* Price */}
+              {/* BRA-006: the web shows one price (Individual). A legacy Team tenant keeps its plan
+                  name but no price line, so "$39 / active seat" is not shown anywhere. */}
+              {(plan === "INDIVIDUAL" || plan === "MANUAL_REVIEW") && (
               <div className="flex items-baseline gap-1 mb-[6px]">
                 <span className="bv-headline text-on-surface">
-                  {PLAN_PRICING[plan as keyof typeof PLAN_PRICING]?.monthlyUsd
-                    ? `$${PLAN_PRICING[plan as keyof typeof PLAN_PRICING].monthlyUsd}`
+                  {plan === "INDIVIDUAL"
+                    ? `$${PLAN_PRICING.INDIVIDUAL.monthlyUsd}`
                     :uiText("m1f1c52f4af63")}
                 </span>
-                {plan !== "MANUAL_REVIEW" && (
-                  <span className="bv-caption">
-                    {plan === "TEAM" ?uiText("m10a01ee78fc0") :uiText("m36319a66e749")}
-                  </span>
+                {plan === "INDIVIDUAL" && (
+                  <span className="bv-caption">{uiText("m36319a66e749")}</span>
                 )}
               </div>
+              )}
 
               {/* Renew date */}
               {subscription?.subscription && (
@@ -288,7 +291,7 @@ export default function BillingPage() {
           </div>
 
           {/* ── How to subscribe: iOS app only (BRA-006) ── */}
-          {plan === "MANUAL_REVIEW" && (
+          {showAppSubscribeBox(usage != null, usage?.plan) && (
             <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} className="mb-6" />
           )}
 

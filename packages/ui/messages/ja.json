@@ -298,8 +298,8 @@
       "saveFailedToast": "保存できませんでした。もう一度お試しください。",
       "localPlanRequired": "ローカルプロバイダーを設定するには、対応するプランを選んでください",
       "planRequired": "プランが必要です",
-      "localPlanDescription": "IndividualとTeamは設定済みのローカルエンドポイントに対応しています。推論料金は含まれません。",
-      "viewPlans": "プランを見る",
+      "localPlanDescription": "Individualは設定済みのローカルエンドポイントに対応しています。推論料金は含まれません。",
+      "viewPlans": "登録方法を見る",
       "aiStorageDescription": "プロバイダーの認証情報は保存前に暗号化されます。ネットワークアクセスとデータの取り扱いは、設定したプロバイダーとエンドポイントによって異なります。",
       "localEndpointDescription": "ローカルエンドポイントは、設定した環境で動作します。他の製品機能ではネットワークアクセスが必要な場合があり、この設定だけで完全なオフライン動作が保証されるわけではありません。"
     },

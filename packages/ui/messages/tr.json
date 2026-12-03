@@ -298,8 +298,8 @@
       "saveFailedToast": "Kaydedilemedi — tekrar dene.",
       "localPlanRequired": "Yerel sağlayıcı yapılandırmak için desteklenen bir plan seçin",
       "planRequired": "Plan gerekli",
-      "localPlanDescription": "Individual ve Team, yapılandırılmış yerel uç noktaları destekler. Çıkarım dahil değildir.",
-      "viewPlans": "Planları görüntüle",
+      "localPlanDescription": "Individual, yapılandırılmış yerel uç noktaları destekler. Çıkarım dahil değildir.",
+      "viewPlans": "Nasıl abone olunur",
       "aiStorageDescription": "Sağlayıcı kimlik bilgileri saklanmadan önce şifrelenir. Ağ erişimi ve verilerin işlenmesi, yapılandırılan sağlayıcıya ve uç noktaya bağlıdır.",
       "localEndpointDescription": "Yerel uç noktalar, yapılandırdığın konumda çalışır. Diğer ürün özellikleri yine ağ erişimi gerektirebilir; bu ayar ürünün tamamının çevrimdışı çalışmasını garanti etmez."
     },

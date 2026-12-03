@@ -298,8 +298,8 @@
       "saveFailedToast": "Nie udało się zapisać — spróbuj ponownie.",
       "localPlanRequired": "Wybierz obsługiwany plan, aby skonfigurować lokalnego dostawcę",
       "planRequired": "Wymagany plan",
-      "localPlanDescription": "Individual i Team obsługują skonfigurowane lokalne endpointy. Inferencja nie jest wliczona.",
-      "viewPlans": "Zobacz plany",
+      "localPlanDescription": "Individual obsługuje skonfigurowane lokalne endpointy. Inferencja nie jest wliczona.",
+      "viewPlans": "Zobacz, jak subskrybować",
       "aiStorageDescription": "Dane dostępowe dostawcy są szyfrowane przed zapisaniem. Dostęp do sieci i przetwarzanie danych zależą od skonfigurowanego dostawcy i endpointu.",
       "localEndpointDescription": "Lokalne endpointy działają tam, gdzie je skonfigurujesz. Inne funkcje produktu nadal mogą wymagać dostępu do sieci; to ustawienie nie gwarantuje pełnej pracy offline."
     },

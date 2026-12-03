@@ -298,8 +298,8 @@
       "saveFailedToast": "Échec de l'enregistrement — réessayez.",
       "localPlanRequired": "Choisissez une offre compatible pour configurer un fournisseur local",
       "planRequired": "Offre requise",
-      "localPlanDescription": "Individual et Team prennent en charge les points de terminaison locaux configurés. L’inférence n’est pas incluse.",
-      "viewPlans": "Voir les offres",
+      "localPlanDescription": "Individual prend en charge les points de terminaison locaux configurés. L’inférence n’est pas incluse.",
+      "viewPlans": "Voir comment s’abonner",
       "aiStorageDescription": "Les identifiants du fournisseur sont chiffrés avant leur stockage. L’accès réseau et le traitement des données dépendent du fournisseur et du point de terminaison configurés.",
       "localEndpointDescription": "Les points de terminaison locaux s’exécutent là où vous les configurez. D’autres fonctionnalités peuvent toujours nécessiter un accès réseau ; ce réglage ne garantit pas un fonctionnement entièrement hors ligne."
     },

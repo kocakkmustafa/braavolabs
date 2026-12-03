@@ -298,8 +298,8 @@
       "saveFailedToast": "Salvataggio non riuscito: riprova.",
       "localPlanRequired": "Scegli un piano supportato per configurare un provider locale",
       "planRequired": "Piano richiesto",
-      "localPlanDescription": "Individual e Team supportano endpoint locali configurati. L’inferenza non è inclusa.",
-      "viewPlans": "Vedi piani",
+      "localPlanDescription": "Individual supporta endpoint locali configurati. L’inferenza non è inclusa.",
+      "viewPlans": "Scopri come abbonarti",
       "aiStorageDescription": "Le credenziali del provider vengono cifrate prima dell’archiviazione. L’accesso alla rete e la gestione dei dati dipendono dal provider e dall’endpoint configurati.",
       "localEndpointDescription": "Gli endpoint locali vengono eseguiti dove li configuri. Altre funzionalità possono comunque richiedere accesso alla rete; questa impostazione non garantisce un funzionamento completamente offline."
     },

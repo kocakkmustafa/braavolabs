@@ -298,8 +298,8 @@
       "saveFailedToast": "Speichern fehlgeschlagen — erneut versuchen.",
       "localPlanRequired": "Wähle einen unterstützten Tarif, um einen lokalen Anbieter zu konfigurieren",
       "planRequired": "Tarif erforderlich",
-      "localPlanDescription": "Individual und Team unterstützen konfigurierte lokale Endpunkte. Inferenz ist nicht enthalten.",
-      "viewPlans": "Tarife ansehen",
+      "localPlanDescription": "Individual unterstützt konfigurierte lokale Endpunkte. Inferenz ist nicht enthalten.",
+      "viewPlans": "So abonnierst du",
       "aiStorageDescription": "Zugangsdaten des Anbieters werden vor dem Speichern verschlüsselt. Netzwerkzugriff und Datenverarbeitung hängen vom konfigurierten Anbieter und Endpunkt ab.",
       "localEndpointDescription": "Lokale Endpunkte laufen dort, wo du sie konfigurierst. Andere Produktfunktionen können weiterhin Netzwerkzugriff benötigen; diese Einstellung garantiert keinen vollständigen Offlinebetrieb."
     },

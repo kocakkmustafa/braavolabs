@@ -298,8 +298,8 @@
       "saveFailedToast": "Não foi possível salvar — tente novamente.",
       "localPlanRequired": "Escolha um plano compatível para configurar um provedor local",
       "planRequired": "Plano necessário",
-      "localPlanDescription": "Individual e Team oferecem suporte a endpoints locais configurados. A inferência não está incluída.",
-      "viewPlans": "Ver planos",
+      "localPlanDescription": "Individual oferece suporte a endpoints locais configurados. A inferência não está incluída.",
+      "viewPlans": "Veja como assinar",
       "aiStorageDescription": "As credenciais do provedor são criptografadas antes do armazenamento. O acesso à rede e o tratamento dos dados dependem do provedor e do endpoint configurados.",
       "localEndpointDescription": "Os endpoints locais são executados onde você os configura. Outros recursos do produto ainda podem exigir acesso à rede; esta configuração não garante o funcionamento totalmente offline."
     },

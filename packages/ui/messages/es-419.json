@@ -298,8 +298,8 @@
       "saveFailedToast": "No se pudo guardar — inténtalo de nuevo.",
       "localPlanRequired": "Elige un plan compatible para configurar un proveedor local",
       "planRequired": "Se requiere un plan",
-      "localPlanDescription": "Individual y Team admiten puntos de conexión locales configurados. La inferencia no está incluida.",
-      "viewPlans": "Ver planes",
+      "localPlanDescription": "Individual admite puntos de conexión locales configurados. La inferencia no está incluida.",
+      "viewPlans": "Cómo suscribirte",
       "aiStorageDescription": "Las credenciales del proveedor se cifran antes de almacenarse. El acceso a la red y el tratamiento de datos dependen del proveedor y del endpoint configurados.",
       "localEndpointDescription": "Los endpoints locales se ejecutan donde los configuras. Otras funciones del producto pueden seguir necesitando acceso a la red; esta configuración no garantiza un funcionamiento completamente sin conexión."
     },

@@ -298,8 +298,8 @@
       "saveFailedToast": "Tidak dapat menyimpan — coba lagi.",
       "localPlanRequired": "Pilih paket yang didukung untuk mengonfigurasi penyedia lokal",
       "planRequired": "Paket diperlukan",
-      "localPlanDescription": "Individual dan Team mendukung endpoint lokal yang dikonfigurasi. Inferensi tidak termasuk.",
-      "viewPlans": "Lihat paket",
+      "localPlanDescription": "Individual mendukung endpoint lokal yang dikonfigurasi. Inferensi tidak termasuk.",
+      "viewPlans": "Lihat cara berlangganan",
       "aiStorageDescription": "Kredensial penyedia dienkripsi sebelum disimpan. Akses jaringan dan penanganan data bergantung pada penyedia dan endpoint yang dikonfigurasi.",
       "localEndpointDescription": "Endpoint lokal berjalan di tempat Anda mengonfigurasikannya. Fitur produk lainnya mungkin tetap memerlukan akses jaringan; pengaturan ini tidak menjamin operasi sepenuhnya offline."
     },

@@ -6,8 +6,9 @@ import { bidiIsolate, formatCurrency } from "../../i18n/locales";
  * subscriptions are sold only in the iOS app, through the App Store. Used by
  * the public /pricing and home pages and by the signed-in /billing and
  * /settings pages, so the price and the wording cannot drift between them.
- * The figure comes from PLAN_PRICING; it is shown here and nowhere else on the
- * web (US price: the app shows the local price before the purchase).
+ * The figure comes from PLAN_PRICING; the web shows the Individual price only
+ * here, in the SEO/JSON-LD line and in the legal terms (US price: the app shows the local price
+ * before the purchase).
  */
 export const IOS_APP_URL = "https://apps.apple.com/app/id6771440905";
 
