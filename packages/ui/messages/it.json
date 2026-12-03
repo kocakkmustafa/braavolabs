@@ -1877,11 +1877,11 @@
     "legal": {
       "privacy": {
         "title": "Informativa sulla privacy",
-        "date": "Ottobre 2026",
+        "date": "Dicembre 2026",
         "sections": [
           {
             "title": "Dati che raccogliamo",
-            "body": "Raccogliamo dati dell’account (nome, email, nome dell’organizzazione), contenuti dello spazio di lavoro associati al tenant (inclusi prompt, input di agenti e pipeline, output, registri delle esecuzioni, messaggi di guida, report e attività di utilizzo) e dati del dispositivo usati per le notifiche (token push, piattaforma e versione del sistema operativo). Per gli abbonamenti Apple App Store o Google Play conserviamo prodotto, transazione o token d’acquisto, ricevuta, stato e date dell’abbonamento. Non riceviamo dati grezzi delle carte; la fatturazione web è gestita da Stripe."
+            "body": "Raccogliamo dati dell’account (nome, email, nome dell’organizzazione), contenuti dello spazio di lavoro associati al tenant (inclusi prompt, input di agenti e pipeline, output, registri delle esecuzioni, messaggi di guida, report e attività di utilizzo) e dati del dispositivo usati per le notifiche (token push, piattaforma e versione del sistema operativo). Per gli abbonamenti Apple App Store o Google Play conserviamo prodotto, transazione o token d’acquisto, ricevuta, stato e date dell’abbonamento. Non riceviamo dati grezzi delle carte; la fatturazione negli store è gestita da Apple o Google."
           },
           {
             "title": "Come usiamo i tuoi dati",
@@ -1893,11 +1893,11 @@
           },
           {
             "title": "Servizi di terze parti",
-            "body": "Usiamo Stripe per la fatturazione web; Apple App Store e Google Play per la fatturazione negli store; Expo per l’invio delle notifiche push; SendGrid per le email transazionali; Google OAuth per l’autenticazione facoltativa; e HubSpot per l’integrazione CRM su consenso. Sentry può ricevere eventi diagnostici di crash, tracce e sessioni. Ogni provider tratta i dati secondo i propri termini e impostazioni. In qualità di nostri fornitori di servizi, Anthropic e Groq (per un numero limitato di esecuzioni iniziali negli spazi di lavoro senza abbonamento) trattano le richieste IA effettuate con le nostre chiavi."
+            "body": "Usiamo Apple App Store e Google Play per la fatturazione negli store; Stripe per la fatturazione web, attualmente non offerta; Expo per l’invio delle notifiche push; SendGrid per le email transazionali; Google OAuth per l’autenticazione facoltativa; e HubSpot per l’integrazione CRM su consenso. Sentry può ricevere eventi diagnostici di crash, tracce e sessioni. Ogni provider tratta i dati secondo i propri termini e impostazioni. In qualità di nostri fornitori di servizi, Anthropic e Groq (per un numero limitato di esecuzioni iniziali negli spazi di lavoro senza abbonamento) trattano le richieste IA effettuate con le nostre chiavi."
           },
           {
             "title": "I tuoi diritti",
-            "body": "Puoi richiedere accesso, esportazione, correzione o eliminazione contattando privacy@braavolabs.com. L’eliminazione dell’account segue il comportamento di appartenenza al tenant descritto sopra; disdire un abbonamento Stripe, Apple App Store o Google Play è un’azione separata. Risponderemo entro 30 giorni."
+            "body": "Puoi richiedere accesso, esportazione, correzione o eliminazione contattando privacy@braavolabs.com. L’eliminazione dell’account segue il comportamento di appartenenza al tenant descritto sopra; disdire un abbonamento Apple App Store o Google Play è un’azione separata. Risponderemo entro 30 giorni."
           },
           {
             "title": "Sicurezza",
@@ -1915,7 +1915,7 @@
       },
       "terms": {
         "title": "Termini di servizio",
-        "date": "Ottobre 2026",
+        "date": "Dicembre 2026",
         "sections": [
           {
             "title": "1. Accettazione",
@@ -1930,12 +1930,12 @@
             "body": "Non puoi usare la piattaforma per generare spam, svolgere attività illegali, violare diritti di terzi o aggirare i controlli di governance e rischio. I contatti automatizzati sono soggetti ai limiti antispam integrati nella piattaforma."
           },
           {
-            "title": "4. Abbonamenti previsti",
-            "body": "I prezzi previsti sono $19,99/mese per Individual e $39/utente attivo/mese per Team. Il checkout web non è attualmente disponibile e l’inferenza non è inclusa. Eventuali offerte in-app vengono mostrate e vendute tramite la relativa scheda Apple App Store o Google Play."
+            "title": "4. Abbonamenti",
+            "body": "Individual è venduto nell’app iOS tramite l’App Store al prezzo ivi indicato ($19,99/mese negli Stati Uniti; i prezzi locali variano). Il checkout web non è disponibile e l’inferenza non è inclusa."
           },
           {
             "title": "5. Piani a pagamento",
-            "body": "Gli abbonamenti web sono fatturati tramite Stripe. Gli abbonamenti in-app sono fatturati da Apple tramite App Store o da Google tramite Google Play e sono soggetti alle regole di fatturazione, disdetta e rimborso dello store. Gestisci o disdici nel canale in cui hai sottoscritto l’abbonamento. La disdetta non elimina automaticamente l’account o i dati dello spazio di lavoro del tenant."
+            "body": "Gli abbonamenti in-app sono fatturati da Apple tramite App Store o da Google tramite Google Play e sono soggetti alle regole di fatturazione, disdetta e rimborso dello store. Gestisci o disdici nel canale in cui hai sottoscritto l’abbonamento. La disdetta non elimina automaticamente l’account o i dati dello spazio di lavoro del tenant."
           },
           {
             "title": "6. Proprietà dei dati",
@@ -1965,7 +1965,7 @@
       },
       "cookies": {
         "title": "Informativa sui cookie",
-        "date": "Maggio 2026",
+        "date": "Dicembre 2026",
         "sections": [
           {
             "title": "Che cosa sono i cookie",
@@ -1977,7 +1977,7 @@
           },
           {
             "title": "Cookie di terze parti",
-            "body": "Stripe Checkout imposta cookie durante i pagamenti per prevenire frodi. I pixel di tracciamento HubSpot vengono eseguiti solo con il tuo consenso. Google o GitHub OAuth impostano cookie propri durante l’accesso, regolati dalle rispettive informative."
+            "body": "I pixel di tracciamento HubSpot vengono eseguiti solo con il tuo consenso. Google o GitHub OAuth impostano cookie propri durante l’accesso, regolati dalle rispettive informative."
           },
           {
             "title": "Come gestire i cookie",

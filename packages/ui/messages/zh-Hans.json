@@ -1877,11 +1877,11 @@
     "legal": {
       "privacy": {
         "title": "隐私政策",
-        "date": "2026年10月",
+        "date": "2026年12月",
         "sections": [
           {
             "title": "我们收集的数据",
-            "body": "我们收集账户信息（姓名、电子邮箱、组织名称）、绑定租户的工作区内容（包括提示词、智能体和流水线的输入输出、运行记录、引导消息、报告和使用活动），以及用于通知的设备信息（推送令牌、平台和操作系统版本）。对于 Apple App Store 或 Google Play 订阅，我们保留产品、交易或购买令牌、收据、状态和订阅日期。我们不接收原始银行卡信息，网页支付由 Stripe 处理。"
+            "body": "我们收集账户信息（姓名、电子邮箱、组织名称）、绑定租户的工作区内容（包括提示词、智能体和流水线的输入输出、运行记录、引导消息、报告和使用活动），以及用于通知的设备信息（推送令牌、平台和操作系统版本）。对于 Apple App Store 或 Google Play 订阅，我们保留产品、交易或购买令牌、收据、状态和订阅日期。我们不接收原始银行卡信息，商店支付由 Apple 或 Google 处理。"
           },
           {
             "title": "我们如何使用您的数据",
@@ -1893,11 +1893,11 @@
           },
           {
             "title": "第三方服务",
-            "body": "我们使用 Stripe 处理网页支付，使用 Apple App Store 和 Google Play 处理商店支付，使用 Expo 发送推送通知，使用 SendGrid 发送事务性邮件，使用 Google OAuth 提供可选身份认证，并使用 HubSpot 提供自愿启用的 CRM 集成。Sentry 可能接收崩溃、追踪和会话诊断事件。各提供商按照自身条款和设置处理数据。 使用我们的密钥发出的 AI 请求，由作为我们服务提供商的 Anthropic，以及（在无订阅工作区的有限次数初始运行中）Groq 处理。"
+            "body": "我们使用 Apple App Store 和 Google Play 处理商店支付，使用 Stripe 处理网页支付（目前未提供），使用 Expo 发送推送通知，使用 SendGrid 发送事务性邮件，使用 Google OAuth 提供可选身份认证，并使用 HubSpot 提供自愿启用的 CRM 集成。Sentry 可能接收崩溃、追踪和会话诊断事件。各提供商按照自身条款和设置处理数据。 使用我们的密钥发出的 AI 请求，由作为我们服务提供商的 Anthropic，以及（在无订阅工作区的有限次数初始运行中）Groq 处理。"
           },
           {
             "title": "您的权利",
-            "body": "您可以联系 privacy@braavolabs.com，申请访问、导出、更正或删除数据。账户删除遵循上文所述的租户成员关系规则；取消 Stripe、Apple App Store 或 Google Play 订阅是独立操作。我们将在30天内回复。"
+            "body": "您可以联系 privacy@braavolabs.com，申请访问、导出、更正或删除数据。账户删除遵循上文所述的租户成员关系规则；取消 Apple App Store 或 Google Play 订阅是独立操作。我们将在30天内回复。"
           },
           {
             "title": "安全",
@@ -1915,7 +1915,7 @@
       },
       "terms": {
         "title": "服务条款",
-        "date": "2026年10月",
+        "date": "2026年12月",
         "sections": [
           {
             "title": "1. 接受条款",
@@ -1930,12 +1930,12 @@
             "body": "您不得使用平台生成垃圾信息、从事违法活动、侵犯第三方权利，或绕过平台治理和风险控制。自动外联受平台内置的反垃圾信息限制约束。"
           },
           {
-            "title": "4. 计划中的订阅",
-            "body": "Individual 计划为每月 $19.99，Team 计划为每位活跃用户每月 $39。目前尚不提供网页结账，且不包含推理费用。任何应用内优惠均通过相应 Apple App Store 或 Google Play 商品页面展示和销售。"
+            "title": "4. 订阅",
+            "body": "Individual 在 iOS 应用内通过 App Store 按其中显示的价格销售（美国地区为每月 $19.99，各地区价格可能不同）。不提供网页结账，且不包含推理费用。"
           },
           {
             "title": "5. 付费套餐",
-            "body": "网页订阅由 Stripe 计费。应用内订阅由 Apple 通过 App Store 或 Google 通过 Google Play 计费，并受相应商店的计费、取消和退款规则约束。请在订阅时使用的渠道管理或取消订阅。取消订阅本身不会删除账户或租户工作区数据。"
+            "body": "应用内订阅由 Apple 通过 App Store 或 Google 通过 Google Play 计费，并受相应商店的计费、取消和退款规则约束。请在订阅时使用的渠道管理或取消订阅。取消订阅本身不会删除账户或租户工作区数据。"
           },
           {
             "title": "6. 数据所有权",
@@ -1965,7 +1965,7 @@
       },
       "cookies": {
         "title": "Cookie 政策",
-        "date": "2026年5月",
+        "date": "2026年12月",
         "sections": [
           {
             "title": "什么是 Cookie",
@@ -1977,7 +1977,7 @@
           },
           {
             "title": "第三方 Cookie",
-            "body": "Stripe Checkout 在付款流程中设置 Cookie，以防范欺诈。HubSpot 跟踪像素只在您选择同意后运行。Google 或 GitHub OAuth 会在登录过程中设置各自的 Cookie，受其各自政策约束。"
+            "body": "HubSpot 跟踪像素只在您选择同意后运行。Google 或 GitHub OAuth 会在登录过程中设置各自的 Cookie，受其各自政策约束。"
           },
           {
             "title": "如何管理 Cookie",

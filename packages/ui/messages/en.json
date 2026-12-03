@@ -1877,11 +1877,11 @@
     "legal": {
       "privacy": {
         "title": "Privacy Policy",
-        "date": "October 2026",
+        "date": "December 2026",
         "sections": [
           {
             "title": "Data We Collect",
-            "body": "We collect account details (name, email, organization name), tenant-bound workspace content (including prompts, agent and pipeline inputs, outputs, run records, steering messages, reports, and usage activity), and device details used for notifications (push token, platform, and OS version). For Apple App Store or Google Play subscriptions, we retain the product, transaction or purchase token, receipt, status, and subscription dates. We do not receive raw card details; web billing is handled by Stripe."
+            "body": "We collect account details (name, email, organization name), tenant-bound workspace content (including prompts, agent and pipeline inputs, outputs, run records, steering messages, reports, and usage activity), and device details used for notifications (push token, platform, and OS version). For Apple App Store or Google Play subscriptions, we retain the product, transaction or purchase token, receipt, status, and subscription dates. We do not receive raw card details; store billing is handled by Apple or Google."
           },
           {
             "title": "How We Use Your Data",
@@ -1893,11 +1893,11 @@
           },
           {
             "title": "Third-Party Services",
-            "body": "We use Stripe for web billing; Apple App Store and Google Play for store billing; Expo for push delivery; SendGrid for transactional email; Google OAuth for optional authentication; and HubSpot for opt-in CRM integration. Sentry may receive crash, trace, and session diagnostic events. Each provider processes data under its own terms and settings. As our service providers, Anthropic and Groq (for a limited number of starter runs in workspaces without a subscription) process AI requests made with our keys."
+            "body": "We use Apple App Store and Google Play for store billing; Stripe for web billing, which is not currently offered; Expo for push delivery; SendGrid for transactional email; Google OAuth for optional authentication; and HubSpot for opt-in CRM integration. Sentry may receive crash, trace, and session diagnostic events. Each provider processes data under its own terms and settings. As our service providers, Anthropic and Groq (for a limited number of starter runs in workspaces without a subscription) process AI requests made with our keys."
           },
           {
             "title": "Your Rights",
-            "body": "You may request access, export, correction, or deletion by contacting privacy@braavolabs.com. Account deletion follows the tenant-membership behavior described above; cancelling a Stripe, Apple App Store, or Google Play subscription is a separate action. We will respond within 30 days."
+            "body": "You may request access, export, correction, or deletion by contacting privacy@braavolabs.com. Account deletion follows the tenant-membership behavior described above; cancelling an Apple App Store or Google Play subscription is a separate action. We will respond within 30 days."
           },
           {
             "title": "Security",
@@ -1915,7 +1915,7 @@
       },
       "terms": {
         "title": "Terms of Service",
-        "date": "October 2026",
+        "date": "December 2026",
         "sections": [
           {
             "title": "1. Acceptance",
@@ -1930,12 +1930,12 @@
             "body": "You may not use the platform to generate spam, conduct illegal activities, violate third-party rights, or circumvent the platform's governance and risk controls. Automated outreach is subject to anti-spam limits built into the platform."
           },
           {
-            "title": "4. Planned subscriptions",
-            "body": "Individual is planned at $19.99/month and Team at $39/active-user/month. Web checkout is not currently available and inference is not included. Any in-app offer is shown and sold through the applicable Apple App Store or Google Play listing."
+            "title": "4. Subscriptions",
+            "body": "Individual is sold in the iOS app through the App Store at the price shown there ($19.99/month in the US; local prices vary). Web checkout is not available and inference is not included."
           },
           {
             "title": "5. Paid Plans",
-            "body": "Web subscriptions are billed through Stripe. In-app subscriptions are billed by Apple through the App Store or by Google through Google Play and are subject to that store's billing, cancellation, and refund rules. Manage or cancel in the channel where you subscribed. Cancellation does not itself delete your account or tenant workspace data."
+            "body": "In-app subscriptions are billed by Apple through the App Store or by Google through Google Play and are subject to that store's billing, cancellation, and refund rules. Manage or cancel in the channel where you subscribed. Cancellation does not itself delete your account or tenant workspace data."
           },
           {
             "title": "6. Data Ownership",
@@ -1965,7 +1965,7 @@
       },
       "cookies": {
         "title": "Cookie Policy",
-        "date": "May 2026",
+        "date": "December 2026",
         "sections": [
           {
             "title": "What Cookies Are",
@@ -1977,7 +1977,7 @@
           },
           {
             "title": "Third-Party Cookies",
-            "body": "Stripe Checkout sets cookies during payment flows for fraud prevention. HubSpot tracking pixels run only if you opt in. Google or GitHub OAuth set their own cookies during sign-in — those are governed by their respective policies."
+            "body": "HubSpot tracking pixels run only if you opt in. Google or GitHub OAuth set their own cookies during sign-in — those are governed by their respective policies."
           },
           {
             "title": "How to Manage Cookies",
