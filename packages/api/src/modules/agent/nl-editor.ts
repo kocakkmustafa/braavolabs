@@ -20,6 +20,8 @@ export interface AgentConfig {
 export interface NLEditRequest {
   instruction: string;
   currentConfig: AgentConfig;
+  /** BRA-261: the tool names the registry knows (a tool is only ever added under one of these names). */
+  registeredTools: ReadonlySet<string>;
 }
 
 export interface ConfigChange {
@@ -33,6 +35,8 @@ export interface NLEditResult {
   updatedConfig: AgentConfig;
   changes: ConfigChange[];
   summary: string;
+  /** BRA-261: tools the instruction asked for that are not available (unregistered, or not allowed for this user / plan). */
+  droppedTools: string[];
 }
 
 // ─── Known model aliases ──────────────────────────────────
@@ -65,43 +69,31 @@ const MODEL_ALIASES: Record<string, string> = {
 
 // ─── Known tool names ─────────────────────────────────────
 
-const TOOL_ALIASES: Record<string, string> = {
-  "linkedin posting": "post_to_linkedin",
-  "linkedin post": "post_to_linkedin",
-  "linkedin": "post_to_linkedin",
-  "tiktok posting": "post_to_tiktok",
-  "tiktok post": "post_to_tiktok",
-  "tiktok": "post_to_tiktok",
-  "twitter posting": "post_to_twitter",
-  "twitter post": "post_to_twitter",
-  "twitter": "post_to_twitter",
-  "email sending": "send_email",
-  "email send": "send_email",
-  "email": "send_email",
+// BRA-261: every target is a tool NAME THE REGISTRY HAS (agent/registry.ts). The earlier table invented names
+// (post_to_linkedin, send_email, hubspot_crm, ...) that do not exist, so "apply" failed with 400 AGENT_TOOLS_INVALID
+// and the whole edit was lost. A phrase with no unambiguous registered tool is simply NOT listed here: it is
+// reported back as an unavailable tool (droppedTools) instead of being turned into an invented name.
+export const TOOL_ALIASES: Record<string, string> = {
+  "linkedin posting": "social_create_post",
+  "linkedin post": "social_create_post",
+  "linkedin": "social_create_post",
+  "tiktok posting": "social_create_post",
+  "tiktok post": "social_create_post",
+  "tiktok": "social_create_post",
+  "twitter posting": "social_create_post",
+  "twitter post": "social_create_post",
+  "twitter": "social_create_post",
+  "email sending": "email_send",
+  "email send": "email_send",
+  "email": "email_send",
   "web search": "web_search",
   "search": "web_search",
   "generate post": "generate_post",
   "post generation": "generate_post",
-  "hubspot": "hubspot_crm",
-  "crm": "hubspot_crm",
-  "analytics": "run_analytics",
-  "schedule": "schedule_post",
-  "scheduling": "schedule_post",
+  "schedule": "schedule_content",
+  "scheduling": "schedule_content",
   "image generation": "generate_image",
   "image": "generate_image",
-  "seo": "seo_analysis",
-  "seo analysis": "seo_analysis",
-  "content calendar": "content_calendar",
-  "calendar": "content_calendar",
-  "a/b testing": "ab_test",
-  "ab testing": "ab_test",
-  "ab test": "ab_test",
-  "sentiment analysis": "sentiment_analysis",
-  "sentiment": "sentiment_analysis",
-  "translation": "translate",
-  "translate": "translate",
-  "summarize": "summarize",
-  "summarization": "summarize",
 };
 
 // ─── Language names ───────────────────────────────────────
@@ -139,7 +131,19 @@ const LANGUAGE_MAP: Record<string, string> = {
 
 // ─── Rule-based parser ────────────────────────────────────
 
-type Rule = (instruction: string, config: AgentConfig) => ConfigChange | null;
+/** What a rule may report besides its change: tool names the instruction asked for that cannot be added. */
+interface RuleContext {
+  registeredTools: ReadonlySet<string>;
+  dropped: Array<{ name: string }>;
+}
+
+/** Words after "add" that belong to the emoji / hashtag / prompt rules. */
+const NOT_A_TOOL_REQUEST = /^(?:more_)?(?:emojis?|hashtags?)$|^(?:to_)?(?:system_)?(?:prompt|instructions?)(?:_|$)/;
+
+type Rule = (instruction: string, config: AgentConfig, ctx: RuleContext) => ConfigChange | null;
+
+/** A phrase that can be a tool name (letters, digits, underscore) once its spaces became underscores. */
+const TOOL_NAME_LIKE = /^[a-z][a-z0-9_]{1,63}$/;
 
 function appendToSystemPrompt(config: AgentConfig, addition: string): string {
   const current = config.systemPrompt.trim();
@@ -301,15 +305,24 @@ const rules: Rule[] = [
   },
 
   // ── Add tool ────────────────────────────────────────────
-  (inst, config) => {
+  (inst, config, ctx) => {
     const match = inst.match(/\badd\s+(?:the\s+)?(?:a\s+)?(.+?)(?:\s+tool)?$/i);
     if (!match) return null;
 
-    const requested = match[1].trim().toLowerCase();
+    // The tool phrase ends at a comma / semicolon / "and" / "then": the rest of the sentence is another instruction
+    // ("add linkedin posting tool and use sonnet") that its own rule handles.
+    const requested = match[1].split(/\s*[,;]\s*|\s+(?:and|then)\s+/i)[0].replace(/\s+tool$/i, "").trim().toLowerCase();
     // Check aliases
-    const toolName = TOOL_ALIASES[requested] || requested.replace(/\s+/g, "_");
+    const alias = TOOL_ALIASES[requested];
+    const toolName = alias || requested.replace(/\s+/g, "_");
 
     if (config.tools.includes(toolName)) return null;
+    // BRA-261: only a name the registry knows may be added. Anything else is dropped here and reported, never
+    // written into the preview (it would fail the whole apply with a 400).
+    if (!ctx.registeredTools.has(toolName)) {
+      if (TOOL_NAME_LIKE.test(toolName)) ctx.dropped.push({ name: toolName });
+      return null;
+    }
     return {
       field: "tools",
       oldValue: [...config.tools],
@@ -507,15 +520,17 @@ export function applyNaturalLanguageEdit(req: NLEditRequest): NLEditResult {
     return {
       updatedConfig: { ...currentConfig },
       changes: [],
+      droppedTools: [],
       summary: "No instruction provided — no changes made.",
     };
   }
 
   const changes: ConfigChange[] = [];
   let config: AgentConfig = { ...currentConfig, tools: [...currentConfig.tools] };
+  const ctx: RuleContext = { registeredTools: req.registeredTools, dropped: [] };
 
   for (const rule of rules) {
-    const change = rule(normalizedInstruction, config);
+    const change = rule(normalizedInstruction, config, ctx);
     if (change) {
       changes.push(change);
       // Apply the change to the running config so subsequent rules see updated state
@@ -523,21 +538,29 @@ export function applyNaturalLanguageEdit(req: NLEditRequest): NLEditResult {
     }
   }
 
-  if (changes.length === 0) {
-    return {
-      updatedConfig: config,
-      changes: [],
-      summary: `Could not interpret instruction: "${normalizedInstruction}". Try commands like "make the tone more formal", "add LinkedIn posting tool", "use sonnet", "set temperature to 0.5", or "respond in Turkish".`,
-    };
-  }
-
-  const summary = changes.length === 1
-    ? changes[0].reason
-    : `Applied ${changes.length} changes: ${changes.map((c) => c.reason).join("; ")}`;
+  // Tools the instruction asked for that cannot be added. "add emojis" / "add hashtags" / "add instruction ..." are the
+  // style rules' phrasing, not a request for a tool: they are never reported as an unavailable tool.
+  const droppedTools = [...new Set(ctx.dropped.map((d) => d.name).filter((n) => !NOT_A_TOOL_REQUEST.test(n)))];
 
   return {
     updatedConfig: config,
     changes,
-    summary,
+    droppedTools,
+    summary: summarizeEdit(changes, droppedTools, normalizedInstruction),
   };
+}
+
+/** The one-line summary of an edit (also rebuilt by the preview when the tool policy drops a requested tool). */
+export function summarizeEdit(changes: readonly ConfigChange[], droppedTools: readonly string[], instruction: string): string {
+  if (changes.length === 0) {
+    return droppedTools.length > 0
+      ? `No changes made: ${droppedTools.join(", ")} ${droppedTools.length === 1 ? "is" : "are"} not an available tool.`
+      : `Could not interpret instruction: "${instruction}". Try commands like "make the tone more formal", "add LinkedIn posting tool", "use sonnet", "set temperature to 0.5", or "respond in Turkish".`;
+  }
+  const baseSummary = changes.length === 1
+    ? changes[0].reason
+    : `Applied ${changes.length} changes: ${changes.map((c) => c.reason).join("; ")}`;
+  return droppedTools.length > 0
+    ? `${baseSummary}. Not added (not an available tool): ${droppedTools.join(", ")}`
+    : baseSummary;
 }

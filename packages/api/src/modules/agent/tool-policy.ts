@@ -73,7 +73,7 @@ export interface ToolPolicyContext {
 
 const KNOWN_PLANS = new Set<string>(Object.keys(TOOL_TIERS_BY_PLAN));
 
-function registeredNames(): Set<string> {
+export function registeredNames(): Set<string> {
   const names = new Set<string>(getToolNames());
   for (const lazy of LAZY_REGISTERED_OPEN_TOOLS) names.add(lazy);
   return names;
