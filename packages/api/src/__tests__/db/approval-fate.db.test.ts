@@ -123,9 +123,30 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
       expect(after.status).toBe("CANCELLED");
       expect(enqueueRunMock).not.toHaveBeenCalled();
     });
+
+    // Codex P1 (lock order). decide claims the approval row and then locks the run; /stop used to lock the run first
+    // and then touch the approval, so the two could deadlock (40P01) and one request would fail. Both now take
+    // approval -> run. Concurrent pairs, repeated: no deadlock, no 5xx, the run always ends CANCELLED, no approval stays PENDING.
+    it.each([["off (live)", undefined], ["on", "true"]])("concurrent /stop and decide on the same approval, dual write %s: no deadlock, run ends CANCELLED, approval closed", async (_label, flag) => {
+      if (flag) process.env.JOB_STATE_DUAL_WRITE = flag; else delete process.env.JOB_STATE_DUAL_WRITE;
+      for (let i = 0; i < 20; i++) {
+        const runId = await seedRun(db, seed, "WAITING_APPROVAL", flag ? "NEEDS_APPROVAL" : undefined);
+        const a = await pendingSpend(runId);
+        const [s, dres] = await Promise.all([
+          invoke(stop, { params: { id: runId }, auth: auth() }, seed.tenantId),
+          invoke(decide, { params: { id: a.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId),
+        ]);
+        const errText = JSON.stringify([s.nextErr, dres.nextErr].map((e) => e && { m: e.message, c: e.statusCode }));
+        expect(errText).not.toMatch(/deadlock|40P01/i);
+        expect(s.nextErr).toBeUndefined();
+        expect([undefined, 409]).toContain(dres.nextErr?.statusCode);
+        expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("CANCELLED");
+        expect((await db.approval.findUniqueOrThrow({ where: { id: a.id } })).status).not.toBe("PENDING");
+      }
+    }, 60_000);
   });
 
-  describe("B. approvals.decided_by is a FK to users(id); the system writers store 'system:*' markers", () => {
+  describe("B.approvals.decided_by is a FK to users(id); the system writers store 'system:*' markers", () => {
     it("the schema really has the FK (catalog read)", async () => {
       const rows = await db.$queryRaw<Array<{ def: string }>>`
         select pg_get_constraintdef(oid) as def from pg_constraint

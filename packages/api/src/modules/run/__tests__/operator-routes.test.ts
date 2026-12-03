@@ -222,12 +222,14 @@ describe("POST /runs/:id/stop", () => {
     expect(nextErr).toBeUndefined();
     expect(res.body).toEqual({ success: true, status: "CANCELLED" });
     expect(approvalFindMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" } },
+      // Codex P1: the lookup carries the run -> pipeline -> company -> tenantId scope
+      where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId: "tenant-1" } } } },
     }));
     expect(approvalUpdateMany).toHaveBeenCalledTimes(2);
     for (const call of approvalUpdateMany.mock.calls) {
-      const arg = call[0] as { where: { status: string }; data: Record<string, unknown> };
+      const arg = call[0] as { where: { status: string; run: unknown }; data: Record<string, unknown> };
       expect(arg.where.status).toBe("PENDING");
+      expect(arg.where.run).toEqual({ pipeline: { company: { tenantId: "tenant-1" } } });
       expect(arg.data.status).toBe("REJECTED");
       // approvals.decided_by is a FK to users(id): a "system:*" marker would fail in a real database
       expect("decidedBy" in arg.data).toBe(false);
@@ -248,13 +250,15 @@ describe("POST /runs/:id/stop", () => {
     expect(actions).toEqual(["run.stop"]);
   });
 
-  it("a stop that loses the run CAS (409) closes nothing: the approval write is never reached", async () => {
+  it("a stop that loses the run CAS (409) leaves no audit row: approvals are closed FIRST (lock order approval -> run) inside the tenantTx, the throw rolls them back", async () => {
     flag(false);
     raceTo("COMPLETED");
     approvalFindMany.mockResolvedValue([{ id: "ap-1" }]);
     const { nextErr } = await invoke(stop, {});
     expect(nextErr?.statusCode).toBe(409);
-    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    // the unit fake has no rollback; what matters here: the closure is attempted before the run transition and no
+    // "approval.closed_by_stop" / "run.stop" audit row is written once the transition is refused.
+    expect(activityLogCreate).not.toHaveBeenCalled();
   });
 
   it.each(["RUNNING", "PAUSED", "WAITING_APPROVAL"])("flag OFF: %s → CANCELLED, status-only write, audit row, same body", async (st) => {

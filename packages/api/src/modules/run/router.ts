@@ -343,35 +343,43 @@ runRouter.post("/:id/stop", async (req, res, next) => {
     }
 
     await tenantTx(async (tx) => {
+      // BRA-227 PR-1a: a stopped run must not keep an undecided approval. Left PENDING, a later "approve" used to
+      // be able to move the CANCELLED run back to RUNNING and enqueue it (flag OFF). The gate is closed with the
+      // stop itself (REJECTED), in the same transaction; HANDOFF proposals are not gates here
+      // (they live on FAILED runs, which /stop refuses) and are left to their own paths.
+      // LOCK ORDER (Codex P1): the decide path (approval/router.ts) claims the approval row first and then locks the
+      // run (driveApprovedRun / cancelRunAfterReject). /stop therefore closes the approvals FIRST and transitions the
+      // run SECOND, so both paths take approval -> run and a concurrent stop + decide cannot deadlock. A refused
+      // transition (400) throws inside this tenantTx and rolls the approval closures back.
+      const tenantScope = { pipeline: { company: { tenantId: req.auth!.tenantId } } };
+      const open = (await tx.approval.findMany({
+        where: { runId: run.id, status: "PENDING", type: { not: "HANDOFF" }, run: tenantScope },
+        select: { id: true },
+      })) as Array<{ id: string }>;
+      const closedIds: string[] = [];
+      for (const a of open) {
+        const closed = await tx.approval.updateMany({
+          where: { id: a.id, status: "PENDING", run: tenantScope },
+          // decidedBy stays NULL on purpose: approvals.decided_by is a FOREIGN KEY to users(id) (init migration), a
+          // "system:*" marker would be rejected by the database. The actor is the operator who stopped the run.
+          data: { status: "REJECTED", decidedAt: new Date() },
+        });
+        if (closed.count === 1) closedIds.push(a.id);
+      }
       const o = await transitionRun(tx, run.id, "CANCELLED", {
         tenantId: req.auth!.tenantId,
         extra: { completedAt: new Date() },
         legacyUnchecked: true,
       });
       assertTransitioned(o, { status: 400, message: "Run is not in a stoppable state" });
-      // BRA-227 PR-1a: a stopped run must not keep an undecided approval. Left PENDING, a later "approve" used to
-      // be able to move the CANCELLED run back to RUNNING and enqueue it (flag OFF). The gate is closed with the
-      // stop itself (REJECTED), in the same transaction; HANDOFF proposals are not gates here
-      // (they live on FAILED runs, which /stop refuses) and are left to their own paths.
-      const open = (await tx.approval.findMany({
-        where: { runId: run.id, status: "PENDING", type: { not: "HANDOFF" } },
-        select: { id: true },
-      })) as Array<{ id: string }>;
-      for (const a of open) {
-        const closed = await tx.approval.updateMany({
-          where: { id: a.id, status: "PENDING" },
-          // decidedBy stays NULL on purpose: approvals.decided_by is a FOREIGN KEY to users(id) (init migration), a
-          // "system:*" marker would be rejected by the database. The actor is the operator who stopped the run.
-          data: { status: "REJECTED", decidedAt: new Date() },
-        });
-        if (closed.count !== 1) continue;
+      for (const id of closedIds) {
         await tx.activityLog.create({
           data: {
             tenantId: req.auth!.tenantId,
             actor: req.auth!.userId,
             action: "approval.closed_by_stop",
             resource: "approval",
-            resourceId: a.id,
+            resourceId: id,
             details: { runId: run.id, closedBy: "system:stop" },
           },
         });
