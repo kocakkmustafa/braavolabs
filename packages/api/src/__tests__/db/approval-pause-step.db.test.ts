@@ -129,6 +129,24 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect(rows[0].output).toMatchObject({ content: "bought" });
   });
 
+  it("N9 double enqueue: two workers race to resume the same paused step -> the loop runs for ONE of them only (at most one resumption), on the one row", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    await pauseFirstLeg(runId, ap.id, 0.4);
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    loopMock.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 150)); // the resumed leg takes a moment: the second worker arrives while it runs
+      return { finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 1 };
+    });
+    const [a, b] = await Promise.all([step(runId), step(runId)]);
+    expect(loopMock).toHaveBeenCalledTimes(2); // 1 = the paused leg, 1 = exactly ONE resumed leg
+    expect([a.status, b.status].sort()).toEqual(["COMPLETED", "INTERRUPTED"]);
+    const rows = await stepRows(runId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe("COMPLETED");
+  });
+
   it("guidance says what is still undecided: PENDING -> do not call yet; REJECTED -> do not retry", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");

@@ -3,6 +3,8 @@ import { describe, it, expect } from "vitest";
 import {
   buildApprovalPauseMarker,
   buildApprovalResumeGuidance,
+  buildResumeClaimMarker,
+  isFreshResumeClaim,
   pausedStepsCostSeed,
   readApprovalPauseMarker,
   readCheckpointMessages,
@@ -17,6 +19,18 @@ describe("approval-pause marker", () => {
   });
   it.each([null, undefined, 0, "x", [], {}, { approvalPause: null }, { approvalPause: {} }, { approvalPause: { approvalIds: [1] } }, { content: "done" }])("%j is not a marker", (v) => {
     expect(readApprovalPauseMarker(v)).toBeNull();
+  });
+});
+
+describe("resume claim lease (at most one resumption)", () => {
+  const now = new Date("2026-12-03T10:00:00Z");
+  it("a fresh claim is live; an old one is abandoned (crashed worker); the future / garbage is not a claim", () => {
+    expect(isFreshResumeClaim(buildResumeClaimMarker(new Date("2026-12-03T09:59:00Z")), now)).toBe(true);
+    expect(isFreshResumeClaim(buildResumeClaimMarker(new Date("2026-12-03T09:00:00Z")), now)).toBe(false);
+    expect(isFreshResumeClaim(buildResumeClaimMarker(new Date("2026-12-03T10:05:00Z")), now)).toBe(false);
+  });
+  it.each([null, undefined, 0, "x", [], {}, { approvalResume: null }, { approvalResume: {} }, { approvalResume: { at: "garbage" } }, { approvalPause: { approvalIds: ["a"] } }])("%j is not a claim", (v) => {
+    expect(isFreshResumeClaim(v, now)).toBe(false);
   });
 });
 

@@ -23,6 +23,8 @@ import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import {
   buildApprovalPauseMarker,
   buildApprovalResumeGuidance,
+  buildResumeClaimMarker,
+  isFreshResumeClaim,
   readApprovalPauseMarker,
   readCheckpointMessages,
   safeCost,
@@ -123,11 +125,13 @@ type PausedStepClaim =
 async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string): Promise<PausedStepClaim> {
   const tenantScope = { run: { pipeline: { company: { tenantId } } } };
   const candidates = await prisma.runStep.findMany({
-    where: { runId, stepIndex, status: "PENDING", ...tenantScope },
+    where: { runId, stepIndex, status: { in: ["PENDING", "RUNNING"] }, ...tenantScope },
     orderBy: { createdAt: "desc" },
-    select: { id: true, output: true, transcript: true, costUsd: true },
+    select: { id: true, status: true, output: true, transcript: true, costUsd: true },
   });
-  const row = candidates.find((c) => readApprovalPauseMarker(c.output));
+  // another worker already claimed the paused row and is resuming it right now: stand down (at most one resumption)
+  if (candidates.some((c) => c.status === "RUNNING" && isFreshResumeClaim(c.output))) return { kind: "lost" };
+  const row = candidates.find((c) => c.status === "PENDING" && readApprovalPauseMarker(c.output));
   if (!row) return { kind: "none" };
   const marker = readApprovalPauseMarker(row.output)!;
   const messages = readCheckpointMessages(row.transcript);
@@ -146,7 +150,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
   }
   const claimed = await prisma.runStep.updateMany({
     where: { id: row.id, status: "PENDING", ...tenantScope },
-    data: { status: "RUNNING", startedAt: new Date(), reasoning: "", error: null, output: Prisma.DbNull },
+    data: { status: "RUNNING", startedAt: new Date(), reasoning: "", error: null, output: buildResumeClaimMarker() as unknown as Prisma.InputJsonValue },
   });
   if (claimed.count !== 1) return { kind: "lost" };
   const approvals = await prisma.approval.findMany({

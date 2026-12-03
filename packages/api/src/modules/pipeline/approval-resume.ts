@@ -27,6 +27,29 @@ export function readApprovalPauseMarker(output: unknown): { approvalIds: string[
   return { approvalIds: ids as string[] };
 }
 
+/**
+ * A worker that claimed a paused row (PENDING -> RUNNING) stamps this on the row. A second worker for the same step
+ * (duplicate job: the runner is not a mutual-exclusion lock) then finds no PENDING row but a FRESH claim, and stands
+ * down instead of running the step from scratch. The lease is generous: past it the claim is treated as abandoned (a
+ * crashed worker) and the step starts fresh, which asks for a NEW approval (default-deny), never runs silently.
+ */
+export const RESUME_CLAIM_LEASE_MS = 15 * 60 * 1000;
+
+export function buildResumeClaimMarker(now: Date = new Date()): { approvalResume: { at: string } } {
+  return { approvalResume: { at: now.toISOString() } };
+}
+
+/** True when `output` carries a resume claim younger than the lease (a live resumption is in flight). */
+export function isFreshResumeClaim(output: unknown, now: Date = new Date(), leaseMs: number = RESUME_CLAIM_LEASE_MS): boolean {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return false;
+  const claim = (output as { approvalResume?: unknown }).approvalResume;
+  if (!claim || typeof claim !== "object") return false;
+  const at = Date.parse(String((claim as { at?: unknown }).at));
+  if (!Number.isFinite(at)) return false;
+  const age = now.getTime() - at;
+  return age >= 0 && age < leaseMs;
+}
+
 const ROLES = new Set(["user", "assistant", "tool", "system"]);
 
 /**
