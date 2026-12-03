@@ -348,6 +348,8 @@ jobs:
           REQUIRE_DB_TESTS: "1"
           DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
           REDIS_URL: "redis://localhost:6379"
+          # BRA-227 PR-0b: the end-to-end approval test drives a real BullMQ worker (throwaway CI Redis service of this job)
+          TEST_REDIS_URL: "redis://localhost:6379"
           JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"
           ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"
           NODE_ENV: "test"
