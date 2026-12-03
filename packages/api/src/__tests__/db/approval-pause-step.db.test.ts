@@ -7,8 +7,9 @@
  * golden cases at the end.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
+import { PARK_WAIT } from "../../modules/pipeline/approval-resume";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
@@ -50,7 +51,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     await dropTenants(db, [seed.tenantId]);
     await db.$disconnect();
   });
-  beforeEach(() => loopMock.mockReset());
+  beforeEach(() => { loopMock.mockReset(); PARK_WAIT.maxMs = 150; PARK_WAIT.pollMs = 25; });
   afterEach(() => { delete process.env.EXACT_ACTION_APPROVAL; });
 
   const checkpointOf = (messages: unknown[], cost = 0.4) => ({ messages, turn: 1, toolUseMode: "native", costSoFarUsd: cost, systemPromptHash: "h", truncated: false });
@@ -201,6 +202,72 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const old = rows.find((x) => x.id === paused.id)!;
     expect(old.status).toBe("FAILED");
     expect(old.error).toMatch(/checkpoint/i);
+  });
+
+  it("Codex P2 / unreadable checkpoint: the paused step's APPROVED, unconsumed grant is REVOKED, so the fresh run cannot consume it — it must ask again", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "APPROVED");
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { nonce: "n-1", actionHash: "v1:test", expiresAt: new Date(Date.now() + 600_000), decidedAt: new Date() } });
+    await pauseFirstLeg(runId, ap.id, 0.4);
+    const [paused] = await stepRows(runId);
+    await db.runStep.update({ where: { id: paused.id }, data: { transcript: { messages: "garbage" } as never } });
+    loopMock.mockResolvedValueOnce({ finalContent: "fresh", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+    await step(runId);
+    const after = await db.approval.findUniqueOrThrow({ where: { id: ap.id, tenantId: seed.tenantId } });
+    expect(after.consumedAt).not.toBeNull(); // consumeGrant only takes rows with consumedAt NULL
+    expect(after.status).toBe("APPROVED"); // the human's decision itself is untouched
+  });
+
+  it("Codex P2 / race: the approval is decided before the original worker parked its row (RUNNING, no marker yet): the resuming worker WAITS for the park and resumes that row — no second execution", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    PARK_WAIT.maxMs = 5_000; PARK_WAIT.pollMs = 25;
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "APPROVED");
+    await pauseFirstLeg(runId, ap.id, 0.4);
+    const [paused] = await stepRows(runId);
+    const marker = paused.output;
+    await db.runStep.update({ where: { id: paused.id }, data: { status: "RUNNING", output: Prisma.DbNull } }); // the original worker is still finishing its turn
+    setTimeout(() => { void db.runStep.update({ where: { id: paused.id }, data: { status: "PENDING", output: marker as never } }); }, 200); // ... and parks a moment later
+    loopMock.mockResolvedValueOnce({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 1 });
+    const r = await step(runId);
+    expect((loopMock.mock.calls[1][0] as LoopParams).resumeMessages).toBeDefined(); // resumed, not started from scratch
+    expect(r.stepId).toBe(paused.id);
+    expect(await stepRows(runId)).toHaveLength(1);
+  });
+
+  it("race, no park ever comes (the original worker died): after the bounded wait the step starts FRESH as before (legacy behaviour, new approval)", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    PARK_WAIT.maxMs = 150; PARK_WAIT.pollMs = 25;
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "APPROVED");
+    await pauseFirstLeg(runId, ap.id, 0.4);
+    const [paused] = await stepRows(runId);
+    await db.runStep.update({ where: { id: paused.id }, data: { status: "RUNNING", output: Prisma.DbNull } });
+    loopMock.mockResolvedValueOnce({ finalContent: "fresh", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+    await step(runId);
+    expect((loopMock.mock.calls[1][0] as LoopParams).resumeMessages).toBeUndefined();
+    expect(await stepRows(runId)).toHaveLength(2);
+  });
+
+  it("Codex P2 / race, the other side: if a newer row of the same step already exists when the original worker reaches its park, it does NOT park (no stranded pause marker)", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    let originalId = "";
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      originalId = p.govContext.runStepId;
+      await db.runStep.update({ where: { id: originalId }, data: { transcript: checkpointOf(PAUSED_MESSAGES, 0.4) as never } });
+      const row = await db.runStep.findUniqueOrThrow({ where: { id: originalId } });
+      // a resumed worker (started by an early decision) already created its own row for this step
+      await db.runStep.create({ data: { ...(row as never as Record<string, never>), id: randomUUID(), status: "RUNNING", createdAt: new Date(Date.now() + 1000), transcript: undefined, output: undefined } });
+      throw new ApprovalPauseInterrupt(runId, [ap.id], 0.4);
+    });
+    await step(runId);
+    const original = await db.runStep.findUniqueOrThrow({ where: { id: originalId } });
+    expect(original.status).toBe("FAILED");
+    expect(original.error).toMatch(/superseded/i);
+    expect(original.output).not.toMatchObject({ approvalPause: expect.anything() });
   });
 
   it("GOLDEN, flag OFF (live): a leftover paused-looking row is ignored; a NEW row is created and the loop gets no resume messages and no stopOnApproval", async () => {

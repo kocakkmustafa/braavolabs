@@ -45,7 +45,7 @@ describe("checkpoint reader is default-deny", () => {
 describe("guidance states only what the approval rows say", () => {
   it("APPROVED / REJECTED / PENDING / other / unknown", () => {
     const text = buildApprovalResumeGuidance([
-      { id: "a1", status: "APPROVED", toolName: "paid_x" },
+      { id: "a1", status: "APPROVED", type: "SPEND", toolName: "paid_x" },
       { id: "a2", status: "REJECTED" },
       { id: "a3", status: "PENDING", toolName: "send" },
       { id: "a4", status: "EXPIRED" },
@@ -54,6 +54,32 @@ describe("guidance states only what the approval rows say", () => {
     expect(text).toMatch(/a2\): REJECTED.*do NOT retry/);
     expect(text).toMatch(/send \(approval a3\): PENDING.*do NOT call it yet/);
     expect(text).toMatch(/a4\): EXPIRED.*do NOT call/);
+  });
+  // Codex P2 on #374: only a SPEND approval is a grant the executor consumes when the model repeats the call.
+  // INPUT (ask_user): the answer is delivered as a message. EXTERNAL_CONTROL: the platform ALREADY ran the action on approve.
+  it("INPUT: the answer comes as a message; the model must NOT ask / call again", () => {
+    const text = buildApprovalResumeGuidance([{ id: "i1", status: "APPROVED", type: "INPUT", toolName: "ask_user" }]);
+    expect(text).toMatch(/ask_user \(approval i1\): ANSWERED/);
+    expect(text).toMatch(/separate message/);
+    expect(text).toMatch(/do NOT (?:call|ask)/);
+    expect(text).not.toMatch(/Call it again with exactly the same input/);
+  });
+  it("EXTERNAL_CONTROL APPROVED: the action already ran on the platform — never 'call it again' (a repeat would run it twice)", () => {
+    const text = buildApprovalResumeGuidance([{ id: "e1", status: "APPROVED", type: "EXTERNAL_CONTROL", toolName: "external_control" }]);
+    expect(text).toMatch(/already (?:ran|executed)/i);
+    expect(text).toMatch(/do NOT call it again/);
+    expect(text).not.toMatch(/Call it again with exactly the same input/);
+  });
+  it("SPEND APPROVED keeps the same-input retry instruction; an unknown / missing type never does (default-deny)", () => {
+    expect(buildApprovalResumeGuidance([{ id: "s1", status: "APPROVED", type: "SPEND", toolName: "paid_x" }])).toMatch(/Call it again with exactly the same input/);
+    expect(buildApprovalResumeGuidance([{ id: "u1", status: "APPROVED", type: "SOMETHING_ELSE" }])).not.toMatch(/Call it again with exactly the same input/);
+    expect(buildApprovalResumeGuidance([{ id: "u2", status: "APPROVED" }])).not.toMatch(/Call it again with exactly the same input/);
+  });
+  it("REJECTED / PENDING wording is the same for every type", () => {
+    for (const type of ["SPEND", "INPUT", "EXTERNAL_CONTROL"]) {
+      expect(buildApprovalResumeGuidance([{ id: "x", status: "REJECTED", type }])).toMatch(/REJECTED.*do NOT retry/);
+      expect(buildApprovalResumeGuidance([{ id: "x", status: "PENDING", type }])).toMatch(/PENDING.*do NOT call it yet/);
+    }
   });
   it("no approval record: tells the model not to repeat the call", () => {
     expect(buildApprovalResumeGuidance([])).toMatch(/do not repeat the paused call/);

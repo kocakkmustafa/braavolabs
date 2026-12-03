@@ -35,6 +35,14 @@ export function readApprovalPauseMarker(output: unknown): { approvalIds: string[
  */
 export const RESUME_CLAIM_LEASE_MS = 15 * 60 * 1000;
 
+/**
+ * An approval can be decided before the ORIGINAL worker has parked its row (another tool of the same turn is still
+ * running). The resuming worker then finds the step RUNNING without a pause marker. It waits up to `maxMs` (polling every
+ * `pollMs`) for the original to park, but only for a row that started within `runningWindowMs`; past that it starts the
+ * step fresh as before (which asks for a new approval). Mutable so tests can shorten it.
+ */
+export const PARK_WAIT = { maxMs: 30_000, pollMs: 250, runningWindowMs: 10 * 60 * 1000 };
+
 export function buildResumeClaimMarker(now: Date = new Date()): { approvalResume: { at: string } } {
   return { approvalResume: { at: now.toISOString() } };
 }
