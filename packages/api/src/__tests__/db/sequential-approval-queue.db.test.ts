@@ -210,6 +210,39 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
     expect(Number(rows[0].costUsd)).toBeGreaterThanOrEqual(0.02);
   });
 
+  it("N7 EXACT_ACTION_APPROVAL ON, PARALLEL group: one step pauses for approval, its sibling finishes; after approve ONLY the paused step runs again (same row), the sibling does not, the approved call runs once", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const original = [{ name: "buy", agentRole: "buyer", order: 0 }, { name: "report", agentRole: "buyer", order: 1 }];
+    await db.pipeline.update({
+      where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } },
+      data: { steps: [{ name: "buy", agentRole: "buyer", order: 0 }, { name: "report", agentRole: "buyer", order: 0 }] as never },
+    });
+    try {
+      const { runId, jobId } = await startRun();
+      const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, tenantId: seed.tenantId, status: "PENDING", type: "SPEND" } }), "PENDING approval");
+      // the sibling finished, the paused step is PENDING with its marker; the run parks
+      await waitFor(async () => db.runStep.findFirst({ where: { runId, ...viaRun(seed.tenantId), name: "report", status: "COMPLETED" } }), "sibling COMPLETED");
+      const parked = await waitFor(async () => db.runStep.findFirst({ where: { runId, ...viaRun(seed.tenantId), name: "buy", status: "PENDING" } }), "buy PENDING (approval-paused)");
+      expect(parked.output).toMatchObject({ approvalPause: { approvalIds: [approval.id] } });
+      await waitFor(async () => (await (await getQueueJob(jobId))?.getState()) === "completed", "original queue job finished (parked)");
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status).toBe("WAITING_APPROVAL");
+      expect([...stepsRun].sort()).toEqual(["buy", "report"]);
+      expect(paidHandler).not.toHaveBeenCalled();
+
+      const r = await decideApproved(approval.id);
+      expect(r.nextErr).toBeUndefined();
+      await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "COMPLETED", "run COMPLETED after approve");
+      expect([...stepsRun].sort()).toEqual(["buy", "buy", "report"]); // the sibling ("report") did NOT run again
+      expect(paidHandler).toHaveBeenCalledTimes(1);
+      const buyRows = await db.runStep.findMany({ where: { runId, ...viaRun(seed.tenantId), name: "buy" } });
+      expect(buyRows).toHaveLength(1);
+      expect(buyRows[0].id).toBe(parked.id);
+      expect(buyRows[0].status).toBe("COMPLETED");
+    } finally {
+      await db.pipeline.update({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: original as never } });
+    }
+  });
+
   it("EXACT_ACTION_APPROVAL ON, REJECTED: the run is CANCELLED, nothing resumes, the paid call never runs", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const { runId, jobId } = await startRun();
