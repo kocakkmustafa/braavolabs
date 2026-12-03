@@ -279,6 +279,20 @@ test("web pricing says subscriptions are sold only in the iOS app, with one pric
   }
 });
 
+test("public blog posts do not mention a Team subscription in any locale (BRA-006)", () => {
+  const blogSources = [["packages/ui/app/blog/posts.ts", read("packages/ui/app/blog/posts.ts")]];
+  for (const file of readdirSync(resolve(ROOT, "packages/ui/messages")).filter((name) => name.endsWith(".json"))) {
+    const blog = JSON.parse(read(`packages/ui/messages/${file}`)).content?.blog;
+    assert.ok(blog && Object.keys(blog).length > 0, `${file}: blog messages missing`);
+    blogSources.push([`packages/ui/messages/${file} content.blog`, JSON.stringify(blog)]);
+  }
+  assert.equal(blogSources.length, 16, "blog scan covers posts.ts and all 15 locales");
+  for (const [where, text] of blogSources) {
+    assert.doesNotMatch(text, /\bTeam\b|\$39/, `${where}: Team plan or $39 mentioned`);
+  }
+  assert.match(blogSources[0][1], /The Individual subscription does not include inference\./);
+});
+
 test("complete reachable public source corpus has zero retired claims", () => {
   assert.equal(new Set(PUBLIC_CORPUS_PATHS).size, PUBLIC_CORPUS_PATHS.length, "public corpus contains duplicate paths");
   assert.equal(PUBLIC_CORPUS_PATHS.length, 32, "public corpus sentinel changed without review");

@@ -13,9 +13,16 @@ describe("showAppSubscribeBox (BRA-006)", () => {
     expect(showAppSubscribeBox(false, "MANUAL_REVIEW")).toBe(false);
   });
 
-  it("stays hidden for every subscribed or legacy paid plan, and for unknown values", () => {
-    for (const plan of ["INDIVIDUAL", "TEAM", "CREATOR", "PRO", "BUSINESS", "ENTERPRISE", "", null, undefined, 3]) {
+  it("stays hidden for the plan values the billing API sends for a subscribed tenant, and for unknown values", () => {
+    // /billing/usage normalizes with normalizePlanForEntitlement: CREATOR → INDIVIDUAL, PRO → TEAM.
+    for (const plan of ["INDIVIDUAL", "TEAM", "CREATOR", "PRO", "", null, undefined, 3]) {
       expect(showAppSubscribeBox(true, plan), String(plan)).toBe(false);
     }
+  });
+
+  it("shows the box for a legacy BUSINESS/ENTERPRISE tenant, because the server sends it as MANUAL_REVIEW", () => {
+    // Accepted by Yönetim: the box only explains how to subscribe in the iOS app; it sells nothing on the web.
+    // Raw legacy names never reach the client, so the gate sees MANUAL_REVIEW, not BUSINESS/ENTERPRISE.
+    expect(showAppSubscribeBox(true, "MANUAL_REVIEW")).toBe(true);
   });
 });
