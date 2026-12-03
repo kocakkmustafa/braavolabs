@@ -9,7 +9,8 @@ import { rateLimit } from "../../middleware/rateLimit";
 import { PLAN_LIMITS, MODEL_MODES, type ModelMode } from "@ai-company-os/core";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { applyNaturalLanguageEdit, AgentConfig } from "../agent/nl-editor";
+import type { AgentConfig } from "../agent/nl-editor";
+import { previewNaturalLanguageEdit } from "../agent/nl-edit-preview";
 import {
   startBuildSession,
   continueBuildSession,
@@ -906,7 +907,13 @@ companyRouter.post("/:companyId/agents/:agentId/nl-edit", async (req, res, next)
       tools: agentTools,
     };
 
-    const preview = applyNaturalLanguageEdit({ instruction, currentConfig });
+    // BRA-261: only registered tools are ever proposed; a tool this user may not assign is dropped and reported.
+    const preview = await previewNaturalLanguageEdit({
+      instruction,
+      currentConfig,
+      tenantId: req.auth!.tenantId,
+      role: req.auth!.role,
+    });
 
     await prisma.activityLog.create({
       data: {
@@ -919,6 +926,7 @@ companyRouter.post("/:companyId/agents/:agentId/nl-edit", async (req, res, next)
           instruction,
           changesCount: preview.changes.length,
           fields: preview.changes.map((c) => c.field),
+          droppedToolsCount: preview.droppedTools.length,
         },
       },
     });
@@ -926,6 +934,7 @@ companyRouter.post("/:companyId/agents/:agentId/nl-edit", async (req, res, next)
     res.json({
       agentId: agent.id,
       preview,
+      droppedTools: preview.droppedTools,
     });
   } catch (err) { next(err); }
 });

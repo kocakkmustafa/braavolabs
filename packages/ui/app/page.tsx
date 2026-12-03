@@ -2,9 +2,8 @@
 import { getTranslations as getLegacyTranslations } from "next-intl/server";
 import type { Metadata } from "next";
 import { getLocale, getTranslations } from "next-intl/server";
-import { PLAN_PRICING } from "@ai-company-os/core";
-import { bidiIsolate, formatCurrency, localeDirection } from "../i18n/locales";
 import LanguageSwitcher from "../components/LanguageSwitcher";
+import AppSubscribeBox, { appSubscribeCopy } from "../components/plan/AppSubscribeBox";
 import { brandTitle } from "../lib/brand-title";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -23,9 +22,7 @@ export default async function HomePage() {
   const uiText = await getLegacyTranslations("uiCopy");
   const [t, locale] = await Promise.all([getTranslations("publicPreview"), getLocale()]);
   const modes = [{ name: t("privateMode"), copy: t("privateModeCopy") }, { name: t("cloudMode"), copy: t("cloudModeCopy") }];
-  const price = (plan: "INDIVIDUAL" | "TEAM") => t(plan === "INDIVIDUAL" ? "individualPeriod" : "teamPeriod", {
-    price: bidiIsolate(formatCurrency(PLAN_PRICING[plan].monthlyUsd, "USD", locale, { minimumFractionDigits: 0, maximumFractionDigits: 2 }), locale),
-  });
+  const box = appSubscribeCopy(t, locale, { signInHint: true });
   return (
     <div className="min-h-screen bv-mesh" data-public-surface="marketing">
       <nav className="sticky top-0 z-40 border-b border-outline-variant bg-surface/80 backdrop-blur-xl">
@@ -71,23 +68,11 @@ export default async function HomePage() {
           </div>
         </section>
 
-        <section className="max-w-[1120px] mx-auto px-6 pb-16" aria-labelledby="planned-pricing">
-          <p className="text-center bv-micro text-primary mb-3">{t("pricingBadge")}</p>
-          <h2 id="planned-pricing" className="sr-only">{t("pricingTitle")}</h2>
-          <div className="grid md:grid-cols-2 gap-5">
-            <article className="bv-glass p-7">
-              <p className="bv-micro text-primary mb-3">Individual</p>
-              <h2 className="font-headline font-semibold text-3xl"><bdi dir={localeDirection(locale)}>{`${uiText("me9694a186010")} ${price("INDIVIDUAL")}`}</bdi></h2>
-              <p className="text-on-surface-variant mt-3">{t("individualSummary")}</p>
-            </article>
-            <article className="bv-glass p-7">
-              <p className="bv-micro text-primary mb-3">Team</p>
-              <h2 className="font-headline font-semibold text-3xl"><bdi dir={localeDirection(locale)}>{`${uiText("m032b7cca868a")} ${price("TEAM")}`}</bdi></h2>
-              <p className="text-on-surface-variant mt-3">{t("teamSummary")}</p>
-            </article>
-          </div>
+        <section className="max-w-[1120px] mx-auto px-6 pb-16">
+          <AppSubscribeBox copy={box} />
           <p className="text-center text-on-surface-variant mt-5">
-            {t("inferenceFunding")}
+            {t("inferenceFunding")}{" "}
+            <a href="/pricing" className="underline">{t("links.pricing")}</a>
           </p>
         </section>
 

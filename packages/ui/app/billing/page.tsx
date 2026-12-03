@@ -11,6 +11,8 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 import { useEffect, useState, useRef } from "react";
 import { useTranslations } from "next-intl";
+import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
+import { showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import {
@@ -61,6 +63,7 @@ export default function BillingPage() {
   const displayLocale = useDisplayLocale();
   const uiText = useLegacyTranslations("uiCopy");
   const t = useTranslations();
+  const publicCopy = useTranslations("publicPreview");
   const { token, hydrated } = useAuthGuard();
   const [usage, setUsage] = useState<any>(null);
   const [subscription, setSubscription] = useState<any>(null);
@@ -89,6 +92,8 @@ export default function BillingPage() {
   const plan = normalizePlanForEntitlement(usage?.plan);
   const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.MANUAL_REVIEW;
 
+  // Web checkout is hidden (BRA-006): subscriptions are sold in the iOS app. The
+  // handler and the API endpoint stay for the day web checkout is enabled again.
   async function handleUpgrade(target: "INDIVIDUAL" | "TEAM") {
     setUpgradeLoading(true);
     setErrorMsg(null);
@@ -157,18 +162,20 @@ export default function BillingPage() {
               </div>
 
               {/* Price */}
+              {/* BRA-006: the web shows one price (Individual). A legacy Team tenant keeps its plan
+                  name but no price line, so "$39 / active seat" is not shown anywhere. */}
+              {(plan === "INDIVIDUAL" || plan === "MANUAL_REVIEW") && (
               <div className="flex items-baseline gap-1 mb-[6px]">
                 <span className="bv-headline text-on-surface">
-                  {PLAN_PRICING[plan as keyof typeof PLAN_PRICING]?.monthlyUsd
-                    ? `$${PLAN_PRICING[plan as keyof typeof PLAN_PRICING].monthlyUsd}`
+                  {plan === "INDIVIDUAL"
+                    ? `$${PLAN_PRICING.INDIVIDUAL.monthlyUsd}`
                     :uiText("m1f1c52f4af63")}
                 </span>
-                {plan !== "MANUAL_REVIEW" && (
-                  <span className="bv-caption">
-                    {plan === "TEAM" ?uiText("m10a01ee78fc0") :uiText("m36319a66e749")}
-                  </span>
+                {plan === "INDIVIDUAL" && (
+                  <span className="bv-caption">{uiText("m36319a66e749")}</span>
                 )}
               </div>
+              )}
 
               {/* Renew date */}
               {subscription?.subscription && (
@@ -200,7 +207,9 @@ export default function BillingPage() {
               <p className="bv-micro mb-2">{uiText("m3aacf07b35fc")}</p>
               <p className="bv-caption leading-relaxed mb-2">{uiText("m480aee3b6717")}</p>
 
-              {/* Stripe (web) row */}
+              {/* Stripe (web) row: web checkout is not offered (BRA-006), so the row only
+                  exists for an account that already has a Stripe customer record. */}
+              {subscription?.stripeCustomerId && (
               <div
                 className="flex items-center gap-3 py-[10px] border-b"
                 style={{ borderColor: "var(--color-outline-variant)" }}
@@ -212,13 +221,10 @@ export default function BillingPage() {
                   <span className="material-symbols-outlined text-sm text-on-surface-variant">credit_card</span>
                 </div>
                 <span className="bv-body text-on-surface flex-1">{uiText("mc55a17a9d9c0")}</span>
-                {subscription?.stripeCustomerId ? (
-                  <button onClick={handlePortal} className="bv-btn bv-btn-sm bv-btn-primary">{uiText("mcceb0b8f209d")}<span className="material-symbols-outlined text-sm">arrow_forward</span>
-                  </button>
-                ) : (
-                  <span className="bv-caption text-on-surface-variant">{uiText("m03899b81220f")}</span>
-                )}
+                <button onClick={handlePortal} className="bv-btn bv-btn-sm bv-btn-primary">{uiText("mcceb0b8f209d")}<span className="material-symbols-outlined text-sm">arrow_forward</span>
+                </button>
               </div>
+              )}
 
               {/* App Store row */}
               <div
@@ -284,66 +290,10 @@ export default function BillingPage() {
             </div>
           </div>
 
-          {/* ── Plans comparison ── */}
-          <h2 className="bv-title uppercase tracking-wider mb-4">{t("app.billing.comparePlans")}</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6 stagger-children">
-            {[
-              {
-                name: PLAN_LABEL.INDIVIDUAL,
-                price: `$${PLAN_PRICING.INDIVIDUAL.monthlyUsd}`,
-                priceNote: runtimeCopy("mdd0763b9fc75"),
-                id: "INDIVIDUAL",
-                features: [runtimeCopy("m8502572a269d"), runtimeCopy("m8779b63b388b"), runtimeCopy("m739f35478664"), runtimeCopy("m4d03ba19634f"), runtimeCopy("m7ab3157462b0")],
-              },
-              {
-                name: PLAN_LABEL.TEAM,
-                price: `$${PLAN_PRICING.TEAM.monthlyUsd}`,
-                priceNote: runtimeCopy("m6c35c098be76"),
-                id: "TEAM",
-                popular: true,
-                features: [runtimeCopy("ma8499c1fc913"), runtimeCopy("m8779b63b388b"), runtimeCopy("m739f35478664"), runtimeCopy("m5ad4deeaabd5"), runtimeCopy("m3fcd392b558f")],
-              },
-            ].map((p) => (
-              <div
-                key={p.id}
-                className="bv-glass p-6 flex flex-col relative overflow-hidden"
-                style={plan === p.id ? { borderColor: "rgba(96,165,250,0.4)" } : undefined}
-              >
-                {(p as any).popular && plan !== p.id && (
-                  <div className="absolute top-0 right-0 px-3 py-1 bv-micro rounded-bl-xl bv-btn-primary" style={{ borderRadius: "0 20px 0 12px" }}>
-                    {t("app.billing.popular")}
-                  </div>
-                )}
-                <p className="bv-title mb-1">{p.name}</p>
-                <div className="mb-4 flex items-baseline gap-1">
-                  <span className="bv-headline gradient-text">{p.price}</span>
-                  <span className="bv-caption">{p.priceNote}</span>
-                </div>
-                {plan === p.id && (
-                  <span className="bv-pill bv-pill-cyan self-start mb-3">
-                    {t("app.billing.currentPlan")}
-                  </span>
-                )}
-                <ul className="flex flex-col gap-2 mb-6 flex-1">
-                  {p.features.map((f) => (
-                    <li key={f} className="flex items-start gap-2 bv-caption">
-                      <span className="material-symbols-outlined flex-shrink-0 text-primary" style={{ fontSize: 14, marginTop: 1 }}>check</span>
-                      {f}
-                    </li>
-                  ))}
-                </ul>
-                {plan !== p.id && (
-                  <button
-                    onClick={() => handleUpgrade(p.id as "INDIVIDUAL" | "TEAM")}
-                    disabled={upgradeLoading}
-                    className="bv-btn bv-btn-primary w-full justify-center disabled:opacity-50"
-                  >
-                    {upgradeLoading ? t("app.billing.processing") : t("app.billing.upgradeTo", { name: p.name })}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
+          {/* ── How to subscribe: iOS app only (BRA-006) ── */}
+          {showAppSubscribeBox(usage != null, usage?.plan) && (
+            <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} className="mb-6" />
+          )}
 
           {/* ── Invoices table ── */}
           {usage?.meters && usage.meters.length > 0 && (
