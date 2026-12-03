@@ -1,0 +1,91 @@
+/**
+ * BRA-227 PR-1: a sequential step that paused for approval (EXACT_ACTION_APPROVAL ON) is kept PENDING on its own run_steps
+ * row and resumed on THAT row after the decision. This module holds the pure parts: the marker on the row, the checkpoint
+ * reader (default-deny) and the guidance note the resumed loop starts with. DB access stays in executor.ts / runner.ts.
+ *
+ * The marker lives in run_steps.output while the row is PENDING (a PENDING row has no output of its own; the completed
+ * step overwrites it). No migration.
+ */
+import type { ChatMessage } from "../../services/ai-client";
+
+/** What a paused step row carries in `output`. */
+export interface ApprovalPauseMarker {
+  approvalPause: { approvalIds: string[]; at: string };
+}
+
+export function buildApprovalPauseMarker(approvalIds: readonly string[], now: Date = new Date()): ApprovalPauseMarker {
+  return { approvalPause: { approvalIds: [...approvalIds], at: now.toISOString() } };
+}
+
+/** The approval ids of a paused row, or null when `output` is not an approval-pause marker. */
+export function readApprovalPauseMarker(output: unknown): { approvalIds: string[] } | null {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return null;
+  const marker = (output as { approvalPause?: unknown }).approvalPause;
+  if (!marker || typeof marker !== "object") return null;
+  const ids = (marker as { approvalIds?: unknown }).approvalIds;
+  if (!Array.isArray(ids) || !ids.every((i) => typeof i === "string")) return null;
+  return { approvalIds: ids as string[] };
+}
+
+const ROLES = new Set(["user", "assistant", "tool", "system"]);
+
+/**
+ * The messages of a persisted checkpoint, or null when it cannot be trusted (not an object, no messages array, empty,
+ * an element that is not a {role, ...} message). Null = the step does NOT resume from it (default-deny): it runs fresh and
+ * a new approval is asked for, nothing runs silently.
+ */
+export function readCheckpointMessages(transcript: unknown): ChatMessage[] | null {
+  if (!transcript || typeof transcript !== "object" || Array.isArray(transcript)) return null;
+  const messages = (transcript as { messages?: unknown }).messages;
+  if (!Array.isArray(messages) || messages.length === 0) return null;
+  for (const m of messages) {
+    if (!m || typeof m !== "object" || typeof (m as { role?: unknown }).role !== "string" || !ROLES.has((m as { role: string }).role)) return null;
+  }
+  return messages as ChatMessage[];
+}
+
+export interface PausedApprovalView {
+  id: string;
+  status: string;
+  toolName?: string;
+}
+
+/** Read the tool name out of an approval's metadata (written by the gate), tolerating anything else. */
+export function toolNameOfApproval(metadata: unknown): string | undefined {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
+  const n = (metadata as { toolName?: unknown }).toolName;
+  return typeof n === "string" ? n.slice(0, 120) : undefined;
+}
+
+/**
+ * The note the resumed loop starts with (appended to the persisted checkpoint as a user message). Milestone M (the model
+ * calls again): an APPROVED call runs ONLY when the model repeats it with the SAME input (the grant is bound to the
+ * exact action; any other input needs a new approval). The note never carries a decision the database does not have:
+ * every line is the current status of a real approval row.
+ */
+export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalView[]): string {
+  const lines = approvals.map((a) => {
+    const who = `${a.toolName ?? "tool call"} (approval ${a.id})`;
+    switch (a.status) {
+      case "APPROVED":
+        return `- ${who}: APPROVED. Call it again with exactly the same input; it will run once. A different input needs a new approval.`;
+      case "REJECTED":
+        return `- ${who}: REJECTED. The human refused; do NOT retry it.`;
+      case "PENDING":
+        return `- ${who}: PENDING. Not decided yet; do NOT call it yet.`;
+      default:
+        return `- ${who}: ${a.status}. It cannot be used; do NOT call it again.`;
+    }
+  });
+  return (
+    "[Approval update] Your earlier tool call(s) were paused for human approval. Current decisions:\n" +
+    (lines.length > 0 ? lines.join("\n") : "- (no approval record found; do not repeat the paused call)") +
+    "\nContinue the task from where you stopped."
+  );
+}
+
+/** Cost of a paused leg stored on the row (never negative, never NaN). */
+export function safeCost(value: unknown): number {
+  const n = Number(value ?? 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}

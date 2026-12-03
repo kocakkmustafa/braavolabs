@@ -5,6 +5,7 @@ import { publishRunEvent } from "../../lib/runEvents";
 import {
   runAgentLoop,
   HandoffInterrupt,
+  ApprovalPauseInterrupt,
   buildHandoffResumeNote,
   type AgentLoopResult,
 } from "../agent/claude";
@@ -18,6 +19,15 @@ import { listConnectorToolsForTenant } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
 import { requireStepApproval } from "./step-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
+import { isExactActionApprovalEnabled } from "../approval/exact-action";
+import {
+  buildApprovalPauseMarker,
+  buildApprovalResumeGuidance,
+  readApprovalPauseMarker,
+  readCheckpointMessages,
+  safeCost,
+  toolNameOfApproval,
+} from "./approval-resume";
 
 /**
  * E3/T6 takeover plan (§2.5): a CLAIMED handoff for THIS run+stepIndex means the
@@ -92,6 +102,70 @@ async function resolveStepTakeover(
       : [];
 
   return { ledgerId: ledger.id, aiConfig, resumeMessages };
+}
+
+/**
+ * BRA-227 PR-1 (EXACT_ACTION_APPROVAL ON only): a step that paused for approval is PENDING on its own row with the
+ * approval-pause marker in `output`. When the run is re-enqueued after the decision, this claims that row (PENDING ->
+ * RUNNING, atomically) so the step resumes on the SAME row from its persisted checkpoint plus a guidance note that states
+ * the CURRENT status of each paused approval. Returns:
+ *   - { kind: "none" }      no paused row: the step starts fresh (the overwhelming common case),
+ *   - { kind: "resume" }    the claimed row + messages + the cost the paused leg(s) already used,
+ *   - { kind: "lost" }      another worker claimed it first: this one must not run the step again (at most one resumption).
+ * An unreadable checkpoint is default-deny: the paused row is closed FAILED with the reason and the step starts fresh
+ * (a fresh run asks for a NEW approval; nothing runs silently).
+ */
+type PausedStepClaim =
+  | { kind: "none" }
+  | { kind: "lost" }
+  | { kind: "resume"; rowId: string; resumeMessages: ChatMessage[]; priorCostUsd: number };
+
+async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string): Promise<PausedStepClaim> {
+  const tenantScope = { run: { pipeline: { company: { tenantId } } } };
+  const candidates = await prisma.runStep.findMany({
+    where: { runId, stepIndex, status: "PENDING", ...tenantScope },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, output: true, transcript: true, costUsd: true },
+  });
+  const row = candidates.find((c) => readApprovalPauseMarker(c.output));
+  if (!row) return { kind: "none" };
+  const marker = readApprovalPauseMarker(row.output)!;
+  const messages = readCheckpointMessages(row.transcript);
+  if (!messages) {
+    await prisma.runStep.updateMany({
+      where: { id: row.id, status: "PENDING", ...tenantScope },
+      data: {
+        status: "FAILED",
+        reasoning: "Approval-pause checkpoint unreadable — the step is re-run from scratch and asks for a new approval.",
+        error: "approval-pause checkpoint unreadable",
+        completedAt: new Date(),
+      },
+    });
+    logger.warn({ runId, stepIndex, runStepId: row.id }, "Approval-pause checkpoint unreadable — closing the paused row FAILED, step runs fresh (default-deny)");
+    return { kind: "none" };
+  }
+  const claimed = await prisma.runStep.updateMany({
+    where: { id: row.id, status: "PENDING", ...tenantScope },
+    data: { status: "RUNNING", startedAt: new Date(), reasoning: "", error: null, output: Prisma.DbNull },
+  });
+  if (claimed.count !== 1) return { kind: "lost" };
+  const approvals = await prisma.approval.findMany({
+    where: { id: { in: marker.approvalIds }, runId, tenantId },
+    select: { id: true, status: true, metadata: true },
+  });
+  const byId = new Map(approvals.map((a) => [a.id, a]));
+  const guidance = buildApprovalResumeGuidance(
+    marker.approvalIds.flatMap((id) => {
+      const a = byId.get(id);
+      return a ? [{ id: a.id, status: a.status, toolName: toolNameOfApproval(a.metadata) }] : [];
+    }),
+  );
+  return {
+    kind: "resume",
+    rowId: row.id,
+    resumeMessages: [...messages, { role: "user", content: guidance }],
+    priorCostUsd: safeCost(row.costUsd),
+  };
 }
 
 export interface StepDef {
@@ -240,19 +314,36 @@ export async function executeStep(
   // this is correct.
   const takeover = await resolveStepTakeover(runId, stepIndex);
 
-  // Create run step record
-  const runStep = await prisma.runStep.create({
-    data: {
-      runId,
-      agentId: agent.id,
-      stepIndex,
-      name: stepDef.name,
-      status: "RUNNING",
-      reasoning: "", // Will be updated after execution
-      input: input as any,
-      startedAt: new Date(),
-    },
-  });
+  // BRA-227 PR-1: EXACT_ACTION_APPROVAL ON -> the loop stops on an opened approval and the step is parked PENDING; a
+  // re-enqueued run resumes it on its own row. OFF (live): none of this exists, the step is created and completed as before.
+  const exactOn = isExactActionApprovalEnabled();
+  let resumed: Extract<PausedStepClaim, { kind: "resume" }> | null = null;
+  if (exactOn && !takeover) {
+    const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId);
+    if (claim.kind === "lost") {
+      return { stepId: "", status: "INTERRUPTED", reasoning: "Step was already resumed by another worker", output: null, costUsd: 0, toolCallIds: [] };
+    }
+    if (claim.kind === "resume") resumed = claim;
+  }
+  const priorCostUsd = resumed?.priorCostUsd ?? 0;
+
+  // Create run step record (or continue the paused one: same row, same checkpoint)
+  const runStep = resumed
+    ? await prisma.runStep.findUniqueOrThrow({
+        where: { id: resumed.rowId, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
+      })
+    : await prisma.runStep.create({
+        data: {
+          runId,
+          agentId: agent.id,
+          stepIndex,
+          name: stepDef.name,
+          status: "RUNNING",
+          reasoning: "", // Will be updated after execution
+          input: input as any,
+          startedAt: new Date(),
+        },
+      });
 
   await publishRunEvent(runId, {
     type: "STEP_STARTED",
@@ -322,12 +413,14 @@ export async function executeStep(
         toolNames: agent.tools as string[],
         maxTokens: agent.maxTokens,
         maxTurns: 10,
-        budgetUsd: Number(run.budgetUsd ?? 1),
+        // a resumed step has already spent its paused leg(s): the loop gets what is left of the run budget
+        budgetUsd: Math.max(0, Number(run.budgetUsd ?? 1) - priorCostUsd),
         tenantId: run.pipeline.company.tenantId,
         ...(extraTools ? { extraTools } : {}),
         ...(takeover
           ? { aiConfigOverride: takeover.aiConfig, resumeMessages: takeover.resumeMessages }
           : {}),
+        ...(resumed ? { resumeMessages: resumed.resumeMessages } : {}),
         govContext: {
           tenantId: run.pipeline.company.tenantId,
           companyId: run.pipeline.company.id,
@@ -336,6 +429,8 @@ export async function executeStep(
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
           autonomy: agent.autonomy,
+          // BRA-227 PR-1: flag ON only (absent otherwise = the historical loop)
+          ...(exactOn ? { stopOnApproval: true } : {}),
         },
       },
     });
@@ -368,7 +463,9 @@ export async function executeStep(
           ...(result.provider ? { provider: result.provider } : {}),
           ...(result.model ? { model: result.model } : {}),
         } as any,
-        costUsd: result.totalCostUsd,
+        // BRA-227 PR-1: a resumed step's row is the whole step (paused leg(s) + this leg); the RESULT below carries only
+        // this leg because the runner seeds the paused part itself.
+        costUsd: priorCostUsd + result.totalCostUsd,
         // BRA-P0-06a-2: fiilen uygulanan model kipi + gerekçe (JSON-güvenli, sır yok).
         modelMode: modeRun.modelMode,
         modeDetail: modeRun.modeDetail as any,
@@ -455,6 +552,37 @@ export async function executeStep(
     // (it carries the checkpoint the takeover resumes from; planResume only
     // skips COMPLETED steps, so the step stays claimable). The run stays
     // PAUSED/CANCELLED; the runner exits without finalizing.
+    // BRA-227 PR-1: the loop stopped because a tool call opened an approval. The step is NOT done: PENDING (checkpoint kept by
+    // the loop), marker + the cost spent so far on the row; the run is already WAITING_APPROVAL (the gate parked it).
+    if (err instanceof ApprovalPauseInterrupt) {
+      const note = "Paused for approval — resumes on this row after the decision.";
+      try {
+        await prisma.runStep.update({
+          where: { id: runStep.id, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
+          data: {
+            status: "PENDING",
+            reasoning: note,
+            error: null,
+            startedAt: null,
+            completedAt: null,
+            output: buildApprovalPauseMarker(err.approvalIds) as unknown as Prisma.InputJsonValue,
+            costUsd: priorCostUsd + safeCost(err.costSoFarUsd),
+          },
+        });
+      } catch (updateErr) {
+        logger.warn({ runId, runStepId: runStep.id, err: updateErr }, "approval-pause PENDING write failed (non-fatal)");
+      }
+      return {
+        stepId: runStep.id,
+        status: "INTERRUPTED",
+        reasoning: note,
+        output: null,
+        // this leg only: the runner adds it to the run cost now and seeds the row's total on the next pass
+        costUsd: safeCost(err.costSoFarUsd),
+        toolCallIds: [],
+      };
+    }
+
     if (err instanceof HandoffInterrupt) {
       const interruptNote =
         "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
@@ -499,6 +627,8 @@ export async function executeStep(
         reasoning: `Step failed: ${errorMsg}`,
         error: errorMsg,
         completedAt: new Date(),
+        // a resumed step keeps the spend of its paused leg(s) on the row
+        ...(priorCostUsd > 0 ? { costUsd: priorCostUsd } : {}),
       },
     });
 
