@@ -1870,11 +1870,11 @@
     "legal": {
       "privacy": {
         "title": "Política de Privacidade",
-        "date": "Outubro de 2026",
+        "date": "Dezembro de 2026",
         "sections": [
           {
             "title": "Dados que coletamos",
-            "body": "Coletamos dados da conta (nome, e-mail, nome da organização), conteúdo do espaço de trabalho vinculado ao tenant (incluindo prompts, entradas e saídas de agentes e pipelines, registros de execuções, mensagens de orientação, relatórios e atividades de uso) e dados do dispositivo usados para notificações (token de push, plataforma e versão do sistema operacional). Para assinaturas da Apple App Store ou Google Play, mantemos produto, transação ou token de compra, recibo, status e datas da assinatura. Não recebemos dados brutos de cartão; a cobrança web é processada pela Stripe."
+            "body": "Coletamos dados da conta (nome, e-mail, nome da organização), conteúdo do espaço de trabalho vinculado ao tenant (incluindo prompts, entradas e saídas de agentes e pipelines, registros de execuções, mensagens de orientação, relatórios e atividades de uso) e dados do dispositivo usados para notificações (token de push, plataforma e versão do sistema operacional). Para assinaturas da Apple App Store ou Google Play, mantemos produto, transação ou token de compra, recibo, status e datas da assinatura. Não recebemos dados brutos de cartão; a cobrança nas lojas é processada pela Apple ou pelo Google."
           },
           {
             "title": "Como usamos seus dados",
@@ -1886,11 +1886,11 @@
           },
           {
             "title": "Serviços de terceiros",
-            "body": "Usamos Stripe para cobrança web; Apple App Store e Google Play para cobrança nas lojas; Expo para entrega de push; SendGrid para e-mails transacionais; Google OAuth para autenticação opcional; e HubSpot para integração de CRM opcional. A Sentry pode receber eventos de diagnóstico de falhas, rastreamento e sessões. Cada provedor trata os dados conforme seus próprios termos e configurações. Como nossos prestadores de serviço, a Anthropic e a Groq (para um número limitado de execuções iniciais em espaços de trabalho sem assinatura) tratam as solicitações de IA feitas com nossas chaves."
+            "body": "Usamos Apple App Store e Google Play para cobrança nas lojas; Stripe para cobrança web, atualmente não oferecida; Expo para entrega de push; SendGrid para e-mails transacionais; Google OAuth para autenticação opcional; e HubSpot para integração de CRM opcional. A Sentry pode receber eventos de diagnóstico de falhas, rastreamento e sessões. Cada provedor trata os dados conforme seus próprios termos e configurações. Como nossos prestadores de serviço, a Anthropic e a Groq (para um número limitado de execuções iniciais em espaços de trabalho sem assinatura) tratam as solicitações de IA feitas com nossas chaves."
           },
           {
             "title": "Seus direitos",
-            "body": "Você pode solicitar acesso, exportação, correção ou exclusão entrando em contato com privacy@braavolabs.com. A exclusão da conta segue o comportamento de associação ao tenant descrito acima; cancelar uma assinatura da Stripe, Apple App Store ou Google Play é uma ação separada. Responderemos em até 30 dias."
+            "body": "Você pode solicitar acesso, exportação, correção ou exclusão entrando em contato com privacy@braavolabs.com. A exclusão da conta segue o comportamento de associação ao tenant descrito acima; cancelar uma assinatura da Apple App Store ou Google Play é uma ação separada. Responderemos em até 30 dias."
           },
           {
             "title": "Segurança",
@@ -1908,7 +1908,7 @@
       },
       "terms": {
         "title": "Termos de Serviço",
-        "date": "Outubro de 2026",
+        "date": "Dezembro de 2026",
         "sections": [
           {
             "title": "1. Aceitação",
@@ -1923,12 +1923,12 @@
             "body": "Você não pode usar a plataforma para gerar spam, realizar atividades ilegais, violar direitos de terceiros ou contornar os controles de governança e risco. A prospecção automatizada está sujeita aos limites antispam integrados à plataforma."
           },
           {
-            "title": "4. Assinaturas previstas",
-            "body": "O preço previsto do Individual é $19,99/mês e do Team é $39/usuário ativo/mês. O checkout web ainda não está disponível e a inferência não está incluída. Qualquer oferta no aplicativo é exibida e vendida pela página correspondente da Apple App Store ou Google Play."
+            "title": "4. Assinaturas",
+            "body": "O Individual é vendido no app para iOS pela App Store pelo preço exibido ali ($19,99/mês nos EUA; os preços locais variam). O checkout web não está disponível e a inferência não está incluída."
           },
           {
             "title": "5. Planos pagos",
-            "body": "As assinaturas web são cobradas pela Stripe. As assinaturas no aplicativo são cobradas pela Apple na App Store ou pelo Google no Google Play e seguem as regras de cobrança, cancelamento e reembolso da loja. Gerencie ou cancele no canal em que assinou. O cancelamento, por si só, não exclui sua conta nem os dados do espaço de trabalho do tenant."
+            "body": "As assinaturas no aplicativo são cobradas pela Apple na App Store ou pelo Google no Google Play e seguem as regras de cobrança, cancelamento e reembolso da loja. Gerencie ou cancele no canal em que assinou. O cancelamento, por si só, não exclui sua conta nem os dados do espaço de trabalho do tenant."
           },
           {
             "title": "6. Propriedade dos dados",
@@ -1958,7 +1958,7 @@
       },
       "cookies": {
         "title": "Política de Cookies",
-        "date": "Maio de 2026",
+        "date": "Dezembro de 2026",
         "sections": [
           {
             "title": "O que são cookies",
@@ -1970,7 +1970,7 @@
           },
           {
             "title": "Cookies de terceiros",
-            "body": "O Stripe Checkout define cookies durante o pagamento para prevenção de fraudes. Pixels de rastreamento do HubSpot só são usados se você aceitar. Google ou GitHub OAuth definem seus próprios cookies durante o login — sujeitos às políticas correspondentes."
+            "body": "Pixels de rastreamento do HubSpot só são usados se você aceitar. Google ou GitHub OAuth definem seus próprios cookies durante o login — sujeitos às políticas correspondentes."
           },
           {
             "title": "Como gerenciar cookies",

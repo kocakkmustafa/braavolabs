@@ -553,8 +553,16 @@ test("localized privacy and terms match platform data and billing truth", () => 
     // The API no longer stores the user-set device name (Y17, 2026-10-27).
     assert.doesNotMatch(privacyCopy, deviceNameTerms[locale], `${locale}: privacy still lists the device name`);
     for (const vendor of ["Stripe", "Apple App Store", "Google Play"]) {
-      assert.match(termsCopy, new RegExp(vendor), `${locale}: terms omit ${vendor} billing`);
+      // "App Store": some locales (ar) name Apple separately from the store, so match the store name.
+      if (vendor !== "Stripe") assert.match(termsCopy, new RegExp(vendor.replace("Apple ", "")), `${locale}: terms omit ${vendor} billing`);
     }
+    // BRA-006b: web checkout is not offered. Terms and cookies must not claim web sales, a Team price
+    // or Stripe billing/cookies; Stripe survives only once in the privacy provider list ("not currently offered").
+    const cookiesCopy = messages.static?.legal?.cookies?.sections?.map(({ body }) => body).join("\n") ?? "";
+    assert.ok(cookiesCopy.length > 0, `${locale}: cookies copy missing`);
+    assert.doesNotMatch(termsCopy, /Stripe|\$39|\bTeam\b/, `${locale}: terms still name Stripe, Team or $39`);
+    assert.doesNotMatch(cookiesCopy, /Stripe/, `${locale}: cookies still describe Stripe Checkout`);
+    assert.equal((privacyCopy.match(/Stripe/g) ?? []).length, 1, `${locale}: Stripe must appear exactly once in the privacy text`);
     for (const phrase of deletionParity[locale]) {
       assert.ok(privacyCopy.includes(phrase), `${locale}: tenant-bound deletion truth omits ${phrase}`);
     }
@@ -576,7 +584,14 @@ test("localized privacy and terms match platform data and billing truth", () => 
   assert.match(englishPrivacy, /our service providers process the content on our behalf: Anthropic, and Groq for a limited number of starter runs in workspaces without a subscription/);
   assert.match(englishPrivacy, /product, transaction or purchase token, receipt, status, and subscription dates/);
   assert.match(englishPrivacy, /Sentry may receive crash, trace, and session diagnostic events/);
-  assert.match(englishTerms, /Web subscriptions are billed through Stripe/);
+  // BRA-006b: the five legal sentences follow the iOS-only truth (owner decision 7a, legal answer "a").
+  assert.doesNotMatch(englishTerms, /Web subscriptions are billed through Stripe|\$39|\bTeam\b|planned at/);
+  assert.match(englishTerms, /Individual is sold in the iOS app through the App Store at the price shown there \(\$19\.99\/month in the US; local prices vary\)\. Web checkout is not available and inference is not included\./);
+  assert.equal(english.static.legal.terms.sections[3].title, "4. Subscriptions");
+  assert.match(englishPrivacy, /We use Apple App Store and Google Play for store billing; Stripe for web billing, which is not currently offered; Expo for push delivery/);
+  assert.match(englishPrivacy, /cancelling an Apple App Store or Google Play subscription is a separate action/);
+  assert.match(englishPrivacy, /We do not receive raw card details; store billing is handled by Apple or Google\./);
+  assert.doesNotMatch(english.static.legal.cookies.sections.map(({ body }) => body).join("\n"), /Stripe Checkout/);
   assert.match(englishTerms, /In-app subscriptions are billed by Apple through the App Store or by Google through Google Play/);
   assert.match(englishTerms, /Cancellation does not itself delete your account or tenant workspace data/);
   // Apple 3.1.2: the App Store listing links these terms, so every locale

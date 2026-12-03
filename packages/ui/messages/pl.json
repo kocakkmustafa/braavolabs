@@ -1870,11 +1870,11 @@
     "legal": {
       "privacy": {
         "title": "Polityka prywatności",
-        "date": "Październik 2026",
+        "date": "Grudzień 2026",
         "sections": [
           {
             "title": "Zbierane dane",
-            "body": "Zbieramy dane konta (imię i nazwisko, e-mail, nazwę organizacji), treści obszaru roboczego powiązane z tenantem (w tym prompty, dane wejściowe agentów i pipeline’ów, wyniki, zapisy wykonań, wiadomości sterujące, raporty i aktywność użycia) oraz dane urządzeń używane do powiadomień (token push, platformę i wersję systemu). Dla subskrypcji Apple App Store lub Google Play przechowujemy produkt, transakcję lub token zakupu, potwierdzenie, status i daty subskrypcji. Nie otrzymujemy surowych danych kart; rozliczenia internetowe obsługuje Stripe."
+            "body": "Zbieramy dane konta (imię i nazwisko, e-mail, nazwę organizacji), treści obszaru roboczego powiązane z tenantem (w tym prompty, dane wejściowe agentów i pipeline’ów, wyniki, zapisy wykonań, wiadomości sterujące, raporty i aktywność użycia) oraz dane urządzeń używane do powiadomień (token push, platformę i wersję systemu). Dla subskrypcji Apple App Store lub Google Play przechowujemy produkt, transakcję lub token zakupu, potwierdzenie, status i daty subskrypcji. Nie otrzymujemy surowych danych kart; rozliczenia sklepowe obsługuje Apple lub Google."
           },
           {
             "title": "Sposób wykorzystania danych",
@@ -1886,11 +1886,11 @@
           },
           {
             "title": "Usługi podmiotów trzecich",
-            "body": "Używamy Stripe do rozliczeń internetowych; Apple App Store i Google Play do rozliczeń sklepowych; Expo do powiadomień push; SendGrid do e-maili transakcyjnych; Google OAuth do opcjonalnego uwierzytelniania; oraz HubSpot do dobrowolnej integracji CRM. Sentry może otrzymywać zdarzenia diagnostyczne awarii, śladów i sesji. Każdy dostawca przetwarza dane zgodnie z własnymi warunkami i ustawieniami. Jako nasi usługodawcy Anthropic oraz Groq (w przypadku ograniczonej liczby przebiegów startowych w obszarach roboczych bez subskrypcji) przetwarzają żądania AI wykonywane z użyciem naszych kluczy."
+            "body": "Używamy Apple App Store i Google Play do rozliczeń sklepowych; Stripe do rozliczeń internetowych, które nie są obecnie oferowane; Expo do powiadomień push; SendGrid do e-maili transakcyjnych; Google OAuth do opcjonalnego uwierzytelniania; oraz HubSpot do dobrowolnej integracji CRM. Sentry może otrzymywać zdarzenia diagnostyczne awarii, śladów i sesji. Każdy dostawca przetwarza dane zgodnie z własnymi warunkami i ustawieniami. Jako nasi usługodawcy Anthropic oraz Groq (w przypadku ograniczonej liczby przebiegów startowych w obszarach roboczych bez subskrypcji) przetwarzają żądania AI wykonywane z użyciem naszych kluczy."
           },
           {
             "title": "Twoje prawa",
-            "body": "Możesz poprosić o dostęp, eksport, sprostowanie lub usunięcie danych, pisząc na privacy@braavolabs.com. Usunięcie konta podlega opisanym wyżej zasadom członkostwa w tenancie; anulowanie subskrypcji Stripe, Apple App Store lub Google Play to osobne działanie. Odpowiemy w ciągu 30 dni."
+            "body": "Możesz poprosić o dostęp, eksport, sprostowanie lub usunięcie danych, pisząc na privacy@braavolabs.com. Usunięcie konta podlega opisanym wyżej zasadom członkostwa w tenancie; anulowanie subskrypcji Apple App Store lub Google Play to osobne działanie. Odpowiemy w ciągu 30 dni."
           },
           {
             "title": "Bezpieczeństwo",
@@ -1908,7 +1908,7 @@
       },
       "terms": {
         "title": "Warunki świadczenia usług",
-        "date": "Październik 2026",
+        "date": "Grudzień 2026",
         "sections": [
           {
             "title": "1. Akceptacja",
@@ -1923,12 +1923,12 @@
             "body": "Nie wolno używać platformy do generowania spamu, działań nielegalnych, naruszania praw osób trzecich ani obchodzenia mechanizmów zasad i kontroli ryzyka. Automatyczny kontakt wychodzący podlega wbudowanym limitom antyspamowym."
           },
           {
-            "title": "4. Planowane subskrypcje",
-            "body": "Planowane ceny to $19,99/miesiąc za Individual i $39/aktywnego użytkownika/miesiąc za Team. Płatności internetowe nie są obecnie dostępne, a inferencja nie jest wliczona. Wszelkie oferty w aplikacji są prezentowane i sprzedawane przez odpowiednią ofertę Apple App Store lub Google Play."
+            "title": "4. Subskrypcje",
+            "body": "Individual jest sprzedawany w aplikacji na iOS przez App Store w cenie wyświetlanej w sklepie ($19,99/miesiąc w USA; ceny lokalne mogą się różnić). Płatności internetowe nie są dostępne, a inferencja nie jest wliczona."
           },
           {
             "title": "5. Plany płatne",
-            "body": "Subskrypcje internetowe są rozliczane przez Stripe. Subskrypcje w aplikacji są rozliczane przez Apple w App Store lub przez Google w Google Play i podlegają zasadom rozliczeń, anulowania i zwrotów danego sklepu. Zarządzaj subskrypcją lub anuluj ją w kanale, w którym ją kupiono. Anulowanie samo w sobie nie usuwa konta ani danych obszaru roboczego tenanta."
+            "body": "Subskrypcje w aplikacji są rozliczane przez Apple w App Store lub przez Google w Google Play i podlegają zasadom rozliczeń, anulowania i zwrotów danego sklepu. Zarządzaj subskrypcją lub anuluj ją w kanale, w którym ją kupiono. Anulowanie samo w sobie nie usuwa konta ani danych obszaru roboczego tenanta."
           },
           {
             "title": "6. Własność danych",
@@ -1958,7 +1958,7 @@
       },
       "cookies": {
         "title": "Polityka plików cookie",
-        "date": "Maj 2026",
+        "date": "Grudzień 2026",
         "sections": [
           {
             "title": "Czym są pliki cookie",
@@ -1970,7 +1970,7 @@
           },
           {
             "title": "Pliki cookie podmiotów trzecich",
-            "body": "Stripe Checkout ustawia pliki cookie podczas płatności w celu zapobiegania oszustwom. Piksele śledzące HubSpot działają tylko za Twoją zgodą. Google lub GitHub OAuth ustawiają własne pliki cookie podczas logowania — podlegają one politykom tych dostawców."
+            "body": "Piksele śledzące HubSpot działają tylko za Twoją zgodą. Google lub GitHub OAuth ustawiają własne pliki cookie podczas logowania — podlegają one politykom tych dostawców."
           },
           {
             "title": "Jak zarządzać plikami cookie",
