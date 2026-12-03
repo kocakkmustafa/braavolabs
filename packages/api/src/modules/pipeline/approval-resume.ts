@@ -84,6 +84,22 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
   );
 }
 
+/**
+ * Cost to seed into a run's total for steps parked for approval (PENDING rows that carry the approval-pause marker):
+ * their paid leg(s) are real spend the runner would otherwise forget (it seeds COMPLETED rows only). Rows without the
+ * marker (an interrupted/never-started PENDING step) contribute nothing. One row per stepIndex counts once.
+ */
+export function pausedStepsCostSeed(rows: ReadonlyArray<{ stepIndex: number; output: unknown; costUsd: unknown }>): number {
+  const seen = new Set<number>();
+  let total = 0;
+  for (const r of rows) {
+    if (!readApprovalPauseMarker(r.output) || seen.has(r.stepIndex)) continue;
+    seen.add(r.stepIndex);
+    total += safeCost(r.costUsd);
+  }
+  return total;
+}
+
 /** Cost of a paused leg stored on the row (never negative, never NaN). */
 export function safeCost(value: unknown): number {
   const n = Number(value ?? 0);
