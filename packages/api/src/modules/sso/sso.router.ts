@@ -34,6 +34,7 @@ import {
 } from "./sso.service";
 import { stashOAuthExchange, issueTokenPair } from "../auth/auth.service";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
+import { SUBSCRIBE_IN_APP_COPY } from "../../lib/subscription-copy";
 
 // ─── /sso/oidc — owner-only config CRUD ──────────────────────
 
@@ -49,7 +50,7 @@ async function requireSsoEnabledPlan(tenantId: string): Promise<void> {
   if (!tenant || !SSO_PLANS.has(plan)) {
     throw new AppError(
       402,
-      "Enterprise SSO is a Business or Enterprise feature. Visit /pricing to upgrade.",
+      `Enterprise SSO is a Business or Enterprise feature. ${SUBSCRIBE_IN_APP_COPY}`,
     );
   }
 }

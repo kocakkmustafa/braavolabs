@@ -41,6 +41,9 @@ describe("SSO consults current paid authority before effects", () => {
   it("denies config upsert after ledger expiry despite a stale legacy Business plan", async () => {
     db.events.mockResolvedValue([expired]); const { error } = await invoke(ssoConfigRouter, "put", "/oidc");
     expect(error).toMatchObject({ statusCode: 402 }); expect(sso.upsert).not.toHaveBeenCalled(); expect(db.activity).not.toHaveBeenCalled();
+    // BRA-255: no web pricing page (web does not sell); status code unchanged
+    expect((error as Error).message).toBe("Enterprise SSO is a Business or Enterprise feature. Subscriptions are available in the Braavolabs iOS app.");
+    expect((error as Error).message).not.toMatch(/pricing/i);
     expect(db.events).toHaveBeenCalledWith({ where: { tenantId: "tenant-A" } });
   });
   it("denies public init after expiry before an IdP redirect", async () => {
