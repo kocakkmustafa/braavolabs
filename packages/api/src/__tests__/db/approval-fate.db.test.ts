@@ -24,6 +24,7 @@ bindEnvToTestDb();
 
 const enqueueRunMock = vi.hoisted(() => vi.fn());
 vi.mock("../../modules/pipeline/runner", () => ({ enqueueRun: (...a: unknown[]) => enqueueRunMock(...a) }));
+vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 
 const d = hasTestDb ? describe : describe.skip;
 
@@ -52,6 +53,7 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
   let stop: Handler;
   let decide: Handler;
   let runApprovalExpiry: () => Promise<void>;
+  let executeToolFn: typeof import("../../modules/agent/tool-executor").executeTool;
 
   const auth = () => ({ tenantId: seed.tenantId, userId, role: "ADMIN" });
 
@@ -64,6 +66,7 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
     const { runRouter } = await import("../../modules/run/router");
     const { approvalRouter } = await import("../../modules/approval/router");
     ({ runApprovalExpiry } = await import("../../modules/approval/expiry-cron"));
+    ({ executeTool: executeToolFn } = await import("../../modules/agent/tool-executor"));
     stop = getHandler(runRouter as Router, "post", "/:id/stop");
     decide = getHandler(approvalRouter as Router, "post", "/:id/decide");
   });
@@ -144,6 +147,59 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
         expect((await db.approval.findUniqueOrThrow({ where: { id: a.id } })).status).not.toBe("PENDING");
       }
     }, 60_000);
+  });
+
+  // Yönetim ORTA-1: the tool gate used to overwrite a run that /stop cancelled while the model call was in flight
+  // (the turn-start check only looks at the beginning of a turn): CANCELLED -> WAITING_APPROVAL + a fresh PENDING approval,
+  // and "approve" then revived the stopped run. enterWaitingApproval now only moves RUNNING / WAITING_APPROVAL runs.
+  describe("C. the tool approval gate vs a /stop that landed while the model call was in flight", () => {
+    const paidHandler = vi.fn().mockResolvedValue({ ok: true });
+    const paidTool = {
+      name: "paid_gate_probe",
+      description: "paid tool (test)",
+      inputSchema: { type: "object", properties: {} },
+      meta: { requiresApproval: true, riskLevel: "medium" as const, moneyTouching: true },
+      handler: (...a: unknown[]) => paidHandler(...a),
+    };
+    // the agent loop runs inside the run's tenant context (the worker binds it); bind it the same way here
+    const callGate = async (runId: string) => {
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      return runWithTenant(seed.tenantId, () =>
+        executeToolFn("paid_gate_probe", { q: "a" }, { runId, companyId: seed.companyId, tenantId: seed.tenantId, extraTools: new Map([[paidTool.name, paidTool as never]]) }));
+    };
+    const approvalsOf = (runId: string) => db.approval.findMany({ where: { runId, tenantId: seed.tenantId } });
+    beforeEach(() => paidHandler.mockClear());
+
+    it.each([["off (live)", undefined], ["on", "true"]])("run CANCELLED by /stop: the gate opens NO approval, the run stays CANCELLED, the tool does not run (dual write %s)", async (_l, flag) => {
+      if (flag) process.env.JOB_STATE_DUAL_WRITE = flag; else delete process.env.JOB_STATE_DUAL_WRITE;
+      const runId = await seedRun(db, seed, "WAITING_APPROVAL", flag ? "NEEDS_APPROVAL" : undefined);
+      await invoke(stop, { params: { id: runId }, auth: auth() }, seed.tenantId); // the stop lands first
+      const r = await callGate(runId); // the in-flight model turn then returns its tool call
+      expect(r.status).toBe("FAILED");
+      expect(paidHandler).not.toHaveBeenCalled();
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status).toBe("CANCELLED");
+      expect(await approvalsOf(runId)).toHaveLength(0); // the just-created approval is withdrawn
+      expect(enqueueRunMock).not.toHaveBeenCalled();
+    });
+
+    it("control: a RUNNING run still enters the gate (PENDING approval, run WAITING_APPROVAL, tool not run)", async () => {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+      const runId = await seedRun(db, seed, "RUNNING");
+      const r = await callGate(runId);
+      expect(r.status).toBe("PENDING_APPROVAL");
+      expect(paidHandler).not.toHaveBeenCalled();
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status).toBe("WAITING_APPROVAL");
+      expect((await approvalsOf(runId)).map((a) => a.status)).toEqual(["PENDING"]);
+    });
+
+    it("control: a run a parallel sibling call already parked (WAITING_APPROVAL) still gets the second approval", async () => {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+      const runId = await seedRun(db, seed, "WAITING_APPROVAL");
+      const r = await callGate(runId);
+      expect(r.status).toBe("PENDING_APPROVAL");
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status).toBe("WAITING_APPROVAL");
+      expect(await approvalsOf(runId)).toHaveLength(1);
+    });
   });
 
   describe("B.approvals.decided_by is a FK to users(id); the system writers store 'system:*' markers", () => {

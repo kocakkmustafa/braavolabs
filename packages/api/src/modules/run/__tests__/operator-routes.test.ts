@@ -218,8 +218,16 @@ describe("POST /runs/:id/stop", () => {
     flag(on);
     setRun("WAITING_APPROVAL");
     approvalFindMany.mockResolvedValue([{ id: "ap-1" }, { id: "ap-2" }]);
+    // LOCK ORDER (Codex P1 / Yönetim DÜŞÜK-3): the decide path takes approval -> run, so /stop must close the approvals
+    // BEFORE it writes the run. Record how many run writes had happened when each approval closure ran.
+    const runWritesWhenApprovalClosed: number[] = [];
+    approvalUpdateMany.mockImplementation(async () => { runWritesWhenApprovalClosed.push(store.writes.length); return { count: 1 }; });
     const { res, nextErr } = await invoke(stop, {});
     expect(nextErr).toBeUndefined();
+    expect(runWritesWhenApprovalClosed).toEqual([0, 0]);
+    expect(store.writes).toHaveLength(1);
+    // deterministic order across two open approvals (no crosswise locking between two concurrent /stop calls)
+    expect(approvalFindMany).toHaveBeenCalledWith(expect.objectContaining({ orderBy: { id: "asc" } }));
     expect(res.body).toEqual({ success: true, status: "CANCELLED" });
     expect(approvalFindMany).toHaveBeenCalledWith(expect.objectContaining({
       // Codex P1: the lookup carries the run -> pipeline -> company -> tenantId scope

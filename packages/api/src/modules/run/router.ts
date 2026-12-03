@@ -355,6 +355,8 @@ runRouter.post("/:id/stop", async (req, res, next) => {
       const open = (await tx.approval.findMany({
         where: { runId: run.id, status: "PENDING", type: { not: "HANDOFF" }, run: tenantScope },
         select: { id: true },
+        // deterministic lock order when a run has 2+ open approvals (two concurrent /stop calls must not lock them crosswise)
+        orderBy: { id: "asc" },
       })) as Array<{ id: string }>;
       const closedIds: string[] = [];
       for (const a of open) {
