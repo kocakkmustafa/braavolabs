@@ -240,7 +240,7 @@ describe("decide APPROVED (non-HANDOFF)", () => {
     }
     // every call really went through the CAS, conditioned on PENDING
     expect(store.claims).toHaveLength(3);
-    for (const w of store.claims) expect(w).toEqual({ id: "a", status: "PENDING" });
+    for (const w of store.claims) expect(w).toEqual({ id: "a", status: "PENDING", ...TENANT_SCOPE });
     expect(enqueueRunMock).toHaveBeenCalledTimes(1);
     expect(activityLogCreate).toHaveBeenCalledTimes(1);
     // run writes: legacy = 1 (RUNNING); dual-write = 2 (RESUMING, RUNNING); never more

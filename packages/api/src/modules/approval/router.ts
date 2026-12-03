@@ -227,7 +227,8 @@ export async function driveApprovedRun(
     await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
   }
   const otherGate = await tx.approval.findFirst({
-    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" } },
+    // tenant scope through the run (approvals.tenant_id is nullable for legacy rows)
+    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
     select: { id: true },
   });
   if (otherGate) return { enqueue: false, from: "NEEDS_APPROVAL" };
@@ -289,7 +290,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     const result = await tenantTx(async (tx) => {
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
-        where: { id: approval.id, status: "PENDING" },
+        where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
         data: {
           status: decision,
           decidedBy: req.auth!.userId,
@@ -360,7 +361,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             ? (approval.metadata as Record<string, unknown>)
             : {};
         await tx.approval.update({
-          where: { id: approval.id },
+          where: { id: approval.id, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
           data: { metadata: { ...prevMeta, note: note.trim() } as any },
         });
         if (approval.type === "INPUT" && decision === "APPROVED") {
