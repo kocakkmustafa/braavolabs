@@ -34,7 +34,6 @@ import {
 } from "./sso.service";
 import { stashOAuthExchange, issueTokenPair } from "../auth/auth.service";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
-import { SUBSCRIBE_IN_APP_COPY } from "../../lib/subscription-copy";
 
 // ─── /sso/oidc — owner-only config CRUD ──────────────────────
 
@@ -48,10 +47,8 @@ async function requireSsoEnabledPlan(tenantId: string): Promise<void> {
   });
   const plan = await getEffectivePlan(tenantId, tenant?.plan);
   if (!tenant || !SSO_PLANS.has(plan)) {
-    throw new AppError(
-      402,
-      `Enterprise SSO is a Business or Enterprise feature. ${SUBSCRIBE_IN_APP_COPY}`,
-    );
+    // No pointer to the app: Business / Enterprise are not sold in the iOS app (BRA-255).
+    throw new AppError(402, "Enterprise SSO is not available on current plans.");
   }
 }
 

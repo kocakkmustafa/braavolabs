@@ -205,7 +205,7 @@ settingsRouter.put("/ai-config", requirePermission("settings:ai-config"), async 
       if (!tenant || !LOCAL_LLM_PLANS.has(plan)) {
         throw new AppError(
           402,
-          `Self-hosted LLM providers (Ollama / LM Studio / Custom) require an Individual or Team subscription. ${SUBSCRIBE_IN_APP_COPY}`
+          `Self-hosted LLM providers (Ollama / LM Studio / Custom) require an Individual subscription. ${SUBSCRIBE_IN_APP_COPY}`
         );
       }
     }

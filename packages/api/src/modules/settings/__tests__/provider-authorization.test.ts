@@ -247,7 +247,7 @@ describe("settings provider mutation authorization", () => {
     const { nextError } = await invokeRoute("put", "/ai-config", { role: "OWNER", body: { provider: "OLLAMA", model: "local-model" } });
     expect(nextError).toMatchObject({ statusCode: 402 });
     // BRA-255: no web pricing page (web does not sell); the store-only pointer is in the message
-    expect((nextError as Error).message).toBe("Self-hosted LLM providers (Ollama / LM Studio / Custom) require an Individual or Team subscription. Subscriptions are available in the Braavolabs iOS app.");
+    expect((nextError as Error).message).toBe("Self-hosted LLM providers (Ollama / LM Studio / Custom) require an Individual subscription. Subscriptions are available in the Braavolabs iOS app.");
     expect((nextError as Error).message).not.toMatch(/pricing/i);
     expect(ai.saveTenantAIConfig).not.toHaveBeenCalled();
     expect(db.createActivity).not.toHaveBeenCalled();
