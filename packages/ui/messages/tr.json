@@ -51,10 +51,6 @@
         "title": "Analitik ve CRM",
         "desc": "HubSpot entegrasyonu, anlaşma takibi, tam çalıştırma geçmişi, maliyet dökümü ve başarı oranı metrikleri."
       },
-      "billing": {
-        "title": "Kullanım Bazlı Faturalandırma",
-        "desc": "Stripe tabanlı sayaçlama. Ücretsiz katman dahildir. Kullanım bazlı fiyatlandırma ile $0'dan kurumsal seviyeye kadar talep üzerine ölçeklenir."
-      },
       "audit": {
         "title": "Eksiksiz Denetim Kaydı",
         "desc": "Her aksiyon, her araç çağrısı, her karar — aktör, zaman damgası ve maliyetle birlikte kalıcı olarak kaydedilir."
@@ -293,8 +289,7 @@
         "disconnect": "SSO bağlantısını kes",
         "confirm_disconnect": "SSO bağlantısı kaldırılsın mı? Mevcut SSO kullanıcıları e-posta/şifre girişine düşer.",
         "test_sign_in": "Girişi test et →",
-        "plan_gate_body": "Kuruluş SSO'su geliştirme aşamasındadır ve şu anda satın alınamaz.",
-        "plan_gate_cta": "Planları gör →",
+        "plan_gate_body": "Kuruluş SSO’su geliştirme aşamasındadır ve henüz kullanıma açık değildir.",
         "enterprise_sso": "Kurumsal SSO"
       },
       "fieldName": "Ad Soyad",
@@ -302,8 +297,8 @@
       "saveFailedToast": "Kaydedilemedi — tekrar dene.",
       "localPlanRequired": "Yerel sağlayıcı yapılandırmak için desteklenen bir plan seçin",
       "planRequired": "Plan gerekli",
-      "localPlanDescription": "Individual ve Team, yapılandırılmış yerel uç noktaları destekler. Çıkarım dahil değildir.",
-      "viewPlans": "Planları görüntüle",
+      "localPlanDescription": "Individual, yapılandırılmış yerel uç noktaları destekler. Çıkarım dahil değildir.",
+      "viewPlans": "Nasıl abone olunur",
       "aiStorageDescription": "Sağlayıcı kimlik bilgileri saklanmadan önce şifrelenir. Ağ erişimi ve verilerin işlenmesi, yapılandırılan sağlayıcıya ve uç noktaya bağlıdır.",
       "localEndpointDescription": "Yerel uç noktalar, yapılandırdığın konumda çalışır. Diğer ürün özellikleri yine ağ erişimi gerektirebilir; bu ayar ürünün tamamının çevrimdışı çalışmasını garanti etmez."
     },
@@ -656,7 +651,7 @@
     },
     "billing": {
       "title": "Faturalama ve Kullanım",
-      "subtitle": "Planını yönet, kullanımını takip et, hazır olduğunda yükselt.",
+      "subtitle": "Planınızı yönetin ve kullanımı izleyin.",
       "dismiss": "Kapat",
       "planSuffix": "Planı",
       "active": "AKTİF",
@@ -675,8 +670,6 @@
       "usageHistory": "Kullanım Geçmişi",
       "thMetric": "Metrik",
       "thValue": "Değer",
-      "planFreeName": "Fiyatlandırma önizlemesi",
-      "planFreeNote": "şu anda satın alınamaz",
       "planProName": "Team",
       "planProNote": "/ay",
       "planEnterpriseName": "Kurumsal",
@@ -1749,7 +1742,7 @@
       "filesTitle": "Dosyalar ({count})",
       "filesNone": "Listelenen dosya yok",
       "filesUnknown": "Dosyalar: Bilinmiyor",
-      "moreFiles": "+{count, number} dosya daha",
+      "moreFiles": "{count, plural, one {+# dosya daha} other {+# dosya daha}}",
       "unknown": "Bilinmiyor",
       "totals": "Toplam: {added} {removed}",
       "totalsAtLeast": "En az: {added} {removed}",
@@ -1764,7 +1757,7 @@
       "testsTotal": "toplam {count}",
       "testsVerified": "Doğrulandı",
       "testsNotVerified": "Doğrulanmadı",
-      "testsRuns": "{count, number} test koşusu",
+      "testsRuns": "{count, plural, one {# test koşusu} other {# test koşusu}}",
       "approvalLink": "Onay merkezinde karar ver",
       "srSummary": "{title}. Dosyalar: {files}. Testler: {tests}.",
       "stale": "Yenilenemedi; son bilinen veri gösteriliyor."
@@ -2220,95 +2213,6 @@
       "unavailable": "Giriş geçici olarak kullanılamıyor. Lütfen daha sonra tekrar dene."
     }
   },
-  "pricing": {
-    "badge": "PLANLANAN FİYATLANDIRMA · ŞU ANDA SATIN ALINAMAZ",
-    "title": "Sade ve şeffaf fiyatlandırma",
-    "subtitle": "Individual $19,99/ay, Team $39/aktif kullanıcı/ay olarak planlanmıştır. Çıkarım dahil değildir.",
-    "cycle": {
-      "monthly": "Aylık",
-      "yearly": "Yıllık",
-      "save": "−%20"
-    },
-    "period": {
-      "forever": "sonsuza kadar",
-      "monthBilledYearly": "/ ay · yıllık faturalı",
-      "month": "/ ay"
-    },
-    "mostPopular": "En Popüler",
-    "plans": {
-      "free": {
-        "name": "Fiyatlandırma önizlemesi",
-        "desc": "Yalnız fiyatlandırma bilgisi; abonelikler şu anda satın alınamaz.",
-        "features": [
-          "Individual — $19,99/ay olarak planlandı",
-          "Team — $39/aktif kullanıcı/ay olarak planlandı",
-          "Çıkarım dahil değildir"
-        ],
-        "cta": "Fiyatlandırma önizlemesini gör"
-      },
-      "creator": {
-        "name": "Individual",
-        "desc": "Bireysel operatör için planlanan abonelik; şu anda satın alınamaz.",
-        "features": [
-          "$19,99/ay — planlanan fiyat",
-          "Tenant'a ait BYOK veya yapılandırılmış yerel çalışma zamanı",
-          "Çıkarım dahil değildir"
-        ],
-        "cta": "Individual önizlemesi"
-      },
-      "pro": {
-        "name": "Team",
-        "desc": "Aktif kullanıcı başına planlanan abonelik; şu anda satın alınamaz.",
-        "features": [
-          "$39/aktif kullanıcı/ay — planlanan fiyat",
-          "Tenant'a ait BYOK veya yapılandırılmış yerel çalışma zamanı",
-          "Çıkarım dahil değildir"
-        ],
-        "cta": "Team önizlemesi"
-      },
-      "business": {
-        "name": "Ek kontroller — geliştirme aşamasında",
-        "desc": "Planlanan iki aboneliğin ötesindeki kuruluş kontrolleri geliştirme aşamasındadır.",
-        "features": [
-          "Private Mode — önizleme",
-          "Cloud Agent Mode — geliştirme aşamasında",
-          "Exact-action approval — geliştirme aşamasında"
-        ],
-        "cta": "Yol haritasını gör"
-      }
-    },
-    "enterprise": {
-      "title": "Daha fazlasını mı istiyorsun?",
-      "desc": "Ek kuruluş kontrolleri geliştirme aşamasındadır; abonelikler şu anda satın alınamaz.",
-      "cta": "Kurucu ile Görüş"
-    },
-    "faq": [
-      {
-        "q": "Bugün abonelik satın alabilir miyim?",
-        "a": "Hayır. Individual ve Team fiyatları önizlemedir ve şu anda satın alınamaz. Çıkarım dahil değildir."
-      },
-      {
-        "q": "'Çalıştırma' ne anlama geliyor?",
-        "a": "Her pipeline çalıştırması bir adettir. Örnek: 1 TikTok gönderisi üretimi = 1 çalıştırma. 1 e-posta outreach sekansı = 1 çalıştırma."
-      },
-      {
-        "q": "Çıkarım maliyetini kim öder?",
-        "a": "Müşteri. Tenant'a ait sağlayıcı anahtarlarını veya yapılandırılmış yerel çalışma zamanını kullanın; çıkarım dahil değildir."
-      },
-      {
-        "q": "Çalıştırma kotamı aşarsam ne olur?",
-        "a": "Pipeline'ların gelecek aya kadar veya yükseltme yapana kadar duraklatılır. Sürpriz fatura yok."
-      },
-      {
-        "q": "İstediğim zaman iptal edebilir miyim?",
-        "a": "Stripe web aboneliklerini web faturalama ayarlarında yönet. Apple App Store veya Google Play aboneliklerini ilgili mağazada yönet ya da iptal et; faturalama, iptal, erişim ve iadeler ilgili kanalın kurallarına tabidir."
-      },
-      {
-        "q": "Verilerim güvende mi?",
-        "a": "Çalışma alanı içeriği Braavolabs içinde tenant'a bağlıdır. İçerik, istediğin iş akışları için seçtiğin veya bağladığın AI sağlayıcılarına gönderilebilir. Sağlayıcının işlemesi ilgili sağlayıcı şartlarına ve ayarlarına tabidir."
-      }
-    ]
-  },
   "footer": {
     "rights": "© 2026 Braavolabs. Claude ile geliştirildi.",
     "privacy": "Gizlilik",
@@ -2336,27 +2240,10 @@
     "homeTitle": "Farklı sağlayıcılardan yapay zekâ, sizin denetiminizde.",
     "homeIntro": "Braavolabs; masaüstü, CLI, mobil ve bulut yüzeylerinde yönetilen çalışmalar, belirli eylemler, model seçimi ve insan onayı için sağlayıcılar arası bir yapay zekâ çalışma ve kontrol platformudur.",
     "previewBadge": "Herkese açık ürün önizlemesi",
-    "pricingBadge": "Fiyat önizlemesi — henüz satın alınamaz",
-    "pricingTitle": "Planlanan fiyatlar. Açık girdiler.",
+    "pricingBadge": "Fiyatlandırma",
+    "pricingTitle": "Fiyatlar. Açık girdiler.",
     "inferenceFunding": "Çıkarım dahil değildir. Kendi sağlayıcı anahtarlarınızı (BYOK) veya yerel modelleri kullanın.",
     "individualPeriod": "{price}/ay",
-    "teamPeriod": "{price}/aktif kullanıcı/ay",
-    "individualSummary": "Bir kullanıcı; aynı model ve veri modu seçimi.",
-    "teamSummary": "Kullanıcılar çalışma alanı politikasını ve onayları paylaşır.",
-    "individualAudience": "Desteklenen yüzeylerde denetimli yapay zekâ işlerini yöneten bir kişi.",
-    "teamAudience": "Çalışma alanı politikasını, onayları ve operasyon bağlamını paylaşan kullanıcılar.",
-    "individualItems": [
-      "Bir kullanıcı",
-      "BYOK veya yerel model yönlendirmesi",
-      "Olgunluk düzeyi belirtilmiş veri modu yol haritası",
-      "Eşleştirilmiş onay kapsamı"
-    ],
-    "teamItems": [
-      "Kullanıcı başına faturalama",
-      "Paylaşılan çalışma alanı rolleri",
-      "Paylaşılan politika ve onaylar",
-      "Ekip çalışma bağlamı"
-    ],
     "dataMode": "Veri modu",
     "privateMode": "Private Mode — önizleme",
     "privateModeCopy": "Tam veri işleme ve güvenlik sözleşmesi geliştirme aşamasındadır; genel kullanıma hazır olarak sunulmaz.",
@@ -2365,7 +2252,7 @@
     "maturity": "Olgunluk",
     "holding": "Holding — premium/özel önizleme",
     "holdingCopy": "Kalıcı ajan paketlemesi, herkese açık planlara dahil değildir.",
-    "holdingSubscription": "Holding, herkese açık iki aboneliğin hiçbirine dahil değildir.",
+    "holdingSubscription": "Holding aboneliğe dahil değildir.",
     "verification": "Doğrulama",
     "signedEvidence": "İmzalı kanıt — geliştirme aşamasında",
     "signedEvidenceCopy": "Herkese açık çevrimdışı doğrulama iddiaları, kabul edilmiş kanıtları bekler.",
@@ -2373,9 +2260,6 @@
     "readDocs": "Belgeleri oku",
     "signIn": "Giriş yap",
     "signUp": "Kaydol",
-    "subscription": "Abonelik",
-    "unavailable": "Henüz satın alınamaz",
-    "unavailableLabel": "{plan} henüz satın alınamaz",
     "links": {
       "features": "Özellikler",
       "pricing": "Fiyatlandırma",
@@ -2384,7 +2268,11 @@
       "cli": "CLI kullanılabilirliği",
       "status": "Durum",
       "support": "Destek"
-    }
+    },
+    "appSubscribeTitle": "Uygulamadan abone ol",
+    "appSubscribeBody": "Braavolabs aboneliği yalnız iOS uygulamasında, App Store üzerinden satılır. Individual — {price} (ABD fiyatı; ülkenizdeki fiyat satın almadan önce uygulamada gösterilir). Çıkarım dahil değildir. Web’den ve Android’den satın alma henüz yok.",
+    "appSubscribeCta": "iOS uygulamasını indir",
+    "appSubscribeSignedIn": "Zaten abone misiniz? Giriş yapın; planınız kendiliğinden görünür."
   },
   "uiCopy": {
     "m938c91ff1f31": "braavolabs",
@@ -2499,7 +2387,7 @@
     "m2abded1f04d2": "· Stripe üzerinden",
     "m52ef97127549": "kalan çalıştırma, plan:",
     "m3aacf07b35fc": "Aboneliği yönet",
-    "m480aee3b6717": "Web planları Stripe üzerinden faturalandırılır. Faturalama portalından istediğiniz zaman yönetin, yükseltin veya iptal edin. Mobil abonelikler satın aldığınız mağazadan yönetilir; değişiklikler buraya otomatik eşitlenir.",
+    "m480aee3b6717": "iOS uygulamasından satın alınan abonelikler App Store’dan yönetilir; değişiklikler buraya otomatik eşitlenir.",
     "mc55a17a9d9c0": "Stripe aboneliği",
     "mcceb0b8f209d": "Yönet",
     "m03899b81220f": "Etkin değil",
@@ -2569,7 +2457,7 @@
     "mc341c520640c": "Yönlendir · talimat ekle",
     "m4180d6eb1e87": "Çalışma Alanları",
     "mf854b0d01bb8": "Yeni",
-    "m2a1f8f8329c8": "Planı yükselt",
+    "m2a1f8f8329c8": "Nasıl abone olunur",
     "m81541c4b81fd": "Bir fikirle başlayın",
     "m98f5541fecce": "Bir başlangıç noktası seçin. Aşağıdaki özeti dolduralım, yapay zekâ size uyarlasın.",
     "m84436181ca66": "Şablon kategorileri",
@@ -2622,14 +2510,14 @@
     "md2c8631b73dd": "Yasal",
     "mf2c79d7c83e6": "Fiyatlandırma",
     "m3aaa432f7378": "Uygulamayı aç",
-    "m9680189524a4": "Fiyat önizlemesi — henüz satın alınamaz",
-    "m58ba90a040a3": "Planlanan abonelik fiyatları",
-    "mfdf38497de3a": "Faturalama geçişi hâlâ geliştirme aşamasında. Bu sayfa ödenebilir bir teklif hesaplamaz veya satın alma başlatmaz. Planlanan katalog yalnızca Individual ve Team içerir.",
+    "m9680189524a4": "Fiyatlandırma",
+    "m58ba90a040a3": "Fiyatlar. Açık girdiler.",
+    "mfdf38497de3a": "Çıkarım dahil değildir. Kendi sağlayıcı anahtarlarınızı (BYOK) veya yerel modelleri kullanın.",
     "m0a048a01849e": "Planlanan planlar",
     "m865128d3e4d4": "Planlanan plan",
     "m4d17edf4bcc6": "Çıkarım maliyeti bildirimi",
     "m17a77e8ea42f": "Çıkarım dahil değildir",
-    "m52f120c3db8b": "Model kullanımı, BYOK ile yapılandırdığınız sağlayıcıya ödenir veya kendi yerel model yolunuzda çalışır. Braavolabs şu anda bu planlanan abonelikleri satışa sunmuyor.",
+    "m52f120c3db8b": "Model kullanımı, BYOK ile yapılandırdığınız sağlayıcıya ödenir veya kendi yerel model yolunuzda çalışır.",
     "me587bca8ef51": "Etkin çalıştırmalar",
     "m975cf8ab658e": "Çalıştırma başarı oranı",
     "m1ca31645c880": "Etkinlik",
@@ -2663,7 +2551,7 @@
     "m074fdba85cf1": "← ÖNCEKİ",
     "m1388671ac3bc": "SONRAKİ →",
     "m90aeded95734": "Zaten çalıştırdığınız ajanları yönetin.",
-    "mf8873bd65493": "Fiyatlar önizleme amaçlıdır ve şu anda satın alınamaz. Çıkarım dahil değildir.",
+    "mf8873bd65493": "Abonelikler yalnız iOS uygulamasında, App Store üzerinden satılır. Çıkarım aboneliğin dışındadır.",
     "m906152f47b4f": "Zaten çalıştırdığınız yapay zekâ ajanlarını ve otomasyonları yönetin.",
     "m1ec39ca165b6": "Ürün",
     "mbb3043a7f2cf": "Sürüm Notları",
@@ -2805,8 +2693,6 @@
     "m38c2aea0c076": "3. adım / toplam",
     "m4cab4d533f77": "4. adım / toplam",
     "m6c1c3f135744": "5. adım / toplam",
-    "me9694a186010": "Individual —",
-    "m032b7cca868a": "Team —",
     "m37d5c6a2c645": "© 2026 Braavolabs",
     "m4c15cd976fb7": "Adım türleri · sürükleyip ekleyin",
     "ma71448498846": "Denetçi",
@@ -2983,7 +2869,7 @@
     "m1fc91bf085eb": "Ayarlar → adınız → Abonelikler",
     "md62504ec7e39": "; Android'de şurayı açın:",
     "mb71b1e7e1c1e": "Google Play → Profil → Ödemeler ve abonelikler",
-    "m9ad3281dcc2d": ". Mağaza satın alımlarının iadeleri Apple (reportaproblem.apple.com) veya Google Play tarafından kendi politikalarına göre işlenir. Takılırsanız bize e-posta gönderin, yardımcı olalım. Stripe ile faturalandırılan web abonelikleri şu bölümden yönetilebilir:",
+    "m9ad3281dcc2d": ". Mağaza satın alımlarının iadeleri Apple (reportaproblem.apple.com) veya Google Play tarafından kendi politikalarına göre işlenir. Takılırsanız bize e-posta gönderin, yardımcı olalım. iOS uygulamasından satın alınan abonelikler şu bölümde görünür:",
     "m9b8015792921": "Ayarlar → Faturalama",
     "mfa4b446e8ff6": "uygulama içinde.",
     "mdb4dc1cc9096": "Braavolabs hangi yapay zekâ sağlayıcılarını kullanır?",
@@ -3135,7 +3021,7 @@
             "text": "Planlar ve çıkarım"
           },
           "4": {
-            "text": "Individual (aylık $19,99) ve Team (etkin kullanıcı başına aylık $39) önizleme planı açıklamalarıdır ve şu anda satın alınamaz. Çıkarım ayrıdır: sağlayıcı ücretleri, yerel donanım ve işletim maliyetleri dahil değildir."
+            "text": "Abonelikler yalnız iOS uygulamasında, App Store üzerinden satılır. Çıkarım ayrıdır: sağlayıcı ücretleri, yerel donanım ve işletim maliyetleri dahil değildir."
           },
           "5": {
             "text": "Private Mode bir önizlemedir. Cloud Agent Mode ve imzalı kanıt geliştirme aşamasındadır. Holding, premium/özel önizlemedir. Bu etiketleri eksiksiz güvenlik veya kullanılabilirlik garantisi saymayın."
@@ -3347,7 +3233,7 @@
             "items": [
               {
                 "q": "Şimdi plan satın alabilir miyim?",
-                "a": "Individual (aylık $19,99) ve Team (etkin kullanıcı başına aylık $39) önizleme açıklamalarıdır ve şu anda satın alınamaz. Çıkarım, önerilen abonelikten ayrıdır."
+                "a": "Abonelikler yalnız iOS uygulamasında, App Store üzerinden satılır. Web’den ve Android’den satın alma henüz yok. Çıkarım aboneliğin dışındadır."
               },
               {
                 "q": "Her ücret için onay gerekir mi?",
@@ -3396,7 +3282,7 @@
       "byok-routing-without-lock-in": {
         "title": "Bulut ve yerel model yollarını seçme",
         "desc": "Sağlayıcı seçimini açık tutarken yetenekleri, maliyetleri ve kimlik bilgisi sınırlarını kontrol edin.",
-        "body": "Braavolabs yapılandırılmış bulut kimlik bilgilerini ve müşterinin işlettiği uyumlu uç noktaları destekler. Faydalı taahhüt açık yol seçimidir; her modelin birbiri yerine kullanılabilmesi veya ölçülmemiş bir modelin her zaman en iyi olması değildir.\n\n## Seçtiğiniz yolu kontrol edin\n\nKullanılabilir modeli, araç desteğini, veri modunu ve uç nokta erişilebilirliğini inceleyin. Sağlayıcı değişimi çıktı kalitesini, gecikmeyi, fiyatı ve desteklenen parametreleri değiştirebilir. Seçili yol kullanılamıyorsa başka modelin sessizce işi tamamladığını varsaymak yerine hatayı inceleyin.\n\n## Abonelik ile çıkarımı ayırın\n\nÖnerilen Individual ve Team abonelikleri çıkarımı içermez. Sağlayıcı ücretleri yapılandırılmış hesaba aittir; yerel modeller de donanım ve işletim gerektirir. Raporlanan kullanımı sağlayıcı faturasıyla karşılaştırın. Bilinmeyen maliyet sıfır maliyet değildir.\n\n## İlgili kimlik bilgisi deposunu koruyun\n\nSunucuda saklanan bulut anahtarları uygulanmış AES-256-GCM biçimini kullanır. Sunucu anahtarının korunması, çalışma zamanı erişimi ve yedekler önemini korur. CLI doğrudan sağlayıcı yapılandırması ve masaüstü kimlik bilgisi saklamasının ayrı sınırları vardır. İsteği gerçekten gönderen depoyu inceleyin ve gerektiğinde sağlayıcı tarafında da erişimi iptal edin. Ortak arayüz işleri düzenlemeye yardımcı olur; yollar arasında aynı güvenliği veya maliyet yapısını kanıtlamaz."
+        "body": "Braavolabs yapılandırılmış bulut kimlik bilgilerini ve müşterinin işlettiği uyumlu uç noktaları destekler. Faydalı taahhüt açık yol seçimidir; her modelin birbiri yerine kullanılabilmesi veya ölçülmemiş bir modelin her zaman en iyi olması değildir.\n\n## Seçtiğiniz yolu kontrol edin\n\nKullanılabilir modeli, araç desteğini, veri modunu ve uç nokta erişilebilirliğini inceleyin. Sağlayıcı değişimi çıktı kalitesini, gecikmeyi, fiyatı ve desteklenen parametreleri değiştirebilir. Seçili yol kullanılamıyorsa başka modelin sessizce işi tamamladığını varsaymak yerine hatayı inceleyin.\n\n## Abonelik ile çıkarımı ayırın\n\nIndividual aboneliği çıkarımı içermez. Sağlayıcı ücretleri yapılandırılmış hesaba aittir; yerel modeller de donanım ve işletim gerektirir. Raporlanan kullanımı sağlayıcı faturasıyla karşılaştırın. Bilinmeyen maliyet sıfır maliyet değildir.\n\n## İlgili kimlik bilgisi deposunu koruyun\n\nSunucuda saklanan bulut anahtarları uygulanmış AES-256-GCM biçimini kullanır. Sunucu anahtarının korunması, çalışma zamanı erişimi ve yedekler önemini korur. CLI doğrudan sağlayıcı yapılandırması ve masaüstü kimlik bilgisi saklamasının ayrı sınırları vardır. İsteği gerçekten gönderen depoyu inceleyin ve gerektiğinde sağlayıcı tarafında da erişimi iptal edin. Ortak arayüz işleri düzenlemeye yardımcı olur; yollar arasında aynı güvenliği veya maliyet yapısını kanıtlamaz."
       },
       "pocket-steering": {
         "title": "Telefonunuzdan izleyin ve karar verin",
@@ -4034,11 +3920,11 @@
     "m5d4c651fc9a1": "Braavolabs ile iletişim",
     "m224950150646": "Destek, iş ortaklıkları, güvenlik ve gizlilik soruları için iletişim kanalları.",
     "m18c6bf133be5": "Maliyet Hesaplayıcı — Braavolabs",
-    "md250d02e7765": "Planlanan Individual ve Team abonelik fiyatlarının statik önizlemesi; çıkarım dahil değildir.",
-    "m63664d2ded81": "Planlanan Individual ve Team fiyatlarının önizlemesi; abonelikler şu anda satın alınamaz.",
+    "md250d02e7765": "Abonelikler iOS uygulamasında App Store üzerinden satılır. Individual aylık $19,99 (ABD). Çıkarım dahil değildir.",
+    "m63664d2ded81": "Abonelikler iOS uygulamasında App Store üzerinden satılır. Individual aylık $19,99 (ABD). Çıkarım dahil değildir.",
     "m3ca87fbbac15": "Fiyat Önizlemesi — Braavolabs",
-    "m4bd9b811878a": "Planlanan Braavolabs Individual ve Team abonelik fiyatlarını inceleyin. Satın alma şu anda kullanılamıyor ve çıkarım dahil değildir.",
-    "m81acc1f0380d": "Individual ve Team için planlanan fiyatlar. Satın alma şu anda kullanılamıyor ve çıkarım dahil değildir.",
+    "m4bd9b811878a": "Abonelikler iOS uygulamasında App Store üzerinden satılır. Individual aylık $19,99 (ABD). Çıkarım dahil değildir.",
+    "m81acc1f0380d": "Abonelikler iOS uygulamasında App Store üzerinden satılır. Individual aylık $19,99 (ABD). Çıkarım dahil değildir.",
     "ma9faa242317f": "Belgeler — Braavolabs",
     "m365f82802c67": "Braavolabs belgeleri: başlangıç, BYOK ve yerel yol kurulumu, çalıştırma sürerken yönlendirme, webhook'lar, harici otomasyon bağlantıları, mobil uygulama ve sık sorulan sorular.",
     "mee84ba24e941": "Braavolabs Belgeleri",
@@ -4060,7 +3946,7 @@
     "m265910871d03": "Braavolabs hesabınızı kalıcı olarak nasıl sileceğinizi, hangi verilerin kaldırıldığını ve nasıl yardım isteyebileceğinizi öğrenin.",
     "m7221097dfb51": "Braavolabs Hesap Silme",
     "md6e50ceecc93": "Fiyatlandırma — Braavolabs",
-    "m907e61f93ecc": "Planlanan fiyatların önizlemesi: Individual $19,99/ay ve Team $39/etkin kullanıcı/ay. Şu anda satın alınamaz; çıkarım dahil değildir.",
+    "m907e61f93ecc": "Abonelikler iOS uygulamasında App Store üzerinden satılır. Individual aylık $19,99 (ABD). Çıkarım dahil değildir.",
     "mae42d1776ea3": "Parolayı sıfırla",
     "m81bf5e60c133": "Braavolabs hesabınız için yeni bir parola belirleyin.",
     "m8931468be759": "Güvenlik — Braavolabs",

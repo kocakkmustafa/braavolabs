@@ -134,13 +134,12 @@ test("actual next-intl handles plural branches and new transactional copy in all
     }
     for (const key of ["app.exportBundle.plainConfigurationHelp", "static.contact.draftHelp", "auth.register.inferenceFunding"]) assert.notEqual(t(key), key);
     assert.ok(t("publicPreview.individualPeriod", { price: "USD 19" }).includes("USD 19"));
-    assert.ok(t("publicPreview.teamPeriod", { price: "USD 39" }).includes("USD 39"));
-    assert.ok(t("publicPreview.unavailableLabel", { plan: "Team" }).includes("Team"));
-    for (const key of ["individualItems", "teamItems"]) {
-      const items = t.raw(`publicPreview.${key}`);
-      assert.ok(Array.isArray(items)); assert.equal(items.length, 4);
-      assert.ok(items.every(item => typeof item === "string" && item.trim().length > 0));
+    // BRA-006: the single "subscribe in the app" box exists in every locale and carries the price.
+    for (const key of ["appSubscribeTitle", "appSubscribeCta", "appSubscribeSignedIn"]) {
+      const text = t(`publicPreview.${key}`); assert.ok(typeof text === "string" && text.trim().length > 0, `${code}: ${key}`);
     }
+    assert.ok(t("publicPreview.appSubscribeBody", { price: "USD 19" }).includes("USD 19"), `${code}: appSubscribeBody price`);
+    for (const key of ["teamPeriod", "unavailable", "unavailableLabel", "teamItems"]) assert.equal(messages(code).publicPreview[key], undefined, `${code}: retired ${key}`);
   }
 });
 test("actual request loads canonical messages for old cookies and header fallback", async () => {
@@ -184,7 +183,7 @@ test("actual root layout keeps Arabic direction and supplies contact namespaces"
     "../components/OptionalAnalytics": { default: () => null },
     "../components/LanguageSwitcher": { default: () => null },
     "../components/ThemeProvider": { default: () => null }, "../components/ThemeSelector": { default: () => null },
-    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null },
+    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
     "../components/Toast": { ToastProvider: props => props.children }, "../lib/surface-domain": { ...load("lib/surface-domain.ts"), surfaceForHost: () => "public" }, "./globals.css": {},
   });
   const tree = await module.default({ children: React.createElement("main", {}, "fixture") }); assert.equal(tree.props.lang, "ar"); assert.equal(tree.props.dir, "rtl");
@@ -204,7 +203,7 @@ test("public locale controls receive their catalogue on each public route withou
     "../components/OptionalAnalytics": { default: () => null },
     "../components/LanguageSwitcher": { default: () => null },
     "../components/ThemeProvider": { default: () => null }, "../components/ThemeSelector": { default: () => null },
-    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null },
+    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
       "../components/Toast": { ToastProvider: props => props.children }, "../lib/surface-domain": { ...load("lib/surface-domain.ts"), surfaceForHost: () => "public" }, "./globals.css": {},
     });
     const tree = await module.default({ children: React.createElement("main", {}, "fixture") });
