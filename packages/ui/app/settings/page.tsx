@@ -37,7 +37,7 @@ interface BillingSubscription {
 // Earlier this file hardcoded a stale 3-tier list (FREE / PRO $49 / ENTERPRISE)
 // that disagreed with the public pricing page. One import,
 // one source, no drift.
-import { PLAN_LIMITS as SHARED_PLAN_LIMITS } from "@ai-company-os/core";
+import { PLAN_LIMITS as SHARED_PLAN_LIMITS, normalizePlanForEntitlement } from "@ai-company-os/core";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 
 const PLAN_LIMITS: Record<string, { runs: number; companies: number }> = Object.fromEntries(
@@ -688,7 +688,9 @@ function SettingsContent() {
                 )}
 
                 {/* Web checkout is hidden (BRA-006): subscriptions are sold in the iOS app. */}
-                <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} />
+                {normalizePlanForEntitlement(currentPlan) === "MANUAL_REVIEW" && (
+                  <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} />
+                )}
               </ForgeSection>
             )}
 

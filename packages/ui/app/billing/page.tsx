@@ -204,7 +204,9 @@ export default function BillingPage() {
               <p className="bv-micro mb-2">{uiText("m3aacf07b35fc")}</p>
               <p className="bv-caption leading-relaxed mb-2">{uiText("m480aee3b6717")}</p>
 
-              {/* Stripe (web) row */}
+              {/* Stripe (web) row: web checkout is not offered (BRA-006), so the row only
+                  exists for an account that already has a Stripe customer record. */}
+              {subscription?.stripeCustomerId && (
               <div
                 className="flex items-center gap-3 py-[10px] border-b"
                 style={{ borderColor: "var(--color-outline-variant)" }}
@@ -216,13 +218,10 @@ export default function BillingPage() {
                   <span className="material-symbols-outlined text-sm text-on-surface-variant">credit_card</span>
                 </div>
                 <span className="bv-body text-on-surface flex-1">{uiText("mc55a17a9d9c0")}</span>
-                {subscription?.stripeCustomerId ? (
-                  <button onClick={handlePortal} className="bv-btn bv-btn-sm bv-btn-primary">{uiText("mcceb0b8f209d")}<span className="material-symbols-outlined text-sm">arrow_forward</span>
-                  </button>
-                ) : (
-                  <span className="bv-caption text-on-surface-variant">{uiText("m03899b81220f")}</span>
-                )}
+                <button onClick={handlePortal} className="bv-btn bv-btn-sm bv-btn-primary">{uiText("mcceb0b8f209d")}<span className="material-symbols-outlined text-sm">arrow_forward</span>
+                </button>
               </div>
+              )}
 
               {/* App Store row */}
               <div
@@ -289,7 +288,9 @@ export default function BillingPage() {
           </div>
 
           {/* ── How to subscribe: iOS app only (BRA-006) ── */}
-          <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} className="mb-6" />
+          {plan === "MANUAL_REVIEW" && (
+            <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} className="mb-6" />
+          )}
 
           {/* ── Invoices table ── */}
           {usage?.meters && usage.meters.length > 0 && (
