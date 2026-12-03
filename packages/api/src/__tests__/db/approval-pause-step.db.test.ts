@@ -221,14 +221,14 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
 
   it("Codex P2 / race: the approval is decided before the original worker parked its row (RUNNING, no marker yet): the resuming worker WAITS for the park and resumes that row — no second execution", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
-    PARK_WAIT.maxMs = 5_000; PARK_WAIT.pollMs = 25;
+    PARK_WAIT.maxMs = 3_000; PARK_WAIT.pollMs = 25; // below the 5 s test timeout, so a missed park fails on the assertion, not on a timeout
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "APPROVED");
     await pauseFirstLeg(runId, ap.id, 0.4);
     const [paused] = await stepRows(runId);
     const marker = paused.output;
     await db.runStep.update({ where: { id: paused.id }, data: { status: "RUNNING", output: Prisma.DbNull } }); // the original worker is still finishing its turn
-    setTimeout(() => { void db.runStep.update({ where: { id: paused.id }, data: { status: "PENDING", output: marker as never } }); }, 200); // ... and parks a moment later
+    setTimeout(() => { void db.runStep.update({ where: { id: paused.id }, data: { status: "PENDING", output: marker as never } }).catch((e: unknown) => console.log("TIMER-ERR", String(e))); }, 200); // ... and parks a moment later
     loopMock.mockResolvedValueOnce({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 1 });
     const r = await step(runId);
     expect((loopMock.mock.calls[1][0] as LoopParams).resumeMessages).toBeDefined(); // resumed, not started from scratch

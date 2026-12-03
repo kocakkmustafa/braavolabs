@@ -78,6 +78,8 @@ export function readCheckpointMessages(transcript: unknown): ChatMessage[] | nul
 export interface PausedApprovalView {
   id: string;
   status: string;
+  /** Approval type (SPEND | INPUT | EXTERNAL_CONTROL | ...). Decides what an APPROVED row means for the model. */
+  type?: string;
   toolName?: string;
 }
 
@@ -90,8 +92,9 @@ export function toolNameOfApproval(metadata: unknown): string | undefined {
 
 /**
  * The note the resumed loop starts with (appended to the persisted checkpoint as a user message). Milestone M (the model
- * calls again): an APPROVED call runs ONLY when the model repeats it with the SAME input (the grant is bound to the
- * exact action; any other input needs a new approval). The note never carries a decision the database does not have:
+ * calls again): an APPROVED SPEND call runs ONLY when the model repeats it with the SAME input (the grant is bound to the
+ * exact action; any other input needs a new approval). INPUT answers and EXTERNAL_CONTROL outcomes arrive as separate
+ * messages; those types are never told to call again. The note never carries a decision the database does not have:
  * every line is the current status of a real approval row.
  */
 export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalView[]): string {
@@ -99,7 +102,18 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
     const who = `${a.toolName ?? "tool call"} (approval ${a.id})`;
     switch (a.status) {
       case "APPROVED":
-        return `- ${who}: APPROVED. Call it again with exactly the same input; it will run once. A different input needs a new approval.`;
+        // Only a SPEND approval is a grant the executor consumes when the model repeats the call. Every other type (and an
+        // unknown / missing one: default-deny) must never be told to repeat it.
+        if (a.type === "SPEND") {
+          return `- ${who}: APPROVED. Call it again with exactly the same input; it will run once. A different input needs a new approval.`;
+        }
+        if (a.type === "INPUT") {
+          return `- ${who}: ANSWERED. The human's answer arrives as a separate message; do NOT call this tool or ask the question again.`;
+        }
+        if (a.type === "EXTERNAL_CONTROL") {
+          return `- ${who}: APPROVED. The platform already ran the approved action; its outcome arrives as a separate message; do NOT call it again.`;
+        }
+        return `- ${who}: APPROVED, but this kind of approval is not repeated by a second call; do NOT call it again.`;
       case "REJECTED":
         return `- ${who}: REJECTED. The human refused; do NOT retry it.`;
       case "PENDING":

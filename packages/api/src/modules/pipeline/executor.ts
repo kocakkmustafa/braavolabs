@@ -25,6 +25,7 @@ import {
   buildApprovalResumeGuidance,
   buildResumeClaimMarker,
   isFreshResumeClaim,
+  PARK_WAIT,
   readApprovalPauseMarker,
   readCheckpointMessages,
   safeCost,
@@ -124,15 +125,25 @@ type PausedStepClaim =
 
 async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string): Promise<PausedStepClaim> {
   const tenantScope = { run: { pipeline: { company: { tenantId } } } };
-  const candidates = await prisma.runStep.findMany({
-    where: { runId, stepIndex, status: { in: ["PENDING", "RUNNING"] }, ...tenantScope },
-    orderBy: { createdAt: "desc" },
-    select: { id: true, status: true, output: true, transcript: true, costUsd: true },
-  });
-  // another worker already claimed the paused row and is resuming it right now: stand down (at most one resumption)
-  if (candidates.some((c) => c.status === "RUNNING" && isFreshResumeClaim(c.output))) return { kind: "lost" };
-  const row = candidates.find((c) => c.status === "PENDING" && readApprovalPauseMarker(c.output));
-  if (!row) return { kind: "none" };
+  // An approval can be decided before the ORIGINAL worker parked its row (another tool of the same turn still running): the
+  // row is then RUNNING without a marker. Wait (bounded) for the park instead of starting a second execution next to it.
+  const deadline = Date.now() + PARK_WAIT.maxMs;
+  let row: { id: string; output: unknown; transcript: unknown; costUsd: unknown } | undefined;
+  for (;;) {
+    const candidates = await prisma.runStep.findMany({
+      where: { runId, stepIndex, status: { in: ["PENDING", "RUNNING"] }, ...tenantScope },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, status: true, output: true, transcript: true, costUsd: true, startedAt: true, createdAt: true },
+    });
+    // another worker already claimed the paused row and is resuming it right now: stand down (at most one resumption)
+    if (candidates.some((c) => c.status === "RUNNING" && isFreshResumeClaim(c.output))) return { kind: "lost" };
+    row = candidates.find((c) => c.status === "PENDING" && readApprovalPauseMarker(c.output));
+    if (row) break;
+    const since = Date.now() - PARK_WAIT.runningWindowMs;
+    const racing = candidates.some((c) => c.status === "RUNNING" && (c.startedAt ?? c.createdAt).getTime() >= since);
+    if (!racing || Date.now() >= deadline) return { kind: "none" };
+    await new Promise((resolve) => setTimeout(resolve, PARK_WAIT.pollMs));
+  }
   const marker = readApprovalPauseMarker(row.output)!;
   const messages = readCheckpointMessages(row.transcript);
   if (!messages) {
@@ -145,7 +156,14 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
         completedAt: new Date(),
       },
     });
-    logger.warn({ runId, stepIndex, runStepId: row.id }, "Approval-pause checkpoint unreadable — closing the paused row FAILED, step runs fresh (default-deny)");
+    // The approved, not yet consumed grant belonged to the step that just lost its checkpoint. The fresh run could otherwise
+    // consume it for the same action without a new approval. Revoke = mark consumed (consumeGrant takes only consumedAt NULL
+    // rows); the human's decision itself stays untouched.
+    const revoked = await prisma.approval.updateMany({
+      where: { id: { in: marker.approvalIds }, runId, status: "APPROVED", consumedAt: null, ...tenantScope },
+      data: { consumedAt: new Date() },
+    });
+    logger.warn({ runId, stepIndex, runStepId: row.id, revokedGrants: revoked.count }, "Approval-pause checkpoint unreadable — closing the paused row FAILED, revoking its grants, step runs fresh (default-deny)");
     return { kind: "none" };
   }
   const claimed = await prisma.runStep.updateMany({
@@ -155,13 +173,13 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
   if (claimed.count !== 1) return { kind: "lost" };
   const approvals = await prisma.approval.findMany({
     where: { id: { in: marker.approvalIds }, runId, tenantId },
-    select: { id: true, status: true, metadata: true },
+    select: { id: true, status: true, type: true, metadata: true },
   });
   const byId = new Map(approvals.map((a) => [a.id, a]));
   const guidance = buildApprovalResumeGuidance(
     marker.approvalIds.flatMap((id) => {
       const a = byId.get(id);
-      return a ? [{ id: a.id, status: a.status, toolName: toolNameOfApproval(a.metadata) }] : [];
+      return a ? [{ id: a.id, status: a.status, type: a.type, toolName: toolNameOfApproval(a.metadata) }] : [];
     }),
   );
   return {
@@ -560,6 +578,31 @@ export async function executeStep(
     // the loop), marker + the cost spent so far on the row; the run is already WAITING_APPROVAL (the gate parked it).
     if (err instanceof ApprovalPauseInterrupt) {
       const note = "Paused for approval — resumes on this row after the decision.";
+      // An approval decided before this worker reached its park can already have started a resumption (its own, newer row
+      // for this step). Parking this row now would strand a pause marker next to the live execution: close it instead.
+      const newer = await prisma.runStep
+        .findFirst({
+          where: { runId, stepIndex, id: { not: runStep.id }, createdAt: { gt: runStep.createdAt }, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
+          select: { id: true },
+        })
+        .catch(() => null);
+      if (newer) {
+        try {
+          await prisma.runStep.update({
+            where: { id: runStep.id, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
+            data: {
+              status: "FAILED",
+              reasoning: "Superseded: the approval was decided before this worker parked the step; a newer row of this step took over.",
+              error: "superseded by a resumed row of the same step",
+              completedAt: new Date(),
+              costUsd: priorCostUsd + safeCost(err.costSoFarUsd),
+            },
+          });
+        } catch (updateErr) {
+          logger.warn({ runId, runStepId: runStep.id, err: updateErr }, "approval-pause superseded write failed (non-fatal)");
+        }
+        return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd), toolCallIds: [] };
+      }
       try {
         await prisma.runStep.update({
           where: { id: runStep.id, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
