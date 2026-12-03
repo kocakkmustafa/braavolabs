@@ -1743,7 +1743,7 @@
       "filesTitle": "File ({count})",
       "filesNone": "Tidak ada file yang tercantum",
       "filesUnknown": "File: Tidak diketahui",
-      "moreFiles": "+{count, number} file lagi",
+      "moreFiles": "{count, plural, other {+# file lagi}}",
       "unknown": "Tidak diketahui",
       "totals": "Total: {added} {removed}",
       "totalsAtLeast": "Setidaknya: {added} {removed}",
@@ -1758,7 +1758,7 @@
       "testsTotal": "{count} total",
       "testsVerified": "Terverifikasi",
       "testsNotVerified": "Belum terverifikasi",
-      "testsRuns": "{count, number} kali menjalankan tes",
+      "testsRuns": "{count, plural, other {# kali menjalankan tes}}",
       "approvalLink": "Putuskan di pusat persetujuan",
       "srSummary": "{title}. File: {files}. Tes: {tests}.",
       "stale": "Gagal memperbarui; menampilkan data terakhir yang diketahui."

@@ -1743,7 +1743,7 @@
       "filesTitle": "Pliki ({count})",
       "filesNone": "Brak wymienionych plików",
       "filesUnknown": "Pliki: Nieznane",
-      "moreFiles": "jeszcze plików: {count, number}",
+      "moreFiles": "{count, plural, one {jeszcze # plik} few {jeszcze # pliki} many {jeszcze # plików} other {jeszcze # pliku}}",
       "unknown": "Nieznane",
       "totals": "Razem: {added} {removed}",
       "totalsAtLeast": "Co najmniej: {added} {removed}",
@@ -1758,7 +1758,7 @@
       "testsTotal": "łącznie: {count}",
       "testsVerified": "Zweryfikowano",
       "testsNotVerified": "Niezweryfikowano",
-      "testsRuns": "uruchomień testów: {count, number}",
+      "testsRuns": "{count, plural, one {# uruchomienie testów} few {# uruchomienia testów} many {# uruchomień testów} other {# uruchomienia testów}}",
       "approvalLink": "Zdecyduj w centrum zatwierdzeń",
       "srSummary": "{title}. Pliki: {files}. Testy: {tests}.",
       "stale": "Nie udało się odświeżyć; wyświetlane są ostatnie znane dane."

@@ -1743,7 +1743,7 @@
       "filesTitle": "文件（{count}）",
       "filesNone": "未列出文件",
       "filesUnknown": "文件：未知",
-      "moreFiles": "另有 {count, number} 个文件",
+      "moreFiles": "{count, plural, other {另有 # 个文件}}",
       "unknown": "未知",
       "totals": "合计：{added} {removed}",
       "totalsAtLeast": "至少：{added} {removed}",
@@ -1758,7 +1758,7 @@
       "testsTotal": "共 {count} 个",
       "testsVerified": "已验证",
       "testsNotVerified": "未验证",
-      "testsRuns": "{count, number} 次测试运行",
+      "testsRuns": "{count, plural, other {# 次测试运行}}",
       "approvalLink": "在审批中心决定",
       "srSummary": "{title}。文件：{files}。测试：{tests}。",
       "stale": "刷新失败；正在显示最近一次的数据。"

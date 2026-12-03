@@ -1743,7 +1743,7 @@
       "filesTitle": "Dosyalar ({count})",
       "filesNone": "Listelenen dosya yok",
       "filesUnknown": "Dosyalar: Bilinmiyor",
-      "moreFiles": "+{count, number} dosya daha",
+      "moreFiles": "{count, plural, one {+# dosya daha} other {+# dosya daha}}",
       "unknown": "Bilinmiyor",
       "totals": "Toplam: {added} {removed}",
       "totalsAtLeast": "En az: {added} {removed}",
@@ -1758,7 +1758,7 @@
       "testsTotal": "toplam {count}",
       "testsVerified": "Doğrulandı",
       "testsNotVerified": "Doğrulanmadı",
-      "testsRuns": "{count, number} test koşusu",
+      "testsRuns": "{count, plural, one {# test koşusu} other {# test koşusu}}",
       "approvalLink": "Onay merkezinde karar ver",
       "srSummary": "{title}. Dosyalar: {files}. Testler: {tests}.",
       "stale": "Yenilenemedi; son bilinen veri gösteriliyor."

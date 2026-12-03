@@ -1743,7 +1743,7 @@
       "filesTitle": "파일 ({count})",
       "filesNone": "나열된 파일 없음",
       "filesUnknown": "파일: 알 수 없음",
-      "moreFiles": "파일 {count, number}개 더",
+      "moreFiles": "{count, plural, other {파일 #개 더}}",
       "unknown": "알 수 없음",
       "totals": "합계: {added} {removed}",
       "totalsAtLeast": "최소: {added} {removed}",
@@ -1758,7 +1758,7 @@
       "testsTotal": "총 {count}개",
       "testsVerified": "검증됨",
       "testsNotVerified": "검증되지 않음",
-      "testsRuns": "테스트 실행 {count, number}회",
+      "testsRuns": "{count, plural, other {테스트 실행 #회}}",
       "approvalLink": "승인 센터에서 결정",
       "srSummary": "{title}. 파일: {files}. 테스트: {tests}.",
       "stale": "새로 고치지 못했습니다. 마지막으로 확인된 데이터를 표시합니다."

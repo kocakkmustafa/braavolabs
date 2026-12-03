@@ -1743,7 +1743,7 @@
       "filesTitle": "الملفات ({count})",
       "filesNone": "لا توجد ملفات مدرجة",
       "filesUnknown": "الملفات: غير معروف",
-      "moreFiles": "+{count, number} ملفات أخرى",
+      "moreFiles": "{count, plural, zero {+# ملفات أخرى} one {+# ملف آخر} two {+# ملفان آخران} few {+# ملفات أخرى} many {+# ملفًا آخر} other {+# ملف آخر}}",
       "unknown": "غير معروف",
       "totals": "الإجمالي: {added} {removed}",
       "totalsAtLeast": "على الأقل: {added} {removed}",
@@ -1758,7 +1758,7 @@
       "testsTotal": "الإجمالي {count}",
       "testsVerified": "تم التحقق",
       "testsNotVerified": "لم يتم التحقق",
-      "testsRuns": "عدد مرات تشغيل الاختبارات: {count, number}",
+      "testsRuns": "{count, plural, zero {عدد مرات تشغيل الاختبارات: #} one {تشغيل اختبار واحد} two {تشغيلان للاختبارات} few {# عمليات تشغيل للاختبارات} many {# عملية تشغيل للاختبارات} other {# عملية تشغيل للاختبارات}}",
       "approvalLink": "قرّر في مركز الموافقات",
       "srSummary": "{title}. الملفات: {files}. الاختبارات: {tests}.",
       "stale": "تعذّر التحديث؛ تُعرض آخر بيانات معروفة."
