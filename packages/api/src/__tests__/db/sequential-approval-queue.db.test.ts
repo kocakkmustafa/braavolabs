@@ -33,6 +33,9 @@ vi.mock("../../modules/run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.f
 
 const d = hasTestDb && TEST_REDIS_URL ? describe : describe.skip;
 
+// Codex P1 (repo rule: every Prisma where is tenant-scoped): models with a tenantId column filter on it, the others traverse to it.
+const viaRun = (tenantId: string) => ({ run: { tenantId } });
+
 type Handler = (req: unknown, res: unknown, next: (e?: unknown) => void) => Promise<void> | void;
 function getHandler(router: Router, method: string, path: string): Handler {
   const layer = (router as unknown as { stack: Array<{ route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: Handler }> } }> })
@@ -57,6 +60,7 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
   let decide: Handler;
   let enqueueRun: (id: string) => Promise<string>;
   let closeWorkers: () => Promise<void>;
+  let getQueueJob: (id: string) => Promise<{ getState: () => Promise<string> } | undefined>;
   const paidHandler = vi.fn().mockResolvedValue({ ok: true });
   const paidTool = {
     name: "paid_x",
@@ -76,13 +80,15 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
     await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
     await db.pipeline.update({
-      where: { id: seed.pipelineId },
+      where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } },
       data: { steps: [{ name: "buy", agentRole: "buyer", order: 0 }, { name: "report", agentRole: "buyer", order: 1 }] as never },
     });
     ({ executeTool: executeToolFn } = await import("../../modules/agent/tool-executor"));
     ({ enqueueRun } = await import("../../modules/pipeline/runner"));
     const runner = await import("../../modules/pipeline/runner");
-    ({ closeWorkers } = await import("../../lib/queue"));
+    const queueLib = await import("../../lib/queue");
+    ({ closeWorkers } = queueLib);
+    getQueueJob = (id) => queueLib.runQueue.getJob(id);
     const { approvalRouter } = await import("../../modules/approval/router");
     decide = getHandler(approvalRouter as Router, "post", "/:id/decide");
     runner.initPipelineRunner();
@@ -98,7 +104,7 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
     // The scripted "model": step "buy" calls the paid tool through the REAL gate, step "report" just answers.
     loopMock.mockReset();
     loopMock.mockImplementation(async (params: { userMessage: string; govContext: Record<string, unknown> }) => {
-      const row = await db.runStep.findUniqueOrThrow({ where: { id: params.govContext.runStepId as string }, select: { name: true } });
+      const row = await db.runStep.findUniqueOrThrow({ where: { id: params.govContext.runStepId as string, ...viaRun(seed.tenantId) }, select: { name: true } });
       const isBuy = row.name === "buy";
       stepsRun.push(isBuy ? "buy" : "report");
       if (!isBuy) {
@@ -115,12 +121,20 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
   });
   afterEach(() => { delete process.env.JOB_STATE_DUAL_WRITE; delete process.env.EXACT_ACTION_APPROVAL; });
 
-  async function startRun(): Promise<string> {
+  async function startRun(): Promise<{ runId: string; jobId: string }> {
     const runId = await seedRun(db, seed, "PENDING");
-    await db.run.update({ where: { id: runId }, data: { budgetUsd: 1, input: { task: "buy something" } } });
+    await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1, input: { task: "buy something" } } });
     const { runWithTenant } = await import("../../lib/tenant-context");
-    await runWithTenant(seed.tenantId, () => enqueueRun(runId)); // the API request binds the tenant like this
-    return runId;
+    const jobId = await runWithTenant(seed.tenantId, () => enqueueRun(runId)); // the API request binds the tenant like this
+    return { runId, jobId };
+  }
+  // Codex P2: approving while the ORIGINAL worker is still alive lets that worker run the next step itself (it only
+  // exits on WAITING_APPROVAL at its next status check), so the test could pass without the re-enqueued worker ever
+  // skipping the COMPLETED step. Wait until the original queue job has FINISHED while the run is still parked.
+  async function waitParked(runId: string, jobId: string): Promise<void> {
+    await waitFor(async () => (await (await getQueueJob(jobId))?.getState()) === "completed", "original queue job finished (parked)");
+    expect((await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status).toBe("WAITING_APPROVAL");
+    expect(stepsRun).toEqual(["buy"]); // only step "buy" has run so far
   }
   const decideApproved = async (approvalId: string) => {
     const { runWithTenant } = await import("../../lib/tenant-context");
@@ -133,45 +147,47 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
   };
 
   it("all flags OFF (live) — PINNED (defect): the step is COMPLETED while waiting, and after approve the run COMPLETES without the approved call ever running", async () => {
-    const runId = await startRun();
+    const { runId, jobId } = await startRun();
 
     // 1. the run parks on the approval
-    const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, status: "PENDING", type: "SPEND" } }), "PENDING approval");
-    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId } })).status === "WAITING_APPROVAL", "WAITING_APPROVAL");
+    const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, tenantId: seed.tenantId, status: "PENDING", type: "SPEND" } }), "PENDING approval");
+    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "WAITING_APPROVAL", "WAITING_APPROVAL");
     expect(paidHandler).not.toHaveBeenCalled();
     // 2. DEFECT: the step that is waiting for approval is already COMPLETED
     // (the gate parks the run first; the executor writes the step status a moment later, so wait for it)
-    const buyStep = await waitFor(async () => db.runStep.findFirst({ where: { runId, stepIndex: 0, status: { in: ["COMPLETED", "FAILED", "PENDING"] } } }), "step 0 end state");
+    const buyStep = await waitFor(async () => db.runStep.findFirst({ where: { runId, ...viaRun(seed.tenantId), stepIndex: 0, status: { in: ["COMPLETED", "FAILED", "PENDING"] } } }), "step 0 end state");
     expect(buyStep.status).toBe("COMPLETED");
 
+    await waitParked(runId, jobId);
     // 3. the human approves; the run is re-enqueued on the REAL queue
     const r = await decideApproved(approval.id);
     expect(r.nextErr).toBeUndefined();
-    expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe("APPROVED");
+    expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id, tenantId: seed.tenantId } })).status).toBe("APPROVED");
 
     // 4. the worker resumes: step "buy" is skipped (COMPLETED), step "report" runs, the run COMPLETES
-    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId } })).status === "COMPLETED", "run COMPLETED after approve");
+    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "COMPLETED", "run COMPLETED after approve");
     expect(stepsRun).toEqual(["buy", "report"]); // "buy" ran ONCE (before the pause), never again
     // 5. DEFECT: the approved action never ran, yet the user saw "approved"
     expect(paidHandler).not.toHaveBeenCalled();
-    expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id } })).consumedAt).toBeNull();
+    expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id, tenantId: seed.tenantId } })).consumedAt).toBeNull();
   });
 
   it("EXACT_ACTION_APPROVAL ON (dual write OFF) — PINNED (defect): turning the flag on does NOT help the sequential path: the stamped grant is never consumed, the approved call never runs", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
-    const runId = await startRun();
-    const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, status: "PENDING", type: "SPEND" } }), "PENDING approval");
+    const { runId, jobId } = await startRun();
+    const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, tenantId: seed.tenantId, status: "PENDING", type: "SPEND" } }), "PENDING approval");
     // with the flag on the gate stamps the single-use grant columns
     expect(approval.nonce).toBeTruthy();
     expect(approval.actionHash).toMatch(/^v1:/);
     expect(approval.expiresAt).not.toBeNull();
-    await waitFor(async () => db.runStep.findFirst({ where: { runId, stepIndex: 0, status: "COMPLETED" } }), "step 0 COMPLETED");
+    await waitFor(async () => db.runStep.findFirst({ where: { runId, ...viaRun(seed.tenantId), stepIndex: 0, status: "COMPLETED" } }), "step 0 COMPLETED");
+    await waitParked(runId, jobId);
 
     const r = await decideApproved(approval.id);
     expect(r.nextErr).toBeUndefined();
-    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId } })).status === "COMPLETED", "run COMPLETED after approve");
+    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "COMPLETED", "run COMPLETED after approve");
     expect(stepsRun).toEqual(["buy", "report"]);
     expect(paidHandler).not.toHaveBeenCalled();
-    expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id } })).consumedAt).toBeNull();
+    expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id, tenantId: seed.tenantId } })).consumedAt).toBeNull();
   });
 });
