@@ -1,7 +1,9 @@
 /**
  * BRA-227 PR-0b — the sequential approval fate END TO END: real Postgres + real BullMQ/Redis worker + the real runner,
  * executor, tool gate and decide handler. ONLY the model is replaced (a scripted agent loop that calls the REAL
- * `executeTool`), and the paid tool is a spy. Characterisation: no production code changes.
+ * `executeTool`), and the paid tool is a spy. The flags-OFF test is the PINNED live behaviour (unchanged by PR-1);
+ * the EXACT_ACTION_APPROVAL ON tests are BRA-227 PR-1 (milestone M: the step waits, resumes on its own row, the model
+ * repeats the call, the approved call runs once).
  * Skips unless TEST_DATABASE_URL and TEST_REDIS_URL are set (a throwaway Redis, never a real environment).
  *
  * Live flag values: JOB_STATE_DUAL_WRITE, EXACT_ACTION_APPROVAL, STEP_APPROVAL_GATE unset = OFF (`=== "true"` readers:
@@ -17,6 +19,8 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import type { PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import { randomUUID } from "node:crypto";
+import { ApprovalPauseInterrupt } from "../../modules/agent/claude";
+import { approvalPauseText } from "../../modules/agent/approval-pause";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
@@ -111,7 +115,13 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
         return { finalContent: "report done", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 };
       }
       const res = await executeToolFn("paid_x", { q: "a" }, { ...(params.govContext as never), extraTools: new Map([[paidTool.name, paidTool as never]]) });
-      const error = res.status === "PENDING_APPROVAL" ? `Action paused — waiting for spend approval (approval id ${res.approvalId})` : res.error;
+      const error = res.status === "PENDING_APPROVAL" ? approvalPauseText(res.approvalId) : res.error;
+      // BRA-227 PR-1: like the real loop, a governed loop with stopOnApproval persists its checkpoint and stops at the turn boundary
+      if (res.status === "PENDING_APPROVAL" && params.govContext.stopOnApproval) {
+        const messages = [{ role: "user", content: params.userMessage }, { role: "assistant", content: "calling paid_x" }];
+        await db.runStep.update({ where: { id: params.govContext.runStepId as string, ...viaRun(seed.tenantId) }, data: { transcript: { messages } as never } });
+        throw new ApprovalPauseInterrupt(params.govContext.runId as string, [res.approvalId as string], 0.02);
+      }
       return {
         finalContent: "the purchase is waiting for approval",
         turns: [{ toolCalls: [{ id: "c1", name: "paid_x", input: { q: "a" }, output: res.output, durationMs: 1, ...(error ? { error } : {}) }] }],
@@ -172,22 +182,83 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
     expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id, tenantId: seed.tenantId } })).consumedAt).toBeNull();
   });
 
-  it("EXACT_ACTION_APPROVAL ON (dual write OFF) — PINNED (defect): turning the flag on does NOT help the sequential path: the stamped grant is never consumed, the approved call never runs", async () => {
+  it("EXACT_ACTION_APPROVAL ON (dual write OFF) — BRA-227 PR-1 (milestone M): the step WAITS (PENDING, not COMPLETED), and after approve it resumes on the SAME row; the model repeats the call and the approved call runs exactly ONCE", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const { runId, jobId } = await startRun();
     const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, tenantId: seed.tenantId, status: "PENDING", type: "SPEND" } }), "PENDING approval");
-    // with the flag on the gate stamps the single-use grant columns
     expect(approval.nonce).toBeTruthy();
     expect(approval.actionHash).toMatch(/^v1:/);
-    expect(approval.expiresAt).not.toBeNull();
-    await waitFor(async () => db.runStep.findFirst({ where: { runId, ...viaRun(seed.tenantId), stepIndex: 0, status: "COMPLETED" } }), "step 0 COMPLETED");
+    // the step is NOT completed while it waits: PENDING on its own row, with the pause marker and the paid leg's cost
+    const parked = await waitFor(async () => db.runStep.findFirst({ where: { runId, ...viaRun(seed.tenantId), stepIndex: 0, status: "PENDING" } }), "step 0 PENDING (approval-paused)");
+    expect(parked.output).toMatchObject({ approvalPause: { approvalIds: [approval.id] } });
+    expect(Number(parked.costUsd)).toBeCloseTo(0.02, 9);
     await waitParked(runId, jobId);
+    expect(paidHandler).not.toHaveBeenCalled();
 
     const r = await decideApproved(approval.id);
     expect(r.nextErr).toBeUndefined();
     await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "COMPLETED", "run COMPLETED after approve");
-    expect(stepsRun).toEqual(["buy", "report"]);
+    expect(stepsRun).toEqual(["buy", "buy", "report"]); // "buy" ran a second (resumed) leg, then "report"
+    expect(paidHandler).toHaveBeenCalledTimes(1); // the approved action ran, once
+    expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id, tenantId: seed.tenantId } })).consumedAt).not.toBeNull();
+    // same row resumed: one row for step 0, now COMPLETED, marker gone, cost = paused leg
+    const rows = await db.runStep.findMany({ where: { runId, ...viaRun(seed.tenantId), stepIndex: 0 } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].id).toBe(parked.id);
+    expect(rows[0].status).toBe("COMPLETED");
+    expect(rows[0].output).not.toMatchObject({ approvalPause: expect.anything() });
+    expect(Number(rows[0].costUsd)).toBeGreaterThanOrEqual(0.02);
+  });
+
+  it("N7 EXACT_ACTION_APPROVAL ON, PARALLEL group: one step pauses for approval, its sibling finishes; after approve ONLY the paused step runs again (same row), the sibling does not, the approved call runs once", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const original = [{ name: "buy", agentRole: "buyer", order: 0 }, { name: "report", agentRole: "buyer", order: 1 }];
+    await db.pipeline.update({
+      where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } },
+      data: { steps: [{ name: "buy", agentRole: "buyer", order: 0 }, { name: "report", agentRole: "buyer", order: 0 }] as never },
+    });
+    try {
+      const { runId, jobId } = await startRun();
+      const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, tenantId: seed.tenantId, status: "PENDING", type: "SPEND" } }), "PENDING approval");
+      // the sibling finished, the paused step is PENDING with its marker; the run parks
+      await waitFor(async () => db.runStep.findFirst({ where: { runId, ...viaRun(seed.tenantId), name: "report", status: "COMPLETED" } }), "sibling COMPLETED");
+      const parked = await waitFor(async () => db.runStep.findFirst({ where: { runId, ...viaRun(seed.tenantId), name: "buy", status: "PENDING" } }), "buy PENDING (approval-paused)");
+      expect(parked.output).toMatchObject({ approvalPause: { approvalIds: [approval.id] } });
+      await waitFor(async () => (await (await getQueueJob(jobId))?.getState()) === "completed", "original queue job finished (parked)");
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status).toBe("WAITING_APPROVAL");
+      expect([...stepsRun].sort()).toEqual(["buy", "report"]);
+      expect(paidHandler).not.toHaveBeenCalled();
+
+      const r = await decideApproved(approval.id);
+      expect(r.nextErr).toBeUndefined();
+      await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "COMPLETED", "run COMPLETED after approve");
+      expect([...stepsRun].sort()).toEqual(["buy", "buy", "report"]); // the sibling ("report") did NOT run again
+      expect(paidHandler).toHaveBeenCalledTimes(1);
+      const buyRows = await db.runStep.findMany({ where: { runId, ...viaRun(seed.tenantId), name: "buy" } });
+      expect(buyRows).toHaveLength(1);
+      expect(buyRows[0].id).toBe(parked.id);
+      expect(buyRows[0].status).toBe("COMPLETED");
+    } finally {
+      await db.pipeline.update({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: original as never } });
+    }
+  });
+
+  it("EXACT_ACTION_APPROVAL ON, REJECTED: the run is CANCELLED, nothing resumes, the paid call never runs", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const { runId, jobId } = await startRun();
+    const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, tenantId: seed.tenantId, status: "PENDING", type: "SPEND" } }), "PENDING approval");
+    await waitFor(async () => db.runStep.findFirst({ where: { runId, ...viaRun(seed.tenantId), stepIndex: 0, status: "PENDING" } }), "step 0 PENDING (approval-paused)");
+    await waitParked(runId, jobId);
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const res = { statusCode: 200, body: undefined as unknown, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
+    await runWithTenant(seed.tenantId, async () => {
+      await decide({ params: { id: approval.id }, body: { decision: "REJECTED" }, query: {}, auth: { tenantId: seed.tenantId, userId, role: "ADMIN" } }, res, () => undefined);
+    });
+    // a rejection ends the run in the decide path (CANCELLED); nothing resumes, nothing runs
+    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "CANCELLED", "run CANCELLED after REJECTED");
+    await new Promise((r) => setTimeout(r, 500)); // a (wrongly) re-enqueued worker would have run by now
     expect(paidHandler).not.toHaveBeenCalled();
-    expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id, tenantId: seed.tenantId } })).consumedAt).toBeNull();
+    expect(stepsRun).toEqual(["buy"]);
+    expect((await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status).toBe("CANCELLED");
   });
 });
