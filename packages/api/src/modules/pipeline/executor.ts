@@ -124,8 +124,12 @@ async function resolveStepTakeover(
 type PausedStepClaim =
   | { kind: "none" }
   | { kind: "lost" }
-  /** the step already COMPLETED (finished by another worker while this one waited): restore it, never run it again. */
-  | { kind: "completed"; rowId: string; output: unknown; costUsd: number }
+  /**
+   * the step already COMPLETED while this worker waited for its park (another worker finished it): this worker must NOT run it
+   * again and must NOT carry the run on either: the worker that finished the step is the one that continues the run (one run = one
+   * live job; teyit #391 Y-1). It stands down like "lost".
+   */
+  | { kind: "completed"; rowId: string }
   | {
       kind: "resume";
       rowId: string;
@@ -134,6 +138,11 @@ type PausedStepClaim =
       approvalViews: PausedApprovalView[];
       approvalIds: string[];
       priorCostUsd: number;
+      /**
+       * the row was the RUNNING, dead worker's claim (O2): the run-cost seed skips RUNNING rows, so the caller carries the row's
+       * earlier legs itself (teyit #391 Dizi-2).
+       */
+      takenOver: boolean;
     };
 
 /**
@@ -146,20 +155,11 @@ export interface StepDelivery {
   workerId?: string;
   /** run.retryCount returned by recoverCrashedRun('resumed'); undefined = this delivery was NOT crash-recovered. */
   recoveryGeneration?: number;
-}
-
-/** True when every given approval of the run exists and is APPROVED (a missing, PENDING, REJECTED or EXPIRED one is false). */
-async function allApprovalsApproved(approvalIds: readonly string[], runId: string, tenantId: string): Promise<boolean> {
-  if (approvalIds.length === 0) return false;
-  try {
-    const rows = await prisma.approval.findMany({
-      where: { id: { in: [...approvalIds] }, runId, run: { pipeline: { company: { tenantId } } } },
-      select: { status: true },
-    });
-    return rows.length === approvalIds.length && rows.every((r) => r.status === "APPROVED");
-  } catch {
-    return false; // unreadable: park as before (the decision's job resumes it)
-  }
+  /**
+   * run.retryCount as the step starts. An ORDINARY delivery stamps its claim with it, so a crash-recovered delivery (generation =
+   * the retryCount recovery produced) never takes a LIVE claim made after that recovery for a dead worker's (teyit #391 Dizi-1).
+   */
+  currentGeneration?: number;
 }
 
 async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string, delivery: StepDelivery = {}): Promise<PausedStepClaim> {
@@ -168,6 +168,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
   // An approval can be decided before the ORIGINAL worker parked its row (another tool of the same turn still running): the
   // row is then RUNNING without a marker. Wait (bounded) for the park instead of starting a second execution next to it.
   const deadline = Date.now() + PARK_WAIT.maxMs;
+  let waited = false;
   let row: { id: string; output: unknown; transcript: unknown; costUsd: unknown } | undefined;
   for (;;) {
     const candidates = await prisma.runStep.findMany({
@@ -197,16 +198,21 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     const since = Date.now() - PARK_WAIT.runningWindowMs;
     const racing = candidates.some((c) => c.status === "RUNNING" && (c.startedAt ?? c.createdAt).getTime() >= since);
     if (!racing || Date.now() >= deadline) {
-      // O1 (BRA-227 PR-2b-2): a step that COMPLETED meanwhile (the original worker finished the sibling while we waited) is no
-      // longer a candidate, but it must not start a second time: hand its finished row back to be restored
-      const done = await prisma.runStep.findFirst({
-        where: { runId, stepIndex, status: "COMPLETED", ...tenantScope },
-        orderBy: { createdAt: "desc" },
-        select: { id: true, output: true, costUsd: true },
-      });
-      if (done) return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
+      // O1 (BRA-227 PR-2b-2): a step that COMPLETED while we WAITED (the original worker finished it) is no longer a candidate, but
+      // it must not start a second time, and this worker must not carry the run on next to the one that finished it: stand down.
+      // Only after a real wait: a step started on its own (no racing row) is not touched by an older COMPLETED row of the index
+      // (a re-run of the step, teyit #391 D-4).
+      if (waited) {
+        const done = await prisma.runStep.findFirst({
+          where: { runId, stepIndex, status: "COMPLETED", ...tenantScope },
+          orderBy: { createdAt: "desc" },
+          select: { id: true },
+        });
+        if (done) return { kind: "completed", rowId: done.id };
+      }
       return { kind: "none" };
     }
+    waited = true;
     await new Promise((resolve) => setTimeout(resolve, PARK_WAIT.pollMs));
   }
   // a taken-over row is RUNNING and its output is the dead worker's claim (it carries the approval ids)
@@ -235,7 +241,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
   if (!takenOver) {
     const claimed = await prisma.runStep.updateMany({
       where: { id: row.id, status: "PENDING", ...tenantScope },
-      data: { status: "RUNNING", startedAt: new Date(), reasoning: "", error: null, output: buildResumeClaimMarker(new Date(), delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? 0) as unknown as Prisma.InputJsonValue },
+      data: { status: "RUNNING", startedAt: new Date(), reasoning: "", error: null, output: buildResumeClaimMarker(new Date(), delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
     });
     if (claimed.count !== 1) return { kind: "lost" };
   }
@@ -258,6 +264,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     approvalViews,
     approvalIds: marker.approvalIds,
     priorCostUsd: safeCost(row.costUsd),
+    takenOver: takenOver !== null,
   };
 }
 
@@ -413,25 +420,19 @@ export async function executeStep(
   const exactOn = isExactActionApprovalEnabled();
   let resumed: Extract<PausedStepClaim, { kind: "resume" }> | null = null;
   if (exactOn && !takeover) {
-    const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, delivery);
+    const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 });
     if (claim.kind === "lost") {
       return { stepId: "", status: "INTERRUPTED", reasoning: "Step was already resumed by another worker", output: null, costUsd: 0, toolCallIds: [] };
     }
     if (claim.kind === "completed") {
-      logger.info({ runId, stepIndex, runStepId: claim.rowId }, "Step completed while this worker waited for its park — restoring the finished row, not running it again");
-      return {
-        stepId: claim.rowId,
-        status: "COMPLETED",
-        reasoning: "(resumed — step already completed by another worker)",
-        output: claim.output,
-        costUsd: claim.costUsd,
-        toolCallIds: [],
-        memoryKey: stepDef.writeMemoryKey,
-      };
+      logger.info({ runId, stepIndex, runStepId: claim.rowId }, "Step completed while this worker waited for its park — standing down (the worker that finished it carries the run)");
+      return { stepId: "", status: "INTERRUPTED", reasoning: "Step was already completed by another worker", output: null, costUsd: 0, toolCallIds: [] };
     }
     if (claim.kind === "resume") resumed = claim;
   }
   const priorCostUsd = resumed?.priorCostUsd ?? 0;
+  // a taken-over row is RUNNING: the runner's cost seed skipped it, so this call carries its earlier legs (teyit #391 Dizi-2)
+  const carriedCostUsd = resumed?.takenOver ? priorCostUsd : 0;
 
   // Create run step record (or continue the paused one: same row, same checkpoint)
   const runStep = resumed
@@ -680,7 +681,7 @@ export async function executeStep(
       status: "COMPLETED",
       reasoning: reasoning || "No explicit reasoning provided.",
       output: result.finalContent,
-      costUsd: result.totalCostUsd,
+      costUsd: result.totalCostUsd + carriedCostUsd,
       toolCallIds,
       memoryKey: stepDef.writeMemoryKey,
     };
@@ -724,9 +725,8 @@ export async function executeStep(
         } catch (updateErr) {
           logger.warn({ runId, runStepId: runStep.id, err: updateErr }, "approval-pause superseded write failed (non-fatal)");
         }
-        return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd), toolCallIds: [] };
+        return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd) + carriedCostUsd, toolCallIds: [] };
       }
-      let parked = false;
       try {
         await prisma.runStep.update({
           where: { id: runStep.id, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
@@ -740,30 +740,19 @@ export async function executeStep(
             costUsd: priorCostUsd + safeCost(err.costSoFarUsd),
           },
         });
-        parked = true;
       } catch (updateErr) {
         logger.warn({ runId, runStepId: runStep.id, err: updateErr }, "approval-pause PENDING write failed (non-fatal)");
       }
-      // BRA-227 PR-2b-2 (A, md.18 (5)): the decision-before-park race. If EVERY approval of this pause was already APPROVED
-      // while this worker was still finishing its turn, the decision's job has nothing to resume yet (it would wait for this
-      // park). This original worker carries on itself, in-process, through the one resume path: it claims the row it just
-      // parked (the same CAS every resumer uses), so a decision job that wins the claim first simply makes this call stand
-      // down ("lost") — never two resumers. A REJECTED/EXPIRED or still PENDING approval parks as before (a rejection cancels
-      // the run; the last pending decision resumes the step).
-      if (parked && (await allApprovalsApproved(err.approvalIds, runId, run.pipeline.company.tenantId))) {
-        const legCost = safeCost(err.costSoFarUsd);
-        logger.info({ runId, stepIndex, runStepId: runStep.id }, "Every approval was decided before the park — this worker resumes the step in-process");
-        const next = await executeStep(runId, stepDef, stepIndex, input, sharedMemory, delivery);
-        // the first leg was not handed back INTERRUPTED (the runner would have added it): this call carries both legs
-        return { ...next, costUsd: next.costUsd + legCost };
-      }
+      // md.18 (5), the decision-before-park race, stays OPEN: the decision's own job waits (PARK_WAIT) for this park and resumes it.
+      // An earlier attempt let THIS worker resume in-process when every approval was already APPROVED; the decision still queued
+      // its job, so two live executors could carry the same run (teyit #391 Y-1/Y-2): one run = one live job is kept instead.
       return {
         stepId: runStep.id,
         status: "INTERRUPTED",
         reasoning: note,
         output: null,
         // this leg only: the runner adds it to the run cost now and seeds the row's total on the next pass
-        costUsd: safeCost(err.costSoFarUsd),
+        costUsd: safeCost(err.costSoFarUsd) + carriedCostUsd,
         toolCallIds: [],
       };
     }
