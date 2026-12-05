@@ -15,6 +15,8 @@ import {
   microsToUsd,
   sumRecordedSpend,
   buildSpendBudget,
+  estimateUsdToMicros,
+  remainingBudgetMicros,
 } from "../paid-spend";
 
 describe("P7 money rule: one integer micro-dollar rule (runs.budget_usd is Decimal(10,6))", () => {
@@ -129,15 +131,71 @@ describe("P3 remaining budget = min(run, job) − (loop + seed + recorded)", () 
   });
 });
 
-describe("spend budget handed to the loop: limit and seed", () => {
-  it("limit = min(run, job maxUsd); seed = stored run cost + this step's paused leg", () => {
-    expect(buildSpendBudget({ budgetUsd: "2.000000", jobBudget: { maxUsd: 1.5 }, costUsd: "0.250000" }, 0.1)).toEqual({ limitMicros: 1_500_000, seedMicros: 350_000 });
-    expect(buildSpendBudget({ budgetUsd: 1, jobBudget: null, costUsd: null }, 0)).toEqual({ limitMicros: 1_000_000, seedMicros: 0 });
+/** What the gate sees: limit − (seed + recorded paid rows), micro-dollars. */
+const gateRemaining = (b: { limitMicros: number | null; seedMicros: number }, recordedMicros: number) =>
+  b.limitMicros === null ? null : remainingBudgetMicros(b.limitMicros, b.seedMicros, recordedMicros);
+
+describe("r2 N1 spend budget handed to the loop: every cost counted ONCE, paid spend only from the record", () => {
+  const run = (costUsd: unknown) => ({ budgetUsd: 1, jobBudget: null, costUsd });
+  it("budget 1.00 · earlier steps 0.30 · paused leg 0.20 (LLM only) → remaining 0.50", () => {
+    // run.costUsd already holds the paused leg (runner sums it); the completed rows + the paused row say the same
+    const b = buildSpendBudget(run(0.5), 0.2, 0.3, 0);
+    expect(gateRemaining(b, 0)).toBe(500_000);
+    // a stale run.costUsd (only the earlier steps) is covered by completed + paused
+    expect(gateRemaining(buildSpendBudget(run(0.3), 0.2, 0.3, 0), 0)).toBe(500_000);
   });
-  it("an unreadable stored cost, prior cost or budget leaves no limit (every paid call refuses)", () => {
-    expect(buildSpendBudget({ budgetUsd: 1, jobBudget: null, costUsd: "junk" }, 0).limitMicros).toBeNull();
-    expect(buildSpendBudget({ budgetUsd: 1, jobBudget: null, costUsd: 0 }, NaN).limitMicros).toBeNull();
-    expect(buildSpendBudget({ budgetUsd: null, jobBudget: null, costUsd: 0 }, 0).limitMicros).toBeNull();
+  it("the same, with a 0.10 paid call recorded in the paused leg → remaining 0.40 (not 0.30, not 0.50)", () => {
+    // the paused leg cost 0.30 = 0.20 LLM + 0.10 paid; the paid 0.10 sits in the record AND in the stored costs
+    const b = buildSpendBudget(run(0.6), 0.3, 0.3, 100_000);
+    expect(gateRemaining(b, 100_000)).toBe(400_000);
+  });
+  it("the larger of the two sources wins; never below zero", () => {
+    expect(buildSpendBudget(run(0.9), 0.2, 0.3, 0).seedMicros).toBe(900_000);
+    expect(buildSpendBudget(run(0), 0, 0, 5_000_000).seedMicros).toBe(0);
+  });
+  it("limit = min(run, job maxUsd)", () => {
+    expect(buildSpendBudget({ budgetUsd: "2.000000", jobBudget: { maxUsd: 1.5 }, costUsd: null }, 0, 0, 0).limitMicros).toBe(1_500_000);
+  });
+  it("an unreadable stored cost, prior cost, completed sum or budget leaves no limit (every paid call refuses)", () => {
+    expect(buildSpendBudget(run("junk"), 0, 0, 0).limitMicros).toBeNull();
+    expect(buildSpendBudget(run(0), NaN, 0, 0).limitMicros).toBeNull();
+    expect(buildSpendBudget(run(0), 0, NaN, 0).limitMicros).toBeNull();
+    expect(buildSpendBudget({ budgetUsd: null, jobBudget: null, costUsd: 0 }, 0, 0, 0).limitMicros).toBeNull();
+  });
+  it("property: over 200 random runs the remaining is never LARGER than the true remaining", () => {
+    let seed = 12345;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const micro = (max: number) => Math.floor(rnd() * max);
+    for (let i = 0; i < 200; i++) {
+      const limit = 1_000_000 + micro(4_000_000);
+      const prevLlm = micro(300_000), prevPaid = micro(200_000);
+      const pauseLlm = micro(300_000), pausePaid = micro(200_000);
+      const trueSpent = prevLlm + prevPaid + pauseLlm + pausePaid;
+      const recorded = prevPaid + pausePaid;
+      // stored costs may lag, match or run ahead of the truth
+      const stored = [0, prevLlm + prevPaid, trueSpent, trueSpent + micro(100_000)][micro(4)];
+      const b = buildSpendBudget({ budgetUsd: limit / 1e6, jobBudget: null, costUsd: stored / 1e6 }, (pauseLlm + pausePaid) / 1e6, (prevLlm + prevPaid) / 1e6, recorded);
+      const got = gateRemaining(b, recorded);
+      expect(got, `scenario ${i}`).not.toBeNull();
+      expect(got!).toBeLessThanOrEqual(limit - trueSpent);
+    }
+  });
+});
+
+describe("r2 N4: an ESTIMATE rounds up to whole micro-dollars; actuals stay round-to-nearest", () => {
+  it("0.0000004 → 1; 0.0000015 → 2; 0.3 → 300000 exactly; 0.1+0.2 → 300000", () => {
+    expect(estimateUsdToMicros(0.0000004)).toBe(1);
+    expect(estimateUsdToMicros(0.0000015)).toBe(2);
+    expect(estimateUsdToMicros(0.3)).toBe(300_000);
+    expect(estimateUsdToMicros(0.1 + 0.2)).toBe(300_000);
+    expect(estimateUsdToMicros(0)).toBe(0);
+  });
+  it("bad estimates are null", () => {
+    for (const bad of [NaN, Infinity, -1, "1", null, [1]]) expect(estimateUsdToMicros(bad)).toBeNull();
+  });
+  it("the actual cost keeps the nearest rule", () => {
+    expect(usdToMicros(0.0000004)).toBe(0);
+    expect(usdToMicros(0.0000015)).toBe(2);
   });
 });
 

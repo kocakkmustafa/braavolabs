@@ -185,6 +185,75 @@ d("paid-call budget share on a real database", () => {
     expect(all[1].details).toMatchObject({ outcome: "completed", spendId: all[0].id });
   });
 
+  it("r2 N2: reserveSpend re-reads the run status under the lock: PAUSED/CANCELLED at reserve time → refused, NO row", async () => {
+    const { reserveSpend } = await import("../../modules/approval/paid-spend");
+    const { prisma, tenantTx } = await import("../../lib/db");
+    for (const status of ["PAUSED", "CANCELLED"] as const) {
+      await db.run.update({ where: { id: runId }, data: { status } });
+      const r = await runWithTenant(seed.tenantId, () =>
+        reserveSpend({ db: prisma as never, tx: tenantTx as never }, { tenantId: seed.tenantId, runId, toolName: "x", approvalId: "a", estimateMicros: 1000, spend: spendFor(1) }),
+      );
+      expect(r.ok, status).toBe(false);
+      expect(await spendRows()).toHaveLength(0);
+    }
+    await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+    const ok = await runWithTenant(seed.tenantId, () =>
+      reserveSpend({ db: prisma as never, tx: tenantTx as never }, { tenantId: seed.tenantId, runId, toolName: "x", approvalId: "a", estimateMicros: 1000, spend: spendFor(1) }),
+    );
+    expect(ok.ok).toBe(true);
+  });
+
+  it("r2 N2: another tenant's run is not RUNNING for this tenant's reserve (refused, no row, no row for the other tenant)", async () => {
+    const { reserveSpend } = await import("../../modules/approval/paid-spend");
+    const { prisma, tenantTx } = await import("../../lib/db");
+    const r = await runWithTenant(seed.tenantId, () =>
+      reserveSpend({ db: prisma as never, tx: tenantTx as never }, { tenantId: seed.tenantId, runId: otherRunId, toolName: "x", approvalId: "a", estimateMicros: 1000, spend: spendFor(1) }),
+    );
+    expect(r.ok).toBe(false);
+    expect(await db.activityLog.count({ where: { action: "tool.spend", resourceId: otherRunId } })).toBe(0);
+  });
+
+  it("r2 N5: the reserve transaction really runs at READ COMMITTED", async () => {
+    const { reserveSpend } = await import("../../modules/approval/paid-spend");
+    const { prisma, tenantTx } = await import("../../lib/db");
+    let level = "";
+    const probing = (fn: (tx: never) => Promise<unknown>, opts?: unknown) =>
+      tenantTx(async (tx) => {
+        const rows = (await tx.$queryRaw`SHOW transaction_isolation`) as Array<{ transaction_isolation: string }>;
+        level = rows[0].transaction_isolation;
+        return fn(tx as never);
+      }, opts as never);
+    await runWithTenant(seed.tenantId, () =>
+      reserveSpend({ db: prisma as never, tx: probing as never }, { tenantId: seed.tenantId, runId, toolName: "x", approvalId: "a", estimateMicros: 1000, spend: spendFor(1) }),
+    );
+    expect(level).toBe("read committed");
+  });
+
+  it("r2 N3: the approved-call replay of a paid tool whose gate refuses reports NOT_RUN ('not run'), keeps the grant, handler never runs", async () => {
+    const { runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls");
+    const { approvalPauseText } = await import("../../modules/agent/approval-pause");
+    const approvalId = randomUUID();
+    await db.approval.create({
+      data: {
+        id: approvalId, runId, tenantId: seed.tenantId, type: "SPEND", status: "APPROVED", description: "g", decidedAt: new Date(),
+        nonce: randomUUID(), actionHash: computeActionHash({ tenantId: seed.tenantId, runId, type: "SPEND", toolName: tool.name, input: { n: 1 }, amountUsd: 0.6 }),
+        expiresAt: new Date(Date.now() + 600_000), metadata: { toolName: tool.name, input: { n: 1 } } as never,
+      },
+    });
+    const messages = [{ role: "tool" as const, toolCallId: "t1", content: JSON.stringify({ error: approvalPauseText(approvalId) }) }];
+    const out = await runWithTenant(seed.tenantId, () =>
+      runApprovedPausedCalls({
+        runId, runStepId: stepA, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "AUTONOMOUS", allowedToolNames: [tool.name],
+        messages: messages as never, approvalIds: [approvalId], extraTools: new Map([[tool.name, tool as never]]),
+      } as never),
+    );
+    expect(out.outcomes[0].state).toBe("NOT_RUN");
+    expect(out.messages[0].content).toContain("not run");
+    expect(out.messages[0].content).not.toContain("and failed");
+    expect(handler).not.toHaveBeenCalled();
+    expect(await db.approval.count({ where: { id: approvalId, consumedAt: null } })).toBe(1);
+  });
+
   it("a run that is no longer RUNNING (PAUSED) refuses the call and spends no grant", async () => {
     await grantFor(runId, seed, { n: 1 }, 0.6);
     await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } });

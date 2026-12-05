@@ -19,6 +19,8 @@ const toolCallCreate = vi.hoisted(() => vi.fn());
 const toolCallCount = vi.hoisted(() => vi.fn());
 const txExec = vi.hoisted(() => vi.fn());
 const transaction = vi.hoisted(() => vi.fn());
+const txQuery = vi.hoisted(() => vi.fn()); // the status re-read under the run lock (FOR SHARE)
+const txOptions = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => {
   const activityLog = {
@@ -38,7 +40,7 @@ vi.mock("../../../lib/db", () => {
       company: { findFirst: vi.fn() },
     },
     // multi-statement unit (RLS-bound in production): the run lock + read + reserve row
-    tenantTx: (fn: (tx: unknown) => unknown) => transaction(fn, { $executeRaw: txExec, activityLog }),
+    tenantTx: (fn: (tx: unknown) => unknown, opts?: unknown) => { txOptions(opts); return transaction(fn, { $executeRaw: txExec, $queryRaw: txQuery, activityLog }); },
   };
 });
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -104,6 +106,7 @@ beforeEach(() => {
   toolCallCreate.mockResolvedValue({ id: "tc-1" });
   toolCallCount.mockResolvedValue(0);
   transaction.mockImplementation(async (fn: (tx: unknown) => unknown, tx: unknown) => fn(tx));
+  txQuery.mockResolvedValue([{ status: "RUNNING" }]);
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
@@ -362,6 +365,75 @@ describe("review fixes", () => {
     const { ctx } = makeCtx({ limit: 0 });
     expect((await executeTool("paid_x", input, ctx)).status).toBe("FAILED");
     expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe("r2 N2: the run status is re-read under the run lock, before the spend row", () => {
+  for (const status of ["CANCELLED", "PAUSED", "WAITING_APPROVAL", null]) {
+    it(`gate read RUNNING, then ${String(status)} at reserve time → refused, no tool.spend row, handler not called`, async () => {
+      txQuery.mockResolvedValue(status === null ? [] : [{ status }]);
+      const { ctx } = makeCtx();
+      const r = await executeTool("paid_x", input, ctx);
+      expect(r.status).toBe("FAILED");
+      expect(handler).not.toHaveBeenCalled();
+      expect(activityLogCreate.mock.calls.map((c) => c[0].data.action)).not.toContain("tool.spend");
+      expect(ctx.spend.remainingUsd()).toBe(1);
+    });
+  }
+  it("a failing status re-read refuses too", async () => {
+    txQuery.mockRejectedValue(new Error("db"));
+    const { ctx } = makeCtx();
+    expect((await executeTool("paid_x", input, ctx)).status).toBe("FAILED");
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe("r2 N5: the reserve transaction runs at READ COMMITTED, said in code", () => {
+  it("tenantTx gets isolationLevel ReadCommitted", async () => {
+    const { ctx } = makeCtx();
+    await executeTool("paid_x", input, ctx);
+    expect(txOptions).toHaveBeenCalledWith(expect.objectContaining({ isolationLevel: "ReadCommitted" }));
+  });
+});
+
+describe("r2 N3: a refused paid call says it was NOT run (flag for the replay path)", () => {
+  it("every refusal before the grant is spent carries paidRefused", async () => {
+    runFindFirst.mockResolvedValue({ status: "PAUSED" });
+    const a = await executeTool("paid_x", input, makeCtx().ctx);
+    expect(a.paidRefused).toBe(true);
+    runFindFirst.mockResolvedValue({ status: "RUNNING" });
+    const b = await executeTool("paid_x", input, makeCtx({ limit: 0.01 }).ctx);
+    expect(b.paidRefused).toBe(true);
+    const { spend: _s, ...noSpend } = makeCtx().ctx;
+    expect((await executeTool("paid_x", input, noSpend)).paidRefused).toBe(true);
+    estimate.mockReturnValue(NaN);
+    expect((await executeTool("paid_x", input, makeCtx().ctx)).paidRefused).toBe(true);
+  });
+  it("a handler failure is NOT paidRefused (it ran)", async () => {
+    handler.mockRejectedValue(new Error("x"));
+    const r = await executeTool("paid_x", input, makeCtx().ctx);
+    expect(r.status).toBe("FAILED");
+    expect(r.paidRefused).toBeUndefined();
+  });
+});
+
+describe("r2 N6: test gaps", () => {
+  it("a spend record that cannot be read at the gate refuses: grant unspent, no handler", async () => {
+    activityLogFindMany.mockRejectedValue(new Error("read failed"));
+    const r = await executeTool("paid_x", input, makeCtx().ctx);
+    expect(r.status).toBe("FAILED");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it("every spend-record read carries the call's own tenant (gate read AND the read under the lock)", async () => {
+    await executeTool("paid_x", input, makeCtx().ctx);
+    expect(activityLogFindMany.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (const c of activityLogFindMany.mock.calls) {
+      expect(c[0].where).toMatchObject({ tenantId: TENANT, resource: "run", resourceId: "run-1" });
+    }
+    for (const c of activityLogCreate.mock.calls.filter((x) => String(x[0].data.action).startsWith("tool.spend"))) {
+      expect(c[0].data.tenantId).toBe(TENANT);
+    }
   });
 });
 
