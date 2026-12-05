@@ -138,7 +138,7 @@ d("R: the executor runs an approved paused call (module)", () => {
   const run = (p: Awaited<ReturnType<typeof paused>>, extra: Record<string, unknown> = {}) =>
     inTenant(() => runApprovedPausedCalls({
       runId: p.runId, runStepId: p.stepId, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "AUTONOMOUS",
-      messages: p.messages as never, approvalIds: p.ids,
+      messages: p.messages as never, approvalIds: p.ids, allowedToolNames: [],
       extraTools: new Map(p.tools.map((t) => [t.name, t as never])), ...extra,
     }));
   const toolMsg = (r: { messages: Msg[] }, i: number) => JSON.parse(r.messages.filter((m) => m.role === "tool")[i].content) as { output?: unknown; error?: string; ok?: boolean };
@@ -254,6 +254,45 @@ d("R: the executor runs an approved paused call (module)", () => {
     expect(r.outcomes[0]).toMatchObject({ state: "RAN", toolCallId: rows[0].id });
   });
 
+  // Codex #383 P2 (approved-calls.ts:173; teyit Ş2): the model may call ONLY the tools the agent has NOW (agent.tools + the
+  // request-scoped connector tools). A removal made while the call awaited approval must also stop the REPLAY — before the grant is spent.
+  describe("the agent's CURRENT tool allowlist applies to the replay", () => {
+    const staticTool = paidTool("static_removed");
+    beforeAll(async () => { (await import("../../modules/agent/registry")).registerTool(staticTool as never); });
+    const runStatic = (p: Awaited<ReturnType<typeof paused>>, allowedToolNames: string[]) =>
+      inTenant(() => runApprovedPausedCalls({
+        runId: p.runId, runStepId: p.stepId, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "AUTONOMOUS",
+        messages: p.messages as never, approvalIds: p.ids, allowedToolNames,
+      }));
+
+    it("a static tool removed from the agent while awaiting approval is NOT run and its grant is NOT spent", async () => {
+      const p = await paused([{ tool: staticTool, input: { q: "a" } }]);
+      const r = await runStatic(p, ["something_else"]);
+      expect(paidHandler).not.toHaveBeenCalled();
+      expect(r.outcomes[0].state).toBe("NOT_RUN");
+      expect(r.outcomes[0].error).toMatch(/no longer available to this agent/);
+      expect((await approvalRow(p.ids[0])).consumedAt).toBeNull();
+      expect(JSON.stringify(toolMsg(r, 0))).toContain("not run");
+    });
+
+    it("the same static tool still on the agent runs once", async () => {
+      const p = await paused([{ tool: staticTool, input: { q: "a" } }]);
+      const r = await runStatic(p, ["static_removed"]);
+      expect(paidHandler).toHaveBeenCalledTimes(1);
+      expect(r.outcomes[0].state).toBe("RAN");
+    });
+
+    it("a request-scoped connector tool is allowed through extraTools (same union as the loop)", async () => {
+      const t = paidTool("connector_ok");
+      const p = await paused([{ tool: t, input: { q: "a" } }]);
+      const r = await inTenant(() => runApprovedPausedCalls({
+        runId: p.runId, runStepId: p.stepId, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "AUTONOMOUS",
+        messages: p.messages as never, approvalIds: p.ids, allowedToolNames: [], extraTools: new Map([[t.name, t as never]]),
+      }));
+      expect(r.outcomes[0].state).toBe("RAN");
+    });
+  });
+
   it("a run that is not RUNNING (stopped) never executes an approved call", async () => {
     const t = paidTool("paid_g");
     const p = await paused([{ tool: t, input: { q: "a" } }], "APPROVED", "CANCELLED");
@@ -276,6 +315,16 @@ d("R: the executor runs an approved paused call (module)", () => {
     expect(await db.activityLog.findFirst({ where: { tenantId: seed.tenantId, resourceId: p.ids[0], action: "approval.run_deferred" } })).not.toBeNull();
     expect(toolMsg(r, 0).error).toMatch(/postponed/i);
     expect(toolMsg(r, 0).error).toMatch(/same input/i);
+  });
+
+  it("#383 Ş3: the recorded paused attempts do not fill the rate limit — the approved call is NOT deferred and its grant is spent on a real run", async () => {
+    const t = paidTool("paid_rl_paused", 2);
+    const p = await paused([{ tool: t, input: { q: "a" } }, { tool: t, input: { q: "b" } }]);
+    // what the park branch writes for the paused leg (#374): one pause-text row per paused attempt, inside the minute
+    await db.toolCall.createMany({ data: p.ids.map((id) => ({ runStepId: p.stepId, toolName: t.name, input: {} as never, output: {} as never, status: "FAILED" as const, durationMs: 1, error: approvalPauseText(id) })) });
+    const r = await run(p);
+    expect(r.outcomes.map((o) => o.state)).toEqual(["RAN", "RAN"]);
+    expect(paidHandler).toHaveBeenCalledTimes(2);
   });
 
   it("two approved calls: ids in order; one fails -> the other still runs, and each message says which call failed", async () => {
@@ -312,7 +361,7 @@ d("R: the executor runs an approved paused call (module)", () => {
       const p = await paused([{ tool: t, input: { q: "a" } }]);
       const r = await inTenant(() => runApprovedPausedCalls({
         runId: p.runId, runStepId: p.stepId, tenantId: other.tenantId, companyId: other.companyId, autonomy: "AUTONOMOUS",
-        messages: p.messages as never, approvalIds: p.ids, extraTools: new Map(p.tools.map((x) => [x.name, x as never])),
+        messages: p.messages as never, approvalIds: p.ids, allowedToolNames: [], extraTools: new Map(p.tools.map((x) => [x.name, x as never])),
       }));
       expect(paidHandler).not.toHaveBeenCalled();
       expect(r.outcomes.every((o) => o.state === "NOT_RUN")).toBe(true);
@@ -385,7 +434,9 @@ dRedis("R: end to end — the model does NOTHING after the approval, the approve
         { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(res.approvalId) }) },
       ];
       await db.runStep.update({ where: { id: params.govContext.runStepId as string, ...viaRun(seed.tenantId) }, data: { transcript: { messages } as never } });
-      throw new ApprovalPauseInterrupt(params.govContext.runId as string, [res.approvalId as string], 0.02);
+      // like the real loop: the interrupt carries the leg's turns (the paused attempt is a recorded tool call)
+      const turns = [{ content: "calling paid_x", inputTokens: 1, outputTokens: 1, costUsd: 0.02, stopReason: "tool_calls", toolCalls: [{ id: "c1", name: "paid_x", input: { q: "a" }, output: null, durationMs: 1, error: approvalPauseText(res.approvalId) }] }];
+      throw new ApprovalPauseInterrupt(params.govContext.runId as string, [res.approvalId as string], 0.02, turns);
     });
   });
   afterEach(() => { delete process.env.EXACT_ACTION_APPROVAL; });
@@ -423,9 +474,12 @@ dRedis("R: end to end — the model does NOTHING after the approval, the approve
     expect(shown).toMatch(/already (been )?run|ran the approved|do NOT call it again/i);
     expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id, tenantId: seed.tenantId } })).consumedAt).not.toBeNull();
     expect(stepsRun).toEqual(["buy", "buy", "report"]);
-    // Codex #383 P2: the executor's own call is counted ONCE in the tool_calls usage meter although the resumed model called nothing
+    // Codex #383 P2: the executor's own call is counted ONCE although the resumed model called nothing. The step holds TWO
+    // tool_calls rows as in the real loop: the recorded paused attempt (#374 f73b2455) + the executed action = 2 (not 1, not 3).
+    const stepRow = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, run: { tenantId: seed.tenantId } } });
+    expect(await db.toolCall.count({ where: { runStepId: stepRow.id } })).toBe(2);
     const meter = await db.usageMeter.findFirst({ where: { tenantId: seed.tenantId, metric: "tool_calls" } });
-    expect(meter?.value).toBe(1);
+    expect(meter?.value).toBe(2);
   });
 
   it("reject: the run is CANCELLED, the paid handler never runs (unchanged)", async () => {

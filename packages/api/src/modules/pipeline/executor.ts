@@ -439,6 +439,7 @@ export async function executeStep(
           tenantId: stepTenantId,
           companyId: run.pipeline.company.id,
           autonomy: agent.autonomy,
+          allowedToolNames: agent.tools as string[],
           messages: resumed.checkpointMessages,
           approvalIds: resumed.approvalIds,
           ...(extraTools ? { extraTools } : {}),

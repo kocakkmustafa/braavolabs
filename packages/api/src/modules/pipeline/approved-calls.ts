@@ -46,6 +46,11 @@ export interface RunApprovedPausedCallsArgs {
   /** Approval ids from the pause marker. */
   approvalIds: readonly string[];
   extraTools?: Map<string, ToolDefinition>;
+  /**
+   * The agent's tool allowlist AS OF NOW (agent.tools). The loop lets the model call only these plus the request-scoped connector
+   * tools (`extraTools`); a tool removed while its call awaited approval must not run on approval (checked before the grant is spent).
+   */
+  allowedToolNames: readonly string[];
 }
 
 const NOT_RUN_SUFFIX = "Do not repeat it without asking the user.";
@@ -161,6 +166,10 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     const run = await prisma.run.findFirst({ where: { id: runId, ...runScope }, select: { status: true } });
     if (run?.status !== "RUNNING") {
       await finish("NOT_RUN", `the run is ${run?.status ?? "unknown"}, not running`, undefined, idx);
+      continue;
+    }
+    if (!args.allowedToolNames.includes(toolName) && !args.extraTools?.has(toolName)) {
+      await finish("NOT_RUN", "the tool is no longer available to this agent", undefined, idx);
       continue;
     }
     const def = args.extraTools?.get(toolName) ?? getTool(toolName);
