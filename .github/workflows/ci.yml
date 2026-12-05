@@ -111,6 +111,12 @@ jobs:
         run: pnpm -r --if-present test
       - name: Public rendering regressions (SSR and HTTP contract)
         run: node --test scripts/auth-entry-contract.test.mjs scripts/bench-request-boundary.test.mjs scripts/public-message-manifest.test.mjs
+      # BRA-258: vitest only collects .ts/.tsx, so this node:test suite (ICU plural/number
+      # shape per locale, layout/request/selector behaviour) never ran in CI and sat red on
+      # main from 2026-11-11 to 2026-11-13 unnoticed. It resolves typescript/react/next-intl
+      # from packages/ui, hence it lives here (after pnpm install), not in release-contracts.
+      - name: UI locale regressions (node:test)
+        run: node --test packages/ui/i18n/locales.test.mjs
 
   build:
     name: Build
