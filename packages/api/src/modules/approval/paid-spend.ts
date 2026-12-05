@@ -68,6 +68,7 @@ export function resolveSpendLimit(runBudgetUsd: unknown, jobBudget: unknown): { 
 
 function decimalToNumber(v: unknown): number {
   if (typeof v === "number") return v;
+  if (typeof v === "string") return v.trim() === "" ? NaN : Number(v);
   if (v && typeof v === "object" && !Array.isArray(v) && typeof (v as { toString?: unknown }).toString === "function") return Number(v.toString());
   return NaN;
 }

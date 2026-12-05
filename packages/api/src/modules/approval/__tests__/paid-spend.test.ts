@@ -14,6 +14,7 @@ import {
   usdToMicros,
   microsToUsd,
   sumRecordedSpend,
+  buildSpendBudget,
 } from "../paid-spend";
 
 describe("P7 money rule: one integer micro-dollar rule (runs.budget_usd is Decimal(10,6))", () => {
@@ -125,6 +126,18 @@ describe("P3 remaining budget = min(run, job) − (loop + seed + recorded)", () 
     for (const bad of [NaN, Infinity, -1]) expect(s.charge(bad).ok).toBe(false);
     expect(onCharge).not.toHaveBeenCalled();
     expect(s.remainingUsd()).toBe(1);
+  });
+});
+
+describe("spend budget handed to the loop: limit and seed", () => {
+  it("limit = min(run, job maxUsd); seed = stored run cost + this step's paused leg", () => {
+    expect(buildSpendBudget({ budgetUsd: "2.000000", jobBudget: { maxUsd: 1.5 }, costUsd: "0.250000" }, 0.1)).toEqual({ limitMicros: 1_500_000, seedMicros: 350_000 });
+    expect(buildSpendBudget({ budgetUsd: 1, jobBudget: null, costUsd: null }, 0)).toEqual({ limitMicros: 1_000_000, seedMicros: 0 });
+  });
+  it("an unreadable stored cost, prior cost or budget leaves no limit (every paid call refuses)", () => {
+    expect(buildSpendBudget({ budgetUsd: 1, jobBudget: null, costUsd: "junk" }, 0).limitMicros).toBeNull();
+    expect(buildSpendBudget({ budgetUsd: 1, jobBudget: null, costUsd: 0 }, NaN).limitMicros).toBeNull();
+    expect(buildSpendBudget({ budgetUsd: null, jobBudget: null, costUsd: 0 }, 0).limitMicros).toBeNull();
   });
 });
 
