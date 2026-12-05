@@ -1011,7 +1011,7 @@ test("mem-peaks remote script: fixed read-only command list; no exec, stats, wri
   const dockerCalls = [...code.matchAll(/docker [^\n)]*/g)].map((x) => x[0].trim());
   assert.ok(dockerCalls.length >= 2);
   // anchored: nothing may follow the fixed arguments except the stderr discard (a pipe to grep is cut off first)
-  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names"|system df --format '\{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}'|info --format '\{\{\.DockerRootDir\}\}'|images -f dangling=true -q)( 2>\/dev\/null)?$/, c);
+  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names"|system df --format '\{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}'|info --format '\{\{\.DockerRootDir\}\}'|info --format '\{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}'|images -f dangling=true -q)( 2>\/dev\/null)?$/, c);
   assert.doesNotMatch(code, /docker (exec|stats|events|image\b|rmi|builder|buildx|network|volume|container|system prune|run|rm|stop|start|restart|kill|pull|prune|compose|cp|update)|\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|kill|reboot|ssh|curl|wget|nc)\b|printenv|\.Config\.Env|_starts_24h|api_starts/);
   // no output redirection except to /dev/null
   assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll(">/dev/null", ""), />/);
@@ -1020,7 +1020,7 @@ test("mem-peaks remote script: fixed read-only command list; no exec, stats, wri
 });
 
 // Run the remote script against a fake docker, fake cgroup tree, fake /proc and fake free.
-const DISK_DEFAULT = { sdf: "Images|12|3.456GB\nContainers|5|120MB\nLocal Volumes|3|2.1GB\nBuild Cache|0|0B\n", sdfRc: 0, info: "/var/lib/docker\n", dangling: "sha256aaaa\nsha256bbbb\n", danglingRc: 0, rootDev: "64769", dockerDev: "64769", freeRoot: 5000, freeDocker: 5000 };
+const DISK_DEFAULT = { sdf: "Images|12|3.456GB\nContainers|5|120MB\nLocal Volumes|3|2.1GB\nBuild Cache|0|0B\n", sdfRc: 0, info: "/var/lib/docker\n", dangling: "sha256aaaa\nsha256bbbb\n", danglingRc: 0, driverInfo: 'overlay2|[["Backing Filesystem","extfs"],["Supports d_type","true"]]\n', driverRc: 0, rootDev: "64769", dockerDev: "64769", freeRoot: 5000, freeDocker: 5000 };
 function runMem({ containers = {}, cgroups = {}, psi = null, vmstat = null, controllers = true, disk = {}, free ="              total        used        free      shared  buff/cache   available\nMem:           1910        1100         100          10         700         790\nSwap:          4095         300        3795\n" }) {
   const dir = mkdtempSync(join(tmpdir(), "mem-peaks-"));
   try {
@@ -1047,11 +1047,13 @@ elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.Id}}' ]; then cat "${fx
 elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.State.StartedAt}}' ]; then cat "${fx}/started/$(enc "$4")"
 elif [ "$1" = system ] && [ "$2" = df ] && [ "$3" = --format ] && [ "$4" = '{{.Type}}|{{.TotalCount}}|{{.Size}}' ]; then cat "${fx}/sdf"; exit $(cat "${fx}/sdf.rc")
 elif [ "$1" = info ] && [ "$2" = --format ] && [ "$3" = '{{.DockerRootDir}}' ]; then cat "${fx}/info"
+elif [ "$1" = info ] && [ "$2" = --format ] && [ "$3" = '{{.Driver}}|{{json .DriverStatus}}' ]; then cat "${fx}/driver"; exit $(cat "${fx}/driver.rc")
 elif [ "$1" = images ] && [ "$2" = -f ] && [ "$3" = dangling=true ] && [ "$4" = -q ]; then cat "${fx}/dangling"; exit $(cat "${fx}/dangling.rc")
 else exit 1; fi`);
     const dk = { ...DISK_DEFAULT, ...disk };
     writeFileSync(join(fx, "sdf"), dk.sdf); writeFileSync(join(fx, "sdf.rc"), String(dk.sdfRc));
     writeFileSync(join(fx, "info"), dk.info);
+    writeFileSync(join(fx, "driver"), dk.driverInfo); writeFileSync(join(fx, "driver.rc"), String(dk.driverRc));
     writeFileSync(join(fx, "dangling"), dk.dangling); writeFileSync(join(fx, "dangling.rc"), String(dk.danglingRc));
     // stat -c %d PATH and df -Pm PATH: "/" is the root fs, any other path is the docker root
     // The shim is strict on purpose: "/" answers to plain "stat -c %d /"; the docker root answers ONLY to
@@ -1091,7 +1093,7 @@ const healthyFixture = (startedMs = Date.now() - 5 * 3600 * 1000 - 120000) => {
   });
   return { containers, cgroups };
 };
-const MEM_LINE = /^(cgroup_mode=(v2|other)|root_and_docker_root_same_fs=(true|false|unavailable)|[a-z_0-9]+=([0-9]+|[0-9]+\.[0-9]+|unavailable))$/;
+const MEM_LINE = /^(cgroup_mode=(v2|other)|root_and_docker_root_same_fs=(true|false|unavailable)|docker_storage_driver=(overlay2|overlayfs|containerd-snapshotter|other|unavailable)|[a-z_0-9]+=([0-9]+|[0-9]+\.[0-9]+|unavailable))$/;
 
 test("mem-peaks remote script: healthy host prints per-role numbers under fixed role labels and nothing else", () => {
   const { containers, cgroups } = healthyFixture();
@@ -1113,7 +1115,7 @@ test("mem-peaks remote script: healthy host prints per-role numbers under fixed 
   for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
   assert.doesNotMatch(r.out.split("\n").map((l) => l.split("=")[1]).join("\n"), /aicos|docker|scope|cg\/|0{20}|1{20}/);
   // "postgres" must not capture the backup container and vice versa; only the fixed commands ran
-  for (const l of r.log.split("\n").filter(Boolean)) assert.match(l, /^(system df --format \{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}|info --format \{\{\.DockerRootDir\}\}|images -f dangling=true -q|ps -a --format \{\{\.Names\}\}|inspect -f \{\{\.(Id|State\.StartedAt)\}\} aicos-[a-z-]+-1)$/, l);
+  for (const l of r.log.split("\n").filter(Boolean)) assert.match(l, /^(system df --format \{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}|info --format \{\{\.DockerRootDir\}\}|info --format \{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}|images -f dangling=true -q|ps -a --format \{\{\.Names\}\}|inspect -f \{\{\.(Id|State\.StartedAt)\}\} aicos-[a-z-]+-1)$/, l);
 });
 
 test("mem-peaks remote script: old kernel (no memory.peak), missing files, ambiguous or absent containers are not guessed", () => {
@@ -1235,6 +1237,49 @@ test("mem-peaks disk fields: failures and hostile docker output give unavailable
   assert.match(runMem({ containers, cgroups, disk: { rootDev: "12abc", dockerDev: "12abc" } }).out, /^root_and_docker_root_same_fs=unavailable$/m);
 });
 
+// ---- BRA-249: docker storage driver as one fixed word ----
+test("mem-peaks storage driver: one fixed word (overlay2, overlayfs, containerd-snapshotter, other, unavailable); the raw docker text never prints", () => {
+  const { containers, cgroups } = healthyFixture();
+  const run = (driverInfo, driverRc = 0) => runMem({ containers, cgroups, disk: { driverInfo, driverRc } });
+  const drv = (driverInfo, driverRc = 0) => run(driverInfo, driverRc).out.match(/^docker_storage_driver=(.*)$/m)[1];
+  const SNAP = '[["driver-type","io.containerd.snapshotter.v1"]]';
+  assert.equal(drv('overlay2|[["Backing Filesystem","extfs"],["Supports d_type","true"]]\n'), "overlay2");
+  assert.equal(drv("overlayfs|null\n"), "overlayfs");
+  // the containerd image store names its snapshotter in the driver status: the marker wins over the driver name
+  assert.equal(drv(`overlayfs|${SNAP}\n`), "containerd-snapshotter");
+  assert.equal(drv(`overlay2|${SNAP}\n`), "containerd-snapshotter");
+  assert.equal(drv(`stargz|${SNAP}\n`), "containerd-snapshotter");
+  // any other driver name, case or spelling is "other", never echoed
+  for (const d of ["btrfs", "zfs", "fuse-overlayfs", "vfs", "OVERLAY2", "Overlay2", "overlay2 ", " overlay2", "overlay"]) assert.equal(drv(`${d}|[]\n`), "other", d);
+  // unreadable: failure, empty output, no separator
+  assert.equal(drv("", 1), "unavailable");
+  assert.equal(drv("overlay2|[]\n", 1), "unavailable");
+  assert.equal(drv("", 0), "unavailable");
+  assert.equal(drv("overlay2\n"), "unavailable");
+  // hostile text: nothing runs, nothing but the fixed word is printed
+  for (const info of ["overlay2; touch pwned|[]\n", "$(touch x)|[]\n", "`touch x`|[]\n", "overlay2\nbtrfs|[]\n", "registry.example.com/secret/app:tag@sha256:deadbeef|[]\n"]) {
+    const o = run(info);
+    assert.equal(o.touched, false, JSON.stringify(info));
+    assert.match(o.out, /^docker_storage_driver=(other|overlay2|unavailable)$/m, JSON.stringify(info));
+    assert.doesNotMatch(o.out, /touch|pwned|secret|deadbeef|example|btrfs|snapshotter\.v1/, JSON.stringify(info));
+  }
+  // the one new docker call is read-only and has the fixed shape
+  assert.match(run('overlay2|[]\n').log, /^info --format \{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}$/m);
+  // the storage driver does not disturb the other lines
+  const all = run('overlay2|[]\n').out;
+  for (const l of all.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
+  assert.match(all, /^free_docker_root_mb=5000$/m);
+});
+
+test("mem-peaks filter: docker_storage_driver is the last label and only the five fixed words pass", () => {
+  assert.equal(MEM_LABELS.at(-1), "docker_storage_driver");
+  const word = (raw) => runMemFilter(raw).match(/^docker_storage_driver=(.*)$/m)[1];
+  for (const w of ["overlay2", "overlayfs", "containerd-snapshotter", "other", "unavailable"]) assert.equal(word(`docker_storage_driver=${w}\n`), w);
+  for (const bad of ["Overlay2", "overlay2; ls", "overlay2 ", "btrfs", "", "containerd", "containerd-snapshotter\r", "/var/lib/docker"]) assert.equal(word(`docker_storage_driver=${bad}\n`), "unavailable", JSON.stringify(bad));
+  assert.equal(word(""), "unavailable");
+  assert.equal(word("docker_storage_driver=other\ndocker_storage_driver=overlay2\n"), "other"); // first well-formed line wins
+});
+
 // The runner-side filter, exactly as shipped, against hostile raw output.
 function runMemFilter(raw) {
   const m = workflow.match(/( {12}labels="cgroup_mode"[\s\S]*?)\n {12}cat "\$probe_out"/);
@@ -1249,7 +1294,7 @@ function runMemFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const MEM_LABELS = ["cgroup_mode", ...ROLES.flatMap((r) => ["mem_current_mib", "mem_peak_mib", "mem_limit_mib", "oom_kill_count", "swap_current_mib", "started_hours_ago"].map((s) => `${r}_${s}`)), "host_mem_available_mib", "host_swap_used_mib", "host_psi_mem_some_avg60", "host_psi_mem_full_avg60", "host_oom_kill_since_boot", "images_count", "images_total_mb", "dangling_images_count", "build_cache_mb", "root_and_docker_root_same_fs", "free_root_mb", "free_docker_root_mb"];
+const MEM_LABELS = ["cgroup_mode", ...ROLES.flatMap((r) => ["mem_current_mib", "mem_peak_mib", "mem_limit_mib", "oom_kill_count", "swap_current_mib", "started_hours_ago"].map((s) => `${r}_${s}`)), "host_mem_available_mib", "host_swap_used_mib", "host_psi_mem_some_avg60", "host_psi_mem_full_avg60", "host_oom_kill_since_boot", "images_count", "images_total_mb", "dangling_images_count", "build_cache_mb", "root_and_docker_root_same_fs", "free_root_mb", "free_docker_root_mb", "docker_storage_driver"];
 
 test("mem-peaks filter: always the fixed labels in order; unknown or malformed lines become unavailable", () => {
   const { containers, cgroups } = healthyFixture();
