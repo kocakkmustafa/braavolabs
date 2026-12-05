@@ -178,6 +178,12 @@ No dump copy and no other temporary file is written on the host (the dump is str
 output of a `full` run lacks `temp db dropped: yes` (timeout, cancel, exit 124/137/255, no `result:` line), or
 `temp db dropped: no`, or a later run says `temp-db-exists`. Do not start before 30 minutes after the run began.
 
+Before the first command, prove that no drill run is still in progress, because a running drill owns the database
+and the drop would pull it out from under that run: (1) `gh run list --workflow ops-restore-drill.yml --limit 5` shows
+no run in state `in_progress` or `queued`; (2) on the host, `sudo -n docker ps --filter name=drill` lists no drill
+container (a normal drill leaves none after it ends). If either shows a run, stop and wait for it; do not clean up
+under a live run.
+
 Every command names the maintenance database `postgres` with `-d` and empties `PGDATABASE` (the backup container
 has `PGDATABASE=aicos_prod`, so a call without `-d` would hit production). The only write is the `DROP` of the
 constant name; `WITH (FORCE)` ends sessions of that one database only. None of the lines mentions `aicos_prod`
@@ -195,6 +201,10 @@ sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -d postgres -v ON_ERR
 # C proof: must print 0. If not, do NOT retry blindly: report it
 sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'aicos_restore_probe'"
 ```
+
+Sessions still connected at 40 minutes (A2 above 0 that long after the run began, although the in-container
+`timeout` is 1200 s): ENGEL. Do not run B and do not kill anything by hand; report it to the project management
+session with the A1 to A3 output, because something other than the cut-off drill is using that database.
 
 After B: wait for the in-container pipeline to end by itself (never kill it by hand; at most 20 minutes). Then
 read free disk (`df -Pm "$(sudo -n docker info -f '{{.DockerRootDir}}')"`; the drill's own floor is 1024 MB) and
