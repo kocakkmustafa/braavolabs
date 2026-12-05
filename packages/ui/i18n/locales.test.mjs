@@ -183,7 +183,7 @@ test("actual root layout keeps Arabic direction and supplies contact namespaces"
     "../components/OptionalAnalytics": { default: () => null },
     "../components/LanguageSwitcher": { default: () => null },
     "../components/ThemeProvider": { default: () => null }, "../components/ThemeSelector": { default: () => null },
-    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
+    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "../lib/ux-inbox/flag": load("lib/ux-inbox/flag.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
     "../components/Toast": { ToastProvider: props => props.children }, "../lib/surface-domain": { ...load("lib/surface-domain.ts"), surfaceForHost: () => "public" }, "./globals.css": {},
   });
   const tree = await module.default({ children: React.createElement("main", {}, "fixture") }); assert.equal(tree.props.lang, "ar"); assert.equal(tree.props.dir, "rtl");
@@ -203,7 +203,7 @@ test("public locale controls receive their catalogue on each public route withou
     "../components/OptionalAnalytics": { default: () => null },
     "../components/LanguageSwitcher": { default: () => null },
     "../components/ThemeProvider": { default: () => null }, "../components/ThemeSelector": { default: () => null },
-    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
+    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "../lib/ux-inbox/flag": load("lib/ux-inbox/flag.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
       "../components/Toast": { ToastProvider: props => props.children }, "../lib/surface-domain": { ...load("lib/surface-domain.ts"), surfaceForHost: () => "public" }, "./globals.css": {},
     });
     const tree = await module.default({ children: React.createElement("main", {}, "fixture") });
