@@ -6,6 +6,7 @@ import {
   mapIapVerify,
   mapAppleNotify,
   mapGoogleNotify,
+  mapAppleReverify,
   NEW_SALE_IAP_PRODUCT_MAP,
   resolveIapProductPlan,
   resolveStripePricePlan,
@@ -312,5 +313,37 @@ describe("mapAppleNotify / mapGoogleNotify — shared status vocabulary", () => 
     const out = mapGoogleNotify(parsed, receipt({ status: "revoked" }), "INDIVIDUAL");
     expect(out.type).toBe("revoke");
     expect(out.planTier).toBeNull();
+  });
+});
+
+describe("BRA-297a mapAppleReverify", () => {
+  const observedAt = new Date("2026-02-02T00:00:00Z");
+
+  it("stamps the event with the moment BEFORE the Apple read, never with 'now'", () => {
+    expect(mapAppleReverify(receipt(), "INDIVIDUAL", observedAt).sourceTimestamp).toBe(observedAt);
+  });
+
+  it("the event id is content-derived: same answer = same id; any real change = a new id; own prefix and domain", () => {
+    const a = mapAppleReverify(receipt(), "INDIVIDUAL", observedAt);
+    expect(a.sourceEventId).toMatch(/^reverify:[0-9a-f]{64}$/);
+    expect(mapAppleReverify(receipt(), "INDIVIDUAL", new Date()).sourceEventId).toBe(a.sourceEventId);
+    for (const changed of [
+      receipt({ status: "expired" }),
+      receipt({ expiresAt: new Date("2026-03-01T00:00:00Z") }),
+      receipt({ autoRenew: false }),
+    ]) {
+      expect(mapAppleReverify(changed, "INDIVIDUAL", observedAt).sourceEventId).not.toBe(a.sourceEventId);
+    }
+    expect(mapAppleReverify(receipt(), "TEAM", observedAt).sourceEventId).not.toBe(a.sourceEventId);
+    expect(a.sourceEventId).not.toBe(mapIapVerify("apple", receipt(), "INDIVIDUAL").sourceEventId);
+  });
+
+  it("active grants (renewal), grace grants (grace), expired/revoked/paused revoke with no tier", () => {
+    expect(mapAppleReverify(receipt(), "INDIVIDUAL", observedAt)).toMatchObject({ type: "renewal", planTier: "INDIVIDUAL" });
+    expect(mapAppleReverify(receipt({ status: "in_grace_period" }), "INDIVIDUAL", observedAt).type).toBe("grace");
+    for (const status of ["expired", "revoked", "paused"] as const) {
+      const out = mapAppleReverify(receipt({ status }), "INDIVIDUAL", observedAt);
+      expect(out).toMatchObject({ type: "revoke", planTier: null, expiresAt: null, autoRenew: false });
+    }
   });
 });
