@@ -36,6 +36,7 @@ import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
 import { AppleNotificationScopeError } from "./apple-scope";
+import { APPLE_SIGNED_PAYLOAD_MAX_CHARS } from "./limits";
 import { knownGoogleAncestorResolver } from "./google-known-ancestry";
 import { stampStoreEnvironment } from "./store-environment-write";
 import { assertGoogleLineage, persistGoogleLineage, googleLineageStore } from "./google-lineage";
@@ -1307,10 +1308,21 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
   const fingerprint = deliveryFingerprint(rawForDigest);
   let note: AppleNotification;
 
+  // BRA-301: this endpoint is unauthenticated. Nothing that has not passed the Apple signature check may cost
+  // a database row (a stream of distinct garbage bodies would otherwise grow the ledger without bound), so the
+  // checks below answer without writing; only a SIGNED refusal is recorded (see the catch block).
+  if (!signedPayload || typeof signedPayload !== "string") {
+    logger.warn({ provider: "apple", code: "APPLE_SIGNED_PAYLOAD_MISSING" }, "Apple notification rejected before verification");
+    res.status(200).json({ ok: false, reason: "apple_signed_payload_missing" });
+    return;
+  }
+  if (signedPayload.length > APPLE_SIGNED_PAYLOAD_MAX_CHARS) {
+    logger.warn({ provider: "apple", code: "APPLE_PAYLOAD_TOO_LARGE" }, "Apple notification rejected before verification");
+    res.status(413).json({ ok: false, reason: "payload-too-large" });
+    return;
+  }
+
   try {
-    if (!signedPayload || typeof signedPayload !== "string") {
-      throw new IapPoisonDeliveryError("APPLE_SIGNED_PAYLOAD_MISSING");
-    }
     note = await parseAppleNotification(signedPayload);
     if (!note.notificationUUID) {
       throw new IapPoisonDeliveryError("APPLE_NOTIFICATION_ID_MISSING");
@@ -1328,6 +1340,18 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
       : error instanceof AppleNotificationScopeError
         ? error.code
         : "APPLE_JWS_INVALID";
+    // Signed refusals only: the signature verified (Apple really sent it) and we refuse it for good (scope
+    // refusal, signed payload without the transaction, missing notification id). Everything else failed or
+    // never reached the signature proof (invalid/forged JWS, unexpected error): answered, logged, NOT stored.
+    const signedRefusal =
+      error instanceof AppleNotificationScopeError ||
+      error instanceof IapPoisonDeliveryError ||
+      (error instanceof AppError && error.statusCode === 400);
+    if (!signedRefusal) {
+      logger.warn({ provider: "apple", code }, "Apple notification rejected (unsigned): no ledger row");
+      res.status(200).json({ ok: false, reason: code.toLowerCase() });
+      return;
+    }
     const result = await processIapDelivery(
       { provider: "apple", deliveryId: `poison:${fingerprint}`, fingerprint },
       async () => {
