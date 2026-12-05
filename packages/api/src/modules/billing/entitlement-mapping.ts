@@ -404,28 +404,39 @@ export function mapAppleNotify(
  *
  * Event id is content-derived (`reverify:` prefix, own domain) like `verify:`: a repeated sweep over an
  * unchanged answer dedupes on @@unique(source, sourceEventId); any real change is a new event.
+ *
+ * BRA-297b (b): content alone repeats when autoRenew goes off → on → off inside one period (same status, same end,
+ * same plan): the third event would get the first one's id and be dropped by the unique key. `supersedes` is the
+ * `sourceEventId` of the stream's latest ledger event at the moment of writing; it is mixed into the digest (own domain
+ * `v2`) so the third event differs from the first, yet a re-delivery of the same change — which sees the same latest
+ * event — still derives the same id. WITHOUT `supersedes` the id is byte-identical to every id made before this change.
  */
 export function mapAppleReverify(
   verified: VerifiedReceipt,
   planTier: PlanTier,
   observedAt: Date,
+  supersedes?: string,
 ): EntitlementEventInput {
   const type = mobileStatusToEventType(verified.status);
   const granting = type === "renewal" || type === "grace";
   const canonicalPlan = normalizePlanForEntitlement(planTier);
   const streamId = iapLedgerStreamId("apple", verified.originalTransactionId);
+  const content = [
+    "apple",
+    streamId,
+    verified.status,
+    String(verified.expiresAt.getTime()),
+    canonicalPlan,
+    String(verified.autoRenew),
+  ];
   return {
     source: "apple",
     streamId,
-    sourceEventId: `reverify:${domainDigest(
-      "braavo:iap:reverify-event:v1",
-      "apple",
-      streamId,
-      verified.status,
-      String(verified.expiresAt.getTime()),
-      canonicalPlan,
-      String(verified.autoRenew),
-    )}`,
+    sourceEventId: `reverify:${
+      supersedes === undefined
+        ? domainDigest("braavo:iap:reverify-event:v1", ...content)
+        : domainDigest("braavo:iap:reverify-event:v2", ...content, supersedes)
+    }`,
     sourceTimestamp: observedAt,
     type,
     planTier: granting ? canonicalPlan : null,
