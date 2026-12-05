@@ -800,7 +800,7 @@ export async function executeStep(
         // Cost burned before the interrupt travels in the checkpoint
         // (costSoFarUsd) — the takeover leg accounts for it (T6). A re-parked (resumed) step reports this leg like an approval
         // pause does: the runner adds it now and seeds the row's total on the next pass.
-        costUsd: repark ? safeCost(err.costSoFarUsd) : 0,
+        costUsd: repark ? safeCost(err.costSoFarUsd) + carriedCostUsd : 0,
         toolCallIds: [],
       };
     }
