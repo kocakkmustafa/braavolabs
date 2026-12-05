@@ -270,6 +270,46 @@ describe("BRA-297b K1/K2 — recovery group d_recovery", () => {
     expect(logged).not.toMatch(/"recovered"/);
   });
 
+  it("R1: production row + Apple 'active' answered from another environment (other, sandbox) → recovery_held, no ledger event, row as is", async () => {
+    for (const env of ["other", "sandbox"]) {
+      vi.clearAllMocks();
+      only(REC, [closedRow({ storeEnvironment: "production" })]);
+      verifyMock.mockResolvedValueOnce(renewed({ storeEnvironment: env }));
+      const r = await run();
+      expect(r.recoveryHeld, env).toBe(1);
+      expect(r.recovered, env).toBe(0);
+      nothingWritten();
+    }
+  });
+
+  it("R2: NULL-environment row + Apple 'active' whose environment is not production (other, sandbox, test, unrecognised, missing) → recovery_held, row as is", async () => {
+    for (const env of ["other", "sandbox", "test", "Xcode-unknown", undefined]) {
+      vi.clearAllMocks();
+      only(REC, [closedRow({ storeEnvironment: null })]);
+      verifyMock.mockResolvedValueOnce(renewed({ storeEnvironment: env }));
+      const r = await run();
+      expect(r.recoveryHeld, String(env)).toBe(1);
+      expect(r.recovered, String(env)).toBe(0);
+      nothingWritten();
+    }
+  });
+
+  it("R2: NULL-environment row + Apple 'active' from production is recovered as before", async () => {
+    only(REC, [closedRow({ storeEnvironment: null })]);
+    verifyMock.mockResolvedValueOnce(renewed({ storeEnvironment: "production" }));
+    const r = await run();
+    expect(r.recovered).toBe(1);
+    expect(ledgerMock.recordEntitlementEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("R2: the stricter rule is recovery-only: an open row of unknown environment answered 'active' without environment still updates", async () => {
+    prismaMock.mobileSubscription.findMany.mockResolvedValueOnce([row({ storeEnvironment: null, expiresAt: new Date(NOW - H) })]);
+    prismaMock.mobileSubscription.findFirst.mockImplementation(async () => row({ storeEnvironment: null, expiresAt: new Date(NOW - H) }));
+    verifyMock.mockResolvedValueOnce(renewed({ storeEnvironment: undefined }));
+    const r = await run();
+    expect(r.updated).toBe(1);
+  });
+
   it("K4: the log carries buckets and fixed labels only (no id, tenant, e-mail, receipt, token)", async () => {
     only(
       REC,
@@ -336,7 +376,7 @@ describe("BRA-297b K3 — reverify event id", () => {
       verifyMock.mockResolvedValueOnce(apple({ expiresAt: END, autoRenew: false }));
       return sweepIapReverify({ now: NOW, verify: verifyMock, claim: async () => true, pause: async () => undefined });
     };
-    const offState = { id: "evt-off", sourceEventId: "x", type: "renewal", planTier: "CREATOR", expiresAt: END, autoRenew: false };
+    const offState = { id: "evt-off", sourceEventId: "x", type: "renewal", planTier: "CREATOR", expiresAt: END, autoRenew: false, sourceTimestamp: new Date(1) };
     const onState = { ...offState, id: "evt-on", sourceEventId: "reverify:ON-EVENT", autoRenew: true };
     const plainId = () => mapAppleReverify(apple({ expiresAt: END, autoRenew: false }), "CREATOR", new Date()).sourceEventId;
 
@@ -385,6 +425,51 @@ describe("BRA-297b K3 — reverify event id", () => {
       await go();
       expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
       expect(ledgerMock.reprojectEntitlement).toHaveBeenCalledTimes(1);
+    });
+
+    it("R3: latest event of the same type, end and autoRenew but another plan string → NO new event (plan is not compared)", async () => {
+      prismaMock.entitlementEvent.findFirst
+        .mockResolvedValueOnce({ id: "evt-off" })
+        .mockResolvedValueOnce({ ...offState, id: "evt-verify", sourceEventId: "verify:abc", planTier: "INDIVIDUAL" });
+      await go();
+      expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
+      expect(ledgerMock.reprojectEntitlement).toHaveBeenCalledWith("tenant-1");
+    });
+
+    it("R4: the event to supersede was written DURING the Apple read (its sourceTimestamp is later than ours) → no new event, reprojection only", async () => {
+      prismaMock.entitlementEvent.findFirst
+        .mockResolvedValueOnce({ id: "evt-off" })
+        .mockResolvedValueOnce({ ...onState, sourceTimestamp: new Date(Date.now() + 60_000) });
+      await go();
+      expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
+      expect(ledgerMock.reprojectEntitlement).toHaveBeenCalledWith("tenant-1");
+    });
+
+    it("R4: an equal sourceTimestamp is treated the same (not older → not superseded)", async () => {
+      const fixed = new Date(Date.now() + 5_000);
+      prismaMock.entitlementEvent.findFirst
+        .mockResolvedValueOnce({ id: "evt-off" })
+        .mockResolvedValueOnce({ ...onState, sourceTimestamp: fixed });
+      vi.useFakeTimers({ toFake: ["Date"], now: fixed });
+      try {
+        await go();
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
+    });
+
+    it("R5: the row mirror's compare-and-set also carries autoRenew: a flip between our read and write is not overwritten (skippedChanged)", async () => {
+      prismaMock.entitlementEvent.findFirst.mockResolvedValue(null);
+      // the database row's autoRenew is already false (flipped after our fresh read): a CAS that ignores autoRenew would still match
+      prismaMock.mobileSubscription.updateMany.mockImplementation(async (a: { where: { autoRenew?: boolean } }) => ({
+        count: a.where.autoRenew === undefined || a.where.autoRenew === false ? 1 : 0,
+      }));
+      const r = await go(); // listed/fresh state: autoRenew true; Apple says false
+      expect(r.skippedChanged).toBe(1);
+      expect(r.updated).toBe(0);
+      const where = (prismaMock.mobileSubscription.updateMany.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+      expect(where).toMatchObject({ autoRenew: true });
     });
 
     it("no plain id in the ledger: the event keeps the old (plain) id and no extra lookup happens", async () => {
