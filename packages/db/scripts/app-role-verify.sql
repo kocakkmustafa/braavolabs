@@ -4,7 +4,7 @@
 --
 --   psql "<connection>" -X -At -f packages/db/scripts/app-role-verify.sql
 --
--- Expected values before and after the switch are in docs/app-role-cutover.md §7.
+-- Expected values before and after the switch are in packages/db/docs/app-role-cutover.md §7.
 -- Every privilege test is behind a role-exists guard, so the script also runs (and reports
 -- app_role_exists=false) on a database where the role has not been created yet.
 --

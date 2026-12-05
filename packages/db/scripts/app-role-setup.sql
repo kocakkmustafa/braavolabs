@@ -2,7 +2,7 @@
 --
 -- Run ONLY as the schema owner (the role that runs `prisma migrate deploy`, `aicos` in
 -- production), never as the runtime role. It carries NO secret: the role is left NOLOGIN.
--- The login password is set out of band by the founder (see docs/app-role-cutover.md):
+-- The login password is set out of band by the founder (see packages/db/docs/app-role-cutover.md):
 --
 --   psql "<owner connection>" -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql
 --   \password aicos_app            -- interactive prompt; never a shell argument, log or file
