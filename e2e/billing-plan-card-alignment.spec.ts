@@ -40,11 +40,19 @@ async function stub(page: Page, state: "individual" | "none") {
   });
 }
 
+/** The page staggers its blocks in (transform animation): measure only after every finite animation has ended. */
+async function settle(page: Page) {
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+    .map((a) => a.finished.catch(() => undefined))));
+}
+
 async function bottoms(page: Page) {
   const plan = page.getByTestId("plan-summary-card");
   const manage = page.getByTestId("manage-subscription-card");
   await expect(plan).toBeVisible();
   await expect(manage).toBeVisible();
+  await settle(page);
   const [p, m] = await Promise.all([plan.boundingBox(), manage.boundingBox()]);
   if (!p || !m) throw new Error("card has no box");
   return { planBottom: p.y + p.height, manageBottom: m.y + m.height, planTop: p.y, manageTop: m.y };
@@ -63,6 +71,7 @@ test("no subscription: plan card + Subscribe-in-the-app box share the left colum
   await stub(page, "none");
   await page.goto(`${UI}/billing`);
   const b = await bottoms(page);
+  await settle(page);
   const box = await page.getByTestId("app-subscribe-box").boundingBox();
   if (!box) throw new Error("subscribe box missing");
   expect(box.y, "the subscribe box sits below the plan card").toBeGreaterThanOrEqual(b.planBottom - 1);
