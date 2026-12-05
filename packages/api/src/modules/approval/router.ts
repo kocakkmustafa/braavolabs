@@ -324,7 +324,17 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             assertTransitioned(o, { status: 409, message: "Run cannot be failed from its current state" });
           }
         }
-        // APPROVED: leave the run as-is; the post-tx claim block drives it.
+        // APPROVED: leave the run as-is; the post-tx claim block drives it. A stopped (CANCELLED) run is never taken over:
+        // the claim above rolls back with this error and the proposal stays PENDING until it expires (BRA-227 PR-1b(b), DÜŞÜK-1).
+        if (decision === "APPROVED") {
+          const cur = (await tx.run.findFirst({
+            where: { id: approval.runId, pipeline: { company: { tenantId } } },
+            select: { status: true },
+          })) as { status: string } | null;
+          if (cur?.status === "CANCELLED") {
+            throw new AppError(409, "Run was stopped; the takeover was not started");
+          }
+        }
       } else if (decision === "APPROVED") {
         ({ enqueue, from } = await driveApprovedRun(tx, approval.id, approval.runId, tenantId));
       } else if (approval.type === "SANDBOX_ESCAPE") {
@@ -380,7 +390,19 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     });
 
     if (!result.won) {
-      throw new AppError(409, "Approval was just decided by another admin");
+      // Lost the claim. A human admin who decided leaves decided_by set; /stop and the expiry cron close an approval with
+      // decided_by NULL (it is a FK to users), so those must not be reported as "another admin" (BRA-227 PR-1b(b), -5).
+      let closedBySystem = false;
+      try {
+        const now = await prisma.approval.findFirst({
+          where: { id: approval.id, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
+          select: { decidedBy: true },
+        });
+        closedBySystem = !!now && now.decidedBy === null;
+      } catch { /* the text is cosmetic: keep the status code and the old wording */ }
+      throw new AppError(409, closedBySystem
+        ? "Approval was closed by the system (the run was stopped or the approval expired)"
+        : "Approval was just decided by another admin");
     }
 
     // EXTERNAL_CONTROL: the approved decision is a control command on a
@@ -433,7 +455,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // claimable. Best-effort — the run FAILED state is the source of truth.
         if (handoffId) {
           await prisma.handoffLedger
-            .updateMany({ where: { id: handoffId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } })
+            .updateMany({ where: { id: handoffId, status: "OPEN", tenantId: req.auth!.tenantId, runId: approval.runId }, data: { status: "CANCELLED", completedAt: new Date() } })
             .catch((err) =>
               logger.warn({ handoffId, err }, "HANDOFF reject: ledger cancel failed (non-fatal)"),
             );
@@ -515,7 +537,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // Note the failure on the approval for the operator.
         const prevMeta = { ...meta };
         await prisma.approval
-          .update({ where: { id: approval.id }, data: { metadata: { ...prevMeta, claimError: reason } as any } })
+          .update({ where: { id: approval.id, run: { pipeline: { company: { tenantId } } } }, data: { metadata: { ...prevMeta, claimError: reason } as any } })
           .catch(() => { /* audit best-effort */ });
         return res.json({ success: true, decision, claimFailed: true, error: reason });
       }
