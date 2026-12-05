@@ -657,7 +657,7 @@
       "noSubscription": "未订阅",
       "unlimited": "无限制",
       "active": "活跃",
-      "renews": "续订日期",
+      "renews": "续订日期：",
       "ends": "将结束：",
       "ended": "已结束：",
       "viaSource": "· 通过 {source}",

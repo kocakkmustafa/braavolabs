@@ -81,8 +81,11 @@ export function subscriptionLine(input: {
   const end = timeOf(entitlement.expiresAt);
   if (end === null || end <= now) return null;
   const source = knownSource(entitlement.provider);
+  // K3: a Stripe record exists next to a grant whose source we cannot name: it is unclear which one grants, so say nothing.
+  if (source === null && stripe) return null;
   // K2: a past-due (grace) Stripe subscription: when it will renew is uncertain, so the date line stays hidden.
-  if (source === "stripe" && stripe?.status === "past_due") return null;
+  // Likewise a Stripe grant whose own record already reads cancelled/ended (the ledger may lag): never "Renews".
+  if (source === "stripe" && stripe && (stripe.status === "past_due" || STRIPE_ENDED.has(stripe.status))) return null;
   // A live Stripe record that says "cancel at period end" wins over a ledger flag that may lag: never "Renews" for a cancelled one.
   if (entitlement.autoRenew === true) {
     const cancelled = source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status) && stripe.cancelAtPeriodEnd;

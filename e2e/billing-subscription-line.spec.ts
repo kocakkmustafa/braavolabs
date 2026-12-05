@@ -92,7 +92,11 @@ async function expectWhole(page: Page, locator: ReturnType<Page["locator"]>, lab
 
 /** The date-bearing line of the plan card on /billing, or null when there is none. */
 async function billingLine(page: Page): Promise<string | null> {
+  // all three reads must have answered (ok or failed) before any negative claim is read off the page
+  const reads = ["/billing/usage", "/billing/subscription", "/billing/iap/entitlement"].map((p) => page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(p)));
   await page.goto(`${UI}/billing`);
+  await Promise.all(reads);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const card = page.getByTestId("plan-summary-card");
   await expect(card).toBeVisible();
   // the card renders "—" before the data arrives: a negative assertion must not pass on that placeholder

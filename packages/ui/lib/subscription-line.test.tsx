@@ -71,6 +71,20 @@ describe("subscriptionLine (BRA-274)", () => {
     // a healthy Stripe record next to it is unaffected
     expect(line({ stripe: stripe(), entitlement: ent({ autoRenew: true }) })).toEqual({ kind: "renews", date: FUTURE, source: "stripe" });
   });
+  it("K2/K3 (review): past-due Stripe record and the ledger source is unknown: still no Renews", () => {
+    expect(line({ stripe: stripe({ status: "past_due" }), entitlement: ent({ provider: null, autoRenew: true }) })).toBeNull();
+    expect(line({ stripe: stripe({ status: "past_due" }), entitlement: ent({ provider: "revenuecat", autoRenew: true }) })).toBeNull();
+  });
+  it("K3 (review): a Stripe record exists and the ledger source is unknown: neither source nor date", () => {
+    expect(line({ stripe: stripe(), entitlement: ent({ provider: "revenuecat", autoRenew: true }) })).toBeNull();
+    // without any Stripe record an unknown source still yields the ledger's own date (no source part)
+    expect(line({ stripe: null, entitlement: ent({ provider: "revenuecat", autoRenew: true }) })).toEqual({ kind: "renews", date: FUTURE, source: null });
+  });
+  it("(review) ledger says Stripe grants and auto-renews but the Stripe record is already cancelled/ended: never Renews", () => {
+    for (const status of ["canceled", "unpaid", "incomplete_expired"]) {
+      expect(line({ stripe: stripe({ status }), entitlement: ent({ provider: "stripe", autoRenew: true }) }), status).toBeNull();
+    }
+  });
   it("K3a: store and Stripe records both exist: the line shows the source the ledger says GRANTS access", () => {
     expect(line({ stripe: stripe(), entitlement: ent({ provider: "apple", autoRenew: true }) })).toEqual({ kind: "renews", date: FUTURE, source: "apple" });
     // the Stripe cancel flag is not applied to a store-granted entitlement
