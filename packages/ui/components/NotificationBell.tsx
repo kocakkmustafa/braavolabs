@@ -51,11 +51,13 @@ export function UnifiedBellView({ state, t, locale, open, panelId, titleId, onTo
   const summary = state.status === "ready" ? state.summary : state.status === "error" ? state.last : null;
   const badge = summary ? badgeText(waitingTotal(summary), locale, formatNumber) : null;
   const heading = title ?? t("app.notifications.title");
+  // Rozet görsel olarak gizli (aria-hidden): sayı düğmenin erişilebilir adında söylenir (kenar çubuğu girdisiyle aynı biçim).
+  const buttonLabel = summary && waitingTotal(summary) > 0 ? `${heading}, ${t("app.inbox.waitingTitle")}: ${formatNumber(waitingTotal(summary), locale)}` : heading;
   const row: React.CSSProperties = { display: "block", padding: "12px 16px", borderTop: "1px solid var(--color-outline-variant)", color: "var(--color-on-surface)", textDecoration: "none", fontSize: 13, fontWeight: 600, overflowWrap: "anywhere" };
   return (
     <>
       <button ref={buttonRef} type="button" onClick={onToggle}
-        aria-label={heading} aria-expanded={open} aria-controls={open ? panelId : undefined}
+        aria-label={buttonLabel} aria-expanded={open} aria-controls={open ? panelId : undefined}
         style={{ width: 44, height: 44, borderRadius: 10, background: "var(--color-surface)", border: "1px solid var(--color-outline)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--color-on-surface)", position: "relative" }}>
         <span aria-hidden="true" className="material-symbols-outlined" style={{ fontSize: 18 }}>notifications</span>
         {badge && <span aria-hidden="true" className="bv-pill bv-pill-red" style={{ position: "absolute", top: -5, insetInlineEnd: -5, fontSize: 10 }}>{badge}</span>}

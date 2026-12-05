@@ -70,10 +70,12 @@ export function documentVisibility(): Visibility {
  * Durum `onState(prev => next)` ile verilir (React `setState` ile doğrudan uyumlu).
  */
 export function startWaitingPoll(deps: {
-  fetchCounts: () => Promise<unknown>;
+  fetchCounts: (signal: AbortSignal) => Promise<unknown>;
   onState: (update: (prev: WaitingState) => WaitingState) => void;
   intervalMs: number;
   minGapMs?: number;
+  /** Tek isteğin üst süresi; aşılırsa istek iptal edilir ve durum "hata" olur ("yükleniyor"da takılma yok). */
+  timeoutMs?: number;
   visibility?: Visibility;
   now?: () => number;
 }): WaitingPoll {
@@ -83,20 +85,29 @@ export function startWaitingPoll(deps: {
   let seq = 0;
   let stopped = false;
   let lastAt = Number.NEGATIVE_INFINITY;
+  const inflight = new Map<AbortController, ReturnType<typeof setTimeout> | null>();
   const request = () => {
     if (stopped) return;
     lastAt = now();
     const mine = ++seq;
-    deps.fetchCounts().then(
+    const controller = new AbortController();
+    const fail = () => {
+      if (stopped || mine !== seq) return;
+      deps.onState((prev) => nextWaitingState(prev, { ok: false }));
+    };
+    const timer = deps.timeoutMs && deps.timeoutMs > 0
+      ? setTimeout(() => { controller.abort(); fail(); }, deps.timeoutMs)
+      : null;
+    inflight.set(controller, timer);
+    const settle = () => { if (timer) clearTimeout(timer); inflight.delete(controller); };
+    deps.fetchCounts(controller.signal).then(
       (raw) => {
+        settle();
         if (stopped || mine !== seq) return;
         const summary = parseWaitingCount(raw);
         deps.onState((prev) => nextWaitingState(prev, summary ? { ok: true, summary } : { ok: false }));
       },
-      () => {
-        if (stopped || mine !== seq) return;
-        deps.onState((prev) => nextWaitingState(prev, { ok: false }));
-      },
+      () => { settle(); fail(); },
     );
   };
   const guarded = () => {
@@ -107,5 +118,23 @@ export function startWaitingPoll(deps: {
   request();
   const timer = setInterval(guarded, deps.intervalMs);
   const unsubscribe = visibility ? visibility.subscribe(guarded) : () => {};
-  return { refresh: request, stop: () => { stopped = true; seq++; clearInterval(timer); unsubscribe(); } };
+  return { refresh: request, stop: () => { stopped = true; seq++; clearInterval(timer); unsubscribe(); for (const [c, t] of inflight) { if (t) clearTimeout(t); c.abort(); } inflight.clear(); } };
+}
+
+/**
+ * Oturum için yoklamayı başlatan TEK karar noktası (sağlayıcı bunu çağırır). Bayrak KAPALI ya da oturum yokken `null`:
+ * hiç istek atılmaz, zamanlayıcı/dinleyici kurulmaz (uç sunucuda bayrakla kapalı değildir; kilit davranış testindedir).
+ */
+export function startForSession(deps: {
+  enabled: boolean; token: string | null;
+  fetchCounts: (token: string, signal: AbortSignal) => Promise<unknown>;
+  onState: (update: (prev: WaitingState) => WaitingState) => void;
+  intervalMs: number; minGapMs: number; timeoutMs: number; visibility?: Visibility; now?: () => number;
+}): WaitingPoll | null {
+  if (!shouldPoll(deps.enabled, deps.token)) return null;
+  const token = deps.token as string;
+  return startWaitingPoll({
+    fetchCounts: (signal) => deps.fetchCounts(token, signal), onState: deps.onState,
+    intervalMs: deps.intervalMs, minGapMs: deps.minGapMs, timeoutMs: deps.timeoutMs, visibility: deps.visibility, now: deps.now,
+  });
 }

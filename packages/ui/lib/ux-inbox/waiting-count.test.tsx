@@ -7,7 +7,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../api", () => ({ api: { listApprovals: vi.fn(), inboxRuns: vi.fn(), waitingCount: vi.fn() } }));
 
-import { badgeText, nextWaitingState, parseWaitingCount, shouldPoll, startWaitingPoll, type WaitingState } from "./waiting-count";
+import { badgeText, nextWaitingState, parseWaitingCount, shouldPoll, startForSession, startWaitingPoll, type WaitingState } from "./waiting-count";
+import WaitingCountProvider from "../../components/inbox/WaitingCountProvider";
 import { UnifiedBellView } from "../../components/NotificationBell";
 import { navItemsFor } from "../../components/Sidebar";
 import type { T } from "../../components/inbox/InboxParts";
@@ -157,10 +158,60 @@ describe("startWaitingPoll", () => {
     expect(vis.listeners.size).toBe(0);
   });
 
-  it("sağlayıcı: bayrak KAPALI ya da oturum yok → yoklama kararı 'hayır' (hiç istek yok)", () => {
-    expect(shouldPoll(false, "token")).toBe(false);
-    expect(shouldPoll(true, null)).toBe(false);
-    expect(shouldPoll(true, "token")).toBe(true);
+  it("sağlayıcı kararı: bayrak KAPALI ya da oturum yok → hiç istek, zamanlayıcı ve dinleyici yok (davranış)", async () => {
+    const vis = visibility(true);
+    const fetchCounts = vi.fn().mockResolvedValue(ok);
+    const base = { fetchCounts, onState: sink().onState, intervalMs: 30_000, minGapMs: 10_000, timeoutMs: 15_000, visibility: vis.api };
+    expect(startForSession({ ...base, enabled: false, token: "tok" })).toBeNull();
+    expect(startForSession({ ...base, enabled: true, token: null })).toBeNull();
+    expect(startForSession({ ...base, enabled: false, token: null })).toBeNull();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    vis.set(false); vis.set(true);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(fetchCounts).not.toHaveBeenCalled();
+    expect(vis.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    // karşılaştırma: AÇIK + oturum varken aynı girdiyle istek atılır
+    const on = startForSession({ ...base, enabled: true, token: "tok" });
+    await flush();
+    expect(fetchCounts).toHaveBeenCalledTimes(1);
+    expect(fetchCounts.mock.calls[0][0]).toBe("tok");
+    on!.stop();
+  });
+
+  it("sağlayıcı bayrak KAPALIyken aynı DOM'u üretir (sarmalayıcı işaretleme eklemez) ve api'ye dokunmaz", async () => {
+    const { api } = await import("../api");
+    const child = <main id="x"><b>içerik</b></main>;
+    expect(renderToStaticMarkup(<WaitingCountProvider enabled={false}>{child}</WaitingCountProvider>)).toBe(renderToStaticMarkup(child));
+    expect(api.waitingCount).not.toHaveBeenCalled();
+  });
+
+  it("yanıt gecikirse (timeout) 'yükleniyor'da takılmaz: hata olur, istek iptal edilir; sonraki tik toparlar", async () => {
+    const signals: AbortSignal[] = [];
+    let n = 0;
+    const fetchCounts = vi.fn((signal: AbortSignal) => {
+      signals.push(signal);
+      return ++n === 1 ? new Promise<unknown>(() => {}) : Promise.resolve(ok); // ilk istek asla dönmez
+    });
+    const { states, onState } = sink();
+    const poll = startWaitingPoll({ fetchCounts, onState, intervalMs: 30_000, timeoutMs: 15_000 });
+    await flush();
+    expect(states).toEqual([]); // hâlâ yükleniyor
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(states.at(-1)).toEqual({ status: "error", last: null });
+    expect(signals[0].aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(15_000); // 30. sn: yeni istek
+    expect(states.at(-1)).toEqual({ status: "ready", summary: { approvals: 3, stuck: 2 } });
+    poll.stop();
+  });
+
+  it("stop() uçuştaki isteği iptal eder ve zaman aşımı zamanlayıcısını bırakır", async () => {
+    let signal!: AbortSignal;
+    const poll = startWaitingPoll({ fetchCounts: (s) => { signal = s; return new Promise<unknown>(() => {}); }, onState: sink().onState, intervalMs: 30_000, timeoutMs: 15_000 });
+    await flush();
+    poll.stop();
+    expect(signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("refresh() elle yeniler (Try again)", async () => {
@@ -182,6 +233,11 @@ describe("zil (bayrak AÇIK): sunucu sayısı, doğru etiket, /inbox bağlantıl
     expect(view({ status: "ready", summary: { approvals: 3, stuck: 2 } }, false)).toContain(">5<");
     expect(view({ status: "ready", summary: { approvals: 8, stuck: 5 } }, false)).toContain("9+");
     expect(view({ status: "ready", summary: { approvals: 0, stuck: 0 } }, false)).not.toContain("bv-pill");
+  });
+  it("rozet görsel olarak gizli: sayı düğmenin erişilebilir adında söylenir (ekran okuyucu)", () => {
+    expect(view({ status: "ready", summary: { approvals: 3, stuck: 2 } }, false)).toContain('aria-label="app.notifications.title, app.inbox.waitingTitle: 5"');
+    expect(view({ status: "ready", summary: { approvals: 0, stuck: 0 } }, false)).toContain('aria-label="app.notifications.title"');
+    expect(view({ status: "error", last: { approvals: 1, stuck: 0 } }, false)).toContain('aria-label="app.notifications.title, app.inbox.waitingTitle: 1"');
   });
   it("panel: iki satır, ilgili sekmeye bağlantı; 'harcama' etiketi ve /approvals yok", () => {
     const html = view({ status: "ready", summary: { approvals: 3, stuck: 2 } });
@@ -223,12 +279,8 @@ describe("kablolama (bayrak KAPALI = bu biletten önceki hâl)", () => {
     expect(src).toContain("<Sidebar unifiedInbox={uxInbox} />");
     expect(src).toContain("<Sidebar drawer unifiedInbox={uxInbox} />");
   });
-  it("zil: bayrak yoksa eski zil; sağlayıcı kapalıyken yoklama başlamaz", () => {
+  it("zil: bayrak yoksa eski zil; yoklamayı yalnız sağlayıcı başlatır", () => {
     expect(read("components/NotificationBell.tsx")).toContain("unified ? <UnifiedNotificationBell /> : <LegacyNotificationBell />");
-    const provider = read("components/inbox/WaitingCountProvider.tsx");
-    expect(provider).toContain("if (!shouldPoll(enabled, token)) return;");
-    expect(provider).toContain("visibility: documentVisibility()");
-    expect(provider).toMatch(/minGapMs: MIN_GAP_MS/);
     // yoklama başlatan TEK yer sağlayıcıdır (zil, kenar çubuğu ve şerit sayıyı bağlamdan okur, kendi isteğini atmaz)
     for (const file of ["components/NotificationBell.tsx", "components/Sidebar.tsx", "components/inbox/WaitingStrip.tsx"]) {
       expect(read(file), file).not.toContain("api.waitingCount");
