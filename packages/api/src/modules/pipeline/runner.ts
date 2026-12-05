@@ -143,6 +143,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
 
   // BRA-P0-02c-4 crash recovery (flag on only): BullMQ re-delivered this job
   // (retry/stall) while the run is RUNNING/RESUMING → consume one retry or fail.
+  // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
+  // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
+  const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
   const redelivered =
     (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
   if (redelivered) {
@@ -170,7 +173,10 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       runFailedCounter.add(1, { runId });
       return;
     }
-    if (rec.action === "resumed") logger.info({ runId, retryCount: rec.retryCount }, "Crash recovery: resuming from persisted steps");
+    if (rec.action === "resumed") {
+      stepDelivery.recoveryGeneration = rec.retryCount;
+      logger.info({ runId, retryCount: rec.retryCount }, "Crash recovery: resuming from persisted steps");
+    }
   }
 
   // Update status to RUNNING (RESUMING→RUNNING is advanced here too, ADR-0001 (e))
@@ -424,7 +430,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
           // Resume: a step already COMPLETED before the pause is restored, not re-run.
           return prior
             ? Promise.resolve(restoredResult(stepDef, prior))
-            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory);
+            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, stepDelivery);
         }),
       );
 
@@ -539,7 +545,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       const priorSeq = priorByIndex.get(globalStepIndex);
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
-        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory);
+        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, stepDelivery);
       globalStepIndex += 1;
       totalCost += result.costUsd;
 

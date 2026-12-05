@@ -28,6 +28,7 @@ import {
   PARK_WAIT,
   readApprovalPauseMarker,
   readCheckpointMessages,
+  readResumeClaim,
   safeCost,
   toolNameOfApproval,
   type PausedApprovalView,
@@ -133,8 +134,21 @@ type PausedStepClaim =
       priorCostUsd: number;
     };
 
-async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string): Promise<PausedStepClaim> {
+/**
+ * `delivery` (BRA-227 PR-2b-2, O2): who is claiming. `workerId` (job id + attempt) is stamped on the claim; `crashRecovered` says
+ * crash recovery (recoverCrashedRun 'resumed' = the single CAS winner, `recoveryGeneration` = its retryCount) authorised THIS
+ * delivery, so a FRESH claim of an EARLIER generation belongs to a worker that died after claiming: it is taken over (CAS on
+ * started_at) instead of standing down.
+ */
+export interface StepDelivery {
+  workerId?: string;
+  /** run.retryCount returned by recoverCrashedRun('resumed'); undefined = this delivery was NOT crash-recovered. */
+  recoveryGeneration?: number;
+}
+
+async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string, delivery: StepDelivery = {}): Promise<PausedStepClaim> {
   const tenantScope = { run: { pipeline: { company: { tenantId } } } };
+  let takenOver: { approvalIds: string[] } | null = null;
   // An approval can be decided before the ORIGINAL worker parked its row (another tool of the same turn still running): the
   // row is then RUNNING without a marker. Wait (bounded) for the park instead of starting a second execution next to it.
   const deadline = Date.now() + PARK_WAIT.maxMs;
@@ -146,7 +160,22 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
       select: { id: true, status: true, output: true, transcript: true, costUsd: true, startedAt: true, createdAt: true },
     });
     // another worker already claimed the paused row and is resuming it right now: stand down (at most one resumption)
-    if (candidates.some((c) => c.status === "RUNNING" && isFreshResumeClaim(c.output))) return { kind: "lost" };
+    const live = candidates.find((c) => c.status === "RUNNING" && isFreshResumeClaim(c.output));
+    if (live) {
+      const claim = readResumeClaim(live.output);
+      // stand down unless crash recovery authorised THIS delivery AND the claim is from an EARLIER generation (a dead worker's):
+      // an ordinary duplicate job, an old-format claim (no approvals to resume from), our own or a same-generation live claim
+      if (delivery.recoveryGeneration === undefined || !claim?.approvalIds || claim.gen >= delivery.recoveryGeneration) return { kind: "lost" };
+      const won = await prisma.runStep.updateMany({
+        where: { id: live.id, status: "RUNNING", startedAt: live.startedAt, ...tenantScope },
+        data: { startedAt: new Date(), output: buildResumeClaimMarker(new Date(), delivery.workerId, claim.approvalIds, delivery.recoveryGeneration) as unknown as Prisma.InputJsonValue },
+      });
+      if (won.count !== 1) return { kind: "lost" };
+      logger.warn({ runId, stepIndex, runStepId: live.id, deadClaim: claim.by ?? null, by: delivery.workerId }, "Crash-recovered delivery took over the paused row of a worker that died after claiming it");
+      row = live;
+      takenOver = { approvalIds: claim.approvalIds };
+      break;
+    }
     row = candidates.find((c) => c.status === "PENDING" && readApprovalPauseMarker(c.output));
     if (row) break;
     const since = Date.now() - PARK_WAIT.runningWindowMs;
@@ -154,11 +183,12 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     if (!racing || Date.now() >= deadline) return { kind: "none" };
     await new Promise((resolve) => setTimeout(resolve, PARK_WAIT.pollMs));
   }
-  const marker = readApprovalPauseMarker(row.output)!;
+  // a taken-over row is RUNNING and its output is the dead worker's claim (it carries the approval ids)
+  const marker = takenOver ?? readApprovalPauseMarker(row.output)!;
   const messages = readCheckpointMessages(row.transcript);
   if (!messages) {
     await prisma.runStep.updateMany({
-      where: { id: row.id, status: "PENDING", ...tenantScope },
+      where: { id: row.id, status: takenOver ? "RUNNING" : "PENDING", ...tenantScope },
       data: {
         status: "FAILED",
         reasoning: "Approval-pause checkpoint unreadable — the step is re-run from scratch and asks for a new approval.",
@@ -176,11 +206,13 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     logger.warn({ runId, stepIndex, runStepId: row.id, revokedGrants: revoked.count }, "Approval-pause checkpoint unreadable — closing the paused row FAILED, revoking its grants, step runs fresh (default-deny)");
     return { kind: "none" };
   }
-  const claimed = await prisma.runStep.updateMany({
-    where: { id: row.id, status: "PENDING", ...tenantScope },
-    data: { status: "RUNNING", startedAt: new Date(), reasoning: "", error: null, output: buildResumeClaimMarker() as unknown as Prisma.InputJsonValue },
-  });
-  if (claimed.count !== 1) return { kind: "lost" };
+  if (!takenOver) {
+    const claimed = await prisma.runStep.updateMany({
+      where: { id: row.id, status: "PENDING", ...tenantScope },
+      data: { status: "RUNNING", startedAt: new Date(), reasoning: "", error: null, output: buildResumeClaimMarker(new Date(), delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? 0) as unknown as Prisma.InputJsonValue },
+    });
+    if (claimed.count !== 1) return { kind: "lost" };
+  }
   const approvals = await prisma.approval.findMany({
     where: { id: { in: marker.approvalIds }, runId, tenantId },
     select: { id: true, status: true, type: true, metadata: true },
@@ -261,6 +293,7 @@ export async function executeStep(
   stepIndex: number,
   input: unknown,
   sharedMemory: Map<string, unknown> = new Map(),
+  delivery: StepDelivery = {},
 ): Promise<StepExecutionResult> {
   // Find the run and its pipeline/company
   const run = await prisma.run.findUnique({
@@ -354,7 +387,7 @@ export async function executeStep(
   const exactOn = isExactActionApprovalEnabled();
   let resumed: Extract<PausedStepClaim, { kind: "resume" }> | null = null;
   if (exactOn && !takeover) {
-    const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId);
+    const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, delivery);
     if (claim.kind === "lost") {
       return { stepId: "", status: "INTERRUPTED", reasoning: "Step was already resumed by another worker", output: null, costUsd: 0, toolCallIds: [] };
     }

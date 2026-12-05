@@ -202,6 +202,78 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     }
   });
 
+  // O2 (md.18 (4); #374 Codex executor.ts:139): a worker that died AFTER claiming the paused row leaves a fresh claim marker. A
+  // redelivery that crash recovery authorised (recoverCrashedRun 'resumed' = the CAS winner) takes the row over and resumes it ONCE;
+  // an ordinary duplicate job still stands down.
+  describe("O2: the worker died after claiming the paused row", () => {
+    async function pausedThenClaimedByDeadWorker() {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      const runId = await seedRun(db, seed, "RUNNING");
+      const ap = await mkApproval(runId, "PENDING");
+      await pauseFirstLeg(runId, ap.id, 0.4);
+      await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      return { runId, ap };
+    }
+    /** `recoveryGeneration` = run.retryCount that recoverCrashedRun('resumed') returned; undefined = an ordinary (not recovered) delivery. */
+    const stepAs = async (runId: string, workerId: string, recoveryGeneration?: number) => {
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      return runWithTenant(seed.tenantId, () => executeStep(runId, STEP, 0, {}, new Map(), { workerId, ...(recoveryGeneration !== undefined ? { recoveryGeneration } : {}) }));
+    };
+    /** Leave the row exactly as a worker that died right after the claim does: RUNNING + a fresh claim stamped by `by` (generation `gen`). */
+    async function killAfterClaim(runId: string, ap: { id: string }, by: string, gen = 0) {
+      const { buildResumeClaimMarker } = await import("../../modules/pipeline/approval-resume");
+      const [row] = await stepRows(runId);
+      await db.runStep.update({ where: { id: row.id, ...tenantRun(runId) }, data: { status: "RUNNING", startedAt: new Date(), output: buildResumeClaimMarker(new Date(), by, [ap.id], gen) as never } });
+    }
+
+    it("a redelivery WITHOUT crash recovery stands down (an ordinary duplicate job) — unchanged", async () => {
+      const { runId, ap } = await pausedThenClaimedByDeadWorker();
+      await killAfterClaim(runId, ap, "job-1#0");
+      loopMock.mockReset();
+      const r = await stepAs(runId, "job-1#1");
+      expect(r.status).toBe("INTERRUPTED");
+      expect(loopMock).not.toHaveBeenCalled();
+    });
+
+    it("a redelivery that crash recovery authorised takes the row over and resumes it exactly once", async () => {
+      const { runId, ap } = await pausedThenClaimedByDeadWorker();
+      await killAfterClaim(runId, ap, "job-1#0");
+      loopMock.mockReset();
+      loopMock.mockResolvedValue({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+      const r = await stepAs(runId, "job-1#1", 1);
+      expect(r.status).toBe("COMPLETED");
+      expect(loopMock).toHaveBeenCalledTimes(1);
+      const rows = await stepRows(runId);
+      expect(rows).toHaveLength(1); // the SAME row, no second row, no fresh start asking for a new approval
+      expect(rows[0].status).toBe("COMPLETED");
+      expect(Number(rows[0].costUsd)).toBeCloseTo(0.5, 9);
+      expect((loopMock.mock.calls[0][0] as LoopParams).resumeMessages!.slice(0, 3)).toEqual(PAUSED_MESSAGES);
+    });
+
+    it("two crash-recovered deliveries race for the dead worker's row: exactly one resumes", async () => {
+      const { runId, ap } = await pausedThenClaimedByDeadWorker();
+      await killAfterClaim(runId, ap, "job-1#0");
+      loopMock.mockReset();
+      loopMock.mockImplementation(async () => {
+        await new Promise((res) => setTimeout(res, 100));
+        return { finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 };
+      });
+      const [a, b] = await Promise.all([stepAs(runId, "job-1#1", 1), stepAs(runId, "job-2#1", 1)]);
+      expect(loopMock).toHaveBeenCalledTimes(1);
+      expect([a.status, b.status].sort()).toEqual(["COMPLETED", "INTERRUPTED"]);
+      expect(await stepRows(runId)).toHaveLength(1);
+    });
+
+    it("a delivery never takes over a claim of its OWN (or a later) generation: that worker is live", async () => {
+      const { runId, ap } = await pausedThenClaimedByDeadWorker();
+      await killAfterClaim(runId, ap, "job-1#1", 1);
+      loopMock.mockReset();
+      const r = await stepAs(runId, "job-1#1", 1);
+      expect(r.status).toBe("INTERRUPTED");
+      expect(loopMock).not.toHaveBeenCalled();
+    });
+  });
+
   it("N9 double enqueue: two workers race to resume the same paused step -> the loop runs for ONE of them only (at most one resumption), on the one row", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");
