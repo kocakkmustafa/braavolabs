@@ -534,10 +534,10 @@ function SettingsContent() {
         </div>
 
         {/* Two-column settings wrap */}
-        <div className="grid gap-7" style={{ gridTemplateColumns: "200px 1fr", alignItems: "start" }}>
+        <div className="grid gap-7 grid-cols-1 sm:grid-cols-[200px_minmax(0,1fr)]" style={{ alignItems: "start" }}>
 
-          {/* Sticky subnav */}
-          <nav className="flex flex-col gap-0.5" style={{ position: "sticky", top: "80px" }}>
+          {/* Sticky subnav (BRA-273: on a phone it stacks above the panel instead of pushing the panel off-screen) */}
+          <nav className="flex flex-col gap-0.5 sm:sticky sm:top-[80px]">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}
@@ -582,7 +582,7 @@ function SettingsContent() {
                       <p className="bv-caption mt-0.5">{t("app.settings.memberSince", { year: profile.memberSince })}</p>
                     )}
                     {planName && (
-                    <span className="bv-pill bv-pill-cyan mt-1.5 inline-flex">
+                    <span className="bv-pill bv-pill-cyan mt-1.5 inline-flex" data-testid="settings-plan-badge">
                       {planName}
                     </span>
                     )}
