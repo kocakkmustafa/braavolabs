@@ -147,7 +147,7 @@ agentVersionRouter.post("/:id/rollback", async (req, res, next) => {
         data: {
           tenantId: req.auth!.tenantId, actor: req.auth!.userId,
           action: "agent_version.rollback", resource: "agent", resourceId: req.params.id,
-          details: { targetVersion, newVersion: rolledBack.version.version },
+          details: { targetVersion, newVersion: rolledBack.version.version, ...(rolledBack.droppedTools.length > 0 ? { droppedTools: rolledBack.droppedTools } : {}) },
         },
       });
       return { ...rolledBack, targetVersion };
@@ -158,6 +158,8 @@ agentVersionRouter.post("/:id/rollback", async (req, res, next) => {
       agent: result.agent,
       version: result.version,
       message: `Rolled back to version ${result.targetVersion}`,
+      // BRA-271: tools of that version that no longer exist were left out (never a 400); the client shows them to the user
+      droppedTools: result.droppedTools,
     });
   } catch (err) {
     next(err);
