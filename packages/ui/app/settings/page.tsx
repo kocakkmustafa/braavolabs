@@ -40,6 +40,7 @@ interface BillingSubscription {
 import { PLAN_LIMITS as SHARED_PLAN_LIMITS } from "@ai-company-os/core";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
+import { subscriptionLine, subscriptionLineText, type EntitlementView } from "../../lib/subscription-line";
 
 const PLAN_LIMITS: Record<string, { runs: number; companies: number }> = Object.fromEntries(
   (Object.keys(SHARED_PLAN_LIMITS) as Array<keyof typeof SHARED_PLAN_LIMITS>).map((plan) => [
@@ -171,6 +172,7 @@ function SettingsContent() {
   useEffect(() => { if (typeof window === "undefined") return; const tab = settingsTabFromSearch(window.location.search, NAV_ITEMS.map((n) => n.id), ""); if (tab) setActive(tab); }, []);
   const [billingUsage, setBillingUsage] = useState<BillingUsage | null>(null);
   const [subscription, setSubscription] = useState<BillingSubscription | null>(null);
+  const [entitlement, setEntitlement] = useState<EntitlementView | null>(null);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
   const [referral, setReferral] = useState<{ code: string; stats: any } | null>(null);
   const [redeemCode, setRedeemCode] = useState("");
@@ -236,6 +238,7 @@ function SettingsContent() {
     const publish = () => active && current();
     api.billingUsage(token).then(value => { if (publish()) setBillingUsage(value); }).catch(() => {});
     api.billingSubscription(token).then(value => { if (publish()) setSubscription(value); }).catch(() => {});
+    api.billingEntitlement(token).then(value => { if (publish()) setEntitlement(value); }).catch(() => {});
     api.getReferral(token).then(value => { if (publish()) setReferral(value); }).catch(() => {});
     api.listProviders(token).then(value => { if (publish()) setProviders(value); }).catch(() => {});
     api.users.me(token).then((u) => {
@@ -495,6 +498,8 @@ function SettingsContent() {
   // BRA-273: the raw plan code (FREE/MANUAL_REVIEW) is never reader copy. `currentPlan` stays for entitlement checks only.
   const planView = planLabelView(billingUsage != null, billingUsage?.plan);
   const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : null;
+  // BRA-274: same rule as /billing (source from the records, "Ended" for a finished one, no guessed date).
+  const settingsLine = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named" });
 
   return (
     <div className="bv-dash-shell min-h-screen">
@@ -667,11 +672,9 @@ function SettingsContent() {
                     {planName && (
                     <span className="bv-pill bv-pill-cyan">{planName}{planView.kind === "named" && <>{" "}{uiText("m5836e3f6f284")}</>}</span>
                     )}
-                    {subscription?.subscription && (
+                    {settingsLine && (
                       <span className="bv-caption">
-                        {subscription.subscription.cancelAtPeriodEnd
-                          ? t("surface.billing.cancels", { date: formatDisplayDateTime(subscription.subscription.currentPeriodEnd, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }) })
-                          : t("surface.billing.renews", { date: formatDisplayDateTime(subscription.subscription.currentPeriodEnd, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }) })}
+                        {subscriptionLineText(settingsLine, t, (iso) => formatDisplayDateTime(iso, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }))}
                       </span>
                     )}
                   </div>

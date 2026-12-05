@@ -1,0 +1,103 @@
+/**
+ * BRA-274 — the subscription line under the plan name ("Renews <date> · via <source>").
+ *
+ * Two server records feed it (no new endpoint): GET /billing/subscription (Stripe record: status, period end,
+ * cancelAtPeriodEnd) and GET /billing/iap/entitlement (the ledger's governing stream: provider stripe|apple|google,
+ * expiresAt, autoRenew; effectiveTier null = nothing grants access right now).
+ *
+ * Rules: a date is only ever shown when a record gives it (no guessing); an unknown provider/status never reaches the
+ * screen as a raw value; a failed read hides the line instead of claiming "not a subscriber"; "Renews"/"Cancels" is
+ * never printed for a date in the past or for an account whose plan is not a named paid plan.
+ */
+export type SubscriptionSource = "stripe" | "apple" | "google";
+
+export interface StripeSubscriptionView {
+  status: string;
+  currentPeriodEnd: string;
+  cancelAtPeriodEnd: boolean;
+}
+
+export interface EntitlementView {
+  effectiveTier: string | null;
+  provider: string | null;
+  expiresAt: string | null;
+  autoRenew: boolean | null;
+}
+
+export interface SubscriptionLine {
+  kind: "renews" | "cancels" | "ended";
+  /** ISO date taken from a server record. */
+  date: string;
+  /** null = say nothing about where it was bought. */
+  source: SubscriptionSource | null;
+}
+
+/** Stripe statuses that still grant access / that mean the subscription is over. Anything else (incomplete, paused, unknown) shows no line. */
+const STRIPE_LIVE = new Set(["active", "trialing", "past_due"]);
+const STRIPE_ENDED = new Set(["canceled", "incomplete_expired", "unpaid"]);
+
+/** Brand names, not translated. */
+export const SOURCE_NAME: Record<SubscriptionSource, string> = { stripe: "Stripe", apple: "App Store", google: "Google Play" };
+
+function knownSource(provider: string | null | undefined): SubscriptionSource | null {
+  return provider === "stripe" || provider === "apple" || provider === "google" ? provider : null;
+}
+
+function timeOf(iso: string | null | undefined): number | null {
+  if (typeof iso !== "string" || iso === "") return null;
+  const value = Date.parse(iso);
+  return Number.isFinite(value) ? value : null;
+}
+
+function endedStripeLine(stripe: StripeSubscriptionView | null | undefined, now: number): SubscriptionLine | null {
+  if (!stripe || !STRIPE_ENDED.has(stripe.status)) return null;
+  const end = timeOf(stripe.currentPeriodEnd);
+  // An ended record whose end is still ahead would read "Ended <future date>": say nothing instead.
+  if (end === null || end > now) return null;
+  return { kind: "ended", date: stripe.currentPeriodEnd, source: "stripe" };
+}
+
+export function subscriptionLine(input: {
+  stripe: StripeSubscriptionView | null | undefined;
+  /** null/undefined = the entitlement read failed or has not arrived. */
+  entitlement: EntitlementView | null | undefined;
+  /** true only for a named paid plan (Individual/Team); false for "No subscription" and "unknown". */
+  planNamed: boolean;
+  now?: number;
+}): SubscriptionLine | null {
+  const now = input.now ?? Date.now();
+  const { stripe, entitlement } = input;
+
+  if (entitlement) {
+    if (!entitlement.effectiveTier) return endedStripeLine(stripe, now);
+    if (!input.planNamed) return null;
+    const end = timeOf(entitlement.expiresAt);
+    if (end === null || end <= now) return null;
+    const source = knownSource(entitlement.provider);
+    if (entitlement.autoRenew === true) return { kind: "renews", date: entitlement.expiresAt!, source };
+    if (entitlement.autoRenew === false) return { kind: "cancels", date: entitlement.expiresAt!, source };
+    // Renewal flag unknown: only a live Stripe record can say it; otherwise no line.
+    if (source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status)) {
+      return { kind: stripe.cancelAtPeriodEnd ? "cancels" : "renews", date: entitlement.expiresAt!, source };
+    }
+    return null;
+  }
+
+  // Entitlement unknown: the Stripe record alone can still speak for itself.
+  if (stripe && STRIPE_LIVE.has(stripe.status)) {
+    const end = timeOf(stripe.currentPeriodEnd);
+    if (!input.planNamed || end === null || end <= now) return null;
+    return { kind: stripe.cancelAtPeriodEnd ? "cancels" : "renews", date: stripe.currentPeriodEnd, source: "stripe" };
+  }
+  return endedStripeLine(stripe, now);
+}
+
+/** "Renews Dec 25, 2026 · via App Store". `t` is next-intl's root translator; the keys live under app.billing. */
+export function subscriptionLineText(
+  line: SubscriptionLine,
+  t: (key: string, values?: Record<string, string>) => string,
+  formatDate: (iso: string) => string,
+): string {
+  const head = `${t(`app.billing.${line.kind}`)} ${formatDate(line.date)}`;
+  return line.source ? `${head} ${t("app.billing.viaSource", { source: SOURCE_NAME[line.source] })}` : head;
+}
