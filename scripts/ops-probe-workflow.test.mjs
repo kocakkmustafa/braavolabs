@@ -1351,7 +1351,9 @@ test("mem-peaks filter: always the fixed labels in order; unknown or malformed l
 const censusScript = () => workflow.match(/<<'REMOTE_CENSUS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_CENSUS\n/)[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
 const censusBlocks = () => [...censusScript().matchAll(/pgq <<'(SQLC\d+)'\n([\s\S]*?)\n\1\n/g)].map((m) => ({ tag: m[1], sql: m[2] }));
 const censusFilterText = () => workflow.match(/( {12}labels="census_utc_date[\s\S]*?)\n {12}cat "\$probe_out"/)[1];
-const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total", "mobile_subscriptions_total", "mobile_subscriptions_status_active", "mobile_subscriptions_status_in_grace_period", "mobile_subscriptions_status_expired", "mobile_subscriptions_status_revoked", "mobile_subscriptions_status_paused", "mobile_subscriptions_status_other", "mobile_subscriptions_auto_renew", "mobile_subscriptions_updated_30d", "mobile_subscriptions_verified_30d", "mobile_subscriptions_plan_tier_paid", "tenants_with_store_subscription_plan_paid", "mobile_subscriptions_active_past_expiry", "tenants_with_store_subscription_only_yulalab_users", "tenants_with_store_subscription_only_yulalab_or_relay_users", "tenants_paid_plan_without_entitlement_events", "tenants_with_stripe_customer_id", "tenants_with_stripe_subscription_id", "tenants_with_stripe_record"];
+// BRA-314 (Orchestration md.38): the four candidate buckets of the BRA-297a re-verification sweeper, read without opening any flag
+const REVERIFY_CENSUS_LABELS = ["reverify_candidates_expiring_soon", "reverify_candidates_lapsed_recent", "reverify_candidates_in_grace", "reverify_candidates_closed_real_env_60d"];
+const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total", "mobile_subscriptions_total", "mobile_subscriptions_status_active", "mobile_subscriptions_status_in_grace_period", "mobile_subscriptions_status_expired", "mobile_subscriptions_status_revoked", "mobile_subscriptions_status_paused", "mobile_subscriptions_status_other", "mobile_subscriptions_auto_renew", "mobile_subscriptions_updated_30d", "mobile_subscriptions_verified_30d", "mobile_subscriptions_plan_tier_paid", "tenants_with_store_subscription_plan_paid", "mobile_subscriptions_active_past_expiry", "tenants_with_store_subscription_only_yulalab_users", "tenants_with_store_subscription_only_yulalab_or_relay_users", "tenants_paid_plan_without_entitlement_events", "tenants_with_stripe_customer_id", "tenants_with_stripe_subscription_id", "tenants_with_stripe_record", ...REVERIFY_CENSUS_LABELS];
 const CENSUS_BUCKETS = ["0", "1-4", "5-19", "20-99", "100+"];
 const CENSUS_MASK = "case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end";
 function runCensusFilter(raw) {
@@ -1470,6 +1472,34 @@ test("census filter: always every label once, in order; unknown labels, other mo
   const empty = runCensusFilter("").split("\n").filter(Boolean);
   assert.deepEqual(empty.map((l) => l.split("=")[0]), CENSUS_LABELS);
   assert.ok(empty.every((l) => l.endsWith("=unavailable")));
+});
+
+test("census BRA-314: the four re-verification candidate buckets mirror the sweeper's windows, are Apple-only and count rows only", () => {
+  const block = censusBlocks().find((x) => REVERIFY_CENSUS_LABELS.every((l) => x.sql.includes(`'${l}'`)));
+  assert.ok(block, "the four labels sit in one read-only group");
+  // each label's own statement (a label line plus its where clause lines up to the next union / end of the group)
+  const statements = block.sql.split(/\n\s*union all /);
+  const stmt = (label) => statements.find((x) => x.includes(`'${label}'`));
+  const soon = stmt("reverify_candidates_expiring_soon");
+  assert.match(soon, /provider = 'apple'/);
+  assert.match(soon, /status = 'active'/);
+  assert.match(soon, /expires_at >= \(now\(\) at time zone 'utc'\)/);
+  assert.match(soon, /expires_at <= \(now\(\) at time zone 'utc'\) \+ interval '2 hours'/);
+  const lapsed = stmt("reverify_candidates_lapsed_recent");
+  assert.match(lapsed, /provider = 'apple'/);
+  assert.match(lapsed, /status = 'active'/);
+  assert.match(lapsed, /expires_at < \(now\(\) at time zone 'utc'\)/);
+  assert.match(lapsed, /expires_at >= \(now\(\) at time zone 'utc'\) - interval '24 hours'/);
+  const grace = stmt("reverify_candidates_in_grace");
+  assert.match(grace, /provider = 'apple'/);
+  assert.match(grace, /status = 'in_grace_period'/);
+  const closed = stmt("reverify_candidates_closed_real_env_60d");
+  assert.match(closed, /provider = 'apple'/);
+  assert.match(closed, /status = 'expired'/);
+  assert.match(closed, /coalesce\(store_environment, ''\) <> 'sandbox'/);
+  assert.match(closed, /expires_at >= \(now\(\) at time zone 'utc'\) - interval '60 days'/);
+  // rows are only counted: no column of the table is selected for output
+  for (const l of REVERIFY_CENSUS_LABELS) assert.match(stmt(l), /^\s*(?:select )?'[a-z_0-9]+'(?: as k)?, count\(\*\)(?: as n)? from public\.mobile_subscriptions/, l);
 });
 
 test("census: nothing of census is written to the job summary (the log only); every other mode still is", () => {
