@@ -853,7 +853,7 @@ find_verified_backup() {
   while IFS= read -r line; do
     path="$dir/${line#* }"
     if test -f "$path" && ! test -L "$path" && gzip -t "$path" 2>/dev/null; then
-      size="$(wc -c < "$path" 2>/dev/null | tr -d ' ')"
+      size="$(wc -c 2>/dev/null < "$path" | tr -d ' ')"
       digest="$(sha256sum "$path" 2>/dev/null | awk '{print $1}')"
       if [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 && [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
         reuse_size="$size"; reuse_digest="$digest"; reuse_path="$path"
@@ -914,7 +914,7 @@ predeploy_backup() {
   newest_size=0
   newest="$(backup_candidates | sort -r | head -n 1 || :)"
   if test -n "$newest"; then
-    newest_size="$(wc -c < "$dir/${newest#* }" 2>/dev/null | tr -d ' ')"
+    newest_size="$(wc -c 2>/dev/null < "$dir/${newest#* }" | tr -d ' ')"
     [[ "$newest_size" =~ ^[0-9]+$ ]] || newest_size=0
   fi
   need_kib=$(( (newest_size * 3 + 1023) / 1024 ))
@@ -931,12 +931,12 @@ predeploy_backup() {
   reason=''
   timeout -k 10 660 docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
     -f "$compose_file" -f "$override_file" \
-    exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod 2>/dev/null |
+    exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod </dev/null 2>/dev/null |
     gzip 2>/dev/null > "$part" 2>/dev/null || { rcs=("${PIPESTATUS[@]}"); reason=dump; }
   if test -n "$reason"; then
     case "${rcs[0]:-0}" in
       124|137) reason=timeout ;;
-      0) reason=gzip ;;
+      0|141) reason=gzip ;;
     esac
     rm -f -- "$part" 2>/dev/null || :
     umask "$prev_umask"; printf 'predeploy backup: failed reason=%s\n' "$reason"; return 1
@@ -945,7 +945,7 @@ predeploy_backup() {
     rm -f -- "$part" 2>/dev/null || :
     umask "$prev_umask"; printf 'predeploy backup: failed reason=gzip\n'; return 1
   fi
-  size="$(wc -c < "$part" 2>/dev/null | tr -d ' ')"
+  size="$(wc -c 2>/dev/null < "$part" | tr -d ' ')"
   if ! { [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024; }; then
     rm -f -- "$part" 2>/dev/null || :
     umask "$prev_umask"; printf 'predeploy backup: failed reason=size\n'; return 1
