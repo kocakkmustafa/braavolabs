@@ -99,7 +99,23 @@ const COMPANIES = [...TENANTS.slice(0, 10).map((t) => [`c-${t}`, t])];
 const PIPELINES = [...TENANTS.slice(0, 10).map((t) => [`p-${t}`, `c-${t}`]), ["p-t4b", "c-t4"], ["p-orphan", "c-nowhere"]];
 const RUNS = [["r1", "p-t1"], ["r2", "p-t2"], ["r3", "p-t3"], ["r3b", "p-t3"], ["r3c", "p-t3"], ["r4", "p-t4"], ["r4b", "p-t4b"], ["r-orphan", "p-orphan"], ["r-ghost", "p-ghost"]];
 const RUN_TENANTS = new Set(["t1", "t2", "t3", "t4"]); // t5..t10 have a company and a pipeline but no run
-const SUBS = [["s1", "t2"], ["s2", "t5"], ["s3", "t5"], ["s5", "t5"], ["s6", "t5"], ["s4", "t9"]]; // t5 has four records: the distinct count (3 tenants) is masked, the record count (6) would not be
+// store subscriptions: [id, tenant, status, plan tier, auto renew, hours since updated_at, hours since last_verified_at]; t5 has five records: 3 tenants but 7 records
+// Values sit at the lower edge of their bucket so a one-off mutation crosses it: auto renew true 5 (the inverse gives 2), updated < 720 h 4 (a 31 day window adds s5 -> 5),
+// verified < 720 h 4 (a 31 day window adds s7 -> 5), paid tier 4 (counting MANUAL_REVIEW as paid adds s7 -> 5), statuses 2 / 1 / 1 / 1 / 1 + one unknown text.
+const SUBS = [["s1", "t2", "active", "CREATOR", true, 10, 10], ["s2", "t5", "active", "PRO", true, 100, 5], ["s3", "t5", "in_grace_period", "PRO", true, 700, 800],
+  ["s4", "t9", "paused", "FREE", true, 2000, 100], ["s5", "t5", "expired", "FREE", false, 730, 1000], ["s6", "t5", "revoked", "BUSINESS", false, 3000, 300],
+  ["s7", "t5", "weird_status", "MANUAL_REVIEW", true, 40, 721]];
+// tenants.plan (default FREE): paid plans on t2, t5 (they have records) and on t1, t3, t4 (no records: the join to the records must matter)
+const TENANT_PLAN = { t1: "PRO", t2: "INDIVIDUAL", t3: "BUSINESS", t4: "CREATOR", t5: "PRO", t6: "MANUAL_REVIEW" };
+// Stripe records on tenants (Orchestration 7a): customer id non-blank on t1..t3 (3), blank text on t5 ('') and t6 ('  ') (traps: counting them would give 5);
+// subscription id non-blank on t3, t7, t8 (3), blank text on t9 ('') and t10 ('  ') (traps: 5); either id: t1, t2, t3, t7, t8 = 5 (t3 has both, counts once).
+// The identifiers are placeholders: only the buckets are ever printed.
+const STRIPE_CUS = { t1: "test-placeholder-c1", t2: "test-placeholder-c2", t3: "test-placeholder-c3", t5: "", t6: "  " };
+const STRIPE_SUB = { t3: "test-placeholder-s3", t7: "test-placeholder-s7", t8: "test-placeholder-s8", t9: "", t10: "  " };
+const STRIPE_LABELS = ["tenants_with_stripe_customer_id", "tenants_with_stripe_subscription_id", "tenants_with_stripe_record"];
+const nonBlank = (v) => v !== undefined && v.trim() !== "";
+const SUB_LABELS = ["mobile_subscriptions_total", "mobile_subscriptions_status_active", "mobile_subscriptions_status_in_grace_period", "mobile_subscriptions_status_expired", "mobile_subscriptions_status_revoked", "mobile_subscriptions_status_paused", "mobile_subscriptions_status_other", "mobile_subscriptions_auto_renew", "mobile_subscriptions_updated_30d", "mobile_subscriptions_verified_30d", "mobile_subscriptions_plan_tier_paid", "tenants_with_store_subscription_plan_paid"];
+const PAID = (p) => !["FREE", "MANUAL_REVIEW", ""].includes(String(p).trim().toUpperCase());
 const SUB_TENANTS = new Set(SUBS.map((s) => s[1]));
 const CONNS = [["e1", "t1", "http://a.example"], ["e2", "t1", "HTTP://B.example"], ["e3", "t2", "  http://c.example  "], ["e4", "t2", "http://d.example:8080/x"], ["e5", "t3", "http://localhost"], ["e6", "t3", "https://e.example"], ["e7", "t3", "ws://f.example"], ["e8", "t4", ""]];
 
@@ -181,6 +197,17 @@ function expected() {
   e.tenants_with_run = RUN_TENANTS.size;
   e.tenants_with_store_subscription = SUB_TENANTS.size;
   e.users_in_tenants_with_store_subscription = users.filter((u) => SUB_TENANTS.has(u.tenant)).length;
+  e.mobile_subscriptions_total = SUBS.length;
+  for (const st of ["active", "in_grace_period", "expired", "revoked", "paused"]) e[`mobile_subscriptions_status_${st}`] = SUBS.filter((s) => s[2] === st).length;
+  e.mobile_subscriptions_status_other = SUBS.filter((s) => !["active", "in_grace_period", "expired", "revoked", "paused"].includes(s[2])).length;
+  e.mobile_subscriptions_auto_renew = SUBS.filter((s) => s[4]).length;
+  e.mobile_subscriptions_updated_30d = SUBS.filter((s) => s[5] < 720).length;
+  e.mobile_subscriptions_verified_30d = SUBS.filter((s) => s[6] < 720).length;
+  e.mobile_subscriptions_plan_tier_paid = SUBS.filter((s) => PAID(s[3])).length;
+  e.tenants_with_store_subscription_plan_paid = [...SUB_TENANTS].filter((t) => PAID(TENANT_PLAN[t] ?? "FREE")).length;
+  e.tenants_with_stripe_customer_id = TENANTS.filter((t) => nonBlank(STRIPE_CUS[t])).length;
+  e.tenants_with_stripe_subscription_id = TENANTS.filter((t) => nonBlank(STRIPE_SUB[t])).length;
+  e.tenants_with_stripe_record = TENANTS.filter((t) => nonBlank(STRIPE_CUS[t]) || nonBlank(STRIPE_SUB[t])).length;
   e.external_connections_total = CONNS.length;
   e.external_connections_http = CONNS.filter((c) => c[2].trim().toLowerCase().startsWith("http://")).length;
   const tpl = ALL_TEMPLATES.map((t) => ({ pub: published(t), lists: agentLists(t) }));
@@ -219,7 +246,7 @@ before(async () => {
     CREATE TYPE "TemplateVisibility" AS ENUM ('PUBLIC', 'UNLISTED', 'PRIVATE');
     CREATE TYPE "ApprovalStatus" AS ENUM ('PENDING', 'APPROVED', 'REJECTED', 'EXPIRED');
     CREATE TABLE approvals (id text PRIMARY KEY, status "ApprovalStatus" NOT NULL, created_at timestamp(3) NOT NULL, run_id text, expires_at timestamp(3));
-    CREATE TABLE tenants (id text PRIMARY KEY);
+    CREATE TABLE tenants (id text PRIMARY KEY, plan text NOT NULL DEFAULT 'FREE', stripe_customer_id text UNIQUE, stripe_subscription_id text);
     CREATE TABLE users (id text PRIMARY KEY, tenant_id text NOT NULL, email text NOT NULL, created_at timestamp(3) NOT NULL);
     CREATE TABLE activity_log (id text PRIMARY KEY, tenant_id text NOT NULL, actor text NOT NULL, action text NOT NULL, created_at timestamp(3) NOT NULL);
     CREATE TABLE devices (id text PRIMARY KEY, user_id text NOT NULL, last_seen_at timestamp(3) NOT NULL);
@@ -227,13 +254,14 @@ before(async () => {
     CREATE TABLE pipelines (id text PRIMARY KEY, company_id text NOT NULL);
     CREATE TYPE "RunStatus" AS ENUM ('PENDING', 'RUNNING', 'PAUSED', 'WAITING_APPROVAL', 'COMPLETED', 'FAILED', 'CANCELLED');
     CREATE TABLE runs (id text PRIMARY KEY, pipeline_id text NOT NULL, status "RunStatus" NOT NULL DEFAULT 'PENDING');
-    CREATE TABLE mobile_subscriptions (id text PRIMARY KEY, tenant_id text NOT NULL);
+    CREATE TABLE mobile_subscriptions (id text PRIMARY KEY, tenant_id text NOT NULL, status text NOT NULL, plan_tier text NOT NULL, auto_renew boolean NOT NULL DEFAULT true, updated_at timestamp(3) NOT NULL, last_verified_at timestamp(3) NOT NULL);
     CREATE TABLE external_connections (id text PRIMARY KEY, tenant_id text NOT NULL, base_url text NOT NULL);
     CREATE TABLE company_templates (id text PRIMARY KEY, slug text, name text, visibility "TemplateVisibility" NOT NULL DEFAULT 'PRIVATE', is_approved boolean NOT NULL DEFAULT false, snapshot jsonb NOT NULL);
     CREATE TABLE agent_versions (id text PRIMARY KEY, agent_id text, version int, snapshot jsonb NOT NULL);
   `);
   const ins = (table, rows) => sql(`INSERT INTO ${table} VALUES ${rows.join(",\n")}`);
-  ins("tenants", TENANTS.map((t) => `(${q(t)})`));
+  const sqlText = (v) => (v === undefined ? "NULL" : q(v));
+  ins("tenants", TENANTS.map((t) => `(${q(t)}, ${q(TENANT_PLAN[t] ?? "FREE")}, ${sqlText(STRIPE_CUS[t])}, ${sqlText(STRIPE_SUB[t])})`));
   ins("approvals", APPROVALS.map(([id, st, h, run, exp]) => `(${q(id)}, ${q(st)}, ${q(tsOf(agoH(h)))}, ${run === undefined ? "NULL" : q(run)}, ${exp === undefined ? "NULL" : q(tsOf(agoH(-exp)))})`));
   ins("users", users.map((u) => `(${q(u.id)}, ${q(u.tenant)}, ${q(u.email)}, ${q(tsOf(u.created))})`));
   const acts = [["system", 1], ["ghost-user", 2], ["system", 800]].map(([a, h], i) => `('as${i}', 't1', ${q(a)}, 'x', ${q(tsOf(agoH(h)))})`);
@@ -243,7 +271,7 @@ before(async () => {
   ins("companies", COMPANIES.map(([id, t]) => `(${q(id)}, ${q(t)})`));
   ins("pipelines", PIPELINES.map(([id, c]) => `(${q(id)}, ${q(c)})`));
   ins("runs", RUNS.map(([id, p]) => `(${q(id)}, ${q(p)}, ${q(RUN_STATUS[id])})`));
-  ins("mobile_subscriptions", SUBS.map(([id, t]) => `(${q(id)}, ${q(t)})`));
+  ins("mobile_subscriptions", SUBS.map(([id, t, st, tier, auto, upH, verH]) => `(${q(id)}, ${q(t)}, ${q(st)}, ${q(tier)}, ${auto}, ${q(tsOf(agoH(upH)))}, ${q(tsOf(agoH(verH)))})`));
   ins("external_connections", CONNS.map(([id, t, u]) => `(${q(id)}, ${q(t)}, ${q(u)})`));
   ins("company_templates", ALL_TEMPLATES.map((t) => `(${q(t.id)}, ${q("slug-" + t.id)}, ${q("name-" + t.id)}, ${q(t.vis)}, ${t.ok}, ${q(JSON.stringify(t.snapshot))}::jsonb)`));
   ins("agent_versions", VERSIONS.map(([id, s], i) => `(${q(id)}, 'a${i}', ${i + 1}, ${q(JSON.stringify(s))}::jsonb)`));
@@ -418,16 +446,40 @@ test("mutation: activity without the devices branch, or with a 7 day window for 
   assert.ok(differs(mutated("interval '30 days'", "interval '7 days'"), ["users_active_30d"]).length > 0);
   assert.ok(differs(mutated("where s.ts >= w.t - interval '7 days'", "where s.ts >= w.t - interval '30 days'"), ["users_active_7d"]).length > 0);
 });
-test("the LAST group failing does not fail the script: the other groups still print (exit status is true), and without the trailing `true` it would", T, () => {
+test("the store subscription groups failing (SQLC3, SQLC8) hide exactly their labels, and the later Stripe group still prints", T, () => {
+  sql("ALTER TABLE mobile_subscriptions RENAME TO mobile_subscriptions_gone");
+  try {
+    const { kv } = runCensus();
+    const exp = expectedMasked();
+    // SQLC3 (store subscription tenants) and SQLC8 read mobile_subscriptions: exactly their labels go (SQLC9 reads tenants only)
+    const hidden = ["tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", ...SUB_LABELS];
+    for (const l of hidden) assert.equal(kv[l], "unavailable", l);
+    for (const l of LABELS.filter((x) => !hidden.includes(x))) assert.equal(kv[l], exp[l], l);
+    for (const l of STRIPE_LABELS) assert.equal(kv[l], exp[l], l);
+  } finally {
+    sql("ALTER TABLE mobile_subscriptions_gone RENAME TO mobile_subscriptions");
+  }
+});
+test("the Stripe group (the LAST group, SQLC9) failing hides exactly its labels, the script still exits 0, and without the trailing `true` it would not", T, () => {
+  sql("ALTER TABLE tenants RENAME COLUMN stripe_customer_id TO stripe_customer_id_gone");
+  try {
+    const { kv } = runCensus();
+    const exp = expectedMasked();
+    for (const l of STRIPE_LABELS) assert.equal(kv[l], "unavailable", l);
+    for (const l of LABELS.filter((x) => !STRIPE_LABELS.includes(x))) assert.equal(kv[l], exp[l], l);
+    assert.throws(() => runCensus({ script: mutated("fi\ntrue\n", "fi\n") }), /remote script failed/);
+  } finally {
+    sql("ALTER TABLE tenants RENAME COLUMN stripe_customer_id_gone TO stripe_customer_id");
+  }
+});
+test("an earlier group failing (approvals: SQLC6 and SQLC7) hides exactly its labels", T, () => {
   sql("ALTER TABLE approvals RENAME TO approvals_gone");
   try {
     const { kv } = runCensus();
     const exp = expectedMasked();
-    // SQLC6 and SQLC7 (the last group) both read approvals: exactly their labels go
     const hidden = ["approvals_total", "approvals_created_last_30d", "approvals_approved", ...EXPIRED_LABELS];
     for (const l of hidden) assert.equal(kv[l], "unavailable", l);
     for (const l of LABELS.filter((x) => !hidden.includes(x))) assert.equal(kv[l], exp[l], l);
-    assert.throws(() => runCensus({ script: mutated("fi\ntrue\n", "fi\n") }), /remote script failed/);
   } finally {
     sql("ALTER TABLE approvals_gone RENAME TO approvals");
   }
@@ -437,6 +489,22 @@ test("mutation: month buckets, run join, subscription and http rules each have t
   assert.ok(differs(mutated("join public.runs r on r.pipeline_id = p.id", "left join public.runs r on r.pipeline_id = p.id"), ["tenants_with_run"]).length > 0);
   assert.ok(differs(mutated("count(distinct s.tenant_id)", "count(s.tenant_id)"), ["tenants_with_store_subscription"]).length > 0);
   assert.ok(differs(mutated("lower(btrim(base_url)) like 'http://%'", "base_url like 'http://%'"), ["external_connections_http"]).length > 0);
+});
+test("mutation: the Stripe group - blank text counted, only one of the two ids, or AND instead of OR give different numbers", T, () => {
+  assert.ok(differs(mutated("where nullif(btrim(stripe_customer_id), '') is not null\n", "where stripe_customer_id is not null\n"), ["tenants_with_stripe_customer_id"]).length > 0);
+  assert.ok(differs(mutated("where nullif(btrim(stripe_subscription_id), '') is not null\n", "where stripe_subscription_id is not null\n"), ["tenants_with_stripe_subscription_id"]).length > 0);
+  assert.ok(differs(mutated(" is not null or nullif(btrim(stripe_subscription_id), '') is not null", " is not null"), ["tenants_with_stripe_record"]).length > 0);
+  assert.ok(differs(mutated(" is not null or nullif(btrim(stripe_subscription_id), '') is not null", " is not null and nullif(btrim(stripe_subscription_id), '') is not null"), ["tenants_with_stripe_record"]).length > 0);
+});
+test("the Stripe fixture sits at the lower edge of its buckets, and the SQL reads no identifier text", T, () => {
+  const e = expected();
+  assert.equal(e.tenants_with_stripe_customer_id, 3);
+  assert.equal(e.tenants_with_stripe_subscription_id, 3);
+  assert.equal(e.tenants_with_stripe_record, 5);
+  const sqlc9 = SCRIPT.match(/<<'SQLC9'\n([\s\S]*?)\nSQLC9\n/)[1];
+  // every column reference sits inside nullif(btrim(col), '') is not null: nothing selects the text itself
+  const refs = sqlc9.match(/(?<![a-z_])stripe_(customer|subscription)_id/g).length; // (the printed labels contain the name after an underscore)
+  assert.equal((sqlc9.match(/nullif\(btrim\(stripe_(customer|subscription)_id\), ''\) is not null/g) || []).length, refs);
 });
 test("mutation: approvals with a 31 day window, or counting every non-pending status as approved, give different numbers", T, () => {
   assert.ok(differs(mutated("interval '30 days'", "interval '31 days'"), ["approvals_created_last_30d"]).length > 0);
@@ -460,4 +528,23 @@ test("the fixture puts the mutation-sensitive values at the lower edge of their 
   assert.equal(e.approvals_pending_expired_total, 10);
   assert.equal(e.runs_waiting_approval_total, 6);
   assert.equal(e.agent_versions_unregistered_tool, 6); // the registry-check mutation removes two (v2, v9): 6 -> 4 crosses 5
+});
+test("mutation: the store subscription group - window, status, auto renew, paid tier and the tenant join each give different numbers", T, () => {
+  assert.ok(differs(mutated("where updated_at >= (now() at time zone 'utc') - interval '30 days'", "where updated_at >= (now() at time zone 'utc') - interval '31 days'"), ["mobile_subscriptions_updated_30d"]).length > 0);
+  assert.ok(differs(mutated("where last_verified_at >= (now() at time zone 'utc') - interval '30 days'", "where last_verified_at >= (now() at time zone 'utc') - interval '31 days'"), ["mobile_subscriptions_verified_30d"]).length > 0);
+  assert.ok(differs(mutated("from public.mobile_subscriptions where auto_renew\n", "from public.mobile_subscriptions where not auto_renew\n"), ["mobile_subscriptions_auto_renew"]).length > 0);
+  assert.ok(differs(mutated("not in ('', 'FREE', 'MANUAL_REVIEW')", "not in ('', 'FREE')"), ["mobile_subscriptions_plan_tier_paid"]).length > 0);
+  assert.ok(differs(mutated("where status = 'active'", "where true"), ["mobile_subscriptions_status_active"]).length > 0);
+  assert.ok(differs(mutated(" and exists (select 1 from public.mobile_subscriptions s where s.tenant_id = t.id)", ""), ["tenants_with_store_subscription_plan_paid"]).length > 0);
+});
+test("the store subscription fixture sits at the lower edge of its buckets, and no environment label exists (the table has no such column)", T, () => {
+  const e = expected();
+  assert.equal(e.mobile_subscriptions_total, 7);
+  assert.equal(e.mobile_subscriptions_auto_renew, 5);
+  assert.equal(e.mobile_subscriptions_updated_30d, 4);
+  assert.equal(e.mobile_subscriptions_verified_30d, 4);
+  assert.equal(e.mobile_subscriptions_plan_tier_paid, 4);
+  assert.equal(e.tenants_with_store_subscription_plan_paid, 2);
+  assert.ok(!LABELS.some((l) => /environment|sandbox|production|test_purchase/i.test(l)));
+  assert.ok(!/environment|sandbox/i.test(SCRIPT.replace(/#[^\n]*/g, "")), "no environment filter in the SQL");
 });
