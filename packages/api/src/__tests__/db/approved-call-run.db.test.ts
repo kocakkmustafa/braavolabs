@@ -205,6 +205,23 @@ d("R: the executor runs an approved paused call (module)", () => {
     expect(toolMsg(again, 0).error).toMatch(/unknown|do not repeat/i);
   });
 
+  it("a STALE recorded outcome (written BEFORE the grant was spent, e.g. an earlier FAILED attempt) is not trusted: reported 'may have run, unknown', never run again", async () => {
+    const t = paidTool("paid_stale");
+    const p = await paused([{ tool: t, input: { q: "a" } }]);
+    await run(p);
+    const row = await approvalRow(p.ids[0]);
+    const meta = row.metadata as Record<string, unknown>;
+    // an earlier attempt failed before spending the grant; the later attempt spent it and died before writing its result
+    const staleAt = new Date(row.consumedAt!.getTime() - 60_000).toISOString();
+    await db.approval.update({ where: { id: p.ids[0], ...viaRun(seed.tenantId) }, data: { metadata: { ...meta, execution: { state: "FAILED", at: staleAt, error: "earlier attempt failed" } } as never } });
+    paidHandler.mockClear();
+    const again = await run(p);
+    expect(paidHandler).not.toHaveBeenCalled();
+    expect(again.outcomes[0].state).toBe("NOT_RUN");
+    expect(toolMsg(again, 0).error).toMatch(/may have run/i);
+    expect(JSON.stringify(toolMsg(again, 0))).not.toMatch(/earlier attempt failed/);
+  });
+
   it.each([
     ["REJECTED", "REJECTED" as const],
     ["still PENDING", "PENDING" as const],

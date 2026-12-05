@@ -160,7 +160,11 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       // this loop then meets the spent approval a second time. The outcome the first replay RECORDED on the approval is reported as
       // it was (RAN / FAILED; its result is already in the checkpoint's tool message); nothing is run again and nothing is rewritten.
       const execution = asRecord(meta.execution);
-      if (execution.state === "RAN" || execution.state === "FAILED") {
+      // A record counts only if it was written AFTER the grant was spent: a FAILED written by an earlier attempt that never reached
+      // the spend says nothing about the attempt that did (that one may have run and died before writing).
+      const recordedAt = typeof execution.at === "string" ? Date.parse(execution.at) : NaN;
+      const recordIsOfTheSpend = Number.isFinite(recordedAt) && recordedAt >= row.consumedAt.getTime();
+      if ((execution.state === "RAN" || execution.state === "FAILED") && recordIsOfTheSpend) {
         const error = typeof execution.error === "string" ? execution.error : undefined;
         const outcome: ReplayOutcome = { approvalId, toolName, state: execution.state, ...(error ? { error } : {}) };
         if (idx >= 0) {
