@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -158,11 +158,12 @@ function hostEnvBlock() {
   assert.ok(m, "host .env block present in env-inventory mode");
   return m[1];
 }
-function runHost(content) {
+function runHost(content, prepare) {
   const dir = mkdtempSync(join(tmpdir(), "host-env-"));
   try {
     const file = join(dir, "dot-env");
-    if (content !== null) writeFileSync(file, content);
+    if (prepare) prepare(file, dir);
+    else if (content !== null) writeFileSync(file, content);
     const script = hostEnvBlock().replace("/opt/braavolabs/app/.env", file);
     const r = spawnSync("bash", ["-c", "set +x; set -u\n" + script], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
@@ -192,6 +193,45 @@ test("host .env presence check: the six fixed names, var|yok only", () => {
   assert.match(out, /^host_env:IAP_REVERIFY_DRY_RUN=yok$/m); // commented out
   assert.match(out, /^host_env:IAP_DELIVERY_RELIABILITY_ENABLED=yok$/m); // a name with no "=" is not a setting
   for (const bad of ["attacker", "secretish", "do-not-leak", "true", "yes", "JWT_SECRET"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+// BRA-310 review (teyit2-407): forms that compose accepts must not read as a false "yok".
+test("host .env presence check: BOM on the first line and blanks around the name are tolerated", () => {
+  const states = (out) => Object.fromEntries(out.split("\n").filter(Boolean).map((l) => l.replace(/^host_env:/, "").split("=")));
+  // UTF-8 BOM before the very first name
+  let s = states(runHost("﻿APPLE_BUNDLE_ID=x\nEXACT_ACTION_APPROVAL=true\n"));
+  assert.equal(s.APPLE_BUNDLE_ID, "var");
+  assert.equal(s.EXACT_ACTION_APPROVAL, "var");
+  // a BOM only counts on the first line
+  s = states(runHost("EXACT_ACTION_APPROVAL=true\n﻿APPLE_BUNDLE_ID=x\n"));
+  assert.equal(s.APPLE_BUNDLE_ID, "yok");
+  // export with several blanks, blanks/tab before "=", leading blanks
+  s = states(runHost(["export  APPLE_BUNDLE_ID =x", "IAP_REVERIFY_ENABLED\t=true", "   export\tEXACT_ACTION_APPROVAL  =  yes", "APPLE_ASN_ACCEPTED_ENVIRONMENTS =Production"].join("\n") + "\n"));
+  for (const k of ["APPLE_BUNDLE_ID", "IAP_REVERIFY_ENABLED", "EXACT_ACTION_APPROVAL", "APPLE_ASN_ACCEPTED_ENVIRONMENTS"]) assert.equal(s[k], "var", k);
+  // blanks INSIDE the name or a different case are still not the name
+  s = states(runHost("APPLE _BUNDLE_ID=x\napple_bundle_id =x\nIAP_REVERIFY_DRY RUN=1\n"));
+  assert.equal(s.APPLE_BUNDLE_ID, "yok");
+  assert.equal(s.IAP_REVERIFY_DRY_RUN, "yok");
+});
+
+test("host .env presence check: documented limit, a NAME= line inside a multi-line quoted value counts as var", () => {
+  // This is the stated meaning of "var" ("a line starts with NAME="), pinned so a change of meaning is deliberate.
+  const out = runHost('JWT_SECRET="line one\nIAP_REVERIFY_DRY_RUN=inside-a-value\nline three"\n');
+  assert.match(out, /^host_env:IAP_REVERIFY_DRY_RUN=var$/m);
+  assert.ok(!out.includes("inside-a-value"));
+  assert.match(workflow, /INSIDE a multi-line quoted value/);
+});
+
+test("host .env presence check: a directory, a missing target or a file that cannot be read says unreadable, never six yok", () => {
+  assert.equal(runHost(null, (file) => mkdirSync(file)), "host_env: unreadable\n");
+  assert.equal(runHost(null), "host_env: unreadable\n");
+  assert.equal(runHost(null, (file, dir) => { mkdirSync(join(dir, "t")); symlinkSync(join(dir, "t"), file); }), "host_env: unreadable\n");
+  if (process.getuid && process.getuid() !== 0) {
+    assert.equal(runHost(null, (file) => { writeFileSync(file, "APPLE_BUNDLE_ID=x\n"); chmodSync(file, 0o000); }), "host_env: unreadable\n");
+  }
+  // a normal file with only unrelated lines is six real "yok", not unreadable
+  hostShape(runHost("JWT_SECRET=x\n"));
+  assert.doesNotMatch(runHost("JWT_SECRET=x\n"), /unreadable/);
 });
 
 test("host .env presence check: no value, length or character reaches the output; unreadable file is said so", () => {

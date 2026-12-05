@@ -272,22 +272,30 @@ jobs:
           # BRA-310: which of six fixed names are WRITTEN in the host .env file (the file compose reads). Only
           # var|yok per name; no value is captured into a variable, printed, measured or compared. If the file
           # cannot be read by this user the line says so and nothing else.
+          # Limits (the word "var" means "a line starts with NAME="): a line INSIDE a multi-line quoted value
+          # that happens to start with NAME= counts as var. "yok" means "no such line"; a UTF-8 BOM on the
+          # first line and blanks around the name (export  NAME =) are tolerated as compose tolerates them.
+          # A target that is not a readable regular file, or an awk that fails, gives "unreadable", never six yok.
           host_env=/opt/braavolabs/app/.env
-          if test -r "$host_env"; then
-            awk 'BEGIN {
+          if test -f "$host_env" && test -r "$host_env" && host_lines="$(LC_ALL=C awk 'BEGIN {
                 n = split("APPLE_BUNDLE_ID APPLE_ASN_ACCEPTED_ENVIRONMENTS IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_ENABLED IAP_REVERIFY_DRY_RUN EXACT_ACTION_APPROVAL", order, " ")
                 for (i = 1; i <= n; i++) want[order[i]] = 1
+                bom = sprintf("%c%c%c", 239, 187, 191)
               }
               {
+                if (NR == 1 && substr($0, 1, 3) == bom) $0 = substr($0, 4)
                 sub(/\r$/, "")
                 sub(/^[ \t]*(export[ \t]+)?/, "")
                 eq = index($0, "=")
                 if (eq < 2) next
-                if (substr($0, 1, eq - 1) in want) seen[substr($0, 1, eq - 1)] = 1
+                key = substr($0, 1, eq - 1)
+                sub(/[ \t]+$/, "", key)
+                if (key in want) seen[key] = 1
               }
               END {
                 for (i = 1; i <= n; i++) print "host_env:" order[i] "=" ((order[i] in seen) ? "var" : "yok")
-              }' "$host_env" 2>/dev/null
+              }' "$host_env" 2>/dev/null)"; then
+            printf '%s\n' "$host_lines"
           else
             echo "host_env: unreadable"
           fi
