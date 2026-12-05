@@ -126,10 +126,12 @@ type PausedStepClaim =
   | { kind: "lost" }
   /**
    * the step already COMPLETED while this worker waited for its park (another worker finished it): this worker must NOT run it
-   * again and must NOT carry the run on either: the worker that finished the step is the one that continues the run (one run = one
-   * live job; teyit #391 Y-1). It stands down like "lost".
+   * again. Whether it must also stand down is the RUNNER's call (it knows the group, teyit #391 r2 Y-r2-1): in a sequential group
+   * the worker that finished the step carries the run on, so this one stands down; in a parallel group the finisher usually
+   * exits (a sibling of its own is parked), so the worker that DID claim a paused sibling carries the run and restores this row.
+   * `output`/`costUsd` are the finished row's, for that restore.
    */
-  | { kind: "completed"; rowId: string }
+  | { kind: "completed"; rowId: string; output: unknown; costUsd: number }
   | {
       kind: "resume";
       rowId: string;
@@ -162,6 +164,13 @@ export interface StepDelivery {
   currentGeneration?: number;
 }
 
+/** Same BullMQ job (id before the `#attempt`): a redelivery of the job whose earlier attempt made the claim. */
+function sameJob(by: string | undefined, workerId: string | undefined): boolean {
+  if (!by || !workerId) return false;
+  const id = (w: string) => (w.includes("#") ? w.slice(0, w.lastIndexOf("#")) : w);
+  return id(by) === id(workerId);
+}
+
 async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string, delivery: StepDelivery = {}): Promise<PausedStepClaim> {
   const tenantScope = { run: { pipeline: { company: { tenantId } } } };
   let takenOver: { approvalIds: string[] } | null = null;
@@ -182,7 +191,10 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
       const claim = readResumeClaim(live.output);
       // stand down unless crash recovery authorised THIS delivery AND the claim is from an EARLIER generation (a dead worker's):
       // an ordinary duplicate job, an old-format claim (no approvals to resume from), our own or a same-generation live claim
+      // ... AND the claim is this very job's own earlier attempt (same BullMQ job id): another job's live claim is never ours to
+      // take, even when it is of an older generation (teyit #391 r2 O-yeni-1: the redelivered J1 must not take over J2's LIVE claim)
       if (delivery.recoveryGeneration === undefined || !claim?.approvalIds || claim.gen >= delivery.recoveryGeneration) return { kind: "lost" };
+      if (!sameJob(claim.by, delivery.workerId)) return { kind: "lost" };
       const won = await prisma.runStep.updateMany({
         where: { id: live.id, status: "RUNNING", startedAt: live.startedAt, ...tenantScope },
         data: { startedAt: new Date(), output: buildResumeClaimMarker(new Date(), delivery.workerId, claim.approvalIds, delivery.recoveryGeneration) as unknown as Prisma.InputJsonValue },
@@ -194,21 +206,33 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
       break;
     }
     row = candidates.find((c) => c.status === "PENDING" && readApprovalPauseMarker(c.output));
-    if (row) break;
+    if (row) {
+      // teyit #391 r2 Y-r2-2: a parked row whose approval is still PENDING is NOT ours to resume. The model would be told
+      // "not decided yet, do not call it" and could finish the step without the action; the later approval then restores that
+      // step as COMPLETED and the human-approved action never runs. The decision of THAT approval enqueues its own job.
+      const pending = await prisma.approval.count({
+        where: { id: { in: readApprovalPauseMarker(row.output)!.approvalIds }, runId, tenantId, status: "PENDING" },
+      });
+      if (pending > 0) {
+        logger.info({ runId, stepIndex, runStepId: row.id, pending }, "Paused row still has an undecided approval — standing down (that decision resumes it)");
+        return { kind: "lost" };
+      }
+      break;
+    }
     const since = Date.now() - PARK_WAIT.runningWindowMs;
     const racing = candidates.some((c) => c.status === "RUNNING" && (c.startedAt ?? c.createdAt).getTime() >= since);
     if (!racing || Date.now() >= deadline) {
       // O1 (BRA-227 PR-2b-2): a step that COMPLETED while we WAITED (the original worker finished it) is no longer a candidate, but
-      // it must not start a second time, and this worker must not carry the run on next to the one that finished it: stand down.
+      // it must not start a second time. Whether this worker carries the run on is decided by the runner (see the claim type).
       // Only after a real wait: a step started on its own (no racing row) is not touched by an older COMPLETED row of the index
       // (a re-run of the step, teyit #391 D-4).
       if (waited) {
         const done = await prisma.runStep.findFirst({
           where: { runId, stepIndex, status: "COMPLETED", ...tenantScope },
           orderBy: { createdAt: "desc" },
-          select: { id: true },
+          select: { id: true, output: true, costUsd: true },
         });
-        if (done) return { kind: "completed", rowId: done.id };
+        if (done) return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
       }
       return { kind: "none" };
     }
@@ -292,6 +316,11 @@ export interface StepExecutionResult {
   costUsd: number;
   toolCallIds: string[];
   memoryKey?: string;
+  /**
+   * COMPLETED, but by ANOTHER worker while this one waited for the step's park (BRA-227 PR-2b-2 O1): nothing ran here. `output` and
+   * `costUsd` are the finished row's. The runner either restores it (this job carries the run) or stands down (the finisher does).
+   */
+  lateCompleted?: boolean;
 }
 
 /**
@@ -425,8 +454,19 @@ export async function executeStep(
       return { stepId: "", status: "INTERRUPTED", reasoning: "Step was already resumed by another worker", output: null, costUsd: 0, toolCallIds: [] };
     }
     if (claim.kind === "completed") {
-      logger.info({ runId, stepIndex, runStepId: claim.rowId }, "Step completed while this worker waited for its park — standing down (the worker that finished it carries the run)");
-      return { stepId: "", status: "INTERRUPTED", reasoning: "Step was already completed by another worker", output: null, costUsd: 0, toolCallIds: [] };
+      logger.info({ runId, stepIndex, runStepId: claim.rowId }, "Step completed while this worker waited for its park — not run again; the runner decides who carries the run");
+      // The finished row's own output and cost (its tool calls were counted by the worker that finished it): the runner restores it
+      // when THIS job carries the run (a parallel group whose finisher exits on a parked sibling), or stands down (`lateCompleted`).
+      return {
+        stepId: claim.rowId,
+        status: "COMPLETED",
+        reasoning: "(completed by another worker while this one waited)",
+        output: claim.output,
+        costUsd: claim.costUsd,
+        toolCallIds: [],
+        lateCompleted: true,
+        ...(stepDef.writeMemoryKey ? { memoryKey: stepDef.writeMemoryKey } : {}),
+      };
     }
     if (claim.kind === "resume") resumed = claim;
   }
