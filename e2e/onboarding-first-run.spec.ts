@@ -65,7 +65,7 @@ test.describe("signup and first run", () => {
     });
     expect(created.status()).toBe(402);
     expect(await created.json()).toMatchObject({
-      error: "Company limit reached for MANUAL_REVIEW plan (0). Upgrade to add more.",
+      error: "Company limit reached for MANUAL_REVIEW plan (0). Subscriptions are available in the Braavolabs iOS app.",
     });
 
     // The denied request leaves no partial tenant resource behind.

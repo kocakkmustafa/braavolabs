@@ -152,6 +152,68 @@ password through `PGPASSWORD` or `~/.pgpass`, not the URL. A drill on **staging*
 copy of production-sized data (restore time, the grants step, an application smoke
 test) is not done and needs approval; its time boxes belong in section 2.
 
+## 5b. Host restore drill that was cut off: manual cleanup (BRA-007)
+
+`scripts/restore-drill-remote.sh` (workflow `ops-restore-drill`) restores into the throw-away database
+`aicos_restore_probe` inside the live PostgreSQL. Its EXIT trap drops that database on every normal failure,
+on TERM/INT/HUP and on the 25 minute limit. A SIGKILL (the outer `timeout -k 60` after the TERM, a cancelled run
+that kills the runner, an out-of-memory kill) skips the trap and the database stays; the next run then stops
+with `not run reason: temp-db-exists` and does NOT delete it. Everything the drill leaves behind:
+
+| Left behind | Where | Harm | Removed by |
+|---|---|---|---|
+| database `aicos_restore_probe` (restored copy, about the size of the live database) | `postgres_data` volume of the live cluster | disk, shared memory | step B below |
+| in-container `gunzip \| grep \| psql` pipeline of the cut-off restore | `aicos-backup` container, at most 1200 s (`timeout`) | none once the database is dropped (its session ends) | ends by itself |
+| `~/.aicos-restore-drill.lock` (empty file) | SSH user's home | none (`flock` is released with the process) | stays, never delete by hand |
+| `~/.aicos-restore-drill.tripped` (empty flag) | SSH user's home | none (a `full` run deletes it before it starts) | next `full` run |
+
+How to read a `full` run's row-count evidence: for `tenants`, `users`, `runs` and `approvals` the public log shows
+`<table> rows restored` (the throw-away copy) and `<table> rows live` as buckets (`zero`, `1-4`, `5-19`, `20-99`,
+`100-up`: the same set as the row census; never an exact count). `zero` in the restored copy is a FAIL (a restored table that is empty);
+`unreadable` means the count could not be read (also a FAIL). The live bucket is read after the dump, so it may be
+equal or higher, never lower than the restored one without `selected tables restored<=live: no`. These four tables are
+the only per-table row-count comparison; the other tables are covered by the table, RLS and index counts only.
+
+No dump copy and no other temporary file is written on the host (the dump is streamed). Needed only when the
+output of a `full` run lacks `temp db dropped: yes` (timeout, cancel, exit 124/137/255, no `result:` line), or
+`temp db dropped: no`, or a later run says `temp-db-exists`. Do not start before 30 minutes after the run began.
+
+This manual cleanup is run ONLY with a SEPARATE approval of the Orchestration session and only by the founder or
+Holding by hand; no project session runs it on its own, and a failed or cut-off drill run alone is not that approval.
+
+Before the first command, prove that no drill run is still in progress, because a running drill owns the database
+and the drop would pull it out from under that run: (1) `gh run list --workflow ops-restore-drill.yml --limit 5` shows
+no run in state `in_progress` or `queued`; (2) on the host, `sudo -n docker ps --filter name=drill` lists no drill
+container (a normal drill leaves none after it ends). If either shows a run, stop and wait for it; do not clean up
+under a live run.
+
+Every command names the maintenance database `postgres` with `-d` and empties `PGDATABASE` (the backup container
+has `PGDATABASE=aicos_prod`, so a call without `-d` would hit production). The only write is the `DROP` of the
+constant name; `WITH (FORCE)` ends sessions of that one database only. None of the lines mentions `aicos_prod`
+(a test checks this and runs the lines against a real PostgreSQL). Run on the host as the deploy user.
+
+```bash cleanup-drill
+# A1 exists? 0 = nothing to clean, stop here
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'aicos_restore_probe'"
+# A2 sessions still connected to it? (> 0: the cut-off restore is still running, wait up to 20 minutes, repeat A1/A2)
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_stat_activity WHERE datname = 'aicos_restore_probe'"
+# A3 size in MB (compare with the live size in the run output; far off = stop and ask)
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT (pg_database_size('aicos_restore_probe') + 1048575) / 1048576"
+# B the only write: drop the throw-away database (same statement as drop_drill_db in the script)
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS aicos_restore_probe WITH (FORCE)"
+# C proof: must print 0. If not, do NOT retry blindly: report it
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'aicos_restore_probe'"
+```
+
+Sessions still connected at 40 minutes (A2 above 0 that long after the run began, although the in-container
+`timeout` is 1200 s): ENGEL. Do not run B and do not kill anything by hand; report it to the project management
+session with the A1 to A3 output, because something other than the cut-off drill is using that database.
+
+After B: wait for the in-container pipeline to end by itself (never kill it by hand; at most 20 minutes). Then
+read free disk (`df -Pm "$(sudo -n docker info -f '{{.DockerRootDir}}')"`; the drill's own floor is 1024 MB) and
+run a `check` run (`result: PRECHECK-PASS`) before any new `full` run. Never: `dropdb`, a `DROP` of any other
+name, `docker system prune`, deleting the lock file, a `psql` call without `-d`.
+
 ## 6. Open items
 
 - Grants after a restore (BRA-163): decided 2026-12-02 to keep `--no-owner --no-acl` and

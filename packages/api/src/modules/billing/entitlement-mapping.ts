@@ -320,6 +320,11 @@ function mobileStatusToEventType(status: VerifiedReceipt["status"]): Entitlement
  * the same expiry and tier, yet must produce a new grant after an old-token
  * revoke on the shared root stream.
  */
+/** BRA-253: the environment is a mark only; the key is left out entirely when unknown (stored as NULL). */
+function withStoreEnvironment(verified: VerifiedReceipt): { storeEnvironment?: NonNullable<VerifiedReceipt["storeEnvironment"]> } {
+  return verified.storeEnvironment === undefined ? {} : { storeEnvironment: verified.storeEnvironment };
+}
+
 export function mapIapVerify(
   source: EntitlementSource,
   verified: VerifiedReceipt,
@@ -355,6 +360,7 @@ export function mapIapVerify(
     planTier: granting ? canonicalPlan : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }
 
@@ -384,6 +390,7 @@ export function mapAppleNotify(
     planTier: granting ? normalizePlanForEntitlement(planTier) : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }
 
@@ -405,5 +412,6 @@ export function mapGoogleNotify(
     planTier: granting ? normalizePlanForEntitlement(planTier) : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }

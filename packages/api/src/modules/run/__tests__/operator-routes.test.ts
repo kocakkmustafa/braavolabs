@@ -234,7 +234,7 @@ describe("POST /runs/:id/stop", () => {
     expect(res.body).toEqual({ success: true, status: "CANCELLED" });
     expect(approvalFindMany).toHaveBeenCalledWith(expect.objectContaining({
       // Codex P1: the lookup carries the run -> pipeline -> company -> tenantId scope
-      where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId: "tenant-1" } } } },
+      where: { runId: "run-1", status: "PENDING", run: { pipeline: { company: { tenantId: "tenant-1" } } } },
     }));
     expect(approvalUpdateMany).toHaveBeenCalledTimes(2);
     for (const call of approvalUpdateMany.mock.calls) {

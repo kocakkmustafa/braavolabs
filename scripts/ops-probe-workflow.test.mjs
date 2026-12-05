@@ -1324,7 +1324,7 @@ test("mem-peaks filter: always the fixed labels in order; unknown or malformed l
 const censusScript = () => workflow.match(/<<'REMOTE_CENSUS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_CENSUS\n/)[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
 const censusBlocks = () => [...censusScript().matchAll(/pgq <<'(SQLC\d)'\n([\s\S]*?)\n\1\n/g)].map((m) => ({ tag: m[1], sql: m[2] }));
 const censusFilterText = () => workflow.match(/( {12}labels="census_utc_date[\s\S]*?)\n {12}cat "\$probe_out"/)[1];
-const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total"];
+const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total", "mobile_subscriptions_total", "mobile_subscriptions_status_active", "mobile_subscriptions_status_in_grace_period", "mobile_subscriptions_status_expired", "mobile_subscriptions_status_revoked", "mobile_subscriptions_status_paused", "mobile_subscriptions_status_other", "mobile_subscriptions_auto_renew", "mobile_subscriptions_updated_30d", "mobile_subscriptions_verified_30d", "mobile_subscriptions_plan_tier_paid", "tenants_with_store_subscription_plan_paid", "tenants_with_stripe_customer_id", "tenants_with_stripe_subscription_id", "tenants_with_stripe_record"];
 const CENSUS_BUCKETS = ["0", "1-4", "5-19", "20-99", "100+"];
 const CENSUS_MASK = "case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end";
 function runCensusFilter(raw) {
@@ -1351,10 +1351,10 @@ test("census is a dispatch option and a validated mode, has its own remote scrip
   for (const line of others) for (const l of CENSUS_LABELS) assert.ok(!line.split(/[ "=]/).includes(l), `${l} leaked into another mode's label list`);
 });
 
-test("census: seven separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
+test("census: nine separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
   const script = censusScript();
   const blocks = censusBlocks();
-  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7"]);
+  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7", "SQLC8", "SQLC9"]);
   const fn = script.match(/pgq\(\) \{ (.*) \}\n/)[1];
   assert.match(fn, /-e PGOPTIONS='-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=20000 -c idle_in_transaction_session_timeout=20000'/);
   assert.match(fn, /psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null/);
@@ -1378,7 +1378,7 @@ test("census: every printed value goes through the same five-bucket conversion o
   for (const b of blocks) {
     assert.equal((b.sql.match(/\|\| '=' \|\|/g) || []).length, 1, `${b.tag}: one output expression`);
     assert.equal((b.sql.match(/case when n = 0 then '0'/g) || []).length, 1, `${b.tag}: one bucket conversion`);
-    assert.equal((b.sql.match(/n::text/g) || []).length, 0, `${b.tag}: no exact count is ever cast to text`);
+    assert.equal((b.sql.match(/\bn::text/g) || []).length, 0, `${b.tag}: no exact count is ever cast to text`);
     assert.ok(b.sql.includes(mask), `${b.tag}: the mask is the output statement`);
     // no raw 'label=' literal bypasses the mask, no aggregate that could carry text out
     assert.doesNotMatch(b.sql, /'[a-z_0-9]+=' *\|\|/, b.tag);

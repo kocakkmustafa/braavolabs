@@ -5,7 +5,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ plan: vi.fn(), tenantFind: vi.fn(), connectors: vi.fn() }));
+const h = vi.hoisted(() => ({ plan: vi.fn(), tenantFind: vi.fn(), connectors: vi.fn(), warn: vi.fn() }));
+vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() } }));
 vi.mock("../../../lib/db", () => ({ prisma: { tenant: { findUnique: h.tenantFind } }, tenantTx: vi.fn() }));
 vi.mock("../../billing/entitlement-ledger.service", () => ({ getEffectivePlan: h.plan }));
 vi.mock("../../marketplace/dynamic-tools", () => ({ listConnectorToolsForTenant: h.connectors }));
@@ -58,5 +59,22 @@ describe("connector (mcp_) tools through the preview", () => {
     await run("use sonnet");
     await run("add linkedin posting tool");
     expect(h.connectors).not.toHaveBeenCalled();
+  });
+  // BRA-227 PR-1b(b) (#372 lows)
+  it("re-adding a connector tool the agent already has, typed in lower case, shows it ONCE (no duplicate in the config or in the change)", async () => {
+    const r = await run("add mcp_github_create-issue tool", "OWNER", ["web_search", "mcp_github_Create-Issue"]);
+    expect(r.updatedConfig.tools.filter((t) => t === "mcp_github_Create-Issue")).toHaveLength(1);
+    expect(new Set(r.updatedConfig.tools).size).toBe(r.updatedConfig.tools.length);
+    for (const c of r.changes.filter((x) => x.field === "tools")) {
+      const nv = c.newValue as string[];
+      expect(new Set(nv).size).toBe(nv.length);
+    }
+  });
+  it("an unreadable connector list is logged (warn) and treated as 'no connector tools' (fail-closed, unchanged)", async () => {
+    h.connectors.mockRejectedValue(new Error("connector store down"));
+    const r = await run("add mcp_github_create-issue tool");
+    expect(r.droppedTools).toEqual(["mcp_github_create-issue"]);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect((h.warn.mock.calls[0][0] as { err: Error }).err.message).toBe("connector store down");
   });
 });

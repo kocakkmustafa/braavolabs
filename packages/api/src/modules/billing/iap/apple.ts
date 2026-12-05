@@ -24,6 +24,7 @@ import { AppError } from "../../../middleware/error";
 import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleJws, JwsVerificationError, type VerifyJwsOptions } from "./jws";
+import { appleStoreEnvironment, type StoreEnvironment } from "../store-environment";
 
 export interface VerifiedReceipt {
   originalTransactionId: string;
@@ -31,6 +32,8 @@ export interface VerifiedReceipt {
   startedAt: Date;
   expiresAt: Date;
   autoRenew: boolean;
+  /** BRA-253: store environment when the store told us (a mark only; absent = unknown, stored as NULL). */
+  storeEnvironment?: StoreEnvironment;
 }
 
 const PRODUCTION_BASE = "https://api.storekit.itunes.apple.com";
@@ -122,7 +125,8 @@ interface AppleTransactionPayload {
   originalPurchaseDate: number;
   expiresDate?: number;
   type?: string;
-  environment?: "Production" | "Sandbox";
+  /** Apple documents Production | Sandbox | Xcode | LocalTesting; read as an open string and classified. */
+  environment?: string;
 }
 
 interface AppleRenewalPayload {
@@ -172,8 +176,10 @@ export async function verifyAppleReceipt(
     // first, then sandbox on 404 — sandbox transactions live on the
     // sandbox base, and we don't always know which environment the
     // mobile build pointed at.
+    let answeringBase: "production" | "sandbox" = "production";
     let resp = await callAppleSubscriptionApi(receipt, PRODUCTION_BASE);
     if (!resp) {
+      answeringBase = "sandbox";
       resp = await callAppleSubscriptionApi(receipt, SANDBOX_BASE);
     }
     if (!resp || !resp.data || resp.data.length === 0) {
@@ -205,6 +211,8 @@ export async function verifyAppleReceipt(
       startedAt,
       expiresAt,
       autoRenew: renewal.autoRenewStatus === 1,
+      // the signed transaction's own environment wins; else the base that answered
+      storeEnvironment: appleStoreEnvironment(tx.environment, answeringBase),
     };
   }
 
@@ -233,8 +241,10 @@ export async function verifyAppleReceipt(
     }>;
   };
 
+  let legacyBase: "production" | "sandbox" = "production";
   let body = await verify("https://buy.itunes.apple.com");
   if (body.status === 21007) {
+    legacyBase = "sandbox";
     body = await verify("https://sandbox.itunes.apple.com");
   }
   if (body.status !== 0 || !body.latest_receipt_info?.length) {
@@ -256,6 +266,8 @@ export async function verifyAppleReceipt(
     startedAt,
     expiresAt,
     autoRenew,
+    // the legacy response carries no per-transaction environment here: the endpoint that answered (21007 -> sandbox)
+    storeEnvironment: appleStoreEnvironment(undefined, legacyBase),
   };
 }
 
