@@ -268,16 +268,79 @@ test("real PG: a setup SQL that sets a password or enables login is refused befo
   }
 });
 
-test("real PG: if the role already had LOGIN, apply does not take it away silently: verify differs from expected, run FAILS and says so", SKIP, () => {
+// BRA-174 review (Orta-1): the setup SQL does not touch LOGIN (the founder's step 2 owns it), so a role that already has LOGIN can never reach the
+// NOLOGIN expected reading. The check says so BEFORE anything is written, and apply refuses instead of writing and then failing.
+const roleAttrs = () => sql("SELECT rolcanlogin::text || ',' || rolcreatedb::text FROM pg_authid WHERE rolname = 'aicos_app'", "postgres");
+test("real PG: a role that already has LOGIN: check FAILS with apply_would_fail=yes, apply is NOT RUN and changes nothing (CREATEDB is still there)", SKIP, () => {
   resetRole();
-  sql("CREATE ROLE aicos_app LOGIN", "postgres");
-  const r = run("apply");
-  // the setup script does not touch LOGIN (the founder's step 2 owns it); the expected NOLOGIN reading therefore differs
-  assert.equal(r.status, 20, r.stdout);
-  assert.equal(r.get("result"), "FAIL");
-  assert.equal(r.get("verify_matches_expected"), "false");
-  assert.equal(r.get("after_app_role_login"), "true");
-  assert.equal(r.get("fail_reason"), "verify-differs-from-expected");
+  sql("CREATE ROLE aicos_app LOGIN CREATEDB", "postgres");
+  try {
+    const before = roleAttrs();
+    assert.equal(before, "true,true");
+    const c = run("check");
+    assert.equal(c.status, 20, c.stdout);
+    assert.equal(c.get("result"), "FAIL");
+    assert.equal(c.get("fail_reason"), "apply-would-fail");
+    assert.equal(c.get("apply_would_fail"), "yes");
+    assert.ok(c.lines.includes("apply_would_fail_reason=role-has-login"), c.stdout);
+    assertPublic(c);
+    const a = run("apply");
+    assert.equal(a.status, 10, a.stdout);
+    assert.equal(a.get("result"), "NOT-RUN");
+    assert.equal(a.get("not_run_reason"), "apply-would-fail");
+    assert.equal(a.get("setup_applied"), undefined);
+    // the setup SQL (ALTER ROLE ... NOCREATEDB) never ran: the role is exactly as it was
+    assert.equal(roleAttrs(), before);
+    assertPublic(a);
+  } finally {
+    resetRole();
+  }
+});
+test("real PG: PUBLIC with CREATE on the schema (the other state the setup cannot repair): check FAILS, apply NOT RUN, no role is created", SKIP, () => {
   resetRole();
+  sql("GRANT CREATE ON SCHEMA public TO PUBLIC");
+  try {
+    const c = run("check");
+    assert.equal(c.status, 20, c.stdout);
+    assert.equal(c.get("apply_would_fail"), "yes");
+    assert.ok(c.lines.includes("apply_would_fail_reason=public-can-create-schema"), c.stdout);
+    const a = run("apply");
+    assert.equal(a.status, 10, a.stdout);
+    assert.equal(a.get("not_run_reason"), "apply-would-fail");
+    assert.equal(roleExists(), "0", "nothing was written");
+    assertPublic(c);
+    assertPublic(a);
+  } finally {
+    sql("REVOKE CREATE ON SCHEMA public FROM PUBLIC");
+  }
+});
+test("real PG: a role with its own settings is also refused up front; the plain finished state still passes check and apply", SKIP, () => {
+  resetRole();
+  sql("CREATE ROLE aicos_app NOLOGIN", "postgres");
+  sql("ALTER ROLE aicos_app SET statement_timeout = '5s'", "postgres");
+  try {
+    const c = run("check");
+    assert.equal(c.status, 20, c.stdout);
+    assert.ok(c.lines.includes("apply_would_fail_reason=role-has-settings"), c.stdout);
+    assertPublic(c);
+  } finally {
+    resetRole();
+  }
+  const ok = run("apply");
+  assert.equal(ok.status, 0, ok.stdout);
+  assert.equal(ok.get("apply_would_fail"), "no");
+  assert.equal(ok.get("result"), "PASS");
+  assertPublic(ok);
+  const again = run("check");
+  assert.equal(again.status, 0, again.stdout);
+  assert.equal(again.get("apply_would_fail"), "no");
+  resetRole();
+});
+test("real PG: a '--' inside a string cannot hide PASSWORD from the clean-SQL scan (refused before anything runs)", SKIP, () => {
+  resetRole();
+  const r = run("apply", { setup: SETUP_SQL + "\nSELECT '--'; ALTER ROLE aicos_app PASSWORD 'x';\n" });
+  assert.equal(r.status, 10, r.stdout);
+  assert.equal(r.get("not_run_reason"), "setup-sql-not-clean");
+  assert.equal(roleExists(), "0");
   assertPublic(r);
 });

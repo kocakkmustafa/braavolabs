@@ -65,14 +65,25 @@ test("workflow: only the four SSH secrets, set +x, the SQL goes over SSH stdin, 
 
 // ---- 2. the public-log filter ---------------------------------------------------------------------------------------
 const filterRegex = () => WORKFLOW.match(/grep -E '(\^\([^']*\$)' "\$raw_out"/)[1];
+// BRA-174 review (Düşük-2): the value set is per KEY, not one wide pattern for every key. Word values are only allowed where a word is the
+// contract (result, run_mode, the three reason keys, apply_would_fail yes|no); every other key may only be true | false | n/a | absent | a number.
+const WORD_KEYS = { result: "(PASS|PRECHECK-PASS|NOT-RUN|FAIL)", run_mode: "(check|apply)", apply_would_fail: "(yes|no)" };
+const REASON_KEYS = ["not_run_reason", "fail_reason", "apply_would_fail_reason"];
+const REASON_VALUE = "[a-z][a-z-]{2,39}";
+const PLAIN_VALUE = "(true|false|n/a|absent|[0-9]{1,6})";
 function filterKeys() {
   const re = filterRegex();
-  const body = re.match(/^\^\((.*)\)=\(true\|false/)[1];
-  const m = body.match(/^(.*)\|\(before\|after\)_\((.*)\)$/);
-  assert.ok(m, "filter shape: own keys | (before|after)_(verify keys)");
-  const own = m[1].split("|");
-  const verify = m[2].split("|");
-  return { own, verify, all: [...own, ...verify.flatMap((k) => [`before_${k}`, `after_${k}`])] };
+  const m = re.match(/^\^\(result=(\([^)]*\))\|run_mode=(\([^)]*\))\|\(([a-z_|]+)\)=(\[a-z\]\[a-z-\]\{2,39\})\|apply_would_fail=(\([^)]*\))\|\(([a-z_|]+)\|\(before\|after\)_\(([a-z_|]+)\)\)=(\(true\|false\|n\/a\|absent\|\[0-9\]\{1,6\}\))\)\$$/);
+  assert.ok(m, "filter shape: result|run_mode|reason keys|apply_would_fail|(plain keys|(before|after)_(verify keys))=plain value");
+  assert.equal(m[1], WORD_KEYS.result);
+  assert.equal(m[2], WORD_KEYS.run_mode);
+  assert.deepEqual(m[3].split("|"), REASON_KEYS);
+  assert.equal(m[4], REASON_VALUE);
+  assert.equal(m[5], WORD_KEYS.apply_would_fail);
+  assert.equal(m[8], PLAIN_VALUE);
+  const own = [...Object.keys(WORD_KEYS), ...REASON_KEYS, ...m[6].split("|")];
+  const verify = m[7].split("|");
+  return { own, plain: m[6].split("|"), verify, all: [...own, ...verify.flatMap((k) => [`before_${k}`, `after_${k}`])] };
 }
 const sqlKeys = () => [...new Set([...VERIFY_SQL.matchAll(/'([a-z_]+)=/g)].map((m) => m[1]))];
 function scriptKeys() {
@@ -105,7 +116,7 @@ test("filter: the script's own keys in the workflow equal what the script can em
 test("filter: hostile lines never pass; plain ones do", () => {
   const re = filterRegex();
   const grep = (text) => spawnSync("grep", ["-E", re], { input: text, encoding: "utf8" }).stdout;
-  const good = ["result=PASS", "run_mode=apply", "before_app_role_login=false", "after_tables_total=68", "not_run_reason=docker-unavailable", "after_app_role_ledger_access=absent", "guard_tables_not_owned=0"].join("\n") + "\n";
+  const good = ["result=PASS", "result=PRECHECK-PASS", "result=NOT-RUN", "result=FAIL", "run_mode=apply", "run_mode=check", "apply_would_fail=yes", "apply_would_fail=no", "apply_would_fail_reason=role-has-login", "fail_reason=apply-would-fail", "before_app_role_login=false", "after_tables_total=68", "not_run_reason=docker-unavailable", "after_app_role_ledger_access=absent", "guard_tables_not_owned=0"].join("\n") + "\n";
   assert.equal(grep(good), good);
   const bad = [
     "app_role_login=false",                            // unprefixed verify key
@@ -122,6 +133,18 @@ test("filter: hostile lines never pass; plain ones do", () => {
     "x before_app_role_login=false",
     "ERROR: role \"aicos_app\" already exists",
     "aicos_app LOGIN PASSWORD 'secret'",
+    "before_app_role_login=aicos",                     // a plain word is not a verify value (review Düşük-2)
+    "before_app_role_login=PASS",
+    "guard_tables_not_owned=aicos",
+    "after_tables_total=true extra",
+    "apply_would_fail=maybe",
+    "apply_would_fail_reason=Role-Has-Login",
+    "run_mode=restart",
+    "result=aicos",
+    "result=PRECHECK",
+    "payload_ok=yes",
+    "setup_applied=aicos",
+    "docker_ok=postgres",
   ].join("\n") + "\n";
   assert.equal(grep(bad), "");
 });
@@ -216,6 +239,75 @@ test("script: apply passes only with the after-reading equal to the expected fil
   assertAllLinesPublic(r);
 }));
 
+// BRA-174 review (Orta-1): a BEFORE reading that the setup SQL cannot repair must not pass the check and must not be written over.
+// The setup SQL never sets NOLOGIN, never revokes PUBLIC's CREATE on the schema, never drops the role's settings or its owned objects, and the
+// verify reading cannot say who granted a membership. Each of these ends the check in FAIL and the apply in NOT RUN, before any write.
+const WOULD_FAIL = [
+  ["role already has LOGIN", "app_role_login=false", "app_role_login=true", "role-has-login"],
+  ["PUBLIC can create in the schema", "public_can_create_in_schema=false", "public_can_create_in_schema=true", "public-can-create-schema"],
+  ["role has a membership", "app_role_memberships=0", "app_role_memberships=1", "role-has-memberships"],
+  ["role has settings", "app_role_guc_settings=0", "app_role_guc_settings=2", "role-has-settings"],
+  ["role owns objects", "app_role_owned_objects=0", "app_role_owned_objects=3", "role-owns-objects"],
+];
+// a role that exists and is otherwise at the expected state, so only the one key differs
+const BEFORE_EXISTING = VERIFY_AFTER;
+test("script: check says apply_would_fail=yes + a reason label and FAILS (exit 20) when apply could not reach the expected state", () => {
+  for (const [name, from, to, reason] of WOULD_FAIL) {
+    const s = sandbox();
+    try {
+      const r = s.run("check", { extraEnv: { FAKE_VERIFY_BEFORE: BEFORE_EXISTING.replace(from, to) } });
+      assert.equal(r.status, 20, `${name}: ${r.stdout}`);
+      assert.equal(r.get("result"), "FAIL", name);
+      assert.equal(r.get("fail_reason"), "apply-would-fail", name);
+      assert.equal(r.get("apply_would_fail"), "yes", name);
+      assert.ok(r.lines.includes(`apply_would_fail_reason=${reason}`), `${name}: ${r.stdout}`);
+      assert.equal(r.writes, 0, name);
+      assertAllLinesPublic(r);
+    } finally { s.cleanup(); }
+  }
+});
+test("script: apply refuses the same states BEFORE any write (NOT RUN, exit 10, no -1 call)", () => {
+  for (const [name, from, to, reason] of WOULD_FAIL) {
+    const s = sandbox();
+    try {
+      const r = s.run("apply", { extraEnv: { FAKE_VERIFY_BEFORE: BEFORE_EXISTING.replace(from, to) } });
+      assert.equal(r.status, 10, `${name}: ${r.stdout}`);
+      assert.equal(r.get("result"), "NOT-RUN", name);
+      assert.equal(r.get("not_run_reason"), "apply-would-fail", name);
+      assert.equal(r.get("apply_would_fail"), "yes", name);
+      assert.ok(r.lines.includes(`apply_would_fail_reason=${reason}`), name);
+      assert.equal(r.writes, 0, `${name}: a write call happened`);
+      assert.equal(r.get("setup_applied"), undefined, name);
+      assertAllLinesPublic(r);
+    } finally { s.cleanup(); }
+  }
+});
+test("script: several blockers print every reason; a clean before-reading (no role, or a finished setup) says apply_would_fail=no", () => {
+  const s = sandbox();
+  try {
+    const both = BEFORE_EXISTING.replace("app_role_login=false", "app_role_login=true").replace("public_can_create_in_schema=false", "public_can_create_in_schema=true");
+    const r = s.run("check", { extraEnv: { FAKE_VERIFY_BEFORE: both } });
+    assert.deepEqual(r.lines.filter((l) => l.startsWith("apply_would_fail_reason=")), ["apply_would_fail_reason=role-has-login", "apply_would_fail_reason=public-can-create-schema"]);
+  } finally { s.cleanup(); }
+  for (const before of [VERIFY_BEFORE, VERIFY_AFTER]) {
+    const t = sandbox();
+    try {
+      const r = t.run("check", { extraEnv: { FAKE_VERIFY_BEFORE: before } });
+      assert.equal(r.status, 0, r.stdout);
+      assert.equal(r.get("apply_would_fail"), "no");
+      assert.equal(r.get("result"), "PRECHECK-PASS");
+      assert.ok(!r.lines.some((l) => l.startsWith("apply_would_fail_reason=")));
+      assertAllLinesPublic(r);
+    } finally { t.cleanup(); }
+  }
+});
+test("payload SQL: no string literal holds '--' (the script scans whole comment lines out only, but a test keeps the files plain)", () => {
+  for (const [name, text] of [["app-role-setup.sql", SETUP_SQL], ["app-role-verify.sql", VERIFY_SQL]]) {
+    const code = text.split("\n").filter((l) => !/^\s*--/.test(l)).join("\n");
+    for (const lit of code.matchAll(/'(?:[^']|'')*'/g)) assert.ok(!lit[0].includes("--"), `${name}: a string literal contains --: ${lit[0].slice(0, 60)}`);
+  }
+});
+
 test("script: refusals happen before any write (NOT RUN, exit 10, no -1 call)", () => {
   const cases = [
     ["bad mode", (s) => s.run("restart"), "bad-mode"],
@@ -223,6 +315,8 @@ test("script: refusals happen before any write (NOT RUN, exit 10, no -1 call)", 
     ["setup sql sets a password", (s) => s.run("apply", { setup: SETUP_SQL + "\nALTER ROLE aicos_app PASSWORD 'x';\n" }), "setup-sql-not-clean"],
     ["setup sql enables login", (s) => s.run("apply", { setup: SETUP_SQL + "\nALTER ROLE aicos_app LOGIN;\n" }), "setup-sql-not-clean"],
     ["setup sql drops", (s) => s.run("apply", { setup: SETUP_SQL + "\nDROP TABLE tenants;\n" }), "setup-sql-not-clean"],
+    ["setup sql hides PASSWORD behind a '--' inside a string (review Düşük-3)", (s) => s.run("apply", { setup: SETUP_SQL + "\nSELECT '--'; ALTER ROLE aicos_app PASSWORD 'x';\n" }), "setup-sql-not-clean"],
+    ["setup sql hides LOGIN after a string with '--' on one line", (s) => s.run("apply", { setup: SETUP_SQL + "\nALTER ROLE aicos_app SET application_name = '--' LOGIN;\n" }), "setup-sql-not-clean"],
     ["verify sql writes", (s) => s.run("apply", { verify: VERIFY_SQL + "\nDELETE FROM tenants;\n" }), "verify-sql-not-read-only"],
     ["docker unavailable", (s) => s.run("apply", { extraEnv: { FAKE_INFO_RC: "1" } }), "docker-unavailable"],
     ["container not running", (s) => s.run("apply", { extraEnv: { FAKE_RUNNING: "false" } }), "container-not-running"],

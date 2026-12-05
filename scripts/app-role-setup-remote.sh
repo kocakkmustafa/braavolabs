@@ -12,7 +12,10 @@
 #
 # What it does
 #   check  (writes nothing): payload and SQL sanity, docker/container, guard SELECTs in a READ ONLY session,
-#          then app-role-verify.sql ("before" reading). Result PRECHECK-PASS.
+#          then app-role-verify.sql ("before" reading). Result PRECHECK-PASS, or FAIL with apply_would_fail=yes plus one
+#          apply_would_fail_reason label per before-state the setup SQL cannot repair (role-has-login, public-can-create-schema,
+#          role-has-memberships, role-has-settings, role-owns-objects): an apply from there would write and then fail.
+#          apply refuses the same states with NOT RUN (exit 10) BEFORE its write.
 #   apply  (the ONE write): the same checks, then app-role-setup.sql in ONE transaction (psql -1, ON_ERROR_STOP:
 #          any error rolls everything back), then app-role-verify.sql again ("after"). PASS only when the
 #          after-reading equals app-role-verify.expected-nologin.txt LINE FOR LINE and the table count and the
@@ -42,7 +45,7 @@ RESULT_PRINTED=0
 # Only fixed key=value lines reach stdout.
 emit() {
   local key="$1" value="$2"
-  local key_re='^[a-z][a-z0-9_]{2,45}$' value_re='^(true|false|n/a|absent|[0-9]{1,6}|[A-Z][A-Z-]{2,20}|[a-z][a-z-]{2,39})$'
+  local key_re='^[a-z][a-z0-9_]{2,45}$' value_re='^(true|false|n/a|absent|[0-9]{1,6}|[A-Z][A-Z-]{2,20}|[a-z][a-z-]{1,39})$'
   [[ "$key" =~ $key_re ]] || key="invalid_key"
   [[ "$value" =~ $value_re ]] || value="invalid"
   printf '%s=%s\n' "$key" "$value" >&3
@@ -104,7 +107,10 @@ emit payload_ok true
 
 # The setup SQL must carry no secret-setting or destructive statement. Comments are removed first: its header
 # talks about the password step that is NOT done here.
-setup_code="$(printf '%s\n' "$SETUP_SQL" | sed 's/--.*$//')"
+#   Only WHOLE comment lines are dropped (a line whose first non-blank characters are `--`). A trailing `-- ...` is NOT cut: a `--` inside a
+#   string literal must not be able to hide the rest of its line from this scan (review of #388, Düşük-3). The scan is therefore stricter than
+#   a real SQL parser, never looser; the shipped SQL has no trailing comment that names these words (a test keeps it so).
+setup_code="$(printf '%s\n' "$SETUP_SQL" | grep -Ev '^[[:space:]]*--' || true)"
 if printf '%s\n' "$setup_code" | grep -Eiq '(^|[^[:alnum:]_])(password|login|drop|alter[[:space:]]+system)([^[:alnum:]_]|$)'; then
   emit setup_sql_clean false
   not_run "setup-sql-not-clean"
@@ -163,9 +169,26 @@ count_matches() {  # $1 = verify text
 before_matched="$(count_matches "$before")"
 emit before_expected_matched "$before_matched"
 
+# ---- would apply fail? (decided from the BEFORE reading, read-only) -------------------------------------------
+# app-role-setup.sql never sets NOLOGIN, never revokes PUBLIC's CREATE on the schema, never resets the role's settings, never drops what it
+# owns, and the verify reading cannot say who granted a membership (apply's own REVOKE only removes grants made by the session user). So each of
+# these before-states ends an apply in `verify-differs-from-expected` AFTER the role was already created/changed. Say so up front: check FAILS,
+# apply stops before the write. A membership is reported even when apply's REVOKE could remove it: the safe side, a person looks.
+blockers=""
+add_blocker() { blockers="$blockers $1"; emit apply_would_fail_reason "$1"; }
+num_gt0() { [[ "$1" =~ ^[0-9]{1,6}$ ]] && (( 10#$1 > 0 )); }
+[[ "$(value_of app_role_login "$before")" == true ]] && add_blocker role-has-login
+[[ "$(value_of public_can_create_in_schema "$before")" == true ]] && add_blocker public-can-create-schema
+num_gt0 "$(value_of app_role_memberships "$before")" && add_blocker role-has-memberships
+num_gt0 "$(value_of app_role_guc_settings "$before")" && add_blocker role-has-settings
+num_gt0 "$(value_of app_role_owned_objects "$before")" && add_blocker role-owns-objects
+if [[ -n "$blockers" ]]; then emit apply_would_fail yes; else emit apply_would_fail no; fi
+
 if [[ "$MODE" == check ]]; then
+  [[ -z "$blockers" ]] || fail "apply-would-fail"
   finish PRECHECK-PASS 0
 fi
+[[ -z "$blockers" ]] || not_run "apply-would-fail"
 
 # ---- apply: the one write -------------------------------------------------------------------------------------
 if ! run_sql "$SETUP_SQL" "$RW_OPTS" -1 >/dev/null; then
