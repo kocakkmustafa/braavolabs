@@ -36,6 +36,8 @@ export interface ToolExecResult {
   approvalId?: string;
   /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
   replayRefused?: true;
+  /** BRA-227 PR-2b-1: id of the tool_calls row this execution wrote (completed or failed); the replay reports it for usage accounting. */
+  toolCallId?: string;
 }
 
 /**
@@ -711,7 +713,9 @@ export async function executeTool(
   //   AUTONOMOUS → never pause for routine tools (only money + risk-stops gate)
   // BALANCED is the safe default when no autonomy is threaded (bare calls).
   const autonomy: AgentAutonomyLevel = context.autonomy ?? "BALANCED";
-  if (requiresApprovalForAutonomy(meta, autonomy)) {
+  // A replay of an APPROVED call always passes this gate: the agent's autonomy may have changed since the call paused
+  // (SUPERVISED -> AUTONOMOUS), but the grant (tenant + run + hash, expiry, single use) is spent regardless (Codex #383 P2).
+  if (requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved) {
     const refusedGate = refuseApprovalInHierarchical(context, toolName, start);
     if (refusedGate) return refusedGate;
     if (!context.runId) {
@@ -881,8 +885,9 @@ export async function executeTool(
     const durationMs = Date.now() - start;
 
     // Log tool call
+    let toolCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
@@ -892,15 +897,17 @@ export async function executeTool(
           durationMs,
         },
       });
+      toolCallId = row?.id;
     }
 
-    return { output, status: "COMPLETED", durationMs };
+    return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
 
+    let failedCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
@@ -911,9 +918,10 @@ export async function executeTool(
           error,
         },
       });
+      failedCallId = row?.id;
     }
 
     logger.error({ toolName, error }, "Tool execution failed");
-    return { output: null, status: "FAILED", durationMs, error };
+    return { output: null, status: "FAILED", durationMs, error, ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   }
 }

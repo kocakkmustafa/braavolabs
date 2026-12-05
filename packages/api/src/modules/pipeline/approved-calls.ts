@@ -31,6 +31,8 @@ export interface ReplayOutcome {
   state: ReplayState;
   /** Why it did not run / what failed (also what the tool message says). */
   error?: string;
+  /** The tool_calls row the execution wrote (RAN / FAILED); the step's usage accounting counts it once. */
+  toolCallId?: string;
 }
 
 export interface RunApprovedPausedCallsArgs {
@@ -135,8 +137,8 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       outcomes.push({ approvalId, toolName, state: "NOT_RUN", error: `approval is ${row.status}` });
       continue;
     }
-    const finish = async (state: ReplayState, error: string | undefined, output: unknown, idx: number) => {
-      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}) };
+    const finish = async (state: ReplayState, error: string | undefined, output: unknown, idx: number, toolCallId?: string) => {
+      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}) };
       if (idx >= 0) {
         messages[idx] = { ...messages[idx], content: toolMessageContent(outcome, output) };
         await persist();
@@ -178,9 +180,9 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         replayApproved: true,
       });
       if (res.replayRefused) await finish("NOT_RUN", "the approval can no longer be used (expired, already used or changed)", undefined, idx);
-      else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx);
+      else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx, res.toolCallId);
       else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
-      else await finish("FAILED", res.error ?? "tool failed", undefined, idx);
+      else await finish("FAILED", res.error ?? "tool failed", undefined, idx, res.toolCallId);
     } catch (err) {
       await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
     }

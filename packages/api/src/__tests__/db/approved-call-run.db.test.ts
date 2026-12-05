@@ -58,6 +58,13 @@ async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, what:
 }
 
 const paidHandler = vi.fn();
+const actionTool = (name: string) => ({
+  name,
+  description: "non-money side-effecting tool (test)",
+  inputSchema: { type: "object", properties: {} },
+  meta: { requiresApproval: true, riskLevel: "medium" as const, moneyTouching: false },
+  handler: (...a: unknown[]) => paidHandler(name, ...a),
+});
 const paidTool = (name: string, rateLimit?: number) => ({
   name,
   description: "paid tool (test)",
@@ -97,13 +104,13 @@ d("R: the executor runs an approved paused call (module)", () => {
   afterEach(() => { delete process.env.EXACT_ACTION_APPROVAL; });
 
   const inTenant = async <T,>(fn: () => Promise<T>) => (await import("../../lib/tenant-context")).runWithTenant(seed.tenantId, fn);
-  const ctxOf = (runId: string, runStepId: string, tool: ReturnType<typeof paidTool>[]) => ({
-    runId, runStepId, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "AUTONOMOUS" as const, stopOnApproval: true,
+  const ctxOf = (runId: string, runStepId: string, tool: ReturnType<typeof paidTool>[], autonomy: "SUPERVISED" | "AUTONOMOUS" = "AUTONOMOUS") => ({
+    runId, runStepId, tenantId: seed.tenantId, companyId: seed.companyId, autonomy, stopOnApproval: true,
     extraTools: new Map(tool.map((t) => [t.name, t as never])),
   });
 
   /** A RUNNING run with a paused step row, whose real gate has opened one approval per call (decided as `decision`). */
-  async function paused(calls: Array<{ tool: ReturnType<typeof paidTool>; input: unknown }>, decision: "APPROVED" | "REJECTED" | "PENDING" = "APPROVED", runStatus: "RUNNING" | "CANCELLED" = "RUNNING") {
+  async function paused(calls: Array<{ tool: ReturnType<typeof paidTool>; input: unknown }>, decision: "APPROVED" | "REJECTED" | "PENDING" = "APPROVED", runStatus: "RUNNING" | "CANCELLED" = "RUNNING", pauseAutonomy: "SUPERVISED" | "AUTONOMOUS" = "AUTONOMOUS") {
     const runId = await seedRun(db, seed, "RUNNING");
     const step = await db.runStep.create({
       data: { runId, agentId, stepIndex: 0, name: "buy", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() },
@@ -111,7 +118,7 @@ d("R: the executor runs an approved paused call (module)", () => {
     const tools = calls.map((c) => c.tool);
     const ids: string[] = [];
     for (const c of calls) {
-      const res = await inTenant(() => executeToolFn(c.tool.name, c.input, { ...ctxOf(runId, step.id, tools) } as never));
+      const res = await inTenant(() => executeToolFn(c.tool.name, c.input, { ...ctxOf(runId, step.id, tools, pauseAutonomy) } as never));
       expect(res.status).toBe("PENDING_APPROVAL");
       // the gate parks the run; the decide path puts it back to RUNNING before the resume (driveApprovedRun)
       ids.push(res.approvalId as string);
@@ -201,6 +208,50 @@ d("R: the executor runs an approved paused call (module)", () => {
     expect(paidHandler).not.toHaveBeenCalled();
     expect(r.outcomes[0].state).toBe("NOT_RUN");
     expect((await approvalRow(p.ids[0])).metadata).toMatchObject({ execution: { state: "NOT_RUN" } });
+  });
+
+  // Codex #383 P2 (agent/tool-executor.ts): the agent was SUPERVISED when the non-money call paused and is AUTONOMOUS on resume,
+  // so the autonomy gate no longer applies — the replay must STILL spend a valid grant (hash + expiry + single use).
+  it("non-money call, agent switched SUPERVISED -> AUTONOMOUS: an expired grant does NOT run", async () => {
+    const t = actionTool("action_a");
+    const p = await paused([{ tool: t, input: { q: "a" } }], "APPROVED", "RUNNING", "SUPERVISED");
+    await db.approval.update({ where: { id: p.ids[0], ...viaRun(seed.tenantId) }, data: { expiresAt: new Date(Date.now() - 60_000) } });
+    const r = await run(p);
+    expect(paidHandler).not.toHaveBeenCalled();
+    expect(r.outcomes[0].state).toBe("NOT_RUN");
+    expect((await approvalRow(p.ids[0])).consumedAt).toBeNull();
+  });
+
+  it("non-money call, agent switched SUPERVISED -> AUTONOMOUS: a changed input (hash mismatch) does NOT run", async () => {
+    const t = actionTool("action_b");
+    const p = await paused([{ tool: t, input: { q: "approved" } }], "APPROVED", "RUNNING", "SUPERVISED");
+    const a = await approvalRow(p.ids[0]);
+    await db.approval.update({ where: { id: p.ids[0], ...viaRun(seed.tenantId) }, data: { metadata: { ...(a.metadata as object), input: { q: "tampered" } } as never } });
+    const r = await run(p);
+    expect(paidHandler).not.toHaveBeenCalled();
+    expect(r.outcomes[0].state).toBe("NOT_RUN");
+  });
+
+  it("non-money call, agent switched SUPERVISED -> AUTONOMOUS: a valid grant runs ONCE and is consumed (a second replay of the stale checkpoint runs nothing)", async () => {
+    const t = actionTool("action_c");
+    const p = await paused([{ tool: t, input: { q: "a" } }], "APPROVED", "RUNNING", "SUPERVISED");
+    const r = await run(p);
+    expect(paidHandler).toHaveBeenCalledTimes(1);
+    expect(r.outcomes[0].state).toBe("RAN");
+    expect((await approvalRow(p.ids[0])).consumedAt).not.toBeNull();
+    const again = await run(p); // stale checkpoint (the original messages)
+    expect(paidHandler).toHaveBeenCalledTimes(1);
+    expect(again.outcomes[0].state).toBe("NOT_RUN");
+  });
+
+  // Codex #383 P2 (pipeline/executor.ts): the replay writes a tool_calls row; its id must reach the step result (usage meter)
+  it("a RAN / FAILED replay reports the id of the tool_calls row it wrote", async () => {
+    const t = paidTool("paid_ids");
+    const p = await paused([{ tool: t, input: { q: "a" } }]);
+    const r = await run(p);
+    const rows = await db.toolCall.findMany({ where: { runStepId: p.stepId } });
+    expect(rows).toHaveLength(1);
+    expect(r.outcomes[0]).toMatchObject({ state: "RAN", toolCallId: rows[0].id });
   });
 
   it("a run that is not RUNNING (stopped) never executes an approved call", async () => {
@@ -372,6 +423,9 @@ dRedis("R: end to end — the model does NOTHING after the approval, the approve
     expect(shown).toMatch(/already (been )?run|ran the approved|do NOT call it again/i);
     expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id, tenantId: seed.tenantId } })).consumedAt).not.toBeNull();
     expect(stepsRun).toEqual(["buy", "buy", "report"]);
+    // Codex #383 P2: the executor's own call is counted ONCE in the tool_calls usage meter although the resumed model called nothing
+    const meter = await db.usageMeter.findFirst({ where: { tenantId: seed.tenantId, metric: "tool_calls" } });
+    expect(meter?.value).toBe(1);
   });
 
   it("reject: the run is CANCELLED, the paid handler never runs (unchanged)", async () => {

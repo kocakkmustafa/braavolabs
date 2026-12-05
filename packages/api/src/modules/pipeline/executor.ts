@@ -428,6 +428,9 @@ export async function executeStep(
     // BRA-227 PR-2b-1 (R): a resumed step first lets the EXECUTOR run the calls a human APPROVED (once, through the governed
     // executeTool), writes each result into the checkpoint in place of the pause text, and only then asks the model, which is
     // told what happened. Never throws: on any failure the step falls back to milestone M (the guidance built at the claim).
+    // ids of the tool_calls rows the replay itself wrote: they belong to this step's usage accounting exactly once, even when the
+    // resumed model then calls nothing (Codex #383 P2)
+    const replayToolCallIds: string[] = [];
     if (resumed) {
       try {
         const replay = await runApprovedPausedCalls({
@@ -440,6 +443,7 @@ export async function executeStep(
           approvalIds: resumed.approvalIds,
           ...(extraTools ? { extraTools } : {}),
         });
+        for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
         if (replay.outcomes.length > 0) {
           const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}) }]));
           const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));
@@ -503,7 +507,7 @@ export async function executeStep(
     }
 
     // Log all tool calls
-    const toolCallIds = await logToolCalls(runStep.id, result);
+    const toolCallIds = [...new Set([...replayToolCallIds, ...(await logToolCalls(runStep.id, result))])];
     toolCallCounter.add(toolCallIds.length, { step: stepDef.name });
     stepDurationHistogram.record(Date.now() - runStep.startedAt!.getTime(), { step: stepDef.name });
 
