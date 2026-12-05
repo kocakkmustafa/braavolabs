@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { PLAN_LIMITS } from "@ai-company-os/core";
 import { AppError } from "../../middleware/error";
+import { planLimitHint } from "../../lib/subscription-copy";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 
 /**
@@ -21,6 +22,6 @@ export async function assertCompanyCapacity(
   const limit = PLAN_LIMITS[plan].maxCompanies;
   const count = await tx.company.count({ where: { tenantId } });
   if (limit !== -1 && count >= limit) {
-    throw new AppError(402, `Company limit reached for ${plan} plan (${limit}). Upgrade to add more.`);
+    throw new AppError(402, `Company limit reached for ${plan} plan (${limit}).${planLimitHint(limit)}`);
   }
 }

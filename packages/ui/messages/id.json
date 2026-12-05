@@ -1289,7 +1289,12 @@
       "claimFailed": "Persetujuan Anda untuk {run} tersimpan, tetapi pekerjaan tidak dapat dilanjutkan dan mungkin tetap gagal. Periksa di tab Tersendat lalu coba lagi.",
       "dismiss": "Tutup",
       "approvalForbidden": "Anda tidak memiliki izin untuk memutuskan persetujuan.",
-      "actionRejected": "Pekerjaan tidak berada dalam keadaan yang mengizinkan tindakan ini."
+      "actionRejected": "Pekerjaan tidak berada dalam keadaan yang mengizinkan tindakan ini.",
+      "waitingTitle": "Menunggu Anda",
+      "waitingNone": "Tidak ada yang menunggu Anda.",
+      "waitingApprovals": "Persetujuan tertunda: {count}",
+      "waitingStuck": "Tugas macet atau gagal (24 jam terakhir): {count}",
+      "waitingError": "Tidak dapat memeriksa apa yang menunggu Anda."
     },
     "jobs": {
       "title": "Tugas",
@@ -2382,7 +2387,6 @@
     "mcc7dbaccf493": "Akun",
     "m3ed9a01e9231": "Aktif",
     "m1f1c52f4af63": "Tinjauan manual",
-    "m10a01ee78fc0": "/ kursi aktif / bulan",
     "m36319a66e749": "/ bulan",
     "m2abded1f04d2": "· melalui Stripe",
     "m52ef97127549": "eksekusi tersisa di",
@@ -4033,10 +4037,6 @@
     "m739f35478664": "BYOK tenant atau penyedia lokal",
     "m4d03ba19634f": "5 ruang kerja",
     "m7ab3157462b0": "Tidak ada kredit model yang didanai paket",
-    "m6c35c098be76": "/pengguna aktif/bulan",
-    "ma8499c1fc913": "Penagihan per pengguna aktif",
-    "m5ad4deeaabd5": "20 ruang kerja",
-    "m3fcd392b558f": "Kolaborasi tim",
     "m1e3a5507bb67": " +{value0} lainnya",
     "ma301be6d35b3": " · terakhir {value0}",
     "m67cb524a0f61": "Terakhir diperiksa {value0} (waktu lokal Anda)",

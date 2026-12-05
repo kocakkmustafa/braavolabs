@@ -111,6 +111,12 @@ jobs:
         run: pnpm -r --if-present test
       - name: Public rendering regressions (SSR and HTTP contract)
         run: node --test scripts/auth-entry-contract.test.mjs scripts/bench-request-boundary.test.mjs scripts/public-message-manifest.test.mjs
+      # BRA-258: vitest only collects .ts/.tsx, so this node:test suite (ICU plural/number
+      # shape per locale, layout/request/selector behaviour) never ran in CI and sat red on
+      # main from 2026-11-11 to 2026-11-13 unnoticed. It resolves typescript/react/next-intl
+      # from packages/ui, hence it lives here (after pnpm install), not in release-contracts.
+      - name: UI locale regressions (node:test)
+        run: node --test packages/ui/i18n/locales.test.mjs
 
   build:
     name: Build
@@ -559,10 +565,11 @@ jobs:
       # BRA-007: real PostgreSQL (throw-away initdb cluster from the runner's preinstalled server
       # binaries; no service container, no network, no secret). A skip is a failure here.
       # BRA-244: scripts/probe-census-realpg.test.mjs runs the probe's `census` mode (as shipped, with docker/sudo shims) on fixture rows.
+      # BRA-253: scripts/store-environment-migration.test.mjs runs the store_environment migration through the deploy gate's real eligibility rule and on a throw-away PostgreSQL (old rows untouched).
       - name: Restore drill real-Postgres smoke tests
         env:
           REQUIRE_REAL_PG: "1"
-        run: node --test scripts/restore-drill-realpg.test.mjs scripts/probe-census-realpg.test.mjs
+        run: node --test scripts/restore-drill-realpg.test.mjs scripts/probe-census-realpg.test.mjs scripts/store-environment-migration.test.mjs
       # BRA-218: the measurement workflow's contract (ops-readonly-probe.yml, env inventory
       # allowlist) and the guard that every scripts/*.test.mjs is listed in a node --test
       # step above. The node:test summary in the log ("tests N / pass N") shows they ran.

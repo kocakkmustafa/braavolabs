@@ -305,7 +305,7 @@ it("HANDOFF rejection retains FAILED/cancel-ledger behavior and records the audi
   expect(database.run.status).toBe("FAILED");
   expect(database.logs[0].details.reason).toBe("decline takeover");
   expect(m.handoffCancel).toHaveBeenCalledWith({
-    where: { id: "synthetic-handoff", status: "OPEN" }, data: { status: "CANCELLED", completedAt: expect.any(Date) },
+    where: { id: "synthetic-handoff", status: "OPEN", tenantId: expect.any(String), runId: expect.any(String) }, data: { status: "CANCELLED", completedAt: expect.any(Date) },
   });
   noWork();
 });

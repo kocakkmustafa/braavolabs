@@ -291,6 +291,10 @@ model MobileSubscription {
   startedAt             DateTime @map("started_at")
   expiresAt             DateTime @map("expires_at")
   autoRenew             Boolean  @default(true) @map("auto_renew")
+  // BRA-253: store environment of this subscription, a MARK only (never changes the plan):
+  // "production" | "sandbox" | "test" | "other". NULL = environment unknown (every row written
+  // before this column existed, or a store response without the information); never guessed.
+  storeEnvironment      String?  @map("store_environment")
   // Last time we re-verified with Apple/Google. Renewal webhooks /
   // periodic re-verify cron updates this.
   lastVerifiedAt        DateTime @default(now()) @map("last_verified_at")
@@ -1718,6 +1722,9 @@ model EntitlementEvent {
   planTier  String?   @map("plan_tier")
   expiresAt DateTime? @map("expires_at") @db.Timestamp(6)
   autoRenew Boolean   @default(true) @map("auto_renew")
+  // BRA-253: store environment of this event, a MARK only (a sandbox event still grants the plan):
+  // "production" | "sandbox" | "test" | "other"; NULL = unknown (all older events), never guessed.
+  storeEnvironment String? @map("store_environment")
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)

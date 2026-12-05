@@ -12,6 +12,10 @@ name: Ops Read-Only Server Probe
 #                 (BRA-222/BRA-213: the search/embedding provider keys VOYAGE_API_KEY,
 #                 TAVILY_API_KEY, SERPER_API_KEY, BRAVE_API_KEY use the same set|empty|unset
 #                 shape; the value is never printed.)
+#                 (BRA-285: the five Apple store credentials APPLE_ISSUER_ID, APPLE_KEY_ID,
+#                 APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_SHARED_SECRET also print ONLY
+#                 set | empty | unset. Never the value, its length, a digest or a first/last
+#                 character; a value that reads "true" or "false" is still just "set".)
 #                 No container name, DB user, host, other variable name or value
 #                 ever reaches the log. docker stderr is discarded. If more than
 #                 one container matches the API name it prints
@@ -99,7 +103,10 @@ name: Ops Read-Only Server Probe
 #                 (true|false|unavailable), free_root_mb, free_docker_root_mb. docker system
 #                 df / info / images only READ; nothing is pruned or removed; no image name,
 #                 tag, digest or path is printed.
-#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, seven separate read-only psql calls. Every value
+#                 BRA-249 adds docker_storage_driver: one fixed word from docker info
+#                 (overlay2 | overlayfs | containerd-snapshotter | other | unavailable); the
+#                 raw driver text is never printed.
+#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, ten separate read-only psql calls. Every value
 #                 is one of five buckets, converted on the server (no exact count ever reaches the runner): 0 | 1-4 | 5-19 |
 #                 20-99 | 100+ (0 is its own bucket: the question is "is there any"), or unavailable. Nothing from this
 #                 mode is written to the job summary (the run log only). No e-mail, domain, name, id, slug, URL or tool name is ever printed. census_utc_date is the
@@ -126,6 +133,32 @@ name: Ops Read-Only Server Probe
 #                                            approvals still PENDING whose expires_at is in the past (UTC; no expiry = never
 #                                            expired), split by the status of the run they belong to (WAITING_APPROVAL or any
 #                                            other status), and all runs whose status is WAITING_APPROVAL
+#                   mobile_subscriptions_total, _status_active | _in_grace_period | _expired | _revoked | _paused | _other
+#                                            store subscription RECORDS (not tenants) and their status (_other = any other text);
+#                   mobile_subscriptions_auto_renew, _updated_30d, _verified_30d
+#                                            records with auto_renew set, updated_at / last_verified_at in the last 30 days (UTC);
+#                   mobile_subscriptions_plan_tier_paid
+#                                            records whose plan_tier is not FREE or MANUAL_REVIEW (empty text counts as not paid);
+#                   tenants_with_store_subscription_plan_paid
+#                                            tenants with at least one record whose tenants.plan is not FREE or MANUAL_REVIEW.
+#                   tenants_with_stripe_customer_id | _stripe_subscription_id | _stripe_record
+#                                            tenants whose stripe_customer_id / stripe_subscription_id is non-blank text, and tenants
+#                                            with either (a tenant with both counts once). The identifiers are never printed.
+#                                            There is NO environment (Production / Sandbox, Google test purchase) column in
+#                                            mobile_subscriptions or entitlement_events: a test purchase cannot be told from a
+#                                            real one, so no environment label exists.
+#                   mobile_subscriptions_active_past_expiry (BRA-285)
+#                                            records whose status is the text 'active' while expires_at (UTC) is already in the past
+#                                            (the stored status is stale: nothing re-verifies it);
+#                   tenants_with_store_subscription_only_yulalab_users | _only_yulalab_or_relay_users (BRA-285)
+#                                            tenants with at least one store record AND at least one user, where EVERY user's e-mail
+#                                            domain (the last @, lower case, same rule as users_email_*) is yulalab.com, or is
+#                                            yulalab.com / privaterelay.appleid.com. A relay address can also be a real "Sign in
+#                                            with Apple" user, so it is a separate label;
+#                   tenants_paid_plan_without_entitlement_events (BRA-285)
+#                                            tenants whose tenants.plan is not FREE or MANUAL_REVIEW and that have no
+#                                            entitlement_events row: getEffectivePlan then trusts tenants.plan with no expiry check.
+#                                            These four are their own read-only call (the last one), so a failure hides only them.
 #                   templates_published_total | _unregistered_tool | _connector_tool | templates_unpublished_unregistered_tool |
 #                   agent_versions_total | _unregistered_tool | _connector_tool
 #                                            #355: stored tool lists the BRA-217 tool policy (agent/tool-policy.ts) would refuse.
@@ -235,7 +268,7 @@ jobs:
           if test "$count" -lt 1; then echo "api container: not found"; exit 0; fi
           sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$names" 2>/dev/null | awk '
             BEGIN {
-              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET VOYAGE_API_KEY TAVILY_API_KEY SERPER_API_KEY BRAVE_API_KEY", order, " ")
+              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET VOYAGE_API_KEY TAVILY_API_KEY SERPER_API_KEY BRAVE_API_KEY APPLE_ISSUER_ID APPLE_KEY_ID APPLE_PRIVATE_KEY APPLE_BUNDLE_ID APPLE_SHARED_SECRET", order, " ")
               for (i = 1; i <= n; i++) allow[order[i]] = 1
             }
             {
@@ -245,7 +278,7 @@ jobs:
               name = substr($0, 1, eq - 1)
               if (!(name in allow)) next
               v = substr($0, eq + 1)
-              if (name ~ /_(URL|DSN|KEY|BUCKET)$/) seen[name] = (v == "" ? "empty" : "set")
+              if (name ~ /_(URL|DSN|KEY|BUCKET|ID|SECRET)$/) seen[name] = (v == "" ? "empty" : "set")
               else seen[name] = (v == "true" ? "true" : (v == "false" ? "false" : "other"))
             }
             END {
@@ -444,7 +477,7 @@ jobs:
             cat "$probe_out"
           elif [[ "$PROBE_MODE" == census ]]; then
             # census (BRA-244): fixed-label COUNTS of the user base, approvals and the stored tool lists, for the v0.2.9
-            # label prerequisite. Read only: seven separate psql calls (READ ONLY transaction, UTC, 20 s statement
+            # label prerequisite. Read only: ten separate psql calls (READ ONLY transaction, UTC, 20 s statement
             # limit), each group on its own so a timeout in one keeps the rest. Raw output goes ONLY to a private
             # temp file; a fixed-label filter prints the result. Every value is a bucket (0, 1-4, 5-19, 20-99, 100+):
             # the SQL converts it on the server and the filter below accepts nothing else, so no exact count can reach the log.
@@ -593,10 +626,65 @@ jobs:
           ) as r;
           commit;
           SQLC7
+            # (10) store subscription records (BRA-252). There is NO environment column (Production / Sandbox, Google test purchase) in
+            # mobile_subscriptions or in entitlement_events, so no environment label exists: a test purchase cannot be told from a real one here.
+            pgq <<'SQLC8'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'mobile_subscriptions_total' as k, count(*) as n from public.mobile_subscriptions
+            union all select 'mobile_subscriptions_status_active', count(*) from public.mobile_subscriptions where status = 'active'
+            union all select 'mobile_subscriptions_status_in_grace_period', count(*) from public.mobile_subscriptions where status = 'in_grace_period'
+            union all select 'mobile_subscriptions_status_expired', count(*) from public.mobile_subscriptions where status = 'expired'
+            union all select 'mobile_subscriptions_status_revoked', count(*) from public.mobile_subscriptions where status = 'revoked'
+            union all select 'mobile_subscriptions_status_paused', count(*) from public.mobile_subscriptions where status = 'paused'
+            union all select 'mobile_subscriptions_status_other', count(*) from public.mobile_subscriptions where status not in ('active', 'in_grace_period', 'expired', 'revoked', 'paused')
+            union all select 'mobile_subscriptions_auto_renew', count(*) from public.mobile_subscriptions where auto_renew
+            union all select 'mobile_subscriptions_updated_30d', count(*) from public.mobile_subscriptions where updated_at >= (now() at time zone 'utc') - interval '30 days'
+            union all select 'mobile_subscriptions_verified_30d', count(*) from public.mobile_subscriptions where last_verified_at >= (now() at time zone 'utc') - interval '30 days'
+            union all select 'mobile_subscriptions_plan_tier_paid', count(*) from public.mobile_subscriptions where upper(btrim(plan_tier)) not in ('', 'FREE', 'MANUAL_REVIEW')
+            union all select 'tenants_with_store_subscription_plan_paid', count(*) from public.tenants t where t.plan::text not in ('FREE', 'MANUAL_REVIEW') and exists (select 1 from public.mobile_subscriptions s where s.tenant_id = t.id)
+          ) as r;
+          commit;
+          SQLC8
+            # (11) tenants that have a Stripe record (Orchestration decision 7a, 2026-12-03): a tenant counts when tenants.stripe_customer_id /
+            # tenants.stripe_subscription_id holds non-blank text. Only counts of tenants are read, never the identifiers themselves.
+            pgq <<'SQLC9'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'tenants_with_stripe_customer_id' as k, count(*) as n from public.tenants where nullif(btrim(stripe_customer_id), '') is not null
+            union all select 'tenants_with_stripe_subscription_id', count(*) from public.tenants where nullif(btrim(stripe_subscription_id), '') is not null
+            union all select 'tenants_with_stripe_record', count(*) from public.tenants where nullif(btrim(stripe_customer_id), '') is not null or nullif(btrim(stripe_subscription_id), '') is not null
+          ) as r;
+          commit;
+          SQLC9
+            # (12) store subscription audit (BRA-285, Orchestration decision 26): is the stored 'active' status stale, who are the subscribed tenants' users,
+            # and which paid tenants have no ledger row (getEffectivePlan then trusts tenants.plan with no expiry check). Counts of records and of tenants only;
+            # no address, domain, id or plan text is selected. The e-mail domain is the text after the LAST @, lower case (the rule of users_email_*).
+            pgq <<'SQLC10'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'mobile_subscriptions_active_past_expiry' as k, count(*) as n from public.mobile_subscriptions where status = 'active' and expires_at < (now() at time zone 'utc')
+            union all select 'tenants_with_store_subscription_only_yulalab_users', count(*) from public.tenants t
+              where exists (select 1 from public.mobile_subscriptions s where s.tenant_id = t.id)
+                and exists (select 1 from public.users u where u.tenant_id = t.id)
+                and not exists (select 1 from public.users u where u.tenant_id = t.id and lower(coalesce(substring(u.email from '@([^@]*)$'), '')) <> 'yulalab.com')
+            union all select 'tenants_with_store_subscription_only_yulalab_or_relay_users', count(*) from public.tenants t
+              where exists (select 1 from public.mobile_subscriptions s where s.tenant_id = t.id)
+                and exists (select 1 from public.users u where u.tenant_id = t.id)
+                and not exists (select 1 from public.users u where u.tenant_id = t.id and lower(coalesce(substring(u.email from '@([^@]*)$'), '')) not in ('yulalab.com', 'privaterelay.appleid.com'))
+            union all select 'tenants_paid_plan_without_entitlement_events', count(*) from public.tenants t
+              where t.plan::text not in ('FREE', 'MANUAL_REVIEW')
+                and not exists (select 1 from public.entitlement_events e where e.tenant_id = t.id)
+          ) as r;
+          commit;
+          SQLC10
           fi
           true
           REMOTE_CENSUS
-            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved approvals_pending_expired_total approvals_pending_expired_run_waiting approvals_pending_expired_run_other runs_waiting_approval_total"
+            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved approvals_pending_expired_total approvals_pending_expired_run_waiting approvals_pending_expired_run_other runs_waiting_approval_total mobile_subscriptions_total mobile_subscriptions_status_active mobile_subscriptions_status_in_grace_period mobile_subscriptions_status_expired mobile_subscriptions_status_revoked mobile_subscriptions_status_paused mobile_subscriptions_status_other mobile_subscriptions_auto_renew mobile_subscriptions_updated_30d mobile_subscriptions_verified_30d mobile_subscriptions_plan_tier_paid tenants_with_store_subscription_plan_paid mobile_subscriptions_active_past_expiry tenants_with_store_subscription_only_yulalab_users tenants_with_store_subscription_only_yulalab_or_relay_users tenants_paid_plan_without_entitlement_events tenants_with_stripe_customer_id tenants_with_stripe_subscription_id tenants_with_stripe_record"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
@@ -686,17 +774,30 @@ jobs:
           case "$r_dev$d_dev" in ""|*[!0-9]*) echo "root_and_docker_root_same_fs=unavailable" ;; *) if [ -z "$r_dev" ] || [ -z "$d_dev" ]; then echo "root_and_docker_root_same_fs=unavailable"; elif [ "$r_dev" = "$d_dev" ]; then echo "root_and_docker_root_same_fs=true"; else echo "root_and_docker_root_same_fs=false"; fi ;; esac
           echo "free_root_mb=$(num "$(df -Pm / 2>/dev/null | awk 'NR == 2 {print $4}')")"
           if [ -n "$droot" ]; then echo "free_docker_root_mb=$(num "$(df -Pm "$droot" 2>/dev/null | awk 'NR == 2 {print $4}')")"; else echo "free_docker_root_mb=unavailable"; fi
+          # BRA-249: docker storage driver as ONE fixed word (overlay2, overlayfs, containerd-snapshotter, other, unavailable).
+          # One read-only docker info call; its raw text is only tested, never printed. The containerd image store reports its
+          # snapshotter in the driver status, so that marker wins over the driver name.
+          dinfo="$(timeout 20 sudo -n docker info --format '{{.Driver}}|{{json .DriverStatus}}' 2>/dev/null)"; dirc=$?
+          drv="${dinfo%%|*}"
+          if [ "$dirc" -ne 0 ] || [ -z "$dinfo" ] || [ "${dinfo#*|}" = "$dinfo" ]; then
+            echo "docker_storage_driver=unavailable"
+          elif printf '%s' "$dinfo" | grep -F -q 'io.containerd.snapshotter.v1'; then
+            echo "docker_storage_driver=containerd-snapshotter"
+          else
+            case "$drv" in overlay2|overlayfs) echo "docker_storage_driver=$drv" ;; *) echo "docker_storage_driver=other" ;; esac
+          fi
           REMOTE_MEMPEAKS
             labels="cgroup_mode"
             for role in postgres api redis ui backup; do
               labels="$labels ${role}_mem_current_mib ${role}_mem_peak_mib ${role}_mem_limit_mib ${role}_oom_kill_count ${role}_swap_current_mib ${role}_started_hours_ago"
             done
-            labels="$labels host_mem_available_mib host_swap_used_mib host_psi_mem_some_avg60 host_psi_mem_full_avg60 host_oom_kill_since_boot images_count images_total_mb dangling_images_count build_cache_mb root_and_docker_root_same_fs free_root_mb free_docker_root_mb"
+            labels="$labels host_mem_available_mib host_swap_used_mib host_psi_mem_some_avg60 host_psi_mem_full_avg60 host_oom_kill_since_boot images_count images_total_mb dangling_images_count build_cache_mb root_and_docker_root_same_fs free_root_mb free_docker_root_mb docker_storage_driver"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 cgroup_mode) value_re='(v2|other)' ;;
                 root_and_docker_root_same_fs) value_re='(true|false|unavailable)' ;;
+                docker_storage_driver) value_re='(overlay2|overlayfs|containerd-snapshotter|other|unavailable)' ;;
                 host_psi_mem_*) value_re='([0-9]+\.[0-9]+|unavailable)' ;;
                 *) value_re='([0-9]+|unavailable)' ;;
               esac

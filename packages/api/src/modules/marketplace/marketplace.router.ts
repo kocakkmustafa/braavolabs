@@ -28,6 +28,7 @@ import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
 import { encrypt, decrypt } from "../../lib/encryption";
 import { AppError } from "../../middleware/error";
+import { planLimitHint } from "../../lib/subscription-copy";
 import { logger } from "../../lib/logger";
 import { assertSafeExternalUrl, SsrfError } from "../../lib/ssrf";
 import { listTools, type McpTool } from "../../lib/mcp";
@@ -403,7 +404,7 @@ tenantRouter.post("/publish", async (req, res, next) => {
       if (limit === 0) {
         throw new AppError(
           403,
-          "Your plan does not include publishing connectors. Upgrade to publish to the marketplace.",
+          `Your plan does not include publishing connectors.${planLimitHint(limit)}`,
         );
       }
       if (limit > 0) {
@@ -413,7 +414,7 @@ tenantRouter.post("/publish", async (req, res, next) => {
         if (publishedCount >= limit) {
           throw new AppError(
             403,
-            `You have reached your plan's connector limit (${limit}). Upgrade or unpublish a connector to publish another.`,
+            `You have reached your plan's connector limit (${limit}). Unpublish a connector to publish another.`,
           );
         }
       }
