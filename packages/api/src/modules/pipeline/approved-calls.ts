@@ -163,37 +163,46 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       await finish("NOT_RUN", "the paused call is not in the checkpoint", undefined, -1);
       continue;
     }
-    const run = await prisma.run.findFirst({ where: { id: runId, ...runScope }, select: { status: true } });
-    if (run?.status !== "RUNNING") {
-      await finish("NOT_RUN", `the run is ${run?.status ?? "unknown"}, not running`, undefined, idx);
-      continue;
-    }
-    if (!args.allowedToolNames.includes(toolName) && !args.extraTools?.has(toolName)) {
-      await finish("NOT_RUN", "the tool is no longer available to this agent", undefined, idx);
-      continue;
-    }
-    const def = args.extraTools?.get(toolName) ?? getTool(toolName);
-    const limited = await toolRateLimitError(toolName, def?.meta?.rateLimit, companyId).catch(() => null);
-    if (limited) {
-      await finish("DEFERRED", limited, undefined, idx);
-      continue;
-    }
+    // md.18 (14): nothing after the first executed call may escape this loop. A later approval whose checks break (a database
+    // fault) is reported NOT_RUN / outcome unknown / do not repeat, so the model is never left with the stale "call it again, it
+    // will run once" guidance for a call that already ran, and the calls that did run keep their outcome and usage ids.
     try {
-      const res = await executeTool(toolName, meta.input, {
-        runId,
-        runStepId,
-        companyId,
-        tenantId,
-        ...(args.autonomy ? { autonomy: args.autonomy } : {}),
-        ...(args.extraTools ? { extraTools: args.extraTools } : {}),
-        replayApproved: true,
-      });
-      if (res.replayRefused) await finish("NOT_RUN", "the approval can no longer be used (expired, already used or changed)", undefined, idx);
-      else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx, res.toolCallId);
-      else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
-      else await finish("FAILED", res.error ?? "tool failed", undefined, idx, res.toolCallId);
+      const run = await prisma.run.findFirst({ where: { id: runId, ...runScope }, select: { status: true } });
+      if (run?.status !== "RUNNING") {
+        await finish("NOT_RUN", `the run is ${run?.status ?? "unknown"}, not running`, undefined, idx);
+        continue;
+      }
+      if (!args.allowedToolNames.includes(toolName) && !args.extraTools?.has(toolName)) {
+        await finish("NOT_RUN", "the tool is no longer available to this agent", undefined, idx);
+        continue;
+      }
+      const def = args.extraTools?.get(toolName) ?? getTool(toolName);
+      const limited = await toolRateLimitError(toolName, def?.meta?.rateLimit, companyId).catch(() => null);
+      if (limited) {
+        await finish("DEFERRED", limited, undefined, idx);
+        continue;
+      }
+      try {
+        const res = await executeTool(toolName, meta.input, {
+          runId,
+          runStepId,
+          companyId,
+          tenantId,
+          ...(args.autonomy ? { autonomy: args.autonomy } : {}),
+          ...(args.extraTools ? { extraTools: args.extraTools } : {}),
+          replayApproved: true,
+        });
+        if (res.replayRefused) await finish("NOT_RUN", "the approval can no longer be used (expired, already used or changed)", undefined, idx);
+        else if (res.rateLimited) await finish("DEFERRED", res.error ?? "rate limit", undefined, idx); // refused BEFORE the grant was spent (md.18 (13))
+        else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx, res.toolCallId);
+        else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
+        else await finish("FAILED", res.error ?? "tool failed", undefined, idx, res.toolCallId);
+      } catch (err) {
+        await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
+      }
     } catch (err) {
-      await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
+      logger.warn({ runId, approvalId, err }, "approved call: replay of this approval broke — reporting it as not run (outcome unknown)");
+      await finish("NOT_RUN", "its state could not be confirmed after an internal error", undefined, idx);
     }
   }
   return { messages, outcomes };

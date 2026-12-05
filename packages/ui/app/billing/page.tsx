@@ -12,12 +12,12 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useEffect, useState, useRef } from "react";
 import { useTranslations } from "next-intl";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
-import { showAppSubscribeBox } from "../../lib/plan-gate";
+import PlanSummaryCard from "../../components/plan/PlanSummaryCard";
+import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import {
   PLAN_LIMITS as SHARED_PLAN_LIMITS,
-  PLAN_LABEL,
   PLAN_PRICING,
   normalizePlanForEntitlement,
 } from "@ai-company-os/core";
@@ -91,6 +91,11 @@ export default function BillingPage() {
 
   const plan = normalizePlanForEntitlement(usage?.plan);
   const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.MANUAL_REVIEW;
+  // BRA-273: the internal entitlement code (MANUAL_REVIEW) is never shown. No subscription = "No subscription", no ACTIVE
+  // badge, no run telemetry; the Subscribe-in-the-app box sits directly under the plan card.
+  const planView = planLabelView(usage != null, usage?.plan);
+  const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : "—";
+  const showSubscribeBox = showAppSubscribeBox(usage != null, usage?.plan);
 
   // Web checkout is hidden (BRA-006): subscriptions are sold in the iOS app. The
   // handler and the API endpoint stay for the day web checkout is enabled again.
@@ -151,59 +156,27 @@ export default function BillingPage() {
           {/* ── Top 2-col grid: plan card + manage subscription ── */}
           <div className="grid grid-cols-1 lg:grid-cols-[1.3fr_1fr] gap-[18px] mb-[18px]">
 
-            {/* Current plan card */}
-            <div className="bv-glass p-[26px]">
-              {/* Row 1: tier name + active badge */}
-              <div className="flex items-center gap-3 mb-[14px]">
-                <span className="bv-display uppercase tracking-tight text-on-surface">
-                  {PLAN_LABEL?.[plan as keyof typeof PLAN_LABEL] ?? plan}
-                </span>
-                <span className="bv-pill bv-pill-cyan">{uiText("m3ed9a01e9231")}</span>
-              </div>
-
-              {/* Price */}
-              {/* BRA-006: the web shows one price (Individual). A legacy Team tenant keeps its plan
-                  name but no price line, so "$39 / active seat" is not shown anywhere. */}
-              {(plan === "INDIVIDUAL" || plan === "MANUAL_REVIEW") && (
-              <div className="flex items-baseline gap-1 mb-[6px]">
-                <span className="bv-headline text-on-surface">
-                  {plan === "INDIVIDUAL"
-                    ? `$${PLAN_PRICING.INDIVIDUAL.monthlyUsd}`
-                    :uiText("m1f1c52f4af63")}
-                </span>
-                {plan === "INDIVIDUAL" && (
-                  <span className="bv-caption">{uiText("m36319a66e749")}</span>
-                )}
-              </div>
-              )}
-
-              {/* Renew date */}
-              {subscription?.subscription && (
-                <p className="bv-mono text-on-surface-variant mb-[20px]">
-                  {subscription.subscription.cancelAtPeriodEnd ? t("app.billing.cancels") : t("app.billing.renews")}{" "}
-                  {formatDisplayDateTime(subscription.subscription.currentPeriodEnd, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" })}{" "}{uiText("m2abded1f04d2")}</p>
-              )}
-
-              {/* Operational run telemetry; not an inference entitlement. */}
-              <div
-                className="flex items-center gap-3 px-4 py-3 rounded-[11px] mt-5"
-                style={{
-                  border: "1px solid rgba(var(--bv-status-running, 255,122,26), 0.35)",
-                  background: "rgba(255,122,26,0.06)",
-                }}
-              >
-                <span className="bv-dot bv-running bv-ping flex-shrink-0" />
-                <div className="flex items-baseline gap-2">
-                  <span className="bv-headline" style={{ color: "var(--bv-status-running)" }}>
-                    {limits.runs < 0 ? "∞" : limits.runs - (usage?.live?.runs ?? 0)}
-                  </span>
-                  <span className="bv-caption">{uiText("m52ef97127549")}{" "}{PLAN_LABEL?.[plan as keyof typeof PLAN_LABEL] ?? plan}</span>
-                </div>
-              </div>
+            {/* Current plan card (+ the Subscribe-in-the-app box right under it when there is no subscription) */}
+            <div className="flex flex-col gap-[18px]">
+            <PlanSummaryCard
+              view={planView}
+              plan={plan}
+              noSubscriptionLabel={t("app.billing.noSubscription")}
+              activeLabel={uiText("m3ed9a01e9231")}
+              priceSuffix={uiText("m36319a66e749")}
+              runsRemainingLabel={uiText("m52ef97127549")}
+              renewalText={subscription?.subscription
+                ? `${subscription.subscription.cancelAtPeriodEnd ? t("app.billing.cancels") : t("app.billing.renews")} ${formatDisplayDateTime(subscription.subscription.currentPeriodEnd, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" })} ${uiText("m2abded1f04d2")}`
+                : null}
+              runsRemaining={limits.runs < 0 ? null : limits.runs - (usage?.live?.runs ?? 0)}
+            />
+            {showSubscribeBox && (
+              <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} />
+            )}
             </div>
 
             {/* Manage subscription card */}
-            <div className="bv-glass p-[22px] flex flex-col gap-2">
+            <div className="bv-glass p-[22px] flex flex-col gap-2" data-testid="manage-subscription-card">
               <p className="bv-micro mb-2">{uiText("m3aacf07b35fc")}</p>
               <p className="bv-caption leading-relaxed mb-2">{uiText("m480aee3b6717")}</p>
 
@@ -279,7 +252,7 @@ export default function BillingPage() {
                       </div>
                       <span className="bv-mono text-on-surface-variant">
                         {unlimited
-                          ? runtimeCopy("m3800b6e67ce8", { value0: PLAN_LABEL?.[plan as keyof typeof PLAN_LABEL] ?? plan })
+                          ? (planView.kind === "named" ? runtimeCopy("m3800b6e67ce8", { value0: planName }) : t("app.billing.unlimited"))
                           : `${m.current} / ${m.limit}`}
                       </span>
                     </div>
@@ -289,11 +262,6 @@ export default function BillingPage() {
               })}
             </div>
           </div>
-
-          {/* ── How to subscribe: iOS app only (BRA-006) ── */}
-          {showAppSubscribeBox(usage != null, usage?.plan) && (
-            <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} className="mb-6" />
-          )}
 
           {/* ── Invoices table ── */}
           {usage?.meters && usage.meters.length > 0 && (
