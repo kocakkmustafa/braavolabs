@@ -87,11 +87,10 @@ emit() {
 bucket() { # $1 = non-negative integer
   local n="$1"
   if (( n == 0 )); then printf 'zero'
-  elif (( n < 10 )); then printf '1-9'
-  elif (( n < 100 )); then printf '10-99'
-  elif (( n < 1000 )); then printf '100-999'
-  elif (( n < 10000 )); then printf '1000-9999'
-  else printf '10000-up'
+  elif (( n < 5 )); then printf '1-4'
+  elif (( n < 20 )); then printf '5-19'
+  elif (( n < 100 )); then printf '20-99'
+  else printf '100-up'
   fi
 }
 
