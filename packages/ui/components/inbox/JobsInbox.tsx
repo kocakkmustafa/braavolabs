@@ -164,7 +164,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
         <p className="bv-caption mt-1">{t("app.inbox.subtitle")}</p>
       </header>
       {waitingStrip && <Suspense fallback={null}><BucketUrlSync onBucket={(b) => resetTab(b ?? INBOX_TABS[0])} /></Suspense>}
-      {waitingStrip && hydrated && token && <WaitingStrip token={token} onJump={selectTab} />}
+      {waitingStrip && hydrated && token && <WaitingStrip onJump={selectTab} />}
       {notice && (
         <div role="alert" style={{ ...card, marginBottom: 12, borderColor: "var(--color-error)", display: "flex", gap: 12, alignItems: "flex-start", justifyContent: "space-between" }}>
           <p style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>{notice}</p>

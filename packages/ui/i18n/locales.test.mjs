@@ -183,7 +183,7 @@ test("actual root layout keeps Arabic direction and supplies contact namespaces"
     "../components/OptionalAnalytics": { default: () => null },
     "../components/LanguageSwitcher": { default: () => null },
     "../components/ThemeProvider": { default: () => null }, "../components/ThemeSelector": { default: () => null },
-    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
+    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "../lib/ux-inbox/flag": load("lib/ux-inbox/flag.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
     "../components/Toast": { ToastProvider: props => props.children }, "../lib/surface-domain": { ...load("lib/surface-domain.ts"), surfaceForHost: () => "public" }, "./globals.css": {},
   });
   const tree = await module.default({ children: React.createElement("main", {}, "fixture") }); assert.equal(tree.props.lang, "ar"); assert.equal(tree.props.dir, "rtl");
@@ -203,7 +203,7 @@ test("public locale controls receive their catalogue on each public route withou
     "../components/OptionalAnalytics": { default: () => null },
     "../components/LanguageSwitcher": { default: () => null },
     "../components/ThemeProvider": { default: () => null }, "../components/ThemeSelector": { default: () => null },
-    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
+    "../lib/theme-preference": { THEME_INIT_SCRIPT: "fixture" }, "../components/SkipLink": { default: () => null }, "../lib/contact": load("lib/contact.ts"), "../lib/ux-inbox/flag": load("lib/ux-inbox/flag.ts"), "@fontsource-variable/inter/index.css": {}, "@fontsource-variable/space-grotesk/index.css": {}, "@fontsource-variable/material-symbols-outlined/fill.css": {}, "../lib/public-message-manifest.generated": load("lib/public-message-manifest.generated.ts"),
       "../components/Toast": { ToastProvider: props => props.children }, "../lib/surface-domain": { ...load("lib/surface-domain.ts"), surfaceForHost: () => "public" }, "./globals.css": {},
     });
     const tree = await module.default({ children: React.createElement("main", {}, "fixture") });
@@ -236,6 +236,41 @@ const KNOWN_DEAD_ID_DEBT = [
   "m245c12189d91", "m671caa428e4c", "m9d5e808eecb2", "m26f640894104", "m5e369d5a7fd5", "mdd0763b9fc75", "m8502572a269d",
   "m8779b63b388b", "m739f35478664", "m4d03ba19634f", "m7ab3157462b0", "ma865952c238b",
 ];
+// BRA-287: growth gate. The ratchet above only catches NEW dead ids; it did not stop someone from silently appending a new
+// dead id to KNOWN_DEAD_ID_DEBT (the list is data in this file). The ceiling is the debt size as of BRA-287 and is pinned
+// EXACTLY: removing an entry forces lowering the ceiling in the same change, adding one needs raising it (a visible,
+// reviewable edit that the comment forbids). Never raise it: delete the dead catalogue id instead (see the test below).
+const KNOWN_DEAD_ID_DEBT_CEILING = 26;
+// Frozen copy of the debt as of BRA-287 (26 ids). NEVER edit this list: it is the identity freeze that
+// KNOWN_DEAD_ID_DEBT is checked against (a subset is fine; anything outside it is red).
+const KNOWN_DEAD_ID_DEBT_ORIGIN = [
+  "m03899b81220f", "mc46ba3b782c7", "md8ec6425984e", "m6a7a58f3cdb0", "m3c85b69d5453", "m2fb2177fcf22", "m0a048a01849e",
+  "m865128d3e4d4", "m81a36cd86bb2", "m70488646d660", "mc6572473d51f", "m18629becb717", "m9d2f4b435f53", "m55b34f1cdcf3",
+  "m245c12189d91", "m671caa428e4c", "m9d5e808eecb2", "m26f640894104", "m5e369d5a7fd5", "mdd0763b9fc75", "m8502572a269d",
+  "m8779b63b388b", "m739f35478664", "m4d03ba19634f", "m7ab3157462b0", "ma865952c238b",
+];
+const entriesOutsideOrigin = (list, origin) => list.filter(id => !origin.includes(id));
+// BRA-287 r2 (second verification): a count ceiling alone is blind to a SWAP (clean one old debt id, append a new dead id:
+// same size, gate stays green). The list is therefore also frozen by identity: every entry must be one of the ids that were
+// already dead when this gate landed. Shrinking is free; a new entry (even replacing a removed one) is red.
+test("BRA-287: the gate sees a swap (one old id removed, a new dead id added)", () => {
+  const origin = ["m000000000001", "m000000000002", "m000000000003"];
+  assert.deepEqual(entriesOutsideOrigin(origin, origin), []);
+  assert.deepEqual(entriesOutsideOrigin(origin.slice(1), origin), [], "shrinking is allowed");
+  const swapped = [...origin.slice(1), "m00000000000f"]; // same length as origin minus one + one new = a swap
+  assert.equal(swapped.length, origin.length);
+  assert.deepEqual(entriesOutsideOrigin(swapped, origin), ["m00000000000f"], "a swap must be reported as a new entry");
+});
+test("BRA-287: the dead-id debt list holds only ids that were already dead when the gate landed (identity freeze)", () => {
+  const outside = entriesOutsideOrigin(KNOWN_DEAD_ID_DEBT, KNOWN_DEAD_ID_DEBT_ORIGIN);
+  assert.deepEqual(outside, [], `new entries in KNOWN_DEAD_ID_DEBT: ${outside.join(", ")}. Delete the dead catalogue id instead of adding it to the debt; never edit KNOWN_DEAD_ID_DEBT_ORIGIN`);
+});
+test("BRA-287: the dead-id debt list can only shrink (growth gate)", () => {
+  assert.equal(new Set(KNOWN_DEAD_ID_DEBT).size, KNOWN_DEAD_ID_DEBT.length, "KNOWN_DEAD_ID_DEBT has duplicate entries");
+  assert.ok(KNOWN_DEAD_ID_DEBT.length <= KNOWN_DEAD_ID_DEBT_CEILING, `KNOWN_DEAD_ID_DEBT grew to ${KNOWN_DEAD_ID_DEBT.length} (ceiling ${KNOWN_DEAD_ID_DEBT_CEILING}): delete the dead catalogue id instead of adding it to the debt`);
+  assert.equal(KNOWN_DEAD_ID_DEBT.length, KNOWN_DEAD_ID_DEBT_CEILING, "the debt shrank: lower KNOWN_DEAD_ID_DEBT_CEILING to the new size in the same change");
+  assert.ok(KNOWN_DEAD_ID_DEBT.every(id => /^m[0-9a-f]{12}$/.test(id)), "debt entries must be catalogue hash ids");
+});
 const hashIds = catalogue => Object.keys(flatten(catalogue)).map(path => path.split(".").pop()).filter(id => /^m[0-9a-f]{12}$/.test(id));
 const catalogueFiles = () => readdirSync(resolve(UI, "messages")).filter(name => name.endsWith(".json"));
 function uiSourceText() {
