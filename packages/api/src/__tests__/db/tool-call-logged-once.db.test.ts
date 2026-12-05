@@ -68,4 +68,50 @@ d("BRA-291: an executed tool call is written to tool_calls once", () => {
     expect(await db.toolCall.count({ where: { runStepId: r.stepId } })).toBe(1);
     expect(r.toolCallIds).toHaveLength(1);
   });
+
+  /** Scripted loop turn: runs `calls` through the real executeTool; `unexecuted` calls never reach it (refused before the executor). */
+  const scriptLoop = (calls: Array<{ name: string; input?: unknown }>, unexecuted: Array<{ name: string; error: string }> = []) =>
+    loopMock.mockImplementation(async (p: { govContext: Record<string, unknown> }) => {
+      const out: Array<Record<string, unknown>> = [];
+      let n = 0;
+      for (const c of calls) {
+        const res = await executeToolFn(c.name, c.input ?? {}, p.govContext as never);
+        out.push({ id: `c${n++}`, name: c.name, input: c.input ?? {}, output: res.output, durationMs: res.durationMs, ...(res.error ? { error: res.error } : {}), ...(res.toolCallId ? { toolCallId: res.toolCallId } : {}) });
+      }
+      for (const u of unexecuted) out.push({ id: `c${n++}`, name: u.name, input: {}, output: null, durationMs: 0, error: u.error });
+      return { finalContent: "done", turns: [{ content: "calling", inputTokens: 1, outputTokens: 1, costUsd: 0.01, stopReason: "tool_calls", toolCalls: out }], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.01, totalToolCalls: out.length };
+    });
+  const run = async () => {
+    const runId = await seedRun(db, seed, "RUNNING");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    return runWithTenant(seed.tenantId, () => executeStep(runId, STEP, 0, {}));
+  };
+
+  it("mixed step: an executed call (row written by the executor) + a call refused before the executor (row written by logToolCalls) -> exactly TWO rows, TWO ids", async () => {
+    scriptLoop([{ name: "log_once_probe" }], [{ name: "not_allowed_tool", error: "Tool not in this agent's allowed list" }]);
+    const r = await run();
+    const rows = await db.toolCall.findMany({ where: { runStepId: r.stepId }, orderBy: { toolName: "asc" } });
+    expect(rows.map((x) => x.toolName)).toEqual(["log_once_probe", "not_allowed_tool"]);
+    expect(rows.find((x) => x.toolName === "not_allowed_tool")!.status).toBe("FAILED");
+    expect(r.toolCallIds).toHaveLength(2);
+    expect(new Set(r.toolCallIds)).toEqual(new Set(rows.map((x) => x.id)));
+  });
+
+  it("a FAILED execution (the handler throws) -> exactly ONE FAILED row carrying the error", async () => {
+    handler.mockRejectedValue(new Error("boom"));
+    scriptLoop([{ name: "log_once_probe" }]);
+    const r = await run();
+    const rows = await db.toolCall.findMany({ where: { runStepId: r.stepId } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe("FAILED");
+    expect(rows[0].error).toMatch(/boom/);
+    expect(r.toolCallIds).toEqual([rows[0].id]);
+  });
+
+  it("a call the executor refuses without running (unknown tool) -> still exactly ONE row, one id", async () => {
+    scriptLoop([{ name: "no_such_tool_registered" }]);
+    const r = await run();
+    expect(await db.toolCall.count({ where: { runStepId: r.stepId } })).toBe(1);
+    expect(r.toolCallIds).toHaveLength(1);
+  });
 });
