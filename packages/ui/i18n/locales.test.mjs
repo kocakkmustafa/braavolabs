@@ -236,6 +236,17 @@ const KNOWN_DEAD_ID_DEBT = [
   "m245c12189d91", "m671caa428e4c", "m9d5e808eecb2", "m26f640894104", "m5e369d5a7fd5", "mdd0763b9fc75", "m8502572a269d",
   "m8779b63b388b", "m739f35478664", "m4d03ba19634f", "m7ab3157462b0", "ma865952c238b",
 ];
+// BRA-287: growth gate. The ratchet above only catches NEW dead ids; it did not stop someone from silently appending a new
+// dead id to KNOWN_DEAD_ID_DEBT (the list is data in this file). The ceiling is the debt size as of BRA-287 and is pinned
+// EXACTLY: removing an entry forces lowering the ceiling in the same change, adding one needs raising it (a visible,
+// reviewable edit that the comment forbids). Never raise it: delete the dead catalogue id instead (see the test below).
+const KNOWN_DEAD_ID_DEBT_CEILING = 26;
+test("BRA-287: the dead-id debt list can only shrink (growth gate)", () => {
+  assert.equal(new Set(KNOWN_DEAD_ID_DEBT).size, KNOWN_DEAD_ID_DEBT.length, "KNOWN_DEAD_ID_DEBT has duplicate entries");
+  assert.ok(KNOWN_DEAD_ID_DEBT.length <= KNOWN_DEAD_ID_DEBT_CEILING, `KNOWN_DEAD_ID_DEBT grew to ${KNOWN_DEAD_ID_DEBT.length} (ceiling ${KNOWN_DEAD_ID_DEBT_CEILING}): delete the dead catalogue id instead of adding it to the debt`);
+  assert.equal(KNOWN_DEAD_ID_DEBT.length, KNOWN_DEAD_ID_DEBT_CEILING, "the debt shrank: lower KNOWN_DEAD_ID_DEBT_CEILING to the new size in the same change");
+  assert.ok(KNOWN_DEAD_ID_DEBT.every(id => /^m[0-9a-f]{12}$/.test(id)), "debt entries must be catalogue hash ids");
+});
 const hashIds = catalogue => Object.keys(flatten(catalogue)).map(path => path.split(".").pop()).filter(id => /^m[0-9a-f]{12}$/.test(id));
 const catalogueFiles = () => readdirSync(resolve(UI, "messages")).filter(name => name.endsWith(".json"));
 function uiSourceText() {
