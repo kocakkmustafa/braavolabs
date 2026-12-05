@@ -25,7 +25,11 @@
  * 400/404, bad or missing signature, bundle/environment/transaction mismatch — leaves the row UNTOUCHED: in doubt a right is
  * neither cut nor given. It is the LAST group and shares the tick budget, so it never starves the groups before it.
  * Count/shadow only count (own buckets: candidates, recovered, recovery_held). A "sandbox" row is never selected; an unknown
- * environment (NULL) counts as real.
+ * environment (NULL) counts as real. Environment rule (A1): whatever the row's own environment, an answer whose signed
+ * environment is not "production" (other, test, sandbox, unrecognised, missing) never reopens a closed row.
+ * Races (R4, R5, A3): an event another writer put into the ledger WHILE Apple was read (not older than ours) is never stacked
+ * under: no event AND no row write, the row is left as "changed" and the next tick reads Apple again. The row mirror's
+ * compare-and-set carries status, end AND autoRenew, so a flip between our read and write is not overwritten.
  *
  * Rights are closed ONLY on an explicit, SIGNED Apple answer (`decideReverify`):
  *   - "revoked", or "expired" while Apple's own expiry has passed → close (revoke event + row closed). Apple's billing
@@ -350,30 +354,34 @@ async function appendReverifyEvent(
   tenantId: string,
   plain: EntitlementEventInput,
   superseding: (latestSourceEventId: string) => EntitlementEventInput,
-): Promise<void> {
+): Promise<"written" | "existing" | "fresher"> {
   const exists = (sourceEventId: string) =>
     prisma.entitlementEvent.findFirst({ where: { tenantId, source: "apple", sourceEventId }, select: { id: true } });
   const duplicate = await exists(plain.sourceEventId);
   if (!duplicate) {
     await recordEntitlementEvent({ tenantId, ...plain });
-    return;
+    return "written";
   }
   const latest = await prisma.entitlementEvent.findFirst({
     where: { tenantId, source: "apple", streamId: plain.streamId },
     orderBy: [{ sourceTimestamp: "desc" }, { id: "desc" }],
     select: { id: true, sourceEventId: true, sourceTimestamp: true, type: true, planTier: true, expiresAt: true, autoRenew: true },
   });
-  // R4: an event written while we were reading Apple (its timestamp is not older than ours) is fresher than our answer:
-  // never stack an older answer's event on top of it, only reproject.
-  const fresher = !!latest?.sourceTimestamp && latest.sourceTimestamp.getTime() >= plain.sourceTimestamp.getTime();
-  if (latest && !fresher && latest.id !== duplicate.id && !sameLedgerState(latest, plain)) {
+  if (latest && latest.id !== duplicate.id && !sameLedgerState(latest, plain)) {
+    // R4: an event written while we were reading Apple (its timestamp is not older than ours) is fresher than our answer:
+    // never stack an older answer's event on top of it; nothing is written and the caller leaves the row alone too (A3).
+    if (latest.sourceTimestamp && latest.sourceTimestamp.getTime() >= plain.sourceTimestamp.getTime()) {
+      await reprojectEntitlement(tenantId);
+      return "fresher";
+    }
     const next = superseding(latest.sourceEventId);
     if (!(await exists(next.sourceEventId))) {
       await recordEntitlementEvent({ tenantId, ...next });
-      return;
+      return "written";
     }
   }
   await reprojectEntitlement(tenantId);
+  return "existing";
 }
 
 /** One row: Apple read → decision → writes. Throws only provider/persistence errors (caller counts them). */
@@ -411,9 +419,9 @@ async function reverifyOne(
     // Apple confirms the closure: nothing to do, and the row is left exactly as it is.
     if (verified.status === "expired" || verified.status === "revoked") return "unchanged";
     if (verified.status !== "active" || decision.action !== "update") return "recovery_held";
-    // R2: "unknown environment = real" holds for the ROW; an answer that does not come from production is not enough to grant
-    // a right to a row whose own environment we never knew. Recovery only: decideReverify is unchanged for the other groups.
-    if (!row.storeEnvironment && verified.storeEnvironment !== "production") return "recovery_held";
+    // R2/A1: "unknown environment = real" holds for the ROW's selection; an answer that does not come from production is not
+    // enough to grant a right back, whatever the row's own environment. Recovery only: decideReverify is unchanged elsewhere.
+    if (verified.storeEnvironment !== "production") return "recovery_held";
     if (!write) return "recovered"; // SHADOW / count: the decision is the whole result
   } else if (decision.action === "hold") {
     return "held";
@@ -451,7 +459,9 @@ async function reverifyOne(
     const withTier = (m: EntitlementEventInput): EntitlementEventInput => ({ ...m, planTier: m.planTier === null ? null : tier });
     const event = withTier(mapped);
     // Ledger first: if the row write then fails, the next tick re-reads, the event dedupes, the row is fixed.
-    await appendReverifyEvent(row.tenantId, event, (latest) => withTier(mapAppleReverify(verified, tier, observedAt, latest)));
+    const appended = await appendReverifyEvent(row.tenantId, event, (latest) => withTier(mapAppleReverify(verified, tier, observedAt, latest)));
+    // A3: a fresher ledger event means our answer is already outdated: leave the row too, so ledger and row never disagree
+    if (appended === "fresher") return "changed";
     const mirrored = await prisma.mobileSubscription.updateMany({
       // autoRenew too (R5): a flip between our fresh read and this write must not be overwritten
       where: { id: row.id, tenantId: row.tenantId, status: row.status, expiresAt: row.expiresAt, autoRenew: row.autoRenew },

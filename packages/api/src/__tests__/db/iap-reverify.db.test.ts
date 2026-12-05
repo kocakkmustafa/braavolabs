@@ -477,7 +477,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     expect(await planOf(s.tenantId)).toBe("MANUAL_REVIEW");
     const before = (await eventTypes(s.tenantId)).length;
     const newEnd = new Date(Date.now() + 28 * DAY);
-    answers.set(s.otx, { status: "active", expiresAt: newEnd });
+    answers.set(s.otx, { status: "active", expiresAt: newEnd, storeEnvironment: "production" }); // A1: recovery needs a production answer
     const r = await run({ tenantId: s.tenantId });
     expect(r.recovered).toBe(1);
     expect(r.closed).toBe(0);
@@ -625,7 +625,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     const a = await seedClosed("rec-iso-a", { endedAgoMs: 3 * DAY });
     const b = await seedClosed("rec-iso-b", { endedAgoMs: 3 * DAY });
     for (const s of [recent, stale]) answers.set(s.otx, { status: "active", expiresAt: s.expiresAt });
-    answers.set(a.otx, { status: "active", expiresAt: new Date(Date.now() + 28 * DAY) });
+    answers.set(a.otx, { status: "active", expiresAt: new Date(Date.now() + 28 * DAY), storeEnvironment: "production" });
     answers.set(b.otx, new Error("apple down for b"));
     await run({ batch: 200 });
     const order = [recent.otx, stale.otx, a.otx].map((o) => asked.indexOf(o));
@@ -640,7 +640,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
   it("K1: shadow counts a recovery (would_recovered) and writes nothing; count mode does not ask Apple", async () => {
     await reset();
     const s = await seedClosed("rec-shadow", { endedAgoMs: 3 * DAY });
-    answers.set(s.otx, { status: "active", expiresAt: new Date(Date.now() + 28 * DAY) });
+    answers.set(s.otx, { status: "active", expiresAt: new Date(Date.now() + 28 * DAY), storeEnvironment: "production" });
     const before = (await eventTypes(s.tenantId)).length;
     const dry = await run({ tenantId: s.tenantId, dryRun: true, shadow: false });
     expect(dry.candidates.d_recovery).toBe(1);
