@@ -513,7 +513,7 @@ function SettingsContent() {
   const planIsUnavailable = planUnavailable(planView, billingSettled);
   const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : null;
   // BRA-274: same rule as /billing (source from the records, "Ended" for a finished one, no guessed date).
-  const settingsLine = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named" });
+  const settingsLine = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named", planNone: planView.kind === "none" });
 
   return (
     <div className="bv-dash-shell min-h-screen">

@@ -15,7 +15,7 @@ const PAST = "2026-11-30T00:00:00.000Z";
 const stripe = (over: Partial<StripeSubscriptionView> = {}): StripeSubscriptionView => ({ status: "active", currentPeriodEnd: FUTURE, cancelAtPeriodEnd: false, ...over });
 const ent = (over: Partial<EntitlementView> = {}): EntitlementView => ({ effectiveTier: "INDIVIDUAL", provider: "stripe", expiresAt: FUTURE, autoRenew: true, ...over });
 const line = (over: Partial<Parameters<typeof subscriptionLine>[0]> = {}) =>
-  subscriptionLine({ stripe: null, entitlement: null, planNamed: true, now: NOW, ...over });
+  subscriptionLine({ stripe: null, entitlement: null, planNamed: true, now: NOW, ...over, planNone: over.planNone ?? !(over.planNamed ?? true) });
 
 describe("subscriptionLine (BRA-274)", () => {
   it("(a) active Stripe subscription: Renews <date> via Stripe", () => {
@@ -70,6 +70,25 @@ describe("subscriptionLine (BRA-274)", () => {
     expect(line({ stripe: stripe({ status: "past_due", cancelAtPeriodEnd: true }), entitlement: null })).toBeNull();
     // a healthy Stripe record next to it is unaffected
     expect(line({ stripe: stripe(), entitlement: ent({ autoRenew: true }) })).toEqual({ kind: "renews", date: FUTURE, source: "stripe" });
+  });
+  it("r3-1 (K2): the Stripe record could not be read, the ledger says Stripe grants + will renew: no Renews, the date part is hidden", () => {
+    // a past-due subscription looks exactly like this when the Stripe read drops (ledger grace: future date, auto-renew true)
+    expect(line({ stripe: null, entitlement: ent({ provider: "stripe", autoRenew: true }) })).toBeNull();
+    expect(line({ stripe: undefined, entitlement: ent({ provider: "stripe", autoRenew: false }) })).toBeNull();
+    // a store grant never needs the Stripe record
+    expect(line({ stripe: null, entitlement: ent({ provider: "apple", autoRenew: true }) })).toEqual({ kind: "renews", date: FUTURE, source: "apple" });
+  });
+  it("r3-2a: the plan is unknown / cannot be shown (not known to be unpaid): never 'Ended'", () => {
+    const pending = { planNamed: false, planNone: false };
+    expect(line({ stripe: stripe({ status: "unpaid", currentPeriodEnd: PAST }), entitlement: NO_TIER, ...pending })).toBeNull();
+    expect(line({ stripe: stripe({ status: "canceled", currentPeriodEnd: PAST }), entitlement: NO_TIER, ...pending })).toBeNull();
+    // known to be unpaid: Ended still appears
+    expect(line({ stripe: stripe({ status: "unpaid", currentPeriodEnd: PAST }), entitlement: NO_TIER, planNamed: false, planNone: true })).toEqual({ kind: "ended", date: PAST, source: "stripe" });
+  });
+  it("r3-2b: a paused (or incomplete) Stripe record next to a lagging ledger: never Renews", () => {
+    for (const status of ["paused", "incomplete"]) {
+      expect(line({ stripe: stripe({ status }), entitlement: ent({ provider: "stripe", autoRenew: true }) }), status).toBeNull();
+    }
   });
   it("K2/K3 (review): past-due Stripe record and the ledger source is unknown: still no Renews", () => {
     expect(line({ stripe: stripe({ status: "past_due" }), entitlement: ent({ provider: null, autoRenew: true }) })).toBeNull();
@@ -155,6 +174,11 @@ describe("subscriptionLineText + catalogues (BRA-274)", () => {
       const m = messages(file.replace(".json", ""));
       expect(m.ended?.trim(), file).toBeTruthy();
       expect(m.ends?.trim(), file).toBeTruthy();
+      // "Ends" (will end) and "Ended" (has ended) must read differently in every language
+      expect(m.ends, file + ": ends differs from ended").not.toBe(m.ended);
+      // a label that ends in a colon uses the same colon kind for both (full-width in CJK)
+      const colon = (v: string) => (/[：]$/.test(v) ? "full" : /:$/.test(v) ? "ascii" : "none");
+      if (/^(ja|zh)/.test(file)) { expect(colon(m.ends), file).not.toBe("ascii"); expect(colon(m.ended), file).not.toBe("ascii"); }
       expect(m.planUnavailable?.trim(), file).toBeTruthy();
       expect(m.cancels, file).toBeUndefined();
       for (const key of ["ends", "ended", "planUnavailable"]) expect(m[key], file + " " + key).not.toMatch(/[$€£¥₺]|\d/);

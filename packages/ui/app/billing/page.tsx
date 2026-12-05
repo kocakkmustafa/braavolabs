@@ -103,7 +103,7 @@ export default function BillingPage() {
   const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : "—";
   const showSubscribeBox = showAppSubscribeBox(usage != null, usage?.plan) && subscription != null && entitlement != null;
   // BRA-274: source and end date come from the records (Stripe + entitlement ledger); no record, no line.
-  const line = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named" });
+  const line = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named", planNone: planView.kind === "none" });
   const renewalText = line
     ? subscriptionLineText(line, t, (iso) => formatDisplayDateTime(iso, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }))
     : null;

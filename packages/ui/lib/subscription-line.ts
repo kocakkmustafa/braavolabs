@@ -65,6 +65,8 @@ export function subscriptionLine(input: {
   entitlement: EntitlementView | null | undefined;
   /** true only for a named paid plan (Individual/Team); false for "No subscription" and "unknown". */
   planNamed: boolean;
+  /** true only when the plan is KNOWN to be unpaid ("No subscription"); false for a paid plan and for "unknown / cannot be shown". */
+  planNone: boolean;
   now?: number;
 }): SubscriptionLine | null {
   const now = input.now ?? Date.now();
@@ -76,7 +78,8 @@ export function subscriptionLine(input: {
 
   // K1: the line never contradicts the plan card. "Ended" is only for a plan that is NOT paid; a tenant the card shows as
   // Individual/Team (e.g. no ledger row yet, or paying through a store) never reads "Ended" because of an old Stripe record.
-  if (!entitlement.effectiveTier) return input.planNamed ? null : endedStripeLine(stripe, now);
+  // "Ended" only while the plan is KNOWN to be unpaid: when the card says "—" (unknown) we stay silent.
+  if (!entitlement.effectiveTier) return input.planNone ? endedStripeLine(stripe, now) : null;
   if (!input.planNamed) return null;
   const end = timeOf(entitlement.expiresAt);
   if (end === null || end <= now) return null;
@@ -85,7 +88,9 @@ export function subscriptionLine(input: {
   if (source === null && stripe) return null;
   // K2: a past-due (grace) Stripe subscription: when it will renew is uncertain, so the date line stays hidden.
   // Likewise a Stripe grant whose own record already reads cancelled/ended (the ledger may lag): never "Renews".
-  if (source === "stripe" && stripe && (stripe.status === "past_due" || STRIPE_ENDED.has(stripe.status))) return null;
+  // Same silence when the Stripe record could not be read (a past-due grace looks exactly like a healthy grant then), and for
+  // any status that is not plainly live (paused, incomplete, ended): "when in doubt, say nothing".
+  if (source === "stripe" && (!stripe || stripe.status === "past_due" || !STRIPE_LIVE.has(stripe.status))) return null;
   // A live Stripe record that says "cancel at period end" wins over a ledger flag that may lag: never "Renews" for a cancelled one.
   if (entitlement.autoRenew === true) {
     const cancelled = source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status) && stripe.cancelAtPeriodEnd;
