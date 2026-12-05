@@ -1541,7 +1541,10 @@ test("mem-peaks filter: always the fixed labels in order; unknown or malformed l
 const censusScript = () => workflow.match(/<<'REMOTE_CENSUS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_CENSUS\n/)[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
 const censusBlocks = () => [...censusScript().matchAll(/pgq <<'(SQLC\d+)'\n([\s\S]*?)\n\1\n/g)].map((m) => ({ tag: m[1], sql: m[2] }));
 const censusFilterText = () => workflow.match(/( {12}labels="census_utc_date[\s\S]*?)\n {12}cat "\$probe_out"/)[1];
-const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total", "mobile_subscriptions_total", "mobile_subscriptions_status_active", "mobile_subscriptions_status_in_grace_period", "mobile_subscriptions_status_expired", "mobile_subscriptions_status_revoked", "mobile_subscriptions_status_paused", "mobile_subscriptions_status_other", "mobile_subscriptions_auto_renew", "mobile_subscriptions_updated_30d", "mobile_subscriptions_verified_30d", "mobile_subscriptions_plan_tier_paid", "tenants_with_store_subscription_plan_paid", "mobile_subscriptions_active_past_expiry", "tenants_with_store_subscription_only_yulalab_users", "tenants_with_store_subscription_only_yulalab_or_relay_users", "tenants_paid_plan_without_entitlement_events", "tenants_with_stripe_customer_id", "tenants_with_stripe_subscription_id", "tenants_with_stripe_record"];
+// BRA-314 (Orchestration md.38): the candidate buckets of the BRA-297a re-verification sweeper (all four categories + the grace upper bound + the closed upper bound), read without opening any flag
+const REVERIFY_CENSUS_LABELS = ["reverify_candidates_expiring_soon", "reverify_candidates_lapsed_recent", "reverify_candidates_lapsed_old", "reverify_candidates_stale_unverified", "reverify_candidates_in_grace", "reverify_candidates_closed_real_env_60d"];
+const REVERIFY_COLUMN_FREE_LABELS = REVERIFY_CENSUS_LABELS.filter((l) => l !== "reverify_candidates_closed_real_env_60d");
+const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total", "mobile_subscriptions_total", "mobile_subscriptions_status_active", "mobile_subscriptions_status_in_grace_period", "mobile_subscriptions_status_expired", "mobile_subscriptions_status_revoked", "mobile_subscriptions_status_paused", "mobile_subscriptions_status_other", "mobile_subscriptions_auto_renew", "mobile_subscriptions_updated_30d", "mobile_subscriptions_verified_30d", "mobile_subscriptions_plan_tier_paid", "tenants_with_store_subscription_plan_paid", "mobile_subscriptions_active_past_expiry", "tenants_with_store_subscription_only_yulalab_users", "tenants_with_store_subscription_only_yulalab_or_relay_users", "tenants_paid_plan_without_entitlement_events", "tenants_with_stripe_customer_id", "tenants_with_stripe_subscription_id", "tenants_with_stripe_record", ...REVERIFY_CENSUS_LABELS];
 const CENSUS_BUCKETS = ["0", "1-4", "5-19", "20-99", "100+"];
 const CENSUS_MASK = "case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end";
 function runCensusFilter(raw) {
@@ -1568,10 +1571,10 @@ test("census is a dispatch option and a validated mode, has its own remote scrip
   for (const line of others) for (const l of CENSUS_LABELS) assert.ok(!line.split(/[ "=]/).includes(l), `${l} leaked into another mode's label list`);
 });
 
-test("census: ten separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
+test("census: twelve separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
   const script = censusScript();
   const blocks = censusBlocks();
-  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7", "SQLC8", "SQLC9", "SQLC10"]);
+  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7", "SQLC8", "SQLC9", "SQLC10", "SQLC11", "SQLC12"]);
   const fn = script.match(/pgq\(\) \{ (.*) \}\n/)[1];
   assert.match(fn, /-e PGOPTIONS='-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=20000 -c idle_in_transaction_session_timeout=20000'/);
   assert.match(fn, /psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null/);
@@ -1660,6 +1663,73 @@ test("census filter: always every label once, in order; unknown labels, other mo
   const empty = runCensusFilter("").split("\n").filter(Boolean);
   assert.deepEqual(empty.map((l) => l.split("=")[0]), CENSUS_LABELS);
   assert.ok(empty.every((l) => l.endsWith("=unavailable")));
+});
+
+test("census BRA-314: the re-verification buckets mirror ALL FOUR sweeper categories (+ grace upper bound), are Apple-only and count rows only", () => {
+  const blocks = censusBlocks();
+  const block = blocks.find((x) => REVERIFY_COLUMN_FREE_LABELS.every((l) => x.sql.includes(`'${l}'`)));
+  assert.ok(block, "the column-free labels sit in one read-only group");
+  assert.equal(block.tag, "SQLC11");
+  assert.doesNotMatch(block.sql, /store_environment/, "SQLC11 needs no store_environment column");
+  const closedBlock = blocks.find((x) => x.sql.includes("'reverify_candidates_closed_real_env_60d'"));
+  assert.equal(closedBlock.tag, "SQLC12", "closed_real_env_60d is alone: a missing store_environment column blanks only this label");
+  assert.equal([...closedBlock.sql.matchAll(/'reverify_candidates_[a-z_0-9]+'/g)].length, 1);
+  assert.equal([...block.sql.matchAll(/'reverify_candidates_[a-z_0-9]+'/g)].length, REVERIFY_COLUMN_FREE_LABELS.length);
+  // each label's own statement (a label line plus its where clause lines up to the next union / end of the group)
+  const stmtOf = (b) => { const parts = b.sql.split(/\n\s*union all /); return (label) => parts.find((x) => x.includes(`'${label}'`)); };
+  const stmt = stmtOf(block);
+  const NOW = "\\(now\\(\\) at time zone 'utc'\\)";
+  const OPEN = /status in \('active', 'in_grace_period'\)/; // the sweeper's OPEN states
+  const old = stmt("reverify_candidates_lapsed_old"); // a_lapsed_old
+  assert.match(old, /provider = 'apple'/);
+  assert.match(old, OPEN);
+  assert.match(old, new RegExp(`expires_at < ${NOW} - interval '24 hours'`));
+  assert.doesNotMatch(old, /expires_at >=/);
+  const stale = stmt("reverify_candidates_stale_unverified"); // c_stale: active, ends after now + 2 h, last verified before now - 7 days
+  assert.match(stale, /provider = 'apple'/);
+  assert.match(stale, /status = 'active'/);
+  assert.doesNotMatch(stale, /in_grace_period/);
+  assert.match(stale, new RegExp(`expires_at > ${NOW} \\+ interval '2 hours'`));
+  assert.match(stale, new RegExp(`last_verified_at < ${NOW} - interval '7 days'`));
+  // the sweeper constants those windows stand for
+  const sweeper = readFileSync(new URL("../packages/api/src/modules/billing/iap/reverify-sweeper.ts", import.meta.url), "utf8");
+  assert.match(sweeper, /REVERIFY_LEAD_MS = 2 \* 3_600_000/);
+  assert.match(sweeper, /REVERIFY_RECENT_LAPSE_MS = 24 \* 3_600_000/);
+  assert.match(sweeper, /REVERIFY_STALE_MS = 7 \* 24 \* 3_600_000/);
+  const soon = stmt("reverify_candidates_expiring_soon");
+  assert.match(soon, /provider = 'apple'/);
+  assert.match(soon, /status in \('active', 'in_grace_period'\)/); // the sweeper's OPEN states
+  assert.match(soon, /expires_at >= \(now\(\) at time zone 'utc'\)/);
+  assert.match(soon, /expires_at <= \(now\(\) at time zone 'utc'\) \+ interval '2 hours'/);
+  const lapsed = stmt("reverify_candidates_lapsed_recent");
+  assert.match(lapsed, /provider = 'apple'/);
+  assert.match(lapsed, /status in \('active', 'in_grace_period'\)/); // the sweeper's OPEN states
+  assert.match(lapsed, /expires_at < \(now\(\) at time zone 'utc'\)/);
+  assert.match(lapsed, /expires_at >= \(now\(\) at time zone 'utc'\) - interval '24 hours'/);
+  const grace = stmt("reverify_candidates_in_grace");
+  assert.match(grace, /provider = 'apple'/);
+  assert.match(grace, /status = 'in_grace_period'/);
+  const closed = stmtOf(closedBlock)("reverify_candidates_closed_real_env_60d");
+  assert.match(closed, /provider = 'apple'/);
+  assert.match(closed, /status = 'expired'/);
+  assert.match(closed, /coalesce\(store_environment, ''\) <> 'sandbox'/);
+  assert.match(closed, /expires_at <= \(now\(\) at time zone 'utc'\)/);
+  assert.match(closed, /expires_at >= \(now\(\) at time zone 'utc'\) - interval '60 days'/);
+  // rows are only counted: no column of the table is selected for output
+  for (const [b, labels] of [[block, REVERIFY_COLUMN_FREE_LABELS], [closedBlock, ["reverify_candidates_closed_real_env_60d"]]]) {
+    const f = stmtOf(b);
+    for (const l of labels) assert.match(f(l).slice(f(l).indexOf(`'${l}'`) - 7), /^(?:select )?'[a-z_0-9]+'(?: as k)?, count\(\*\)(?: as n)? from public\.mobile_subscriptions/, l);
+  }
+});
+
+test("census BRA-314: no store_environment column (SQLC12 fails and prints nothing) blanks only closed_real_env_60d; the other buckets are still printed", () => {
+  const raw = REVERIFY_COLUMN_FREE_LABELS.map((l, i) => `${l}=${CENSUS_BUCKETS[i % CENSUS_BUCKETS.length]}\n`).join(""); // no closed line
+  const lines = Object.fromEntries(runCensusFilter(raw).split("\n").filter(Boolean).map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)]));
+  REVERIFY_COLUMN_FREE_LABELS.forEach((l, i) => assert.equal(lines[l], CENSUS_BUCKETS[i % CENSUS_BUCKETS.length], l));
+  assert.equal(lines["reverify_candidates_closed_real_env_60d"], "unavailable");
+  // an exact count for a new label is refused like for every other label
+  assert.match(runCensusFilter("reverify_candidates_lapsed_old=37\n"), /^reverify_candidates_lapsed_old=unavailable$/m);
+  assert.match(runCensusFilter("reverify_candidates_stale_unverified=1234\n"), /^reverify_candidates_stale_unverified=unavailable$/m);
 });
 
 test("census: nothing of census is written to the job summary (the log only); every other mode still is", () => {

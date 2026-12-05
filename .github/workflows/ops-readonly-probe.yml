@@ -113,7 +113,7 @@ name: Ops Read-Only Server Probe
 #                 BRA-249 adds docker_storage_driver: one fixed word from docker info
 #                 (overlay2 | overlayfs | containerd-snapshotter | other | unavailable); the
 #                 raw driver text is never printed.
-#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, ten separate read-only psql calls. Every value
+#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, twelve separate read-only psql calls. Every value
 #                 is one of five buckets, converted on the server (no exact count ever reaches the runner): 0 | 1-4 | 5-19 |
 #                 20-99 | 100+ (0 is its own bucket: the question is "is there any"), or unavailable. Nothing from this
 #                 mode is written to the job summary (the run log only). No e-mail, domain, name, id, slug, URL or tool name is ever printed. census_utc_date is the
@@ -151,9 +151,9 @@ name: Ops Read-Only Server Probe
 #                   tenants_with_stripe_customer_id | _stripe_subscription_id | _stripe_record
 #                                            tenants whose stripe_customer_id / stripe_subscription_id is non-blank text, and tenants
 #                                            with either (a tenant with both counts once). The identifiers are never printed.
-#                                            There is NO environment (Production / Sandbox, Google test purchase) column in
-#                                            mobile_subscriptions or entitlement_events: a test purchase cannot be told from a
-#                                            real one, so no environment label exists.
+#                                            These labels read no environment (Production / Sandbox, Google test purchase): a test
+#                                            purchase cannot be told from a real one by them. Only reverify_candidates_closed_real_env_60d
+#                                            (below) reads mobile_subscriptions.store_environment (BRA-253).
 #                   mobile_subscriptions_active_past_expiry (BRA-285)
 #                                            records whose status is the text 'active' while expires_at (UTC) is already in the past
 #                                            (the stored status is stale: nothing re-verifies it);
@@ -162,10 +162,24 @@ name: Ops Read-Only Server Probe
 #                                            domain (the last @, lower case, same rule as users_email_*) is yulalab.com, or is
 #                                            yulalab.com / privaterelay.appleid.com. A relay address can also be a real "Sign in
 #                                            with Apple" user, so it is a separate label;
+#                   reverify_candidates_expiring_soon | _lapsed_recent | _lapsed_old | _stale_unverified | _in_grace | _closed_real_env_60d (BRA-314)
+#                                            the candidate groups of the BRA-297a re-verification sweeper, counted WITHOUT opening any flag
+#                                            (Apple records only). The sweeper's four categories: expiring_soon (a_expiring) = status 'active'
+#                                            or 'in_grace_period' and the end within the next 2 hours; lapsed_recent (a_lapsed_recent) = same
+#                                            states and the end passed within the last 24 hours; lapsed_old (a_lapsed_old) = same states and the
+#                                            end passed MORE than 24 hours ago; stale_unverified (c_stale) = status 'active', the end more than
+#                                            2 hours ahead and last_verified_at older than 7 days. in_grace = status 'in_grace_period', no
+#                                            time window: the upper bound of the grace candidates (a grace record ending more than 2 hours
+#                                            ahead is in no sweeper group). closed_real_env_60d = status 'expired', environment not
+#                                            'sandbox' (null, empty and 'other' count as real) and the end already passed, within the last
+#                                            60 days (the stored data cannot tell a billing-retry close from a plain expiry, so this is the
+#                                            upper bound of the "billing retry closed" group; NOT a sweeper candidate). It alone reads
+#                                            store_environment (own group SQLC12): without that column only it is unavailable, and
+#                                            unavailable never means "no candidates";
 #                   tenants_paid_plan_without_entitlement_events (BRA-285)
 #                                            tenants whose tenants.plan is not FREE or MANUAL_REVIEW and that have no
 #                                            entitlement_events row: getEffectivePlan then trusts tenants.plan with no expiry check.
-#                                            These four are their own read-only call (the last one), so a failure hides only them.
+#                                            These four are their own read-only call (SQLC10), so a failure hides only them.
 #                   templates_published_total | _unregistered_tool | _connector_tool | templates_unpublished_unregistered_tool |
 #                   agent_versions_total | _unregistered_tool | _connector_tool
 #                                            #355: stored tool lists the BRA-217 tool policy (agent/tool-policy.ts) would refuse.
@@ -528,7 +542,7 @@ jobs:
             cat "$probe_out"
           elif [[ "$PROBE_MODE" == census ]]; then
             # census (BRA-244): fixed-label COUNTS of the user base, approvals and the stored tool lists, for the v0.2.9
-            # label prerequisite. Read only: ten separate psql calls (READ ONLY transaction, UTC, 20 s statement
+            # label prerequisite. Read only: twelve separate psql calls (READ ONLY transaction, UTC, 20 s statement
             # limit), each group on its own so a timeout in one keeps the rest. Raw output goes ONLY to a private
             # temp file; a fixed-label filter prints the result. Every value is a bucket (0, 1-4, 5-19, 20-99, 100+):
             # the SQL converts it on the server and the filter below accepts nothing else, so no exact count can reach the log.
@@ -677,8 +691,8 @@ jobs:
           ) as r;
           commit;
           SQLC7
-            # (10) store subscription records (BRA-252). There is NO environment column (Production / Sandbox, Google test purchase) in
-            # mobile_subscriptions or in entitlement_events, so no environment label exists: a test purchase cannot be told from a real one here.
+            # (10) store subscription records (BRA-252). These labels read no environment: a test purchase cannot be told from a real one here.
+            # (mobile_subscriptions.store_environment exists since BRA-253 / migration v0.2.10; only reverify_candidates_closed_real_env_60d, SQLC12, reads it.)
             pgq <<'SQLC8'
           begin read only;
           select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
@@ -732,10 +746,40 @@ jobs:
           ) as r;
           commit;
           SQLC10
+            # BRA-314: the four candidate categories of the BRA-297a sweeper (a_expiring, a_lapsed_recent, a_lapsed_old, c_stale) plus the grace
+            # upper bound. No store_environment column is read here, so these labels do not depend on the BRA-253 migration.
+            pgq <<'SQLC11'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'reverify_candidates_expiring_soon' as k, count(*) as n from public.mobile_subscriptions
+              where provider = 'apple' and status in ('active', 'in_grace_period') and expires_at >= (now() at time zone 'utc') and expires_at <= (now() at time zone 'utc') + interval '2 hours'
+            union all select 'reverify_candidates_lapsed_recent', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status in ('active', 'in_grace_period') and expires_at < (now() at time zone 'utc') and expires_at >= (now() at time zone 'utc') - interval '24 hours'
+            union all select 'reverify_candidates_lapsed_old', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status in ('active', 'in_grace_period') and expires_at < (now() at time zone 'utc') - interval '24 hours'
+            union all select 'reverify_candidates_stale_unverified', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status = 'active' and expires_at > (now() at time zone 'utc') + interval '2 hours' and last_verified_at < (now() at time zone 'utc') - interval '7 days'
+            union all select 'reverify_candidates_in_grace', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status = 'in_grace_period'
+          ) as r;
+          commit;
+          SQLC11
+            # BRA-314: alone in its group, because it is the only one that reads store_environment (BRA-253, migration v0.2.10): without that
+            # column only this label becomes unavailable and the five above are still counted.
+            pgq <<'SQLC12'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'reverify_candidates_closed_real_env_60d' as k, count(*) as n from public.mobile_subscriptions
+              where provider = 'apple' and status = 'expired' and coalesce(store_environment, '') <> 'sandbox' and expires_at <= (now() at time zone 'utc') and expires_at >= (now() at time zone 'utc') - interval '60 days'
+          ) as r;
+          commit;
+          SQLC12
           fi
           true
           REMOTE_CENSUS
-            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved approvals_pending_expired_total approvals_pending_expired_run_waiting approvals_pending_expired_run_other runs_waiting_approval_total mobile_subscriptions_total mobile_subscriptions_status_active mobile_subscriptions_status_in_grace_period mobile_subscriptions_status_expired mobile_subscriptions_status_revoked mobile_subscriptions_status_paused mobile_subscriptions_status_other mobile_subscriptions_auto_renew mobile_subscriptions_updated_30d mobile_subscriptions_verified_30d mobile_subscriptions_plan_tier_paid tenants_with_store_subscription_plan_paid mobile_subscriptions_active_past_expiry tenants_with_store_subscription_only_yulalab_users tenants_with_store_subscription_only_yulalab_or_relay_users tenants_paid_plan_without_entitlement_events tenants_with_stripe_customer_id tenants_with_stripe_subscription_id tenants_with_stripe_record"
+            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved approvals_pending_expired_total approvals_pending_expired_run_waiting approvals_pending_expired_run_other runs_waiting_approval_total mobile_subscriptions_total mobile_subscriptions_status_active mobile_subscriptions_status_in_grace_period mobile_subscriptions_status_expired mobile_subscriptions_status_revoked mobile_subscriptions_status_paused mobile_subscriptions_status_other mobile_subscriptions_auto_renew mobile_subscriptions_updated_30d mobile_subscriptions_verified_30d mobile_subscriptions_plan_tier_paid tenants_with_store_subscription_plan_paid mobile_subscriptions_active_past_expiry tenants_with_store_subscription_only_yulalab_users tenants_with_store_subscription_only_yulalab_or_relay_users tenants_paid_plan_without_entitlement_events tenants_with_stripe_customer_id tenants_with_stripe_subscription_id tenants_with_stripe_record reverify_candidates_expiring_soon reverify_candidates_lapsed_recent reverify_candidates_lapsed_old reverify_candidates_stale_unverified reverify_candidates_in_grace reverify_candidates_closed_real_env_60d"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
