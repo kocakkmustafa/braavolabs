@@ -136,6 +136,7 @@ model MediaAsset {
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@index([tenantId])
+  @@index([companyId])
   @@index([expiresAt])
   @@map("media_assets")
 }
@@ -635,6 +636,8 @@ model Run {
   @@index([tenantId, ownerUserId])
   @@index([tenantId, state])
   @@index([pipelineId])
+  @@index([pipelineId, createdAt(sort: Desc)])
+  @@index([status, createdAt])
   @@index([status])
   @@map("runs")
 }
@@ -686,6 +689,7 @@ model RunStep {
   handoffs  HandoffLedger[]
 
   @@index([runId])
+  @@index([agentId, createdAt])
   @@map("run_steps")
 }
 
@@ -704,6 +708,7 @@ model ToolCall {
 
   @@index([runStepId])
   @@index([toolName])
+  @@index([toolName, createdAt])
   @@map("tool_calls")
 }
 
@@ -739,6 +744,7 @@ model Approval {
 
   @@index([runId])
   @@index([status])
+  @@index([decidedBy])
   @@index([runId, actionHash])
   @@map("approvals")
 }
@@ -859,6 +865,7 @@ model HandoffLedger {
 
   @@index([tenantId, status])
   @@index([runId])
+  @@index([runStepId])
   @@map("handoff_ledger")
 }
 
@@ -885,6 +892,7 @@ model MemoryItem {
   edgesTo    MemoryEdge[]      @relation("edge_to")
 
   @@index([companyId])
+  @@index([companyId, status, lastUsedAt(sort: Desc)])
   @@index([type, status])
   @@map("memory_items")
 }
@@ -916,6 +924,7 @@ model MemoryEdge {
   to   MemoryItem @relation("edge_to", fields: [toId], references: [id], onDelete: Cascade)
 
   @@unique([fromId, toId, relation])
+  @@index([toId])
   @@map("memory_edges")
 }
 
@@ -1326,6 +1335,7 @@ model TenantConnector {
 
   @@unique([tenantId, connectorId], map: "tenant_connectors_tenant_id_connector_id_unique")
   @@index([tenantId])
+  @@index([connectorId])
   @@map("tenant_connectors")
 }
 
@@ -2361,6 +2371,7 @@ model SkillReport {
   version SkillVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
 
   @@index([status, createdAt])
+  @@index([versionId])
   @@map("skill_reports")
 }
 
