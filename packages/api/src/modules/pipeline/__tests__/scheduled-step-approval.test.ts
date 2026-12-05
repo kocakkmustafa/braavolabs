@@ -59,6 +59,14 @@ vi.mock("../../../lib/db", () => {
         rows.forEach((r) => Object.assign(r, data));
         return { count: rows.length };
       },
+      // BRA-250: expiry cron closure marker (metadata.closedBy) goes through approval.update; where carries id + tenant filter.
+      update: async ({ where, data }: any) => {
+        h.whereLog.push({ op: "update", where });
+        const r = h.approvals.find((x) => x.id === where.id);
+        if (!r) throw new Error("P2025");
+        Object.assign(r, data);
+        return r;
+      },
       findFirst: async ({ where }: any) => { h.whereLog.push({ op: "findFirst", where }); return h.approvals.find((r) => match(r, where)) ?? null; },
       create: async ({ data }: any) => { const r = { id: `ap-${++h.seq}`, consumedAt: null, decidedAt: null, createdAt: new Date(), ...data }; h.approvals.push(r); return r; },
       deleteMany: async ({ where }: any) => { const n = h.approvals.length; h.approvals = h.approvals.filter((r) => !match(r, where)); return { count: n - h.approvals.length }; },
@@ -172,6 +180,9 @@ describe("zamanlanmış koşu × adım onay kapısı", () => {
     await runApprovalExpiry();
     expect(h.approvals[0].status).toBe("REJECTED");
     expect(h.runs["run-sched-1"].status).toBe("CANCELLED");
+    // BRA-250: decided_by stays empty (FK to users); the system closure is recorded in metadata.closedBy.
+    expect(h.approvals[0].decidedBy ?? null).toBeNull();
+    expect(h.approvals[0].metadata).toMatchObject({ closedBy: "system:expiry" });
     const exp = h.activity.find((a) => a.action === "approval.expired");
     expect(exp?.tenantId).toBe("t-1");
     expect(exp?.details).toMatchObject({ runId: "run-sched-1", runCancelled: true });

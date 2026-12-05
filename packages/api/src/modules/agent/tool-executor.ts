@@ -249,11 +249,20 @@ export async function guardUngovernedTenantScope(
  * result without any push / event / activity row.
  */
 async function enterWaitingApproval(runId: string, tenantId: string, approvalId: string): Promise<boolean> {
-  const o = await transitionRun(prisma, runId, "NEEDS_APPROVAL", { tenantId, legacyUnchecked: true });
+  // BRA-227 PR-1a (Yönetim ORTA-1): with the state graph off (live) `legacyUnchecked` skips the edge check, so without an
+  // explicit status guard a /stop that landed while the model call was in flight (the turn-start check in claude.ts only
+  // looks at the BEGINNING of a turn) was overwritten here: CANCELLED -> WAITING_APPROVAL with a fresh PENDING approval,
+  // and "approve" then revived the stopped run. Only a run that is RUNNING (the normal case) or already WAITING_APPROVAL
+  // (a parallel sibling call parked it first) may enter the gate; same guard as pipeline/step-approval.ts.
+  const o = await transitionRun(prisma, runId, "NEEDS_APPROVAL", {
+    tenantId,
+    legacyUnchecked: true,
+    onlyIfStatus: ["RUNNING", "WAITING_APPROVAL"],
+  });
   if (o.ok) return true;
   logger.warn({ runId, approvalId, reason: o.reason }, "Approval gate: run could not enter WAITING_APPROVAL — approval withdrawn");
   await prisma.approval
-    .deleteMany({ where: { id: approvalId, status: "PENDING" } })
+    .deleteMany({ where: { id: approvalId, tenantId, status: "PENDING" } })
     .catch((err) => logger.warn({ approvalId, err }, "Approval gate: withdrawing approval failed"));
   return false;
 }

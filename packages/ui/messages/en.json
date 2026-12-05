@@ -51,10 +51,6 @@
         "title": "Analytics & CRM",
         "desc": "HubSpot integration, deal tracking, full run history, cost breakdown, and success rate metrics."
       },
-      "billing": {
-        "title": "Usage Billing",
-        "desc": "Planned pricing is Individual $19.99/month and Team $39/active-user/month. It is not currently purchasable; inference is not included."
-      },
       "audit": {
         "title": "Full Audit Log",
         "desc": "Every action, every tool call, every decision — permanently logged with actor, timestamp, and cost."
@@ -293,8 +289,7 @@
         "disconnect": "Disconnect SSO",
         "confirm_disconnect": "Remove SSO connection? Existing SSO users will fall back to email/password sign-in.",
         "test_sign_in": "Test sign-in →",
-        "plan_gate_body": "Organization SSO is in development and is not currently purchasable.",
-        "plan_gate_cta": "View plans →",
+        "plan_gate_body": "Organization SSO is in development and is not available yet.",
         "enterprise_sso": "Enterprise SSO"
       },
       "fieldName": "Name",
@@ -302,8 +297,8 @@
       "saveFailedToast": "Couldn't save — try again.",
       "localPlanRequired": "Choose a supported plan to configure a local provider",
       "planRequired": "Plan required",
-      "localPlanDescription": "Individual and Team support configured local endpoints. Inference is not included.",
-      "viewPlans": "View plans",
+      "localPlanDescription": "Individual supports configured local endpoints. Inference is not included.",
+      "viewPlans": "How to subscribe",
       "aiStorageDescription": "Provider credentials are encrypted before storage. Network access and data handling depend on the configured provider and endpoint.",
       "localEndpointDescription": "Local endpoints run where you configure them. Other product features may still require network access; this setting does not guarantee full offline operation."
     },
@@ -656,7 +651,7 @@
     },
     "billing": {
       "title": "Billing & Usage",
-      "subtitle": "Manage your plan, monitor usage, and upgrade when ready.",
+      "subtitle": "Manage your plan and monitor usage.",
       "dismiss": "Dismiss",
       "planSuffix": "Plan",
       "active": "ACTIVE",
@@ -675,8 +670,6 @@
       "usageHistory": "Usage History",
       "thMetric": "Metric",
       "thValue": "Value",
-      "planFreeName": "Pricing preview",
-      "planFreeNote": "not currently purchasable",
       "planProName": "Team",
       "planProNote": "/month",
       "planEnterpriseName": "Historical plan — manual review",
@@ -1877,11 +1870,11 @@
     "legal": {
       "privacy": {
         "title": "Privacy Policy",
-        "date": "October 2026",
+        "date": "December 2026",
         "sections": [
           {
             "title": "Data We Collect",
-            "body": "We collect account details (name, email, organization name), tenant-bound workspace content (including prompts, agent and pipeline inputs, outputs, run records, steering messages, reports, and usage activity), and device details used for notifications (push token, platform, and OS version). For Apple App Store or Google Play subscriptions, we retain the product, transaction or purchase token, receipt, status, and subscription dates. We do not receive raw card details; web billing is handled by Stripe."
+            "body": "We collect account details (name, email, organization name), tenant-bound workspace content (including prompts, agent and pipeline inputs, outputs, run records, steering messages, reports, and usage activity), and device details used for notifications (push token, platform, and OS version). For Apple App Store or Google Play subscriptions, we retain the product, transaction or purchase token, receipt, status, and subscription dates. We do not receive raw card details; store billing is handled by Apple or Google."
           },
           {
             "title": "How We Use Your Data",
@@ -1893,11 +1886,11 @@
           },
           {
             "title": "Third-Party Services",
-            "body": "We use Stripe for web billing; Apple App Store and Google Play for store billing; Expo for push delivery; SendGrid for transactional email; Google OAuth for optional authentication; and HubSpot for opt-in CRM integration. Sentry may receive crash, trace, and session diagnostic events. Each provider processes data under its own terms and settings. As our service providers, Anthropic and Groq (for a limited number of starter runs in workspaces without a subscription) process AI requests made with our keys."
+            "body": "We use Apple App Store and Google Play for store billing; Stripe for web billing, which is not currently offered; Expo for push delivery; SendGrid for transactional email; Google OAuth for optional authentication; and HubSpot for opt-in CRM integration. Sentry may receive crash, trace, and session diagnostic events. Each provider processes data under its own terms and settings. As our service providers, Anthropic and Groq (for a limited number of starter runs in workspaces without a subscription) process AI requests made with our keys."
           },
           {
             "title": "Your Rights",
-            "body": "You may request access, export, correction, or deletion by contacting privacy@braavolabs.com. Account deletion follows the tenant-membership behavior described above; cancelling a Stripe, Apple App Store, or Google Play subscription is a separate action. We will respond within 30 days."
+            "body": "You may request access, export, correction, or deletion by contacting privacy@braavolabs.com. Account deletion follows the tenant-membership behavior described above; cancelling an Apple App Store or Google Play subscription is a separate action. We will respond within 30 days."
           },
           {
             "title": "Security",
@@ -1915,7 +1908,7 @@
       },
       "terms": {
         "title": "Terms of Service",
-        "date": "October 2026",
+        "date": "December 2026",
         "sections": [
           {
             "title": "1. Acceptance",
@@ -1930,12 +1923,12 @@
             "body": "You may not use the platform to generate spam, conduct illegal activities, violate third-party rights, or circumvent the platform's governance and risk controls. Automated outreach is subject to anti-spam limits built into the platform."
           },
           {
-            "title": "4. Planned subscriptions",
-            "body": "Individual is planned at $19.99/month and Team at $39/active-user/month. Web checkout is not currently available and inference is not included. Any in-app offer is shown and sold through the applicable Apple App Store or Google Play listing."
+            "title": "4. Subscriptions",
+            "body": "Individual is sold in the iOS app through the App Store at the price shown there ($19.99/month in the US; local prices vary). Web checkout is not available and inference is not included."
           },
           {
             "title": "5. Paid Plans",
-            "body": "Web subscriptions are billed through Stripe. In-app subscriptions are billed by Apple through the App Store or by Google through Google Play and are subject to that store's billing, cancellation, and refund rules. Manage or cancel in the channel where you subscribed. Cancellation does not itself delete your account or tenant workspace data."
+            "body": "In-app subscriptions are billed by Apple through the App Store or by Google through Google Play and are subject to that store's billing, cancellation, and refund rules. Manage or cancel in the channel where you subscribed. Cancellation does not itself delete your account or tenant workspace data."
           },
           {
             "title": "6. Data Ownership",
@@ -1965,7 +1958,7 @@
       },
       "cookies": {
         "title": "Cookie Policy",
-        "date": "May 2026",
+        "date": "December 2026",
         "sections": [
           {
             "title": "What Cookies Are",
@@ -1977,7 +1970,7 @@
           },
           {
             "title": "Third-Party Cookies",
-            "body": "Stripe Checkout sets cookies during payment flows for fraud prevention. HubSpot tracking pixels run only if you opt in. Google or GitHub OAuth set their own cookies during sign-in — those are governed by their respective policies."
+            "body": "HubSpot tracking pixels run only if you opt in. Google or GitHub OAuth set their own cookies during sign-in — those are governed by their respective policies."
           },
           {
             "title": "How to Manage Cookies",
@@ -2220,95 +2213,6 @@
       "unavailable": "Sign-in is temporarily unavailable. Please try again later."
     }
   },
-  "pricing": {
-    "badge": "PLANNED PRICING · NOT CURRENTLY PURCHASABLE",
-    "title": "Simple, transparent pricing",
-    "subtitle": "Individual is planned at $19.99/month and Team at $39/active-user/month. Inference is not included; subscriptions are not currently purchasable.",
-    "cycle": {
-      "monthly": "Monthly",
-      "yearly": "Yearly",
-      "save": "−20%"
-    },
-    "period": {
-      "forever": "forever",
-      "monthBilledYearly": "/ mo · billed yearly",
-      "month": "/ month"
-    },
-    "mostPopular": "Most Popular",
-    "plans": {
-      "free": {
-        "name": "Pricing preview",
-        "desc": "Pricing information only; subscriptions are not currently purchasable.",
-        "features": [
-          "Individual — planned at $19.99/month",
-          "Team — planned at $39/active-user/month",
-          "Inference is not included"
-        ],
-        "cta": "View pricing preview"
-      },
-      "creator": {
-        "name": "Individual",
-        "desc": "Planned subscription for an individual operator; not currently purchasable.",
-        "features": [
-          "$19.99/month — planned pricing",
-          "Tenant-owned BYOK or configured local runtime",
-          "Inference is not included"
-        ],
-        "cta": "Preview Individual"
-      },
-      "pro": {
-        "name": "Team",
-        "desc": "Planned subscription priced per active user; not currently purchasable.",
-        "features": [
-          "$39/active-user/month — planned pricing",
-          "Tenant-owned BYOK or configured local runtime",
-          "Inference is not included"
-        ],
-        "cta": "Preview Team"
-      },
-      "business": {
-        "name": "Additional controls — in development",
-        "desc": "Organization controls beyond the two planned subscriptions remain in development.",
-        "features": [
-          "Private Mode — preview",
-          "Cloud Agent Mode — in development",
-          "Exact-action approval — in development"
-        ],
-        "cta": "View roadmap"
-      }
-    },
-    "enterprise": {
-      "title": "Need more?",
-      "desc": "Additional organization controls are in development; subscriptions are not currently purchasable.",
-      "cta": "Talk to the Founder"
-    },
-    "faq": [
-      {
-        "q": "Can I buy a subscription today?",
-        "a": "No. Individual and Team pricing is a preview and is not currently purchasable. Inference is not included."
-      },
-      {
-        "q": "What counts as a 'run'?",
-        "a": "Each pipeline execution is one run. Example: 1 TikTok post generation = 1 run. 1 email outreach sequence = 1 run."
-      },
-      {
-        "q": "Who pays for inference?",
-        "a": "The customer does. Use tenant-owned provider keys or a configured local runtime; inference is not included."
-      },
-      {
-        "q": "What if I exceed my run quota?",
-        "a": "Your pipelines pause until next month or until you upgrade. No surprise charges."
-      },
-      {
-        "q": "Can I cancel anytime?",
-        "a": "Manage Stripe web subscriptions in web billing settings. Manage Apple App Store or Google Play subscriptions in that store; billing, cancellation, access, and refunds follow the applicable channel's rules."
-      },
-      {
-        "q": "Is my data private?",
-        "a": "Workspace content is tenant-bound in Braavolabs. Content may be sent to AI providers you select or connect for requested workflows. Provider handling follows the applicable provider terms and settings."
-      }
-    ]
-  },
   "footer": {
     "rights": "© 2026 Braavolabs. Built with Claude.",
     "privacy": "Privacy",
@@ -2336,27 +2240,10 @@
     "homeTitle": "Cross-vendor AI, under your control.",
     "homeIntro": "Braavolabs is a cross-vendor AI workbench and control plane for governed runs, explicit actions, model choice, and human approval across desktop, CLI, mobile, and cloud surfaces.",
     "previewBadge": "Public product preview",
-    "pricingBadge": "Pricing preview — not currently purchasable",
-    "pricingTitle": "Planned pricing. Clear inputs.",
+    "pricingBadge": "Pricing",
+    "pricingTitle": "Pricing. Clear inputs.",
     "inferenceFunding": "Inference is not included. Use your own provider keys (BYOK) or local models.",
     "individualPeriod": "{price}/month",
-    "teamPeriod": "{price}/active-user/month",
-    "individualSummary": "One user, with the same model and data-mode choice.",
-    "teamSummary": "Users share workspace policy and approvals.",
-    "individualAudience": "One person operating governed AI work across supported surfaces.",
-    "teamAudience": "Users sharing workspace policy, approvals, and operational context.",
-    "individualItems": [
-      "One user",
-      "BYOK or local model routing",
-      "Data-mode roadmap labelled by maturity",
-      "Paired approval scope"
-    ],
-    "teamItems": [
-      "Per-user billing",
-      "Shared workspace roles",
-      "Shared policy and approvals",
-      "Team operating context"
-    ],
     "dataMode": "Data mode",
     "privateMode": "Private Mode — preview",
     "privateModeCopy": "Its complete data-handling and security contract remains in development and is not presented as generally available.",
@@ -2365,7 +2252,7 @@
     "maturity": "Maturity",
     "holding": "Holding — premium/private preview",
     "holdingCopy": "Persistent-agent packaging is not part of the public plans.",
-    "holdingSubscription": "Holding is not bundled into either public subscription.",
+    "holdingSubscription": "Holding is not included in the subscription.",
     "verification": "Verification",
     "signedEvidence": "Signed evidence — in development",
     "signedEvidenceCopy": "Public offline-verification claims wait for accepted evidence.",
@@ -2373,9 +2260,6 @@
     "readDocs": "Read docs",
     "signIn": "Sign in",
     "signUp": "Sign up",
-    "subscription": "Subscription",
-    "unavailable": "Not currently purchasable",
-    "unavailableLabel": "{plan} is not currently purchasable",
     "links": {
       "features": "Features",
       "pricing": "Pricing",
@@ -2384,7 +2268,11 @@
       "cli": "CLI availability",
       "status": "Status",
       "support": "Support"
-    }
+    },
+    "appSubscribeTitle": "Subscribe in the app",
+    "appSubscribeBody": "Braavolabs subscriptions are sold only in the iOS app, through the App Store. Individual — {price} (US price; your local price is shown in the app before you buy). Inference is not included. Web and Android purchase are not available yet.",
+    "appSubscribeCta": "Get the iOS app",
+    "appSubscribeSignedIn": "Already subscribed? Sign in and your plan appears automatically."
   },
   "uiCopy": {
     "m938c91ff1f31": "braavolabs",
@@ -2499,7 +2387,7 @@
     "m2abded1f04d2": "· via Stripe",
     "m52ef97127549": "runs remaining on",
     "m3aacf07b35fc": "Manage subscription",
-    "m480aee3b6717": "Web plans bill through Stripe — manage, upgrade or cancel anytime in the billing portal. Mobile subscriptions are managed in the store you subscribed through; changes sync here automatically.",
+    "m480aee3b6717": "Subscriptions bought in the iOS app are managed in the App Store; changes sync here automatically.",
     "mc55a17a9d9c0": "Stripe subscription",
     "mcceb0b8f209d": "Manage",
     "m03899b81220f": "Not active",
@@ -2569,7 +2457,7 @@
     "mc341c520640c": "Steer · inject guidance",
     "m4180d6eb1e87": "Workspaces",
     "mf854b0d01bb8": "New",
-    "m2a1f8f8329c8": "Upgrade plan",
+    "m2a1f8f8329c8": "See how to subscribe",
     "m81541c4b81fd": "Start from an idea",
     "m98f5541fecce": "Pick a starting point — we'll pre-fill the brief below and the AI will tailor it to you.",
     "m84436181ca66": "Template categories",
@@ -2622,14 +2510,14 @@
     "md2c8631b73dd": "Legal",
     "mf2c79d7c83e6": "Pricing",
     "m3aaa432f7378": "Open app",
-    "m9680189524a4": "Pricing preview — not currently purchasable",
-    "m58ba90a040a3": "Planned subscription pricing",
-    "mfdf38497de3a": "Billing migration is still in development, so this page does not calculate a payable quote or begin a purchase. The planned catalog contains only Individual and Team.",
+    "m9680189524a4": "Pricing",
+    "m58ba90a040a3": "Pricing. Clear inputs.",
+    "mfdf38497de3a": "Inference is not included. Use your own provider keys (BYOK) or local models.",
     "m0a048a01849e": "Planned plans",
     "m865128d3e4d4": "Planned plan",
     "m4d17edf4bcc6": "Inference cost notice",
     "m17a77e8ea42f": "Inference is not included",
-    "m52f120c3db8b": "Model usage is paid to the provider you configure through BYOK, or runs through your own local model route. Braavolabs does not currently offer these planned subscriptions for purchase.",
+    "m52f120c3db8b": "Model usage is paid to the provider you configure through BYOK, or runs through your own local model route.",
     "me587bca8ef51": "Active runs",
     "m975cf8ab658e": "Run success rate",
     "m1ca31645c880": "Activity",
@@ -2663,7 +2551,7 @@
     "m074fdba85cf1": "← PREVIOUS",
     "m1388671ac3bc": "NEXT →",
     "m90aeded95734": "Command the agents you already run.",
-    "mf8873bd65493": "Pricing is a preview and is not currently purchasable. Inference is not included.",
+    "mf8873bd65493": "Subscriptions are sold only in the iOS app, through the App Store. Inference is separate from the subscription.",
     "m906152f47b4f": "Command the AI agents & automations you already run.",
     "m1ec39ca165b6": "Product",
     "mbb3043a7f2cf": "Changelog",
@@ -2805,8 +2693,6 @@
     "m38c2aea0c076": "step 3 of",
     "m4cab4d533f77": "step 4 of",
     "m6c1c3f135744": "step 5 of",
-    "me9694a186010": "Individual —",
-    "m032b7cca868a": "Team —",
     "m37d5c6a2c645": "© 2026 Braavolabs",
     "m4c15cd976fb7": "Step types · drag in",
     "ma71448498846": "Inspector",
@@ -2983,7 +2869,7 @@
     "m1fc91bf085eb": "Settings → your name → Subscriptions",
     "md62504ec7e39": "; on Android open",
     "mb71b1e7e1c1e": "Google Play → Profile → Payments & subscriptions",
-    "m9ad3281dcc2d": ". Refunds for store purchases are handled by Apple (reportaproblem.apple.com) or Google Play according to their policies — if you get stuck, email us and we will help you through it. Web subscriptions billed via Stripe can be managed from",
+    "m9ad3281dcc2d": ". Refunds for store purchases are handled by Apple (reportaproblem.apple.com) or Google Play according to their policies — if you get stuck, email us and we will help you through it. Subscriptions bought in the iOS app are shown under",
     "m9b8015792921": "Settings → Billing",
     "mfa4b446e8ff6": "inside the app.",
     "mdb4dc1cc9096": "Which AI providers does Braavolabs use?",
@@ -3135,7 +3021,7 @@
             "text": "Plans and inference"
           },
           "4": {
-            "text": "Individual ($19.99/month) and Team ($39/active user/month) are preview plan descriptions and are not currently available to purchase. Inference is separate: provider charges, local hardware and operation costs are not included."
+            "text": "Subscriptions are sold only in the iOS app, through the App Store. Inference is separate: provider charges, local hardware and operation costs are not included."
           },
           "5": {
             "text": "Private Mode is a preview. Cloud Agent Mode and signed evidence remain in development. Holding is a premium/private preview. Do not treat these labels as a complete security or availability guarantee."
@@ -3347,7 +3233,7 @@
             "items": [
               {
                 "q": "Can I buy a plan now?",
-                "a": "Individual ($19.99/month) and Team ($39/active user/month) are preview descriptions and are not currently available to purchase. Inference is separate from the proposed subscription."
+                "a": "Subscriptions are sold only in the iOS app, through the App Store. Web and Android purchase are not available yet. Inference is separate from the subscription."
               },
               {
                 "q": "Does every charge require an approval?",
@@ -3396,7 +3282,7 @@
       "byok-routing-without-lock-in": {
         "title": "Choosing cloud and local model routes",
         "desc": "Keep provider choice explicit while checking capabilities, costs and credential boundaries.",
-        "body": "Braavolabs supports configured cloud credentials and compatible customer-operated endpoints. The useful promise is an explicit route choice, not that every model is interchangeable or that an unmeasured model is always best.\n\n## Check the route you choose\n\nReview the available model, tool support, data mode and endpoint reachability. A provider change can change output quality, latency, price and supported parameters. If a selected route is unavailable, inspect the error rather than assuming a different model silently completed the work.\n\n## Separate subscription and inference\n\nThe proposed Individual and Team subscriptions do not include inference. Provider charges belong to the configured account; local models still require hardware and operation. Compare reported usage with provider billing. Unknown cost is not zero cost.\n\n## Protect the relevant credential store\n\nServer-stored cloud keys use the implemented AES-256-GCM format. Server key protection, runtime access and backups still matter. CLI direct-provider configuration and desktop credential storage have separate boundaries. Review the store that actually makes the request, and revoke access in the provider as well when necessary. A common interface helps organize work; it does not establish identical security or economics across routes."
+        "body": "Braavolabs supports configured cloud credentials and compatible customer-operated endpoints. The useful promise is an explicit route choice, not that every model is interchangeable or that an unmeasured model is always best.\n\n## Check the route you choose\n\nReview the available model, tool support, data mode and endpoint reachability. A provider change can change output quality, latency, price and supported parameters. If a selected route is unavailable, inspect the error rather than assuming a different model silently completed the work.\n\n## Separate subscription and inference\n\nThe Individual subscription does not include inference. Provider charges belong to the configured account; local models still require hardware and operation. Compare reported usage with provider billing. Unknown cost is not zero cost.\n\n## Protect the relevant credential store\n\nServer-stored cloud keys use the implemented AES-256-GCM format. Server key protection, runtime access and backups still matter. CLI direct-provider configuration and desktop credential storage have separate boundaries. Review the store that actually makes the request, and revoke access in the provider as well when necessary. A common interface helps organize work; it does not establish identical security or economics across routes."
       },
       "pocket-steering": {
         "title": "Monitor and decide from your phone",
@@ -4034,11 +3920,11 @@
     "m5d4c651fc9a1": "Contact Braavolabs",
     "m224950150646": "Contact routes for support, partnerships, security, and privacy inquiries.",
     "m18c6bf133be5": "Cost Calculator — Braavolabs",
-    "md250d02e7765": "A static preview of planned Individual and Team subscription pricing; inference is not included.",
-    "m63664d2ded81": "Planned Individual and Team pricing preview; subscriptions are not currently purchasable.",
+    "md250d02e7765": "Subscriptions are sold in the iOS app through the App Store. Individual $19.99/month (US). Inference is not included.",
+    "m63664d2ded81": "Subscriptions are sold in the iOS app through the App Store. Individual $19.99/month (US). Inference is not included.",
     "m3ca87fbbac15": "Pricing Preview — Braavolabs",
-    "m4bd9b811878a": "Preview the planned Braavolabs Individual and Team subscription prices. Purchasing is not currently available and inference is not included.",
-    "m81acc1f0380d": "Planned pricing for Individual and Team. Purchasing is not currently available and inference is not included.",
+    "m4bd9b811878a": "Subscriptions are sold in the iOS app through the App Store. Individual $19.99/month (US). Inference is not included.",
+    "m81acc1f0380d": "Subscriptions are sold in the iOS app through the App Store. Individual $19.99/month (US). Inference is not included.",
     "ma9faa242317f": "Docs — Braavolabs",
     "m365f82802c67": "Braavolabs documentation: getting started, BYOK and local-route setup, mid-run steering, webhooks, external automation connections, the mobile app, and FAQ.",
     "mee84ba24e941": "Braavolabs Docs",
@@ -4060,7 +3946,7 @@
     "m265910871d03": "How to permanently delete your Braavolabs account, what data is removed, and how to request assistance.",
     "m7221097dfb51": "Braavolabs Account Deletion",
     "md6e50ceecc93": "Pricing — Braavolabs",
-    "m907e61f93ecc": "Planned pricing preview: Individual $19.99/month and Team $39/active-user/month. Not currently purchasable; inference is not included.",
+    "m907e61f93ecc": "Subscriptions are sold in the iOS app through the App Store. Individual $19.99/month (US). Inference is not included.",
     "mae42d1776ea3": "Reset password",
     "m81bf5e60c133": "Set a new password for your Braavolabs account.",
     "m8931468be759": "Security — Braavolabs",

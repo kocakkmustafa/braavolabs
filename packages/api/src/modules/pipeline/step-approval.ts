@@ -185,14 +185,14 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   let waiting = o.ok;
   if (!waiting) {
     // Kardeş (paralel) adım koşuyu zaten WAITING_APPROVAL'a almış olabilir.
-    const cur = await prisma.run.findUnique({ where: { id: input.runId }, select: { status: true } });
+    const cur = await prisma.run.findUnique({ where: { id: input.runId, pipeline: { company: { tenantId: input.tenantId } } }, select: { status: true } });
     waiting = cur?.status === "WAITING_APPROVAL";
   }
   if (!waiting) {
     logger.warn({ runId: input.runId, approvalId, reason: o.ok ? null : o.reason }, "Step gate: run could not enter WAITING_APPROVAL — approval withdrawn");
     if (!existing) {
       await prisma.approval
-        .deleteMany({ where: { id: approvalId, status: "PENDING" } })
+        .deleteMany({ where: { id: approvalId, tenantId: input.tenantId, status: "PENDING" } }) // the row was just created here with this tenantId
         .catch((err) => logger.warn({ approvalId, err }, "Step gate: withdrawing approval failed"));
     }
     return { proceed: false, reason: "gate_unavailable", message: "Run is no longer active; step approval was not requested" };
