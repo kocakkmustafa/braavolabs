@@ -1273,7 +1273,8 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     );
 
     // BRA-P0-03d: kapı adımı çalıştırmadı (onay bekliyor): satır RUNNING'te takılı kalmasın.
-    if (result.stepId === "") {
+    // teyit #391 r3 Y-r3-2: the same when another worker had already COMPLETED this step (`lateCompleted`: stepId is the finished row, not "")
+    if (result.stepId === "" || result.lateCompleted) {
       await prisma.runStep.update({ where: { id: step.id }, data: { status: step.status, completedAt: step.completedAt } });
     }
 

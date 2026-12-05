@@ -43,8 +43,33 @@ export const RESUME_CLAIM_LEASE_MS = 15 * 60 * 1000;
  */
 export const PARK_WAIT = { maxMs: 30_000, pollMs: 250, runningWindowMs: 10 * 60 * 1000 };
 
-export function buildResumeClaimMarker(now: Date = new Date()): { approvalResume: { at: string } } {
-  return { approvalResume: { at: now.toISOString() } };
+/**
+ * `by` is the claiming delivery (job id + attempt) and `approvalIds` the approvals of the paused row: a redelivery that crash
+ * recovery authorised needs both to take over the row of a worker that died after claiming it (BRA-227 PR-2b-2, O2).
+ */
+export function buildResumeClaimMarker(
+  now: Date = new Date(),
+  by?: string,
+  approvalIds?: readonly string[],
+  gen: number = 0,
+): { approvalResume: { at: string; by?: string; approvalIds?: string[]; gen: number } } {
+  return { approvalResume: { at: now.toISOString(), ...(by ? { by } : {}), ...(approvalIds ? { approvalIds: [...approvalIds] } : {}), gen } };
+}
+
+/**
+ * The resume claim on `output` (any age), or null. `gen` is the crash-recovery generation (run.retryCount) of the claiming
+ * delivery, 0 for an ordinary one: only a LATER generation may take a claim over (two recovered deliveries of the same
+ * generation never take each other's live claim). Older claims carry no `by`/`approvalIds`/`gen`.
+ */
+export function readResumeClaim(output: unknown): { at: number; by?: string; approvalIds?: string[]; gen: number } | null {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return null;
+  const claim = (output as { approvalResume?: unknown }).approvalResume;
+  if (!claim || typeof claim !== "object") return null;
+  const c = claim as { at?: unknown; by?: unknown; approvalIds?: unknown; gen?: unknown };
+  const at = Date.parse(String(c.at));
+  if (!Number.isFinite(at)) return null;
+  const ids = Array.isArray(c.approvalIds) && c.approvalIds.every((i) => typeof i === "string") ? (c.approvalIds as string[]) : undefined;
+  return { at, ...(typeof c.by === "string" ? { by: c.by } : {}), ...(ids ? { approvalIds: ids } : {}), gen: typeof c.gen === "number" && Number.isFinite(c.gen) ? c.gen : 0 };
 }
 
 /** True when `output` carries a resume claim younger than the lease (a live resumption is in flight). */
