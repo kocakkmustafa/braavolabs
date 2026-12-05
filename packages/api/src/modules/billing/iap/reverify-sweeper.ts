@@ -331,7 +331,7 @@ interface LedgerState {
 }
 const sameLedgerState = (a: LedgerState, b: LedgerState): boolean =>
   a.type === b.type &&
-  (a.planTier ?? null) === (b.planTier ?? null) &&
+  // planTier is deliberately NOT compared: /verify events store the canonical plan, ours the catalog tier (same product, same stream)
   (a.expiresAt?.getTime() ?? null) === (b.expiresAt?.getTime() ?? null) &&
   a.autoRenew === b.autoRenew;
 
