@@ -239,7 +239,7 @@ const KNOWN_DEAD_ID_DEBT = [
 // dead id to KNOWN_DEAD_ID_DEBT (the list is data in this file). The ceiling is the debt size as of BRA-287 and is pinned
 // EXACTLY: removing an entry forces lowering the ceiling in the same change, adding one needs raising it (a visible,
 // reviewable edit that the comment forbids). Never raise it: delete the dead catalogue id instead (see the test below).
-const KNOWN_DEAD_ID_DEBT_CEILING = 26;
+const KNOWN_DEAD_ID_DEBT_CEILING = 16; // BRA-288 removed 10 dead ids (26 → 16); KNOWN_DEAD_ID_DEBT_ORIGIN stays frozen
 // Frozen copy of the debt as of BRA-287 (26 ids). NEVER edit this list: it is the identity freeze that
 // KNOWN_DEAD_ID_DEBT is checked against (a subset is fine; anything outside it is red).
 const KNOWN_DEAD_ID_DEBT_ORIGIN = [
