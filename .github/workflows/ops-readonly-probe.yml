@@ -99,6 +99,9 @@ name: Ops Read-Only Server Probe
 #                 (true|false|unavailable), free_root_mb, free_docker_root_mb. docker system
 #                 df / info / images only READ; nothing is pruned or removed; no image name,
 #                 tag, digest or path is printed.
+#                 BRA-249 adds docker_storage_driver: one fixed word from docker info
+#                 (overlay2 | overlayfs | containerd-snapshotter | other | unavailable); the
+#                 raw driver text is never printed.
 #   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, seven separate read-only psql calls. Every value
 #                 is one of five buckets, converted on the server (no exact count ever reaches the runner): 0 | 1-4 | 5-19 |
 #                 20-99 | 100+ (0 is its own bucket: the question is "is there any"), or unavailable. Nothing from this
@@ -686,17 +689,30 @@ jobs:
           case "$r_dev$d_dev" in ""|*[!0-9]*) echo "root_and_docker_root_same_fs=unavailable" ;; *) if [ -z "$r_dev" ] || [ -z "$d_dev" ]; then echo "root_and_docker_root_same_fs=unavailable"; elif [ "$r_dev" = "$d_dev" ]; then echo "root_and_docker_root_same_fs=true"; else echo "root_and_docker_root_same_fs=false"; fi ;; esac
           echo "free_root_mb=$(num "$(df -Pm / 2>/dev/null | awk 'NR == 2 {print $4}')")"
           if [ -n "$droot" ]; then echo "free_docker_root_mb=$(num "$(df -Pm "$droot" 2>/dev/null | awk 'NR == 2 {print $4}')")"; else echo "free_docker_root_mb=unavailable"; fi
+          # BRA-249: docker storage driver as ONE fixed word (overlay2, overlayfs, containerd-snapshotter, other, unavailable).
+          # One read-only docker info call; its raw text is only tested, never printed. The containerd image store reports its
+          # snapshotter in the driver status, so that marker wins over the driver name.
+          dinfo="$(timeout 20 sudo -n docker info --format '{{.Driver}}|{{json .DriverStatus}}' 2>/dev/null)"; dirc=$?
+          drv="${dinfo%%|*}"
+          if [ "$dirc" -ne 0 ] || [ -z "$dinfo" ] || [ "${dinfo#*|}" = "$dinfo" ]; then
+            echo "docker_storage_driver=unavailable"
+          elif printf '%s' "$dinfo" | grep -F -q 'io.containerd.snapshotter.v1'; then
+            echo "docker_storage_driver=containerd-snapshotter"
+          else
+            case "$drv" in overlay2|overlayfs) echo "docker_storage_driver=$drv" ;; *) echo "docker_storage_driver=other" ;; esac
+          fi
           REMOTE_MEMPEAKS
             labels="cgroup_mode"
             for role in postgres api redis ui backup; do
               labels="$labels ${role}_mem_current_mib ${role}_mem_peak_mib ${role}_mem_limit_mib ${role}_oom_kill_count ${role}_swap_current_mib ${role}_started_hours_ago"
             done
-            labels="$labels host_mem_available_mib host_swap_used_mib host_psi_mem_some_avg60 host_psi_mem_full_avg60 host_oom_kill_since_boot images_count images_total_mb dangling_images_count build_cache_mb root_and_docker_root_same_fs free_root_mb free_docker_root_mb"
+            labels="$labels host_mem_available_mib host_swap_used_mib host_psi_mem_some_avg60 host_psi_mem_full_avg60 host_oom_kill_since_boot images_count images_total_mb dangling_images_count build_cache_mb root_and_docker_root_same_fs free_root_mb free_docker_root_mb docker_storage_driver"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 cgroup_mode) value_re='(v2|other)' ;;
                 root_and_docker_root_same_fs) value_re='(true|false|unavailable)' ;;
+                docker_storage_driver) value_re='(overlay2|overlayfs|containerd-snapshotter|other|unavailable)' ;;
                 host_psi_mem_*) value_re='([0-9]+\.[0-9]+|unavailable)' ;;
                 *) value_re='([0-9]+|unavailable)' ;;
               esac
