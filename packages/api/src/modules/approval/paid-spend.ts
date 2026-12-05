@@ -1,0 +1,395 @@
+/**
+ * BRA-227 PR-3 — budget share, spend record and run-time gates for PAID tool calls.
+ *
+ * Active ONLY while EXACT_ACTION_APPROVAL is on: the executor reaches this module only inside the flag-on branch of its
+ * approval gate, and only for a tool that declares `meta.estimateCostUsd` (PR-4 gives the four paid tools one). This module
+ * reads no flag and has no side effects on import.
+ *
+ * Money rule (P7): integer MICRO-dollars. `runs.budget_usd` is Decimal(10,6), so one micro-dollar is the finest unit the
+ * ledger itself can hold; every comparison below is on those integers, never on float sums. `Math.round(usd * 1e6)` is the one
+ * and only rounding rule (a float sum such as 0.1 + 0.2 lands on the same integer as 0.3).
+ *
+ * The record is `activity_logs` rows, append-only (no update, no delete anywhere in this file):
+ *   tool.spend          one per call, written BEFORE the handler runs (estimate; payer "platform"; no input content)
+ *   tool.spend.result   one per call after it ran: completed | failed | cancelled_in_flight | unknown
+ *   tool.spend.adjust   only when the handler reported a real cost: min(actual, estimate); no report → the estimate stays
+ * Rows are always read and written with the call's own tenant id.
+ */
+import { parseJobBudget } from "../run/job-budget";
+
+/** Per-run ceiling of paid calls (the 10th passes, the 11th is refused). */
+export const MAX_PAID_CALLS_PER_RUN = 10;
+
+/** The order the gates run in. `rate_limit` is an interface in PR-3 (the executor's existing per-tool limit follows the gates); PR-4 binds it per tool. */
+export const PAID_GATE_ORDER = ["run_state", "budget", "call_cap", "rate_limit"] as const;
+export type PaidGate = (typeof PAID_GATE_ORDER)[number];
+
+/** Per-minute call limits of paid tools by tool name. Deliberately empty in PR-3: PR-4 fills it when it wires the four tools. */
+export const PAID_CALLS_PER_MINUTE: Readonly<Record<string, number>> = Object.freeze({});
+
+export const SPEND_ACTION = {
+  reserve: "tool.spend",
+  result: "tool.spend.result",
+  adjust: "tool.spend.adjust",
+} as const;
+
+export type SpendOutcome = "completed" | "failed" | "cancelled_in_flight" | "unknown";
+
+const MICROS = 1_000_000;
+
+/** Whole micro-dollars, or null for anything that is not a finite non-negative number. */
+export function usdToMicros(usd: unknown): number | null {
+  if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) return null;
+  const m = Math.round(usd * MICROS);
+  return Number.isSafeInteger(m) ? m : null;
+}
+
+export function microsToUsd(micros: number): number {
+  return micros / MICROS;
+}
+
+/**
+ * min(run budget, job budget maxUsd). The run budget must be defined (an undefined or unreadable budget is NOT unlimited:
+ * `limitMicros: null` makes every paid call refuse); an absent job budget / absent `maxUsd` leaves the run budget alone;
+ * a malformed job budget refuses (same fail-closed rule as the governance check).
+ */
+export function resolveSpendLimit(runBudgetUsd: unknown, jobBudget: unknown): { limitMicros: number | null } {
+  const raw = typeof runBudgetUsd === "string" && runBudgetUsd.trim() !== "" ? Number(runBudgetUsd) : runBudgetUsd;
+  // Prisma Decimal (object with toString) or number; anything else is unreadable
+  const run = usdToMicros(decimalToNumber(raw));
+  if (run === null) return { limitMicros: null };
+  const parsed = parseJobBudget(jobBudget);
+  if (!parsed.ok) return { limitMicros: null };
+  const maxUsd = parsed.budget?.maxUsd;
+  if (maxUsd === undefined) return { limitMicros: run };
+  const job = usdToMicros(maxUsd);
+  return { limitMicros: job === null ? null : Math.min(run, job) };
+}
+
+function decimalToNumber(v: unknown): number {
+  if (typeof v === "number") return v;
+  if (v && typeof v === "object" && !Array.isArray(v) && typeof (v as { toString?: unknown }).toString === "function") return Number(v.toString());
+  return NaN;
+}
+
+/**
+ * What the sequential executor hands the loop (AgentGovContext.spendBudget): the limit and the seed (cost of earlier steps as
+ * the runner has stored it on the run, plus this step's paused leg). A seed that cannot be read makes the limit unknown, so
+ * every paid call refuses.
+ */
+export function buildSpendBudget(
+  run: { budgetUsd: unknown; jobBudget: unknown; costUsd: unknown },
+  priorCostUsd: number,
+): { limitMicros: number | null; seedMicros: number } {
+  const stored = run.costUsd === null || run.costUsd === undefined ? 0 : decimalToNumber(run.costUsd);
+  const seed = usdToMicros(stored);
+  const prior = usdToMicros(priorCostUsd);
+  const { limitMicros } = resolveSpendLimit(run.budgetUsd, run.jobBudget);
+  if (seed === null || prior === null) return { limitMicros: null, seedMicros: 0 };
+  return { limitMicros, seedMicros: seed + prior };
+}
+
+export type ChargeResult = { ok: true } | { ok: false; reason: "over_budget" | "invalid_amount" };
+
+/** The loop's view of the money (AgentGovContext.spend). */
+export interface PaidSpend {
+  /** limit − (earlier steps' seed + this loop's LLM cost + this loop's own paid charges), in USD; 0 when no limit is known. */
+  remainingUsd(): number;
+  /** Check AND add in one synchronous block: five parallel calls of one turn can never add up past the remainder. */
+  charge(usd: number): ChargeResult;
+  /** seed + loop LLM cost (what is committed WITHOUT this loop's paid charges), micro-dollars. */
+  committedMicros(): number;
+  /** The limit in micro-dollars, null = unknown. */
+  limitMicros(): number | null;
+}
+
+export interface PaidSpendOptions {
+  limitMicros: number | null;
+  /** Cost of earlier steps and of the paused leg of this step, micro-dollars. */
+  seedMicros: number;
+  /** This loop's LLM cost so far WITHOUT paid charges, micro-dollars (read live). */
+  loopLlmMicros: () => number;
+  /** BRA-210 ledger hook: called with the charged micro-dollars (the loop adds them to its ledger and total). */
+  onCharge: (micros: number) => void;
+}
+
+export function createPaidSpend(o: PaidSpendOptions): PaidSpend {
+  let charged = 0;
+  const committed = () => o.seedMicros + o.loopLlmMicros();
+  const remainingMicros = () => (o.limitMicros === null ? 0 : o.limitMicros - committed() - charged);
+  return {
+    remainingUsd: () => microsToUsd(Math.max(0, remainingMicros())),
+    charge(usd) {
+      const m = usdToMicros(usd);
+      if (m === null) return { ok: false, reason: "invalid_amount" };
+      if (m > remainingMicros()) return { ok: false, reason: "over_budget" };
+      charged += m;
+      o.onCharge(m);
+      return { ok: true };
+    },
+    committedMicros: committed,
+    limitMicros: () => o.limitMicros,
+  };
+}
+
+export type GateVerdict = { ok: true } | { ok: false; gate: PaidGate; error: string };
+
+const refuse = (gate: PaidGate, error: string): GateVerdict => ({ ok: false, gate, error });
+
+export interface BudgetCapInput {
+  estimateMicros: number | null;
+  limitMicros: number | null;
+  committedMicros: number;
+  recordedMicros: number;
+  recordedCount: number;
+}
+
+/** Gates (ii) budget and (iii) call cap. Pure. */
+export function evaluateBudgetAndCap(i: BudgetCapInput): GateVerdict {
+  if (i.estimateMicros === null) return refuse("budget", "the cost of this paid call could not be estimated; the action was not run");
+  if (i.limitMicros === null) return refuse("budget", "no budget is defined for this run; a paid call is not run without one");
+  const remaining = i.limitMicros - (i.committedMicros + i.recordedMicros);
+  if (i.estimateMicros > remaining) return refuse("budget", "the estimated cost is above the remaining budget; the action was not run");
+  if (i.recordedCount >= MAX_PAID_CALLS_PER_RUN) return refuse("call_cap", `this run already made ${MAX_PAID_CALLS_PER_RUN} paid calls; the action was not run`);
+  return { ok: true };
+}
+
+export interface PaidGateInput extends BudgetCapInput {
+  runStatus: string | null;
+  /** Interface for the per-minute gate: a text refuses, absent/null = not asked. Asked last. */
+  rateLimited?: string | null;
+}
+
+/** All run-time gates in `PAID_GATE_ORDER`. Pure; fail-closed (anything but exactly RUNNING refuses). */
+export function evaluatePaidGates(i: PaidGateInput): GateVerdict {
+  if (i.runStatus !== "RUNNING") return refuse("run_state", "the run is not running; the paid call was not started");
+  const bc = evaluateBudgetAndCap(i);
+  if (!bc.ok) return bc;
+  if (i.rateLimited) return refuse("rate_limit", i.rateLimited);
+  return { ok: true };
+}
+
+interface LogRow {
+  id?: string;
+  action: string;
+  details: unknown;
+}
+
+const asObj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+/**
+ * Recorded spend of a run from its spend rows: each call counts at its estimate, lowered to the smallest correction row
+ * (never raised). A reserve row whose estimate cannot be read counts as unbounded (fail-closed).
+ */
+export function sumRecordedSpend(rows: readonly LogRow[]): { micros: number; count: number } {
+  const estimates = new Map<string, number>();
+  let anon = 0;
+  for (const r of rows) {
+    if (r.action !== SPEND_ACTION.reserve) continue;
+    const e = asObj(r.details).estimatedMicros;
+    estimates.set(r.id ?? `anon-${anon++}`, typeof e === "number" && Number.isSafeInteger(e) && e >= 0 ? e : Number.MAX_SAFE_INTEGER);
+  }
+  for (const r of rows) {
+    if (r.action !== SPEND_ACTION.adjust) continue;
+    const d = asObj(r.details);
+    const id = typeof d.spendId === "string" ? d.spendId : null;
+    const actual = d.actualMicros;
+    if (id === null || !estimates.has(id) || typeof actual !== "number" || !Number.isSafeInteger(actual) || actual < 0) continue;
+    estimates.set(id, Math.min(estimates.get(id)!, actual));
+  }
+  let micros = 0;
+  for (const v of estimates.values()) micros = Math.min(Number.MAX_SAFE_INTEGER, micros + v);
+  return { micros, count: estimates.size };
+}
+
+/** The slices of the Prisma client / transaction this module needs (structural, so the RLS-bound client, a tx and a fake all fit). */
+export interface SpendReader {
+  activityLog: {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    findMany(args: any): PromiseLike<LogRow[]>;
+  };
+}
+export interface SpendWriter extends SpendReader {
+  activityLog: SpendReader["activityLog"] & {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    create(args: any): PromiseLike<{ id: string }>;
+  };
+}
+export interface SpendTx extends SpendWriter {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  $executeRaw(strings: TemplateStringsArray, ...values: any[]): PromiseLike<unknown>;
+}
+export interface SpendDeps {
+  db: SpendWriter & {
+    run: {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      findFirst(args: any): PromiseLike<{ status: string } | null>;
+    };
+  };
+  /** RLS-bound multi-statement unit (`tenantTx`). */
+  tx: <T>(fn: (tx: SpendTx) => Promise<T>) => Promise<T>;
+}
+
+const spendRowsWhere = (tenantId: string, runId: string) => ({
+  tenantId,
+  resource: "run",
+  resourceId: runId,
+  action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust] },
+});
+
+async function readRecorded(db: SpendReader, tenantId: string, runId: string) {
+  const rows = await db.activityLog.findMany({
+    where: spendRowsWhere(tenantId, runId),
+    select: { id: true, action: true, details: true },
+    orderBy: { createdAt: "asc" },
+    take: 200,
+  });
+  return sumRecordedSpend(rows);
+}
+
+export type GateOutcome = { ok: true } | { ok: false; gate: PaidGate; error: string };
+
+/**
+ * Run-time gates, read from the database NOW and evaluated in order. Everything unreadable refuses. Called immediately before
+ * the approval grant is spent, so a refusal here leaves the human's approval untouched and (no grant yet) shows no card.
+ */
+export async function checkPaidCallGates(
+  deps: SpendDeps,
+  a: { tenantId: string; runId: string; estimateMicros: number | null; spend: PaidSpend; rateLimited?: string | null },
+): Promise<GateOutcome> {
+  let runStatus: string | null;
+  try {
+    // tenant-scoped through the run's pipeline company, like the hierarchical gate
+    const run = await deps.db.run.findFirst({
+      where: { id: a.runId, pipeline: { company: { tenantId: a.tenantId } } },
+      select: { status: true },
+    });
+    runStatus = run?.status ?? null;
+  } catch {
+    runStatus = null;
+  }
+  let recorded = { micros: 0, count: 0 };
+  if (runStatus === "RUNNING") {
+    try {
+      recorded = await readRecorded(deps.db, a.tenantId, a.runId);
+    } catch {
+      return { ok: false, gate: "budget", error: "the spend record of this run could not be read; the action was not run" };
+    }
+  }
+  const verdict = evaluatePaidGates({
+    runStatus,
+    estimateMicros: a.estimateMicros,
+    limitMicros: a.spend.limitMicros(),
+    committedMicros: a.spend.committedMicros(),
+    recordedMicros: recorded.micros,
+    recordedCount: recorded.count,
+    ...(a.rateLimited !== undefined ? { rateLimited: a.rateLimited } : {}),
+  });
+  return verdict;
+}
+
+export interface ReserveArgs {
+  tenantId: string;
+  runId: string;
+  runStepId?: string;
+  toolName: string;
+  approvalId: string;
+  estimateMicros: number;
+  spend: PaidSpend;
+}
+
+/**
+ * Write the spend row BEFORE the handler runs, under a per-run advisory lock: the budget and the call cap are re-checked
+ * against the rows of EVERY loop of the run inside the same transaction that inserts the row, so two parallel steps can never
+ * both pass on a stale read. The row is the only thing written; a failure leaves nothing behind and the handler is not called.
+ */
+export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ ok: true; spendId: string } | { ok: false; gate: PaidGate | "record"; error: string }> {
+  try {
+    return await deps.tx(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.runId}))`;
+      const recorded = await readRecorded(tx, a.tenantId, a.runId);
+      const verdict = evaluateBudgetAndCap({
+        estimateMicros: a.estimateMicros,
+        limitMicros: a.spend.limitMicros(),
+        // loop-own paid charges are inside `recorded` once written, and are NOT part of committedMicros: no double count
+        committedMicros: a.spend.committedMicros(),
+        recordedMicros: recorded.micros,
+        recordedCount: recorded.count,
+      });
+      if (!verdict.ok) return verdict;
+      const row = await tx.activityLog.create({
+        data: {
+          tenantId: a.tenantId,
+          actor: "system",
+          action: SPEND_ACTION.reserve,
+          resource: "run",
+          resourceId: a.runId,
+          details: {
+            runId: a.runId,
+            runStepId: a.runStepId ?? null,
+            toolName: a.toolName,
+            approvalId: a.approvalId,
+            estimatedUsd: microsToUsd(a.estimateMicros),
+            estimatedMicros: a.estimateMicros,
+            paidBy: "platform",
+          },
+        },
+      });
+      return { ok: true as const, spendId: row.id };
+    });
+  } catch {
+    return { ok: false, gate: "record", error: "the spend could not be recorded; the action was not run" };
+  }
+}
+
+/** Result of a call that ran (append-only). Best effort: the reserve row already carries the money. */
+export async function recordSpendResult(
+  db: SpendWriter,
+  a: { tenantId: string; runId: string; spendId: string; outcome: SpendOutcome },
+): Promise<boolean> {
+  try {
+    await db.activityLog.create({
+      data: {
+        tenantId: a.tenantId,
+        actor: "system",
+        action: SPEND_ACTION.result,
+        resource: "run",
+        resourceId: a.runId,
+        details: { spendId: a.spendId, runId: a.runId, outcome: a.outcome },
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A real cost the handler reported, as `{ costUsd }` on its output; null when it reported none (the estimate then stays). */
+export function reportedCostUsd(output: unknown): number | null {
+  const c = asObj(output).costUsd;
+  return usdToMicros(c) === null ? null : (c as number);
+}
+
+/** min(actual, estimate) correction row; never raises the record. */
+export async function recordSpendAdjust(
+  db: SpendWriter,
+  a: { tenantId: string; runId: string; spendId: string; estimateMicros: number; actualUsd: number },
+): Promise<boolean> {
+  const actual = usdToMicros(a.actualUsd);
+  if (actual === null) return false;
+  try {
+    await db.activityLog.create({
+      data: {
+        tenantId: a.tenantId,
+        actor: "system",
+        action: SPEND_ACTION.adjust,
+        resource: "run",
+        resourceId: a.runId,
+        details: { spendId: a.spendId, runId: a.runId, actualMicros: Math.min(actual, a.estimateMicros) },
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}

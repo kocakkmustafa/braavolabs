@@ -83,7 +83,7 @@ function makeCtx(over: { limit?: number | null; seed?: number; loop?: number } =
   };
 }
 
-function grant(est: number, name = "paid_x", inp: unknown = input) {
+function grant(est: number | null,name = "paid_x", inp: unknown = input) {
   const hash = computeActionHash({ tenantId: TENANT, runId: "run-1", type: "SPEND", toolName: name, input: inp, amountUsd: est });
   return { id: "ap-1", runId: "run-1", tenantId: TENANT, status: "APPROVED", nonce: "n", actionHash: hash, expiresAt: new Date(Date.now() + 60_000), consumedAt: null };
 }
@@ -132,7 +132,7 @@ describe("P1 flag off: nothing new reads, writes or logs", () => {
     expect(runFindFirst).not.toHaveBeenCalled();
   });
   it("flag on but a tool WITHOUT estimateCostUsd: none of the paid machinery runs", async () => {
-    approvalFindMany.mockResolvedValue([grant(0, "plain_x")]);
+    approvalFindMany.mockResolvedValue([grant(null, "plain_x")]);
     const { ctx } = makeCtx();
     const r = await executeTool("plain_x", input, ctx);
     expect(r.status).toBe("COMPLETED");
