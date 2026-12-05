@@ -1289,7 +1289,12 @@
       "claimFailed": "{run} için onayınız kaydedildi, ancak iş devam ettirilemedi ve başarısız kalabilir. Takıldı sekmesinden kontrol edip yeniden deneyin.",
       "dismiss": "Kapat",
       "approvalForbidden": "Onay kararı vermek için yetkiniz yok.",
-      "actionRejected": "İş bu eyleme izin veren bir durumda değil."
+      "actionRejected": "İş bu eyleme izin veren bir durumda değil.",
+      "waitingTitle": "Sizi bekleyenler",
+      "waitingNone": "Sizi bekleyen bir şey yok.",
+      "waitingApprovals": "Bekleyen onaylar: {count}",
+      "waitingStuck": "Son 24 saatte takılan veya başarısız işler: {count}",
+      "waitingError": "Sizi bekleyenler kontrol edilemedi."
     },
     "jobs": {
       "title": "İşler",
@@ -2382,7 +2387,6 @@
     "mcc7dbaccf493": "Hesap",
     "m3ed9a01e9231": "Etkin",
     "m1f1c52f4af63": "İnsan incelemesi",
-    "m10a01ee78fc0": "/ etkin koltuk / ay",
     "m36319a66e749": "/ ay",
     "m2abded1f04d2": "· Stripe üzerinden",
     "m52ef97127549": "kalan çalıştırma, plan:",
@@ -4033,10 +4037,6 @@
     "m739f35478664": "Kiracıya ait BYOK anahtarı veya yerel sağlayıcılar",
     "m4d03ba19634f": "5 çalışma alanı",
     "m7ab3157462b0": "Planın karşıladığı model kredisi yoktur",
-    "m6c35c098be76": "/etkin kullanıcı/ay",
-    "ma8499c1fc913": "Etkin kullanıcıya göre ücretlendirme",
-    "m5ad4deeaabd5": "20 çalışma alanı",
-    "m3fcd392b558f": "Ekip iş birliği",
     "m1e3a5507bb67": " +{value0} daha",
     "ma301be6d35b3": " · son {value0}",
     "m67cb524a0f61": "Son kontrol: {value0} (yerel saatiniz)",

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { planLimitHint } from "../../lib/subscription-copy";
 import { rateLimit } from "../../middleware/rateLimit";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
@@ -182,7 +183,7 @@ jobsRouter.post("/start", startLimiter, async (req, res, next) => {
     // Kota talebi replay kontrolünden SONRA, yaratımdan hemen önce; başarısızlıkta iade edilir.
     const claim = await claimQuota(tenantId, "runs");
     if (!claim.claimed) {
-      throw new AppError(429, `Monthly run limit reached (${claim.value}/${claim.limit}). Upgrade your plan for more runs.`);
+      throw new AppError(429, `Monthly run limit reached (${claim.value}/${claim.limit}).${planLimitHint(claim.limit)}`);
     }
 
     const claimedAt = Date.now();

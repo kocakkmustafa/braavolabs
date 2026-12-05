@@ -1289,7 +1289,12 @@
       "claimFailed": "Tu aprobación de {run} se guardó, pero el trabajo no pudo reanudarse y puede quedar fallido. Revísalo en Atascados y reintenta.",
       "dismiss": "Cerrar",
       "approvalForbidden": "No tienes permiso para decidir aprobaciones.",
-      "actionRejected": "El trabajo no está en un estado que permita esta acción."
+      "actionRejected": "El trabajo no está en un estado que permita esta acción.",
+      "waitingTitle": "Esperando tu acción",
+      "waitingNone": "No hay nada esperándote.",
+      "waitingApprovals": "Aprobaciones pendientes: {count}",
+      "waitingStuck": "Trabajos atascados o fallidos (últimas 24 h): {count}",
+      "waitingError": "No se pudo comprobar qué te está esperando."
     },
     "jobs": {
       "title": "Trabajos",
@@ -2382,7 +2387,6 @@
     "mcc7dbaccf493": "Cuenta",
     "m3ed9a01e9231": "Activo",
     "m1f1c52f4af63": "Revisión manual",
-    "m10a01ee78fc0": "/ puesto activo / mes",
     "m36319a66e749": "/ mes",
     "m2abded1f04d2": "· mediante Stripe",
     "m52ef97127549": "ejecuciones restantes en",
@@ -4033,10 +4037,6 @@
     "m739f35478664": "BYOK del tenant o proveedores locales",
     "m4d03ba19634f": "5 espacios de trabajo",
     "m7ab3157462b0": "Sin créditos de modelos financiados por el plan",
-    "m6c35c098be76": "/puesto activo/mes",
-    "ma8499c1fc913": "Facturación por puesto activo",
-    "m5ad4deeaabd5": "20 espacios de trabajo",
-    "m3fcd392b558f": "Colaboración en equipo",
     "m1e3a5507bb67": " +{value0} más",
     "ma301be6d35b3": " · última vez: {value0}",
     "m67cb524a0f61": "Última verificación: {value0} (tu hora local)",

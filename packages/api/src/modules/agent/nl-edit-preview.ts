@@ -9,6 +9,7 @@
  */
 import { applyNaturalLanguageEdit, summarizeEdit, type AgentConfig, type ConfigChange, type NLEditResult } from "./nl-editor";
 import { filterAgentTools, registeredNames } from "./tool-policy";
+import { logger } from "../../lib/logger";
 
 export interface PreviewNaturalLanguageEditInput {
   instruction: string;
@@ -31,8 +32,9 @@ async function connectorToolsByLowerName(tenantId: string, instruction: string):
   try {
     const { listConnectorToolsForTenant } = await import("../marketplace/dynamic-tools");
     for (const t of await listConnectorToolsForTenant(tenantId)) byLower.set(t.name.toLowerCase(), t.name);
-  } catch {
-    // treated as "this tenant has no connector tools"
+  } catch (err) {
+    // treated as "this tenant has no connector tools" (fail-closed), but no longer silently (PR-1b(b), #372 low)
+    logger.warn({ tenantId, err }, "NL-edit preview: connector tool list unreadable - treating it as no connector tools");
   }
   return byLower;
 }
@@ -49,10 +51,12 @@ export async function previewNaturalLanguageEdit(input: PreviewNaturalLanguageEd
   });
   // a connector tool the editor added under its lower-case spelling goes back to its real name
   const realName = (t: string) => (!before.has(t) && !registered.has(t) && connectors.has(t) ? connectors.get(t)! : t);
+  // ... and when the agent already holds that tool under its real name, the editor's lower-case add would show it twice
+  const realNames = (list: string[]) => [...new Set(list.map(realName))];
   const result: NLEditResult = {
     ...edited,
-    updatedConfig: { ...edited.updatedConfig, tools: edited.updatedConfig.tools.map(realName) },
-    changes: edited.changes.map((c) => (c.field === "tools" && Array.isArray(c.newValue) ? { ...c, newValue: (c.newValue as string[]).map(realName) } : c)),
+    updatedConfig: { ...edited.updatedConfig, tools: realNames(edited.updatedConfig.tools) },
+    changes: edited.changes.map((c) => (c.field === "tools" && Array.isArray(c.newValue) ? { ...c, newValue: realNames(c.newValue as string[]) } : c)),
   };
 
   if (!result.updatedConfig.tools.some((t) => !before.has(t))) return result; // nothing new to check

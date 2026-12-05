@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -222,4 +222,56 @@ test("new locale aliases preserve script distinctions and explicit preferences",
   assert.equal(locale.resolveLocale(null, "zh-Hant, ko-KR;q=0.8"), "ko");
   for (const code of canonical) assert.equal(locale.readLocaleCookie(`other=fixture; NEXT_LOCALE=${code}`), code);
   for (const value of [null, "", "NEXT_LOCALE=%zz", "NEXT_LOCALE=zh-Hant", "NEXT_LOCALE=ja%0D%0AInjected=x"]) assert.equal(locale.readLocaleCookie(value), null);
+});
+
+// BRA-267: dead catalogue ids. The Team plan is no longer sold on the web, yet its copy ("Team collaboration",
+// "Active-seat billing", "20 workspaces", the per-seat price suffixes) lived on in all 15 catalogues and, through
+// the bare `runtime` namespace, in the browser payload of public pages such as /pricing.
+const REMOVED_TEAM_PLAN_IDS = ["m10a01ee78fc0", "m6c35c098be76", "ma8499c1fc913", "m5ad4deeaabd5", "m3fcd392b558f"];
+// Debt ratchet: hash ids that were already unreferenced when BRA-267 landed (old plan cards, cost-stop strings).
+// The list may only shrink: a new dead id fails the second test, a cleaned-up one must leave this list.
+const KNOWN_DEAD_ID_DEBT = [
+  "m03899b81220f", "mc46ba3b782c7", "md8ec6425984e", "m6a7a58f3cdb0", "m3c85b69d5453", "m2fb2177fcf22", "m0a048a01849e",
+  "m865128d3e4d4", "m81a36cd86bb2", "m70488646d660", "mc6572473d51f", "m18629becb717", "m9d2f4b435f53", "m55b34f1cdcf3",
+  "m245c12189d91", "m671caa428e4c", "m9d5e808eecb2", "m26f640894104", "m5e369d5a7fd5", "mdd0763b9fc75", "m8502572a269d",
+  "m8779b63b388b", "m739f35478664", "m4d03ba19634f", "m7ab3157462b0", "ma865952c238b",
+];
+const hashIds = catalogue => Object.keys(flatten(catalogue)).map(path => path.split(".").pop()).filter(id => /^m[0-9a-f]{12}$/.test(id));
+const catalogueFiles = () => readdirSync(resolve(UI, "messages")).filter(name => name.endsWith(".json"));
+function uiSourceText() {
+  const skip = new Set(["node_modules", ".next", "messages", ".turbo", "dist"]);
+  let text = "";
+  (function walk(dir) {
+    for (const entry of readdirSync(dir)) {
+      if (skip.has(entry)) continue;
+      const path = resolve(dir, entry);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (/\.(tsx?|jsx?|mjs)$/.test(entry) && entry !== "locales.test.mjs" && !entry.startsWith("public-message-manifest.generated")) text += `${readFileSync(path, "utf8")}\n`;
+    }
+  })(UI);
+  return text;
+}
+test("BRA-267: removed Team-plan ids are gone from every catalogue and never referenced again", () => {
+  const files = catalogueFiles();
+  assert.ok(files.length >= canonical.length, "all catalogue files are scanned");
+  for (const file of files) {
+    const present = new Set(hashIds(JSON.parse(read(`messages/${file}`))));
+    for (const id of REMOVED_TEAM_PLAN_IDS) assert.equal(present.has(id), false, `${file}: dead Team-plan id ${id} is back`);
+  }
+  const source = uiSourceText();
+  for (const id of REMOVED_TEAM_PLAN_IDS) assert.equal(source.includes(id), false, `source references removed Team-plan id ${id}`);
+});
+test("BRA-267: every hash id in the catalogues is referenced in source (debt list may only shrink)", () => {
+  const source = uiSourceText();
+  const debt = new Set(KNOWN_DEAD_ID_DEBT);
+  const referenced = new Map();
+  const isReferenced = id => referenced.get(id) ?? (referenced.set(id, source.includes(id)), referenced.get(id));
+  for (const file of catalogueFiles()) {
+    const unreferenced = [...new Set(hashIds(JSON.parse(read(`messages/${file}`))))].filter(id => !isReferenced(id));
+    assert.deepEqual(unreferenced.filter(id => !debt.has(id)), [], `${file}: new dead catalogue ids (delete them, or use them)`);
+  }
+  const live = new Set(hashIds(messages("en")));
+  for (const id of KNOWN_DEAD_ID_DEBT) {
+    assert.equal(live.has(id) && !source.includes(id), true, `${id} is no longer dead or no longer present: remove it from KNOWN_DEAD_ID_DEBT`);
+  }
 });

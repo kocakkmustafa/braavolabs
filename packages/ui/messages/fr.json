@@ -1289,7 +1289,12 @@
       "claimFailed": "Votre approbation pour {run} a été enregistrée, mais la tâche n’a pas pu reprendre et peut rester en échec. Vérifiez dans Bloquées puis réessayez.",
       "dismiss": "Fermer",
       "approvalForbidden": "Vous n’avez pas l’autorisation de décider des approbations.",
-      "actionRejected": "La tâche n’est pas dans un état qui permet cette action."
+      "actionRejected": "La tâche n’est pas dans un état qui permet cette action.",
+      "waitingTitle": "En attente de votre action",
+      "waitingNone": "Rien n’attend votre action.",
+      "waitingApprovals": "Approbations en attente : {count}",
+      "waitingStuck": "Tâches bloquées ou en échec (dernières 24 h) : {count}",
+      "waitingError": "Impossible de vérifier ce qui vous attend."
     },
     "jobs": {
       "title": "Tâches",
@@ -2382,7 +2387,6 @@
     "mcc7dbaccf493": "Compte",
     "m3ed9a01e9231": "Actif",
     "m1f1c52f4af63": "Vérification manuelle",
-    "m10a01ee78fc0": "/ siège actif / mois",
     "m36319a66e749": "/ mois",
     "m2abded1f04d2": "· via Stripe",
     "m52ef97127549": "exécutions restantes sur",
@@ -4033,10 +4037,6 @@
     "m739f35478664": "BYOK du tenant ou fournisseurs locaux",
     "m4d03ba19634f": "5 espaces de travail",
     "m7ab3157462b0": "Aucun crédit de modèle financé par l'offre",
-    "m6c35c098be76": "/place active/mois",
-    "ma8499c1fc913": "Facturation par place active",
-    "m5ad4deeaabd5": "20 espaces de travail",
-    "m3fcd392b558f": "Collaboration en équipe",
     "m1e3a5507bb67": " +{value0} de plus",
     "ma301be6d35b3": " · dernière fois : {value0}",
     "m67cb524a0f61": "Dernière vérification : {value0} (votre heure locale)",

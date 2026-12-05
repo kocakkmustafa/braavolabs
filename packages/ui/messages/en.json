@@ -1289,7 +1289,12 @@
       "claimFailed": "Your approval for {run} was saved, but the job could not be resumed and may stay failed. Check it in the Stuck tab and retry.",
       "dismiss": "Dismiss",
       "approvalForbidden": "You do not have permission to decide approvals.",
-      "actionRejected": "The job is not in a state that allows this action."
+      "actionRejected": "The job is not in a state that allows this action.",
+      "waitingTitle": "Waiting on you",
+      "waitingNone": "Nothing is waiting on you.",
+      "waitingApprovals": "Approvals waiting: {count}",
+      "waitingStuck": "Stuck or failed (last 24 h): {count}",
+      "waitingError": "Couldn't check what is waiting on you."
     },
     "jobs": {
       "title": "Jobs",
@@ -2382,7 +2387,6 @@
     "mcc7dbaccf493": "Account",
     "m3ed9a01e9231": "Active",
     "m1f1c52f4af63": "Manual review",
-    "m10a01ee78fc0": "/ active seat / month",
     "m36319a66e749": "/ month",
     "m2abded1f04d2": "· via Stripe",
     "m52ef97127549": "runs remaining on",
@@ -4033,10 +4037,6 @@
     "m739f35478664": "Tenant BYOK or local providers",
     "m4d03ba19634f": "5 workspaces",
     "m7ab3157462b0": "No plan-funded model credits",
-    "m6c35c098be76": "/active seat/month",
-    "ma8499c1fc913": "Active-seat billing",
-    "m5ad4deeaabd5": "20 workspaces",
-    "m3fcd392b558f": "Team collaboration",
     "m1e3a5507bb67": " +{value0} more",
     "ma301be6d35b3": " · last {value0}",
     "m67cb524a0f61": "Last checked {value0} (your local time)",

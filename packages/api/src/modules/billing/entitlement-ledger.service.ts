@@ -31,6 +31,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { env } from "../../config/env";
 import { assertGoogleLineage, googleLineageStore } from "./iap/google-lineage";
+import type { StoreEnvironment } from "./store-environment";
 import {
   foldStream,
   combineStreams,
@@ -53,6 +54,8 @@ export interface AppendEntitlementEventInput {
   planTier: string | null;
   expiresAt: Date | null;
   autoRenew: boolean;
+  /** BRA-253: store environment when known (a mark only, never changes the plan); omitted = unknown, stored as NULL. */
+  storeEnvironment?: StoreEnvironment;
 }
 
 /** Digest-only proof of which Google replacement chain was provider-verified. */
@@ -90,6 +93,7 @@ export async function appendEntitlementEvent(
         planTier: input.planTier,
         expiresAt: input.expiresAt,
         autoRenew: input.autoRenew,
+        ...(input.storeEnvironment === undefined ? {} : { storeEnvironment: input.storeEnvironment }),
       },
     });
     return true;
