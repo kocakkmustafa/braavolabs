@@ -115,6 +115,27 @@ verify_pulled_ref() {
   test "$(printf '%s\n' "$refs" | grep -Fxc -- "$expected")" = 1
 }
 
+# Every image the cutover and the backup profile will start must be on the host
+# BEFORE the cutover: a pull failure after `up -d` would trigger a rollback of a
+# healthy release. Images already present (digest-pinned api/ui, pinned sidecars)
+# are left alone; a mutable tag that exists locally is not re-pulled, so a deploy
+# never silently changes a running side service. Needs the override written first.
+prepull_missing_images() {
+  local images image
+  images="$(compose --profile backup config --images)" || return 1
+  test -n "$(printf '%s\n' "$images" | sed '/^[[:space:]]*$/d')" || return 1
+  while IFS= read -r image; do
+    test -n "$image" || continue
+    if docker image inspect "$image" >/dev/null 2>&1; then
+      continue
+    fi
+    docker pull "$image" >/dev/null || return 1
+    docker image inspect "$image" >/dev/null 2>&1 || return 1
+  done <<EOF
+$images
+EOF
+}
+
 write_override() {
   local api="$1" ui="$2" destination="$3" source
   source="${destination}.source.$$"
@@ -911,6 +932,7 @@ remote_main() {
 
   verify_pulled_ref "$api_ref" && verify_pulled_ref "$ui_ref" || exit "$EXIT_IMAGE"
   write_override "$api_ref" "$ui_ref" "$override_file" || exit "$EXIT_JOURNAL"
+  prepull_missing_images || exit "$EXIT_IMAGE"
   migration_is_eligible "$staged_root" "$staged_root/migration-delta.sha256" || {
     migration_result=manual-review-required
     journal_transition MIGRATE_CANDIDATE rejected || exit "$EXIT_JOURNAL"
