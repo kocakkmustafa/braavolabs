@@ -250,6 +250,15 @@ const envShape = z.object({
   // create an infinite store-redelivery loop. The final validated attempt is
   // durably poisoned with a bounded code and terminally acknowledged.
   IAP_DELIVERY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  // BRA-297a: periodic Apple re-verification sweeper (modules/billing/iap/reverify-sweeper.ts).
+  // OFF by default: with ENABLED unset/false the API behaves exactly as before (no timer, no query,
+  // no Apple call). While ENABLED=true the sweeper stays in DRY-RUN (counts only, buckets in the log,
+  // no Apple call, no write) until DRY_RUN is set to the literal "false": both switches are separate
+  // operator decisions. BATCH = most rows re-verified per tick; INTERVAL_MIN = minutes between ticks.
+  IAP_REVERIFY_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
+  IAP_REVERIFY_DRY_RUN: z.string().optional().default("true").transform((v) => v !== "false"),
+  IAP_REVERIFY_BATCH: z.coerce.number().int().min(1).max(200).default(50),
+  IAP_REVERIFY_INTERVAL_MIN: z.coerce.number().int().min(5).max(1440).default(60),
   // RevenueCat (optional unified path covering both stores):
   REVENUECAT_WEBHOOK_SECRET: z.string().optional(),
   // ── Outbound-contact gates (legal finding B-06) ──
