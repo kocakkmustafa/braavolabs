@@ -18,9 +18,11 @@ export interface PlanSummaryCardProps {
   renewalText: string | null;
   /** Remaining runs; `null` = unlimited. */
   runsRemaining: number | null;
+  /** Shown under the name while the plan cannot be stated (a billing read failed): "can't be shown right now". null = say nothing. */
+  unavailableText?: string | null;
 }
 
-export default function PlanSummaryCard({ view, plan, noSubscriptionLabel, activeLabel, priceSuffix, runsRemainingLabel, renewalText, runsRemaining }: PlanSummaryCardProps) {
+export default function PlanSummaryCard({ view, plan, noSubscriptionLabel, activeLabel, priceSuffix, runsRemainingLabel, renewalText, runsRemaining, unavailableText }: PlanSummaryCardProps) {
   const name = view.kind === "named" ? view.name : view.kind === "none" ? noSubscriptionLabel : "—";
   return (
     <div className="bv-glass p-[26px] flex-1" data-testid="plan-summary-card">
@@ -35,6 +37,7 @@ export default function PlanSummaryCard({ view, plan, noSubscriptionLabel, activ
           <span className="bv-caption">{priceSuffix}</span>
         </div>
       )}
+      {view.kind === "pending" && unavailableText && <p className="bv-caption text-on-surface-variant" data-testid="plan-unavailable">{unavailableText}</p>}
       {renewalText && <p className="bv-mono text-on-surface-variant mb-[20px]">{renewalText}</p>}
       {/* Operational run telemetry; not an inference entitlement. */}
       {view.kind === "named" && (

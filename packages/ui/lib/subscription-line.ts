@@ -6,9 +6,11 @@
  * expiresAt, autoRenew; effectiveTier null = nothing grants access right now).
  *
  * Rules: a date is only ever shown when a record gives it (no guessing); an unknown provider/status never reaches the
- * screen as a raw value; a failed read hides the line instead of claiming "not a subscriber"; "Renews"/"Cancels" is
+ * screen as a raw value; a failed read hides the line instead of claiming "not a subscriber"; "Renews" is
  * never printed for a date in the past or for an account whose plan is not a named paid plan.
  */
+import type { PlanLabelView } from "./plan-gate";
+
 export type SubscriptionSource = "stripe" | "apple" | "google";
 
 export interface StripeSubscriptionView {
@@ -25,7 +27,7 @@ export interface EntitlementView {
 }
 
 export interface SubscriptionLine {
-  kind: "renews" | "cancels" | "ended";
+  kind: "renews" | "ends" | "ended";
   /** ISO date taken from a server record. */
   date: string;
   /** null = say nothing about where it was bought. */
@@ -75,10 +77,10 @@ export function subscriptionLine(input: {
     if (end === null || end <= now) return null;
     const source = knownSource(entitlement.provider);
     if (entitlement.autoRenew === true) return { kind: "renews", date: entitlement.expiresAt!, source };
-    if (entitlement.autoRenew === false) return { kind: "cancels", date: entitlement.expiresAt!, source };
+    if (entitlement.autoRenew === false) return { kind: "ends", date: entitlement.expiresAt!, source };
     // Renewal flag unknown: only a live Stripe record can say it; otherwise no line.
     if (source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status)) {
-      return { kind: stripe.cancelAtPeriodEnd ? "cancels" : "renews", date: entitlement.expiresAt!, source };
+      return { kind: stripe.cancelAtPeriodEnd ? "ends" : "renews", date: entitlement.expiresAt!, source };
     }
     return null;
   }
@@ -87,7 +89,7 @@ export function subscriptionLine(input: {
   if (stripe && STRIPE_LIVE.has(stripe.status)) {
     const end = timeOf(stripe.currentPeriodEnd);
     if (!input.planNamed || end === null || end <= now) return null;
-    return { kind: stripe.cancelAtPeriodEnd ? "cancels" : "renews", date: stripe.currentPeriodEnd, source: "stripe" };
+    return { kind: stripe.cancelAtPeriodEnd ? "ends" : "renews", date: stripe.currentPeriodEnd, source: "stripe" };
   }
   return endedStripeLine(stripe, now);
 }
@@ -100,4 +102,18 @@ export function subscriptionLineText(
 ): string {
   const head = `${t(`app.billing.${line.kind}`)} ${formatDate(line.date)}`;
   return line.source ? `${head} ${t("app.billing.viaSource", { source: SOURCE_NAME[line.source] })}` : head;
+}
+
+/**
+ * Contract: when either billing read (GET /billing/subscription, GET /billing/iap/entitlement) failed or has not arrived,
+ * the page must not say "No subscription" (a paying user would be shown an unsubscribed screen) and must not offer the
+ * "Subscribe in the app" box. `reads*` is true only for a successful read (a failed read is null).
+ */
+export function guardPlanView(view: PlanLabelView, reads: { subscription: boolean; entitlement: boolean }): PlanLabelView {
+  return view.kind === "none" && !(reads.subscription && reads.entitlement) ? { kind: "pending" } : view;
+}
+
+/** True while the plan cannot be stated: show "can't be shown right now" once loading is over (not while it is still loading). */
+export function planUnavailable(view: PlanLabelView, settled: boolean): boolean {
+  return settled && view.kind === "pending";
 }
