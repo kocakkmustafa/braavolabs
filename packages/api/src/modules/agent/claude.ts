@@ -558,6 +558,8 @@ export class ApprovalPauseInterrupt extends HandoffInterrupt {
     /** Ids of every approval the stopping turn opened (a turn can open several). */
     public readonly approvalIds: readonly string[],
     costSoFarUsd: number = 0,
+    /** Every turn of this leg (tool calls incl. the paused one): the executor writes them to tool_calls, an exception carries no result. */
+    public readonly turns: readonly AgentTurnResult[] = [],
   ) {
     super(runId, "WAITING_APPROVAL", null, costSoFarUsd);
     this.name = "ApprovalPauseInterrupt";
@@ -1321,7 +1323,7 @@ async function runProviderAgentLoopInner(
         .map((tc) => approvalIdFromPauseError(tc.error))
         .filter((id): id is string => id !== null);
       if (pausedIds.length > 0) {
-        throw new ApprovalPauseInterrupt(govContext.runId, pausedIds, totalCost);
+        throw new ApprovalPauseInterrupt(govContext.runId, pausedIds, totalCost, [...turns]);
       }
     }
 

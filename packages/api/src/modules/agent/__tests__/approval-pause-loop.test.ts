@@ -132,6 +132,21 @@ describe("stopOnApproval ON: the loop stops at the turn boundary after a tool ca
     expect(executeToolMock).toHaveBeenCalledTimes(3);
   });
 
+  it("the interrupt CARRIES the turns of the paused leg (every tool call incl. the paused one) so the executor can record them (#374 Codex P1: tool_calls)", async () => {
+    chatCompletionMock.mockResolvedValueOnce(completion({
+      content: "two things", stopReason: "tool_calls",
+      toolCalls: [{ id: "c1", name: "paid_x", argumentsJson: '{"q":"a"}' }, { id: "c2", name: "paid_x", argumentsJson: '{"q":"b"}' }],
+    }));
+    executeToolMock
+      .mockResolvedValueOnce(pending("ap-1"))
+      .mockResolvedValueOnce({ status: "COMPLETED", output: { ok: true }, durationMs: 1 });
+    const err = (await run({ ...GOV, stopOnApproval: true }).then(() => null, (e: unknown) => e)) as InstanceType<typeof ApprovalPauseInterrupt>;
+    expect(err.turns).toHaveLength(1);
+    expect(err.turns[0].toolCalls.map((t) => t.name)).toEqual(["paid_x", "paid_x"]);
+    expect(err.turns[0].toolCalls[0].error).toMatch(/Action paused/);
+    expect(err.turns[0].toolCalls[1].output).toEqual({ ok: true });
+  });
+
   it("a turn WITHOUT a paused call is unaffected (the loop goes on and finishes)", async () => {
     chatCompletionMock.mockResolvedValueOnce(toolTurn("c1")).mockResolvedValueOnce(completion({ content: "all done" }));
     executeToolMock.mockResolvedValue({ status: "COMPLETED", output: { ok: true }, durationMs: 1 });
