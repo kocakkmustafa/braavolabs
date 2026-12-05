@@ -186,6 +186,24 @@ const PROSE_WORDS: ReadonlySet<string> = new Set([
 /** A phrase that can be a tool name (letters, digits, underscore) once its spaces became underscores. */
 const TOOL_NAME_LIKE = /^[a-z][a-z0-9_.-]{1,146}$/; // static names are [a-z0-9_]; connector names may carry . and -
 
+/**
+ * True when the first phrase after "add" is no tool: not a name the registry knows or the agent holds, and it reads like the
+ * emoji / hashtag / prompt / instruction rules' text (or any prose: a colon, function words, more than three words).
+ */
+function firstPhraseIsNotAToolList(first: string, config: AgentConfig, ctx: RuleContext): boolean {
+  const requested = normalizePhrase(first.replace(/^(?:also\s+)?(?:add\s+)?(?:the\s+)?(?:a\s+)?/i, ""));
+  const name = TOOL_ALIASES[requested] || requested.replace(/\s+/g, "_");
+  if (ctx.registeredTools.has(name) || config.tools.some((t) => t.toLowerCase() === name)) return false;
+  const words = requested.split(/\s+/);
+  return (
+    /^(?:more\s+)?(?:emojis?|hashtags?)\b/.test(requested) ||
+    /^(?:to\s+)?(?:the\s+)?(?:system\s+)?(?:prompt|instructions?)\b/.test(requested) ||
+    requested.includes(":") ||
+    words.length > 3 ||
+    words.some((w) => PROSE_WORDS.has(w))
+  );
+}
+
 /** Trim, lower-case, and drop the combining dot a Turkish capital İ leaves behind ("LİNKEDİN" -> "linkedin"). */
 function normalizePhrase(text: string): string {
   return text.trim().toLowerCase().replace(/̇/g, "");
@@ -358,12 +376,17 @@ const rules: Rule[] = [
     // The tool phrases end at a comma / semicolon / "and" / "then": "add web search and email" names two tools; a later
     // part that is ANOTHER instruction ("add linkedin posting tool and use sonnet") is not taken for a tool (below) and
     // is handled by its own rule.
-    const parts = match[1].split(/\s*[,;]\s*|\s+(?:and|then)\s+/i).map((p) => p.trim()).filter(Boolean);
+    let parts = match[1].split(/\s*[,;]\s*|\s+(?:and|then)\s+/i).map((p) => p.trim()).filter(Boolean);
     const saidTool = /\s+tools?$/i.test(parts[0] ?? "") || /\s+tools?$/i.test(match[0]);
+    // teyit #406 (1): when the FIRST phrase is not a tool list at all (an emoji / hashtag / prompt / instruction request, or prose
+    // that never said "tool"), the words after "and" / "," are part of THAT instruction's text ("add instruction: discuss search
+    // and email"): they are never taken for tool names (the prompt and emoji rules handle the sentence).
+    if (!saidTool && parts.length > 1 && firstPhraseIsNotAToolList(parts[0], config, ctx)) parts = [parts[0]];
     const heldLower = new Set(config.tools.map((t) => t.toLowerCase()));
     const toAdd: string[] = [];
     parts.forEach((part, i) => {
-      const requested = normalizePhrase(part.replace(/^(?:also\s+)?(?:the\s+)?(?:a\s+)?/i, "").replace(/\s+tools?$/i, ""));
+      // each part may repeat the verb: "add X tool and add Y tool", "add X and also add Y" (teyit #406 (2))
+      const requested = normalizePhrase(part.replace(/^(?:also\s+)?(?:add\s+)?(?:also\s+)?(?:the\s+)?(?:a\s+)?/i, "").replace(/\s+tools?$/i, ""));
       if (!requested) return;
       // Check aliases
       const alias = TOOL_ALIASES[requested];

@@ -174,6 +174,28 @@ describe("BRA-266 D2: short sentences that are not tool requests, and several to
     expect(r.updatedConfig.tools).toEqual(["email_send"]);
     expect(r.droppedTools).toEqual(["sentiment_analysis"]);
   });
+  // teyit #406 (1): a tool alias that appears INSIDE the text of a prompt / emoji / hashtag instruction never adds a tool
+  it.each([
+    ["add instruction: discuss search and email"],
+    ["add emojis and image"],
+    ["add hashtags, linkedin and email"],
+    ["add to the system prompt: always check search and email first"],
+    ["add a line to the system prompt: be nice and search"],
+  ])("%j: the words after 'and'/',' belong to that instruction's text, not to the tool list", (instruction) => {
+    const r = edit(instruction, []);
+    expect(r.updatedConfig.tools).toEqual([]);
+    expect(r.droppedTools).toEqual([]);
+    expect(r.changes.filter((c) => c.field === "tools")).toEqual([]);
+  });
+  // teyit #406 (2): the sentence the body promises works, and does not report the second "add" as an unavailable tool
+  it("'add web search tool and add email tool' adds BOTH and reports nothing as unavailable", () => {
+    const r = edit("add web search tool and add email tool", []);
+    expect(r.updatedConfig.tools).toEqual(["web_search", "email_send"]);
+    expect(r.droppedTools).toEqual([]);
+    const c = edit("add linkedin and also add web search", []);
+    expect(c.updatedConfig.tools).toEqual(["social_create_post", "web_search"]);
+    expect(c.droppedTools).toEqual([]);
+  });
   it("the rest of the sentence that is ANOTHER instruction is not taken for a tool", () => {
     const r = edit("add web search and use sonnet", []);
     expect(r.updatedConfig.tools).toEqual(["web_search"]);
