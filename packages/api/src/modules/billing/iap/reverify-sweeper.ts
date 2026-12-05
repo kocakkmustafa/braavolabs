@@ -331,7 +331,8 @@ interface LedgerState {
 }
 const sameLedgerState = (a: LedgerState, b: LedgerState): boolean =>
   a.type === b.type &&
-  // planTier is deliberately NOT compared: /verify events store the canonical plan, ours the catalog tier (same product, same stream)
+  // planTier is deliberately NOT compared: /verify writes the canonical plan, the sweeper the catalog tier. A product change
+  // cannot hide here: Apple's read then errors (400) and the sweeper writes nothing.
   (a.expiresAt?.getTime() ?? null) === (b.expiresAt?.getTime() ?? null) &&
   a.autoRenew === b.autoRenew;
 
@@ -360,9 +361,12 @@ async function appendReverifyEvent(
   const latest = await prisma.entitlementEvent.findFirst({
     where: { tenantId, source: "apple", streamId: plain.streamId },
     orderBy: [{ sourceTimestamp: "desc" }, { id: "desc" }],
-    select: { id: true, sourceEventId: true, type: true, planTier: true, expiresAt: true, autoRenew: true },
+    select: { id: true, sourceEventId: true, sourceTimestamp: true, type: true, planTier: true, expiresAt: true, autoRenew: true },
   });
-  if (latest && latest.id !== duplicate.id && !sameLedgerState(latest, plain)) {
+  // R4: an event written while we were reading Apple (its timestamp is not older than ours) is fresher than our answer:
+  // never stack an older answer's event on top of it, only reproject.
+  const fresher = !!latest?.sourceTimestamp && latest.sourceTimestamp.getTime() >= plain.sourceTimestamp.getTime();
+  if (latest && !fresher && latest.id !== duplicate.id && !sameLedgerState(latest, plain)) {
     const next = superseding(latest.sourceEventId);
     if (!(await exists(next.sourceEventId))) {
       await recordEntitlementEvent({ tenantId, ...next });
@@ -407,6 +411,9 @@ async function reverifyOne(
     // Apple confirms the closure: nothing to do, and the row is left exactly as it is.
     if (verified.status === "expired" || verified.status === "revoked") return "unchanged";
     if (verified.status !== "active" || decision.action !== "update") return "recovery_held";
+    // R2: "unknown environment = real" holds for the ROW; an answer that does not come from production is not enough to grant
+    // a right to a row whose own environment we never knew. Recovery only: decideReverify is unchanged for the other groups.
+    if (!row.storeEnvironment && verified.storeEnvironment !== "production") return "recovery_held";
     if (!write) return "recovered"; // SHADOW / count: the decision is the whole result
   } else if (decision.action === "hold") {
     return "held";
@@ -446,7 +453,8 @@ async function reverifyOne(
     // Ledger first: if the row write then fails, the next tick re-reads, the event dedupes, the row is fixed.
     await appendReverifyEvent(row.tenantId, event, (latest) => withTier(mapAppleReverify(verified, tier, observedAt, latest)));
     const mirrored = await prisma.mobileSubscription.updateMany({
-      where: { id: row.id, tenantId: row.tenantId, status: row.status, expiresAt: row.expiresAt },
+      // autoRenew too (R5): a flip between our fresh read and this write must not be overwritten
+      where: { id: row.id, tenantId: row.tenantId, status: row.status, expiresAt: row.expiresAt, autoRenew: row.autoRenew },
       data: {
         // `latestReceipt` is deliberately NOT written: the sweeper never touches it (Orchestration md.36)
         status: verified.status,
