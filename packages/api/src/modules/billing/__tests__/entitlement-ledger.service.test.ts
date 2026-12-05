@@ -153,6 +153,18 @@ describe("appendEntitlementEvent", () => {
     });
   });
 
+  it("BRA-253: writes the store environment on the event when known, and omits the column when not", async () => {
+    mockCreate.mockResolvedValue(row());
+    const base = {
+      tenantId: TENANT, source: "apple" as const, streamId: "apple:s", sourceEventId: "evt-env", sourceTimestamp: new Date("2026-01-01T00:00:00Z"),
+      type: "purchase" as const, planTier: "TEAM", expiresAt: new Date("2026-02-01T00:00:00Z"), autoRenew: true,
+    };
+    await appendEntitlementEvent({ ...base, storeEnvironment: "sandbox" });
+    expect(mockCreate).toHaveBeenLastCalledWith({ data: { ...base, storeEnvironment: "sandbox" } });
+    await appendEntitlementEvent(base);
+    expect(Object.keys((mockCreate.mock.calls.at(-1)![0] as { data: object }).data)).not.toContain("storeEnvironment");
+  });
+
   it("swallows a P2002 unique-constraint violation and returns false — same redelivery must not throw into the webhook handler", async () => {
     mockCreate.mockRejectedValue(
       Object.assign(new Error("Unique constraint failed on the fields: (`source`,`source_event_id`)"), {
