@@ -36,6 +36,7 @@ import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
 import { knownGoogleAncestorResolver } from "./google-known-ancestry";
+import { stampStoreEnvironment } from "./store-environment-write";
 import { assertGoogleLineage, persistGoogleLineage, googleLineageStore } from "./google-lineage";
 import {
   acknowledgeGoogleReceipt,
@@ -415,6 +416,7 @@ async function claimGooglePurchaseOwnership(
         });
         return { ...subscription, staleReplacedToken: false };
       }
+      await stampStoreEnvironment(tx, { id: subscriptionId, tenantId }, verified.storeEnvironment);
       const subscription = await tx.mobileSubscription.findUnique({ where: { id: subscriptionId } });
       if (!subscription || subscription.tenantId !== tenantId) throw googleOwnershipConflict();
       return { ...subscription, staleReplacedToken: false };
@@ -570,6 +572,11 @@ async function updateGoogleOwnedSubscription(
       data: updateData,
     });
     if (updated.count !== 1) throw googleOwnershipConflict();
+    await stampStoreEnvironment(
+      tx,
+      { id: rootOwner.mobileSubscriptionId, tenantId: rootOwner.tenantId },
+      verified.storeEnvironment,
+    );
     const subscription = await tx.mobileSubscription.findUnique({
       where: { id: rootOwner.mobileSubscriptionId },
     });
@@ -663,6 +670,8 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
         expiresAt: verified.expiresAt,
         autoRenew: verified.autoRenew,
         lastVerifiedAt: storedVerifiedAt,
+        // BRA-253: a NEW row records the environment the store reported (NULL when it told us nothing)
+        ...(verified.storeEnvironment === undefined ? {} : { storeEnvironment: verified.storeEnvironment }),
     };
     const updateData = {
         // R2 fix (2026-08-19): productId/planTier were missing here, so a
@@ -694,6 +703,11 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       });
       if (updated.count === 0) return null;
       if (updated.count !== 1) throw new Error("IAP guarded update affected multiple rows");
+      await stampStoreEnvironment(
+        prisma,
+        { originalTransactionId: verified.originalTransactionId, tenantId },
+        verified.storeEnvironment,
+      );
 
       const subscription = await prisma.mobileSubscription.findUnique({
         where: {
@@ -1020,6 +1034,11 @@ iapRouter.post(
         if (updated.count !== 1) {
           throw new AppError(409, "Verified receipt ownership does not match the review case");
         }
+        await stampStoreEnvironment(
+          prisma,
+          { id: current.subscriptionId, tenantId, originalTransactionId: verified.originalTransactionId },
+          verified.storeEnvironment,
+        );
       }
 
       if (body.state === "expired") {
@@ -1194,6 +1213,11 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
         lastVerifiedAt: new Date(),
       },
     });
+    await stampStoreEnvironment(
+      prisma,
+      { originalTransactionId: verified.originalTransactionId },
+      verified.storeEnvironment,
+    );
   } catch {
     throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
   }
