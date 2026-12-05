@@ -140,6 +140,8 @@ type PausedStepClaim =
       approvalViews: PausedApprovalView[];
       approvalIds: string[];
       priorCostUsd: number;
+      /** the `startedAt` this claim wrote: the CAS key of the re-park write (teyit r4 B-5), so only the CURRENT claimant parks the row again */
+      claimedAt: Date;
       /**
        * the row was the RUNNING, dead worker's claim (O2): the run-cost seed skips RUNNING rows, so the caller carries the row's
        * earlier legs itself (teyit #391 Dizi-2).
@@ -174,6 +176,7 @@ function sameJob(by: string | undefined, workerId: string | undefined): boolean 
 async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string, delivery: StepDelivery = {}): Promise<PausedStepClaim> {
   const tenantScope = { run: { pipeline: { company: { tenantId } } } };
   let takenOver: { approvalIds: string[] } | null = null;
+  let takeoverAt: Date | null = null;
   // An approval can be decided before the ORIGINAL worker parked its row (another tool of the same turn still running): the
   // row is then RUNNING without a marker. Wait (bounded) for the park instead of starting a second execution next to it.
   const deadline = Date.now() + PARK_WAIT.maxMs;
@@ -195,9 +198,10 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
       // take, even when it is of an older generation (teyit #391 r2 O-yeni-1: the redelivered J1 must not take over J2's LIVE claim)
       if (delivery.recoveryGeneration === undefined || !claim?.approvalIds || claim.gen >= delivery.recoveryGeneration) return { kind: "lost" };
       if (!sameJob(claim.by, delivery.workerId)) return { kind: "lost" };
+      takeoverAt = new Date();
       const won = await prisma.runStep.updateMany({
         where: { id: live.id, status: "RUNNING", startedAt: live.startedAt, ...tenantScope },
-        data: { startedAt: new Date(), output: buildResumeClaimMarker(new Date(), delivery.workerId, claim.approvalIds, delivery.recoveryGeneration) as unknown as Prisma.InputJsonValue },
+        data: { startedAt: takeoverAt, output: buildResumeClaimMarker(takeoverAt, delivery.workerId, claim.approvalIds, delivery.recoveryGeneration) as unknown as Prisma.InputJsonValue },
       });
       if (won.count !== 1) return { kind: "lost" };
       logger.warn({ runId, stepIndex, runStepId: live.id, deadClaim: claim.by ?? null, by: delivery.workerId }, "Crash-recovered delivery took over the paused row of a worker that died after claiming it");
@@ -262,10 +266,12 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     logger.warn({ runId, stepIndex, runStepId: row.id, revokedGrants: revoked.count }, "Approval-pause checkpoint unreadable — closing the paused row FAILED, revoking its grants, step runs fresh (default-deny)");
     return { kind: "none" };
   }
+  let claimedAt = takeoverAt ?? new Date();
   if (!takenOver) {
+    claimedAt = new Date();
     const claimed = await prisma.runStep.updateMany({
       where: { id: row.id, status: "PENDING", ...tenantScope },
-      data: { status: "RUNNING", startedAt: new Date(), reasoning: "", error: null, output: buildResumeClaimMarker(new Date(), delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
+      data: { status: "RUNNING", startedAt: claimedAt, reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
     });
     if (claimed.count !== 1) return { kind: "lost" };
   }
@@ -288,6 +294,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     approvalViews,
     approvalIds: marker.approvalIds,
     priorCostUsd: safeCost(row.costUsd),
+    claimedAt,
     takenOver: takenOver !== null,
   };
 }
@@ -558,7 +565,7 @@ export async function executeStep(
         });
         for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
         if (replay.outcomes.length > 0) {
-          const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}) }]));
+          const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
           const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));
           resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views) }];
         }
@@ -800,7 +807,33 @@ export async function executeStep(
     if (err instanceof HandoffInterrupt) {
       const interruptNote =
         "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
+      // BRA-227 md.18 (11): a step that was RESUMED after an approval (the row carries the resume claim, not the pause marker) and is
+      // cut at a turn boundary by /pause goes back to its approval-pause shape: marker restored, the spend of every leg so far on
+      // the row. Without it the next pass finds no paused row, starts the step FRESH on a new row (a second approval request for an
+      // action that may already have run) and the run total forgets the first leg. Not with an open handoff ledger: a takeover
+      // continues from the ledger's checkpoint on its own row, today's behaviour stays. Only reachable with the flag on.
+      let repark = resumed !== null && !err.handoffLedgerId;
       try {
+        if (repark) {
+          // teyit r4 B-5: parked again only while the row is still THIS worker's claim (RUNNING + the startedAt this claim wrote). A
+          // stuck old worker whose row was taken over meanwhile must not overwrite the new claimant's row (that would make two executors).
+          const parked = await prisma.runStep.updateMany({
+            where: { id: runStep.id, status: "RUNNING", startedAt: resumed!.claimedAt, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
+            data: {
+              status: "PENDING",
+              reasoning: interruptNote,
+              error: null,
+              startedAt: null,
+              completedAt: null,
+              output: buildApprovalPauseMarker(resumed!.approvalIds) as unknown as Prisma.InputJsonValue,
+              costUsd: priorCostUsd + safeCost(err.costSoFarUsd),
+            },
+          });
+          if (parked.count !== 1) {
+            logger.warn({ runId, runStepId: runStep.id }, "re-park skipped: the row is no longer this worker's claim (taken over) — not overwritten");
+            repark = false; // report like the old path: nothing of this leg is written
+          }
+        } else {
         await prisma.runStep.update({
           where: { id: runStep.id },
           data: {
@@ -811,6 +844,7 @@ export async function executeStep(
             completedAt: null,
           },
         });
+        }
       } catch (updateErr) {
         // Swallow: propagating would fail the BullMQ job, and its retry
         // re-enters processRun which force-sets the run back to RUNNING —
@@ -826,8 +860,9 @@ export async function executeStep(
         reasoning: interruptNote,
         output: null,
         // Cost burned before the interrupt travels in the checkpoint
-        // (costSoFarUsd) — the takeover leg accounts for it (T6).
-        costUsd: 0,
+        // (costSoFarUsd) — the takeover leg accounts for it (T6). A re-parked (resumed) step reports this leg like an approval
+        // pause does: the runner adds it now and seeds the row's total on the next pass.
+        costUsd: repark ? safeCost(err.costSoFarUsd) + carriedCostUsd : 0,
         toolCallIds: [],
       };
     }

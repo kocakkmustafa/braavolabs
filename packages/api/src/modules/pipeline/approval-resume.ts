@@ -110,7 +110,14 @@ export interface PausedApprovalView {
    * BRA-227 PR-2b-1 (R): what the executor itself did with an APPROVED SPEND call before the model was asked (approved-calls.ts).
    * Absent = the executor did not try (milestone M: the model must repeat the call).
    */
-  execution?: { state: "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN"; error?: string };
+  execution?: {
+    state: "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN";
+    error?: string;
+    /** NOT_RUN only: the approval was already used but no result was recorded, so the action MAY have run (one meaning, not "not run"). */
+    mayHaveRun?: boolean;
+    /** RAN only: false when the result is not in the checkpoint's tool message (the platform ran it, the result was not kept). */
+    resultKept?: boolean;
+  };
 }
 
 /** Read the tool name out of an approval's metadata (written by the gate), tolerating anything else. */
@@ -137,10 +144,15 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
         if (a.type === "SPEND") {
           switch (a.execution?.state) {
             case "RAN":
-              return `- ${who}: APPROVED and ALREADY RUN by the platform, exactly once; its result is in the tool message above. Do NOT call it again.`;
+              return a.execution.resultKept === false
+                ? `- ${who}: APPROVED and ALREADY RUN by the platform, exactly once; its result was NOT kept in the checkpoint. Do NOT call it again.`
+                : `- ${who}: APPROVED and ALREADY RUN by the platform, exactly once; its result is in the tool message above. Do NOT call it again.`;
             case "FAILED":
               return `- ${who}: APPROVED and run by the platform, but it FAILED (see the tool message above). Do NOT repeat it without asking the user.`;
             case "NOT_RUN":
+              if (a.execution.mayHaveRun) {
+                return `- ${who}: APPROVED and its approval was already used: the action MAY HAVE RUN, but its result was not recorded; the outcome is unknown. Do NOT call it again without asking the user.`;
+              }
               return `- ${who}: APPROVED, but the platform could NOT run it${a.execution.error ? ` (${a.execution.error})` : ""}; its outcome may be unknown. Do NOT call it again without asking the user.`;
             case "DEFERRED":
               return `- ${who}: APPROVED but POSTPONED by the platform${a.execution.error ? ` (${a.execution.error})` : ""}; it was not run. Call it again with exactly the same input and it will run once.`;
