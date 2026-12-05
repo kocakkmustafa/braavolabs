@@ -1,0 +1,25 @@
+{
+  "_comment": "BRA-248 (d): reviewed THIRD-PARTY hits of scripts/image-layer-scan.py. Each entry = one rule + an anchored path regex + why it is harmless. Source: the 2026-12 scans of every published ghcr image (stage 1 file names, stage 2 content). A new hit is a finding until a reviewer adds it here in a PR. Application paths never belong here.",
+  "allow": [
+    {
+      "rule": "env-file",
+      "path_regex": "^app/node_modules/\\.pnpm/bottleneck@[0-9.]+/node_modules/bottleneck/\\.env$",
+      "reason": "npm package bottleneck ships its own test .env (third party, not our file)"
+    },
+    {
+      "rule": "credentials-name",
+      "path_regex": "^app/node_modules/\\.pnpm/google-auth-library@[0-9.]+/node_modules/google-auth-library/build/src/auth/credentials\\.(js|d\\.ts)$",
+      "reason": "google-auth-library source file named credentials (library code, no credentials)"
+    },
+    {
+      "rule": "npmrc",
+      "path_regex": "^usr/local/lib/node_modules/npm/\\.npmrc$",
+      "reason": "npm's own bundled config in the node base image"
+    },
+    {
+      "rule": "pem-file",
+      "path_regex": "^etc/ssl(1\\.1)?/cert\\.pem$",
+      "reason": "CA certificate bundle of the Alpine base image (public certificates)"
+    }
+  ]
+}

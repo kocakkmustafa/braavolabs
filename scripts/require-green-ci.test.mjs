@@ -288,7 +288,8 @@ test("workflow contract gates both image writes and SSH, keeps triggers/pins/dig
   assert.match(jobs["require-green-ci"], /contents: read/);
   assert.doesNotMatch(jobs["require-green-ci"], /packages: write|secrets\./);
   assert.match(jobs["require-green-ci"], /node scripts\/require-green-ci\.mjs/);
-  assert.match(jobs["build-images"], /needs: require-green-ci/);
+  assert.match(jobs["build-images"], /needs: \[require-green-ci, scan-images\]/); // BRA-248 (d): the scan job gates the only job that pushes
+  assert.match(jobs["scan-images"], /needs: require-green-ci/);
   assert.match(jobs.deploy, /needs: build-images/);
   assert.match(jobs.deploy, /actions: read/);
   assert.ok(jobs.deploy.indexOf("node scripts/require-green-ci.mjs") < jobs.deploy.indexOf("- name: Download immutable image digests"));

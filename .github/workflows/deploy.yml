@@ -50,11 +50,79 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/require-green-ci.mjs
 
+  # BRA-248 (d): the images are public on ghcr, so a secret baked into a layer is published the moment it is
+  # pushed. This job builds BOTH images exactly as the push job does (same context, Dockerfile, build args
+  # and secrets) but never pushes them (no registry write permission, loaded into the local Docker
+  # only), saves each image and scans EVERY layer for secret-looking file names and key patterns
+  # (scripts/image-layer-scan.py). A finding fails this job, so build-images (the only job that pushes) and
+  # deploy never start: a release with a leaked secret stops before anything is published. The log is
+  # public: the scanner prints rule, path and line only, never the matched text. The reviewed third-party
+  # hits live in scripts/image-scan-allow.json. The push job's build is a cache hit of this build (same
+  # scope), so the pushed layers are the scanned layers.
+  scan-images:
+    name: Scan image layers (api + ui; nothing is pushed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: require-green-ci
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api, ui]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build api image for the layer scan (not pushed)
+        if: matrix.service == 'api'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ENV/Dockerfile.api
+          push: false
+          load: true
+          tags: layer-scan/api:${{ github.sha }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+          build-args: |
+            RELEASE_COMMIT=${{ github.sha }}
+
+      - name: Build ui image for the layer scan (not pushed)
+        if: matrix.service == 'ui'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ENV/Dockerfile.ui
+          push: false
+          load: true
+          tags: layer-scan/ui:${{ github.sha }}
+          cache-from: type=gha,scope=ui
+          cache-to: type=gha,mode=max,scope=ui
+          build-args: |
+            NEXT_PUBLIC_API_URL=https://api.braavolabs.com/api/v1
+            NEXT_PUBLIC_APP_URL=https://braavolabs.com
+            NEXT_PUBLIC_SENTRY_DSN=${{ secrets.UI_SENTRY_DSN }}
+            NEXT_PUBLIC_SENTRY_RELEASE=${{ github.sha }}
+          secrets: |
+            sentry_auth_token=${{ secrets.SENTRY_AUTH_TOKEN }}
+
+      - name: Scan every layer of the ${{ matrix.service }} image (a finding stops the release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/layer-scan-${{ matrix.service }}.tar"
+          docker save -o "$archive" "layer-scan/${{ matrix.service }}:${{ github.sha }}"
+          python3 scripts/image-layer-scan.py "$archive" --allow scripts/image-scan-allow.json
+          rm -f -- "$archive"
+
   build-images:
     name: Build & push (api + ui)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: require-green-ci
+    needs: [require-green-ci, scan-images]
     permissions:
       contents: read
       packages: write
