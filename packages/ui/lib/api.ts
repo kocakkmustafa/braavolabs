@@ -407,6 +407,10 @@ export const api = {
     apiFetch<unknown>(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision, note }), token })
       .then((result) => parseApprovalDecision(result, decision)),
 
+  /** BRA-240 PR-B2 — tüm şirketler için "beni bekleyenler" sayıları; gövde `lib/ux-inbox/waiting-count.ts` ile savunmacı ayrıştırılır. */
+  waitingCount: (token: string, signal?: AbortSignal) =>
+    apiFetch<unknown>("/inbox/waiting-count", { token, signal }),
+
   // Inbox (BRA-P0-04e) — runs by bucket, approvals grouped by run, run actions, receipt
   inboxRuns: (token: string, bucket: InboxBucket, cursor?: string | null, signal?: AbortSignal) =>
     apiFetch<unknown>(`/runs?bucket=${bucket}&limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token, signal }).then(parseRunsPage),

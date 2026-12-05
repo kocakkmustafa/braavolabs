@@ -161,6 +161,10 @@ services:
       APPLE_KEY_ID: ${APPLE_KEY_ID:-}
       APPLE_PRIVATE_KEY: ${APPLE_PRIVATE_KEY:-}
       APPLE_BUNDLE_ID: ${APPLE_BUNDLE_ID:-com.braavolabs.mobile}
+      # BRA-300: environments the Apple server-notification endpoint accepts (comma separated; Production,
+      # Sandbox, Xcode, LocalTesting). Production by default: a Sandbox/TestFlight notification is refused (200,
+      # recorded). It does NOT limit the in-app /verify path. A typo stops the API at boot.
+      APPLE_ASN_ACCEPTED_ENVIRONMENTS: ${APPLE_ASN_ACCEPTED_ENVIRONMENTS:-Production}
       APPLE_SHARED_SECRET: ${APPLE_SHARED_SECRET:-}
       GOOGLE_PLAY_PACKAGE_NAME: ${GOOGLE_PLAY_PACKAGE_NAME:-com.braavolabs.mobile}
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:-}
