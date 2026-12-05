@@ -39,7 +39,7 @@ interface BillingSubscription {
 // one source, no drift.
 import { PLAN_LIMITS as SHARED_PLAN_LIMITS } from "@ai-company-os/core";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
-import { showAppSubscribeBox } from "../../lib/plan-gate";
+import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 
 const PLAN_LIMITS: Record<string, { runs: number; companies: number }> = Object.fromEntries(
   (Object.keys(SHARED_PLAN_LIMITS) as Array<keyof typeof SHARED_PLAN_LIMITS>).map((plan) => [
@@ -168,6 +168,15 @@ function SettingsContent() {
   }, []);
 
   const [active, setActive] = useState("profile");
+  // BRA-273 (R1): on a phone the menu stacks above the panel, so a tap must bring the panel into view (instant when the reader
+  // prefers reduced motion). Only a tap does this: the first load and a ?tab= deep link never move the page by themselves.
+  const panelRef = useRef<HTMLDivElement>(null);
+  function selectSection(id: string) {
+    setActive(id);
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function" || !window.matchMedia("(max-width: 639px)").matches) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" }));
+  }
   useEffect(() => { if (typeof window === "undefined") return; const tab = settingsTabFromSearch(window.location.search, NAV_ITEMS.map((n) => n.id), ""); if (tab) setActive(tab); }, []);
   const [billingUsage, setBillingUsage] = useState<BillingUsage | null>(null);
   const [subscription, setSubscription] = useState<BillingSubscription | null>(null);
@@ -492,6 +501,9 @@ function SettingsContent() {
 
   const currentPlan = billingUsage?.plan ?? "FREE";
   const limits = PLAN_LIMITS[currentPlan] ?? PLAN_LIMITS.FREE;
+  // BRA-273: the raw plan code (FREE/MANUAL_REVIEW) is never reader copy. `currentPlan` stays for entitlement checks only.
+  const planView = planLabelView(billingUsage != null, billingUsage?.plan);
+  const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : null;
 
   return (
     <div className="bv-dash-shell min-h-screen">
@@ -526,14 +538,14 @@ function SettingsContent() {
         </div>
 
         {/* Two-column settings wrap */}
-        <div className="grid gap-7" style={{ gridTemplateColumns: "200px 1fr", alignItems: "start" }}>
+        <div className="grid gap-7 grid-cols-1 sm:grid-cols-[200px_minmax(0,1fr)]" style={{ alignItems: "start" }}>
 
-          {/* Sticky subnav */}
-          <nav className="flex flex-col gap-0.5" style={{ position: "sticky", top: "80px" }}>
+          {/* Sticky subnav (BRA-273: on a phone it stacks above the panel instead of pushing the panel off-screen) */}
+          <nav className="flex flex-col gap-0.5 sm:sticky sm:top-[80px]">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}
-                onClick={() => setActive(item.id)}
+                onClick={() => selectSection(item.id)}
                 className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all text-left"
                 style={{
                   color: active === item.id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)",
@@ -547,7 +559,7 @@ function SettingsContent() {
             ))}
             {/* Danger zone */}
             <button
-              onClick={() => setActive("danger")}
+              onClick={() => selectSection("danger")}
               className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all text-left mt-2"
               style={{
                 color: active === "danger" ? "var(--color-error)" : "var(--color-on-surface-variant)",
@@ -559,7 +571,7 @@ function SettingsContent() {
           </nav>
 
           {/* Section panels */}
-          <div className="animate-fade-in">
+          <div ref={panelRef} className="animate-fade-in min-w-0 scroll-mt-20" data-testid="settings-panel">
 
             {/* ── Profile ── */}
             {active === "profile" && (
@@ -573,9 +585,11 @@ function SettingsContent() {
                     {profile?.memberSince && (
                       <p className="bv-caption mt-0.5">{t("app.settings.memberSince", { year: profile.memberSince })}</p>
                     )}
-                    <span className="bv-pill bv-pill-cyan mt-1.5 inline-flex">
-                      {currentPlan}
+                    {planName && (
+                    <span className="bv-pill bv-pill-cyan mt-1.5 inline-flex" data-testid="settings-plan-badge">
+                      {planName}
                     </span>
+                    )}
                   </div>
                 </div>
 
@@ -659,7 +673,9 @@ function SettingsContent() {
 
                 <div className="flex items-center justify-between mb-5 pb-5 border-b border-outline-variant/15">
                   <div className="flex items-center gap-3">
-                    <span className="bv-pill bv-pill-cyan">{currentPlan}{" "}{uiText("m5836e3f6f284")}</span>
+                    {planName && (
+                    <span className="bv-pill bv-pill-cyan">{planName}{planView.kind === "named" && <>{" "}{uiText("m5836e3f6f284")}</>}</span>
+                    )}
                     {subscription?.subscription && (
                       <span className="bv-caption">
                         {subscription.subscription.cancelAtPeriodEnd
@@ -1207,9 +1223,9 @@ function SettingsContent() {
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-primary/4 border border-primary/15">
+                  <div className="p-4 rounded-xl bg-primary/4 border border-primary/15 min-w-0">
                     <p className="text-xs font-semibold mb-2 text-primary">{uiText("mef57c1e54f93")}</p>
-                    <code className="bv-mono block text-on-surface-variant">
+                    <code className="bv-mono block text-on-surface-variant break-all">
                       curl -X POST {typeof window !== "undefined" ? window.location.origin : ""}/api/v1/hooks/YOUR_COMPANY/test \
                     </code>
                     <code className="bv-mono block ml-4 text-on-surface-variant">

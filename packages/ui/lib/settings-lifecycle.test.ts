@@ -95,7 +95,7 @@ function settingsHarness() {
     if (name.endsWith("/plan-entitlements")) return { planAllowsLocalProvider: () => true };
     // BRA-006: the settings page renders the shared "subscribe in the app" box; it is not under test here.
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };
-    if (name.endsWith("/plan-gate")) return { showAppSubscribeBox: () => false };
+    if (name.endsWith("/plan-gate")) return { showAppSubscribeBox: () => false, planLabelView: () => ({ kind: "none" }) };
     if (name === "@ai-company-os/core") return { PLAN_LIMITS: { FREE: { maxRunsPerMonth: 1, maxCompanies: 1 }, INDIVIDUAL: { maxRunsPerMonth: 10, maxCompanies: 3 } }, PLAN_PRICING: {}, PLAN_LABEL: {}, PLAN_ORDER: [], normalizePlanForEntitlement: (plan: string) => (plan === "INDIVIDUAL" || plan === "TEAM" ? plan : "MANUAL_REVIEW") };
     throw new Error(`Unexpected Settings import: ${name}`);
   };
