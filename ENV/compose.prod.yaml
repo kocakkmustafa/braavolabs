@@ -429,7 +429,12 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          # BRA-254: 256M -> 384M. The mem-peaks run of 2026-12-02 showed the peak AT the old limit (256 of 256 MiB)
+          # with no OOM kill and no swap; the steady use was about 60 MiB. cgroup v2 memory.peak also counts page
+          # cache (dump written and read back by gzip -t, apk and aws-cli files), so the peak is not all resident
+          # memory, but anon and cache were not told apart. 384M leaves headroom for the aws-cli upload without
+          # raising the steady use; it is a ceiling, not a reservation.
+          memory: 384M
 
 volumes:
   postgres_data:
