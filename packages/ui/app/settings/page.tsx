@@ -176,7 +176,12 @@ function SettingsContent() {
     setActive(id);
     if (typeof window === "undefined" || typeof window.matchMedia !== "function" || !window.matchMedia("(max-width: 639px)").matches) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" }));
+    requestAnimationFrame(() => {
+      panelRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+      // BRA-324: keyboard/screen-reader focus follows the tap to the panel's heading (tabIndex -1; the global :focus-visible
+      // ring still draws). preventScroll: the scroll above owns the movement.
+      panelRef.current?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+    });
   }
   useEffect(() => { if (typeof window === "undefined") return; const tab = settingsTabFromSearch(window.location.search, NAV_ITEMS.map((n) => n.id), ""); if (tab) setActive(tab); }, []);
   const [billingUsage, setBillingUsage] = useState<BillingUsage | null>(null);
@@ -260,7 +265,7 @@ function SettingsContent() {
         email: u.email,
         emailVerified: !!u.emailVerifiedAt,
         tenantName: u.tenant?.name ?? "Workspace",
-        memberSince: new Date(u.createdAt).getFullYear().toString(),
+        memberSince: memberSinceYear(u.createdAt),
       });
       setProfileName(u.name ?? "");
     }).catch(() => {});
@@ -518,7 +523,8 @@ function SettingsContent() {
   return (
     <div className="bv-dash-shell min-h-screen">
       {/* Top bar */}
-      <header className="sticky top-0 z-40 flex items-center justify-between px-6 h-14 glass-panel border-b border-outline-variant/20">
+      {/* BRA-324: ps-16 clears the phone menu button (fixed, start-4, z-40) and z-30 keeps this bar under it; pe-[76px] clears the notification button (fixed, end-5) at every width */}
+      <header className="sticky top-0 z-30 flex items-center justify-between ps-16 lg:ps-6 pe-[76px] h-14 glass-panel border-b border-outline-variant/20">
         <div className="flex items-center gap-4">
           {/* breadcrumb */}
           <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.08em] uppercase text-on-surface-variant">
@@ -901,7 +907,7 @@ function SettingsContent() {
                   {/* Provider selector */}
                   <div>
                     <p className="bv-micro text-outline mb-3">{uiText("mf1fd0aaf6045")}</p>
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                       {Object.entries(PROVIDER_LABELS).map(([id, info]) => {
                         const planAllowsLocal = planAllowsLocalProvider(currentPlan);
                         const locked = !!info.local && !planAllowsLocal;
@@ -928,7 +934,7 @@ function SettingsContent() {
                             aria-pressed={aiProvider === id}
                           >
                             <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: info.color }} />
-                            <span className="text-xs font-semibold truncate" style={{ color: aiProvider === id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)" }}>
+                            <span className="min-w-0 text-xs font-semibold [overflow-wrap:normal]" style={{ color: aiProvider === id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)" }}>
                               {info.label}
                               {locked && <span className="ml-1 text-primary"> · {t("app.settings.planRequired")}</span>}
                             </span>
@@ -1266,15 +1272,16 @@ function SettingsContent() {
                         >{uiText("mf516b06d11bf")}</button>
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-3 gap-2 sm:gap-3">
                       {[
                         { label: runtimeCopy("m797c03ac6662"), value: referral.stats.totalReferred },
                         { label: runtimeCopy("ma571fa84edbc"), value: referral.stats.converted },
                         { label: runtimeCopy("m48fa986d975f"), value: referral.stats.rewardsApplied },
                       ].map((s) => (
-                        <div key={s.label} className="text-center p-4 rounded-xl bv-glass">
+                        <div key={s.label} className="min-w-0 text-center p-2.5 sm:p-4 rounded-xl bv-glass">
                           <p className="bv-numeric text-2xl text-primary">{s.value}</p>
-                          <p className="bv-caption mt-0.5">{s.label}</p>
+                          {/* BRA-324: break between words only (the global overflow-wrap:anywhere would split "Converted" mid-word) */}
+                          <p className="bv-caption mt-0.5 [overflow-wrap:normal]">{s.label}</p>
                         </div>
                       ))}
                     </div>
@@ -1286,7 +1293,7 @@ function SettingsContent() {
                           value={redeemCode}
                           onChange={(e) => setRedeemCode(e.target.value)}
                           placeholder={"AICOS-XXXXXXXX"}
-                          className="flex-1 px-3.5 py-2.5 rounded-xl text-sm font-mono bg-surface-container border border-outline-variant/30 text-on-surface outline-none focus:border-primary/50 transition-colors"
+                          className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl text-sm font-mono bg-surface-container border border-outline-variant/30 text-on-surface outline-none focus:border-primary/50 transition-colors"
                         />
                         <button
                           onClick={async () => {
@@ -1297,7 +1304,7 @@ function SettingsContent() {
                               setRedeemResult(res.reward); setRedeemCode("");
                             } catch (err) { if (current()) setRedeemResult(describeFailure(err)); }
                           }}
-                          className="bv-btn bv-btn-primary"
+                          className="bv-btn bv-btn-primary shrink-0 whitespace-nowrap"
                         >{uiText("m0a34e3a598e6")}</button>
                       </div>
                       {redeemResult && <p className="text-sm mt-2 text-primary">{redeemResult}</p>}
@@ -1314,7 +1321,7 @@ function SettingsContent() {
               <div className="bv-glass rounded-2xl p-6" style={{ borderColor: "rgba(255,77,77,0.3)", background: "rgba(255,77,77,0.03)" }}>
                 <div className="flex items-center gap-2 mb-1.5">
                   <span className="material-symbols-outlined text-error" style={{ fontSize: 20 }}>warning</span>
-                  <h2 className="bv-title font-headline font-bold uppercase text-error" style={{ fontSize: 16, letterSpacing: "0.04em" }}>{uiText("m2255caa19025")}</h2>
+                  <h2 tabIndex={-1} className="bv-title font-headline font-bold uppercase text-error" style={{ fontSize: 16, letterSpacing: "0.04em" }}>{uiText("m2255caa19025")}</h2>
                 </div>
                 <p className="bv-caption mb-5">{uiText("mcde607c76c72")}</p>
 
@@ -1349,13 +1356,20 @@ function SettingsContent() {
 
 /* ── Helpers ─────────────────────────────────────────────────── */
 
+/** BRA-324: "Member since" shows a year only for a real, plausible date; missing/garbled → "" (the row hides: when in doubt, say nothing). */
+function memberSinceYear(createdAt: unknown): string {
+  if (typeof createdAt !== "string" || createdAt.trim() === "") return "";
+  const year = new Date(createdAt).getFullYear();
+  return Number.isFinite(year) && year >= 2000 && year <= new Date().getFullYear() + 1 ? String(year) : "";
+}
+
 function ForgeSection({ title, subtitle, icon, children }: { title: string; subtitle: string; icon?: string; children: React.ReactNode }) {
   return (
     <div className="bv-glass rounded-2xl p-6 bv-rise">
       <div className="mb-5 pb-4 border-b border-outline-variant/15">
         <div className="flex items-center gap-2 mb-0.5">
           {icon && <span className="material-symbols-outlined text-primary" style={{ fontSize: 18 }}>{icon}</span>}
-          <h2 className="bv-title font-headline font-bold uppercase" style={{ fontSize: 15, letterSpacing: "0.04em" }}>{title}</h2>
+          <h2 tabIndex={-1} className="bv-title font-headline font-bold uppercase" style={{ fontSize: 15, letterSpacing: "0.04em" }}>{title}</h2>
         </div>
         <p className="bv-caption">{subtitle}</p>
       </div>
