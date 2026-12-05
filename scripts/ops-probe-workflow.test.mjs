@@ -138,7 +138,7 @@ test("env-inventory hostile input never changes the output shape or leaks", () =
   ];
   const out = run(hostile.join("\n") + "\n");
   assertShape(out);
-  for (const bad of ["PRIVATE", "MIIEv", "abcDEF", "password", "xyz", "s3cr3t", "verysecret", "SG.", "TRUE"]) {
+  for (const bad of ["-----BEGIN", "PRIVATE KEY-----", "MIIEv", "abcDEF", "password", "xyz", "s3cr3t", "verysecret", "SG.", "TRUE"]) {
     assert.ok(!out.includes(bad), `leaked: ${bad}`);
   }
   assert.match(out, /^SENDGRID_API_KEY=set$/m);
