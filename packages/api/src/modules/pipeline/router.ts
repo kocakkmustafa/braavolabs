@@ -854,7 +854,13 @@ pipelineRouter.delete("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
 
-    await prisma.pipeline.delete({ where: { id: pipeline.id } });
+    // LOCK ORDER (BRA-227 PR-1b(b), -4): decide and /stop take approval -> run. The delete cascades pipeline -> run ->
+    // approval, so a decide holding its approval row while it locks the run used to deadlock against it (40P01, 500).
+    // The pipeline's approval rows are locked FIRST (id order), then the delete cascades; result and data are unchanged.
+    await tenantTx(async (tx) => {
+      await tx.$queryRaw`SELECT a.id FROM approvals a JOIN runs r ON r.id = a.run_id WHERE r.pipeline_id = ${pipeline.id} ORDER BY a.id FOR UPDATE OF a`;
+      await tx.pipeline.delete({ where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId } } });
+    });
 
     // E4 — tear down the BullMQ schedule so a deleted pipeline's scheduler
     // doesn't keep firing ticks that create runs against a now-invalid FK

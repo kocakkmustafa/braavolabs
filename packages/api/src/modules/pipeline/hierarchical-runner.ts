@@ -37,6 +37,7 @@ import { loadDelegationResumePlan, startingCost, takeInterrupted, takeReusable, 
 // dispatcher seeds the context before invoking the manager loop.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ownRunStep } from "../run/own-run-step";
+import { APPROVAL_PAUSE_ERROR } from "../agent/approval-pause";
 
 interface DelegationContext {
   runId: string;
@@ -92,7 +93,7 @@ async function stoppedFromOutside(runId: string, tenantId: string, opts: { stric
 }
 
 /** executeTool's PENDING_APPROVAL surfaces to the loop as this error text (claude.ts executeToolCalls). */
-const APPROVAL_PAUSE_ERROR = /^Action paused — waiting for spend approval/;
+// (the matcher lives with the text it matches: agent/approval-pause.ts)
 
 type DelegationAutonomy = NonNullable<AgentGovContext["autonomy"]>;
 

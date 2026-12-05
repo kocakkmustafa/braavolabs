@@ -345,19 +345,21 @@ runRouter.post("/:id/stop", async (req, res, next) => {
     await tenantTx(async (tx) => {
       // BRA-227 PR-1a: a stopped run must not keep an undecided approval. Left PENDING, a later "approve" used to
       // be able to move the CANCELLED run back to RUNNING and enqueue it (flag OFF). The gate is closed with the
-      // stop itself (REJECTED), in the same transaction; HANDOFF proposals are not gates here
-      // (they live on FAILED runs, which /stop refuses) and are left to their own paths.
+      // stop itself (REJECTED), in the same transaction. A HANDOFF takeover proposal is closed too (PR-1b(b), DÜŞÜK-1):
+      // it normally lives on a FAILED run (which /stop refuses), but it is opened while the run is still momentarily
+      // RUNNING, and an "approve" after a stop in that window would have taken over the CANCELLED run. Its OPEN ledger
+      // is cancelled with it.
       // LOCK ORDER (Codex P1): the decide path (approval/router.ts) claims the approval row first and then locks the
       // run (driveApprovedRun / cancelRunAfterReject). /stop therefore closes the approvals FIRST and transitions the
       // run SECOND, so both paths take approval -> run and a concurrent stop + decide cannot deadlock. A refused
       // transition (400) throws inside this tenantTx and rolls the approval closures back.
       const tenantScope = { pipeline: { company: { tenantId: req.auth!.tenantId } } };
       const open = (await tx.approval.findMany({
-        where: { runId: run.id, status: "PENDING", type: { not: "HANDOFF" }, run: tenantScope },
-        select: { id: true },
+        where: { runId: run.id, status: "PENDING", run: tenantScope },
+        select: { id: true, type: true, metadata: true },
         // deterministic lock order when a run has 2+ open approvals (two concurrent /stop calls must not lock them crosswise)
         orderBy: { id: "asc" },
-      })) as Array<{ id: string }>;
+      })) as Array<{ id: string; type: string; metadata: unknown }>;
       const closedIds: string[] = [];
       for (const a of open) {
         const closed = await tx.approval.updateMany({
@@ -367,6 +369,16 @@ runRouter.post("/:id/stop", async (req, res, next) => {
           data: { status: "REJECTED", decidedAt: new Date() },
         });
         if (closed.count === 1) closedIds.push(a.id);
+        if (closed.count === 1 && a.type === "HANDOFF") {
+          const meta = a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata) ? (a.metadata as Record<string, unknown>) : {};
+          const handoffId = typeof meta.handoffId === "string" ? meta.handoffId : "";
+          if (handoffId) {
+            await tx.handoffLedger.updateMany({
+              where: { id: handoffId, status: "OPEN", tenantId: req.auth!.tenantId, runId: run.id },
+              data: { status: "CANCELLED", completedAt: new Date() },
+            });
+          }
+        }
       }
       const o = await transitionRun(tx, run.id, "CANCELLED", {
         tenantId: req.auth!.tenantId,

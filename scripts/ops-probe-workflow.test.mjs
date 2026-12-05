@@ -30,7 +30,7 @@ const allowlist = () => {
   assert.ok(m, "allowlist present");
   return m[1].split(" ");
 };
-const SECRET_SHAPED = ["RUNTIME_DATABASE_URL", "SENTRY_DSN", "SENDGRID_API_KEY", "BACKUP_S3_BUCKET", "VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY"];
+const SECRET_SHAPED = ["APPLE_ISSUER_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY", "APPLE_BUNDLE_ID", "APPLE_SHARED_SECRET", "RUNTIME_DATABASE_URL", "SENTRY_DSN", "SENDGRID_API_KEY", "BACKUP_S3_BUCKET", "VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY"];
 const PROVIDER_KEYS = ["VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY"];
 // Flags read straight from process.env (not in env.ts) per source.
 const PROCESS_ENV_FLAGS = ["EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "JOB_STATE_DUAL_WRITE"];
@@ -102,6 +102,33 @@ test("env-inventory prints the four provider keys (BRA-222/BRA-213) only as set|
   for (const k of PROVIDER_KEYS) assert.match(odd, new RegExp(`^${k}=unset$`, "m"), k);
 });
 
+// BRA-285: the five Apple store credentials appear ONLY as set|empty|unset. Nothing of the value (not the value, its length, a digest or
+// a first/last character) may reach the log, and none of them may be read as a true|false flag.
+const APPLE_NAMES = ["APPLE_ISSUER_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY", "APPLE_BUNDLE_ID", "APPLE_SHARED_SECRET"];
+test("env-inventory prints the five Apple store credentials (BRA-285) only as set|empty|unset, never the value, its length or its edges", () => {
+  for (const k of APPLE_NAMES) assert.ok(allowlist().includes(k), `${k} missing from allowlist`);
+  const values = { APPLE_ISSUER_ID: "test-placeholder-issuer-0001", APPLE_KEY_ID: "", APPLE_PRIVATE_KEY: "test-placeholder-pk-line-one", APPLE_BUNDLE_ID: "true", APPLE_SHARED_SECRET: "false" };
+  const out = run(Object.entries(values).map(([k, v]) => `${k}=${v}`).concat(["OFFLINE_MODE=true"]).join("\n") + "\n");
+  assertShape(out);
+  assert.match(out, /^APPLE_ISSUER_ID=set$/m);
+  assert.match(out, /^APPLE_KEY_ID=empty$/m);
+  assert.match(out, /^APPLE_PRIVATE_KEY=set$/m);
+  // a value that happens to read "true" / "false" is still just "set": it must not be echoed as a flag state
+  assert.match(out, /^APPLE_BUNDLE_ID=set$/m);
+  assert.match(out, /^APPLE_SHARED_SECRET=set$/m);
+  for (const bad of ["placeholder", "issuer", "0001", "line-one", "APPLE_BUNDLE_ID=true", "APPLE_SHARED_SECRET=false"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+  // each line is the name, "=", and one of three words: no length, digest or character of the value fits that shape
+  for (const l of out.split("\n").filter((x) => x.startsWith("APPLE_"))) assert.match(l, /^APPLE_[A-Z_]+=(set|empty|unset)$/, l);
+  // absent, look-alike names and a name with no "=" give unset and never a line of their own
+  const odd = run(["APPLE_ISSUER_ID_2=x", "XAPPLE_KEY_ID=x", "apple_bundle_id=x", "APPLE_PRIVATE_KEY =x", "APPLE_SHARED_SECRET\n"].join("\n") + "\n");
+  assertShape(odd);
+  for (const k of APPLE_NAMES) assert.match(odd, new RegExp(`^${k}=unset$`, "m"), k);
+  // equal-length values give the same output as different-length ones (the output carries no length)
+  const short = run("APPLE_PRIVATE_KEY=a\n");
+  const long = run("APPLE_PRIVATE_KEY=" + "b".repeat(200) + "\n");
+  assert.equal(short, long);
+});
+
 test("env-inventory hostile input never changes the output shape or leaks", () => {
   const hostile = [
     "-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "abcDEF123==", "-----END PRIVATE KEY-----",
@@ -111,7 +138,7 @@ test("env-inventory hostile input never changes the output shape or leaks", () =
   ];
   const out = run(hostile.join("\n") + "\n");
   assertShape(out);
-  for (const bad of ["PRIVATE", "MIIEv", "abcDEF", "password", "xyz", "s3cr3t", "verysecret", "SG.", "TRUE"]) {
+  for (const bad of ["-----BEGIN", "PRIVATE KEY-----", "MIIEv", "abcDEF", "password", "xyz", "s3cr3t", "verysecret", "SG.", "TRUE"]) {
     assert.ok(!out.includes(bad), `leaked: ${bad}`);
   }
   assert.match(out, /^SENDGRID_API_KEY=set$/m);
@@ -1011,7 +1038,7 @@ test("mem-peaks remote script: fixed read-only command list; no exec, stats, wri
   const dockerCalls = [...code.matchAll(/docker [^\n)]*/g)].map((x) => x[0].trim());
   assert.ok(dockerCalls.length >= 2);
   // anchored: nothing may follow the fixed arguments except the stderr discard (a pipe to grep is cut off first)
-  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names"|system df --format '\{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}'|info --format '\{\{\.DockerRootDir\}\}'|images -f dangling=true -q)( 2>\/dev\/null)?$/, c);
+  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names"|system df --format '\{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}'|info --format '\{\{\.DockerRootDir\}\}'|info --format '\{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}'|images -f dangling=true -q)( 2>\/dev\/null)?$/, c);
   assert.doesNotMatch(code, /docker (exec|stats|events|image\b|rmi|builder|buildx|network|volume|container|system prune|run|rm|stop|start|restart|kill|pull|prune|compose|cp|update)|\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|kill|reboot|ssh|curl|wget|nc)\b|printenv|\.Config\.Env|_starts_24h|api_starts/);
   // no output redirection except to /dev/null
   assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll(">/dev/null", ""), />/);
@@ -1020,7 +1047,7 @@ test("mem-peaks remote script: fixed read-only command list; no exec, stats, wri
 });
 
 // Run the remote script against a fake docker, fake cgroup tree, fake /proc and fake free.
-const DISK_DEFAULT = { sdf: "Images|12|3.456GB\nContainers|5|120MB\nLocal Volumes|3|2.1GB\nBuild Cache|0|0B\n", sdfRc: 0, info: "/var/lib/docker\n", dangling: "sha256aaaa\nsha256bbbb\n", danglingRc: 0, rootDev: "64769", dockerDev: "64769", freeRoot: 5000, freeDocker: 5000 };
+const DISK_DEFAULT = { sdf: "Images|12|3.456GB\nContainers|5|120MB\nLocal Volumes|3|2.1GB\nBuild Cache|0|0B\n", sdfRc: 0, info: "/var/lib/docker\n", dangling: "sha256aaaa\nsha256bbbb\n", danglingRc: 0, driverInfo: 'overlay2|[["Backing Filesystem","extfs"],["Supports d_type","true"]]\n', driverRc: 0, rootDev: "64769", dockerDev: "64769", freeRoot: 5000, freeDocker: 5000 };
 function runMem({ containers = {}, cgroups = {}, psi = null, vmstat = null, controllers = true, disk = {}, free ="              total        used        free      shared  buff/cache   available\nMem:           1910        1100         100          10         700         790\nSwap:          4095         300        3795\n" }) {
   const dir = mkdtempSync(join(tmpdir(), "mem-peaks-"));
   try {
@@ -1047,11 +1074,13 @@ elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.Id}}' ]; then cat "${fx
 elif [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.State.StartedAt}}' ]; then cat "${fx}/started/$(enc "$4")"
 elif [ "$1" = system ] && [ "$2" = df ] && [ "$3" = --format ] && [ "$4" = '{{.Type}}|{{.TotalCount}}|{{.Size}}' ]; then cat "${fx}/sdf"; exit $(cat "${fx}/sdf.rc")
 elif [ "$1" = info ] && [ "$2" = --format ] && [ "$3" = '{{.DockerRootDir}}' ]; then cat "${fx}/info"
+elif [ "$1" = info ] && [ "$2" = --format ] && [ "$3" = '{{.Driver}}|{{json .DriverStatus}}' ]; then cat "${fx}/driver"; exit $(cat "${fx}/driver.rc")
 elif [ "$1" = images ] && [ "$2" = -f ] && [ "$3" = dangling=true ] && [ "$4" = -q ]; then cat "${fx}/dangling"; exit $(cat "${fx}/dangling.rc")
 else exit 1; fi`);
     const dk = { ...DISK_DEFAULT, ...disk };
     writeFileSync(join(fx, "sdf"), dk.sdf); writeFileSync(join(fx, "sdf.rc"), String(dk.sdfRc));
     writeFileSync(join(fx, "info"), dk.info);
+    writeFileSync(join(fx, "driver"), dk.driverInfo); writeFileSync(join(fx, "driver.rc"), String(dk.driverRc));
     writeFileSync(join(fx, "dangling"), dk.dangling); writeFileSync(join(fx, "dangling.rc"), String(dk.danglingRc));
     // stat -c %d PATH and df -Pm PATH: "/" is the root fs, any other path is the docker root
     // The shim is strict on purpose: "/" answers to plain "stat -c %d /"; the docker root answers ONLY to
@@ -1091,7 +1120,7 @@ const healthyFixture = (startedMs = Date.now() - 5 * 3600 * 1000 - 120000) => {
   });
   return { containers, cgroups };
 };
-const MEM_LINE = /^(cgroup_mode=(v2|other)|root_and_docker_root_same_fs=(true|false|unavailable)|[a-z_0-9]+=([0-9]+|[0-9]+\.[0-9]+|unavailable))$/;
+const MEM_LINE = /^(cgroup_mode=(v2|other)|root_and_docker_root_same_fs=(true|false|unavailable)|docker_storage_driver=(overlay2|overlayfs|containerd-snapshotter|other|unavailable)|[a-z_0-9]+=([0-9]+|[0-9]+\.[0-9]+|unavailable))$/;
 
 test("mem-peaks remote script: healthy host prints per-role numbers under fixed role labels and nothing else", () => {
   const { containers, cgroups } = healthyFixture();
@@ -1113,7 +1142,7 @@ test("mem-peaks remote script: healthy host prints per-role numbers under fixed 
   for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
   assert.doesNotMatch(r.out.split("\n").map((l) => l.split("=")[1]).join("\n"), /aicos|docker|scope|cg\/|0{20}|1{20}/);
   // "postgres" must not capture the backup container and vice versa; only the fixed commands ran
-  for (const l of r.log.split("\n").filter(Boolean)) assert.match(l, /^(system df --format \{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}|info --format \{\{\.DockerRootDir\}\}|images -f dangling=true -q|ps -a --format \{\{\.Names\}\}|inspect -f \{\{\.(Id|State\.StartedAt)\}\} aicos-[a-z-]+-1)$/, l);
+  for (const l of r.log.split("\n").filter(Boolean)) assert.match(l, /^(system df --format \{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}|info --format \{\{\.DockerRootDir\}\}|info --format \{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}|images -f dangling=true -q|ps -a --format \{\{\.Names\}\}|inspect -f \{\{\.(Id|State\.StartedAt)\}\} aicos-[a-z-]+-1)$/, l);
 });
 
 test("mem-peaks remote script: old kernel (no memory.peak), missing files, ambiguous or absent containers are not guessed", () => {
@@ -1235,6 +1264,49 @@ test("mem-peaks disk fields: failures and hostile docker output give unavailable
   assert.match(runMem({ containers, cgroups, disk: { rootDev: "12abc", dockerDev: "12abc" } }).out, /^root_and_docker_root_same_fs=unavailable$/m);
 });
 
+// ---- BRA-249: docker storage driver as one fixed word ----
+test("mem-peaks storage driver: one fixed word (overlay2, overlayfs, containerd-snapshotter, other, unavailable); the raw docker text never prints", () => {
+  const { containers, cgroups } = healthyFixture();
+  const run = (driverInfo, driverRc = 0) => runMem({ containers, cgroups, disk: { driverInfo, driverRc } });
+  const drv = (driverInfo, driverRc = 0) => run(driverInfo, driverRc).out.match(/^docker_storage_driver=(.*)$/m)[1];
+  const SNAP = '[["driver-type","io.containerd.snapshotter.v1"]]';
+  assert.equal(drv('overlay2|[["Backing Filesystem","extfs"],["Supports d_type","true"]]\n'), "overlay2");
+  assert.equal(drv("overlayfs|null\n"), "overlayfs");
+  // the containerd image store names its snapshotter in the driver status: the marker wins over the driver name
+  assert.equal(drv(`overlayfs|${SNAP}\n`), "containerd-snapshotter");
+  assert.equal(drv(`overlay2|${SNAP}\n`), "containerd-snapshotter");
+  assert.equal(drv(`stargz|${SNAP}\n`), "containerd-snapshotter");
+  // any other driver name, case or spelling is "other", never echoed
+  for (const d of ["btrfs", "zfs", "fuse-overlayfs", "vfs", "OVERLAY2", "Overlay2", "overlay2 ", " overlay2", "overlay"]) assert.equal(drv(`${d}|[]\n`), "other", d);
+  // unreadable: failure, empty output, no separator
+  assert.equal(drv("", 1), "unavailable");
+  assert.equal(drv("overlay2|[]\n", 1), "unavailable");
+  assert.equal(drv("", 0), "unavailable");
+  assert.equal(drv("overlay2\n"), "unavailable");
+  // hostile text: nothing runs, nothing but the fixed word is printed
+  for (const info of ["overlay2; touch pwned|[]\n", "$(touch x)|[]\n", "`touch x`|[]\n", "overlay2\nbtrfs|[]\n", "registry.example.com/secret/app:tag@sha256:deadbeef|[]\n"]) {
+    const o = run(info);
+    assert.equal(o.touched, false, JSON.stringify(info));
+    assert.match(o.out, /^docker_storage_driver=(other|overlay2|unavailable)$/m, JSON.stringify(info));
+    assert.doesNotMatch(o.out, /touch|pwned|secret|deadbeef|example|btrfs|snapshotter\.v1/, JSON.stringify(info));
+  }
+  // the one new docker call is read-only and has the fixed shape
+  assert.match(run('overlay2|[]\n').log, /^info --format \{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}$/m);
+  // the storage driver does not disturb the other lines
+  const all = run('overlay2|[]\n').out;
+  for (const l of all.split("\n").filter(Boolean)) assert.match(l, MEM_LINE, l);
+  assert.match(all, /^free_docker_root_mb=5000$/m);
+});
+
+test("mem-peaks filter: docker_storage_driver is the last label and only the five fixed words pass", () => {
+  assert.equal(MEM_LABELS.at(-1), "docker_storage_driver");
+  const word = (raw) => runMemFilter(raw).match(/^docker_storage_driver=(.*)$/m)[1];
+  for (const w of ["overlay2", "overlayfs", "containerd-snapshotter", "other", "unavailable"]) assert.equal(word(`docker_storage_driver=${w}\n`), w);
+  for (const bad of ["Overlay2", "overlay2; ls", "overlay2 ", "btrfs", "", "containerd", "containerd-snapshotter\r", "/var/lib/docker"]) assert.equal(word(`docker_storage_driver=${bad}\n`), "unavailable", JSON.stringify(bad));
+  assert.equal(word(""), "unavailable");
+  assert.equal(word("docker_storage_driver=other\ndocker_storage_driver=overlay2\n"), "other"); // first well-formed line wins
+});
+
 // The runner-side filter, exactly as shipped, against hostile raw output.
 function runMemFilter(raw) {
   const m = workflow.match(/( {12}labels="cgroup_mode"[\s\S]*?)\n {12}cat "\$probe_out"/);
@@ -1249,7 +1321,7 @@ function runMemFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const MEM_LABELS = ["cgroup_mode", ...ROLES.flatMap((r) => ["mem_current_mib", "mem_peak_mib", "mem_limit_mib", "oom_kill_count", "swap_current_mib", "started_hours_ago"].map((s) => `${r}_${s}`)), "host_mem_available_mib", "host_swap_used_mib", "host_psi_mem_some_avg60", "host_psi_mem_full_avg60", "host_oom_kill_since_boot", "images_count", "images_total_mb", "dangling_images_count", "build_cache_mb", "root_and_docker_root_same_fs", "free_root_mb", "free_docker_root_mb"];
+const MEM_LABELS = ["cgroup_mode", ...ROLES.flatMap((r) => ["mem_current_mib", "mem_peak_mib", "mem_limit_mib", "oom_kill_count", "swap_current_mib", "started_hours_ago"].map((s) => `${r}_${s}`)), "host_mem_available_mib", "host_swap_used_mib", "host_psi_mem_some_avg60", "host_psi_mem_full_avg60", "host_oom_kill_since_boot", "images_count", "images_total_mb", "dangling_images_count", "build_cache_mb", "root_and_docker_root_same_fs", "free_root_mb", "free_docker_root_mb", "docker_storage_driver"];
 
 test("mem-peaks filter: always the fixed labels in order; unknown or malformed lines become unavailable", () => {
   const { containers, cgroups } = healthyFixture();
@@ -1277,9 +1349,9 @@ test("mem-peaks filter: always the fixed labels in order; unknown or malformed l
 
 // ---- BRA-244 census mode: fixed labels, every value one of five buckets (0 | 1-4 | 5-19 | 20-99 | 100+), converted on the server ----
 const censusScript = () => workflow.match(/<<'REMOTE_CENSUS' > "\$raw_out"\n([\s\S]*?)\n\s+REMOTE_CENSUS\n/)[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
-const censusBlocks = () => [...censusScript().matchAll(/pgq <<'(SQLC\d)'\n([\s\S]*?)\n\1\n/g)].map((m) => ({ tag: m[1], sql: m[2] }));
+const censusBlocks = () => [...censusScript().matchAll(/pgq <<'(SQLC\d+)'\n([\s\S]*?)\n\1\n/g)].map((m) => ({ tag: m[1], sql: m[2] }));
 const censusFilterText = () => workflow.match(/( {12}labels="census_utc_date[\s\S]*?)\n {12}cat "\$probe_out"/)[1];
-const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total"];
+const CENSUS_LABELS = ["census_utc_date", "users_total", ...Array.from({ length: 12 }, (_, i) => `users_created_month_${i}`), "users_created_older_than_12_months", "users_email_example_invalid", "users_email_yulalab_com", "users_email_apple_private_relay", "users_email_other", "users_active_7d", "users_active_30d", "tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", "external_connections_total", "external_connections_http", "templates_published_total", "templates_published_unregistered_tool", "templates_published_connector_tool", "templates_unpublished_unregistered_tool", "agent_versions_total", "agent_versions_unregistered_tool", "agent_versions_connector_tool", "approvals_total", "approvals_created_last_30d", "approvals_approved", "approvals_pending_expired_total", "approvals_pending_expired_run_waiting", "approvals_pending_expired_run_other", "runs_waiting_approval_total", "mobile_subscriptions_total", "mobile_subscriptions_status_active", "mobile_subscriptions_status_in_grace_period", "mobile_subscriptions_status_expired", "mobile_subscriptions_status_revoked", "mobile_subscriptions_status_paused", "mobile_subscriptions_status_other", "mobile_subscriptions_auto_renew", "mobile_subscriptions_updated_30d", "mobile_subscriptions_verified_30d", "mobile_subscriptions_plan_tier_paid", "tenants_with_store_subscription_plan_paid", "mobile_subscriptions_active_past_expiry", "tenants_with_store_subscription_only_yulalab_users", "tenants_with_store_subscription_only_yulalab_or_relay_users", "tenants_paid_plan_without_entitlement_events", "tenants_with_stripe_customer_id", "tenants_with_stripe_subscription_id", "tenants_with_stripe_record"];
 const CENSUS_BUCKETS = ["0", "1-4", "5-19", "20-99", "100+"];
 const CENSUS_MASK = "case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end";
 function runCensusFilter(raw) {
@@ -1306,10 +1378,10 @@ test("census is a dispatch option and a validated mode, has its own remote scrip
   for (const line of others) for (const l of CENSUS_LABELS) assert.ok(!line.split(/[ "=]/).includes(l), `${l} leaked into another mode's label list`);
 });
 
-test("census: seven separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
+test("census: ten separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
   const script = censusScript();
   const blocks = censusBlocks();
-  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7"]);
+  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7", "SQLC8", "SQLC9", "SQLC10"]);
   const fn = script.match(/pgq\(\) \{ (.*) \}\n/)[1];
   assert.match(fn, /-e PGOPTIONS='-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=20000 -c idle_in_transaction_session_timeout=20000'/);
   assert.match(fn, /psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null/);
@@ -1333,7 +1405,7 @@ test("census: every printed value goes through the same five-bucket conversion o
   for (const b of blocks) {
     assert.equal((b.sql.match(/\|\| '=' \|\|/g) || []).length, 1, `${b.tag}: one output expression`);
     assert.equal((b.sql.match(/case when n = 0 then '0'/g) || []).length, 1, `${b.tag}: one bucket conversion`);
-    assert.equal((b.sql.match(/n::text/g) || []).length, 0, `${b.tag}: no exact count is ever cast to text`);
+    assert.equal((b.sql.match(/\bn::text/g) || []).length, 0, `${b.tag}: no exact count is ever cast to text`);
     assert.ok(b.sql.includes(mask), `${b.tag}: the mask is the output statement`);
     // no raw 'label=' literal bypasses the mask, no aggregate that could carry text out
     assert.doesNotMatch(b.sql, /'[a-z_0-9]+=' *\|\|/, b.tag);
