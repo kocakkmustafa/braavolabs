@@ -39,7 +39,7 @@ interface BillingSubscription {
 // one source, no drift.
 import { PLAN_LIMITS as SHARED_PLAN_LIMITS } from "@ai-company-os/core";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
-import { showAppSubscribeBox } from "../../lib/plan-gate";
+import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 
 const PLAN_LIMITS: Record<string, { runs: number; companies: number }> = Object.fromEntries(
   (Object.keys(SHARED_PLAN_LIMITS) as Array<keyof typeof SHARED_PLAN_LIMITS>).map((plan) => [
@@ -492,6 +492,9 @@ function SettingsContent() {
 
   const currentPlan = billingUsage?.plan ?? "FREE";
   const limits = PLAN_LIMITS[currentPlan] ?? PLAN_LIMITS.FREE;
+  // BRA-273: the raw plan code (FREE/MANUAL_REVIEW) is never reader copy. `currentPlan` stays for entitlement checks only.
+  const planView = planLabelView(billingUsage != null, billingUsage?.plan);
+  const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : null;
 
   return (
     <div className="bv-dash-shell min-h-screen">
@@ -573,9 +576,11 @@ function SettingsContent() {
                     {profile?.memberSince && (
                       <p className="bv-caption mt-0.5">{t("app.settings.memberSince", { year: profile.memberSince })}</p>
                     )}
+                    {planName && (
                     <span className="bv-pill bv-pill-cyan mt-1.5 inline-flex">
-                      {currentPlan}
+                      {planName}
                     </span>
+                    )}
                   </div>
                 </div>
 
@@ -659,7 +664,9 @@ function SettingsContent() {
 
                 <div className="flex items-center justify-between mb-5 pb-5 border-b border-outline-variant/15">
                   <div className="flex items-center gap-3">
-                    <span className="bv-pill bv-pill-cyan">{currentPlan}{" "}{uiText("m5836e3f6f284")}</span>
+                    {planName && (
+                    <span className="bv-pill bv-pill-cyan">{planName}{planView.kind === "named" && <>{" "}{uiText("m5836e3f6f284")}</>}</span>
+                    )}
                     {subscription?.subscription && (
                       <span className="bv-caption">
                         {subscription.subscription.cancelAtPeriodEnd
