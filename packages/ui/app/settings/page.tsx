@@ -523,8 +523,8 @@ function SettingsContent() {
   return (
     <div className="bv-dash-shell min-h-screen">
       {/* Top bar */}
-      {/* BRA-324: ps-16 clears the phone menu button (fixed, start-4, z-40) and z-30 keeps this bar under it; pe-[76px] clears the notification button (fixed, end-5) at every width */}
-      <header className="sticky top-0 z-30 flex items-center justify-between ps-16 lg:ps-6 pe-[76px] h-14 glass-panel border-b border-outline-variant/20">
+      {/* BRA-324: ps-16 clears the phone menu button (fixed, start-4, z-40) and z-30 keeps this bar under it; pe-[var(--bv-bell-clearance)] clears the notification button (fixed, end-5) at every width */}
+      <header className="sticky top-0 z-30 flex items-center justify-between ps-16 lg:ps-6 pe-[var(--bv-bell-clearance)] h-14 glass-panel border-b border-outline-variant/20">
         <div className="flex items-center gap-4">
           {/* breadcrumb */}
           <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.08em] uppercase text-on-surface-variant">
@@ -907,7 +907,7 @@ function SettingsContent() {
                   {/* Provider selector */}
                   <div>
                     <p className="bv-micro text-outline mb-3">{uiText("mf1fd0aaf6045")}</p>
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                       {Object.entries(PROVIDER_LABELS).map(([id, info]) => {
                         const planAllowsLocal = planAllowsLocalProvider(currentPlan);
                         const locked = !!info.local && !planAllowsLocal;
@@ -922,19 +922,19 @@ function SettingsContent() {
                               setAiProvider(id);
                               setAiModel(modelsFor(id)[0] ?? "");
                             }}
-                            className="flex items-center gap-2.5 p-3.5 rounded-xl text-left transition-all"
+                            className="flex min-w-0 items-center gap-2.5 p-3.5 rounded-xl text-left transition-all"
                             style={{
                               background: aiProvider === id ? "rgba(59,130,246,0.08)" : "var(--color-surface-container)",
                               border: `1px solid ${aiProvider === id ? "rgba(59,130,246,0.4)" : "var(--color-outline-variant)"}`,
                               opacity: locked ? 0.5 : 1,
                               cursor: locked ? "not-allowed" : "pointer",
                             }}
-                            title={locked ? t("app.settings.localPlanRequired") : ""}
+                            title={locked ? t("app.settings.localPlanRequired") : info.label}
                             disabled={locked}
                             aria-pressed={aiProvider === id}
                           >
                             <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: info.color }} />
-                            <span className="min-w-0 text-xs font-semibold [overflow-wrap:normal]" style={{ color: aiProvider === id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)" }}>
+                            <span className="min-w-0 line-clamp-2 break-words text-xs font-semibold" style={{ color: aiProvider === id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)" }}>
                               {info.label}
                               {locked && <span className="ml-1 text-primary"> · {t("app.settings.planRequired")}</span>}
                             </span>
@@ -1272,7 +1272,7 @@ function SettingsContent() {
                         >{uiText("mf516b06d11bf")}</button>
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                    <div className="grid grid-cols-2 gap-2 min-[481px]:grid-cols-3 sm:gap-3">
                       {[
                         { label: runtimeCopy("m797c03ac6662"), value: referral.stats.totalReferred },
                         { label: runtimeCopy("ma571fa84edbc"), value: referral.stats.converted },
@@ -1280,8 +1280,8 @@ function SettingsContent() {
                       ].map((s) => (
                         <div key={s.label} className="min-w-0 text-center p-2.5 sm:p-4 rounded-xl bv-glass">
                           <p className="bv-numeric text-2xl text-primary">{s.value}</p>
-                          {/* BRA-324: break between words only (the global overflow-wrap:anywhere would split "Converted" mid-word) */}
-                          <p className="bv-caption mt-0.5 [overflow-wrap:normal]">{s.label}</p>
+                          {/* BRA-324: break between words only. This is a div, not a p: the unlayered globals.css rule `h1,h2,h3,p,label { overflow-wrap: anywhere }` beats any Tailwind (layered) utility on a p. */}
+                          <div className="bv-caption mt-0.5 [overflow-wrap:normal]" data-testid="referral-stat-label">{s.label}</div>
                         </div>
                       ))}
                     </div>

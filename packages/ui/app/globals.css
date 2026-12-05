@@ -778,6 +778,9 @@ html.light ::selection {
  * ───────────────────────────────────────────────────────────────── */
 
 :root {
+  /* BRA-324: the fixed notification button's inset (NotificationBell) and the space a top bar must leave for it (44px button + 12px gap) */
+  --bv-bell-inset: 20px;
+  --bv-bell-clearance: calc(var(--bv-bell-inset) + 44px + 12px);
   /* Cobalt — the logo's rim light (web didn't have these before) */
   --bv-cobalt-glow: #3B82F6;
   --bv-cobalt-deep: #2563EB;

@@ -137,16 +137,14 @@ test.describe("phone 390 only", () => {
     await stub(page);
     await open(page, "profile");
     await page.evaluate(() => window.scrollTo(0, 400));
-    await page.waitForTimeout(300);
-    const r = await page.evaluate(() => {
-      const box = (e: Element) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom }; };
-      const menuEl = document.querySelector<HTMLElement>('button[aria-label="Open menu"]')!;
-      const head = document.querySelector("header")!;
-      const title = Array.from(head.querySelectorAll("span")).find((s) => s.textContent?.trim() === "Settings")!;
-      const m = menuEl.getBoundingClientRect();
-      const hit = document.elementFromPoint(m.left + m.width / 2, m.top + m.height / 2);
-      return { menu: box(menuEl), title: box(title), menuOnTop: hit === menuEl || menuEl.contains(hit) };
-    });
+    await expect.poll(() => page.evaluate(() => window.scrollY), "page has scrolled").toBeGreaterThan(100);
+    const menu = page.getByRole("button", { name: "Open menu" });
+    const title = page.locator("header").getByText("Settings", { exact: true });
+    const [mb, tb] = await Promise.all([menu.boundingBox(), title.boundingBox()]);
+    if (!mb || !tb) throw new Error("menu button or header title has no box");
+    const box = (b: { x: number; y: number; width: number; height: number }) => ({ l: b.x, r: b.x + b.width, t: b.y, b: b.y + b.height });
+    const menuOnTop = await menu.evaluate((el) => { const m = el.getBoundingClientRect(); const hit = document.elementFromPoint(m.left + m.width / 2, m.top + m.height / 2); return hit === el || el.contains(hit); });
+    const r = { menu: box(mb), title: box(tb), menuOnTop };
     expect.soft(r.menuOnTop, "the menu button is the top-most element at its centre (the bar does not sit over it)").toBe(true);
     const overlap = r.title.l < r.menu.r && r.title.r > r.menu.l && r.title.t < r.menu.b && r.title.b > r.menu.t;
     expect.soft(overlap, `Settings title overlaps the menu button ${JSON.stringify(r)}`).toBe(false);
@@ -186,31 +184,65 @@ test.describe("phone 390 only", () => {
   });
 });
 
-test.describe("desktop 1280 only", () => {
-  test.use({ viewport: DESKTOP });
 
-  test("4 the notification button does not cover Sign out", async ({ page }, testInfo) => {
-    await stub(page);
-    await open(page, "profile");
-    const r = await page.evaluate(() => {
-      const box = (e: Element) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom }; };
-      const signOut = Array.from(document.querySelectorAll("header button")).find((b) => /sign out/i.test(b.textContent ?? ""))!;
-      const bell = document.querySelector('div[style*="z-index: 100"] button')!;
-      return { out: box(signOut), bell: box(bell) };
+/** Two boxes share any area. */
+const intersects = (a: { x: number; y: number; width: number; height: number }, b: { x: number; y: number; width: number; height: number }) =>
+  a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
+for (const vp of [PHONE, DESKTOP]) {
+  test.describe(`W4 ${vp.width}px`, () => {
+    test.use({ viewport: vp });
+    test(`4 the notification button and Sign out do not intersect (${vp.width})`, async ({ page }, testInfo) => {
+      await stub(page);
+      await open(page, "profile");
+      const [out, bell] = await Promise.all([
+        page.locator("header").getByRole("button", { name: /sign out/i }).boundingBox(),
+        page.getByRole("button", { name: /^notifications/i, expanded: false }).boundingBox(), // the bell is a disclosure button; the Settings nav item of the same name is not
+      ]);
+      if (!out || !bell) throw new Error("Sign out or the notification button has no box");
+      expect.soft(intersects(out, bell), `bell ${JSON.stringify(bell)} covers Sign out ${JSON.stringify(out)}`).toBe(false);
+      await shot(page, testInfo, `4-${vp.width}`);
     });
-    const overlap = r.out.l < r.bell.r && r.out.r > r.bell.l && r.out.t < r.bell.b && r.out.b > r.bell.t;
-    expect.soft(overlap, `bell covers Sign out ${JSON.stringify(r)}`).toBe(false);
-    await shot(page, testInfo, "4-1280");
+  });
+}
+
+test.describe("W1 phone 390: long counter labels", () => {
+  test.use({ viewport: PHONE });
+  test("1 long labels wrap at word boundaries, at most two lines, and fit their card", async ({ page }, testInfo) => {
+    await stub(page);
+    await open(page, "referral");
+    const labels = page.getByTestId("referral-stat-label");
+    expect.soft(await labels.count()).toBe(3);
+    // The labels are translated copy: swap in the longest real-world candidates (tr, de) and measure the real layout.
+    await labels.evaluateAll((els, texts) => els.forEach((el, i) => { el.textContent = texts[i]; }), ["Yönlendirilenler", "Weiterempfehlungen", "Dönüşenler ve ödüller"]);
+    const r = await labels.evaluateAll((els) => els.map((el) => {
+      const lineHeight = parseFloat(getComputedStyle(el).lineHeight);
+      return { text: el.textContent, lines: Math.round(el.getBoundingClientRect().height / lineHeight), overflow: el.scrollWidth > el.clientWidth + 1 };
+    }));
+    expect.soft(r.filter((x) => x.lines > 2 || x.overflow), JSON.stringify(r)).toEqual([]);
+    expect.soft(await brokenWords(page, '[data-testid="referral-stat-label"]')).toEqual([]);
+    await expectNoSidewaysScroll(page, "referral long labels");
+    await shot(page, testInfo, "1-390-uzun-etiket");
   });
 });
 
-test.describe("desktop 1280 layout of other sections is unchanged (screenshots for before/after comparison)", () => {
-  test.use({ viewport: DESKTOP });
-  for (const id of ["notifications", "billing", "webhooks"]) {
-    test(`1280 ${id}`, async ({ page }, testInfo) => {
+for (const width of [660, 700]) {
+  test.describe(`W2 ${width}px`, () => {
+    test.use({ viewport: { width, height: 900 } });
+    test(`2 the longest provider name stays inside its button (${width})`, async ({ page }, testInfo) => {
       await stub(page);
-      await open(page, id);
-      await shot(page, testInfo, `masaustu-${id}-1280`);
+      await open(page, "ai_provider");
+      const r = await page.getByTestId("settings-panel").locator("button[aria-pressed]").evaluateAll((els) => els.flatMap((b) => {
+        const label = b.querySelector("span.text-xs")!;
+        const bb = b.getBoundingClientRect(), lb = label.getBoundingClientRect();
+        const pad = parseFloat(getComputedStyle(b).paddingRight);
+        const lines = Math.round(lb.height / parseFloat(getComputedStyle(label).lineHeight));
+        const out = lb.right > bb.right - pad + 1 || label.scrollWidth > label.clientWidth + 1 || lines > 2 || !b.getAttribute("title");
+        return out ? [{ name: label.textContent, lines, labelRight: lb.right, buttonRight: bb.right, title: b.getAttribute("title") }] : [];
+      }));
+      expect.soft(r, "names that leave their button, need >2 lines or have no title").toEqual([]);
+      await expectNoSidewaysScroll(page, `ai_provider ${width}`);
+      await shot(page, testInfo, `2-${width}`);
     });
-  }
-});
+  });
+}
