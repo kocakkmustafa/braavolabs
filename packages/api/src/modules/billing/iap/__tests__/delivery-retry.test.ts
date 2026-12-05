@@ -121,6 +121,7 @@ import {
 } from "../delivery-ledger";
 import { env } from "../../../../config/env";
 import { AppError } from "../../../../middleware/error";
+import { AppleNotificationScopeError } from "../apple-scope";
 
 type DeliveryRow = {
   id: string;
@@ -488,6 +489,29 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     const invalid = await post("/apple/notify", { signedPayload: "raw-jws-secret" });
     expect(invalid.status).toBe(200);
     expect(JSON.stringify(db.writes)).not.toContain("raw-jws-secret");
+  });
+
+  // BRA-300: a correctly signed notification of ANOTHER app or an unaccepted environment is refused for good
+  // (200, recorded as poison with a fixed code), while an incomplete configuration is retried (503).
+  it("terminally refuses an Apple notification of another bundle or an unaccepted environment, with a fixed code", async () => {
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+    const other = await post("/apple/notify", { signedPayload: "jws-other-bundle" });
+    expect(other.status).toBe(200);
+    expect(other.body).toMatchObject({ ok: false, reason: "apple_bundle_mismatch" });
+
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED"));
+    const env = await post("/apple/notify", { signedPayload: "jws-sandbox" });
+    expect(env.status).toBe(200);
+    expect(env.body).toMatchObject({ ok: false, reason: "apple_environment_not_accepted" });
+    expect(JSON.stringify(db.writes)).not.toContain("jws-other-bundle");
+  });
+
+  it("returns 503 (never an acknowledgement) when the bundle id is not configured", async () => {
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_NOT_CONFIGURED", true));
+    const r = await post("/apple/notify", { signedPayload: "jws-unconfigured" });
+    expect(r.status).toBe(503);
+    expect(r.body).toMatchObject({ ok: false, reason: "retry-required" });
+    expect(JSON.stringify(db.writes)).not.toContain("jws-unconfigured");
   });
 
   it("returns 503 for a transient Apple provider failure and does not false-ack", async () => {

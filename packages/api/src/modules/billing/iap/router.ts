@@ -35,6 +35,7 @@ import { AppError } from "../../../middleware/error";
 import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
+import { AppleNotificationScopeError } from "./apple-scope";
 import { knownGoogleAncestorResolver } from "./google-known-ancestry";
 import { stampStoreEnvironment } from "./store-environment-write";
 import { assertGoogleLineage, persistGoogleLineage, googleLineageStore } from "./google-lineage";
@@ -1315,9 +1316,18 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
       throw new IapPoisonDeliveryError("APPLE_NOTIFICATION_ID_MISSING");
     }
   } catch (error) {
+    if (error instanceof AppleNotificationScopeError && error.retryable) {
+      // BRA-300: our own configuration is incomplete (no bundle id): this says nothing about the notification.
+      // Never acknowledge and drop a genuine event for that: Apple retries on 503.
+      logger.warn({ provider: "apple", code: error.code }, "Apple notification cannot be judged: configuration incomplete");
+      res.status(503).json({ ok: false, reason: "retry-required" });
+      return;
+    }
     const code = error instanceof IapPoisonDeliveryError
       ? error.code
-      : "APPLE_JWS_INVALID";
+      : error instanceof AppleNotificationScopeError
+        ? error.code
+        : "APPLE_JWS_INVALID";
     const result = await processIapDelivery(
       { provider: "apple", deliveryId: `poison:${fingerprint}`, fingerprint },
       async () => {
@@ -1372,7 +1382,16 @@ iapRouter.post("/apple/notify", systemScope("webhook:iap-apple"), iapWebhookRate
   try {
     // This verifies the JWS chain before any provider or database work.
     note = await parseAppleNotification(signedPayload);
-  } catch {
+  } catch (error) {
+    if (error instanceof AppleNotificationScopeError) {
+      logger.warn({ provider: "apple", code: error.code }, "Apple notification refused");
+      if (error.retryable) {
+        res.status(503).json({ ok: false, reason: "retry-required" });
+        return;
+      }
+      res.status(200).json({ ok: false, reason: error.code.toLowerCase() });
+      return;
+    }
     logger.warn({ provider: "apple", code: "APPLE_JWS_INVALID" }, "Apple notification rejected");
     res.status(200).json({ ok: false, reason: "invalid-signature" });
     return;
