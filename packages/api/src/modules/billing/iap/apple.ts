@@ -25,6 +25,7 @@ import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleJws, JwsVerificationError, type VerifyJwsOptions } from "./jws";
 import { appleStoreEnvironment, type StoreEnvironment } from "../store-environment";
+import { assertAppleNotificationScope, parseAcceptedEnvironments } from "./apple-scope";
 
 export interface VerifiedReceipt {
   originalTransactionId: string;
@@ -120,6 +121,7 @@ interface AppleSubscriptionResponse {
 
 interface AppleTransactionPayload {
   originalTransactionId: string;
+  bundleId?: string;
   productId: string;
   purchaseDate: number;
   originalPurchaseDate: number;
@@ -310,7 +312,7 @@ export async function parseAppleNotification(
     subtype?: string;
     notificationUUID?: string;
     signedDate?: number;
-    data?: { signedTransactionInfo?: string; signedRenewalInfo?: string };
+    data?: { signedTransactionInfo?: string; signedRenewalInfo?: string; bundleId?: string; environment?: string };
   };
   try {
     payload = await verifyAppleJws(signedPayload, opts);
@@ -327,6 +329,20 @@ export async function parseAppleNotification(
     ? ((await verifyAppleJws(payload.data.signedRenewalInfo, opts)) as unknown as AppleRenewalPayload)
     : null;
   if (!tx) throw new AppError(400, "Apple notification missing transaction payload");
+  // BRA-300 (A3): Apple's signature says "from Apple", not "for this app, from this environment". The bundle id
+  // and environment of BOTH signed parts must match configuration before anything else is done with the payload.
+  assertAppleNotificationScope(
+    {
+      dataBundleId: payload.data?.bundleId,
+      dataEnvironment: payload.data?.environment,
+      txBundleId: tx.bundleId,
+      txEnvironment: tx.environment,
+    },
+    {
+      bundleId: env.APPLE_BUNDLE_ID,
+      acceptedEnvironments: parseAcceptedEnvironments(env.APPLE_ASN_ACCEPTED_ENVIRONMENTS),
+    },
+  );
 
   const expiresAt = new Date(tx.expiresDate ?? Date.now());
   const notificationType = String(payload.notificationType ?? "UNKNOWN");
