@@ -148,6 +148,20 @@ export interface StepDelivery {
   recoveryGeneration?: number;
 }
 
+/** True when every given approval of the run exists and is APPROVED (a missing, PENDING, REJECTED or EXPIRED one is false). */
+async function allApprovalsApproved(approvalIds: readonly string[], runId: string, tenantId: string): Promise<boolean> {
+  if (approvalIds.length === 0) return false;
+  try {
+    const rows = await prisma.approval.findMany({
+      where: { id: { in: [...approvalIds] }, runId, run: { pipeline: { company: { tenantId } } } },
+      select: { status: true },
+    });
+    return rows.length === approvalIds.length && rows.every((r) => r.status === "APPROVED");
+  } catch {
+    return false; // unreadable: park as before (the decision's job resumes it)
+  }
+}
+
 async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string, delivery: StepDelivery = {}): Promise<PausedStepClaim> {
   const tenantScope = { run: { pipeline: { company: { tenantId } } } };
   let takenOver: { approvalIds: string[] } | null = null;
@@ -711,6 +725,7 @@ export async function executeStep(
         }
         return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd), toolCallIds: [] };
       }
+      let parked = false;
       try {
         await prisma.runStep.update({
           where: { id: runStep.id, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
@@ -724,8 +739,22 @@ export async function executeStep(
             costUsd: priorCostUsd + safeCost(err.costSoFarUsd),
           },
         });
+        parked = true;
       } catch (updateErr) {
         logger.warn({ runId, runStepId: runStep.id, err: updateErr }, "approval-pause PENDING write failed (non-fatal)");
+      }
+      // BRA-227 PR-2b-2 (A, md.18 (5)): the decision-before-park race. If EVERY approval of this pause was already APPROVED
+      // while this worker was still finishing its turn, the decision's job has nothing to resume yet (it would wait for this
+      // park). This original worker carries on itself, in-process, through the one resume path: it claims the row it just
+      // parked (the same CAS every resumer uses), so a decision job that wins the claim first simply makes this call stand
+      // down ("lost") — never two resumers. A REJECTED/EXPIRED or still PENDING approval parks as before (a rejection cancels
+      // the run; the last pending decision resumes the step).
+      if (parked && (await allApprovalsApproved(err.approvalIds, runId, run.pipeline.company.tenantId))) {
+        const legCost = safeCost(err.costSoFarUsd);
+        logger.info({ runId, stepIndex, runStepId: runStep.id }, "Every approval was decided before the park — this worker resumes the step in-process");
+        const next = await executeStep(runId, stepDef, stepIndex, input, sharedMemory, delivery);
+        // the first leg was not handed back INTERRUPTED (the runner would have added it): this call carries both legs
+        return { ...next, costUsd: next.costUsd + legCost };
       }
       return {
         stepId: runStep.id,
