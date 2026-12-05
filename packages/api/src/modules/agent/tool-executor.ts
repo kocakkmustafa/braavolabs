@@ -321,7 +321,8 @@ export async function toolRateLimitError(toolName: string, rateLimit: number | u
       createdAt: { gte: oneMinuteAgo },
       // approval-pending requests are logged but never executed: they are not "calls" for the limit (see approval-pause.ts);
       // the one shared counter covers executeTool AND the replay's pre-check (#374 Codex executor.ts:584, #383 Ş3)
-      ...NOT_APPROVAL_PENDING_CALL,
+      // Only with EXACT_ACTION_APPROVAL on: with it off (live) the count stays exactly as it was (md.21)
+      ...(isExactActionApprovalEnabled() ? NOT_APPROVAL_PENDING_CALL : {}),
     },
   });
   return recentCalls >= rateLimit ? `Rate limit exceeded: ${recentCalls}/${rateLimit} calls/min for "${toolName}"` : null;

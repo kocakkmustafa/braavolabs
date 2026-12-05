@@ -5,7 +5,7 @@
  * single-use grant was spent and the action never runs. The rows stay (history); only the execution counter skips them.
  * Real Postgres (skips unless TEST_DATABASE_URL is set); the tool is a spy.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
@@ -44,7 +44,8 @@ d("rate limit: approval-pending records do not count as executions", () => {
     await dropTenants(db, [seed.tenantId]);
     await db.$disconnect();
   });
-  beforeEach(() => { handler.mockReset(); handler.mockResolvedValue({ ok: true }); });
+  beforeEach(() => { handler.mockReset(); handler.mockResolvedValue({ ok: true }); process.env.EXACT_ACTION_APPROVAL = "true"; });
+  afterEach(() => { delete process.env.EXACT_ACTION_APPROVAL; });
 
   const runId = async () => (await db.runStep.findUniqueOrThrow({ where: { id: stepId }, select: { runId: true } })).runId;
   const call = async (tool: ReturnType<typeof limitedTool>) => {
@@ -64,6 +65,18 @@ d("rate limit: approval-pending records do not count as executions", () => {
     const res = await call(tool);
     expect(res.status).toBe("COMPLETED");
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  // md.21 (the live path stays byte-identical): with the flag OFF (production) the filter does not exist — the paused rows the
+  // live loop already writes keep counting exactly as before.
+  it("GOLDEN, EXACT_ACTION_APPROVAL off: pause-text rows still count toward the limit (old counting 1:1)", async () => {
+    delete process.env.EXACT_ACTION_APPROVAL;
+    const tool = limitedTool("rl_flag_off", 2);
+    await record(tool.name, 2, approvalPauseText("ap-z"), "FAILED");
+    const res = await call(tool);
+    expect(res.status).toBe("FAILED");
+    expect(res.error).toMatch(/Rate limit exceeded: 2\/2/);
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it("real executions still count: two completed calls of a limit-2 tool block the third (rows with a NULL error included)", async () => {
