@@ -9,6 +9,7 @@ import { UI } from "./ports";
  * (page.route; no real API, no write). Geometry comes from the real DOM; a screenshot of each state is attached to the report.
  */
 test.use({ viewport: { width: 1280, height: 900 }, locale: "en-US", timezoneId: "UTC" });
+const PHONE = { width: 390, height: 844 };
 
 const future = new Date(Date.now() + 20 * 864e5).toISOString();
 const period = { start: new Date(Date.now() - 10 * 864e5).toISOString(), end: future };
@@ -42,6 +43,10 @@ async function stub(page: Page, state: "individual" | "none") {
 
 /** The page staggers its blocks in (transform animation): measure only after every finite animation has ended. */
 async function settle(page: Page) {
+  // The left nav expands on hover. Playwright parks the pointer at (0,0) = on the nav, which covered the start of the plan name
+  // in the CI screenshots (test setup, not product behaviour): move the pointer onto the page body first.
+  const vp = page.viewportSize();
+  if (vp) await page.mouse.move(vp.width - 4, vp.height - 4);
   await page.evaluate(() => Promise.all(document.getAnimations()
     .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
     .map((a) => a.finished.catch(() => undefined))));
@@ -77,4 +82,58 @@ test("no subscription: plan card + Subscribe-in-the-app box share the left colum
   expect(box.y, "the subscribe box sits below the plan card").toBeGreaterThanOrEqual(b.planBottom - 1);
   expect(Math.abs(box.y + box.height - b.manageBottom), "left column and Manage subscription card end together").toBeLessThanOrEqual(1);
   await testInfo.attach("billing-no-subscription-1280x900", { body: await page.screenshot(), contentType: "image/png" });
+});
+
+/** The element's text is whole (not clipped by itself or an ancestor), inside the viewport, and nothing is painted over its start. */
+async function expectFullyVisible(page: Page, testId: string, text: string) {
+  const el = page.getByTestId(testId);
+  await expect(el).toHaveText(text);
+  await settle(page);
+  await el.scrollIntoViewIfNeeded(); // stacked layouts put it below the fold; elementFromPoint only sees the viewport
+  const r =await el.evaluate((node) => {
+    const b = node.getBoundingClientRect();
+    let clipped = node.scrollWidth > node.clientWidth + 1;
+    for (let a = node.parentElement; a && a !== document.body; a = a.parentElement) {
+      const o = getComputedStyle(a).overflowX;
+      if (o !== "visible" && a.getBoundingClientRect().right < b.right - 1) clipped = true;
+    }
+    const hit = document.elementFromPoint(b.left + 2, b.top + b.height / 2);
+    return { left: b.left, right: b.right, vw: window.innerWidth, clipped, covered: !(hit && node.contains(hit)) };
+  });
+  expect(r.left, `${testId} starts inside the viewport`).toBeGreaterThanOrEqual(0);
+  expect(r.right, `${testId} ends inside the viewport (right=${r.right}, width=${r.vw})`).toBeLessThanOrEqual(r.vw);
+  expect(r.clipped, `${testId} is not clipped`).toBe(false);
+  expect(r.covered, `${testId} start is not covered by another element`).toBe(false);
+}
+
+test.describe("phone 390x844", () => {
+  test.use({ viewport: PHONE });
+
+  test("no subscription: the plan card says 'No subscription' in full and has no ACTIVE badge", async ({ page }, testInfo) => {
+    await stub(page, "none");
+    await page.goto(`${UI}/billing`);
+    await expectFullyVisible(page, "plan-summary-name", "No subscription");
+    const card = page.getByTestId("plan-summary-card");
+    await expect(card).not.toContainText(/active/i);
+    await expect(card).not.toContainText("MANUAL_REVIEW");
+    await testInfo.attach("billing-no-subscription-390x844", { body: await page.screenshot(), contentType: "image/png" });
+  });
+
+  test("subscriber: the plan card shows the plan name, ACTIVE and the price", async ({ page }, testInfo) => {
+    await stub(page, "individual");
+    await page.goto(`${UI}/billing`);
+    await expectFullyVisible(page, "plan-summary-name", "Individual");
+    const card = page.getByTestId("plan-summary-card");
+    await expect(card).toContainText(/active/i);
+    await expect(card).toContainText("$19.99");
+    await testInfo.attach("billing-subscriber-390x844", { body: await page.screenshot(), contentType: "image/png" });
+  });
+
+  test("no subscription: the Settings plan badge reads 'No subscription' in full and the page does not scroll sideways", async ({ page }, testInfo) => {
+    await stub(page, "none");
+    await page.goto(`${UI}/settings`);
+    await expectFullyVisible(page, "settings-plan-badge", "No subscription");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), "no horizontal overflow").toBeLessThanOrEqual(0);
+    await testInfo.attach("settings-no-subscription-390x844", { body: await page.screenshot(), contentType: "image/png" });
+  });
 });

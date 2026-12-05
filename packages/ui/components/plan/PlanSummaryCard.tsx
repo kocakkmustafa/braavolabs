@@ -25,7 +25,7 @@ export default function PlanSummaryCard({ view, plan, noSubscriptionLabel, activ
   return (
     <div className="bv-glass p-[26px] flex-1" data-testid="plan-summary-card">
       <div className="flex items-center gap-3 mb-[14px]">
-        <span className="bv-display uppercase tracking-tight text-on-surface">{name}</span>
+        <span className="bv-display uppercase tracking-tight text-on-surface" data-testid="plan-summary-name">{name}</span>
         {view.kind === "named" && <span className="bv-pill bv-pill-cyan">{activeLabel}</span>}
       </div>
       {/* BRA-006: the web shows one price (Individual). A legacy Team tenant keeps its plan name but no price line. */}
