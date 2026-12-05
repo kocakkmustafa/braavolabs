@@ -161,7 +161,7 @@ test("plan keep=2: prints the fixed counts and removes nothing", () => withHarne
   assert.equal(r.out["images other repos"], "3");       // postgres, the foreign row of image 41, redis
   assert.equal(r.out["old images multi ref skipped"], "2"); // image 40 (two tags) and image 41 (foreign repo row)
   assert.equal(r.out["old images to remove"], "4");
-  assert.equal(r.out["image size sum mb (lower bound)"], "400");
+  assert.equal(r.out["image size sum mb"], "400");
   assert.equal(r.out["reclaimable mb approx"], undefined);
   assert.equal(r.out["free disk mb"], "3003");
   assert.deepEqual(rms(r.calls), []);
@@ -384,18 +384,20 @@ test("public output: only fixed labels and short plain tokens; the filter label 
   const filterText = workflow.match(/grep -E '\^\((.*)\): \[A-Za-z0-9\._-\]\{1,40\}\$'/)[1];
   const filter = filterText.split("|").map((l) => l.replaceAll("\\(", "(").replaceAll("\\)", ")"));
   assert.deepEqual([...labels].sort(), [...filter].sort());
-  assert.ok(filter.includes("image size sum mb (lower bound)") && !filter.includes("reclaimable mb approx"), "the renamed label is on the filter, the old one is gone");
+  assert.ok(filter.includes("image size sum mb") && !filter.includes("reclaimable mb approx"), "the renamed label is on the filter, the old one is gone");
   assert.equal(filterText.replaceAll("\\(", "").replaceAll("\\)", "").match(/[()]/), null, "every parenthesis inside the alternation is escaped");
 }));
 
-test("BRA-249: the candidate size sum is called a LOWER bound everywhere the plan shows it (script, workflow header and job summary), never an upper one", () => {
-  assert.match(script, /emit "image size sum mb \(lower bound\)" /);
-  assert.doesNotMatch(script, /reclaimable mb approx|upper bound/i);
-  assert.match(script, /A LOWER bound, not an upper one/);
-  assert.match(script, /the space really freed can be LARGER/);
-  assert.doesNotMatch(workflow, /reclaimable mb approx/);
-  assert.match(workflow, /`image size sum mb \(lower bound\)` is the sum of docker's reported image sizes of the candidates: a LOWER bound,/);
-  assert.match(workflow, /echo 'image size sum mb \(lower bound\): a lower bound, the space really freed can be larger; compare free disk mb with free disk mb after\.'\n\s+\} >> "\$GITHUB_STEP_SUMMARY"/);
+test("BRA-249: the candidate size sum is neutral everywhere the plan shows it (script, workflow header and job summary): not a guarantee, may be smaller OR larger than the real gain", () => {
+  assert.match(script, /emit "image size sum mb" /);
+  assert.doesNotMatch(script, /reclaimable mb approx|\(lower bound\)/i);
+  assert.match(script, /NOT a guarantee in either direction/);
+  assert.match(script, /shared layers/);
+  assert.match(script, /can be SMALLER/);
+  assert.match(script, /can be LARGER/);
+  assert.doesNotMatch(workflow, /reclaimable mb approx|\(lower bound\)|a LOWER bound/);
+  assert.match(workflow, /`image size sum mb` is the sum of docker's reported image sizes of the candidates: NOT a guarantee either way,/);
+  assert.match(workflow, /echo 'image size sum mb: not a guarantee, the space really freed can be smaller or larger; compare free disk mb with free disk mb after\.'\n\s+\} >> "\$GITHUB_STEP_SUMMARY"/);
 });
 
 test("mutation: without the protected check a container's image WOULD be removed (the test has teeth)", () => withHarness({}, (h) => {
