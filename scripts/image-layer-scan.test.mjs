@@ -61,7 +61,7 @@ function scan(layers, allow, opts) {
 test("a clean image passes (exit 0) and prints only the summary", () => {
   const r = scan([{ "app/server.js": "console.log('hello');\n", "app/package.json": "{\"name\":\"x\"}\n" }]);
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /^scanned layers=1 entries=\d+ findings_blocking=0 findings_allowed=0 skipped_large_files=0 archives_not_opened=0$/m);
+  assert.match(r.out, /^scanned layers=1 entries=\d+ findings_blocking=0 findings_allowed=0 skipped_large_files=0 archives_not_opened=0 binary_files_not_read=\d+$/m);
 });
 
 test("secret-looking FILE names stop the release: .env, .mcp.json, .codex/, .claude/, .git/, pem, key, ssh keys, .npmrc, credentials, service account", () => {

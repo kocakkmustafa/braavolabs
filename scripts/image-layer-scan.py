@@ -12,7 +12,7 @@ Exit  : 0 clean (every finding is covered by the reviewed allow-list), 1 at leas
 usage: image-layer-scan.py <image.tar> [--allow scripts/image-scan-allow.json]
 
 Scope (stated so nobody reads more into a green run): every file NAME in every layer; the CONTENT of every
-text-like file up to 30 MB (known extensions or no extension); the image CONFIG (ENV names and every string in
+file up to 30 MB that has no NUL byte in its first 8 KB (decided by content, not by extension); the image CONFIG (ENV names and every string in
 the config/history against the key patterns). NOT covered: files above 30 MB and binary files (their number is
 printed), archives inside layers (.tgz/.zip/.gz are not opened; their number is printed), and secrets that match
 none of the rules (a rule list is not proof of absence).
@@ -25,8 +25,6 @@ import sys
 import tarfile
 
 MAX_FILE = 30 * 1024 * 1024
-TEXT_EXT = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".json", ".map", ".html", ".htm", ".txt", ".css", ".env", ".yml",
-            ".yaml", ".toml", ".ini", ".cfg", ".conf", ".md", ".sh", ".py", ".sql", ".xml", ".properties", ".rsc")
 ARCHIVE_EXT = (".tgz", ".tar", ".gz", ".zip", ".bz2", ".xz", ".7z")
 
 NAME_RULES = [
@@ -40,12 +38,15 @@ NAME_RULES = [
     ("keystore-file", re.compile(r"\.(p8|p12|pfx|jks|keystore)$", re.I)),
     ("ssh-private-key-name", re.compile(r"(^|/)id_(rsa|ed25519|ecdsa|dsa)[^/]*$", re.I)),
     ("npmrc", re.compile(r"(^|/)\.npmrc$", re.I)),
+    ("package-manager-auth-file", re.compile(r"(^|/)\.(yarnrc(\.yml)?|pypirc|git-credentials|vault-token|envrc)$", re.I)),
+    ("shell-history", re.compile(r"(^|/)\.(bash|zsh|sh|python|psql|mysql|node_repl)_history$", re.I)),
+    ("cloud-config-file", re.compile(r"(^|/)\.(kube/config|aws/(credentials|config))$", re.I)),
     ("sentryclirc", re.compile(r"(^|/)\.sentryclirc$", re.I)),
     ("netrc-pgpass-htpasswd", re.compile(r"(^|/)\.(netrc|pgpass|htpasswd)$", re.I)),
     ("docker-config", re.compile(r"(^|/)\.docker/config\.json$|(^|/)\.dockercfg$", re.I)),
     ("credentials-name", re.compile(r"(^|/)credentials[^/]*$", re.I)),
     ("service-account-json", re.compile(r"(^|/)service-account[^/]*\.json$", re.I)),
-    ("whiteout-of-above", re.compile(r"(^|/)\.wh\.(\.env|\.mcp|\.codex|\.claude|\.git|\.npmrc|\.sentryclirc|\.netrc|\.pgpass|id_rsa|id_ed25519|credentials|service-account)", re.I)),
+    ("whiteout-of-above", re.compile(r"(^|/)\.wh\.(\.env|\.mcp|\.codex|\.claude|\.git|\.npmrc|\.yarnrc|\.pypirc|\.sentryclirc|\.netrc|\.pgpass|id_rsa|id_ed25519|credentials|service-account)", re.I)),
 ]
 
 CONTENT_RULES = [
@@ -108,7 +109,7 @@ def scan_tar(tf, content="all", stats=None, on_file=None):
     """Walk one (streamed) layer tar. content: 'all' = text-like files, 'env' = only .env* files, False = names only.
     Returns [(rule, class, path, line, count)]. stats (dict) gets entries, skipped_large, archives_not_opened."""
     st = stats if stats is not None else {}
-    for k in ("entries", "skipped_large", "archives_not_opened"):
+    for k in ("entries", "skipped_large", "archives_not_opened", "binary_not_read"):
         st.setdefault(k, 0)
     out = []
     for m in tf:
@@ -126,10 +127,7 @@ def scan_tar(tf, content="all", stats=None, on_file=None):
             continue
         if not content:
             continue
-        text_like = low.endswith(TEXT_EXT) or base.startswith(".env") or "." not in base
-        if content == "env":
-            text_like = base.startswith(".env")
-        if not text_like:
+        if content == "env" and not base.startswith(".env"):
             continue
         if m.size > MAX_FILE:
             st["skipped_large"] += 1
@@ -138,6 +136,11 @@ def scan_tar(tf, content="all", stats=None, on_file=None):
         if ef is None:
             continue
         data = ef.read()
+        # text or not is decided by the CONTENT (no NUL byte in the first 8 KB), not by the extension: real
+        # shipped files such as .body, .prisma, logs and dotfiles carry no known extension.
+        if b"\0" in data[:8192]:
+            st["binary_not_read"] += 1
+            continue
         if on_file is not None:  # measurement hook of the one-off scans (never used by the gate)
             on_file(path, data)
         for rule, p, line, count in content_findings(path, data):
@@ -168,7 +171,20 @@ def load_allow(path):
 
 
 def allowed(allow, rule, path):
-    return any(r == rule and rx.search(path) for r, rx in allow)
+    # fullmatch, not search: the whole path must match (a `$` alone would also accept a trailing newline)
+    return any(r == rule and rx.fullmatch(path) for r, rx in allow)
+
+
+def check_tail(tf, f):
+    """tarfile stops quietly at a damaged header after the first member, which would leave the rest of the layer
+    unscanned. After the walk, whatever is left of an uncompressed layer must be tar padding (zero bytes);
+    anything else means the layer was not scanned completely and the scan fails (exit 2)."""
+    stream = tf.fileobj
+    if getattr(stream, "comptype", "tar") != "tar":
+        return  # compressed layer: the decompressor's leftover is not reachable here (stated in the PR)
+    rest = getattr(stream, "buf", b"") + f.read()
+    if rest.strip(b"\0"):
+        raise ValueError("trailing data after the end of the layer")
 
 
 def member_file(outer, name):
@@ -220,6 +236,7 @@ def main(argv):
                     raise ValueError("layer missing")
                 with tarfile.open(fileobj=f, mode="r|*") as tf:
                     results.extend(scan_tar(tf, "all", stats))
+                    check_tail(tf, f)
             for name in configs:
                 cf = member_file(outer, name)
                 if cf is None:
@@ -239,8 +256,8 @@ def main(argv):
             continue
         blocking += 1
         print("finding %s %s %s:%d x%d" % (rule, cls, safe(path), line, count))
-    print("scanned layers=%d entries=%d findings_blocking=%d findings_allowed=%d skipped_large_files=%d archives_not_opened=%d"
-          % (len(layers), stats["entries"], blocking, allowed_n, stats["skipped_large"], stats["archives_not_opened"]))
+    print("scanned layers=%d entries=%d findings_blocking=%d findings_allowed=%d skipped_large_files=%d archives_not_opened=%d binary_files_not_read=%d"
+          % (len(layers), stats["entries"], blocking, allowed_n, stats["skipped_large"], stats["archives_not_opened"], stats["binary_not_read"]))
     return 1 if blocking else 0
 
 
