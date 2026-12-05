@@ -20,8 +20,16 @@ function envAwk() {
   assert.ok(m, "awk program present in env-inventory mode");
   return m[1];
 }
+// BRA-310 (Codex P2): docker inspect is asked for ONE JSON string per Config.Env entry, so a value with an
+// embedded newline or carriage return stays inside its own record (a plain println split it into fake lines).
+// The helpers model that: each entry becomes one JSON line, exactly as the json template function prints it.
+const dockerLines = (entries) => entries.map((e) => JSON.stringify(e) + "\n").join("");
 const run = (input) => {
-  const r = spawnSync("awk", [envAwk()], { input, encoding: "utf8" });
+  const entries = input === "" ? [] : input.replace(/\n$/, "").split("\n");
+  return runEntries(entries);
+};
+const runEntries = (entries) => {
+  const r = spawnSync("awk", [envAwk()], { input: dockerLines(entries), encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 };
@@ -151,6 +159,31 @@ test("env-inventory prints apple_bundle_id_matches_expected as true|false|unavai
   assert.equal(run("APPLE_BUNDLE_ID=a\n"), run("APPLE_BUNDLE_ID=" + "b".repeat(300) + "\n"));
 });
 
+// BRA-310 (Codex P2): a carriage return at the end of the value, or a newline inside it, must never read as a match.
+test("apple_bundle_id_matches_expected is never true for a value with a trailing CR or an embedded newline", () => {
+  const expected = envAwk().match(/expected = "([^"]+)"/)[1];
+  const bundle = (entries) => runEntries(entries).split("\n").find((l) => l.startsWith("apple_bundle_id_matches_expected="));
+  const FALSE = "apple_bundle_id_matches_expected=false";
+  for (const wrong of [`${expected}\r`, `${expected}\r\n`, `${expected}\nwrong`, `${expected}\n`, `\n${expected}`, `${expected}\nAPPLE_BUNDLE_ID=${expected}`, `${expected}\rwrong`]) {
+    assert.equal(bundle([`APPLE_BUNDLE_ID=${wrong}`, "OFFLINE_MODE=true"]), FALSE, JSON.stringify(wrong));
+  }
+  // the exact value is still true, also among other entries
+  assert.equal(bundle(["OFFLINE_MODE=true", `APPLE_BUNDLE_ID=${expected}`, "BYPASS_BILLING=false"]), "apple_bundle_id_matches_expected=true");
+  // nothing of the value reaches the output, whatever it holds
+  const out = runEntries([`APPLE_BUNDLE_ID=${expected}\nsecretish-second-line`, "OFFLINE_MODE=true"]);
+  assertShape(out);
+  assert.ok(!out.includes("secretish") && !out.includes(expected), "value leaked");
+});
+
+test("docker inspect is asked for one JSON string per entry, not a println that splits multi-line values", () => {
+  const m = workflow.match(/<<'REMOTE_ENV'[\s\S]*?\n\s+REMOTE_ENV/)[0];
+  const inspect = m.split("\n").find((l) => /docker inspect -f/.test(l));
+  assert.ok(inspect, "inspect line present");
+  assert.ok(inspect.includes('{{range .Config.Env}}{{json .}}{{"\\n"}}{{end}}'), inspect);
+  assert.doesNotMatch(inspect, /println/);
+  assert.doesNotMatch(m, /stray space or newline makes it false/, "the wrong comment is gone");
+});
+
 // BRA-310: which of six fixed names are written in the host .env file: var|yok only, never a value.
 const HOST_NAMES = ["APPLE_BUNDLE_ID", "APPLE_ASN_ACCEPTED_ENVIRONMENTS", "IAP_DELIVERY_RELIABILITY_ENABLED", "IAP_REVERIFY_ENABLED", "IAP_REVERIFY_DRY_RUN", "EXACT_ACTION_APPROVAL"];
 function hostEnvBlock() {
@@ -254,7 +287,7 @@ test("env-inventory hostile input never changes the output shape or leaks", () =
     assert.ok(!out.includes(bad), `leaked: ${bad}`);
   }
   assert.match(out, /^SENDGRID_API_KEY=set$/m);
-  assert.match(out, /^EXACT_ACTION_APPROVAL=true$/m);
+  assert.match(out, /^EXACT_ACTION_APPROVAL=other$/m); // the value really is "true\r": the app would not read it as true either
   assert.match(out, /^AUTH_COOKIE_MODE=other$/m);
   assert.match(out, /^OFFLINE_MODE=other$/m);
 });
