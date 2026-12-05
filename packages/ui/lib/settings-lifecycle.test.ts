@@ -47,7 +47,7 @@ function settingsHarness() {
     h.calls.push([name, ...args]);
     if (h.pending[name]) return h.pending[name];
     const values: Record<string, any> = {
-      billingUsage: { plan: "INDIVIDUAL", live: { runs: 0, toolCalls: 0 } }, billingSubscription: {},
+      billingUsage: { plan: "INDIVIDUAL", live: { runs: 0, toolCalls: 0 } }, billingSubscription: {}, billingEntitlement: { effectiveTier: null, provider: null, expiresAt: null, autoRenew: null },
       getReferral: { code: "synthetic-referral", stats: {} },
       listProviders: [{ provider: "fixture", name: "Fixture", fields: [], setupGuide: "fixture" }],
       "users.me": { name: "Profile-A", email: "private-A@example.invalid", createdAt: "2026-01-01", tenant: { name: "Workspace-A" } },
@@ -95,6 +95,8 @@ function settingsHarness() {
     if (name.endsWith("/plan-entitlements")) return { planAllowsLocalProvider: () => true };
     // BRA-006: the settings page renders the shared "subscribe in the app" box; it is not under test here.
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };
+    // BRA-274: the subscription line / read-failure guard are pure display helpers, covered by lib/subscription-line.test.tsx.
+    if (name.endsWith("/subscription-line")) return { subscriptionLine: () => null, subscriptionLineText: () => "", guardPlanView: (view: any) => view, planUnavailable: () => false };
     if (name.endsWith("/plan-gate")) return { showAppSubscribeBox: () => false, planLabelView: () => ({ kind: "none" }) };
     if (name === "@ai-company-os/core") return { PLAN_LIMITS: { FREE: { maxRunsPerMonth: 1, maxCompanies: 1 }, INDIVIDUAL: { maxRunsPerMonth: 10, maxCompanies: 3 } }, PLAN_PRICING: {}, PLAN_LABEL: {}, PLAN_ORDER: [], normalizePlanForEntitlement: (plan: string) => (plan === "INDIVIDUAL" || plan === "TEAM" ? plan : "MANUAL_REVIEW") };
     throw new Error(`Unexpected Settings import: ${name}`);
