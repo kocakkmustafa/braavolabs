@@ -609,42 +609,85 @@ test("the store subscription fixture sits at the lower edge of its buckets, and 
 // ---- BRA-314: the re-verification candidate buckets (SQLC11 + SQLC12) -------------------------------------------------------------------
 // Extra rows (inserted, counted, deleted again inside the test) that put every sweeper condition on both sides: the provider trap (a Google row), the window ends, the status set
 // (OPEN = active + in_grace_period), the stale threshold (7 days), the environment of the closed bucket (sandbox out; none, production and 'other' in) and the 60 day end.
-const REVERIFY_EXTRA = [
+// The census prints BUCKETS, so a single wrong row only shows when a count sits on a bucket edge. The fixture alone gives soon 1, recent 1, old 4, stale 4, grace 1, closed 15.
+// PHASE 1 brings the counts to the UPPER edge of their bucket (4, 4, 4, 4, 4 and 19), with every trap row present: one wrongly COUNTED row (Google, sandbox, wrong window, wrong status)
+// pushes a count over the edge. PHASE 2 adds exactly one more legitimate row each (5, 5, 5, 5, 5 and 20: the LOWER edge of the next bucket): one wrongly DROPPED row, or a window one
+// side too narrow, pulls a count back under it.
+const REVERIFY_PHASE1 = [
   ["x1", "t13", "active", "FREE", false, 5000, 5000, 1], // expiring (1 h ahead)
-  ["x2", "t13", "in_grace_period", "FREE", false, 5000, 5000, 2 - 0.5], // expiring: OPEN includes grace
-  ["x3", "t13", "active", "FREE", false, 5000, 5000, 3], // NOT expiring (3 h ahead); stale (verified long ago, ends > 2 h ahead): stale = x3, x11
-  ["x4", "t13", "active", "FREE", false, 5000, 5000, 1, "google"], // provider trap: never counted
+  ["x1b", "t13", "active", "FREE", false, 5000, 5000, 0.5], // expiring
+  ["x2", "t13", "in_grace_period", "FREE", false, 5000, 5000, 1.5], // expiring: OPEN includes grace; also in_grace
+  ["x3", "t13", "active", "FREE", false, 5000, 1, 3], // trap: 3 h ahead is outside the 2 h window, and verified recently, so not stale either
+  ["x4", "t13", "active", "FREE", false, 5000, 5000, 1, "google"], // trap: provider
   ["x5", "t13", "active", "FREE", false, 5000, 5000, -23], // lapsed recent
-  ["x6", "t13", "in_grace_period", "FREE", false, 5000, 5000, -23], // lapsed recent (grace)
-  ["x7", "t13", "active", "FREE", false, 5000, 5000, -25], // lapsed old
-  ["x8", "t13", "in_grace_period", "FREE", false, 5000, 5000, -25], // lapsed old (grace)
-  ["x9", "t13", "expired", "FREE", false, 5000, 5000, -25], // not OPEN: neither lapsed nor expiring; closed (real, ended 25 h ago): the closed bucket = x9, x14, x15, x16
-  ["x10", "t13", "active", "FREE", false, 5000, 167, 100], // verified 167 h ago: NOT stale
-  ["x11", "t13", "active", "FREE", false, 5000, 169, 100], // verified 169 h ago: stale
+  ["x5b", "t13", "active", "FREE", false, 5000, 5000, -12], // lapsed recent
+  ["x6", "t13", "in_grace_period", "FREE", false, 5000, 5000, -23], // lapsed recent (grace); also in_grace
+  ["x9", "t13", "expired", "FREE", false, 5000, 5000, -25], // trap for the OPEN groups (not open); counts as closed (no environment recorded = real)
+  ["x10", "t13", "active", "FREE", false, 5000, 167, 100], // trap: verified 167 h ago is NOT stale
   ["x12", "t13", "in_grace_period", "FREE", false, 5000, 5000, 100], // grace, ends far ahead: in no sweeper group, but in_grace counts it
-  ["x13", "t13", "expired", "FREE", false, 5000, 5000, -100, "apple", "sandbox"], // closed, sandbox: out
-  ["x14", "t13", "expired", "FREE", false, 5000, 5000, -100, "apple", "production"], // closed, real
-  ["x15", "t13", "expired", "FREE", false, 5000, 5000, -100, "apple", "other"], // closed, 'other' counts as real
-  ["x16", "t13", "expired", "FREE", false, 5000, 5000, -1439, "apple", "production"], // closed 59.96 days ago: in
-  ["x17", "t13", "expired", "FREE", false, 5000, 5000, -1441, "apple", "production"], // closed 60.04 days ago: out
-  ["x18", "t13", "expired", "FREE", false, 5000, 5000, -100, "google", "production"], // provider trap
-  ["x19", "t13", "expired", "FREE", false, 5000, 5000, 5, "apple", "production"], // expired with a FUTURE end: out of the closed bucket
+  ["x13", "t13", "expired", "FREE", false, 5000, 5000, -100, "apple", "sandbox"], // trap: sandbox is out of the closed bucket
+  ["x14", "t13", "expired", "FREE", false, 5000, 5000, -100, "apple", "production"], // closed
+  ["x15", "t13", "expired", "FREE", false, 5000, 5000, -100, "apple", "other"], // closed ('other' counts as real)
+  ["x16", "t13", "expired", "FREE", false, 5000, 5000, -1439, "apple", "production"], // closed 59.96 days ago
+  ["x17", "t13", "expired", "FREE", false, 5000, 5000, -1441, "apple", "production"], // trap: 60.04 days ago
+  ["x18", "t13", "expired", "FREE", false, 5000, 5000, -100, "google", "production"], // trap: provider
+  ["x19", "t13", "expired", "FREE", false, 5000, 5000, 5, "apple", "production"], // trap: expired with a FUTURE end
+  ["x21", "t13", "in_grace_period", "FREE", false, 5000, 5000, 100, "google"], // trap: provider (grace)
 ];
+const REVERIFY_PHASE2 = [
+  ["x1c", "t13", "active", "FREE", false, 5000, 5000, 1.9], // expiring, close to the 2 h edge
+  ["x5c", "t13", "active", "FREE", false, 5000, 5000, -23.5], // lapsed recent, close to the 24 h edge
+  ["x8", "t13", "in_grace_period", "FREE", false, 5000, 5000, -25], // lapsed old (grace); also in_grace
+  ["x11", "t13", "active", "FREE", false, 5000, 169, 100], // verified 169 h ago: stale
+  ["x20", "t13", "expired", "FREE", false, 5000, 5000, -1430, "apple", ""], // closed, EMPTY environment counts as real
+];
+const REVERIFY_EXTRA = [...REVERIFY_PHASE1, ...REVERIFY_PHASE2];
 const REVERIFY_LABELS = Object.keys(reverifyOracle([]));
 test("BRA-314: the re-verification buckets count exactly the sweeper's candidate conditions (all four categories, the grace bound, the closed bucket) against a real schema", T, () => {
   const before = runCensus().kv;
   const exp0 = reverifyOracle(SUBS);
   for (const l of REVERIFY_LABELS) assert.equal(before[l], mask(exp0[l]), `fixture only: ${l}`);
-  sql(`INSERT INTO mobile_subscriptions VALUES ${REVERIFY_EXTRA.map(subRow).join(",\n")}`);
+  assert.deepEqual(REVERIFY_LABELS.map((l) => exp0[l]), [1, 1, 4, 4, 1, 15], "the fixture alone");
+  const insert = (rows) => sql(`INSERT INTO mobile_subscriptions VALUES ${rows.map(subRow).join(",\n")}`);
   try {
-    const exp = reverifyOracle([...SUBS, ...REVERIFY_EXTRA]);
-    // the extra rows move every one of the six numbers, so a dropped condition cannot hide
-    for (const l of REVERIFY_LABELS) assert.notEqual(exp[l], exp0[l], `${l} is moved by the extra rows`);
-    assert.deepEqual(REVERIFY_LABELS.map((l) => exp[l]), [exp0.reverify_candidates_expiring_soon + 2, exp0.reverify_candidates_lapsed_recent + 2, exp0.reverify_candidates_lapsed_old + 2, exp0.reverify_candidates_stale_unverified + 2, exp0.reverify_candidates_in_grace + 4, exp0.reverify_candidates_closed_real_env_60d + 4]);
-    const { kv } = runCensus();
-    for (const l of REVERIFY_LABELS) assert.equal(kv[l], mask(exp[l]), l);
+    // phase 1: every count on the UPPER edge of its bucket (a wrongly counted row crosses it)
+    insert(REVERIFY_PHASE1);
+    const exp1 = reverifyOracle([...SUBS, ...REVERIFY_PHASE1]);
+    assert.deepEqual(REVERIFY_LABELS.map((l) => exp1[l]), [4, 4, 4, 4, 4, 19], "phase 1 numbers");
+    const k1 = runCensus().kv;
+    assert.deepEqual(REVERIFY_LABELS.map((l) => k1[l]), ["1-4", "1-4", "1-4", "1-4", "1-4", "5-19"], "phase 1 buckets");
+    // phase 2: one more legitimate row each, every count on the LOWER edge of the next bucket (a wrongly dropped row, a window too narrow, pulls it back)
+    insert(REVERIFY_PHASE2);
+    const exp2 = reverifyOracle([...SUBS, ...REVERIFY_EXTRA]);
+    assert.deepEqual(REVERIFY_LABELS.map((l) => exp2[l]), [5, 5, 5, 5, 5, 20], "phase 2 numbers");
+    const k2 = runCensus().kv;
+    assert.deepEqual(REVERIFY_LABELS.map((l) => k2[l]), ["5-19", "5-19", "5-19", "5-19", "5-19", "20-99"], "phase 2 buckets");
+    for (const l of REVERIFY_LABELS) assert.equal(k2[l], mask(exp2[l]), l);
   } finally {
     sql(`DELETE FROM mobile_subscriptions WHERE id IN (${REVERIFY_EXTRA.map((r) => q(r[0])).join(", ")})`);
+  }
+});
+
+test("BRA-314 mutation: a wrongly counted row (phase 1 edges) or a window one side too narrow (phase 2 edges) changes the printed bucket of the mutated label", T, () => {
+  const L = (name) => `reverify_candidates_${name}`;
+  const mutRe = (re, to) => { assert.match(SCRIPT, re); return SCRIPT.replace(re, to); };
+  const flips = (script, label, bucket) => assert.notEqual(runCensus({ script }).kv[label], bucket, `${label} must leave bucket ${bucket}`);
+  const ids = REVERIFY_EXTRA.map((r) => q(r[0])).join(", ");
+  const insert = (rows) => sql(`INSERT INTO mobile_subscriptions VALUES ${rows.map(subRow).join(",\n")}`);
+  try {
+    insert(REVERIFY_PHASE1); // counts on the upper edge: 4, 4, 4, 4, 4, 19
+    flips(mutRe(/(reverify_candidates_expiring_soon'[^;]*?)provider = 'apple' and /, "$1"), L("expiring_soon"), "1-4"); // the Google row x4 would count
+    flips(mutRe(/(reverify_candidates_closed_real_env_60d'[^;]*?)coalesce\(store_environment, ''\) <> 'sandbox' and /, "$1"), L("closed_real_env_60d"), "5-19"); // the sandbox row x13
+    flips(mutRe(/expires_at <= \(now\(\) at time zone 'utc'\) and expires_at >= \(now\(\) at time zone 'utc'\) - interval '60 days'/, "expires_at >= (now() at time zone 'utc') - interval '60 days'"), L("closed_real_env_60d"), "5-19"); // x19, a future end
+    flips(mutated("interval '7 days'", "interval '6 days'"), L("stale_unverified"), "1-4"); // x10, verified 167 h ago
+    insert(REVERIFY_PHASE2); // counts on the lower edge: 5, 5, 5, 5, 5, 20
+    flips(mutRe(/expires_at >= \(now\(\) at time zone 'utc'\) - interval '24 hours'/, "expires_at >= (now() at time zone 'utc') - interval '23 hours'"), L("lapsed_recent"), "5-19"); // x5c, 23.5 h
+    flips(mutRe(/expires_at <= \(now\(\) at time zone 'utc'\) \+ interval '2 hours'/, "expires_at <= (now() at time zone 'utc') + interval '1 hour'"), L("expiring_soon"), "5-19"); // x1c, 1.9 h
+    flips(mutated("interval '7 days'", "interval '8 days'"), L("stale_unverified"), "5-19"); // x11, 169 h
+    flips(mutated("interval '60 days'", "interval '59 days'"), L("closed_real_env_60d"), "20-99"); // x16 and x20
+    assert.equal(runCensus().kv[L("expiring_soon")], "5-19", "the unmutated script still prints the edge bucket");
+  } finally {
+    sql(`DELETE FROM mobile_subscriptions WHERE id IN (${ids})`);
   }
 });
 
@@ -655,6 +698,8 @@ test("BRA-314: without the store_environment column only closed_real_env_60d is 
     const exp = reverifyOracle(SUBS);
     for (const l of REVERIFY_LABELS) assert.equal(kv[l], l === "reverify_candidates_closed_real_env_60d" ? "unavailable" : mask(exp[l]), l);
     for (const l of LABELS.filter((x) => !REVERIFY_LABELS.includes(x))) assert.equal(kv[l], expectedMasked()[l], l); // nothing else is touched
+    // the answer to "which labels are unavailable on a schema without store_environment (live today, until the v0.2.10 migration)": exactly one
+    assert.deepEqual(Object.entries(kv).filter(([, v]) => v === "unavailable").map(([k]) => k), ["reverify_candidates_closed_real_env_60d"]);
     // SQLC12 is now the LAST group: its failing is why the trailing `true` is needed; without it the script would not exit 0
     assert.throws(() => runCensus({ script: mutated("fi\ntrue\n", "fi\n") }), /remote script failed/);
   } finally {
