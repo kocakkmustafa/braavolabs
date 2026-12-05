@@ -51,7 +51,7 @@ test.describe("signup and first run", () => {
 
     // FREE is a compatibility value normalized to MANUAL_REVIEW by the
     // entitlement gate, and its company limit is deliberately zero. Pin the
-    // honest gate while subscriptions are not currently purchasable:
+    // honest gate while the account has no web-purchased subscription:
     // registration works, but no product resource is created without an
     // entitlement.
     const created = await request.post(`${API}/companies`, {

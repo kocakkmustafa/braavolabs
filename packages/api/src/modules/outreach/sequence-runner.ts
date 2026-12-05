@@ -10,6 +10,7 @@ import { Queue, Worker, type Job } from "bullmq";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runWithoutTenant } from "../../lib/tenant-context";
+import { registerWorker } from "../../lib/queue";
 import { env } from "../../config/env";
 import { sendEmail } from "../../integrations/email";
 import {
@@ -271,12 +272,15 @@ export function initOutreachWorker(): void {
     maxStalledCount: 1,
   });
 
+  // Drained on shutdown together with the other workers (queue.closeWorkers).
+  registerWorker(worker);
+
   worker.on("completed", (job) => {
     logger.debug({ jobId: job.id }, "Outreach job completed");
   });
 
   worker.on("failed", (job, err) => {
-    logger.error({ jobId: job?.id, error: err.message }, "Outreach job failed");
+    logger.error({ jobId: job?.id, error: err }, "Outreach job failed");
   });
 
   logger.info("Outreach sequence worker initialized");

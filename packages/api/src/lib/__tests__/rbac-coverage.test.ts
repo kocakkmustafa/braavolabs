@@ -41,10 +41,23 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-/** Where each declared action is applied via requirePermission("<action>"). */
+/**
+ * Actions that are NOT a whole-route gate: the bar applies only when the request carries a privileged VALUE (BRA-217:
+ * an elevated or paid tool name), so a plain requirePermission would block every agent edit. Each is enforced by an
+ * explicit `roleCan(<role>, "<action>")` in the named file; the check below stays mechanical (the call must exist
+ * in that file, comments stripped), so an entry here cannot become a decorative declaration.
+ */
+const CONDITIONAL_ENFORCEMENT: Record<string, string> = {
+  "agent:assign-elevated-tool": "modules/agent/tool-policy.ts",
+};
+
+/** Where each declared action is applied via requirePermission("<action>") or its named conditional check. */
 function applications(): Map<string, string[]> {
   const found = new Map<string, string[]>();
   for (const action of Object.keys(PRIVILEGED_ACTIONS)) found.set(action, []);
+  for (const [action, rel] of Object.entries(CONDITIONAL_ENFORCEMENT)) {
+    if (code(join(SRC, rel)).includes(`roleCan(role as AppRole, "${action}")`)) found.get(action)!.push(rel);
+  }
   for (const file of walk(SRC)) {
     const src = readFileSync(file, "utf8");
     if (!src.includes("requirePermission(")) continue;

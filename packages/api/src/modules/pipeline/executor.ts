@@ -60,7 +60,7 @@ async function resolveStepTakeover(
     // this is the rare "config drifted after claim" path. Mark the ledger FAILED
     // and let the step run fresh — never hang the run on an unresolvable takeover.
     logger.warn(
-      { runId, stepIndex, handoffId: ledger.id, err: (err as Error).message },
+      { runId, stepIndex, handoffId: ledger.id, err },
       "takeover config unresolvable — marking handoff FAILED, running step fresh",
     );
     await prisma.handoffLedger
@@ -294,7 +294,7 @@ export async function executeStep(
       }
     } catch (err) {
       logger.warn(
-        { tenantId: stepTenantId, err: (err as Error).message },
+        { tenantId: stepTenantId, err },
         "connector tool resolution failed (non-fatal — running with static tools only)",
       );
     }
@@ -398,7 +398,7 @@ export async function executeStep(
         })
         .catch((err) =>
           logger.warn(
-            { runId, handoffId: takeover.ledgerId, err: (err as Error).message },
+            { runId, handoffId: takeover.ledgerId, err },
             "handoff ledger COMPLETED update failed (non-fatal — step is COMPLETED)",
           ),
         );
@@ -423,7 +423,7 @@ export async function executeStep(
       }
     } catch (guardErr) {
       logger.warn(
-        { runId, runStepId: runStep.id, err: (guardErr as Error).message },
+        { runId, runStepId: runStep.id, err: guardErr },
         "step-boundary handoff freeze failed (non-fatal — claim's stale path recovers)",
       );
     }
@@ -474,7 +474,7 @@ export async function executeStep(
         // re-enters processRun which force-sets the run back to RUNNING —
         // un-pausing a paused run. The claim stale path recovers the step.
         logger.warn(
-          { runId, runStepId: runStep.id, err: (updateErr as Error).message },
+          { runId, runStepId: runStep.id, err: updateErr },
           "interrupt PENDING reset failed (non-fatal)",
         );
       }
@@ -514,7 +514,7 @@ export async function executeStep(
         })
         .catch((ledgerErr) =>
           logger.warn(
-            { runId, handoffId: takeover.ledgerId, err: (ledgerErr as Error).message },
+            { runId, handoffId: takeover.ledgerId, err: ledgerErr },
             "handoff ledger FAILED update failed (non-fatal — step is FAILED)",
           ),
         );
@@ -535,7 +535,7 @@ export async function executeStep(
         await maybeOpenAutoHandoff(runId, err);
       } catch (handoffErr) {
         logger.warn(
-          { runId, runStepId: runStep.id, err: (handoffErr as Error).message },
+          { runId, runStepId: runStep.id, err: handoffErr },
           "auto handoff trigger failed (non-fatal — step stays FAILED)",
         );
       }
@@ -684,7 +684,15 @@ async function logToolCalls(
 export async function checkGovernance(
   runId: string,
   currentCost: number,
+  opts: { finalJobBudget?: boolean } = {},
 ): Promise<{ allowed: boolean; reason?: string }> {
+  // BRA-155: the pre-group check cannot see the LAST group's spend. `finalJobBudget` is the strict
+  // end-of-run job-budget check (only an OVERSHOOT of the budget stops), same as the hierarchical runner's.
+  if (opts.finalJobBudget) {
+    const { runJobBudgetCheck } = await import("../governance/engine");
+    const verdict = await runJobBudgetCheck(runId, currentCost, undefined, { finalCheck: true });
+    return { allowed: verdict.allowed, reason: verdict.reason };
+  }
   const { runGovernanceChecks } = await import("../governance/engine");
   const result = await runGovernanceChecks(runId, currentCost);
   return {

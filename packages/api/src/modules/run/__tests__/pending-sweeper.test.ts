@@ -22,10 +22,20 @@ const queueMock = vi.hoisted(() => ({ getJobs: vi.fn(), getJob: vi.fn() }));
 const releaseQuotaMock = vi.hoisted(() => vi.fn());
 const receiptMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
+// BRA-219: makbuz bağlı bağlantıda (tenantTx) yazılır; sentinel çıplak prisma'dan ayırt edilir.
+const TX = vi.hoisted(() => ({ __tenantTx: true }));
+const tenantTxMock = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/db", () => ({ prisma: prismaMock, tenantTx: (fn: (tx: unknown) => unknown) => tenantTxMock(fn) }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../lib/queue", () => ({ runQueue: queueMock }));
-vi.mock("../../../lib/tenant-context", () => ({ runWithoutTenant: (_n: string, fn: () => unknown) => fn() }));
+const boundTenants = vi.hoisted(() => [] as string[]);
+vi.mock("../../../lib/tenant-context", () => ({
+  runWithoutTenant: (_n: string, fn: () => unknown) => fn(),
+  runWithTenant: (tenantId: string, fn: () => unknown) => {
+    boundTenants.push(tenantId);
+    return fn();
+  },
+}));
 vi.mock("../../billing/metering", () => ({ releaseQuota: (...a: unknown[]) => releaseQuotaMock(...a) }));
 vi.mock("../transition", async (orig) => ({
   ...(await orig<typeof import("../transition")>()),
@@ -94,6 +104,8 @@ beforeEach(() => {
   prismaMock.activityLog.create.mockResolvedValue({});
   releaseQuotaMock.mockResolvedValue(undefined);
   receiptMock.mockResolvedValue(undefined);
+  tenantTxMock.mockImplementation((fn: (tx: unknown) => unknown) => fn(TX));
+  boundTenants.length = 0;
 
   queueMock.getJobs.mockImplementation(async () => h.jobs.filter((j: QJob) => ["waiting", "active", "delayed", "prioritized"].includes(j.state)));
   queueMock.getJob.mockImplementation(async (id: string) => {
@@ -274,6 +286,19 @@ describe("PENDING süpürücü — ölü PENDING koşu yeniden kuyruğa alınır
     await sweep({ dualWrite: true });
     expect(receiptMock).toHaveBeenCalledTimes(1);
     expect(receiptMock.mock.calls[0].slice(1)).toEqual(["run-old", "FAILED", "tenant-1"]);
+    // BRA-219 (F4): ilk argüman tenantTx'in tx'i; çıplak prisma değil.
+    expect(receiptMock.mock.calls[0][0]).toBe(TX);
+    expect(receiptMock.mock.calls[0][0]).not.toBe(prismaMock);
+    // Süpürücü sistem kapsamlı: makbuz, koşunun kiracısına bağlanarak (runWithTenant) yazılır.
+    expect(boundTenants).toEqual(["tenant-1"]);
+  });
+
+  it("(R1b) tenantTx açılamazsa süpürücü fırlatmaz (makbuz ikincil, koşu FAILED kalır)", async () => {
+    const row = addRun({ id: "run-old2", createdAt: new Date(NOW - PENDING_MAX_AGE_MS - MIN) });
+    tenantTxMock.mockRejectedValueOnce(new Error("tx could not open"));
+    await expect(sweep({ dualWrite: true })).resolves.toBeDefined();
+    expect(receiptMock).not.toHaveBeenCalled();
+    expect(row.status).toBe("FAILED");
   });
 
   it("(R2) CAS kaybında makbuz yazılmaz", async () => {

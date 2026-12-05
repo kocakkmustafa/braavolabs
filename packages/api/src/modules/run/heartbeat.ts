@@ -76,7 +76,7 @@ export async function beatRun(runId: string, tenantId: string, opts: BeatOptions
       inflight.delete(runId);
     }
   } catch (err) {
-    logger.debug({ runId, err: err instanceof Error ? err.message : String(err) }, "Run heartbeat write failed — ignored");
+    logger.debug({ runId, err }, "Run heartbeat write failed — ignored");
     return false;
   }
 }

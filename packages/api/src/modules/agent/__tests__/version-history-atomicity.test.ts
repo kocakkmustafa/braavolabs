@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => ({ prisma: {} as any, tenantTx: vi.fn() }));
-const log = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }));
+const log = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }));
 vi.mock("../../../lib/db", () => db);
 vi.mock("../../../lib/logger", () => ({ logger: log }));
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: vi.fn() }));

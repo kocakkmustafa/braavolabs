@@ -171,7 +171,7 @@ export async function sendBatchEmails(
       });
       sent++;
     } catch (err) {
-      logger.error({ to: email.to, error: (err as Error).message }, "Failed to send email");
+      logger.error({ to: email.to, error: err }, "Failed to send email");
       skipped++;
     }
   }

@@ -51,10 +51,6 @@
         "title": "Analytics & CRM",
         "desc": "HubSpot-Integration, Deal-Tracking, vollständige Run-Historie, Kostenaufschlüsselung und Erfolgsquoten."
       },
-      "billing": {
-        "title": "Nutzungsabrechnung",
-        "desc": "Geplante Preise: Individual $19,99/Monat und Team $39/aktivem Nutzer/Monat. Derzeit nicht erhältlich; Inferenz ist nicht enthalten."
-      },
       "audit": {
         "title": "Vollständiges Audit-Log",
         "desc": "Jede Aktion, jeder Tool-Aufruf, jede Entscheidung — dauerhaft mit Akteur, Zeitstempel und Kosten protokolliert."
@@ -293,8 +289,7 @@
         "disconnect": "SSO trennen",
         "confirm_disconnect": "SSO-Verbindung entfernen? Bestehende SSO-Benutzer fallen auf E-Mail/Passwort-Anmeldung zurück.",
         "test_sign_in": "Anmeldung testen →",
-        "plan_gate_body": "Organisations-SSO ist in Entwicklung und derzeit nicht kaufbar.",
-        "plan_gate_cta": "Pläne ansehen →",
+        "plan_gate_body": "Organisations-SSO ist in Entwicklung und noch nicht verfügbar.",
         "enterprise_sso": "Unternehmens-SSO"
       },
       "fieldName": "Name",
@@ -302,8 +297,8 @@
       "saveFailedToast": "Speichern fehlgeschlagen — erneut versuchen.",
       "localPlanRequired": "Wähle einen unterstützten Tarif, um einen lokalen Anbieter zu konfigurieren",
       "planRequired": "Tarif erforderlich",
-      "localPlanDescription": "Individual und Team unterstützen konfigurierte lokale Endpunkte. Inferenz ist nicht enthalten.",
-      "viewPlans": "Tarife ansehen",
+      "localPlanDescription": "Individual unterstützt konfigurierte lokale Endpunkte. Inferenz ist nicht enthalten.",
+      "viewPlans": "So abonnierst du",
       "aiStorageDescription": "Zugangsdaten des Anbieters werden vor dem Speichern verschlüsselt. Netzwerkzugriff und Datenverarbeitung hängen vom konfigurierten Anbieter und Endpunkt ab.",
       "localEndpointDescription": "Lokale Endpunkte laufen dort, wo du sie konfigurierst. Andere Produktfunktionen können weiterhin Netzwerkzugriff benötigen; diese Einstellung garantiert keinen vollständigen Offlinebetrieb."
     },
@@ -656,7 +651,7 @@
     },
     "billing": {
       "title": "Abrechnung & Nutzung",
-      "subtitle": "Verwalte deinen Plan, beobachte die Nutzung und upgrade, wenn du bereit bist.",
+      "subtitle": "Verwalte deinen Tarif und behalte die Nutzung im Blick.",
       "dismiss": "Schließen",
       "planSuffix": "Plan",
       "active": "AKTIV",
@@ -675,8 +670,6 @@
       "usageHistory": "Nutzungsverlauf",
       "thMetric": "Metrik",
       "thValue": "Wert",
-      "planFreeName": "Preisvorschau",
-      "planFreeNote": "derzeit nicht kaufbar",
       "planProName": "Team",
       "planProNote": "/Monat",
       "planEnterpriseName": "Historischer Tarif — manuelle Prüfung",
@@ -1877,11 +1870,11 @@
     "legal": {
       "privacy": {
         "title": "Datenschutzerklärung",
-        "date": "Oktober 2026",
+        "date": "Dezember 2026",
         "sections": [
           {
             "title": "Daten, die wir erheben",
-            "body": "Wir erfassen Kontodaten (Name, E-Mail, Organisationsname), tenantgebundene Workspace-Inhalte (Prompts, Ein- und Ausgaben von Agenten und Pipelines, Run-Datensätze, Steuerungsnachrichten, Meldungen und Nutzungsaktivität) sowie Gerätedaten für Benachrichtigungen (Push-Token, Plattform und Betriebssystemversion). Für Abonnements im Apple App Store oder bei Google Play speichern wir Produkt, Transaktions- oder Kauf-Token, Beleg, Status und Abonnementdaten. Rohe Kartendaten erhalten wir nicht; die Web-Abrechnung erfolgt über Stripe."
+            "body": "Wir erfassen Kontodaten (Name, E-Mail, Organisationsname), tenantgebundene Workspace-Inhalte (Prompts, Ein- und Ausgaben von Agenten und Pipelines, Run-Datensätze, Steuerungsnachrichten, Meldungen und Nutzungsaktivität) sowie Gerätedaten für Benachrichtigungen (Push-Token, Plattform und Betriebssystemversion). Für Abonnements im Apple App Store oder bei Google Play speichern wir Produkt, Transaktions- oder Kauf-Token, Beleg, Status und Abonnementdaten. Rohe Kartendaten erhalten wir nicht; die Store-Abrechnung erfolgt über Apple oder Google."
           },
           {
             "title": "Wie wir deine Daten nutzen",
@@ -1893,11 +1886,11 @@
           },
           {
             "title": "Drittanbieter-Dienste",
-            "body": "Wir nutzen Stripe für Web-Abrechnung, Apple App Store und Google Play für Store-Abrechnung, Expo für Push-Zustellung, SendGrid für transaktionale E-Mails, Google OAuth für optionale Authentifizierung und HubSpot für eine Opt-in-CRM-Integration. Sentry kann Absturz-, Trace- und Sitzungsdiagnoseereignisse erhalten. Jeder Anbieter verarbeitet Daten nach seinen eigenen Bedingungen und Einstellungen. Als unsere Dienstleister verarbeiten Anthropic sowie Groq (für eine begrenzte Zahl von Startläufen in Workspaces ohne Abonnement) KI-Anfragen, die mit unseren Schlüsseln gestellt werden."
+            "body": "Wir nutzen Apple App Store und Google Play für Store-Abrechnung, Stripe für Web-Abrechnung (derzeit nicht angeboten), Expo für Push-Zustellung, SendGrid für transaktionale E-Mails, Google OAuth für optionale Authentifizierung und HubSpot für eine Opt-in-CRM-Integration. Sentry kann Absturz-, Trace- und Sitzungsdiagnoseereignisse erhalten. Jeder Anbieter verarbeitet Daten nach seinen eigenen Bedingungen und Einstellungen. Als unsere Dienstleister verarbeiten Anthropic sowie Groq (für eine begrenzte Zahl von Startläufen in Workspaces ohne Abonnement) KI-Anfragen, die mit unseren Schlüsseln gestellt werden."
           },
           {
             "title": "Deine Rechte",
-            "body": "Du kannst unter privacy@braavolabs.com Zugriff, Export, Berichtigung oder Löschung beantragen. Die Kontolöschung folgt dem oben beschriebenen Tenant-Mitgliedschaftsverhalten; die Kündigung eines Stripe-, Apple-App-Store- oder Google-Play-Abonnements ist ein separater Vorgang. Wir antworten innerhalb von 30 Tagen."
+            "body": "Du kannst unter privacy@braavolabs.com Zugriff, Export, Berichtigung oder Löschung beantragen. Die Kontolöschung folgt dem oben beschriebenen Tenant-Mitgliedschaftsverhalten; die Kündigung eines Apple-App-Store- oder Google-Play-Abonnements ist ein separater Vorgang. Wir antworten innerhalb von 30 Tagen."
           },
           {
             "title": "Sicherheit",
@@ -1915,7 +1908,7 @@
       },
       "terms": {
         "title": "Nutzungsbedingungen",
-        "date": "Oktober 2026",
+        "date": "Dezember 2026",
         "sections": [
           {
             "title": "1. Akzeptanz",
@@ -1930,12 +1923,12 @@
             "body": "Du darfst die Plattform nicht für Spam, illegale Aktivitäten, Verletzung von Drittrechten oder zur Umgehung der Governance- und Risikokontrollen der Plattform nutzen. Automatisierte Outreach-Aktionen unterliegen den eingebauten Anti-Spam-Limits."
           },
           {
-            "title": "4. Geplante Abonnements",
-            "body": "Individual ist mit $19,99/Monat und Team mit $39/aktivem Nutzer/Monat geplant. Web-Checkout ist derzeit nicht verfügbar und Inferenz ist nicht enthalten. Ein In-App-Angebot wird über den jeweiligen Eintrag im Apple App Store oder bei Google Play angezeigt und verkauft."
+            "title": "4. Abonnements",
+            "body": "Individual wird in der iOS-App über den App Store zu dem dort angezeigten Preis verkauft ($19,99/Monat in den USA; lokale Preise variieren). Web-Checkout ist nicht verfügbar und Inferenz ist nicht enthalten."
           },
           {
             "title": "5. Bezahlte Pläne",
-            "body": "Web-Abonnements werden über Stripe abgerechnet. In-App-Abonnements werden von Apple über den App Store oder von Google über Google Play abgerechnet und unterliegen den Abrechnungs-, Kündigungs- und Erstattungsregeln des jeweiligen Stores. Verwalte oder kündige im Kanal, in dem du abonniert hast. Eine Kündigung löscht nicht automatisch dein Konto oder die Workspace-Daten des Tenants."
+            "body": "In-App-Abonnements werden von Apple über den App Store oder von Google über Google Play abgerechnet und unterliegen den Abrechnungs-, Kündigungs- und Erstattungsregeln des jeweiligen Stores. Verwalte oder kündige im Kanal, in dem du abonniert hast. Eine Kündigung löscht nicht automatisch dein Konto oder die Workspace-Daten des Tenants."
           },
           {
             "title": "6. Dateneigentum",
@@ -1965,7 +1958,7 @@
       },
       "cookies": {
         "title": "Cookie-Richtlinie",
-        "date": "Mai 2026",
+        "date": "Dezember 2026",
         "sections": [
           {
             "title": "Was Cookies sind",
@@ -1977,7 +1970,7 @@
           },
           {
             "title": "Drittanbieter-Cookies",
-            "body": "Stripe Checkout setzt Cookies während Zahlungsabläufen zur Betrugsprävention. HubSpot-Tracking-Pixel laufen nur, wenn du opt-in zustimmst. Google- oder GitHub-OAuth setzen während der Anmeldung eigene Cookies — diese unterliegen ihren jeweiligen Richtlinien."
+            "body": "HubSpot-Tracking-Pixel laufen nur, wenn du opt-in zustimmst. Google- oder GitHub-OAuth setzen während der Anmeldung eigene Cookies — diese unterliegen ihren jeweiligen Richtlinien."
           },
           {
             "title": "Cookies verwalten",
@@ -2220,95 +2213,6 @@
       "unavailable": "Die Anmeldung ist vorübergehend nicht verfügbar. Bitte versuche es später erneut."
     }
   },
-  "pricing": {
-    "badge": "GEPLANTE PREISE · DERZEIT NICHT KAUFBAR",
-    "title": "Einfache, transparente Preise",
-    "subtitle": "Individual ist mit $19,99/Monat und Team mit $39/aktivem Nutzer/Monat geplant. Inferenz ist nicht enthalten.",
-    "cycle": {
-      "monthly": "Monatlich",
-      "yearly": "Jährlich",
-      "save": "−20 %"
-    },
-    "period": {
-      "forever": "für immer",
-      "monthBilledYearly": "/ Mon. · jährlich abgerechnet",
-      "month": "/ Monat"
-    },
-    "mostPopular": "Am beliebtesten",
-    "plans": {
-      "free": {
-        "name": "Preisvorschau",
-        "desc": "Nur Preisinformationen; Abonnements sind derzeit nicht kaufbar.",
-        "features": [
-          "Individual — geplant mit $19,99/Monat",
-          "Team — geplant mit $39/aktivem Nutzer/Monat",
-          "Inferenz ist nicht enthalten"
-        ],
-        "cta": "Preisvorschau ansehen"
-      },
-      "creator": {
-        "name": "Individual",
-        "desc": "Geplantes Abonnement für eine einzelne Person; derzeit nicht kaufbar.",
-        "features": [
-          "$19,99/Monat — geplanter Preis",
-          "Mandanteneigenes BYOK oder konfigurierte lokale Laufzeit",
-          "Inferenz ist nicht enthalten"
-        ],
-        "cta": "Individual ansehen"
-      },
-      "pro": {
-        "name": "Team",
-        "desc": "Geplantes Abonnement pro aktivem Nutzer; derzeit nicht kaufbar.",
-        "features": [
-          "$39/aktivem Nutzer/Monat — geplanter Preis",
-          "Mandanteneigenes BYOK oder konfigurierte lokale Laufzeit",
-          "Inferenz ist nicht enthalten"
-        ],
-        "cta": "Team ansehen"
-      },
-      "business": {
-        "name": "Zusätzliche Kontrollen — in Entwicklung",
-        "desc": "Organisationskontrollen jenseits der zwei geplanten Abonnements bleiben in Entwicklung.",
-        "features": [
-          "Private Mode — Vorschau",
-          "Cloud Agent Mode — in Entwicklung",
-          "Exact-action approval — in Entwicklung"
-        ],
-        "cta": "Roadmap ansehen"
-      }
-    },
-    "enterprise": {
-      "title": "Mehr nötig?",
-      "desc": "Zusätzliche Organisationskontrollen sind in Entwicklung; Abonnements sind derzeit nicht kaufbar.",
-      "cta": "Mit dem Founder sprechen"
-    },
-    "faq": [
-      {
-        "q": "Kann ich heute ein Abonnement kaufen?",
-        "a": "Nein. Individual- und Team-Preise sind eine Vorschau und derzeit nicht kaufbar. Inferenz ist nicht enthalten."
-      },
-      {
-        "q": "Was zählt als „Lauf“?",
-        "a": "Jede Pipeline-Ausführung ist ein Lauf. Beispiel: 1 TikTok-Post-Generierung = 1 Lauf. 1 E-Mail-Outreach-Sequenz = 1 Lauf."
-      },
-      {
-        "q": "Wer bezahlt die Inferenz?",
-        "a": "Der Kunde. Verwende mandanteneigene Anbieterschlüssel oder eine konfigurierte lokale Laufzeit; Inferenz ist nicht enthalten."
-      },
-      {
-        "q": "Was passiert, wenn ich mein Lauf-Kontingent überschreite?",
-        "a": "Deine Pipelines pausieren bis zum nächsten Monat oder bis zum Upgrade. Keine Überraschungs-Rechnungen."
-      },
-      {
-        "q": "Kann ich jederzeit kündigen?",
-        "a": "Verwalte Stripe-Web-Abonnements in den Web-Abrechnungseinstellungen. Verwalte oder kündige Abonnements aus dem Apple App Store oder von Google Play im jeweiligen Store; Abrechnung, Kündigung, Zugang und Erstattungen richten sich nach den Regeln des jeweiligen Kanals."
-      },
-      {
-        "q": "Sind meine Daten privat?",
-        "a": "Workspace-Inhalte sind in Braavolabs an den Tenant gebunden. Inhalte können für angeforderte Workflows an von dir ausgewählte oder verbundene KI-Anbieter gesendet werden. Die Verarbeitung richtet sich nach den geltenden Bedingungen und Einstellungen des Anbieters."
-      }
-    ]
-  },
   "footer": {
     "rights": "© 2026 Braavolabs. Mit Claude gebaut.",
     "privacy": "Datenschutz",
@@ -2336,27 +2240,10 @@
     "homeTitle": "Anbieterübergreifende KI, unter deiner Kontrolle.",
     "homeIntro": "Braavolabs ist eine anbieterübergreifende KI-Arbeitsumgebung und Steuerungsplattform für geregelte Abläufe, ausdrückliche Aktionen, Modellwahl und menschliche Freigaben auf Desktop, CLI, Mobilgeräten und in der Cloud.",
     "previewBadge": "Öffentliche Produktvorschau",
-    "pricingBadge": "Preisvorschau — derzeit nicht erhältlich",
-    "pricingTitle": "Geplante Preise. Klare Grundlagen.",
+    "pricingBadge": "Preise",
+    "pricingTitle": "Preise. Klare Grundlagen.",
     "inferenceFunding": "Inferenz ist nicht enthalten. Nutze eigene Anbieterschlüssel (BYOK) oder lokale Modelle.",
     "individualPeriod": "{price}/Monat",
-    "teamPeriod": "{price}/aktivem Nutzer/Monat",
-    "individualSummary": "Ein Nutzer mit derselben Modell- und Datenmoduswahl.",
-    "teamSummary": "Nutzer teilen Workspace-Richtlinien und Freigaben.",
-    "individualAudience": "Eine Person, die geregelte KI-Arbeit auf unterstützten Oberflächen steuert.",
-    "teamAudience": "Nutzer, die Workspace-Richtlinien, Freigaben und betrieblichen Kontext teilen.",
-    "individualItems": [
-      "Ein Nutzer",
-      "BYOK oder Routing zu lokalen Modellen",
-      "Datenmodus-Roadmap mit Reifegradangaben",
-      "Zugeordneter Freigabeumfang"
-    ],
-    "teamItems": [
-      "Abrechnung je Nutzer",
-      "Gemeinsame Workspace-Rollen",
-      "Gemeinsame Richtlinien und Freigaben",
-      "Betrieblicher Teamkontext"
-    ],
     "dataMode": "Datenmodus",
     "privateMode": "Private Mode — Vorschau",
     "privateModeCopy": "Der vollständige Vertrag zur Datenverarbeitung und Sicherheit wird noch entwickelt und nicht als allgemein verfügbar angeboten.",
@@ -2365,7 +2252,7 @@
     "maturity": "Reifegrad",
     "holding": "Holding — Premium-/private Vorschau",
     "holdingCopy": "Pakete für persistente Agenten sind nicht Teil der öffentlichen Tarife.",
-    "holdingSubscription": "Holding ist in keinem der beiden öffentlichen Abonnements enthalten.",
+    "holdingSubscription": "Holding ist im Abonnement nicht enthalten.",
     "verification": "Verifizierung",
     "signedEvidence": "Signierte Nachweise — in Entwicklung",
     "signedEvidenceCopy": "Öffentliche Aussagen zur Offline-Verifizierung warten auf anerkannte Nachweise.",
@@ -2373,9 +2260,6 @@
     "readDocs": "Dokumentation lesen",
     "signIn": "Anmelden",
     "signUp": "Registrieren",
-    "subscription": "Abonnement",
-    "unavailable": "Derzeit nicht erhältlich",
-    "unavailableLabel": "{plan} ist derzeit nicht erhältlich",
     "links": {
       "features": "Funktionen",
       "pricing": "Preise",
@@ -2384,7 +2268,11 @@
       "cli": "CLI-Verfügbarkeit",
       "status": "Status",
       "support": "Support"
-    }
+    },
+    "appSubscribeTitle": "In der App abonnieren",
+    "appSubscribeBody": "Braavolabs-Abonnements werden nur in der iOS-App über den App Store verkauft. Individual — {price} (US-Preis; der Preis in Ihrem Land wird vor dem Kauf in der App angezeigt). Inferenz ist nicht enthalten. Ein Kauf im Web oder unter Android ist noch nicht möglich.",
+    "appSubscribeCta": "iOS-App laden",
+    "appSubscribeSignedIn": "Bereits abonniert? Melden Sie sich an – Ihr Tarif erscheint automatisch."
   },
   "uiCopy": {
     "m938c91ff1f31": "braavolabs",
@@ -2499,7 +2387,7 @@
     "m2abded1f04d2": "· über Stripe",
     "m52ef97127549": "verbleibende Ausführungen für",
     "m3aacf07b35fc": "Abo verwalten",
-    "m480aee3b6717": "Web-Tarife werden über Stripe abgerechnet. Im Abrechnungsportal kannst du sie jederzeit verwalten, upgraden oder kündigen. Mobile Abos verwaltest du im Store, in dem du sie abgeschlossen hast; Änderungen werden hier automatisch synchronisiert.",
+    "m480aee3b6717": "In der iOS-App abgeschlossene Abos verwaltest du im App Store; Änderungen werden hier automatisch synchronisiert.",
     "mc55a17a9d9c0": "Stripe-Abo",
     "mcceb0b8f209d": "Verwalten",
     "m03899b81220f": "Nicht aktiv",
@@ -2569,7 +2457,7 @@
     "mc341c520640c": "Steuern · Hinweise einfügen",
     "m4180d6eb1e87": "Arbeitsbereiche",
     "mf854b0d01bb8": "Neu",
-    "m2a1f8f8329c8": "Tarif upgraden",
+    "m2a1f8f8329c8": "So abonnierst du",
     "m81541c4b81fd": "Mit einer Idee starten",
     "m98f5541fecce": "Wähle einen Ausgangspunkt. Wir füllen die Beschreibung unten vorab aus, und die KI passt sie für dich an.",
     "m84436181ca66": "Vorlagenkategorien",
@@ -2622,14 +2510,14 @@
     "md2c8631b73dd": "Rechtliches",
     "mf2c79d7c83e6": "Preise",
     "m3aaa432f7378": "App öffnen",
-    "m9680189524a4": "Preisvorschau — derzeit nicht erhältlich",
-    "m58ba90a040a3": "Geplante Abopreise",
-    "mfdf38497de3a": "Die Abrechnungsmigration ist noch in Entwicklung. Diese Seite berechnet daher kein zahlbares Angebot und startet keinen Kauf. Der geplante Katalog enthält nur Individual und Team.",
+    "m9680189524a4": "Preise",
+    "m58ba90a040a3": "Preise. Klare Grundlagen.",
+    "mfdf38497de3a": "Inferenz ist nicht enthalten. Nutze eigene Anbieterschlüssel (BYOK) oder lokale Modelle.",
     "m0a048a01849e": "Geplante Tarife",
     "m865128d3e4d4": "Geplanter Tarif",
     "m4d17edf4bcc6": "Hinweis zu Inferenzkosten",
     "m17a77e8ea42f": "Inferenz ist nicht enthalten",
-    "m52f120c3db8b": "Modellnutzung bezahlst du an den über BYOK konfigurierten Anbieter oder nutzt deine eigene lokale Modellroute. Braavolabs bietet diese geplanten Abos derzeit nicht zum Kauf an.",
+    "m52f120c3db8b": "Modellnutzung bezahlst du an den über BYOK konfigurierten Anbieter oder nutzt deine eigene lokale Modellroute.",
     "me587bca8ef51": "Aktive Ausführungen",
     "m975cf8ab658e": "Erfolgsrate der Ausführungen",
     "m1ca31645c880": "Aktivität",
@@ -2663,7 +2551,7 @@
     "m074fdba85cf1": "← ZURÜCK",
     "m1388671ac3bc": "WEITER →",
     "m90aeded95734": "Steuere die Agenten, die du bereits nutzt.",
-    "mf8873bd65493": "Die Preise sind eine Vorschau; ein Kauf ist derzeit nicht möglich. Inferenz ist nicht enthalten.",
+    "mf8873bd65493": "Abonnements werden nur in der iOS-App über den App Store verkauft. Die Inferenz ist vom Abonnement getrennt.",
     "m906152f47b4f": "Steuere die KI-Agenten und Automatisierungen, die du bereits einsetzt.",
     "m1ec39ca165b6": "Produkt",
     "mbb3043a7f2cf": "Versionshinweise",
@@ -2805,8 +2693,6 @@
     "m38c2aea0c076": "Schritt 3 von",
     "m4cab4d533f77": "Schritt 4 von",
     "m6c1c3f135744": "Schritt 5 von",
-    "me9694a186010": "Individual —",
-    "m032b7cca868a": "Team —",
     "m37d5c6a2c645": "© 2026 Braavolabs",
     "m4c15cd976fb7": "Schritttypen · hineinziehen",
     "ma71448498846": "Inspektor",
@@ -2983,7 +2869,7 @@
     "m1fc91bf085eb": "Einstellungen → dein Name → Abonnements",
     "md62504ec7e39": "; unter Android öffne",
     "mb71b1e7e1c1e": "Google Play → Profil → Zahlungen und Abos",
-    "m9ad3281dcc2d": ". Erstattungen für Store-Käufe wickeln Apple (reportaproblem.apple.com) oder Google Play nach ihren Richtlinien ab. Falls du nicht weiterkommst, schreibe uns; wir helfen dir dabei. Über Stripe abgerechnete Web-Abos verwaltest du unter",
+    "m9ad3281dcc2d": ". Erstattungen für Store-Käufe wickeln Apple (reportaproblem.apple.com) oder Google Play nach ihren Richtlinien ab. Falls du nicht weiterkommst, schreibe uns; wir helfen dir dabei. In der iOS-App abgeschlossene Abos siehst du unter",
     "m9b8015792921": "Einstellungen → Abrechnung",
     "mfa4b446e8ff6": "in der App.",
     "mdb4dc1cc9096": "Welche KI-Anbieter nutzt Braavolabs?",
@@ -3135,7 +3021,7 @@
             "text": "Tarife und Inferenz"
           },
           "4": {
-            "text": "Individual (19,99 $/Monat) und Team (39 $/aktivem Nutzer/Monat) sind Tarifbeschreibungen in der Vorschau und derzeit nicht zum Kauf verfügbar. Inferenz wird separat abgerechnet: Anbietergebühren sowie Kosten für lokale Hardware und deren Betrieb sind nicht enthalten."
+            "text": "Abonnements werden nur in der iOS-App über den App Store verkauft. Inferenz wird separat abgerechnet: Anbietergebühren sowie Kosten für lokale Hardware und deren Betrieb sind nicht enthalten."
           },
           "5": {
             "text": "Private Mode ist eine Vorschau. Cloud Agent Mode und signierte Nachweise werden noch entwickelt. Holding ist eine Premium-/private Vorschau. Diese Bezeichnungen sind keine umfassende Sicherheits- oder Verfügbarkeitsgarantie."
@@ -3347,7 +3233,7 @@
             "items": [
               {
                 "q": "Kann ich jetzt einen Tarif kaufen?",
-                "a": "Individual (19,99 $/Monat) und Team (39 $/aktivem Nutzer/Monat) sind Beschreibungen in der Vorschau und derzeit nicht zum Kauf verfügbar. Inferenz ist vom vorgeschlagenen Abonnement getrennt."
+                "a": "Abonnements werden nur in der iOS-App über den App Store verkauft. Ein Kauf im Web oder unter Android ist noch nicht möglich. Die Inferenz ist vom Abonnement getrennt."
               },
               {
                 "q": "Erfordert jede Gebühr eine Freigabe?",
@@ -3396,7 +3282,7 @@
       "byok-routing-without-lock-in": {
         "title": "Cloud- und lokale Modellzugänge wählen",
         "desc": "Wähle Anbieter ausdrücklich und prüfe dabei Fähigkeiten, Kosten und die Grenzen der Zugangsdatenablage.",
-        "body": "Braavolabs unterstützt konfigurierte Cloud-Zugangsdaten und kompatible, vom Kunden betriebene Endpunkte. Die nützliche Zusage ist eine ausdrückliche Wahl des Zugangswegs, nicht die Austauschbarkeit aller Modelle oder die Überlegenheit eines nicht gemessenen Modells.\n\n## Den gewählten Zugangsweg prüfen\n\nPrüfe das verfügbare Modell, die Werkzeugunterstützung, den Datenmodus und die Erreichbarkeit des Endpunkts. Ein Anbieterwechsel kann Ergebnisqualität, Latenz, Preis und unterstützte Parameter ändern. Wenn ein gewählter Zugang nicht verfügbar ist, prüfe den Fehler, statt anzunehmen, dass ein anderes Modell die Arbeit unbemerkt erledigt hat.\n\n## Abonnement und Inferenz trennen\n\nDie vorgeschlagenen Abonnements Individual und Team enthalten keine Inferenz. Anbietergebühren fallen für das konfigurierte Konto an; lokale Modelle benötigen weiterhin Hardware und Betrieb. Vergleiche die gemeldete Nutzung mit der Anbieterabrechnung. Unbekannte Kosten sind nicht gleich null.\n\n## Die betreffende Zugangsdatenablage schützen\n\nAuf dem Server gespeicherte Cloud-Schlüssel verwenden das implementierte Format AES-256-GCM. Der Schutz des Serverschlüssels, Laufzeitzugriff und Sicherungen bleiben wichtig. Die CLI-Konfiguration für direkte Anbieteraufrufe und die Zugangsdatenablage der Desktop-App haben getrennte Grenzen. Prüfe die Ablage, die tatsächlich für die Anfrage verwendet wird, und entziehe bei Bedarf auch beim Anbieter den Zugriff. Eine gemeinsame Oberfläche hilft, Arbeit zu organisieren; sie gewährleistet keine identische Sicherheit oder Wirtschaftlichkeit über alle Zugangswege hinweg."
+        "body": "Braavolabs unterstützt konfigurierte Cloud-Zugangsdaten und kompatible, vom Kunden betriebene Endpunkte. Die nützliche Zusage ist eine ausdrückliche Wahl des Zugangswegs, nicht die Austauschbarkeit aller Modelle oder die Überlegenheit eines nicht gemessenen Modells.\n\n## Den gewählten Zugangsweg prüfen\n\nPrüfe das verfügbare Modell, die Werkzeugunterstützung, den Datenmodus und die Erreichbarkeit des Endpunkts. Ein Anbieterwechsel kann Ergebnisqualität, Latenz, Preis und unterstützte Parameter ändern. Wenn ein gewählter Zugang nicht verfügbar ist, prüfe den Fehler, statt anzunehmen, dass ein anderes Modell die Arbeit unbemerkt erledigt hat.\n\n## Abonnement und Inferenz trennen\n\nDas Abonnement Individual enthält keine Inferenz. Anbietergebühren fallen für das konfigurierte Konto an; lokale Modelle benötigen weiterhin Hardware und Betrieb. Vergleiche die gemeldete Nutzung mit der Anbieterabrechnung. Unbekannte Kosten sind nicht gleich null.\n\n## Die betreffende Zugangsdatenablage schützen\n\nAuf dem Server gespeicherte Cloud-Schlüssel verwenden das implementierte Format AES-256-GCM. Der Schutz des Serverschlüssels, Laufzeitzugriff und Sicherungen bleiben wichtig. Die CLI-Konfiguration für direkte Anbieteraufrufe und die Zugangsdatenablage der Desktop-App haben getrennte Grenzen. Prüfe die Ablage, die tatsächlich für die Anfrage verwendet wird, und entziehe bei Bedarf auch beim Anbieter den Zugriff. Eine gemeinsame Oberfläche hilft, Arbeit zu organisieren; sie gewährleistet keine identische Sicherheit oder Wirtschaftlichkeit über alle Zugangswege hinweg."
       },
       "pocket-steering": {
         "title": "Vom Telefon aus überwachen und entscheiden",
@@ -4034,11 +3920,11 @@
     "m5d4c651fc9a1": "Braavolabs kontaktieren",
     "m224950150646": "Kontaktwege für Support, Partnerschaften, Sicherheit und Datenschutzanfragen.",
     "m18c6bf133be5": "Kostenrechner — Braavolabs",
-    "md250d02e7765": "Statische Vorschau der geplanten Abonnementpreise für Individual und Team; Inferenz ist nicht enthalten.",
-    "m63664d2ded81": "Geplante Preisvorschau für Individual und Team; Abonnements sind derzeit nicht kaufbar.",
+    "md250d02e7765": "Abonnements werden in der iOS-App über den App Store verkauft. Individual 19,99 $/Monat (USA). Inferenz ist nicht enthalten.",
+    "m63664d2ded81": "Abonnements werden in der iOS-App über den App Store verkauft. Individual 19,99 $/Monat (USA). Inferenz ist nicht enthalten.",
     "m3ca87fbbac15": "Preisvorschau — Braavolabs",
-    "m4bd9b811878a": "Vorschau der geplanten Braavolabs-Abonnementpreise für Individual und Team. Ein Kauf ist derzeit nicht verfügbar und Inferenz ist nicht enthalten.",
-    "m81acc1f0380d": "Geplante Preise für Individual und Team. Ein Kauf ist derzeit nicht verfügbar und Inferenz ist nicht enthalten.",
+    "m4bd9b811878a": "Abonnements werden in der iOS-App über den App Store verkauft. Individual 19,99 $/Monat (USA). Inferenz ist nicht enthalten.",
+    "m81acc1f0380d": "Abonnements werden in der iOS-App über den App Store verkauft. Individual 19,99 $/Monat (USA). Inferenz ist nicht enthalten.",
     "ma9faa242317f": "Dokumentation — Braavolabs",
     "m365f82802c67": "Braavolabs-Dokumentation: erste Schritte, Einrichtung von BYOK und lokalen Zugangswegen, Steuerung während eines Laufs, Webhooks, externe Automatisierungsverbindungen, mobile App und FAQ.",
     "mee84ba24e941": "Braavolabs-Dokumentation",
@@ -4060,7 +3946,7 @@
     "m265910871d03": "So löschst du dein Braavolabs-Konto dauerhaft, welche Daten entfernt werden und wie du Unterstützung anforderst.",
     "m7221097dfb51": "Braavolabs-Kontolöschung",
     "md6e50ceecc93": "Preise — Braavolabs",
-    "m907e61f93ecc": "Geplante Preisvorschau: Individual 19,99 $/Monat und Team 39 $/aktivem Nutzer/Monat. Derzeit nicht kaufbar; Inferenz ist nicht enthalten.",
+    "m907e61f93ecc": "Abonnements werden in der iOS-App über den App Store verkauft. Individual 19,99 $/Monat (USA). Inferenz ist nicht enthalten.",
     "mae42d1776ea3": "Passwort zurücksetzen",
     "m81bf5e60c133": "Lege ein neues Passwort für dein Braavolabs-Konto fest.",
     "m8931468be759": "Sicherheit — Braavolabs",
