@@ -132,3 +132,55 @@ describe("remove tool still finds names stored by v0.2.8 (legacy, unregistered)"
     expect(edit("remove email tool", ["email_send", "web_search"]).updatedConfig.tools).toEqual(["web_search"]);
   });
 });
+
+// BRA-266 (v0.2.9 gerileme eki, D1 + D2 of #372)
+describe("BRA-266 D1: a tool the agent already holds is not 'added' again", () => {
+  const withMcp = new Set([...registered, "mcp_github_create-issue"]);
+  const editMcp = (instruction: string, tools: string[]) =>
+    applyNaturalLanguageEdit({ instruction, currentConfig: { ...base, tools }, registeredTools: withMcp });
+  it("the held name differs from the typed one only by case (connector names are case-sensitive): no change row, no fake 'Added'", () => {
+    const r = editMcp("add mcp_github_create-issue tool", ["web_search", "mcp_github_Create-Issue"]);
+    expect(r.changes).toEqual([]);
+    expect(r.updatedConfig.tools).toEqual(["web_search", "mcp_github_Create-Issue"]);
+    expect(r.summary).not.toMatch(/Added/);
+  });
+  it("a registered tool already held is still a no-op", () => {
+    expect(edit("add web search tool").changes).toEqual([]);
+  });
+});
+
+describe("BRA-266 D2: short sentences that are not tool requests, and several tools in one sentence", () => {
+  it("'add a call to action' is prose, not an unavailable tool", () => {
+    const r = edit("add a call to action");
+    expect(r.droppedTools).toEqual([]);
+    expect(r.summary).not.toMatch(/not an available tool/);
+  });
+  it("prose with function words stays unreported, while a phrase that says 'tool' is still reported", () => {
+    expect(edit("add a link to the footer").droppedTools).toEqual([]);
+    expect(edit("add call to action tool").droppedTools).toEqual(["call_to_action"]);
+  });
+  it("'add web search and email' adds BOTH registered tools (the second used to vanish silently)", () => {
+    const r = edit("add web search and email", []);
+    expect(r.updatedConfig.tools).toEqual(["web_search", "email_send"]);
+    expect(r.changes).toHaveLength(1);
+    expect(r.droppedTools).toEqual([]);
+  });
+  it("comma lists and a trailing 'tool' work, a tool already held is skipped", () => {
+    const r = edit("add linkedin, email and web search tool", ["web_search"]);
+    expect(r.updatedConfig.tools).toEqual(["web_search", "social_create_post", "email_send"]);
+  });
+  it("an unavailable first tool is reported while the available second one is still added", () => {
+    const r = edit("add sentiment analysis tool and email", []);
+    expect(r.updatedConfig.tools).toEqual(["email_send"]);
+    expect(r.droppedTools).toEqual(["sentiment_analysis"]);
+  });
+  it("the rest of the sentence that is ANOTHER instruction is not taken for a tool", () => {
+    const r = edit("add web search and use sonnet", []);
+    expect(r.updatedConfig.tools).toEqual(["web_search"]);
+    expect(r.droppedTools).toEqual([]);
+    expect(r.changes.map((c) => c.field).sort()).toEqual(["model", "tools"]);
+    const t = edit("add linkedin posting tool and make the tone more formal", []);
+    expect(t.updatedConfig.tools).toEqual(["social_create_post"]);
+    expect(t.droppedTools).toEqual([]);
+  });
+});

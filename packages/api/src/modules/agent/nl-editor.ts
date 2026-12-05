@@ -177,6 +177,12 @@ const NOT_A_TOOL_REQUEST = /^(?:more_)?(?:emojis?|hashtags?)$|^(?:to_)?(?:system
 
 type Rule = (instruction: string, config: AgentConfig, ctx: RuleContext) => ConfigChange | null;
 
+/** Ordinary sentence words: a short "add ..." phrase containing one of them is prose, not a tool name (BRA-266 D2). */
+const PROSE_WORDS: ReadonlySet<string> = new Set([
+  "to", "of", "for", "in", "on", "with", "by", "from", "at", "about", "into", "that", "your", "our", "my", "this", "these",
+  "those", "some", "any", "more", "an", "a", "the", "it", "its", "as",
+]);
+
 /** A phrase that can be a tool name (letters, digits, underscore) once its spaces became underscores. */
 const TOOL_NAME_LIKE = /^[a-z][a-z0-9_.-]{1,146}$/; // static names are [a-z0-9_]; connector names may carry . and -
 
@@ -346,32 +352,47 @@ const rules: Rule[] = [
 
   // ── Add tool ────────────────────────────────────────────
   (inst, config, ctx) => {
-    const match = inst.match(/\badd\s+(?:the\s+)?(?:a\s+)?(.+?)(?:\s+tool)?$/i);
+    const match = inst.match(/\badd\s+(?:the\s+)?(?:a\s+)?(.+?)(?:\s+tools?)?$/i);
     if (!match) return null;
 
-    // The tool phrase ends at a comma / semicolon / "and" / "then": the rest of the sentence is another instruction
-    // ("add linkedin posting tool and use sonnet") that its own rule handles.
-    const phrase = match[1].split(/\s*[,;]\s*|\s+(?:and|then)\s+/i)[0].trim();
-    const saidTool = /\s+tool$/i.test(phrase) || /\s+tool$/i.test(match[0]);
-    const requested = normalizePhrase(phrase.replace(/\s+tool$/i, ""));
-    // Check aliases
-    const alias = TOOL_ALIASES[requested];
-    const toolName = alias || requested.replace(/\s+/g, "_");
-
-    if (config.tools.includes(toolName)) return null;
-    // BRA-261: only a name the registry knows may be added. Anything else is dropped here and reported, never
-    // written into the preview (it would fail the whole apply with a 400).
-    if (!ctx.registeredTools.has(toolName)) {
-      // Reported as "not an available tool" only when it reads like a tool request: the word "tool" was said, or the
-      // phrase is short ("add sentiment analysis"). A long sentence that merely starts with "add" is not a tool request.
-      if (TOOL_NAME_LIKE.test(toolName) && (saidTool || requested.split(/\s+/).length <= 3)) ctx.dropped.push({ name: toolName });
-      return null;
-    }
+    // The tool phrases end at a comma / semicolon / "and" / "then": "add web search and email" names two tools; a later
+    // part that is ANOTHER instruction ("add linkedin posting tool and use sonnet") is not taken for a tool (below) and
+    // is handled by its own rule.
+    const parts = match[1].split(/\s*[,;]\s*|\s+(?:and|then)\s+/i).map((p) => p.trim()).filter(Boolean);
+    const saidTool = /\s+tools?$/i.test(parts[0] ?? "") || /\s+tools?$/i.test(match[0]);
+    const heldLower = new Set(config.tools.map((t) => t.toLowerCase()));
+    const toAdd: string[] = [];
+    parts.forEach((part, i) => {
+      const requested = normalizePhrase(part.replace(/^(?:also\s+)?(?:the\s+)?(?:a\s+)?/i, "").replace(/\s+tools?$/i, ""));
+      if (!requested) return;
+      // Check aliases
+      const alias = TOOL_ALIASES[requested];
+      const toolName = alias || requested.replace(/\s+/g, "_");
+      // BRA-266 D1: connector names are case-sensitive and the phrase was lower-cased: a tool the agent already holds
+      // (whatever its case) is not added a second time and produces no "Added" row.
+      if (heldLower.has(toolName) || toAdd.includes(toolName)) return;
+      // BRA-261: only a name the registry knows may be added. Anything else is dropped here and reported, never
+      // written into the preview (it would fail the whole apply with a 400).
+      if (ctx.registeredTools.has(toolName)) {
+        toAdd.push(toolName);
+        return;
+      }
+      // Reported as "not an available tool" only when it reads like a tool request. The first phrase: the word "tool" was said,
+      // or it is short and plain ("add sentiment analysis"); BRA-266 D2: a short phrase made of ordinary sentence words ("add a
+      // call to action") is prose, not a tool. A LATER part is reported only when the sentence said "tool" (otherwise it is
+      // most likely another instruction).
+      const words = requested.split(/\s+/);
+      const prose = words.some((w) => PROSE_WORDS.has(w));
+      // (the trailing "tool" of the sentence belongs to the LAST part only; the first part's own "tool" is `saidTool`)
+      const asked = i === 0 ? saidTool || (words.length <= 3 && !prose) : i === parts.length - 1 && /\s+tools?$/i.test(match[0]);
+      if (TOOL_NAME_LIKE.test(toolName) && asked) ctx.dropped.push({ name: toolName });
+    });
+    if (toAdd.length === 0) return null;
     return {
       field: "tools",
       oldValue: [...config.tools],
-      newValue: [...config.tools, toolName],
-      reason: `Added "${toolName}" to the tools list`,
+      newValue: [...config.tools, ...toAdd],
+      reason: toAdd.length === 1 ? `Added "${toAdd[0]}" to the tools list` : `Added ${toAdd.map((t) => `"${t}"`).join(", ")} to the tools list`,
     };
   },
 
