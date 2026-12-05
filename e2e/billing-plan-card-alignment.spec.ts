@@ -1,4 +1,6 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { UI } from "./ports";
 
 /**
@@ -36,6 +38,7 @@ async function stub(page: Page, state: "individual" | "none") {
     const json = (data: unknown) => route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(data) });
     if (path === "/billing/usage") return json({ plan, period, meters: [], live: { runs: 0, toolCalls: 0 } });
     if (path === "/billing/subscription") return json(subscription);
+    if (path === "/growth/referral") return json({ code: "BRAAVO-E2E", stats: { totalReferred: 0, converted: 0, rewardsApplied: 0 }, referrals: [] });
     if (path === "/auth/me") return json({ id: "u1", email: "e2e@example.invalid", name: "E2E", tenantId: "t1" });
     return json(req.method() === "GET" ? [] : {});
   });
@@ -81,8 +84,22 @@ test("no subscription: plan card + Subscribe-in-the-app box share the left colum
   if (!box) throw new Error("subscribe box missing");
   expect(box.y, "the subscribe box sits below the plan card").toBeGreaterThanOrEqual(b.planBottom - 1);
   expect(Math.abs(box.y + box.height - b.manageBottom), "left column and Manage subscription card end together").toBeLessThanOrEqual(1);
-  await testInfo.attach("billing-no-subscription-1280x900", { body: await page.screenshot(), contentType: "image/png" });
+  await shot(page, testInfo, "billing-abonesiz-1280");
 });
+
+/** Attach a screenshot to the report; with E2E_SHOT_DIR set it is also written there under a stable name (for the human review). */
+async function shot(page: Page, testInfo: import("@playwright/test").TestInfo, name: string) {
+  const body = await page.screenshot();
+  await testInfo.attach(name, { body, contentType: "image/png" });
+  const dir = process.env.E2E_SHOT_DIR;
+  if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.png`), body); }
+}
+
+/** The page itself must not scroll sideways (the document's scrolling element, not just the element under test). */
+async function expectNoSidewaysScroll(page: Page, label: string) {
+  const over = await page.evaluate(() => (document.scrollingElement?.scrollWidth ?? 0) - window.innerWidth);
+  expect(over, `${label}: page does not scroll sideways`).toBeLessThanOrEqual(0);
+}
 
 /** The element's text is whole (not clipped by itself or an ancestor), inside the viewport, and nothing is painted over its start. */
 async function expectFullyVisible(page: Page, testId: string, text: string) {
@@ -104,6 +121,7 @@ async function expectFullyVisible(page: Page, testId: string, text: string) {
   expect(r.right, `${testId} ends inside the viewport (right=${r.right}, width=${r.vw})`).toBeLessThanOrEqual(r.vw);
   expect(r.clipped, `${testId} is not clipped`).toBe(false);
   expect(r.covered, `${testId} start is not covered by another element`).toBe(false);
+  await expectNoSidewaysScroll(page, testId);
 }
 
 test.describe("phone 390x844", () => {
@@ -116,7 +134,7 @@ test.describe("phone 390x844", () => {
     const card = page.getByTestId("plan-summary-card");
     await expect(card).not.toContainText(/active/i);
     await expect(card).not.toContainText("MANUAL_REVIEW");
-    await testInfo.attach("billing-no-subscription-390x844", { body: await page.screenshot(), contentType: "image/png" });
+    await shot(page, testInfo, "billing-abonesiz-390");
   });
 
   test("subscriber: the plan card shows the plan name, ACTIVE and the price", async ({ page }, testInfo) => {
@@ -126,7 +144,7 @@ test.describe("phone 390x844", () => {
     const card = page.getByTestId("plan-summary-card");
     await expect(card).toContainText(/active/i);
     await expect(card).toContainText("$19.99");
-    await testInfo.attach("billing-subscriber-390x844", { body: await page.screenshot(), contentType: "image/png" });
+    await shot(page, testInfo, "billing-abonelik-390");
   });
 
   test("no subscription: the Settings plan badge reads 'No subscription' in full and the page does not scroll sideways", async ({ page }, testInfo) => {
@@ -134,6 +152,76 @@ test.describe("phone 390x844", () => {
     await page.goto(`${UI}/settings`);
     await expectFullyVisible(page, "settings-plan-badge", "No subscription");
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), "no horizontal overflow").toBeLessThanOrEqual(0);
-    await testInfo.attach("settings-no-subscription-390x844", { body: await page.screenshot(), contentType: "image/png" });
+    await shot(page, testInfo, "settings-profil-abonesiz-390");
   });
+});
+
+const SECTIONS = ["profile", "notifications", "billing", "ai_provider", "integrations", "governance", "api", "webhooks", "referral", "danger"] as const;
+
+test.describe("Settings on a phone (390x844)", () => {
+  test.use({ viewport: PHONE });
+
+  /** The nth button of the section menu (nine sections + the danger zone). */
+  const menuButton = (page: Page, n: number) => page.locator("nav button").nth(n);
+  const panelTop = (page: Page) => page.getByTestId("settings-panel").evaluate((el) => el.getBoundingClientRect().top);
+
+  test("R1: tapping a section brings its panel into view; the first load does not scroll by itself", async ({ page }) => {
+    await stub(page, "individual");
+    await page.goto(`${UI}/settings`);
+    await expect(page.getByTestId("settings-panel")).toBeVisible();
+    await settle(page);
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.scrollY), "no self-scroll on first load").toBe(0);
+    // the panel starts below the menu: out of the first screen
+    expect(await panelTop(page), "panel starts at the bottom edge, under the whole menu, before the tap").toBeGreaterThan(500);
+    await menuButton(page, SECTIONS.indexOf("webhooks")).click();
+    await expect.poll(() => panelTop(page), { message: "panel scrolled into the visible area", timeout: 5000 }).toBeLessThan(PHONE.height / 2);
+    expect(await panelTop(page)).toBeGreaterThanOrEqual(0);
+  });
+
+  test("R1: with reduced motion the jump is instant", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await stub(page, "individual");
+    await page.goto(`${UI}/settings`);
+    await expect(page.getByTestId("settings-panel")).toBeVisible();
+    await menuButton(page, SECTIONS.indexOf("referral")).click();
+    // no waiting for a smooth scroll: one frame after the tap the panel is already there
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    expect(await panelTop(page)).toBeLessThan(PHONE.height / 2);
+  });
+
+  test("R1: a ?tab= deep link does not scroll the page by itself", async ({ page }) => {
+    await stub(page, "individual");
+    await page.goto(`${UI}/settings?tab=webhooks`);
+    await expect(page.getByTestId("settings-panel")).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  });
+
+  test("R2: no section makes the page scroll sideways; one screenshot per section", async ({ page }, testInfo) => {
+    await stub(page, "individual");
+    await page.goto(`${UI}/settings`);
+    await expect(page.getByTestId("settings-panel")).toBeVisible();
+    await settle(page);
+    const overflowing: string[] = [];
+    for (const [n, id] of SECTIONS.entries()) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await menuButton(page, n).click();
+      await expect.poll(() => panelTop(page), { message: `${id}: panel in view`, timeout: 5000 }).toBeLessThan(PHONE.height - 150);
+      await page.waitForTimeout(300);
+      await settle(page);
+      const over = await page.evaluate(() => (document.scrollingElement?.scrollWidth ?? 0) - window.innerWidth);
+      if (over > 0) overflowing.push(`${id} (+${over}px)`);
+      await shot(page, testInfo, id === "profile" ? "settings-profil-390" : `settings-${id}-390`);
+    }
+    expect(overflowing, "sections whose content pushes the page wider than 390px").toEqual([]);
+  });
+});
+
+test("settings-profil-1280: the Settings profile at desktop width", async ({ page }, testInfo) => {
+  await stub(page, "individual");
+  await page.goto(`${UI}/settings`);
+  await expect(page.getByTestId("settings-panel")).toBeVisible();
+  await settle(page);
+  await shot(page, testInfo, "settings-profil-1280");
 });

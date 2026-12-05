@@ -169,6 +169,15 @@ function SettingsContent() {
   }, []);
 
   const [active, setActive] = useState("profile");
+  // BRA-273 (R1): on a phone the menu stacks above the panel, so a tap must bring the panel into view (instant when the reader
+  // prefers reduced motion). Only a tap does this: the first load and a ?tab= deep link never move the page by themselves.
+  const panelRef = useRef<HTMLDivElement>(null);
+  function selectSection(id: string) {
+    setActive(id);
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function" || !window.matchMedia("(max-width: 639px)").matches) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" }));
+  }
   useEffect(() => { if (typeof window === "undefined") return; const tab = settingsTabFromSearch(window.location.search, NAV_ITEMS.map((n) => n.id), ""); if (tab) setActive(tab); }, []);
   const [billingUsage, setBillingUsage] = useState<BillingUsage | null>(null);
   const [subscription, setSubscription] = useState<BillingSubscription | null>(null);
@@ -546,7 +555,7 @@ function SettingsContent() {
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}
-                onClick={() => setActive(item.id)}
+                onClick={() => selectSection(item.id)}
                 className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all text-left"
                 style={{
                   color: active === item.id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)",
@@ -560,7 +569,7 @@ function SettingsContent() {
             ))}
             {/* Danger zone */}
             <button
-              onClick={() => setActive("danger")}
+              onClick={() => selectSection("danger")}
               className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all text-left mt-2"
               style={{
                 color: active === "danger" ? "var(--color-error)" : "var(--color-on-surface-variant)",
@@ -572,7 +581,7 @@ function SettingsContent() {
           </nav>
 
           {/* Section panels */}
-          <div className="animate-fade-in">
+          <div ref={panelRef} className="animate-fade-in min-w-0 scroll-mt-20" data-testid="settings-panel">
 
             {/* ── Profile ── */}
             {active === "profile" && (
@@ -1223,9 +1232,9 @@ function SettingsContent() {
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-primary/4 border border-primary/15">
+                  <div className="p-4 rounded-xl bg-primary/4 border border-primary/15 min-w-0">
                     <p className="text-xs font-semibold mb-2 text-primary">{uiText("mef57c1e54f93")}</p>
-                    <code className="bv-mono block text-on-surface-variant">
+                    <code className="bv-mono block text-on-surface-variant break-all">
                       curl -X POST {typeof window !== "undefined" ? window.location.origin : ""}/api/v1/hooks/YOUR_COMPANY/test \
                     </code>
                     <code className="bv-mono block ml-4 text-on-surface-variant">
