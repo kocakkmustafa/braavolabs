@@ -12,6 +12,15 @@ export function approvalPauseText(approvalId: string | undefined): string {
   return `${PREFIX} (approval id ${approvalId})`;
 }
 
+/**
+ * Prisma filter for tool_calls rows that are NOT approval-pending requests. A paused request is recorded (durable history) but
+ * nothing was executed, so it must not count toward the per-minute execution rate limit: the approved re-call would otherwise hit
+ * the limit AFTER spending its single-use grant (#374 Codex executor.ts:584). NULL errors (every ordinary row) are kept.
+ */
+export const NOT_APPROVAL_PENDING_CALL: { OR: Array<{ error: null } | { NOT: { error: { startsWith: string } } }> } = {
+  OR: [{ error: null }, { NOT: { error: { startsWith: PREFIX } } }],
+};
+
 /** Matches the text above (anchored: a model cannot fake it mid-sentence). */
 export const APPROVAL_PAUSE_ERROR = /^Action paused — waiting for spend approval/;
 
