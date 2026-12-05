@@ -1,0 +1,133 @@
+name: Ops App Role Setup (production host)
+
+# BRA-174 step 1. Creates / hardens the restricted runtime role `aicos_app` as NOLOGIN in the production
+# PostgreSQL (packages/db/scripts/app-role-setup.sql, idempotent, ONE transaction) and reads the result back with
+# packages/db/scripts/app-role-verify.sql. It sets NO password and gives the role NO login: the API keeps
+# connecting as the owner, so nothing changes for users. The password and the switch are step 2, a separate
+# approval (scripts/app-role-cutover-remote.sh), never part of this workflow.
+#
+# Modes: `check` writes NOTHING (guard SELECTs in a read-only session, then the verify script: the "before"
+# reading). `apply` is the one write; it passes only when the after-reading equals
+# packages/db/scripts/app-role-verify.expected-nologin.txt line for line and the table count and the
+# row-level-security flags did not move. A failed setup rolls back (one transaction).
+# FIRST RUN: `check`; `apply` only after it came back PRECHECK-PASS.
+# RUN ONLY WITH Braavolabs Orchestration's approval FOR THE EXACT COMMIT, SEPARATELY for each mode: the dispatcher
+# types that commit's SHA into `approved_sha`; a run on any other commit stops before touching the server.
+#
+# How the SQL gets there: the three payload files are base64-encoded on the runner and sent on the SSH STDIN
+# together with scripts/app-role-setup-remote.sh (`bash -s`). Nothing is written to the server's disk; no
+# argument or environment variable carries data. The remote script feeds the SQL to `psql -f -` with
+# ON_ERROR_STOP and refuses a setup SQL that contains PASSWORD, a bare LOGIN or DROP (comments removed).
+# This workflow's log and job summary are PUBLIC: the remote script prints only fixed `key=value` lines (true |
+# false | n/a | absent | a number | a result word) and the output is filtered a second time on the runner (see
+# "Filter"; scripts/app-role-setup.test.mjs keeps that list equal to the keys the SQL and the script can write).
+# No role password, no data, no DSN, no path and no secret can appear.
+#
+# No other write, restart or deploy command exists in this file. Secrets are never printed (set +x; the SSH
+# key only lives in a 0600 temp file that is removed).
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Full 40-character commit SHA that Orchestration approved for this run
+        required: true
+        type: string
+      mode:
+        description: check = writes nothing, guard + verify only (use first); apply = create/harden the NOLOGIN role
+        required: true
+        default: check
+        type: choice
+        options:
+          - check
+          - apply
+
+concurrency:
+  group: ops-app-role-setup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: App role setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The commit that was dispatched, named explicitly (the next step also checks HEAD against approved_sha).
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup (SQL and script are piped over SSH; output filtered)
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          SETUP_MODE: ${{ inputs.mode }}
+          DEPLOY_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          DEPLOY_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          LIGHTSAIL_KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          # The approval names an exact commit. Anything else stops here, before any secret is used.
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SETUP_MODE" =~ ^(check|apply)$ ]]
+          [[ "$GITHUB_SHA" == "$APPROVED_SHA" ]] || { echo "approved_sha does not match this commit: NOT RUN"; exit 64; }
+          [[ "$(git rev-parse HEAD)" == "$APPROVED_SHA" ]] || { echo "checked-out commit is not the approved one: NOT RUN"; exit 64; }
+          identity_file="$RUNNER_TEMP/setup-identity"
+          known_hosts_file="$RUNNER_TEMP/setup-known-hosts"
+          payload_file="$RUNNER_TEMP/setup-payload.sh"
+          raw_out="$RUNNER_TEMP/setup-raw.txt"
+          setup_out="$RUNNER_TEMP/setup.txt"
+          trap 'rm -f -- "$identity_file" "$known_hosts_file" "$payload_file" "$raw_out" "$setup_out"' EXIT
+          trap 'exit 66' HUP INT TERM
+          printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
+          printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 0600 "$identity_file" "$known_hosts_file"
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
+          [[ "$DEPLOY_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]
+          ssh_args=(-p 22 -i "$identity_file" -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts_file"
+            -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            -o GlobalKnownHostsFile=/dev/null -o ForwardAgent=no -o ControlPath=none)
+          setup_sql=packages/db/scripts/app-role-setup.sql
+          verify_sql=packages/db/scripts/app-role-verify.sql
+          expected_txt=packages/db/scripts/app-role-verify.expected-nologin.txt
+          remote_sh=scripts/app-role-setup-remote.sh
+          for f in "$setup_sql" "$verify_sql" "$expected_txt" "$remote_sh"; do echo "sha256 $f: $(sha256sum "$f" | cut -d' ' -f1)"; done
+          # The payload is three base64 assignments (no shell metacharacter in base64) followed by the script, so the
+          # whole thing is one stdin stream for `bash -s`.
+          {
+            printf 'SETUP_SQL_B64=%s\n' "$(base64 -w0 "$setup_sql")"
+            printf 'VERIFY_SQL_B64=%s\n' "$(base64 -w0 "$verify_sql")"
+            printf 'EXPECTED_B64=%s\n' "$(base64 -w0 "$expected_txt")"
+            cat "$remote_sh"
+          } > "$payload_file"
+          # A non-zero remote exit (10 NOT RUN, 20 FAIL) is reported after the filter, not swallowed.
+          set +e
+          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 30 600 bash -s -- '"$SETUP_MODE" < "$payload_file" > "$raw_out" 2>/dev/null
+          remote_rc=$?
+          set -e
+          # Filter: only `key=value` lines whose key is on the fixed list below (the keys the SQL and the script can
+          # write: the script's own keys, plus the verify keys with a before_ / after_ prefix; a test keeps the list
+          # equal) and whose value is true, false, n/a, absent, a number or a plain lower/upper-case word.
+          grep -E '^(result|run_mode|not_run_reason|fail_reason|payload_ok|setup_sql_clean|verify_sql_read_only|docker_ok|container_running|guard_tables_not_owned|guard_session_is_runtime_role|guard_database_is_live|guard_session_superuser|guard_public_tables|expected_lines_total|before_expected_matched|after_expected_matched|before_verify_lines|after_verify_lines|setup_applied|verify_matches_expected|tables_total_unchanged|tables_rls_enabled_unchanged|tables_rls_forced_unchanged|(before|after)_(app_role_bypassrls|app_role_createdb|app_role_createrole|app_role_db_connect|app_role_db_create|app_role_default_acl_sequences|app_role_default_acl_tables|app_role_exists|app_role_guc_settings|app_role_inherit|app_role_ledger_access|app_role_login|app_role_memberships|app_role_owned_objects|app_role_replication|app_role_schema_create|app_role_schema_usage|app_role_sequences_missing|app_role_sequences_update|app_role_superuser|app_role_tables_extra_privs|app_role_tables_missing_dml|current_user_is_superuser|public_can_create_in_schema|tables_rls_enabled|tables_rls_forced|tables_total|tables_without_rls))=(true|false|n/a|absent|[0-9]{1,6}|[A-Z][A-Z-]{2,20}|[a-z][a-z-]{2,39})$' "$raw_out" > "$setup_out" || true
+          {
+            echo "### App role setup, mode $SETUP_MODE (remote exit $remote_rc)"
+            echo '```'
+            cat "$setup_out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$setup_out"
+          [[ "$remote_rc" == 0 ]] || { echo "remote exit code: $remote_rc"; exit 1; }
+          if [[ "$SETUP_MODE" == apply ]]; then
+            grep -Eqx 'result=PASS' "$setup_out"
+          else
+            grep -Eqx 'result=PRECHECK-PASS' "$setup_out"
+          fi
