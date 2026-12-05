@@ -152,6 +152,48 @@ password through `PGPASSWORD` or `~/.pgpass`, not the URL. A drill on **staging*
 copy of production-sized data (restore time, the grants step, an application smoke
 test) is not done and needs approval; its time boxes belong in section 2.
 
+## 5b. Host restore drill that was cut off: manual cleanup (BRA-007)
+
+`scripts/restore-drill-remote.sh` (workflow `ops-restore-drill`) restores into the throw-away database
+`aicos_restore_probe` inside the live PostgreSQL. Its EXIT trap drops that database on every normal failure,
+on TERM/INT/HUP and on the 25 minute limit. A SIGKILL (the outer `timeout -k 60` after the TERM, a cancelled run
+that kills the runner, an out-of-memory kill) skips the trap and the database stays; the next run then stops
+with `not run reason: temp-db-exists` and does NOT delete it. Everything the drill leaves behind:
+
+| Left behind | Where | Harm | Removed by |
+|---|---|---|---|
+| database `aicos_restore_probe` (restored copy, about the size of the live database) | `postgres_data` volume of the live cluster | disk, shared memory | step B below |
+| in-container `gunzip \| grep \| psql` pipeline of the cut-off restore | `aicos-backup` container, at most 1200 s (`timeout`) | none once the database is dropped (its session ends) | ends by itself |
+| `~/.aicos-restore-drill.lock` (empty file) | SSH user's home | none (`flock` is released with the process) | stays, never delete by hand |
+| `~/.aicos-restore-drill.tripped` (empty flag) | SSH user's home | none (a `full` run deletes it before it starts) | next `full` run |
+
+No dump copy and no other temporary file is written on the host (the dump is streamed). Needed only when the
+output of a `full` run lacks `temp db dropped: yes` (timeout, cancel, exit 124/137/255, no `result:` line), or
+`temp db dropped: no`, or a later run says `temp-db-exists`. Do not start before 30 minutes after the run began.
+
+Every command names the maintenance database `postgres` with `-d` and empties `PGDATABASE` (the backup container
+has `PGDATABASE=aicos_prod`, so a call without `-d` would hit production). The only write is the `DROP` of the
+constant name; `WITH (FORCE)` ends sessions of that one database only. None of the lines mentions `aicos_prod`
+(a test checks this and runs the lines against a real PostgreSQL). Run on the host as the deploy user.
+
+```bash cleanup-drill
+# A1 exists? 0 = nothing to clean, stop here
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'aicos_restore_probe'"
+# A2 sessions still connected to it? (> 0: the cut-off restore is still running, wait up to 20 minutes, repeat A1/A2)
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_stat_activity WHERE datname = 'aicos_restore_probe'"
+# A3 size in MB (compare with the live size in the run output; far off = stop and ask)
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT (pg_database_size('aicos_restore_probe') + 1048575) / 1048576"
+# B the only write: drop the throw-away database (same statement as drop_drill_db in the script)
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS aicos_restore_probe WITH (FORCE)"
+# C proof: must print 0. If not, do NOT retry blindly: report it
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'aicos_restore_probe'"
+```
+
+After B: wait for the in-container pipeline to end by itself (never kill it by hand; at most 20 minutes). Then
+read free disk (`df -Pm "$(sudo -n docker info -f '{{.DockerRootDir}}')"`; the drill's own floor is 1024 MB) and
+run a `check` run (`result: PRECHECK-PASS`) before any new `full` run. Never: `dropdb`, a `DROP` of any other
+name, `docker system prune`, deleting the lock file, a `psql` call without `-d`.
+
 ## 6. Open items
 
 - Grants after a restore (BRA-163): decided 2026-12-02 to keep `--no-owner --no-acl` and

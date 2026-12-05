@@ -317,3 +317,52 @@ test("real PG: a pre-existing database of the throw-away name stops the run (NOT
     sql("DROP DATABASE aicos_restore_probe");
   } finally { h.cleanup(); }
 });
+
+// BRA-007: the runbook's manual cleanup lines (docs/runbooks/backup-restore.md, fenced block `cleanup-drill`) are
+// the commands an operator runs after a cut-off `full` run. They are read from the runbook, checked statically
+// (never the live database name, always -d postgres, one write) and run unchanged (through the same sudo/docker
+// shims) against the real cluster, with a leftover throw-away database that still has a connected session.
+test("real PG: the runbook's manual cleanup lines drop a leftover throw-away database, end its session and leave aicos_prod untouched", SKIP, async () => {
+  const runbook = readFileSync(join(ROOT, "docs/runbooks/backup-restore.md"), "utf8");
+  const block = runbook.match(/```bash cleanup-drill\n([\s\S]*?)```/)?.[1];
+  assert.ok(block, "cleanup block found in the runbook");
+  const cmds = block.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#"));
+  assert.equal(cmds.length, 5, "A1 A2 A3 B C");
+  for (const c of cmds) {
+    assert.ok(!c.includes("aicos_prod"), "never names the live database: " + c);
+    assert.match(c, /^sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q (-At )?-d postgres /, "explicit -d postgres, PGDATABASE emptied: " + c);
+    assert.ok(!/\b(dropdb|createdb|prune|rm |pg_terminate_backend)\b/.test(c), "no other destructive tool: " + c);
+  }
+  const writesIn = cmds.filter((c) => /\b(DROP|CREATE|ALTER|DELETE|UPDATE|INSERT|TRUNCATE)\b/i.test(c));
+  assert.deepEqual(writesIn, [cmds[3]], "exactly one write line (B)");
+  assert.match(cmds[3], /-c "DROP DATABASE IF EXISTS aicos_restore_probe WITH \(FORCE\)"$/);
+
+  const liveState = () => sql(`SELECT (SELECT oid FROM pg_database WHERE datname='aicos_prod') || ':' || (SELECT count(*) FROM tenants) || ':' || (SELECT count(*) FROM users)
+    || ':' || (SELECT count(*) FROM runs) || ':' || (SELECT count(*) FROM approvals) || ':' || (SELECT md5(string_agg(id || name, ',' ORDER BY id)) FROM tenants)
+    || ':' || (SELECT count(*) FROM pg_database WHERE datname NOT IN ('postgres','template0','template1','aicos_prod','aicos_restore_probe'))`, "aicos_prod");
+  const before = liveState();
+  const h = harness();
+  let holder;
+  try {
+    sql("CREATE DATABASE aicos_restore_probe");
+    sql("CREATE TABLE leftover (id int); INSERT INTO leftover SELECT g FROM generate_series(1, 500) g;", "aicos_restore_probe");
+    // a still-connected session of the cut-off restore
+    holder = spawn(pg("psql"), [...baseArgs(), "-d", "aicos_restore_probe", "-c", "SELECT pg_sleep(60)"], { stdio: "ignore" });
+    for (let i = 0; i < 50 && sql("SELECT count(*) FROM pg_stat_activity WHERE datname = 'aicos_restore_probe'") === "0"; i++) await new Promise((r) => setTimeout(r, 100));
+    const run = (c) => spawnSync("/bin/bash", ["-c", c], { encoding: "utf8", env: h.env, timeout: 30000 });
+    const a1 = run(cmds[0]); assert.equal(a1.stdout.trim(), "1", a1.stderr);
+    const a2 = run(cmds[1]); assert.equal(a2.stdout.trim(), "1", "the connected session is visible: " + a2.stderr);
+    const a3 = run(cmds[2]); assert.match(a3.stdout.trim(), /^[0-9]+$/, a3.stderr);
+    const b = run(cmds[3]); assert.equal(b.status, 0, b.stderr);
+    const c = run(cmds[4]); assert.equal(c.stdout.trim(), "0", "proof line prints 0");
+    assert.equal(dbExists(), "0");
+    assert.equal(liveState(), before, "the live database (rows, oid, other databases) is unchanged");
+    // running it again on a clean cluster is harmless (A1 prints 0, B is IF EXISTS)
+    assert.equal(run(cmds[0]).stdout.trim(), "0");
+    assert.equal(run(cmds[3]).status, 0);
+  } finally {
+    if (holder) holder.kill();
+    h.cleanup();
+    spawnSync(pg("psql"), [...baseArgs(), "-d", "postgres", "-c", "DROP DATABASE IF EXISTS aicos_restore_probe WITH (FORCE)"], { encoding: "utf8" });
+  }
+});

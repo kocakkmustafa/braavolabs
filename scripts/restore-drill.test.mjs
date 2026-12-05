@@ -173,7 +173,9 @@ test("PASS path: everything holds, the throw-away database is created, filled an
   assert.match(r.stdout, /^result: PASS$/m);
   for (const l of ["restore ok: yes", "table count equal: yes", "rls table count equal: yes", "newest migration equal: yes",
     "dump older than live schema: no", "selected tables restored<=live: yes", "temp db dropped: yes", "hnsw index rebuilt: not-tested",
-    "watchdog tripped: no", "postgres container mem pct: 20"]) {
+    "watchdog tripped: no", "postgres container mem pct: 20",
+    "tenants rows restored: 10-99", "tenants rows live: 10-99", "users rows restored: 10-99", "users rows live: 10-99",
+    "runs rows restored: 10-99", "runs rows live: 10-99", "approvals rows restored: 10-99", "approvals rows live: 10-99"]) {
     assert.ok(r.stdout.split("\n").includes(l), "missing line: " + l);
   }
   assertPublicShape(r);
@@ -334,6 +336,26 @@ test("the workflow: manual only, main only, production environment, one run at a
   assert.doesNotMatch(workflow, /docker (compose|restart|stop|rm)|\bdeploy\b.*run:/);
   // the approval check comes before any secret is written to disk
   assert.ok(workflow.indexOf("GITHUB_SHA") < workflow.indexOf("LIGHTSAIL_SSH_KEY\" >"), "SHA check first");
+});
+
+test("row counts of the four selected tables are printed as buckets, never as exact numbers", () => {
+  const cases = [
+    [{ FX_SEL_DRILL: "7", FX_SEL_LIVE: "1500" }, "1-9", "1000-9999", 0],
+    [{ FX_SEL_DRILL: "999", FX_SEL_LIVE: "1000" }, "100-999", "1000-9999", 0],
+    [{ FX_SEL_DRILL: "10000", FX_SEL_LIVE: "123456" }, "10000-up", "10000-up", 0],
+    [{ FX_SEL_DRILL: "0", FX_SEL_LIVE: "5" }, "zero", "1-9", 20], // an empty restored table is a FAIL, and visible
+    [{ FX_SEL_DRILL: "x", FX_SEL_LIVE: "5" }, "unreadable", "unreadable", 20],
+  ];
+  for (const [o, restored, live, status] of cases) {
+    const r = drill(o);
+    assert.equal(r.status, status, JSON.stringify(o) + "\n" + r.stdout);
+    for (const t of ["tenants", "users", "runs", "approvals"]) {
+      assert.ok(r.stdout.split("\n").includes(t + " rows restored: " + restored), t + " restored bucket " + restored + "\n" + r.stdout);
+      assert.ok(r.stdout.split("\n").includes(t + " rows live: " + live), t + " live bucket " + live + "\n" + r.stdout);
+    }
+    for (const exact of ["1500", "123456"]) assert.ok(!r.stdout.includes(": " + exact), "no exact count in the public output");
+    assertPublicShape(r);
+  }
 });
 
 test("every line the script can print matches the workflow's public filter (nothing is dropped by accident)", () => {
