@@ -257,6 +257,8 @@ const envShape = z.object({
   // operator decisions. BATCH = most rows re-verified per tick; INTERVAL_MIN = minutes between ticks.
   IAP_REVERIFY_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   IAP_REVERIFY_DRY_RUN: z.string().optional().default("true").transform((v) => v !== "false"),
+  // With DRY_RUN=true: SHADOW=true asks Apple and logs bucketed would-close/would-update counts (no write); false = counts only.
+  IAP_REVERIFY_SHADOW: z.string().optional().default("false").transform((v) => v === "true"),
   IAP_REVERIFY_BATCH: z.coerce.number().int().min(1).max(200).default(50),
   IAP_REVERIFY_INTERVAL_MIN: z.coerce.number().int().min(5).max(1440).default(60),
   // RevenueCat (optional unified path covering both stores):

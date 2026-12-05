@@ -7,8 +7,13 @@
  *  - a right is closed ONLY on an explicit Apple "expired" (with Apple's own expiry already passed) or "revoked";
  *    every uncertain answer (error, 404, 5xx, timeout, paused, contradictory data, wrong id) closes nothing;
  *  - sandbox rows are closing-only: a grant/extension answer for them writes nothing;
+ *  - the Apple answer must be SIGNED and carry our bundle id and the row's environment, else nothing is applied;
+ *  - provider errors are classified: 404 / 400 are permanent per row (own buckets, never cut the tick), only transient ones back off;
+ *  - claims are per category and per mode (shadow never uses up a write claim); a failing claim store aborts the tick;
  *  - flag OFF (default) = byte-for-byte nothing: no timer, no query, no Apple call;
- *  - dry-run: counts only (no Apple call, no write, no claim);
+ *  - count mode (DRY_RUN=true, SHADOW=false): counts only (no Apple call, no write, no claim);
+ *  - shadow mode (DRY_RUN=true, SHADOW=true): asks Apple, decides, logs bucketed would_* counts, writes nothing;
+ *  - the sweeper never writes `latestReceipt` (md.36);
  *  - output/log carries ONLY buckets (0 | 1-4 | 5-19 | 20-99 | 100+), never an exact count, tenant or id.
  * NOT covered here: real SQL candidate selection, the ledger, row-level security (the .db test).
  */
@@ -16,12 +21,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const prismaMock = vi.hoisted(() => ({
   mobileSubscription: { findMany: vi.fn(), count: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
+  entitlementEvent: { findFirst: vi.fn() },
   activityLog: { create: vi.fn() },
 }));
 const logMock = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 const envMock = vi.hoisted(() => ({
   IAP_REVERIFY_ENABLED: false,
   IAP_REVERIFY_DRY_RUN: true,
+  IAP_REVERIFY_SHADOW: false,
   IAP_REVERIFY_BATCH: 50,
   IAP_REVERIFY_INTERVAL_MIN: 60,
   APPLE_ISSUER_ID: "test-placeholder",
@@ -29,7 +36,7 @@ const envMock = vi.hoisted(() => ({
   APPLE_PRIVATE_KEY: "test-placeholder",
   APPLE_BUNDLE_ID: "test-placeholder",
 }));
-const ledgerMock = vi.hoisted(() => ({ recordEntitlementEvent: vi.fn() }));
+const ledgerMock = vi.hoisted(() => ({ recordEntitlementEvent: vi.fn(), reprojectEntitlement: vi.fn() }));
 const verifyMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../../lib/db", () => ({ prisma: prismaMock }));
@@ -72,10 +79,33 @@ const apple = (over: Record<string, unknown> = {}) => ({
   expiresAt: new Date(NOW + 30 * 24 * H),
   autoRenew: true,
   storeEnvironment: "production" as "production" | "sandbox" | undefined,
+  bundleId: "test-placeholder" as string | undefined,
   ...over,
 });
 const decide = (r: ReturnType<typeof row>, v: ReturnType<typeof apple>, sale = "new-sale" as const) =>
   decideReverify({ row: r, verified: v, now: NOW, catalogSale: sale });
+
+describe("decideReverify — signed answer must carry our bundle id and the row's environment", () => {
+  const withBundle = (r: ReturnType<typeof row>, v: ReturnType<typeof apple>) =>
+    decideReverify({ row: r, verified: v, now: NOW, catalogSale: "new-sale", expectedBundleId: "test-placeholder" });
+  it("a revoked answer for a foreign bundle id is held, never closes", () => {
+    expect(withBundle(row(), apple({ status: "revoked", bundleId: "other.app" })).action).toBe("hold");
+  });
+  it("an answer without a bundle id (unproven) is held, even when it says revoked", () => {
+    expect(withBundle(row(), apple({ status: "revoked", bundleId: undefined })).action).toBe("hold");
+  });
+  it("the matching bundle id lets the same answer close", () => {
+    expect(withBundle(row(), apple({ status: "revoked" })).action).toBe("close");
+  });
+  it("a production row answered by sandbox (or the reverse) is held, never closes", () => {
+    expect(withBundle(row({ storeEnvironment: "production" }), apple({ status: "revoked", storeEnvironment: "sandbox" })).action).toBe("hold");
+    expect(withBundle(row({ storeEnvironment: "sandbox" }), apple({ status: "revoked", storeEnvironment: "production" })).action).toBe("hold");
+  });
+  it("billing retry reads as expired in verifyAppleReceipt: with Apple's end passed the right drops (md.36)", () => {
+    const end = new Date(NOW - 2 * H);
+    expect(withBundle(row({ expiresAt: end }), apple({ status: "expired", expiresAt: end })).action).toBe("close");
+  });
+});
 
 describe("bucketLabel", () => {
   it("maps every count to one of the five buckets, edges included", () => {
@@ -159,7 +189,7 @@ describe("decideReverify — unchanged state is a noop", () => {
 
 describe("flag OFF (default) = nothing at all", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     envMock.IAP_REVERIFY_ENABLED = false;
     envMock.IAP_REVERIFY_DRY_RUN = true;
   });
@@ -183,11 +213,12 @@ describe("flag OFF (default) = nothing at all", () => {
   });
 });
 
-describe("dry-run: counts only, nothing else", () => {
+describe("count mode (DRY_RUN=true, SHADOW=false): counts only, nothing else", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     envMock.IAP_REVERIFY_ENABLED = true;
     envMock.IAP_REVERIFY_DRY_RUN = true;
+    envMock.IAP_REVERIFY_SHADOW = false;
   });
 
   it("no Apple call, no write, no claim; the log carries buckets only", async () => {
@@ -196,6 +227,7 @@ describe("dry-run: counts only, nothing else", () => {
     const claim = vi.fn();
     const r = await sweepIapReverify({ now: NOW, verify: verifyMock, claim });
     expect(r.dryRun).toBe(true);
+    expect(r.mode).toBe("count");
     expect(verifyMock).not.toHaveBeenCalled();
     expect(claim).not.toHaveBeenCalled();
     expect(prismaMock.mobileSubscription.updateMany).not.toHaveBeenCalled();
@@ -208,11 +240,68 @@ describe("dry-run: counts only, nothing else", () => {
   });
 });
 
+describe("shadow mode (DRY_RUN=true, SHADOW=true): asks Apple, decides, writes nothing", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    envMock.IAP_REVERIFY_ENABLED = true;
+    envMock.IAP_REVERIFY_DRY_RUN = true;
+    envMock.IAP_REVERIFY_SHADOW = true;
+    prismaMock.mobileSubscription.findMany.mockImplementation(async () => []);
+  });
+  const runShadow = (rows: unknown[], extra: Record<string, unknown> = {}) => {
+    prismaMock.mobileSubscription.findMany.mockResolvedValueOnce(rows);
+    return sweepIapReverify({ now: NOW, verify: verifyMock, claim: async () => true, pause: async () => undefined, ...extra });
+  };
+
+  it("counts would-close and would-update from real Apple answers, with no database write of any kind", async () => {
+    verifyMock
+      .mockResolvedValueOnce(apple({ status: "revoked" }))
+      .mockResolvedValueOnce(apple({ originalTransactionId: "otx-2", expiresAt: new Date(NOW + 31 * 24 * H) }));
+    const r = await runShadow([row({ id: "a", expiresAt: new Date(NOW - 2 * H) }), row({ id: "b", originalTransactionId: "otx-2" })]);
+    expect(r.mode).toBe("shadow");
+    expect(verifyMock).toHaveBeenCalledTimes(2);
+    expect(r.closed).toBe(1);
+    expect(r.updated).toBe(1);
+    expect(prismaMock.mobileSubscription.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.mobileSubscription.findFirst).not.toHaveBeenCalled();
+    expect(prismaMock.entitlementEvent.findFirst).not.toHaveBeenCalled();
+    expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
+    expect(ledgerMock.reprojectEntitlement).not.toHaveBeenCalled();
+    expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  it("the log says would_closed / would_updated (never 'closed'), buckets only", async () => {
+    verifyMock.mockResolvedValue(apple({ status: "revoked" }));
+    await runShadow(Array.from({ length: 6 }, (_, i) => row({ id: `secret-sub-${i}`, tenantId: `secret-tenant-${i}`, expiresAt: new Date(NOW - 2 * H) })));
+    const logged = JSON.stringify(logMock.info.mock.calls);
+    expect(logged).toContain("would_closed");
+    expect(logged).not.toMatch(/"closed"/);
+    expect(logged).not.toContain("secret-");
+    expect(logged).toContain("5-19");
+  });
+
+  it("uses its own claim namespace, so a shadow run never blocks the later write run", async () => {
+    const keys: string[] = [];
+    verifyMock.mockResolvedValue(apple({ status: "revoked" }));
+    await runShadow([row({ id: "a", expiresAt: new Date(NOW - 2 * H) })], { claim: async (k: string) => (keys.push(k), true) });
+    expect(keys).toEqual(["shadow:a_lapsed_recent:a"]);
+  });
+
+  it("an unconfigured Apple Server API does nothing in shadow either", async () => {
+    const r = await runShadow([row()], { configured: false });
+    expect(r.unconfigured).toBe(true);
+    expect(verifyMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("write mode", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     envMock.IAP_REVERIFY_ENABLED = true;
     envMock.IAP_REVERIFY_DRY_RUN = false;
+    envMock.IAP_REVERIFY_SHADOW = false;
+    prismaMock.entitlementEvent.findFirst.mockResolvedValue(null);
+    ledgerMock.reprojectEntitlement.mockResolvedValue(undefined);
     ledgerMock.recordEntitlementEvent.mockResolvedValue("INDIVIDUAL");
     prismaMock.mobileSubscription.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.mobileSubscription.findFirst.mockImplementation(async () => row());
@@ -225,18 +314,124 @@ describe("write mode", () => {
   const run = (extra: Record<string, unknown> = {}) =>
     sweepIapReverify({ now: NOW, verify: verifyMock, claim: async () => true, pause: async () => undefined, ...extra });
 
-  it("any provider error closes nothing and writes nothing (error, 404, 5xx all alike)", async () => {
-    for (const status of [404, 502, 503, 400]) {
+  it("any provider error closes nothing and writes nothing; each class lands in its own bucket", async () => {
+    const cases: Array<[number | undefined, "providerErrors" | "notFound" | "productMismatch"]> = [
+      [404, "notFound"],
+      [400, "productMismatch"],
+      [502, "providerErrors"],
+      [503, "providerErrors"],
+      [undefined, "providerErrors"], // network / timeout carry no status
+    ];
+    for (const [status, bucket] of cases) {
       vi.clearAllMocks();
       ledgerMock.recordEntitlementEvent.mockResolvedValue("INDIVIDUAL");
       only(0, [row({ expiresAt: new Date(NOW - 2 * H) })]);
-      verifyMock.mockRejectedValueOnce(Object.assign(new Error(`apple ${status}`), { statusCode: status }));
+      verifyMock.mockRejectedValueOnce(Object.assign(new Error(`apple ${status}`), status ? { statusCode: status } : {}));
       const r = await run();
       expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
       expect(prismaMock.mobileSubscription.updateMany).not.toHaveBeenCalled();
-      expect(r.providerErrors).toBe(1);
+      expect(r[bucket]).toBe(1);
       expect(r.closed).toBe(0);
+      expect(r.processed).toBe(1);
     }
+  });
+
+  it("O2: permanent per-row errors (404, 400) never trip the back-off: a later renewed row is still processed", async () => {
+    only(0, [row({ id: "a" }), row({ id: "b" }), row({ id: "c" }), row({ id: "d", originalTransactionId: "otx-d" })]);
+    verifyMock
+      .mockRejectedValueOnce(Object.assign(new Error("404"), { statusCode: 404 }))
+      .mockRejectedValueOnce(Object.assign(new Error("400"), { statusCode: 400 }))
+      .mockRejectedValueOnce(Object.assign(new Error("404"), { statusCode: 404 }))
+      .mockImplementationOnce(async () => apple({ originalTransactionId: "otx-d", expiresAt: new Date(NOW + 31 * 24 * H) }));
+    prismaMock.mobileSubscription.findFirst.mockImplementation(async () => row({ id: "d", originalTransactionId: "otx-d" }));
+    const r = await run();
+    expect(verifyMock).toHaveBeenCalledTimes(4);
+    expect(r.aborted).toBe(false);
+    expect(r.notFound).toBe(2);
+    expect(r.productMismatch).toBe(1);
+    expect(r.updated).toBe(1);
+  });
+
+  it("a success between transient failures resets the back-off counter", async () => {
+    only(0, Array.from({ length: 5 }, (_, i) => row({ id: `r${i}`, originalTransactionId: `otx-${i}` })));
+    const boom = () => Promise.reject(Object.assign(new Error("5xx"), { statusCode: 503 }));
+    verifyMock
+      .mockImplementationOnce(boom)
+      .mockImplementationOnce(boom)
+      .mockImplementationOnce(async (id: string) => apple({ originalTransactionId: id, expiresAt: new Date(NOW + 31 * 24 * H) }))
+      .mockImplementationOnce(boom)
+      .mockImplementationOnce(boom);
+    prismaMock.mobileSubscription.findFirst.mockImplementation(async () => row({ id: "r2", originalTransactionId: "otx-2" }));
+    const r = await run();
+    expect(r.aborted).toBe(false);
+    expect(r.providerErrors).toBe(4);
+  });
+
+  it("the Apple read is asked with an explicit timeout and signature verification", async () => {
+    only(0, [row()]);
+    verifyMock.mockResolvedValueOnce(apple({ expiresAt: new Date(NOW + 31 * 24 * H) }));
+    await run();
+    expect(verifyMock).toHaveBeenCalledWith("otx-1", "com.braavolabs.individual.monthly", { timeoutMs: 10_000, verifySignature: true });
+  });
+
+  it("a revoked answer from a foreign bundle id writes nothing (held)", async () => {
+    only(0, [row({ expiresAt: new Date(NOW - 2 * H) })]);
+    verifyMock.mockResolvedValueOnce(apple({ status: "revoked", bundleId: "other.app" }));
+    const r = await run();
+    expect(r.held).toBe(1);
+    expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
+    expect(prismaMock.mobileSubscription.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("the row mirror never writes latestReceipt (it stays as it is, NULL by design)", async () => {
+    only(0, [row({ expiresAt: new Date(NOW - 2 * H) })]);
+    prismaMock.mobileSubscription.findFirst.mockResolvedValueOnce(row({ expiresAt: new Date(NOW - 2 * H) }));
+    verifyMock.mockResolvedValueOnce(apple({ status: "revoked" }));
+    await run();
+    const calls = prismaMock.mobileSubscription.updateMany.mock.calls as Array<[{ data: Record<string, unknown>; where: Record<string, unknown> }]>;
+    expect(calls).toHaveLength(1);
+    expect(Object.keys(calls[0][0].data)).not.toContain("latestReceipt");
+    // compare-and-set on the state that was listed
+    expect(calls[0][0].where).toMatchObject({ id: "sub-1", tenantId: "tenant-1", status: "active" });
+    expect(calls[0][0].where).toHaveProperty("expiresAt");
+  });
+
+  it("an event that already exists is not recorded again (no ledger duplicate log with the tenant): only a reprojection", async () => {
+    only(0, [row({ expiresAt: new Date(NOW - 2 * H) })]);
+    prismaMock.mobileSubscription.findFirst.mockResolvedValueOnce(row({ expiresAt: new Date(NOW - 2 * H) }));
+    prismaMock.entitlementEvent.findFirst.mockResolvedValueOnce({ id: "evt-1" });
+    verifyMock.mockResolvedValueOnce(apple({ status: "revoked" }));
+    const r = await run();
+    expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
+    expect(ledgerMock.reprojectEntitlement).toHaveBeenCalledWith("tenant-1");
+    expect(r.closed).toBe(1);
+  });
+
+  it("O1: claim keys are per category (never the bare row id) and use the category's cadence", async () => {
+    // a_lapsed_recent (daily? no: hourly) and c_stale (daily) for the SAME row id must not share a key
+    const keys: Array<[string, number]> = [];
+    prismaMock.mobileSubscription.findMany.mockImplementation(async () => []);
+    prismaMock.mobileSubscription.findMany
+      .mockResolvedValueOnce([row({ id: "same" })])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([row({ id: "same" })]);
+    verifyMock.mockImplementation(async () => apple({ expiresAt: new Date(NOW + 31 * 24 * H) }));
+    await run({ claim: async (k: string, ttl: number) => (keys.push([k, ttl]), true) });
+    expect(keys).toHaveLength(2);
+    expect(keys[0][0]).not.toBe(keys[1][0]);
+    expect(keys[0][0]).toBe("a_lapsed_recent:same");
+    expect(keys[1][0]).toBe("c_stale:same");
+    expect(keys[0][1]).toBeLessThan(keys[1][1]); // hourly vs daily
+  });
+
+  it("a failing claim store aborts the tick before any Apple call and logs no message", async () => {
+    only(0, [row()]);
+    const r = await run({ claim: async () => { throw new Error("redis secret-host-1 refused"); } });
+    expect(r.aborted).toBe(true);
+    expect(r.errors).toBe(1);
+    expect(verifyMock).not.toHaveBeenCalled();
+    expect(JSON.stringify(logMock.error.mock.calls)).not.toContain("secret-host-1");
   });
 
   it("an unconfigured Apple Server API stops the whole tick before any query", async () => {

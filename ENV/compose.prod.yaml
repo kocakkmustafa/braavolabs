@@ -178,6 +178,7 @@ services:
       # in dry-run (counts only) until DRY_RUN is explicitly set to false.
       IAP_REVERIFY_ENABLED: ${IAP_REVERIFY_ENABLED:-false}
       IAP_REVERIFY_DRY_RUN: ${IAP_REVERIFY_DRY_RUN:-true}
+      IAP_REVERIFY_SHADOW: ${IAP_REVERIFY_SHADOW:-false}
       IAP_REVERIFY_BATCH: ${IAP_REVERIFY_BATCH:-50}
       IAP_REVERIFY_INTERVAL_MIN: ${IAP_REVERIFY_INTERVAL_MIN:-60}
       # Google purchase lineage evidence (linkedPurchaseToken ownership and

@@ -13,7 +13,13 @@
  *   7. a stale "revoked" read can never outrank a fresher renewal in the ledger (event stamped BEFORE the Apple read)
  *   8. a second sweep over an unchanged answer writes no second event (deterministic event id)
  *   9. tenant isolation: closing tenant A's row never touches tenant B's row or plan
- *  10. dry-run counts only; flag off does nothing
+ *  10. count mode (dry-run) counts only; flag off does nothing
+ *  11. an answer is applied only when it is signed-for-us: foreign / missing bundle id, other transaction id and a
+ *      production row answered by sandbox change nothing, whatever they say
+ *  12. 404 / 400 are permanent per row (own buckets): three of them in a row never cut the tick, a later renewed row is still processed
+ *  13. candidate window edges (2 h before the end, 24 h after) land in the right category
+ *  14. shadow mode asks Apple and writes nothing (no row, no event, no audit row)
+ *  15. the sweeper never writes latestReceipt; the Apple read carries the 10 s timeout and signature verification
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@prisma/client";
@@ -26,6 +32,7 @@ const d = hasTestDb ? describe : describe.skip;
 const H = 3_600_000;
 const DAY = 24 * H;
 const PRODUCT = "com.braavolabs.individual.monthly";
+const BUNDLE = "test-bundle-id";
 
 d("Apple re-verification sweeper (real Postgres)", () => {
   let db: PrismaClient;
@@ -40,25 +47,31 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     expiresAt: Date;
     autoRenew?: boolean;
     storeEnvironment?: "production" | "sandbox";
+    /** default = our bundle id; null = the answer carries none (unproven) */
+    bundleId?: string | null;
+    originalTransactionId?: string;
   };
 
   /** Fake Apple: id → answer (function = computed at call time) or an Error to throw. */
   let answers: Map<string, Answer | Error | (() => Promise<Answer>)>;
   let asked: string[];
-  const verify = async (otx: string) => {
+  let askedWith: unknown[];
+  const verify = async (otx: string, _product: string, options: unknown) => {
     asked.push(otx);
+    askedWith.push(options);
     const a = answers.get(otx);
     // a row of another test in a shared database: an answer that is always held (never an error, never a write)
     if (!a) return { originalTransactionId: otx, status: "paused" as const, startedAt: new Date(), expiresAt: new Date(), autoRenew: false };
     if (a instanceof Error) throw a;
     const r = typeof a === "function" ? await a() : a;
     return {
-      originalTransactionId: otx,
+      originalTransactionId: r.originalTransactionId ?? otx,
       status: r.status,
       startedAt: new Date(Date.now() - 60 * DAY),
       expiresAt: r.expiresAt,
       autoRenew: r.autoRenew ?? true,
       ...(r.storeEnvironment ? { storeEnvironment: r.storeEnvironment } : {}),
+      ...(r.bundleId === null ? {} : { bundleId: r.bundleId ?? BUNDLE }),
     };
   };
   const run = (extra: Record<string, unknown> = {}) =>
@@ -67,6 +80,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
         enabled: true,
         dryRun: false,
         configured: true,
+        bundleId: BUNDLE,
         verify,
         claim: async () => true,
         pause: async () => undefined,
@@ -147,6 +161,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
   const reset = async () => {
     answers = new Map();
     asked = [];
+    askedWith = [];
     await db.mobileSubscription.updateMany({ where: { tenantId: { in: tenants } }, data: { status: "expired" } });
   };
 
@@ -162,8 +177,13 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     const row = await rowOf(s.rowId);
     expect(row.status).toBe("active");
     expect(row.expiresAt.getTime()).toBe(newEnd.getTime());
+    expect(row.latestReceipt).toBeNull(); // the sweeper never writes it
     expect(await planOf(s.tenantId)).toBe("INDIVIDUAL");
     expect((await eventTypes(s.tenantId)).map((e) => e.type)).not.toContain("revoke");
+    // the ledger projection now carries the renewed end (not just the row mirror)
+    const projection = await tenantContext.runWithTenant(s.tenantId, () => ledger.getEntitlementProjection(s.tenantId));
+    expect(projection.effectiveTier).toBe("INDIVIDUAL");
+    expect(projection.expiresAt?.getTime()).toBe(newEnd.getTime());
   });
 
   it("a lapsed-but-open row closes on an explicit Apple 'expired': row closed, revoke event, plan drops (MANUAL_REVIEW = no entitlement)", async () => {
@@ -198,6 +218,11 @@ d("Apple re-verification sweeper (real Postgres)", () => {
       ["fivexx", Object.assign(new Error("apple 502"), { statusCode: 502 })],
       ["paused", { status: "paused", expiresAt: new Date(Date.now() - 2 * H) }],
       ["futureexpired", { status: "expired", expiresAt: new Date(Date.now() + 5 * H) }],
+      // signed-for-us checks: each of these says "revoked" and still changes nothing
+      ["foreignbundle", { status: "revoked", expiresAt: new Date(Date.now() - 2 * H), bundleId: "other.app" }],
+      ["nobundle", { status: "revoked", expiresAt: new Date(Date.now() - 2 * H), bundleId: null }],
+      ["wrongid", { status: "revoked", expiresAt: new Date(Date.now() - 2 * H), originalTransactionId: "otx-OTHER" }],
+      ["sandboxanswer", { status: "revoked", expiresAt: new Date(Date.now() - 2 * H), storeEnvironment: "sandbox" }],
     ];
     for (const [label, answer] of cases) {
       const s = await seedSub(`unc-${label}`, { endsInMs: -2 * H });
@@ -206,6 +231,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
       await run({ tenantId: s.tenantId });
       const row = await rowOf(s.rowId);
       expect(row.status, label).toBe("active");
+      expect(row.latestReceipt, label).toBeNull();
       expect(row.expiresAt.getTime(), label).toBe(s.expiresAt.getTime());
       expect(await planOf(s.tenantId), label).toBe("INDIVIDUAL");
       expect((await eventTypes(s.tenantId)).length, label).toBe(before);
@@ -322,11 +348,11 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     expect((await eventTypes(b.tenantId)).length).toBe(1);
   });
 
-  it("dry-run counts only (no Apple call, no write); flag off does nothing", async () => {
+  it("count mode (dry-run) counts only (no Apple call, no write); flag off does nothing", async () => {
     await reset();
     const s = await seedSub("dry", { endsInMs: -2 * H });
     answers.set(s.otx, { status: "revoked", expiresAt: new Date(Date.now() - 2 * H) });
-    const dry = await run({ dryRun: true });
+    const dry = await run({ dryRun: true, shadow: false });
     expect(dry.candidates.a_lapsed_recent).toBeGreaterThanOrEqual(1);
     expect(asked).toEqual([]);
     expect((await rowOf(s.rowId)).status).toBe("active");
@@ -334,5 +360,70 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     expect(off.enabled).toBe(false);
     expect(asked).toEqual([]);
     expect(await planOf(s.tenantId)).toBe("INDIVIDUAL");
+  });
+
+  it("404 and 400 are permanent per row: three in a row never cut the tick, a later renewed row is still processed", async () => {
+    await reset();
+    const a = await seedSub("perm-a", { endsInMs: -1 * H });
+    const b = await seedSub("perm-b", { endsInMs: -2 * H });
+    const c = await seedSub("perm-c", { endsInMs: -3 * H });
+    const d4 = await seedSub("perm-d", { endsInMs: -4 * H }); // listed last (newest lapse first)
+    answers.set(a.otx, Object.assign(new Error("apple 404"), { statusCode: 404 }));
+    answers.set(b.otx, Object.assign(new Error("apple 400"), { statusCode: 400 }));
+    answers.set(c.otx, Object.assign(new Error("apple 404"), { statusCode: 404 }));
+    const newEnd = new Date(Date.now() + 31 * DAY);
+    answers.set(d4.otx, { status: "active", expiresAt: newEnd });
+    const r = await run({ batch: 200 });
+    expect(r.aborted).toBe(false);
+    expect(r.notFound).toBeGreaterThanOrEqual(2);
+    expect(r.productMismatch).toBeGreaterThanOrEqual(1);
+    expect(r.providerErrors).toBe(0);
+    expect(asked).toContain(d4.otx);
+    expect((await rowOf(d4.rowId)).expiresAt.getTime()).toBe(newEnd.getTime());
+    for (const s of [a, b, c]) {
+      expect((await rowOf(s.rowId)).status).toBe("active");
+      expect(await planOf(s.tenantId)).toBe("INDIVIDUAL");
+    }
+  });
+
+  it("candidate window edges: ending in <2 h is 'expiring', >2 h is not; lapsed <24 h is 'recent', >24 h is 'old'", async () => {
+    await reset();
+    const count = async (s: { tenantId: string }) =>
+      (await run({ tenantId: s.tenantId, dryRun: true, shadow: false })).candidates;
+    const expSoon = await seedSub("edge-soon", { endsInMs: 2 * H - 5 * 60_000 });
+    expect(await count(expSoon)).toEqual({ a_lapsed_recent: 0, a_expiring: 1, a_lapsed_old: 0, c_stale: 0 });
+    const expLater = await seedSub("edge-later", { endsInMs: 2 * H + 5 * 60_000 });
+    expect(await count(expLater)).toEqual({ a_lapsed_recent: 0, a_expiring: 0, a_lapsed_old: 0, c_stale: 0 });
+    const lapsedRecent = await seedSub("edge-recent", { endsInMs: -(24 * H - 5 * 60_000) });
+    expect(await count(lapsedRecent)).toEqual({ a_lapsed_recent: 1, a_expiring: 0, a_lapsed_old: 0, c_stale: 0 });
+    const lapsedOld = await seedSub("edge-old", { endsInMs: -(24 * H + 5 * 60_000) });
+    expect(await count(lapsedOld)).toEqual({ a_lapsed_recent: 0, a_expiring: 0, a_lapsed_old: 1, c_stale: 0 });
+  });
+
+  it("shadow mode asks Apple and decides but writes nothing: no row change, no event, no audit row", async () => {
+    await reset();
+    const closeMe = await seedSub("shadow-close", { endsInMs: -2 * H });
+    const renewMe = await seedSub("shadow-renew", { endsInMs: H });
+    answers.set(closeMe.otx, { status: "revoked", expiresAt: new Date(Date.now() - 2 * H) });
+    answers.set(renewMe.otx, { status: "active", expiresAt: new Date(Date.now() + 31 * DAY) });
+    const before = [(await eventTypes(closeMe.tenantId)).length, (await eventTypes(renewMe.tenantId)).length];
+    const r = await run({ batch: 200, dryRun: true, shadow: true });
+    expect(r.mode).toBe("shadow");
+    expect(asked).toEqual(expect.arrayContaining([closeMe.otx, renewMe.otx]));
+    expect(r.closed).toBeGreaterThanOrEqual(1);
+    expect(r.updated).toBeGreaterThanOrEqual(1);
+    expect((await rowOf(closeMe.rowId)).status).toBe("active");
+    expect((await rowOf(renewMe.rowId)).expiresAt.getTime()).toBe(renewMe.expiresAt.getTime());
+    expect([(await eventTypes(closeMe.tenantId)).length, (await eventTypes(renewMe.tenantId)).length]).toEqual(before);
+    expect(await planOf(closeMe.tenantId)).toBe("INDIVIDUAL");
+    expect(await db.activityLog.count({ where: { tenantId: { in: [closeMe.tenantId, renewMe.tenantId] }, action: "billing.iap.reverify" } })).toBe(0);
+  });
+
+  it("the Apple read carries the explicit timeout and signature verification", async () => {
+    await reset();
+    const s = await seedSub("opts", { endsInMs: H });
+    answers.set(s.otx, { status: "active", expiresAt: s.expiresAt });
+    await run({ tenantId: s.tenantId });
+    expect(askedWith).toContainEqual({ timeoutMs: 10_000, verifySignature: true });
   });
 });
