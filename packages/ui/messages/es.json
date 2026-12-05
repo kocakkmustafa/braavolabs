@@ -1289,7 +1289,12 @@
       "claimFailed": "Tu aprobación de {run} se guardó, pero el trabajo no pudo reanudarse y puede quedar fallido. Revísalo en Atascados y reintenta.",
       "dismiss": "Cerrar",
       "approvalForbidden": "No tienes permiso para decidir aprobaciones.",
-      "actionRejected": "El trabajo no está en un estado que permita esta acción."
+      "actionRejected": "El trabajo no está en un estado que permita esta acción.",
+      "waitingTitle": "Esperando tu acción",
+      "waitingNone": "No hay nada esperándote.",
+      "waitingApprovals": "Aprobaciones pendientes: {count}",
+      "waitingStuck": "Trabajos que necesitan atención en las últimas 24 horas: {count}",
+      "waitingError": "No se pudo comprobar qué te está esperando."
     },
     "jobs": {
       "title": "Trabajos",

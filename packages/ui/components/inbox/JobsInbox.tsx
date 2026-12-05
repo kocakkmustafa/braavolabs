@@ -17,6 +17,8 @@ import { approvalRisk, stateKey, verificationKey } from "../../lib/ux-jobs/rows"
 import type { InboxBucket } from "@ai-company-os/core";
 import { ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, money, type T } from "./InboxParts";
 import JobDrawer from "./JobDrawer";
+import WaitingStrip from "./WaitingStrip";
+import { bucketFromQuery } from "../../lib/ux-inbox/waiting";
 
 const EMPTY_KEY: Record<InboxBucket, string> = {
   working: "app.inbox.emptyWorking", needs_approval: "app.inbox.emptyNeedsApproval", done: "app.inbox.emptyDone", stuck: "app.inbox.emptyStuck",
@@ -29,7 +31,7 @@ const btn = {
   background: "var(--color-surface-container-high)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)",
 } as const;
 
-export default function JobsInbox({ codeChange = false }: { codeChange?: boolean } = {}) {
+export default function JobsInbox({ codeChange = false, waitingStrip = false }: { codeChange?: boolean; waitingStrip?: boolean } = {}) {
   const t = useTranslations() as unknown as T;
   const locale = useLocale();
   const rtl = locale === "ar";
@@ -43,6 +45,13 @@ export default function JobsInbox({ codeChange = false }: { codeChange?: boolean
   const [message, setMessage] = useState<{ runId: string; kind: "ok" | "error"; text: string } | null>(null);
   const [approvalErrors, setApprovalErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  // BRA-240 (bayrak `UX_INBOX`): `/approvals` buraya `?bucket=needs_approval` ile yönlenir. Yalnız bayrak açıkken ve yalnız ilk
+  // yüklemede okunur; kapalıyken bileşenin davranışı değişmez.
+  useEffect(() => {
+    if (!waitingStrip) return;
+    const bucket = bucketFromQuery(new URLSearchParams(window.location.search).get("bucket"), INBOX_TABS);
+    if (bucket) setTab(bucket);
+  }, [waitingStrip]);
   const tabRef = useRef<InboxBucket>(tab);
   tabRef.current = tab; // eylem sürerken sekme değişirse yenileme güncel kovaya gitsin (bayat kapanış yok)
   const runsSeq = useRef(0);
@@ -155,6 +164,9 @@ export default function JobsInbox({ codeChange = false }: { codeChange?: boolean
         <h1 className="bv-headline text-on-surface">{t("app.jobs.title")}</h1>
         <p className="bv-caption mt-1">{t("app.inbox.subtitle")}</p>
       </header>
+      {waitingStrip && hydrated && token && (
+        <WaitingStrip token={token} onJump={(b) => { setTab(b); setOpen(null); setMessage(null); }} />
+      )}
       {notice && (
         <div role="alert" style={{ ...card, marginBottom: 12, borderColor: "var(--color-error)", display: "flex", gap: 12, alignItems: "flex-start", justifyContent: "space-between" }}>
           <p style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>{notice}</p>

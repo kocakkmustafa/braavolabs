@@ -1289,7 +1289,12 @@
       "claimFailed": "Ihre Freigabe für {run} wurde gespeichert, aber der Auftrag konnte nicht fortgesetzt werden und bleibt möglicherweise fehlgeschlagen. Unter Hängt prüfen und wiederholen.",
       "dismiss": "Schließen",
       "approvalForbidden": "Sie haben keine Berechtigung, Freigaben zu entscheiden.",
-      "actionRejected": "Der Auftrag befindet sich in keinem Zustand, der diese Aktion erlaubt."
+      "actionRejected": "Der Auftrag befindet sich in keinem Zustand, der diese Aktion erlaubt.",
+      "waitingTitle": "Wartet auf Sie",
+      "waitingNone": "Nichts wartet auf Sie.",
+      "waitingApprovals": "Offene Freigaben: {count}",
+      "waitingStuck": "Aufgaben mit Handlungsbedarf in den letzten 24 Stunden: {count}",
+      "waitingError": "Konnte nicht prüfen, was auf Sie wartet."
     },
     "jobs": {
       "title": "Aufgaben",

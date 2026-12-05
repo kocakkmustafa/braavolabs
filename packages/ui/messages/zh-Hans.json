@@ -1289,7 +1289,12 @@
       "claimFailed": "你对 {run} 的批准已保存，但任务无法继续，可能仍处于失败状态。请在“已卡住”标签中查看并重试。",
       "dismiss": "关闭",
       "approvalForbidden": "你没有处理审批的权限。",
-      "actionRejected": "任务当前状态不允许此操作。"
+      "actionRejected": "任务当前状态不允许此操作。",
+      "waitingTitle": "等待你处理",
+      "waitingNone": "目前没有需要你处理的事项。",
+      "waitingApprovals": "待审批：{count}",
+      "waitingStuck": "过去 24 小时内需要关注的任务：{count}",
+      "waitingError": "无法检查有哪些事项在等你处理。"
     },
     "jobs": {
       "title": "任务",

@@ -1289,7 +1289,12 @@
       "claimFailed": "Twoje zatwierdzenie dla {run} zostało zapisane, ale zadania nie udało się wznowić i może pozostać nieudane. Sprawdź w Zablokowane i ponów.",
       "dismiss": "Zamknij",
       "approvalForbidden": "Nie masz uprawnień do rozstrzygania zatwierdzeń.",
-      "actionRejected": "Zadanie nie jest w stanie, który pozwala na tę akcję."
+      "actionRejected": "Zadanie nie jest w stanie, który pozwala na tę akcję.",
+      "waitingTitle": "Czeka na Ciebie",
+      "waitingNone": "Nic na Ciebie nie czeka.",
+      "waitingApprovals": "Oczekujące zatwierdzenia: {count}",
+      "waitingStuck": "Zadania wymagające uwagi w ostatnich 24 godzinach: {count}",
+      "waitingError": "Nie udało się sprawdzić, co na Ciebie czeka."
     },
     "jobs": {
       "title": "Zadania",

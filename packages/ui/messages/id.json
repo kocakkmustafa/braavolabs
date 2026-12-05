@@ -1289,7 +1289,12 @@
       "claimFailed": "Persetujuan Anda untuk {run} tersimpan, tetapi pekerjaan tidak dapat dilanjutkan dan mungkin tetap gagal. Periksa di tab Tersendat lalu coba lagi.",
       "dismiss": "Tutup",
       "approvalForbidden": "Anda tidak memiliki izin untuk memutuskan persetujuan.",
-      "actionRejected": "Pekerjaan tidak berada dalam keadaan yang mengizinkan tindakan ini."
+      "actionRejected": "Pekerjaan tidak berada dalam keadaan yang mengizinkan tindakan ini.",
+      "waitingTitle": "Menunggu Anda",
+      "waitingNone": "Tidak ada yang menunggu Anda.",
+      "waitingApprovals": "Persetujuan tertunda: {count}",
+      "waitingStuck": "Tugas yang perlu perhatian dalam 24 jam terakhir: {count}",
+      "waitingError": "Tidak dapat memeriksa apa yang menunggu Anda."
     },
     "jobs": {
       "title": "Tugas",
