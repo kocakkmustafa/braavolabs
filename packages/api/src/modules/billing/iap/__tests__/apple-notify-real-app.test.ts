@@ -45,6 +45,7 @@ describe("Apple notify body bound on the real app (BRA-301 K3/K4)", () => {
   it.each([
     "/api/v1/billing/iap/apple/notify",
     "/api/v1/billing/iap//apple/notify",
+    "/api/v1//billing/iap/apple/notify",
     "/api/v1/billing/iap/apple/notify/",
     "/api/v1/billing/iap/Apple/Notify",
     "/api/v1/billing/iap/apple/notify?x=1",
@@ -65,10 +66,17 @@ describe("Apple notify body bound on the real app (BRA-301 K3/K4)", () => {
     expect(rejected).not.toHaveBeenCalled();
   });
 
-  it("a 100 KB body (above the old 64 kb, below the 128 kb bound) is read by the Apple parser and reaches the handler", async () => {
+  // Proof that a spelling REACHES the handler (not just that the parser did not refuse it): a 100 KB body without a
+  // signedPayload is read by the Apple parser and answered by the handler's own "missing" branch.
+  it.each([
+    "/api/v1/billing/iap/apple/notify",
+    "/api/v1/billing/iap//apple/notify",
+  ])("a 100 KB body to %s is read by the Apple parser and reaches the handler (answered by the handler, not by 413)", async (path) => {
     rejected.mockClear();
-    const res = await send("/api/v1/billing/iap/apple/notify", JSON.stringify({ signedPayload: "a".repeat(1_000), pad: "x".repeat(100_000) }));
+    const res = await send(path, JSON.stringify({ pad: "x".repeat(100_000) }));
+    const text = await res.text();
     expect(res.status).not.toBe(413);
     expect(rejected).not.toHaveBeenCalled();
+    expect(JSON.parse(text)).toEqual({ error: "missing signedPayload" }); // the handler's own answer (flag off: the old route)
   });
 });

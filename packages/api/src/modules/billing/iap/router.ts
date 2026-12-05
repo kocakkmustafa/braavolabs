@@ -36,7 +36,8 @@ import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
 import { AppleNotificationScopeError } from "./apple-scope";
-import { APPLE_SIGNED_PAYLOAD_MAX_CHARS, appleSignedInput, countAppleNotifyRejection } from "./limits";
+import { APPLE_CERT_RETRY_WINDOW_MS, APPLE_SIGNED_PAYLOAD_MAX_CHARS, appleSignedInput, countAppleNotifyRejection } from "./limits";
+import { JwsCertificateValidityError } from "./jws";
 import { appleScopeRefusedCounter } from "../../../lib/telemetry";
 import { knownGoogleAncestorResolver } from "./google-known-ancestry";
 import { stampStoreEnvironment } from "./store-environment-write";
@@ -1377,6 +1378,17 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
     if (!signedRefusal) {
       if (error instanceof AppError && error.statusCode === 401) {
         logger.warn({ provider: "apple", code: "APPLE_JWS_INVALID" }, "Apple notification rejected (unsigned): no ledger row");
+        res.status(200).json({ ok: false, reason: "apple_jws_invalid" });
+        return;
+      }
+      // A genuine chain outside its validity window: retried only if Apple's own signed clock says OUR clock may be
+      // wrong (signedDate close to now AND the chain valid at signedDate); anything else is an old JWS replayed.
+      if (
+        error instanceof JwsCertificateValidityError &&
+        !(error.validAtSignedDate && error.signedDate !== undefined && Math.abs(Date.now() - error.signedDate) <= APPLE_CERT_RETRY_WINDOW_MS)
+      ) {
+        logger.warn({ provider: "apple", code: "APPLE_CERT_STALE" }, "Apple notification certificate outside its validity window at signedDate: no ledger row");
+        countAppleNotifyRejection("stale_certificate");
         res.status(200).json({ ok: false, reason: "apple_jws_invalid" });
         return;
       }

@@ -17,6 +17,13 @@ export const APPLE_NOTIFY_PATH = "/api/v1/billing/iap/apple/notify";
 export const APPLE_NOTIFY_BODY_LIMIT = "128kb";
 /** Characters of the `signedPayload` string. */
 export const APPLE_SIGNED_PAYLOAD_MAX_CHARS = 64 * 1024;
+/**
+ * A genuine Apple chain that is outside its validity window now is retried (503) only if the signed `signedDate`
+ * (Apple's clock) is within this window of our clock and the chain was valid at signedDate: then OUR clock may be
+ * wrong or the certificate lapsed between Apple's retries. Anything else is an old JWS being replayed (200, warn).
+ * Apple retries a refused notification for about three days; four days leave a margin.
+ */
+export const APPLE_CERT_RETRY_WINDOW_MS = 4 * 24 * 60 * 60 * 1000;
 
 /**
  * ES256 signatures are 64 bytes: exactly 86 base64url characters, no padding. jose reads the signature segment
@@ -46,7 +53,7 @@ export function isAppleNotifyPath(path: string): boolean {
   return normal === APPLE_NOTIFY_PATH;
 }
 
-export function countAppleNotifyRejection(reason: "payload_too_large" | "body_too_large" | "internal"): void {
+export function countAppleNotifyRejection(reason: "payload_too_large" | "body_too_large" | "internal" | "stale_certificate"): void {
   try {
     appleNotifyRejectedCounter.add(1, { reason });
   } catch {

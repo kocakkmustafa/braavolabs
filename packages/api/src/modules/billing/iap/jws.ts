@@ -70,7 +70,20 @@ export class JwsVerificationError extends Error {}
  * window. Raised only AFTER the signature proof, so a forged request can never produce it; it usually means OUR
  * clock is wrong, which must never silently swallow a real notification (the route answers 503, Apple retries).
  */
-export class JwsCertificateValidityError extends JwsVerificationError {}
+export class JwsCertificateValidityError extends JwsVerificationError {
+  /**
+   * BRA-301 r3: what the VERIFIED payload says about time. `signedDate` is Apple's clock in ms (undefined if absent or
+   * not a number); `validAtSignedDate` is whether every certificate of the chain was valid at that instant. The route
+   * uses both to tell "our clock is wrong" from "an old genuine JWS is replayed".
+   */
+  constructor(
+    message: string,
+    readonly signedDate?: number,
+    readonly validAtSignedDate: boolean = false,
+  ) {
+    super(message);
+  }
+}
 
 /** Minimal DER reader: just enough to list the OIDs of a certificate's extensions (not the node API: it has none). */
 function derTlv(buf: Buffer, off: number): { tag: number; start: number; end: number } {
@@ -249,12 +262,19 @@ export async function verifyAppleJws(
     throw new JwsVerificationError("JWS x5c chain is not anchored to a trusted root");
   }
 
-  // Each cert must be signed by the next one up the chain.
-  for (let i = 0; i < certs.length - 1; i++) {
-    // signature AND name linkage (issuer of the lower = subject of the upper), as Apple's own library does
-    if (certs[i]!.issuer !== certs[i + 1]!.subject || !certs[i]!.verify(certs[i + 1]!.publicKey)) {
-      throw new JwsVerificationError("JWS x5c chain is broken");
+  // Each cert must be signed by the next one up the chain. BRA-301 r3 (S2): a certificate of an unauthenticated
+  // caller whose key cannot be read (unknown SPKI algorithm) makes the OpenSSL getters throw a plain Error; that is
+  // a bad chain, never an unexpected error.
+  try {
+    for (let i = 0; i < certs.length - 1; i++) {
+      // signature AND name linkage (issuer of the lower = subject of the upper), as Apple's own library does
+      if (certs[i]!.issuer !== certs[i + 1]!.subject || !certs[i]!.verify(certs[i + 1]!.publicKey)) {
+        throw new JwsVerificationError("JWS x5c chain is broken");
+      }
     }
+  } catch (e) {
+    if (e instanceof JwsVerificationError) throw e;
+    throw new JwsVerificationError("JWS x5c chain is broken");
   }
 
   // Finally verify the JWS signature against the leaf certificate.
@@ -271,18 +291,26 @@ export async function verifyAppleJws(
     throw new JwsVerificationError("JWS signature verification failed");
   }
 
-  // Validity window LAST (BRA-301 r2): only a chain that is anchored, linked and signature-verified can fail here,
-  // so this failure is distinguishable from a forgery (see JwsCertificateValidityError).
-  const now = opts.now ?? new Date();
-  for (const c of certs) {
-    if (now < new Date(c.validFrom) || now > new Date(c.validTo)) {
-      throw new JwsCertificateValidityError("JWS certificate expired or not yet valid");
-    }
-  }
-
+  let decoded: Record<string, unknown>;
   try {
-    return JSON.parse(Buffer.from(verifiedPayload).toString("utf8")) as Record<string, unknown>;
+    decoded = JSON.parse(Buffer.from(verifiedPayload).toString("utf8")) as Record<string, unknown>;
   } catch {
     throw new JwsVerificationError("JWS payload is not JSON");
   }
+
+  // Validity window LAST (BRA-301 r2): only a chain that is anchored, linked and signature-verified can fail here,
+  // so this failure is distinguishable from a forgery (see JwsCertificateValidityError). r3: the error also says
+  // what the verified payload's own `signedDate` was and whether the chain was valid then.
+  const now = opts.now ?? new Date();
+  const validAt = (at: Date) => certs.every((c) => at >= new Date(c.validFrom) && at <= new Date(c.validTo));
+  if (!validAt(now)) {
+    const raw = decoded !== null && typeof decoded === "object" ? (decoded as { signedDate?: unknown }).signedDate : undefined;
+    const signedDate = typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
+    throw new JwsCertificateValidityError(
+      "JWS certificate expired or not yet valid",
+      signedDate,
+      signedDate !== undefined && validAt(new Date(signedDate)),
+    );
+  }
+  return decoded;
 }

@@ -154,14 +154,17 @@ d("Apple notify poison rows and error classes (BRA-301 r2)", () => {
   }
 
   /** A genuine, correctly signed notification of ANOTHER app: the signature verifies, the scope check refuses it. */
-  async function signedOtherAppNotification(): Promise<string> {
+  async function signedOtherAppNotification(signedDate: number | null = Date.now()): Promise<string> {
     const tx = await sign({ bundleId: "com.someone.else", environment: "Sandbox", productId: "p", originalTransactionId: "1" });
     return sign({
       notificationType: "DID_RENEW",
       notificationUUID: "00000000-0000-4000-8000-000000000001",
+      ...(signedDate === null ? {} : { signedDate }),
       data: { bundleId: "com.someone.else", environment: "Sandbox", signedTransactionInfo: tx },
     });
   }
+  const DAY = 86_400_000;
+  const FAR_FUTURE_CLOCK = () => new Date(Date.now() + 20 * 365 * DAY); // past every test certificate's validity
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "apple-poison-"));
@@ -238,7 +241,7 @@ d("Apple notify poison rows and error classes (BRA-301 r2)", () => {
       const all = [jws, ...variants(jws)];
       expect(all.length).toBeGreaterThanOrEqual(6);
       for (const v of all) await post(v);
-      expect(new Set(rowIds()).size).toBeLessThanOrEqual(1);
+      expect(new Set(rowIds()).size).toBe(1); // exactly one: the genuine base case is recorded, no re-encoding adds another
     });
 
     it("a signature segment outside the base64url alphabet, with padding or spaces, is unsigned: 200, no row, no parse", async () => {
@@ -313,7 +316,7 @@ d("Apple notify poison rows and error classes (BRA-301 r2)", () => {
       ["an unexpected error", () => new Error("boom")],
       ["a TypeError", () => new TypeError("x is undefined")],
       ["an inner JWS that did not verify", () => new JwsVerificationError("inner")],
-      ["a certificate validity failure", () => new JwsCertificateValidityError("expired")],
+      ["a certificate validity failure close to its signedDate (our clock)", () => new JwsCertificateValidityError("expired", Date.now(), true)],
       ["an AppError that is neither 400 nor 401", () => new AppError(500, "x")],
     ])("(c) %s: 503, no row, error log APPLE_NOTIFY_INTERNAL, counter", async (_n, make) => {
       m.mode.override = async () => {
@@ -327,9 +330,84 @@ d("Apple notify poison rows and error classes (BRA-301 r2)", () => {
       expect(m.appleNotifyRejectedCounter.add).toHaveBeenCalledWith(1, { reason: "internal" });
     });
 
-    it("(c) a GENUINE Apple-chained notification whose certificates are outside their validity window (clock) is retried, not lost", async () => {
-      const jws = await signedOtherAppNotification();
-      m.clock.now = new Date(Date.now() + 20 * 365 * 86_400_000);
+    // S1, with the REAL verifier (test chain + the `now` option), not a stand-in error. The signature verifies; only
+    // the validity window of the chain is the question, and the signed `signedDate` (Apple's clock) tells apart
+    // "our clock is wrong / the certificate lapsed between retries" from "an old genuine JWS is being replayed".
+    describe("S1: certificate validity window and signedDate", () => {
+      const stale = (res: { status: number; body: Record<string, unknown> }) => {
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ ok: false, reason: "apple_jws_invalid" });
+        expect(m.processIapDelivery).not.toHaveBeenCalled();
+        expect(m.logger.error).not.toHaveBeenCalled();
+        expect(m.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ code: "APPLE_CERT_STALE" }), expect.any(String));
+        expect(m.appleNotifyRejectedCounter.add).toHaveBeenCalledWith(1, { reason: "stale_certificate" });
+        expect(m.appleNotifyRejectedCounter.add).not.toHaveBeenCalledWith(1, { reason: "internal" });
+        expect(JSON.stringify([m.logger.warn.mock.calls, m.appleNotifyRejectedCounter.add.mock.calls])).not.toContain("com.someone.else");
+      };
+
+      it("signedDate within 4 days of now and the chain valid at signedDate: 503, no row, error log, counter internal (our clock)", async () => {
+        const jws = await signedOtherAppNotification(Date.now());
+        m.clock.now = FAR_FUTURE_CLOCK();
+        // the router compares signedDate with the real clock; make the real clock "far future" too is not needed:
+        // what matters is that the chain is expired for the verifier and valid at signedDate
+        const res = await post(jws);
+        expect(res.status).toBe(503);
+        expect(res.body).toMatchObject({ ok: false, reason: "retry-required" });
+        expect(m.processIapDelivery).not.toHaveBeenCalled();
+        expect(m.logger.error).toHaveBeenCalledWith(expect.objectContaining({ code: "APPLE_NOTIFY_INTERNAL" }), expect.any(String));
+        expect(m.appleNotifyRejectedCounter.add).toHaveBeenCalledWith(1, { reason: "internal" });
+      });
+
+      it("signedDate far from now (a replayed old JWS), chain valid at signedDate: 200, no row, warn APPLE_CERT_STALE, no error log", async () => {
+        const jws = await signedOtherAppNotification(Date.now() + 30 * DAY); // chain is valid then, but 30 days from now
+        m.clock.now = FAR_FUTURE_CLOCK();
+        stale(await post(jws));
+      });
+
+      it("the chain was already invalid at signedDate: 200, no row, stale", async () => {
+        const jws = await signedOtherAppNotification(Date.now() - 30 * DAY); // before every certificate's notBefore
+        m.clock.now = FAR_FUTURE_CLOCK();
+        stale(await post(jws));
+      });
+
+      it("no signedDate in the signed payload: 200, no row, stale", async () => {
+        const jws = await signedOtherAppNotification(null);
+        m.clock.now = FAR_FUTURE_CLOCK();
+        stale(await post(jws));
+      });
+
+      it("a signedDate that is not a number: 200, no row, stale", async () => {
+        const tx = await sign({ bundleId: "com.someone.else", environment: "Sandbox" });
+        const jws = await sign({ notificationType: "DID_RENEW", notificationUUID: "u", signedDate: "now", data: { signedTransactionInfo: tx } });
+        m.clock.now = FAR_FUTURE_CLOCK();
+        stale(await post(jws));
+      });
+    });
+
+    // S2: nothing thrown BEFORE the signature proof may be class (c). An intermediate whose public key cannot be
+    // read (an unknown key algorithm OID in its SPKI: OpenSSL parses it, the key getter throws) is a bad
+    // certificate of an unauthenticated caller.
+    it("S2: an intermediate certificate with an unreadable public key is class (a): 200, no row, no error log", async () => {
+      const intDer = Buffer.from(x5c[1]!, "base64");
+      const ecKeyOid = Buffer.from("06072a8648ce3d0201", "hex"); // id-ecPublicKey
+      const at = intDer.indexOf(ecKeyOid);
+      expect(at).toBeGreaterThan(0);
+      const mutated = Buffer.from(intDer);
+      mutated[at + 8] = 0x09; // an unknown algorithm OID of the same length
+      const res = await post(await sign({ a: 1, signedDate: Date.now() }, [x5c[0]!, mutated.toString("base64"), x5c[2]!]));
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ ok: false, reason: "apple_jws_invalid" });
+      expect(m.processIapDelivery).not.toHaveBeenCalled();
+      expect(m.logger.error).not.toHaveBeenCalled();
+      expect(m.appleNotifyRejectedCounter.add).not.toHaveBeenCalled();
+    });
+
+    // Pinned, deliberately (K2): a nested signed item (signedTransactionInfo) that does not verify is class (c), not (a).
+    // It is reachable only behind a genuine OUTER Apple signature, so it is our side or Apple's change, never an
+    // anonymous forger: 503 so Apple retries, no row, error log.
+    it("the nested signed item failing to verify is class (c): 503, no row, error log (pinned)", async () => {
+      const forgedInner = await sign({ bundleId: "com.braavolabs.app", environment: "Sandbox" }, forgedX5c, forgedPk8);
+      const jws = await sign({ notificationType: "DID_RENEW", notificationUUID: "u", signedDate: Date.now(), data: { signedTransactionInfo: forgedInner } });
       const res = await post(jws);
       expect(res.status).toBe(503);
       expect(m.processIapDelivery).not.toHaveBeenCalled();

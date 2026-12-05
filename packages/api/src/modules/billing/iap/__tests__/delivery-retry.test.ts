@@ -474,6 +474,14 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     return { ...(body as object), signedPayload: `${b64u(sp)}.${b64u("{}")}.${"A".repeat(86)}` };
   }
 
+  // BRA-301 r3 (S3): the privacy checks must look for what was really SENT (the shaped JWS string and its
+  // segments), not only for the plain name the test chose, which never reaches the server.
+  function expectNoPayload(haystack: string, name: string) {
+    const sent = (shaped({ signedPayload: name }) as { signedPayload: string }).signedPayload;
+    const [header, , signature] = sent.split(".") as [string, string, string];
+    for (const needle of [name, sent, header, signature]) expect(haystack).not.toContain(needle);
+  }
+
   async function post(path: string, rawBody: unknown, authorization?: string) {
     const body = path === "/apple/notify" ? shaped(rawBody) : rawBody;
     const response = await fetch(`${baseUrl}/api/v1/billing/iap${path}`, {
@@ -502,7 +510,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppError(401, "Apple notification signature invalid: bad"));
     const invalid = await post("/apple/notify", { signedPayload: "raw-jws-secret" });
     expect(invalid.status).toBe(200);
-    expect(JSON.stringify(db.writes)).not.toContain("raw-jws-secret");
+    expectNoPayload(JSON.stringify(db.writes), "raw-jws-secret");
   });
 
   // BRA-300: a correctly signed notification of ANOTHER app or an unaccepted environment is refused for good
@@ -517,7 +525,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     const env = await post("/apple/notify", { signedPayload: "jws-sandbox" });
     expect(env.status).toBe(200);
     expect(env.body).toMatchObject({ ok: false, reason: "apple_environment_not_accepted" });
-    expect(JSON.stringify(db.writes)).not.toContain("jws-other-bundle");
+    expectNoPayload(JSON.stringify(db.writes), "jws-other-bundle");
   });
 
   // BRA-301 (A4): the notify endpoint is unauthenticated. Anything that did NOT pass the Apple signature check
@@ -553,7 +561,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     const r = await post("/apple/notify", { signedPayload: "signed-but-other-app-xyz" });
     expect(r.status).toBe(200);
     expect(db.writes.length).toBeGreaterThan(before);
-    expect(JSON.stringify(db.writes)).not.toContain("signed-but-other-app-xyz");
+    expectNoPayload(JSON.stringify(db.writes), "signed-but-other-app-xyz");
   });
 
   it("returns 503 (never an acknowledgement) when the bundle id is not configured", async () => {
@@ -561,7 +569,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     const r = await post("/apple/notify", { signedPayload: "jws-unconfigured" });
     expect(r.status).toBe(503);
     expect(r.body).toMatchObject({ ok: false, reason: "retry-required" });
-    expect(JSON.stringify(db.writes)).not.toContain("jws-unconfigured");
+    expectNoPayload(JSON.stringify(db.writes), "jws-unconfigured");
   });
 
   // BRA-300 (B2/B3): the refusal is recorded with the fixed code, never calls Apple, and is VISIBLE: a bundle
@@ -576,7 +584,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
         ...routeMocks.logger.warn.mock.calls,
         ...routeMocks.appleScopeRefusedCounter.add.mock.calls,
       ]);
-      expect(calls).not.toContain(payload);
+      expectNoPayload(calls, payload);
     };
 
     it("reliable path: POISONED row with the fixed code, no Apple call, error log + counter by code", async () => {
@@ -1039,7 +1047,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     );
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ ok: false, reason: "envelope-not-recognised" });
-    expect(JSON.stringify(db.writes)).not.toContain("verified-token");
+    expectNoPayload(JSON.stringify(db.writes), "verified-token");
   });
 
   it("records testNotification as SUCCEEDED without provider, ownership, entitlement or acknowledgement work", async () => {
