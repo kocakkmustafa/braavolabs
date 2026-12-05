@@ -81,6 +81,11 @@ export interface PausedApprovalView {
   /** Approval type (SPEND | INPUT | EXTERNAL_CONTROL | ...). Decides what an APPROVED row means for the model. */
   type?: string;
   toolName?: string;
+  /**
+   * BRA-227 PR-2b-1 (R): what the executor itself did with an APPROVED SPEND call before the model was asked (approved-calls.ts).
+   * Absent = the executor did not try (milestone M: the model must repeat the call).
+   */
+  execution?: { state: "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN"; error?: string };
 }
 
 /** Read the tool name out of an approval's metadata (written by the gate), tolerating anything else. */
@@ -105,7 +110,18 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
         // Only a SPEND approval is a grant the executor consumes when the model repeats the call. Every other type (and an
         // unknown / missing one: default-deny) must never be told to repeat it.
         if (a.type === "SPEND") {
-          return `- ${who}: APPROVED. Call it again with exactly the same input; it will run once. A different input needs a new approval.`;
+          switch (a.execution?.state) {
+            case "RAN":
+              return `- ${who}: APPROVED and ALREADY RUN by the platform, exactly once; its result is in the tool message above. Do NOT call it again.`;
+            case "FAILED":
+              return `- ${who}: APPROVED and run by the platform, but it FAILED (see the tool message above). Do NOT repeat it without asking the user.`;
+            case "NOT_RUN":
+              return `- ${who}: APPROVED, but the platform could NOT run it${a.execution.error ? ` (${a.execution.error})` : ""}; its outcome may be unknown. Do NOT call it again without asking the user.`;
+            case "DEFERRED":
+              return `- ${who}: APPROVED but POSTPONED by the platform${a.execution.error ? ` (${a.execution.error})` : ""}; it was not run. Call it again with exactly the same input and it will run once.`;
+            default:
+              return `- ${who}: APPROVED. Call it again with exactly the same input; it will run once. A different input needs a new approval.`;
+          }
         }
         if (a.type === "INPUT") {
           return `- ${who}: ANSWERED. The human's answer arrives as a separate message; do NOT call this tool or ask the question again.`;

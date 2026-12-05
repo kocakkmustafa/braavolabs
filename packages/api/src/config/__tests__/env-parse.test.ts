@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 /**
  * BRV-27 (zod 3 → 4): env.ts validates the whole process env at import, so
@@ -59,6 +61,33 @@ describe("env parse (zod 4)", () => {
     expect(env.API_PORT).toBe(5360);
     expect(env.SENTRY_TRACES_SAMPLE_RATE).toBe(0.2);
     expect(env.TRUST_PROXY_HOPS).toBe(2);
+  });
+
+  // BRA-300: a typo in the accepted Apple environments must stop the API at boot (through the real schema, not
+  // only the helper), and the bundle id is trimmed so a stray space cannot turn every genuine event into a mismatch.
+  it("Apple notification scope settings: typo stops boot, valid lists pass, bundle id is trimmed", async () => {
+    for (const bad of ["Prod", "production", "Production,", "Production Sandbox", "Production,Nope"]) {
+      await expect(loadEnv({ APPLE_ASN_ACCEPTED_ENVIRONMENTS: bad })).rejects.toThrow();
+    }
+    expect((await loadEnv({ APPLE_ASN_ACCEPTED_ENVIRONMENTS: "Production" })).APPLE_ASN_ACCEPTED_ENVIRONMENTS).toBe("Production");
+    expect((await loadEnv({ APPLE_ASN_ACCEPTED_ENVIRONMENTS: "Production,Sandbox" })).APPLE_ASN_ACCEPTED_ENVIRONMENTS).toBe("Production,Sandbox");
+    expect((await loadEnv({ APPLE_ASN_ACCEPTED_ENVIRONMENTS: "" })).APPLE_ASN_ACCEPTED_ENVIRONMENTS).toBe("");
+    expect((await loadEnv({ APPLE_BUNDLE_ID: " com.example.app\n" })).APPLE_BUNDLE_ID).toBe("com.example.app");
+    expect((await loadEnv({ APPLE_BUNDLE_ID: "   " })).APPLE_BUNDLE_ID).toBe("");
+  });
+
+  // BRA-300 (B1): the production compose file lists the API's variables one by one (no env_file), so a setting
+  // that is not listed there never reaches the container. The default there is Production.
+  it("the production compose file forwards APPLE_ASN_ACCEPTED_ENVIRONMENTS to the api service, default Production", () => {
+    const root = join(__dirname, "../../../../..");
+    const compose = readFileSync(join(root, "ENV/compose.prod.yaml"), "utf8");
+    expect(compose).toMatch(/^\s+APPLE_ASN_ACCEPTED_ENVIRONMENTS: \$\{APPLE_ASN_ACCEPTED_ENVIRONMENTS:-Production\}\s*$/m);
+    // the same service block that forwards APPLE_BUNDLE_ID (the api service), not another service
+    const bundle = compose.indexOf("APPLE_BUNDLE_ID:");
+    const scope = compose.indexOf("APPLE_ASN_ACCEPTED_ENVIRONMENTS:");
+    expect(bundle).toBeGreaterThan(-1);
+    expect(Math.abs(scope - bundle)).toBeLessThan(800);
+    expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^APPLE_ASN_ACCEPTED_ENVIRONMENTS=/m);
   });
 
   it("still rejects a malformed URL and an out-of-range rate", async () => {

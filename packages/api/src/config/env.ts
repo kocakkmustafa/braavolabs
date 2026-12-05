@@ -212,7 +212,9 @@ const envShape = z.object({
   // (e.g. via a secrets-mount that preserves newlines), the replace is a
   // no-op.
   APPLE_PRIVATE_KEY: z.string().optional().transform((v) => (v ? v.replace(/\\n/g, "\n") : v)),
-  APPLE_BUNDLE_ID: z.string().optional(),
+  // Trimmed: a stray space or newline from a secret manager must not turn every genuine Apple notification into a
+  // bundle mismatch (BRA-300). Whitespace only = unset.
+  APPLE_BUNDLE_ID: z.string().optional().transform((v) => v?.trim()),
   // BRA-300: which Apple environments the notification endpoint accepts (comma separated: Production, Sandbox,
   // Xcode, LocalTesting). Unset = all four (a Sandbox event keeps being accepted and only marked). Checked
   // together with APPLE_BUNDLE_ID against the signed payload; a typo fails at boot, not at the first event.

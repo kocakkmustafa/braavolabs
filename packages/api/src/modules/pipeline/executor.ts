@@ -30,7 +30,9 @@ import {
   readCheckpointMessages,
   safeCost,
   toolNameOfApproval,
+  type PausedApprovalView,
 } from "./approval-resume";
+import { runApprovedPausedCalls } from "./approved-calls";
 
 /**
  * E3/T6 takeover plan (§2.5): a CLAIMED handoff for THIS run+stepIndex means the
@@ -121,7 +123,15 @@ async function resolveStepTakeover(
 type PausedStepClaim =
   | { kind: "none" }
   | { kind: "lost" }
-  | { kind: "resume"; rowId: string; resumeMessages: ChatMessage[]; priorCostUsd: number };
+  | {
+      kind: "resume";
+      rowId: string;
+      resumeMessages: ChatMessage[];
+      checkpointMessages: ChatMessage[];
+      approvalViews: PausedApprovalView[];
+      approvalIds: string[];
+      priorCostUsd: number;
+    };
 
 async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string): Promise<PausedStepClaim> {
   const tenantScope = { run: { pipeline: { company: { tenantId } } } };
@@ -176,16 +186,19 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     select: { id: true, status: true, type: true, metadata: true },
   });
   const byId = new Map(approvals.map((a) => [a.id, a]));
-  const guidance = buildApprovalResumeGuidance(
-    marker.approvalIds.flatMap((id) => {
-      const a = byId.get(id);
-      return a ? [{ id: a.id, status: a.status, type: a.type, toolName: toolNameOfApproval(a.metadata) }] : [];
-    }),
-  );
+  const approvalViews = marker.approvalIds.flatMap((id) => {
+    const a = byId.get(id);
+    return a ? [{ id: a.id, status: a.status, type: a.type, toolName: toolNameOfApproval(a.metadata) }] : [];
+  });
+  const guidance = buildApprovalResumeGuidance(approvalViews);
   return {
     kind: "resume",
     rowId: row.id,
     resumeMessages: [...messages, { role: "user", content: guidance }],
+    // BRA-227 PR-2b-1 (R): the pieces executeStep needs to let the executor run the approved calls BEFORE the model is asked
+    checkpointMessages: messages,
+    approvalViews,
+    approvalIds: marker.approvalIds,
     priorCostUsd: safeCost(row.costUsd),
   };
 }
@@ -412,6 +425,36 @@ export async function executeStep(
       );
     }
 
+    // BRA-227 PR-2b-1 (R): a resumed step first lets the EXECUTOR run the calls a human APPROVED (once, through the governed
+    // executeTool), writes each result into the checkpoint in place of the pause text, and only then asks the model, which is
+    // told what happened. Never throws: on any failure the step falls back to milestone M (the guidance built at the claim).
+    // ids of the tool_calls rows the replay itself wrote: they belong to this step's usage accounting exactly once, even when the
+    // resumed model then calls nothing (Codex #383 P2)
+    const replayToolCallIds: string[] = [];
+    if (resumed) {
+      try {
+        const replay = await runApprovedPausedCalls({
+          runId: run.id,
+          runStepId: runStep.id,
+          tenantId: stepTenantId,
+          companyId: run.pipeline.company.id,
+          autonomy: agent.autonomy,
+          allowedToolNames: agent.tools as string[],
+          messages: resumed.checkpointMessages,
+          approvalIds: resumed.approvalIds,
+          ...(extraTools ? { extraTools } : {}),
+        });
+        for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
+        if (replay.outcomes.length > 0) {
+          const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}) }]));
+          const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));
+          resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views) }];
+        }
+      } catch (err) {
+        logger.warn({ runId: run.id, runStepId: runStep.id, err }, "approved call replay failed — falling back to the model repeating the call");
+      }
+    }
+
     // Execute agent loop — govContext threads through to every tool call so that
     // approvals, tenant isolation, rate limits, and audit logs are enforced.
     //
@@ -465,7 +508,7 @@ export async function executeStep(
     }
 
     // Log all tool calls
-    const toolCallIds = await logToolCalls(runStep.id, result, resumed !== null);
+    const toolCallIds = [...new Set([...replayToolCallIds, ...(await logToolCalls(runStep.id, result, resumed !== null))])];
     toolCallCounter.add(toolCallIds.length, { step: stepDef.name });
     stepDurationHistogram.record(Date.now() - runStep.startedAt!.getTime(), { step: stepDef.name });
 
@@ -833,8 +876,14 @@ async function logToolCalls(
     error: string | null;
   }> = [];
 
+  // BRA-291: a governed call that executeTool already recorded (it carries that row's id) is NOT written a second time
+  const alreadyRecorded: string[] = [];
   for (const turn of result.turns) {
     for (const tc of turn.toolCalls) {
+      if (tc.toolCallId) {
+        alreadyRecorded.push(tc.toolCallId);
+        continue;
+      }
       rows.push({
         runStepId,
         toolName: tc.name,
@@ -847,7 +896,9 @@ async function logToolCalls(
     }
   }
 
-  if (rows.length === 0 && !includeExisting) return [];
+  // Nothing to insert: a fresh step's ids are exactly the ones the executor already wrote. A RESUMED step (includeExisting) must
+  // fall through to the re-fetch below: its row also holds the paused leg(s)' calls, which are part of the step (BRA-291 x PR-1).
+  if (rows.length === 0 && !includeExisting) return alreadyRecorded;
 
   if (rows.length > 0) await prisma.toolCall.createMany({ data: rows as any });
 

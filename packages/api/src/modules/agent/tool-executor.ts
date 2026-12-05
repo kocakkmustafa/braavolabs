@@ -35,6 +35,14 @@ export interface ToolExecResult {
   durationMs: number;
   error?: string;
   approvalId?: string;
+  /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
+  replayRefused?: true;
+  /**
+   * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
+   * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
+   * (BRA-227 PR-2b-1) reports it for the step's usage accounting.
+   */
+  toolCallId?: string;
 }
 
 /**
@@ -302,6 +310,28 @@ function refuseApprovalInHierarchical(
 /**
  * Execute a tool call with governance checks.
  */
+/**
+ * The per-minute call limit of a tool as an error text, or null while there is room (or no limit). One definition for the
+ * executor's own check and for R's pre-check (the replay checks BEFORE it spends a grant, so a full limit defers the call
+ * instead of consuming the human's approval; BRA-227 PR-2b-1).
+ */
+export async function toolRateLimitError(toolName: string, rateLimit: number | undefined, companyId: string): Promise<string | null> {
+  if (!rateLimit) return null;
+  const oneMinuteAgo = new Date(Date.now() - 60_000);
+  const recentCalls = await prisma.toolCall.count({
+    where: {
+      toolName,
+      runStep: { run: { pipeline: { companyId } } },
+      createdAt: { gte: oneMinuteAgo },
+      // approval-pending requests are logged but never executed: they are not "calls" for the limit (see approval-pause.ts);
+      // the one shared counter covers executeTool AND the replay's pre-check (#374 Codex executor.ts:584, #383 Ş3)
+      // Only with EXACT_ACTION_APPROVAL on: with it off (live) the count stays exactly as it was (md.21)
+      ...(isExactActionApprovalEnabled() ? NOT_APPROVAL_PENDING_CALL : {}),
+    },
+  });
+  return recentCalls >= rateLimit ? `Rate limit exceeded: ${recentCalls}/${rateLimit} calls/min for "${toolName}"` : null;
+}
+
 export async function executeTool(
   toolName: string,
   input: unknown,
@@ -332,6 +362,13 @@ export async function executeTool(
      * off, an approval-needing tool is refused instead of opening an approval nobody can resume.
      */
     hierarchical?: "manager" | "worker";
+    /**
+     * BRA-227 PR-2b-1 (R, EXACT_ACTION_APPROVAL on only): the EXECUTOR replays a call a human already APPROVED (the
+     * approval's own recorded input). The gate may only SPEND an existing grant here: when none can be spent (expired, used,
+     * changed) the call fails with a clear text and NO new approval is opened (a replay must never ask the human again behind
+     * their back). Absent everywhere else.
+     */
+    replayApproved?: boolean;
   },
 ): Promise<ToolExecResult> {
   const start = Date.now();
@@ -427,10 +464,11 @@ export async function executeTool(
     };
   }
   if (disabledFeature) {
+    let refusalRowId: string | undefined;
     if (disabledFeature === "deploy_merge" && context.runStepId) {
       // Refusal row for audit; no input/output (never log args or tokens).
       try {
-        await prisma.toolCall.create({
+        const row = await prisma.toolCall.create({
           data: {
             runStepId: context.runStepId,
             toolName,
@@ -441,6 +479,7 @@ export async function executeTool(
             error: "DEPLOY_MERGE_TOOLS_DISABLED",
           },
         });
+        refusalRowId = row?.id;
       } catch (logErr) {
         logger.warn({ toolName }, "Could not record refused deploy/merge tool call");
       }
@@ -451,6 +490,7 @@ export async function executeTool(
       status: "FAILED",
       durationMs: Date.now() - start,
       error: `${disabled.code}: ${disabled.message}`,
+      ...(refusalRowId ? { toolCallId: refusalRowId } : {}),
     };
   }
 
@@ -685,7 +725,9 @@ export async function executeTool(
   //   AUTONOMOUS → never pause for routine tools (only money + risk-stops gate)
   // BALANCED is the safe default when no autonomy is threaded (bare calls).
   const autonomy: AgentAutonomyLevel = context.autonomy ?? "BALANCED";
-  if (requiresApprovalForAutonomy(meta, autonomy)) {
+  // A replay of an APPROVED call always passes this gate: the agent's autonomy may have changed since the call paused
+  // (SUPERVISED -> AUTONOMOUS), but the grant (tenant + run + hash, expiry, single use) is spent regardless (Codex #383 P2).
+  if (requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved) {
     const refusedGate = refuseApprovalInHierarchical(context, toolName, start);
     if (refusedGate) return refusedGate;
     if (!context.runId) {
@@ -766,6 +808,16 @@ export async function executeTool(
       }
     }
 
+    if (!grantConsumed && context.replayApproved) {
+      return {
+        output: null,
+        status: "FAILED",
+        durationMs: Date.now() - start,
+        error: `Approval is no longer valid for "${toolName}" (expired, already used or changed); the action was not run`,
+        replayRefused: true,
+      };
+    }
+
     if (!grantConsumed) {
       const approval = await prisma.approval.create({
         data: {
@@ -831,26 +883,9 @@ export async function executeTool(
   }
 
   // --- Rate limit check ---
-  if (meta?.rateLimit) {
-    const oneMinuteAgo = new Date(Date.now() - 60_000);
-    const recentCalls = await prisma.toolCall.count({
-      where: {
-        toolName,
-        runStep: { run: { pipeline: { companyId: context.companyId } } },
-        createdAt: { gte: oneMinuteAgo },
-        // approval-pending requests are logged but never executed: they are not "calls" for the limit (see approval-pause.ts).
-        // Only with EXACT_ACTION_APPROVAL on: with it off (live) the count stays exactly as it was (md.21)
-        ...(isExactActionApprovalEnabled() ? NOT_APPROVAL_PENDING_CALL : {}),
-      },
-    });
-    if (recentCalls >= meta.rateLimit) {
-      return {
-        output: null,
-        status: "FAILED",
-        durationMs: Date.now() - start,
-        error: `Rate limit exceeded: ${recentCalls}/${meta.rateLimit} calls/min for "${toolName}"`,
-      };
-    }
+  const rateLimited = await toolRateLimitError(toolName, meta?.rateLimit, context.companyId);
+  if (rateLimited) {
+    return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rateLimited };
   }
 
   // --- Execute with tenant-scoped input ---
@@ -862,8 +897,9 @@ export async function executeTool(
     const durationMs = Date.now() - start;
 
     // Log tool call
+    let toolCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
@@ -873,15 +909,17 @@ export async function executeTool(
           durationMs,
         },
       });
+      toolCallId = row?.id;
     }
 
-    return { output, status: "COMPLETED", durationMs };
+    return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
 
+    let failedCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
@@ -892,9 +930,10 @@ export async function executeTool(
           error,
         },
       });
+      failedCallId = row?.id;
     }
 
     logger.error({ toolName, error }, "Tool execution failed");
-    return { output: null, status: "FAILED", durationMs, error };
+    return { output: null, status: "FAILED", durationMs, error, ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   }
 }
