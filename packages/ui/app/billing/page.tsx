@@ -13,6 +13,7 @@ import { useEffect, useState, useRef } from "react";
 import { useTranslations } from "next-intl";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import PlanSummaryCard from "../../components/plan/PlanSummaryCard";
+import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, type EntitlementView } from "../../lib/subscription-line";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
@@ -67,6 +68,7 @@ export default function BillingPage() {
   const { token, hydrated } = useAuthGuard();
   const [usage, setUsage] = useState<any>(null);
   const [subscription, setSubscription] = useState<any>(null);
+  const [entitlement, setEntitlement] = useState<EntitlementView | null>(null);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -76,9 +78,11 @@ export default function BillingPage() {
     Promise.all([
       api.billingUsage(token).catch(() => null),
       api.billingSubscription(token).catch(() => null),
-    ]).then(([u, s]) => {
+      api.billingEntitlement(token).catch(() => null),
+    ]).then(([u, s, e]) => {
       setUsage(u);
       setSubscription(s);
+      setEntitlement(e);
       setLoading(false);
     });
   }, [token, hydrated]);
@@ -93,9 +97,16 @@ export default function BillingPage() {
   const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.MANUAL_REVIEW;
   // BRA-273: the internal entitlement code (MANUAL_REVIEW) is never shown. No subscription = "No subscription", no ACTIVE
   // badge, no run telemetry; the Subscribe-in-the-app box sits directly under the plan card.
-  const planView = planLabelView(usage != null, usage?.plan);
+  // BRA-274: a failed/late read of either subscription record never turns into "No subscription" (a paying user must not see the unsubscribed screen).
+  const planView = guardPlanView(planLabelView(usage != null, usage?.plan), { subscription: subscription != null, entitlement: entitlement != null });
+  const unavailable = planUnavailable(planView, !loading);
   const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : "—";
-  const showSubscribeBox = showAppSubscribeBox(usage != null, usage?.plan);
+  const showSubscribeBox = showAppSubscribeBox(usage != null, usage?.plan) && subscription != null && entitlement != null;
+  // BRA-274: source and end date come from the records (Stripe + entitlement ledger); no record, no line.
+  const line = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named", planNone: planView.kind === "none" });
+  const renewalText = line
+    ? subscriptionLineText(line, t, (iso) => formatDisplayDateTime(iso, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }))
+    : null;
 
   // Web checkout is hidden (BRA-006): subscriptions are sold in the iOS app. The
   // handler and the API endpoint stay for the day web checkout is enabled again.
@@ -165,9 +176,8 @@ export default function BillingPage() {
               activeLabel={uiText("m3ed9a01e9231")}
               priceSuffix={uiText("m36319a66e749")}
               runsRemainingLabel={uiText("m52ef97127549")}
-              renewalText={subscription?.subscription
-                ? `${subscription.subscription.cancelAtPeriodEnd ? t("app.billing.cancels") : t("app.billing.renews")} ${formatDisplayDateTime(subscription.subscription.currentPeriodEnd, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" })} ${uiText("m2abded1f04d2")}`
-                : null}
+              renewalText={renewalText}
+              unavailableText={unavailable ? t("app.billing.planUnavailable") : null}
               runsRemaining={limits.runs < 0 ? null : limits.runs - (usage?.live?.runs ?? 0)}
             />
             {showSubscribeBox && (

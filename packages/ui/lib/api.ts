@@ -575,6 +575,14 @@ export const api = {
         id: string; status: string; currentPeriodEnd: string; cancelAtPeriodEnd: boolean;
       } | null;
     }>("/billing/subscription", { token }),
+  // BRA-274: the entitlement ledger's governing stream (source, expiry, auto-renew); read-only, tenant-scoped by the session.
+  billingEntitlement: (token: string) =>
+    apiFetch<{
+      effectiveTier: string | null;
+      provider: string | null;
+      expiresAt: string | null;
+      autoRenew: boolean | null;
+    }>("/billing/iap/entitlement", { token }),
   // The server validates that only INDIVIDUAL/TEAM are saleable. Historical
   // literals remain type-compatible for one release so protected UI WIP can
   // compile; its runtime PLAN_ORDER still emits only the two canonical ids.
