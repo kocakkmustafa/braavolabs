@@ -178,15 +178,31 @@ d("R: the executor runs an approved paused call (module)", () => {
     expect([r1.outcomes[0].state, r2.outcomes[0].state].sort()).toEqual(["NOT_RUN", "RAN"]);
   });
 
-  it("an already-run call is never run again by a later resume; its message says the outcome is unknown", async () => {
+  it("an already-run call is never run again by a later resume; a RECORDED outcome is reported as it was (md.18 (11): never 'not run')", async () => {
     const t = paidTool("paid_d");
     const p = await paused([{ tool: t, input: { q: "a" } }]);
     await run(p);
     paidHandler.mockClear();
-    const again = await run(p); // same stale checkpoint (the crash-between-consume-and-write case)
+    const again = await run(p); // same stale checkpoint, the outcome RAN is recorded on the approval
+    expect(paidHandler).not.toHaveBeenCalled();
+    expect(again.outcomes[0].state).toBe("RAN");
+    expect(JSON.stringify(toolMsg(again, 0))).toMatch(/already run/i);
+    expect(JSON.stringify(toolMsg(again, 0))).toMatch(/do not repeat/i);
+  });
+
+  it("the crash-between-consume-and-write case (grant spent, NO outcome recorded): never run again; the message says it may have run and the outcome is unknown", async () => {
+    const t = paidTool("paid_d2");
+    const p = await paused([{ tool: t, input: { q: "a" } }]);
+    await run(p);
+    const row = await approvalRow(p.ids[0]);
+    const { execution: _gone, ...meta } = row.metadata as Record<string, unknown>; // the result record was never written
+    await db.approval.update({ where: { id: p.ids[0], ...viaRun(seed.tenantId) }, data: { metadata: meta as never } });
+    paidHandler.mockClear();
+    const again = await run(p);
     expect(paidHandler).not.toHaveBeenCalled();
     expect(again.outcomes[0].state).toBe("NOT_RUN");
-    expect(toolMsg(again, 0).error).toMatch(/not run|unknown|do not repeat/i);
+    expect(toolMsg(again, 0).error).toMatch(/may have run/i);
+    expect(toolMsg(again, 0).error).toMatch(/unknown|do not repeat/i);
   });
 
   it.each([
@@ -239,9 +255,9 @@ d("R: the executor runs an approved paused call (module)", () => {
     expect(paidHandler).toHaveBeenCalledTimes(1);
     expect(r.outcomes[0].state).toBe("RAN");
     expect((await approvalRow(p.ids[0])).consumedAt).not.toBeNull();
-    const again = await run(p); // stale checkpoint (the original messages)
+    const again = await run(p); // stale checkpoint (the original messages): the recorded outcome is reported, nothing runs
     expect(paidHandler).toHaveBeenCalledTimes(1);
-    expect(again.outcomes[0].state).toBe("NOT_RUN");
+    expect(again.outcomes[0].state).toBe("RAN");
   });
 
   // Codex #383 P2 (pipeline/executor.ts): the replay writes a tool_calls row; its id must reach the step result (usage meter)

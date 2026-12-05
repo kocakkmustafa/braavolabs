@@ -156,7 +156,27 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       continue;
     }
     if (row.consumedAt) {
-      await finish("NOT_RUN", "the approval was already used", undefined, idx);
+      // md.18 (11) (teyit r4): a USED grant is not "not run". A step cut after its approved call ran is parked and resumed again, and
+      // this loop then meets the spent approval a second time. The outcome the first replay RECORDED on the approval is reported as
+      // it was (RAN / FAILED; its result is already in the checkpoint's tool message); nothing is run again and nothing is rewritten.
+      const execution = asRecord(meta.execution);
+      if (execution.state === "RAN" || execution.state === "FAILED") {
+        const error = typeof execution.error === "string" ? execution.error : undefined;
+        const outcome: ReplayOutcome = { approvalId, toolName, state: execution.state, ...(error ? { error } : {}) };
+        if (idx >= 0) {
+          // the pause text is still there (the result never reached the checkpoint): say that it ran, never leave "waiting"
+          messages[idx] = {
+            ...messages[idx],
+            content: JSON.stringify({ result: `The approved action was already run by the platform exactly once${execution.state === "FAILED" ? ` and failed: ${error ?? "unknown error"}` : ""}. Its result was not kept in this checkpoint. Do not repeat it.` }),
+          };
+          await persist();
+        }
+        outcomes.push(outcome);
+        continue;
+      }
+      // Spent, but no outcome was written (a crash between the grant spend and the result write): the action MAY have run. The code
+      // never runs it again; the model is told its outcome is unknown and not to repeat it without asking the user.
+      await finish("NOT_RUN", "the approval was already used: the action may have run before an interruption, its result was not recorded", undefined, idx);
       continue;
     }
     if (idx < 0) {
