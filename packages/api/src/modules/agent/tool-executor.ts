@@ -34,6 +34,11 @@ export interface ToolExecResult {
   durationMs: number;
   error?: string;
   approvalId?: string;
+  /**
+   * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
+   * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291).
+   */
+  toolCallId?: string;
 }
 
 /**
@@ -426,10 +431,11 @@ export async function executeTool(
     };
   }
   if (disabledFeature) {
+    let refusalRowId: string | undefined;
     if (disabledFeature === "deploy_merge" && context.runStepId) {
       // Refusal row for audit; no input/output (never log args or tokens).
       try {
-        await prisma.toolCall.create({
+        const row = await prisma.toolCall.create({
           data: {
             runStepId: context.runStepId,
             toolName,
@@ -440,6 +446,7 @@ export async function executeTool(
             error: "DEPLOY_MERGE_TOOLS_DISABLED",
           },
         });
+        refusalRowId = row?.id;
       } catch (logErr) {
         logger.warn({ toolName }, "Could not record refused deploy/merge tool call");
       }
@@ -450,6 +457,7 @@ export async function executeTool(
       status: "FAILED",
       durationMs: Date.now() - start,
       error: `${disabled.code}: ${disabled.message}`,
+      ...(refusalRowId ? { toolCallId: refusalRowId } : {}),
     };
   }
 
@@ -858,8 +866,9 @@ export async function executeTool(
     const durationMs = Date.now() - start;
 
     // Log tool call
+    let toolCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
@@ -869,15 +878,17 @@ export async function executeTool(
           durationMs,
         },
       });
+      toolCallId = row?.id;
     }
 
-    return { output, status: "COMPLETED", durationMs };
+    return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
 
+    let failedCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
@@ -888,9 +899,10 @@ export async function executeTool(
           error,
         },
       });
+      failedCallId = row?.id;
     }
 
     logger.error({ toolName, error }, "Tool execution failed");
-    return { output: null, status: "FAILED", durationMs, error };
+    return { output: null, status: "FAILED", durationMs, error, ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   }
 }

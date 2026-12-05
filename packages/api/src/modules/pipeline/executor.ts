@@ -647,8 +647,14 @@ async function logToolCalls(
     error: string | null;
   }> = [];
 
+  // BRA-291: a governed call that executeTool already recorded (it carries that row's id) is NOT written a second time
+  const alreadyRecorded: string[] = [];
   for (const turn of result.turns) {
     for (const tc of turn.toolCalls) {
+      if (tc.toolCallId) {
+        alreadyRecorded.push(tc.toolCallId);
+        continue;
+      }
       rows.push({
         runStepId,
         toolName: tc.name,
@@ -661,7 +667,7 @@ async function logToolCalls(
     }
   }
 
-  if (rows.length === 0) return [];
+  if (rows.length === 0) return alreadyRecorded;
 
   await prisma.toolCall.createMany({ data: rows as any });
 

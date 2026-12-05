@@ -162,6 +162,8 @@ export interface AgentTurnResult {
     output: unknown;
     durationMs: number;
     error?: string;
+    /** The tool_calls row executeTool already wrote for this call (governed path): the pipeline executor must not write it again. */
+    toolCallId?: string;
   }>;
   inputTokens: number;
   outputTokens: number;
@@ -355,6 +357,7 @@ async function executeToolCalls(
         output: result.output,
         durationMs: result.durationMs,
         ...(errorMsg ? { error: errorMsg } : {}),
+        ...(result.toolCallId ? { toolCallId: result.toolCallId } : {}),
       };
     }
 
