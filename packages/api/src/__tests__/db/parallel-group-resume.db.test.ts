@@ -82,7 +82,8 @@ dRedis("runner level: a run with an approval-parked step always has exactly one 
   let gateB: ReturnType<typeof deferred>;
   let approvalSeen: ReturnType<typeof deferred>;
   let decisionMade: ReturnType<typeof deferred>;
-  let mode: "parallel" | "sequential";
+  let mode: "parallel" | "sequential" | "keep" | "two";
+  let resumeGateA: ReturnType<typeof deferred>;
 
   beforeAll(async () => { releaseQueueLock = await acquireRealQueueLock(TEST_REDIS_URL!); }, 300_000);
   afterAll(async () => { await releaseQueueLock?.(); });
@@ -117,25 +118,42 @@ dRedis("runner level: a run with an approval-parked step always has exactly one 
     gateB = deferred();
     approvalSeen = deferred();
     decisionMade = deferred();
+    resumeGateA = deferred();
     PARK_WAIT.maxMs = 15_000;
     PARK_WAIT.pollMs = 100;
     loopMock.mockReset();
     loopMock.mockImplementation(async (params: { userMessage: string; resumeMessages?: unknown[]; govContext: Record<string, unknown> }) => {
       const row = await db.runStep.findUniqueOrThrow({ where: { id: params.govContext.runStepId as string, ...viaRun(seed.tenantId) }, select: { name: true } });
       stepsRun.push(row.name);
+      if (mode === "two" && row.name === "report") return ok;
+      if (mode === "two") {
+        // r3 Y-1: BOTH steps of the group park on their own approval; a resumed model does nothing (the executor runs the grant)
+        if (params.resumeMessages) { if (row.name === "A") await resumeGateA.promise; return ok; }
+        if (row.name === "B") await new Promise((r) => setTimeout(r, 400)); // park one after the other: two PARKS at the same instant race on the run state (separate concern)
+        const ctx2 = { ...(params.govContext as never), extraTools: new Map([[paidTool.name, paidTool as never]]) };
+        const res2 = await executeToolFn(paidTool.name, { q: row.name }, ctx2);
+        const msgs2 = [
+          { role: "user", content: params.userMessage },
+          { role: "assistant", content: "calling paid_p", toolCalls: [{ id: "c1", name: "paid_p", input: { q: row.name } }] },
+          { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(res2.approvalId) }) },
+        ];
+        await db.runStep.update({ where: { id: params.govContext.runStepId as string, ...viaRun(seed.tenantId) }, data: { transcript: { messages: msgs2 } as never } });
+        throw new ApprovalPauseInterrupt(params.govContext.runId as string, [res2.approvalId as string], 0.02, []);
+      }
+      if (mode === "keep" && row.name === "B") return { ...ok, totalCostUsd: 0.01 };
       if (row.name === "B") { await gateB.promise; return ok; }
       if (row.name === "report") return ok;
       // the paid step ("A" in the parallel pipeline, "buy" in the sequential one)
       if (params.resumeMessages) return ok; // the resumed model does NOTHING; the executor ran the approved call
       const ctx = { ...(params.govContext as never), extraTools: new Map([[paidTool.name, paidTool as never]]) };
       const res = await executeToolFn(paidTool.name, { q: "a" }, ctx);
-      if (mode === "sequential") {
+      if (mode === "sequential" || mode === "keep") {
         // this worker KEEPS GOING: the decision arrives while it is still in the turn, and it finishes the step itself (no park)
         approvalSeen.resolve();
         await decisionMade.promise;
         const again = await executeToolFn(paidTool.name, { q: "a" }, ctx);
         if (again.status !== "COMPLETED") throw new Error(`the approved repeat did not run: ${again.status} ${again.error ?? ""}`);
-        return ok;
+        return mode === "keep" ? { ...ok, totalCostUsd: 0.05 } : ok;
       }
       const messages = [
         { role: "user", content: params.userMessage },
@@ -202,4 +220,65 @@ dRedis("runner level: a run with an approval-parked step always has exactly one 
     expect(stepsRun.filter((n) => n === "report")).toHaveLength(1);
     expect(await rowsOf(runId, "buy")).toHaveLength(1);
   }, 60_000);
+
+  it("(iii) r3 P2 (runner.ts:479): a job that STANDS DOWN never writes its stale cost over the carrier's run cost", async () => {
+    mode = "keep";
+    PARK_WAIT.pollMs = 400; // the stand-down job notices the finished step well after the carrier wrote the final cost
+    const runId = await startRun([{ name: "A", order: 0 }, { name: "B", order: 0 }, { name: "report", order: 1 }]);
+    await approvalSeen.promise;
+    const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, tenantId: seed.tenantId, status: "PENDING", type: "SPEND" } }), "PENDING approval of A");
+    await waitFor(async () => (await rowsOf(runId, "B")).find((r) => r.status === "COMPLETED"), "B completed by the original worker");
+    await decideNow(approval.id, "APPROVED"); // the decision's job restores B, finds A RUNNING and waits for a park that never comes
+    await new Promise((r) => setTimeout(r, 600));
+    decisionMade.resolve(); // the original worker finishes A (cost 0.05) and carries the run on
+
+    await waitFor(async () => (await runStatus(runId)) === "COMPLETED", "run COMPLETED by the original worker");
+    await new Promise((r) => setTimeout(r, 1500)); // the stand-down job wakes now
+    const run = await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } });
+    expect(Number(run.costUsd)).toBeGreaterThanOrEqual(0.059); // A 0.05 + B 0.01 (a stale 0.01 write would have lowered it)
+    expect(stepsRun.filter((n) => n === "report")).toHaveLength(1);
+  }, 60_000);
+
+  for (const dual of [false, true]) {
+    describe(`r3 Y-1: two approvals of one parallel group, EXACT on, JOB_STATE_DUAL_WRITE ${dual ? "on" : "off (mixed flags)"}`, () => {
+      beforeEach(() => { if (dual) process.env.JOB_STATE_DUAL_WRITE = "true"; });
+      afterEach(() => { delete process.env.JOB_STATE_DUAL_WRITE; });
+      async function bothParked() {
+        mode = "two";
+        // the approved call of A runs inside the decision's job: holding it here keeps that job busy for as long as the test wants
+        paidHandler.mockImplementation(async (input: { q?: string }) => { if (input?.q === "A") await resumeGateA.promise; return { ok: true, via: "handler" }; });
+        const runId = await startRun([{ name: "A", order: 0 }, { name: "B", order: 0 }, { name: "report", order: 1 }]);
+        const both = await waitFor(async () => {
+          const l = await db.approval.findMany({ where: { runId, tenantId: seed.tenantId, status: "PENDING", type: "SPEND" } });
+          return l.length === 2 ? l : null;
+        }, "two PENDING approvals");
+        await waitFor(async () => (await rowsOf(runId, "A")).find((r) => r.status === "PENDING") && (await rowsOf(runId, "B")).find((r) => r.status === "PENDING"), "both parked");
+        return { runId, both };
+      }
+      const expectCompletedOnce = async (runId: string) => {
+        await waitFor(async () => (await runStatus(runId)) === "COMPLETED", "run COMPLETED (a decision's job must carry it)", 30_000);
+        await new Promise((r) => setTimeout(r, 800)); // a second carrier would act now
+        expect(paidHandler).toHaveBeenCalledTimes(2); // each approved action ran exactly once
+        expect(stepsRun.filter((n) => n === "report")).toHaveLength(1);
+        expect(await rowsOf(runId, "A")).toHaveLength(1);
+        expect(await rowsOf(runId, "B")).toHaveLength(1);
+      };
+
+      it("decisions one after the other while the first resumed step is still running: the run is never left RUNNING with no carrier", async () => {
+        const { runId, both } = await bothParked();
+        await decideNow(both[0].id, "APPROVED");
+        await new Promise((r) => setTimeout(r, 700)); // the first decision's job (if any) is now sustaining its step
+        await decideNow(both[1].id, "APPROVED");
+        resumeGateA.resolve();
+        await expectCompletedOnce(runId);
+      }, 90_000);
+
+      it("two decisions at the same moment: exactly one carrier, the run COMPLETES", async () => {
+        const { runId, both } = await bothParked();
+        resumeGateA.resolve();
+        await Promise.all([decideNow(both[0].id, "APPROVED"), decideNow(both[1].id, "APPROVED")]);
+        await expectCompletedOnce(runId);
+      }, 90_000);
+    });
+  }
 });

@@ -526,7 +526,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         });
       }
 
-      await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
+      // teyit #391 r3 (Codex P2): a job that stands down carries nothing — its cost seed predates what the carrier added, so
+      // writing it would overwrite the carrier's run cost with a stale value.
+      if (!standDownLate) await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
 
       // E3/T2 (§2.3a-2): exit exactly like the order-group boundary check —
