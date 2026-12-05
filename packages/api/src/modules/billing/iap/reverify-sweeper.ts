@@ -57,6 +57,8 @@ export const REVERIFY_APPLE_TIMEOUT_MS = 10_000;
 /** Per-row claim windows: a little under the cadence so an hourly/daily tick always finds the row eligible again. */
 export const REVERIFY_HOURLY_CLAIM_S = 55 * 60;
 export const REVERIFY_DAILY_CLAIM_S = 23 * 3_600;
+/** Candidate pages per category and tick: claimed rows are skipped, so look past them, but never scan without a bound. */
+export const REVERIFY_MAX_PAGES = 10;
 /** Consecutive provider failures after which the tick backs off (Apple outage or 429). */
 export const REVERIFY_MAX_CONSECUTIVE_FAILURES = 3;
 
@@ -418,60 +420,81 @@ export async function sweepIapReverify(opts: ReverifySweepOptions = {}): Promise
 
   outer: for (const category of CATEGORIES) {
     if (result.processed >= batch) break;
-    const rows: ReverifyRow[] = await prisma.mobileSubscription.findMany({
-      where: categoryWhere(category, now, opts.tenantId),
-      select: ROW_SELECT,
-      orderBy: categoryOrder(category),
-      take: batch * 3, // claimed rows are skipped, so look past the first `batch`
-    });
-    result.candidates[category] = rows.length;
-    for (const row of rows) {
-      if (result.processed >= batch) break outer;
-      let claimed: boolean;
-      try {
-        claimed = await claim(
-          `${claimPrefix}${category}:${row.id}`,
-          DAILY.has(category) ? REVERIFY_DAILY_CLAIM_S : REVERIFY_HOURLY_CLAIM_S,
-        );
-      } catch (err) {
-        // No working claim store (e.g. Redis down): without it the cadence cannot be kept, so the tick stops.
-        result.errors++;
-        result.aborted = true;
-        logger.error(safeError(err), "IAP reverify: claim store failed — tick aborted");
-        break outer;
-      }
-      if (!claimed) {
-        result.skippedClaimed++;
-        continue;
-      }
-      try {
-        if (result.processed > 0) await pause(APPLE_PAUSE_MS + Math.floor(Math.random() * 500));
-        result.processed++;
-        const outcome = await reverifyOne(row, verify, now, write, bundleId);
-        if (typeof outcome === "object") {
-          if (outcome.providerError === "not_found") {
-            result.notFound++; // permanent for this row: says nothing about Apple's health
-          } else if (outcome.providerError === "product_mismatch") {
-            result.productMismatch++; // permanent for this row (product change): ticket, not an outage
-          } else {
-            result.providerErrors++;
-            if (++consecutiveFailures >= REVERIFY_MAX_CONSECUTIVE_FAILURES) {
-              result.aborted = true; // Apple outage or rate limit: back off, the rest waits for the next tick
-              break outer;
-            }
-          }
+    // Claimed rows keep their place in the ordering, so the first page alone could be claimed for hours while a later
+    // row (that Apple would close) is never reached: page on until the budget is spent or the category is exhausted.
+    const pageSize = batch * 3;
+    let offset = 0;
+    let seen = 0;
+    for (let page = 0; page < REVERIFY_MAX_PAGES; page++) {
+      const rows: ReverifyRow[] = await prisma.mobileSubscription.findMany({
+        where: categoryWhere(category, now, opts.tenantId),
+        select: ROW_SELECT,
+        orderBy: [categoryOrder(category), { id: "asc" }],
+        skip: offset,
+        take: pageSize,
+      });
+      seen += rows.length;
+      result.candidates[category] = seen;
+      let leftTheSet = 0; // closed/updated rows no longer match the query: the next page starts that much earlier
+      for (const row of rows) {
+        if (result.processed >= batch) break outer;
+        let claimed: boolean;
+        try {
+          claimed = await claim(
+            `${claimPrefix}${category}:${row.id}`,
+            DAILY.has(category) ? REVERIFY_DAILY_CLAIM_S : REVERIFY_HOURLY_CLAIM_S,
+          );
+        } catch (err) {
+          // No working claim store (e.g. Redis down): without it the cadence cannot be kept, so the tick stops.
+          result.errors++;
+          result.aborted = true;
+          logger.error(safeError(err), "IAP reverify: claim store failed — tick aborted");
+          break outer;
+        }
+        if (!claimed) {
+          result.skippedClaimed++;
           continue;
         }
-        consecutiveFailures = 0;
-        if (outcome === "closed") result.closed++;
-        else if (outcome === "updated") result.updated++;
-        else if (outcome === "unchanged") result.unchanged++;
-        else if (outcome === "held") result.held++;
-        else result.skippedChanged++;
-      } catch (err) {
-        result.errors++;
-        logger.error(safeError(err), "IAP reverify: one row failed — continuing with the rest");
+        try {
+          if (result.processed > 0) await pause(APPLE_PAUSE_MS + Math.floor(Math.random() * 500));
+          result.processed++;
+          const outcome = await reverifyOne(row, verify, now, write, bundleId);
+          if (typeof outcome === "object") {
+            if (outcome.providerError === "not_found") {
+              result.notFound++; // permanent for this row: says nothing about Apple's health
+            } else if (outcome.providerError === "product_mismatch") {
+              result.productMismatch++; // permanent for this row (product change): ticket, not an outage
+            } else {
+              result.providerErrors++;
+              if (++consecutiveFailures >= REVERIFY_MAX_CONSECUTIVE_FAILURES) {
+                result.aborted = true; // Apple outage or rate limit: back off, the rest waits for the next tick
+                break outer;
+              }
+            }
+            continue;
+          }
+          consecutiveFailures = 0;
+          if (outcome === "closed") {
+            result.closed++;
+            if (write) leftTheSet++;
+          } else if (outcome === "updated") {
+            result.updated++;
+            if (write) leftTheSet++;
+          } else if (outcome === "unchanged") {
+            result.unchanged++;
+            if (write && category === "c_stale") leftTheSet++; // its lastVerifiedAt was just refreshed
+          } else if (outcome === "held") {
+            result.held++;
+          } else {
+            result.skippedChanged++;
+          }
+        } catch (err) {
+          result.errors++;
+          logger.error(safeError(err), "IAP reverify: one row failed — continuing with the rest");
+        }
       }
+      if (rows.length < pageSize) break; // category exhausted
+      offset += rows.length - leftTheSet;
     }
   }
   logger.info(logBuckets(result), "IAP reverify tick");

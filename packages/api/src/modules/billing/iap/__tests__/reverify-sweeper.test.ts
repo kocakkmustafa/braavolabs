@@ -425,6 +425,34 @@ describe("write mode", () => {
     expect(keys[0][1]).toBeLessThan(keys[1][1]); // hourly vs daily
   });
 
+  it("pages on past claimed rows: a later row is reached when the whole first page is claimed (Codex P2)", async () => {
+    // batch 2 → page size 6. Page 1 = 6 rows already claimed; page 2 = one fresh row that must be processed.
+    prismaMock.mobileSubscription.findMany.mockImplementation(async () => []);
+    const first = Array.from({ length: 6 }, (_, i) => row({ id: `claimed-${i}`, originalTransactionId: `otx-c${i}` }));
+    prismaMock.mobileSubscription.findMany
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce([row({ id: "late", originalTransactionId: "otx-late" })]);
+    verifyMock.mockResolvedValueOnce(apple({ originalTransactionId: "otx-late", expiresAt: new Date(NOW + 31 * 24 * H) }));
+    prismaMock.mobileSubscription.findFirst.mockImplementation(async () => row({ id: "late", originalTransactionId: "otx-late" }));
+    const r = await run({ batch: 2, claim: async (k: string) => !k.includes("claimed-") });
+    expect(r.skippedClaimed).toBe(6);
+    expect(r.processed).toBe(1);
+    expect(verifyMock).toHaveBeenCalledWith("otx-late", expect.any(String), expect.any(Object));
+    const calls = prismaMock.mobileSubscription.findMany.mock.calls as Array<[{ skip: number; take: number }]>;
+    expect(calls[0][0]).toMatchObject({ skip: 0, take: 6 });
+    expect(calls[1][0]).toMatchObject({ skip: 6, take: 6 });
+  });
+
+  it("paging is bounded: an endless all-claimed category stops after the page limit", async () => {
+    const page = Array.from({ length: 6 }, (_, i) => row({ id: `x-${i}`, originalTransactionId: `otx-x${i}` }));
+    prismaMock.mobileSubscription.findMany.mockImplementation(async () => page);
+    const r = await run({ batch: 2, claim: async () => false });
+    expect(verifyMock).not.toHaveBeenCalled();
+    // 4 categories × at most 10 pages × 6 rows
+    expect(prismaMock.mobileSubscription.findMany.mock.calls.length).toBeLessThanOrEqual(40);
+    expect(r.skippedClaimed).toBeGreaterThan(6);
+  });
+
   it("a failing claim store aborts the tick before any Apple call and logs no message", async () => {
     only(0, [row()]);
     const r = await run({ claim: async () => { throw new Error("redis secret-host-1 refused"); } });
