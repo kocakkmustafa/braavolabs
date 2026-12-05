@@ -771,15 +771,27 @@ export async function executeStep(
     if (err instanceof HandoffInterrupt) {
       const interruptNote =
         "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
+      // BRA-227 md.18 (11): a step that was RESUMED after an approval (the row carries the resume claim, not the pause marker) and is
+      // cut at a turn boundary by /pause goes back to its approval-pause shape: marker restored, the spend of every leg so far on
+      // the row. Without it the next pass finds no paused row, starts the step FRESH on a new row (a second approval request for an
+      // action that may already have run) and the run total forgets the first leg. Not with an open handoff ledger: a takeover
+      // continues from the ledger's checkpoint on its own row, today's behaviour stays. Only reachable with the flag on.
+      const repark = resumed !== null && !err.handoffLedgerId;
       try {
         await prisma.runStep.update({
-          where: { id: runStep.id },
+          where: { id: runStep.id, ...(repark ? { run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } } : {}) },
           data: {
             status: "PENDING",
             reasoning: interruptNote,
             error: null,
             startedAt: null,
             completedAt: null,
+            ...(repark
+              ? {
+                  output: buildApprovalPauseMarker(resumed!.approvalIds) as unknown as Prisma.InputJsonValue,
+                  costUsd: priorCostUsd + safeCost(err.costSoFarUsd),
+                }
+              : {}),
           },
         });
       } catch (updateErr) {
@@ -797,8 +809,9 @@ export async function executeStep(
         reasoning: interruptNote,
         output: null,
         // Cost burned before the interrupt travels in the checkpoint
-        // (costSoFarUsd) — the takeover leg accounts for it (T6).
-        costUsd: 0,
+        // (costSoFarUsd) — the takeover leg accounts for it (T6). A re-parked (resumed) step reports this leg like an approval
+        // pause does: the runner adds it now and seeds the row's total on the next pass.
+        costUsd: repark ? safeCost(err.costSoFarUsd) : 0,
         toolCallIds: [],
       };
     }

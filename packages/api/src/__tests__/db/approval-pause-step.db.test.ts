@@ -372,6 +372,62 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect(rows[0].output).toMatchObject({ approvalPause: { approvalIds: [a2.id] } });
   });
 
+  it("md.18 (11): a RESUMED step interrupted by /pause (or a takeover) goes back to its approval pause — same row, its first leg's cost counted, it resumes from the checkpoint and never restarts fresh", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const { HandoffInterrupt } = await import("../../modules/agent/claude");
+    const { pausedStepsCostSeed } = await import("../../modules/pipeline/approval-resume");
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    await pauseFirstLeg(runId, ap.id, 0.4);
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    const [paused] = await stepRows(runId);
+
+    // the resumed leg is cut at a turn boundary by /pause (no handoff ledger): the loop has just persisted its checkpoint
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf([...PAUSED_MESSAGES, { role: "assistant", content: "more work" }], 0.5) as never } });
+      throw new HandoffInterrupt(runId, "PAUSED", null, 0.1);
+    });
+    const cut = await step(runId);
+    expect(cut.status).toBe("INTERRUPTED");
+    expect(cut.stepId).toBe(paused.id);
+    expect(cut.costUsd).toBeCloseTo(0.1, 9); // this leg only; the runner adds it
+    let rows = await stepRows(runId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe("PENDING");
+    // back in the paused-for-approval shape: claimable again, and its spend (leg 1 + leg 2) counted by the run total
+    expect(rows[0].output).toMatchObject({ approvalPause: { approvalIds: [ap.id] } });
+    expect(Number(rows[0].costUsd)).toBeCloseTo(0.5, 9);
+    expect(pausedStepsCostSeed(rows)).toBeCloseTo(0.5, 9);
+
+    // the next pass continues THAT row from the persisted checkpoint: no fresh row, no second approval
+    loopMock.mockResolvedValueOnce({ finalContent: "done", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.05, totalToolCalls: 0 });
+    const done = await step(runId);
+    expect(done.status).toBe("COMPLETED");
+    expect(done.stepId).toBe(paused.id);
+    const params = loopMock.mock.calls[2][0] as LoopParams;
+    expect(params.resumeMessages).toBeDefined();
+    expect(JSON.stringify(params.resumeMessages)).toContain("more work"); // the checkpoint of the cut leg, not the first leg's
+    rows = await stepRows(runId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe("COMPLETED");
+    expect(await db.approval.count({ where: { runId } })).toBe(1);
+  });
+
+  it("md.18 (11), control: a step interrupted while an open handoff exists keeps today's behaviour (no approval-pause marker written back)", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const { HandoffInterrupt } = await import("../../modules/agent/claude");
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    await pauseFirstLeg(runId, ap.id, 0.4);
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    loopMock.mockImplementationOnce(async () => { throw new HandoffInterrupt(runId, "PAUSED", randomUUID(), 0.1); });
+    const cut = await step(runId);
+    expect(cut.status).toBe("INTERRUPTED");
+    const rows = await stepRows(runId);
+    expect(rows[0].status).toBe("PENDING");
+    expect((rows[0].output as Record<string, unknown>).approvalPause).toBeUndefined();
+  });
+
   it("unreadable checkpoint (default-deny): the step runs FRESH on a NEW row, the old paused row is closed FAILED with the reason, nothing runs silently", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");
