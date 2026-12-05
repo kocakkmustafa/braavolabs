@@ -70,32 +70,30 @@ export function subscriptionLine(input: {
   const now = input.now ?? Date.now();
   const { stripe, entitlement } = input;
 
-  if (entitlement) {
-    if (!entitlement.effectiveTier) return endedStripeLine(stripe, now);
-    if (!input.planNamed) return null;
-    const end = timeOf(entitlement.expiresAt);
-    if (end === null || end <= now) return null;
-    const source = knownSource(entitlement.provider);
-    // A live Stripe record that says "cancel at period end" wins over a ledger flag that may lag: never "Renews" for a cancelled one.
-    if (entitlement.autoRenew === true) {
-      const cancelled = source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status) && stripe.cancelAtPeriodEnd;
-      return { kind: cancelled ? "ends" : "renews", date: entitlement.expiresAt!, source };
-    }
-    if (entitlement.autoRenew === false) return { kind: "ends", date: entitlement.expiresAt!, source };
-    // Renewal flag unknown: only a live Stripe record can say it; otherwise no line.
-    if (source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status)) {
-      return { kind: stripe.cancelAtPeriodEnd ? "ends" : "renews", date: entitlement.expiresAt!, source };
-    }
-    return null;
-  }
+  // K3: without the ledger it is unknown WHICH source grants access (a store stream may be the real grant), so neither a source
+  // nor a date is written, not even from an ended Stripe record (the plan card cannot be "No subscription" here either: it is guarded).
+  if (!entitlement) return null;
 
-  // Entitlement unknown: the Stripe record alone can still speak for itself.
-  if (stripe && STRIPE_LIVE.has(stripe.status)) {
-    const end = timeOf(stripe.currentPeriodEnd);
-    if (!input.planNamed || end === null || end <= now) return null;
-    return { kind: stripe.cancelAtPeriodEnd ? "ends" : "renews", date: stripe.currentPeriodEnd, source: "stripe" };
+  // K1: the line never contradicts the plan card. "Ended" is only for a plan that is NOT paid; a tenant the card shows as
+  // Individual/Team (e.g. no ledger row yet, or paying through a store) never reads "Ended" because of an old Stripe record.
+  if (!entitlement.effectiveTier) return input.planNamed ? null : endedStripeLine(stripe, now);
+  if (!input.planNamed) return null;
+  const end = timeOf(entitlement.expiresAt);
+  if (end === null || end <= now) return null;
+  const source = knownSource(entitlement.provider);
+  // K2: a past-due (grace) Stripe subscription: when it will renew is uncertain, so the date line stays hidden.
+  if (source === "stripe" && stripe?.status === "past_due") return null;
+  // A live Stripe record that says "cancel at period end" wins over a ledger flag that may lag: never "Renews" for a cancelled one.
+  if (entitlement.autoRenew === true) {
+    const cancelled = source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status) && stripe.cancelAtPeriodEnd;
+    return { kind: cancelled ? "ends" : "renews", date: entitlement.expiresAt!, source };
   }
-  return endedStripeLine(stripe, now);
+  if (entitlement.autoRenew === false) return { kind: "ends", date: entitlement.expiresAt!, source };
+  // Renewal flag unknown: only a live Stripe record can say it; otherwise no line.
+  if (source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status)) {
+    return { kind: stripe.cancelAtPeriodEnd ? "ends" : "renews", date: entitlement.expiresAt!, source };
+  }
+  return null;
 }
 
 /** "Renews Dec 25, 2026 · via App Store". `t` is next-intl's root translator; the keys live under app.billing. */

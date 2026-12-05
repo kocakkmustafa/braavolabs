@@ -658,7 +658,7 @@
       "unlimited": "无限制",
       "active": "活跃",
       "renews": "续订日期",
-      "ends": "结束日期",
+      "ends": "将结束：",
       "ended": "已结束：",
       "viaSource": "· 通过 {source}",
       "planUnavailable": "暂时无法显示您的套餐。",

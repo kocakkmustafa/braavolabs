@@ -129,6 +129,35 @@ test("finished Stripe subscription: Ended <date>, never Renews", async ({ page }
   await shot(page, testInfo, "billing-bitmis-1280");
 });
 
+test("K1: plan card says Individual · ACTIVE (no ledger row) and an old ended Stripe record exists: the line never says 'Ended'", async ({ page }, testInfo) => {
+  await stub(page, { plan: "INDIVIDUAL", stripe: { status: "unpaid", end: past }, entitlement: NONE });
+  expect(await billingLine(page)).toBeNull();
+  await expect(page.getByTestId("plan-summary-card")).toContainText(/active/i);
+  await expect(page.locator("body")).not.toContainText("Ended");
+  await shot(page, testInfo, "billing-abonelik-eski-stripe-kaydi-1280");
+});
+
+test("K1: same account, the entitlement read FAILED: still no 'Ended' next to ACTIVE", async ({ page }) => {
+  await stub(page, { plan: "INDIVIDUAL", stripe: { status: "incomplete_expired", end: past }, entitlement: "fail" });
+  expect(await billingLine(page)).toBeNull();
+  await expect(page.getByTestId("plan-summary-card")).toContainText(/active/i);
+  await expect(page.locator("body")).not.toContainText("Ended");
+});
+
+test("K2: past-due Stripe subscription: ACTIVE, no Renews and no date line", async ({ page }) => {
+  await stub(page, { plan: "INDIVIDUAL", stripe: { status: "past_due", end: future }, entitlement: { effectiveTier: "INDIVIDUAL", provider: "stripe", expiresAt: future, autoRenew: true } });
+  expect(await billingLine(page)).toBeNull();
+  await expect(page.getByTestId("plan-summary-card")).toContainText(/active/i);
+  await expect(page.locator("body")).not.toContainText("Renews");
+});
+
+test("K3: store entitlement plus a Stripe record: the line names the store that grants access", async ({ page }) => {
+  await stub(page, { plan: "INDIVIDUAL", stripe: { status: "active", end: future, cancel: true }, entitlement: { effectiveTier: "INDIVIDUAL", provider: "apple", expiresAt: future, autoRenew: true } });
+  const line = await billingLine(page);
+  expect(line).toMatch(/^Renews [A-Z][a-z]{2} \d{1,2}, \d{4} · via App Store$/);
+  expect(line).not.toContain("Stripe");
+});
+
 test("Stripe record but no paid plan (BRA-311): 'No subscription' and no Renews line", async ({ page }, testInfo) => {
   await stub(page, { plan: "MANUAL_REVIEW", stripe: { status: "active", end: future }, entitlement: NONE });
   expect(await billingLine(page)).toBeNull();
@@ -166,8 +195,7 @@ test("unknown provider: line without a source, the raw value never appears", asy
 test("/settings billing tab shows the same line (Ended for a finished Stripe subscription)", async ({ page }) => {
   await stub(page, { plan: "MANUAL_REVIEW", stripe: { status: "canceled", end: past }, entitlement: NONE });
   await page.goto(`${UI}/settings?tab=billing`);
-  const billingTab = page.getByRole("button", { name: /billing/i }).first();
-  if (await billingTab.count()) await billingTab.click();
+    // the ?tab=billing deep link opens the tab by itself (no click: a name-based button lookup can hit another control)
   await expect(page.getByText(/^Ended [A-Z][a-z]{2} \d{1,2}, \d{4} · via Stripe$/)).toBeVisible();
   await expect(page.locator("body")).not.toContainText(/Renews/);
 });
@@ -175,8 +203,7 @@ test("/settings billing tab shows the same line (Ended for a finished Stripe sub
 test("/settings billing tab, failed entitlement read: 'can't be shown right now', never 'No subscription'", async ({ page }) => {
   await stub(page, { plan: "MANUAL_REVIEW", entitlement: "fail" });
   await page.goto(`${UI}/settings?tab=billing`);
-  const billingTab = page.getByRole("button", { name: /billing/i }).first();
-  if (await billingTab.count()) await billingTab.click();
+    // the ?tab=billing deep link opens the tab by itself (no click: a name-based button lookup can hit another control)
   await expect(page.getByTestId("settings-plan-unavailable")).toHaveText("Your plan can't be shown right now.");
   await expect(page.locator("body")).not.toContainText("No subscription");
   await expect(page.getByTestId("app-subscribe-box")).toHaveCount(0);
@@ -212,8 +239,7 @@ test.describe("phone 390x844", () => {
   test("/settings billing tab, ended: the line reads in full, the page does not scroll sideways", async ({ page }, testInfo) => {
     await stub(page, cases[1].state);
     await page.goto(`${UI}/settings?tab=billing`);
-    const billingTab = page.getByRole("button", { name: /billing/i }).first();
-    if (await billingTab.count()) await billingTab.click();
+    // the ?tab=billing deep link opens the tab by itself (no click: a name-based button lookup can hit another control)
     const lineEl = page.getByText(/^Ended [A-Z][a-z]{2} \d{1,2}, \d{4} · via Stripe$/);
     await expect(lineEl).toBeVisible();
     await parkPointer(page);
