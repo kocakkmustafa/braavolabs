@@ -461,7 +461,7 @@ test("rls-readout writes raw output only to a private temp file and removes it",
   assert.match(workflow, /rm -f -- "\$identity_file" "\$known_hosts_file" "\$probe_out" "\$raw_out"/);
   const block = workflow.match(/<<'REMOTE_RLS'[\s\S]*?\n\s+REMOTE_RLS\n/)[0];
   assert.doesNotMatch(block, /\btee\b/);
-  assert.match(workflow, /if: inputs\.mode == 'rls-readout'\n\s+uses: actions\/checkout@v4\n\s+with:\n\s+persist-credentials: false/);
+  assert.match(workflow, /if: inputs\.mode == 'rls-readout'\n\s+uses: actions\/checkout@[0-9a-f]{40} # v4\n\s+with:\n\s+persist-credentials: false/);
 });
 
 test("rls-readout SQL uses only allowlisted relations and functions (no pg_*/set_config/nextval/advisory side effects)", () => {
@@ -1715,4 +1715,15 @@ test("census #355: the SQL's registered-name list, name patterns and list limit 
   // The catalog definition of "published" (templates.service.ts list query).
   assert.match(svc, /visibility: "PUBLIC", isApproved: true/);
   assert.ok(sql.includes("t.visibility::text = 'PUBLIC' and t.is_approved"));
+});
+
+test("deploy and ops-readonly-probe workflows pin every action to a 40-hex commit SHA with a tag comment", () => {
+  for (const name of ["deploy", "ops-readonly-probe"]) {
+    const text = readFileSync(join(ROOT, `.github/workflows/${name}.yml`), "utf8");
+    const uses = [...text.matchAll(/^\s*(?:-\s+)?uses:\s*(\S.*)$/gm)].map((m) => m[1].trim());
+    assert.ok(uses.length > 0, `${name}.yml has uses: lines`);
+    for (const ref of uses) {
+      assert.match(ref, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # \S+$/, `${name}.yml unpinned action: ${ref}`);
+    }
+  }
 });

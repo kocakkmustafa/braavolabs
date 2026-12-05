@@ -65,6 +65,26 @@ export const APPLE_INTERMEDIATE_MARKER_OID = "1.2.840.113635.100.6.2.1";
 
 export class JwsVerificationError extends Error {}
 
+/**
+ * BRA-301 r2: a chain that is genuinely Apple's (anchored, linked, signature verified) but outside its validity
+ * window. Raised only AFTER the signature proof, so a forged request can never produce it; it usually means OUR
+ * clock is wrong, which must never silently swallow a real notification (the route answers 503, Apple retries).
+ */
+export class JwsCertificateValidityError extends JwsVerificationError {
+  /**
+   * BRA-301 r3: what the VERIFIED payload says about time. `signedDate` is Apple's clock in ms (undefined if absent or
+   * not a number); `validAtSignedDate` is whether every certificate of the chain was valid at that instant. The route
+   * uses both to tell "our clock is wrong" from "an old genuine JWS is replayed".
+   */
+  constructor(
+    message: string,
+    readonly signedDate?: number,
+    readonly validAtSignedDate: boolean = false,
+  ) {
+    super(message);
+  }
+}
+
 /** Minimal DER reader: just enough to list the OIDs of a certificate's extensions (not the node API: it has none). */
 function derTlv(buf: Buffer, off: number): { tag: number; start: number; end: number } {
   if (off + 2 > buf.length) throw new JwsVerificationError("JWS x5c contains an invalid certificate");
@@ -128,6 +148,15 @@ export function certificateExtensionOids(cert: X509Certificate): Set<string> {
   return oids;
 }
 
+/** BRA-301 r2: a certificate whose extensions cannot be read is a bad certificate (class a), never an unexpected error. */
+function safeExtensionOids(cert: X509Certificate): Set<string> {
+  try {
+    return certificateExtensionOids(cert);
+  } catch {
+    throw new JwsVerificationError("JWS certificate extensions are unreadable");
+  }
+}
+
 export interface VerifyJwsOptions {
   /** Trusted root certs (PEM). Defaults to the pinned Apple Root CA - G3.
    *  Overridable so tests can anchor a locally-generated chain. */
@@ -163,6 +192,9 @@ export async function verifyAppleJws(
   }
   // Pin the algorithm — never let the header downgrade us to "none" or
   // an unexpected curve.
+  if (typeof header !== "object" || header === null || Array.isArray(header)) {
+    throw new JwsVerificationError("Invalid JWS header");
+  }
   if (header.alg !== "ES256") {
     throw new JwsVerificationError(`Unexpected JWS alg: ${String(header.alg)}`);
   }
@@ -196,13 +228,6 @@ export async function verifyAppleJws(
     throw new JwsVerificationError("JWS x5c contains an invalid certificate");
   }
 
-  const now = opts.now ?? new Date();
-  for (const c of certs) {
-    if (now < new Date(c.validFrom) || now > new Date(c.validTo)) {
-      throw new JwsVerificationError("JWS certificate expired or not yet valid");
-    }
-  }
-
   // BRA-299 (A1): purpose of the chain, before any signature work (cheap, structural). Apple's order is
   // leaf, intermediate, root: the leaf must carry the App Store leaf marker and must not be a CA; the
   // intermediate must carry the App Store intermediate marker and be a CA.
@@ -211,13 +236,13 @@ export async function verifyAppleJws(
   if (leafCert.ca) {
     throw new JwsVerificationError("JWS leaf certificate must not be a CA");
   }
-  if (!certificateExtensionOids(leafCert).has(APPLE_LEAF_MARKER_OID)) {
+  if (!safeExtensionOids(leafCert).has(APPLE_LEAF_MARKER_OID)) {
     throw new JwsVerificationError("JWS leaf certificate lacks the App Store marker");
   }
   if (!intermediateCert.ca) {
     throw new JwsVerificationError("JWS intermediate certificate is not a CA");
   }
-  if (!certificateExtensionOids(intermediateCert).has(APPLE_INTERMEDIATE_MARKER_OID)) {
+  if (!safeExtensionOids(intermediateCert).has(APPLE_INTERMEDIATE_MARKER_OID)) {
     throw new JwsVerificationError("JWS intermediate certificate lacks the App Store marker");
   }
 
@@ -237,12 +262,19 @@ export async function verifyAppleJws(
     throw new JwsVerificationError("JWS x5c chain is not anchored to a trusted root");
   }
 
-  // Each cert must be signed by the next one up the chain.
-  for (let i = 0; i < certs.length - 1; i++) {
-    // signature AND name linkage (issuer of the lower = subject of the upper), as Apple's own library does
-    if (certs[i]!.issuer !== certs[i + 1]!.subject || !certs[i]!.verify(certs[i + 1]!.publicKey)) {
-      throw new JwsVerificationError("JWS x5c chain is broken");
+  // Each cert must be signed by the next one up the chain. BRA-301 r3 (S2): a certificate of an unauthenticated
+  // caller whose key cannot be read (unknown SPKI algorithm) makes the OpenSSL getters throw a plain Error; that is
+  // a bad chain, never an unexpected error.
+  try {
+    for (let i = 0; i < certs.length - 1; i++) {
+      // signature AND name linkage (issuer of the lower = subject of the upper), as Apple's own library does
+      if (certs[i]!.issuer !== certs[i + 1]!.subject || !certs[i]!.verify(certs[i + 1]!.publicKey)) {
+        throw new JwsVerificationError("JWS x5c chain is broken");
+      }
     }
+  } catch (e) {
+    if (e instanceof JwsVerificationError) throw e;
+    throw new JwsVerificationError("JWS x5c chain is broken");
   }
 
   // Finally verify the JWS signature against the leaf certificate.
@@ -252,10 +284,33 @@ export async function verifyAppleJws(
   } catch {
     throw new JwsVerificationError("Could not import leaf certificate key");
   }
+  let verifiedPayload: Uint8Array;
   try {
-    const { payload } = await compactVerify(jws, leafKey);
-    return JSON.parse(Buffer.from(payload).toString("utf8")) as Record<string, unknown>;
+    verifiedPayload = (await compactVerify(jws, leafKey)).payload;
   } catch {
     throw new JwsVerificationError("JWS signature verification failed");
   }
+
+  let decoded: Record<string, unknown>;
+  try {
+    decoded = JSON.parse(Buffer.from(verifiedPayload).toString("utf8")) as Record<string, unknown>;
+  } catch {
+    throw new JwsVerificationError("JWS payload is not JSON");
+  }
+
+  // Validity window LAST (BRA-301 r2): only a chain that is anchored, linked and signature-verified can fail here,
+  // so this failure is distinguishable from a forgery (see JwsCertificateValidityError). r3: the error also says
+  // what the verified payload's own `signedDate` was and whether the chain was valid then.
+  const now = opts.now ?? new Date();
+  const validAt = (at: Date) => certs.every((c) => at >= new Date(c.validFrom) && at <= new Date(c.validTo));
+  if (!validAt(now)) {
+    const raw = decoded !== null && typeof decoded === "object" ? (decoded as { signedDate?: unknown }).signedDate : undefined;
+    const signedDate = typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
+    throw new JwsCertificateValidityError(
+      "JWS certificate expired or not yet valid",
+      signedDate,
+      signedDate !== undefined && validAt(new Date(signedDate)),
+    );
+  }
+  return decoded;
 }
