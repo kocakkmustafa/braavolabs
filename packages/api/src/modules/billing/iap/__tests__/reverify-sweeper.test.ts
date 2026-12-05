@@ -450,8 +450,8 @@ describe("write mode", () => {
     prismaMock.mobileSubscription.findMany.mockImplementation(async () => page);
     const r = await run({ batch: 2, claim: async () => false });
     expect(verifyMock).not.toHaveBeenCalled();
-    // 4 categories × at most 10 pages × 6 rows
-    expect(prismaMock.mobileSubscription.findMany.mock.calls.length).toBeLessThanOrEqual(40);
+    // 5 groups (BRA-297b added the recovery group) × at most 10 pages × 6 rows
+    expect(prismaMock.mobileSubscription.findMany.mock.calls.length).toBeLessThanOrEqual(50);
     expect(r.skippedClaimed).toBeGreaterThan(6);
   });
 

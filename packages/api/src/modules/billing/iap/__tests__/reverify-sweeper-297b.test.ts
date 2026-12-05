@@ -336,7 +336,7 @@ describe("BRA-297b K3 — reverify event id", () => {
       verifyMock.mockResolvedValueOnce(apple({ expiresAt: END, autoRenew: false }));
       return sweepIapReverify({ now: NOW, verify: verifyMock, claim: async () => true, pause: async () => undefined });
     };
-    const offState = { id: "evt-off", sourceEventId: "x", type: "renewal", planTier: "INDIVIDUAL", expiresAt: END, autoRenew: false };
+    const offState = { id: "evt-off", sourceEventId: "x", type: "renewal", planTier: "CREATOR", expiresAt: END, autoRenew: false };
     const onState = { ...offState, id: "evt-on", sourceEventId: "reverify:ON-EVENT", autoRenew: true };
     const plainId = () => mapAppleReverify(apple({ expiresAt: END, autoRenew: false }), "CREATOR", new Date()).sourceEventId;
 

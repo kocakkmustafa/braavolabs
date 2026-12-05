@@ -10,13 +10,22 @@
  * the rows that are about to end, or ended without being closed, and writes the DIFFERENCE into the existing
  * entitlement ledger. Design note: scratch/2026-12-05-braavolabs-veri-7/bra297-yeniden-dogrulama-tasarim.md §0.
  *
- * Candidates (Apple rows only, processed in this order, newest lapse first):
+ * Candidates (Apple rows only, processed in this order, newest lapse first; BRA-297b adds the last one):
  *   a_lapsed_recent  active/grace, ended ≤ 24 h ago and still open        → hourly per row
  *   a_expiring       active/grace, ends within the next 2 h               → hourly per row
  *   a_lapsed_old     active/grace, ended > 24 h ago and still open        → daily per row
  *   c_stale          active, ends later, last verified > 7 days ago       → daily per row
+ *   d_recovery       "expired", ended ≤ 60 days ago, environment not sandbox → daily per row (BRA-297b, md.36 c)
  * (Grace rows are inside the first three; a hard upper limit on grace is BRA-304 and writes no code here.)
  * "Per row" cadence = a Redis `SET NX EX` claim per row: it also makes several API instances safe.
+ *
+ * RECOVERY (BRA-297b, K1/K2): a row closed as "expired" in the last 60 days (by an earlier tick or a lost notification) is
+ * asked again. Only a SIGNED Apple "active" that passes every right rule (bundle id, transaction, environment, catalog;
+ * `decideReverify`) writes a renewal (ledger event + row reopened). EVERY other answer — expired, revoked, grace, paused,
+ * 400/404, bad or missing signature, bundle/environment/transaction mismatch — leaves the row UNTOUCHED: in doubt a right is
+ * neither cut nor given. It is the LAST group and shares the tick budget, so it never starves the groups before it.
+ * Count/shadow only count (own buckets: candidates, recovered, recovery_held). A "sandbox" row is never selected; an unknown
+ * environment (NULL) counts as real.
  *
  * Rights are closed ONLY on an explicit, SIGNED Apple answer (`decideReverify`):
  *   - "revoked", or "expired" while Apple's own expiry has passed → close (revoke event + row closed). Apple's billing
@@ -30,6 +39,9 @@
  * Errors are classified: 404 (not found) and 400 (product change) are PERMANENT per row and never cut the tick; only
  * transient ones (5xx, 429, network, timeout, signature) count toward the 3-in-a-row back-off.
  * Claims (cadence) are per CATEGORY and per mode: an hourly check is never blocked by an earlier daily one, and shadow never blocks write.
+ * Event id (BRA-297b, K3): content-derived. When the plain id is already in the ledger but the stream's latest event is a
+ * DIFFERENT state (autoRenew off → on → off in one period), the new event gets a superseding id (see mapAppleReverify);
+ * when the latest event already carries the state it is a re-delivery and nothing is written twice.
  * Writes: ledger event first (stamped with the moment BEFORE the Apple read, so a fresher /verify renewal
  * always sorts after it), then the row mirror with a compare-and-set on the state we listed, then an audit row.
  *
@@ -48,13 +60,15 @@ import { prisma } from "../../../lib/db";
 import { logger } from "../../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../../lib/tenant-context";
 import { recordEntitlementEvent, reprojectEntitlement } from "../entitlement-ledger.service";
-import { mapAppleReverify } from "../entitlement-mapping";
+import { mapAppleReverify, type EntitlementEventInput } from "../entitlement-mapping";
 import { getIapProduct, type IapSaleClass } from "./catalog";
 import { verifyAppleReceipt, type VerifiedReceipt, type VerifyAppleReceiptOptions } from "./apple";
 
 export const REVERIFY_LEAD_MS = 2 * 3_600_000;
 export const REVERIFY_RECENT_LAPSE_MS = 24 * 3_600_000;
 export const REVERIFY_STALE_MS = 7 * 24 * 3_600_000;
+/** BRA-297b: how far back a closed ("expired") real-environment row is still asked again. */
+export const REVERIFY_RECOVERY_WINDOW_MS = 60 * 24 * 3_600_000;
 /** Explicit timeout of the Apple HTTP read (a hung call must not stall the tick). */
 export const REVERIFY_APPLE_TIMEOUT_MS = 10_000;
 /** Per-row claim windows: a little under the cadence so an hourly/daily tick always finds the row eligible again. */
@@ -65,9 +79,10 @@ export const REVERIFY_MAX_PAGES = 10;
 /** Consecutive provider failures after which the tick backs off (Apple outage or 429). */
 export const REVERIFY_MAX_CONSECUTIVE_FAILURES = 3;
 
-export type ReverifyCategory = "a_lapsed_recent" | "a_expiring" | "a_lapsed_old" | "c_stale";
-const CATEGORIES: readonly ReverifyCategory[] = ["a_lapsed_recent", "a_expiring", "a_lapsed_old", "c_stale"];
-const DAILY: ReadonlySet<ReverifyCategory> = new Set<ReverifyCategory>(["a_lapsed_old", "c_stale"]);
+export type ReverifyCategory = "a_lapsed_recent" | "a_expiring" | "a_lapsed_old" | "c_stale" | "d_recovery";
+// d_recovery is LAST: it shares the tick budget and never starves the groups before it.
+const CATEGORIES: readonly ReverifyCategory[] = ["a_lapsed_recent", "a_expiring", "a_lapsed_old", "c_stale", "d_recovery"];
+const DAILY: ReadonlySet<ReverifyCategory> = new Set<ReverifyCategory>(["a_lapsed_old", "c_stale", "d_recovery"]);
 
 export function bucketLabel(n: number): "0" | "1-4" | "5-19" | "20-99" | "100+" {
   if (n <= 0) return "0";
@@ -162,6 +177,10 @@ export interface ReverifySweepResult {
   updated: number;
   unchanged: number;
   held: number;
+  /** BRA-297b recovery (own bucket): closed rows Apple answered "active" for (shadow: would recover; write: reopened). */
+  recovered: number;
+  /** BRA-297b recovery (own bucket): closed rows left untouched because the answer was uncertain (permanent error, mismatch, grace, ...). */
+  recoveryHeld: number;
   skippedClaimed: number;
   skippedChanged: number;
   /** Transient provider failures (5xx, 429, network, timeout, bad signature): the only ones that count toward the back-off. */
@@ -197,12 +216,14 @@ const emptyResult = (mode: ReverifyMode): ReverifySweepResult => ({
   dryRun: mode !== "write",
   unconfigured: false,
   aborted: false,
-  candidates: { a_lapsed_recent: 0, a_expiring: 0, a_lapsed_old: 0, c_stale: 0 },
+  candidates: { a_lapsed_recent: 0, a_expiring: 0, a_lapsed_old: 0, c_stale: 0, d_recovery: 0 },
   processed: 0,
   closed: 0,
   updated: 0,
   unchanged: 0,
   held: 0,
+  recovered: 0,
+  recoveryHeld: 0,
   skippedClaimed: 0,
   skippedChanged: 0,
   providerErrors: 0,
@@ -221,10 +242,13 @@ export function logBuckets(r: ReverifySweepResult): Record<string, string | bool
     a_expiring: bucketLabel(r.candidates.a_expiring),
     a_lapsed_old: bucketLabel(r.candidates.a_lapsed_old),
     c_stale: bucketLabel(r.candidates.c_stale),
+    d_recovery: bucketLabel(r.candidates.d_recovery),
     processed: bucketLabel(r.processed),
     [`${would}closed`]: bucketLabel(r.closed),
     [`${would}updated`]: bucketLabel(r.updated),
     held: bucketLabel(r.held),
+    [`${would}recovered`]: bucketLabel(r.recovered),
+    recovery_held: bucketLabel(r.recoveryHeld),
     providerErrors: bucketLabel(r.providerErrors),
     notFound: bucketLabel(r.notFound),
     productMismatch: bucketLabel(r.productMismatch),
@@ -246,6 +270,14 @@ function categoryWhere(category: ReverifyCategory, now: number, tenantId?: strin
       return { ...base, status: OPEN, expiresAt: { lt: at(now - REVERIFY_RECENT_LAPSE_MS) } };
     case "c_stale":
       return { ...base, status: "active", expiresAt: { gt: at(now + REVERIFY_LEAD_MS) }, lastVerifiedAt: { lt: at(now - REVERIFY_STALE_MS) } };
+    case "d_recovery":
+      return {
+        ...base,
+        status: "expired",
+        expiresAt: { gte: at(now - REVERIFY_RECOVERY_WINDOW_MS), lt: at(now) },
+        // not sandbox, unknown (NULL) counts as real: in SQL a bare `not` would drop the NULL rows, hence the explicit OR
+        OR: [{ storeEnvironment: null }, { storeEnvironment: { not: "sandbox" } }],
+      };
   }
 }
 
@@ -289,7 +321,56 @@ function classifyProviderError(err: unknown): ProviderFailure {
 const defaultPause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const APPLE_PAUSE_MS = 1_000;
 
-type Outcome = "closed" | "updated" | "unchanged" | "held" | "changed";
+type Outcome = "closed" | "updated" | "unchanged" | "held" | "changed" | "recovered" | "recovery_held";
+
+interface LedgerState {
+  type: string;
+  planTier?: string | null;
+  expiresAt?: Date | null;
+  autoRenew?: boolean;
+}
+const sameLedgerState = (a: LedgerState, b: LedgerState): boolean =>
+  a.type === b.type &&
+  (a.planTier ?? null) === (b.planTier ?? null) &&
+  (a.expiresAt?.getTime() ?? null) === (b.expiresAt?.getTime() ?? null) &&
+  a.autoRenew === b.autoRenew;
+
+/**
+ * Ledger append for one Apple answer, inside the row's own tenant (K3, BRA-297b). Never writes the same change twice, and never
+ * lets a RECURRING state (autoRenew off → on → off in one period) hide behind the first event's id:
+ *  - plain id not in the ledger → append it (the id every earlier version produced);
+ *  - plain id there and it is the stream's latest event, or the latest event already carries this state → re-delivery,
+ *    only reproject;
+ *  - plain id there but the latest event is another state → a real new change: append with the id that supersedes that
+ *    latest event (deterministic, so a retry finds it and writes nothing).
+ * The ledger logs {tenantId, sourceEventId} when it meets a duplicate: every path looks first so that is never taken here.
+ */
+async function appendReverifyEvent(
+  tenantId: string,
+  plain: EntitlementEventInput,
+  superseding: (latestSourceEventId: string) => EntitlementEventInput,
+): Promise<void> {
+  const exists = (sourceEventId: string) =>
+    prisma.entitlementEvent.findFirst({ where: { tenantId, source: "apple", sourceEventId }, select: { id: true } });
+  const duplicate = await exists(plain.sourceEventId);
+  if (!duplicate) {
+    await recordEntitlementEvent({ tenantId, ...plain });
+    return;
+  }
+  const latest = await prisma.entitlementEvent.findFirst({
+    where: { tenantId, source: "apple", streamId: plain.streamId },
+    orderBy: [{ sourceTimestamp: "desc" }, { id: "desc" }],
+    select: { id: true, sourceEventId: true, type: true, planTier: true, expiresAt: true, autoRenew: true },
+  });
+  if (latest && latest.id !== duplicate.id && !sameLedgerState(latest, plain)) {
+    const next = superseding(latest.sourceEventId);
+    if (!(await exists(next.sourceEventId))) {
+      await recordEntitlementEvent({ tenantId, ...next });
+      return;
+    }
+  }
+  await reprojectEntitlement(tenantId);
+}
 
 /** One row: Apple read → decision → writes. Throws only provider/persistence errors (caller counts them). */
 async function reverifyOne(
@@ -298,7 +379,9 @@ async function reverifyOne(
   now: number,
   write: boolean,
   bundleId: string | undefined,
+  category: ReverifyCategory,
 ): Promise<Outcome | { providerError: ProviderFailure }> {
+  const recovery = category === "d_recovery";
   const observedAt = new Date(); // BEFORE the Apple read (see mapAppleReverify)
   let verified: VerifiedReceipt;
   try {
@@ -318,8 +401,16 @@ async function reverifyOne(
     expectedTransactionId: row.originalTransactionId,
     expectedBundleId: bundleId,
   });
-  if (decision.action === "hold") return "held";
-  if (!write) {
+  if (recovery) {
+    // K1/K2: a closed row is only ever REOPENED, and only by a clean "active" that passed every rule; never closed again.
+    if (decision.action === "hold") return "recovery_held";
+    // Apple confirms the closure: nothing to do, and the row is left exactly as it is.
+    if (verified.status === "expired" || verified.status === "revoked") return "unchanged";
+    if (verified.status !== "active" || decision.action !== "update") return "recovery_held";
+    if (!write) return "recovered"; // SHADOW / count: the decision is the whole result
+  } else if (decision.action === "hold") {
+    return "held";
+  } else if (!write) {
     // SHADOW: the decision is the whole result; nothing is written.
     return decision.action === "close" ? "closed" : decision.action === "update" ? "updated" : "unchanged";
   }
@@ -350,15 +441,10 @@ async function reverifyOne(
     const tier = product?.internalPlan ?? "FREE";
     const mapped = mapAppleReverify(verified, tier, observedAt);
     // Same as the notify path: a granting event carries the catalog's internal tier unchanged.
-    const event = { ...mapped, planTier: mapped.planTier === null ? null : tier };
+    const withTier = (m: EntitlementEventInput): EntitlementEventInput => ({ ...m, planTier: m.planTier === null ? null : tier });
+    const event = withTier(mapped);
     // Ledger first: if the row write then fails, the next tick re-reads, the event dedupes, the row is fixed.
-    // The ledger logs {tenantId, sourceEventId} when it meets a duplicate: look first so that path is never taken here.
-    const duplicate = await prisma.entitlementEvent.findFirst({
-      where: { tenantId: row.tenantId, source: "apple", sourceEventId: event.sourceEventId },
-      select: { id: true },
-    });
-    if (duplicate) await reprojectEntitlement(row.tenantId);
-    else await recordEntitlementEvent({ tenantId: row.tenantId, ...event });
+    await appendReverifyEvent(row.tenantId, event, (latest) => withTier(mapAppleReverify(verified, tier, observedAt, latest)));
     const mirrored = await prisma.mobileSubscription.updateMany({
       where: { id: row.id, tenantId: row.tenantId, status: row.status, expiresAt: row.expiresAt },
       data: {
@@ -384,7 +470,7 @@ async function reverifyOne(
     } catch (err) {
       logger.warn(safeError(err), "IAP reverify: audit row failed (non-fatal)");
     }
-    return decision.action === "close" ? "closed" : "updated";
+    return recovery ? "recovered" : decision.action === "close" ? "closed" : "updated";
   });
 }
 
@@ -461,12 +547,14 @@ export async function sweepIapReverify(opts: ReverifySweepOptions = {}): Promise
         try {
           if (result.processed > 0) await pause(APPLE_PAUSE_MS + Math.floor(Math.random() * 500));
           result.processed++;
-          const outcome = await reverifyOne(row, verify, now, write, bundleId);
+          const outcome = await reverifyOne(row, verify, now, write, bundleId, category);
           if (typeof outcome === "object") {
             if (outcome.providerError === "not_found") {
               result.notFound++; // permanent for this row: says nothing about Apple's health
+              if (category === "d_recovery") result.recoveryHeld++; // K2: held, row untouched
             } else if (outcome.providerError === "product_mismatch") {
               result.productMismatch++; // permanent for this row (product change): ticket, not an outage
+              if (category === "d_recovery") result.recoveryHeld++;
             } else {
               result.providerErrors++;
               if (++consecutiveFailures >= REVERIFY_MAX_CONSECUTIVE_FAILURES) {
@@ -488,6 +576,11 @@ export async function sweepIapReverify(opts: ReverifySweepOptions = {}): Promise
             if (write && category === "c_stale") leftTheSet++; // its lastVerifiedAt was just refreshed
           } else if (outcome === "held") {
             result.held++;
+          } else if (outcome === "recovered") {
+            result.recovered++;
+            if (write) leftTheSet++; // reopened: no longer "expired"
+          } else if (outcome === "recovery_held") {
+            result.recoveryHeld++;
           } else {
             result.skippedChanged++;
           }
