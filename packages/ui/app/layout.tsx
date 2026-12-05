@@ -20,6 +20,7 @@ import "@fontsource-variable/space-grotesk/index.css";
 import "@fontsource-variable/material-symbols-outlined/fill.css";
 import "./globals.css";
 import { PUBLIC_MESSAGE_MANIFEST } from "../lib/public-message-manifest.generated";
+import { uxInboxEnabled } from "../lib/ux-inbox/flag";
 
 const PUBLIC_ORIGIN = "https://www.braavolabs.com";
 const AUTHENTICATED_ORIGIN = "https://app.braavolabs.com";
@@ -257,7 +258,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     : undefined;
   const pathname = requestHeaders.get("x-braavolabs-pathname") || "/";
   const providerMessages = isPublic ? publicMessagesForPath(messages, pathname) : messages;
-  const content = isPublic ? children : <AuthLayout>{children}</AuthLayout>;
+  const content = isPublic ? children : <AuthLayout uxInbox={uxInboxEnabled()}>{children}</AuthLayout>;
 
   return (
     <html

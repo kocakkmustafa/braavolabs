@@ -1,13 +1,14 @@
 /**
  * BRA-240 — "Beni bekleyenler" saf mantığı (I/O yok). Kapsam (Yönetim onayı 2026-12-05): bekleyen onaylar + duraklayan koşular
  * + takılan/başarısız koşular (son 24 saat). Taslaklar sonra.
+ * PR-B2'den beri kesin sayılar sunucudan gelir (`GET /inbox/waiting-count`, `waiting-count.ts`): PR-A'daki istemci tarafı
+ * "N+" / "100+" alt sınır mantığı (sayfa kırpması, 100 satır tavanı) gereksiz kaldı ve kaldırıldı.
  */
 import type { InboxBucket } from "@ai-company-os/core";
 
 /** Sunucu "takılan" sayısının penceresi (saat). Etiket metni ("last 24 h") buna bağlıdır; sunucu başka pencere söylerse yanıt hata sayılır. */
 export const WAITING_WINDOW_HOURS = 24;
 
-/** Kesin sayılar sunucudan gelir (`GET /inbox/waiting-count`, `waiting-count.ts`); burada yalnız hangi sekmenin açılacağı kararı var. */
 export interface WaitingSummary { approvals: number; stuck: number }
 
 export function waitingTotal(summary: WaitingSummary): number {

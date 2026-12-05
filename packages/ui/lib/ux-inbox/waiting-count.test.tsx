@@ -1,6 +1,8 @@
 /** BRA-240 PR-B2 — sunucu sayısı (`GET /inbox/waiting-count`): ayrıştırma, rozet, yoklama denetleyicisi, zil, kenar çubuğu. */
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../api", () => ({ api: { listApprovals: vi.fn(), inboxRuns: vi.fn(), waitingCount: vi.fn() } }));
@@ -12,6 +14,12 @@ import type { T } from "../../components/inbox/InboxParts";
 
 const t: T = (key, v) => (v ? `${key}:${Object.values(v).join(",")}` : key);
 const ok = { approvals: 3, stuck: 2, stuckWindowHours: 24 };
+/** `onState` güncelleyici alır (React `setState` biçimi): burada gerçek durumu tutan basit bir kap. */
+function sink() {
+  let current: WaitingState = { status: "loading" };
+  const states: WaitingState[] = [];
+  return { states, onState: (update: (prev: WaitingState) => WaitingState) => { current = update(current); states.push(current); } };
+}
 
 describe("parseWaitingCount (savunmacı)", () => {
   it("geçerli gövde → iki sayı", () => {
@@ -58,8 +66,8 @@ describe("startWaitingPoll", () => {
 
   it("hemen yükler, aralıkla yeniler, durdurulunca susar", async () => {
     const fetchCounts = vi.fn().mockResolvedValue(ok);
-    const states: WaitingState[] = [];
-    const poll = startWaitingPoll({ fetchCounts, onState: (s) => states.push(s), intervalMs: 30_000 });
+    const { states, onState } = sink();
+    const poll = startWaitingPoll({ fetchCounts, onState, intervalMs: 30_000 });
     await flush();
     expect(fetchCounts).toHaveBeenCalledTimes(1);
     expect(states.at(-1)).toEqual({ status: "ready", summary: { approvals: 3, stuck: 2 } });
@@ -72,8 +80,8 @@ describe("startWaitingPoll", () => {
 
   it("bozuk yanıt ve ağ hatası → error (önceki sayı korunur)", async () => {
     const fetchCounts = vi.fn().mockResolvedValueOnce(ok).mockResolvedValueOnce({ nope: 1 }).mockRejectedValueOnce(new Error("down"));
-    const states: WaitingState[] = [];
-    const poll = startWaitingPoll({ fetchCounts, onState: (s) => states.push(s), intervalMs: 1000 });
+    const { states, onState } = sink();
+    const poll = startWaitingPoll({ fetchCounts, onState, intervalMs: 1000 });
     await flush();
     await vi.advanceTimersByTimeAsync(1000);
     expect(states.at(-1)).toEqual({ status: "error", last: { approvals: 3, stuck: 2 } });
@@ -87,8 +95,8 @@ describe("startWaitingPoll", () => {
     const fetchCounts = vi.fn()
       .mockImplementationOnce(() => new Promise((r) => { releaseFirst = r; }))
       .mockResolvedValueOnce({ approvals: 9, stuck: 9, stuckWindowHours: 24 });
-    const states: WaitingState[] = [];
-    const poll = startWaitingPoll({ fetchCounts, onState: (s) => states.push(s), intervalMs: 1000 });
+    const { states, onState } = sink();
+    const poll = startWaitingPoll({ fetchCounts, onState, intervalMs: 1000 });
     await vi.advanceTimersByTimeAsync(1000); // ikinci istek tamamlanır
     expect(states.at(-1)).toEqual({ status: "ready", summary: { approvals: 9, stuck: 9 } });
     releaseFirst(ok); // yavaş ilk istek sonradan döner
@@ -102,7 +110,7 @@ describe("startWaitingPoll", () => {
 
   it("refresh() elle yeniler (Try again)", async () => {
     const fetchCounts = vi.fn().mockResolvedValue(ok);
-    const poll = startWaitingPoll({ fetchCounts, onState: () => {}, intervalMs: 30_000 });
+    const poll = startWaitingPoll({ fetchCounts, onState: sink().onState, intervalMs: 30_000 });
     await flush();
     poll.refresh();
     await flush();
@@ -144,6 +152,25 @@ describe("zil (bayrak AÇIK): sunucu sayısı, doğru etiket, /inbox bağlantıl
   });
   it("yükleniyor → boş denmez", () => {
     expect(view({ status: "loading" })).not.toContain("app.inbox.waitingNone");
+  });
+});
+
+describe("kablolama (bayrak KAPALI = bu biletten önceki hâl)", () => {
+  const read = (p: string) => readFileSync(join(process.cwd(), p), "utf8");
+  it("kök yerleşim bayrağı istek anında okur ve AuthLayout'a verir; AuthLayout varsayılanı KAPALI", () => {
+    expect(read("app/layout.tsx")).toContain("<AuthLayout uxInbox={uxInboxEnabled()}>");
+    expect(read("app/AuthLayout.tsx")).toMatch(/uxInbox = false/);
+  });
+  it("AuthLayout: sağlayıcı yalnız bayrakla etkin; zil ve kenar çubuğu aynı bayrağı alır (iki kenar çubuğu da)", () => {
+    const src = read("app/AuthLayout.tsx");
+    expect(src).toContain("<WaitingCountProvider enabled={uxInbox}>");
+    expect(src).toContain("<NotificationBell unified={uxInbox} />");
+    expect(src).toContain("<Sidebar unifiedInbox={uxInbox} />");
+    expect(src).toContain("<Sidebar drawer unifiedInbox={uxInbox} />");
+  });
+  it("zil: bayrak yoksa eski zil; sağlayıcı kapalıyken yoklama başlamaz", () => {
+    expect(read("components/NotificationBell.tsx")).toContain("unified ? <UnifiedNotificationBell /> : <LegacyNotificationBell />");
+    expect(read("components/inbox/WaitingCountProvider.tsx")).toContain("if (!enabled || !token) return;");
   });
 });
 
