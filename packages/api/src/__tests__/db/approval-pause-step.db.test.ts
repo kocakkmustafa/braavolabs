@@ -98,6 +98,53 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect((rows[0].transcript as { messages: unknown[] }).messages).toHaveLength(3); // checkpoint untouched
   });
 
+  // #374 Codex P1 (md.23): a paused leg's tool calls (the ones that ran + the paused one) were lost — the park branch left
+  // without logToolCalls. They are recorded on the step row, and counted ONCE when the step completes.
+  it("flag ON, loop stops on an approval: the paused leg's tool calls (finished + the paused one) are written to tool_calls on the step row", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    const turns = [{
+      content: "two", inputTokens: 1, outputTokens: 1, costUsd: 0.4, stopReason: "tool_calls",
+      toolCalls: [
+        { id: "c0", name: "read_x", input: { q: "r" }, output: { ok: true }, durationMs: 3 },
+        { id: "c1", name: "paid_x", input: { q: "a" }, output: null, durationMs: 1, error: `Action paused — waiting for spend approval (approval id ${ap.id})` },
+      ],
+    }];
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES, 0.4) as never } });
+      throw new ApprovalPauseInterrupt(runId, [ap.id], 0.4, turns);
+    });
+    const r = await step(runId);
+    expect(r.status).toBe("INTERRUPTED");
+    const [row] = await stepRows(runId);
+    const calls = await db.toolCall.findMany({ where: { runStepId: row.id }, orderBy: { toolName: "desc" } });
+    expect(calls.map((c) => [c.toolName, c.status])).toEqual([["read_x", "COMPLETED"], ["paid_x", "FAILED"]]);
+    expect(calls[1].error).toMatch(/Action paused/);
+  });
+
+  it("the paused leg's tool calls are counted ONCE at completion, also when the resumed leg calls no tool", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    const turns = [{
+      content: "one", inputTokens: 1, outputTokens: 1, costUsd: 0.4, stopReason: "tool_calls",
+      toolCalls: [{ id: "c1", name: "paid_x", input: { q: "a" }, output: null, durationMs: 1, error: `Action paused — waiting for spend approval (approval id ${ap.id})` }],
+    }];
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES, 0.4) as never } });
+      throw new ApprovalPauseInterrupt(runId, [ap.id], 0.4, turns);
+    });
+    const first = await step(runId);
+    expect(first.toolCallIds).toEqual([]); // the leg's calls are counted when the step completes (the row is the whole step)
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    loopMock.mockResolvedValueOnce({ finalContent: "done", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+    const done = await step(runId);
+    expect(done.status).toBe("COMPLETED");
+    expect(done.toolCallIds).toHaveLength(1);
+    expect(await db.toolCall.count({ where: { runStepId: done.stepId } })).toBe(1);
+  });
+
   it("resume after APPROVED: SAME row (no second row), loop seeded from the checkpoint + a guidance note that says APPROVED, completes with cost = paused leg + new leg", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");

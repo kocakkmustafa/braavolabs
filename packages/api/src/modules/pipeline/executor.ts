@@ -507,7 +507,7 @@ export async function executeStep(
     }
 
     // Log all tool calls
-    const toolCallIds = [...new Set([...replayToolCallIds, ...(await logToolCalls(runStep.id, result))])];
+    const toolCallIds = [...new Set([...replayToolCallIds, ...(await logToolCalls(runStep.id, result, resumed !== null))])];
     toolCallCounter.add(toolCallIds.length, { step: stepDef.name });
     stepDurationHistogram.record(Date.now() - runStep.startedAt!.getTime(), { step: stepDef.name });
 
@@ -620,6 +620,13 @@ export async function executeStep(
     // the loop), marker + the cost spent so far on the row; the run is already WAITING_APPROVAL (the gate parked it).
     if (err instanceof ApprovalPauseInterrupt) {
       const note = "Paused for approval — resumes on this row after the decision.";
+      // The loop left by exception, so its tool calls (the ones that ran and the paused one) never reached logToolCalls below:
+      // record them on this row now. The step's usage counts them once, when the step completes (the row is the whole step).
+      try {
+        await logToolCalls(runStep.id, { turns: [...err.turns] } as unknown as AgentLoopResult);
+      } catch (logErr) {
+        logger.warn({ runId, runStepId: runStep.id, err: logErr }, "approval-pause tool_calls write failed (non-fatal)");
+      }
       // An approval decided before this worker reached its park can already have started a resumption (its own, newer row
       // for this step). Parking this row now would strand a pause marker next to the live execution: close it instead.
       const newer = await prisma.runStep
@@ -855,6 +862,8 @@ function extractReasoning(result: AgentLoopResult): string {
 async function logToolCalls(
   runStepId: string,
   result: AgentLoopResult,
+  // a RESUMED step's row already holds its paused leg(s)' calls: they are part of the step even when this leg calls nothing
+  includeExisting = false,
 ): Promise<string[]> {
   const rows: Array<{
     runStepId: string;
@@ -880,9 +889,9 @@ async function logToolCalls(
     }
   }
 
-  if (rows.length === 0) return [];
+  if (rows.length === 0 && !includeExisting) return [];
 
-  await prisma.toolCall.createMany({ data: rows as any });
+  if (rows.length > 0) await prisma.toolCall.createMany({ data: rows as any });
 
   // Recover the ids in one round-trip so telemetry tags and any
   // downstream consumer that needs the row identifiers can still
