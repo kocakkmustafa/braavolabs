@@ -16,10 +16,14 @@ const envTs = readFileSync(join(ROOT, "packages/api/src/config/env.ts"), "utf8")
 // The env-inventory filter runs on the server; extract the exact awk program
 // from the workflow so the test exercises what ships.
 function envAwk() {
-  const m = workflow.match(/\| awk '([\s\S]*?)'\n\s+REMOTE_ENV/);
+  const m = workflow.match(/\| (?:LC_ALL=C )?awk '([\s\S]*?)'\n\s+REMOTE_ENV/);
   assert.ok(m, "awk program present in env-inventory mode");
   return m[1];
 }
+// BRA-310 r3 (T2): does the shipped command line pin the byte-wise locale for the container-environment awk?
+const envAwkPinsC = () => /\| LC_ALL=C awk '[\s\S]*?'\n\s+REMOTE_ENV/.test(workflow);
+// The locale the test's own process (and so a UTF-8 SSH session on the server) might run in: the awk must not depend on it.
+const TEST_LOCALE = process.env.BRA310_TEST_LOCALE ?? "en_US.UTF-8";
 // BRA-310 (Codex P2): docker inspect is asked for ONE JSON string per Config.Env entry, so a value with an
 // embedded newline or carriage return stays inside its own record (a plain println split it into fake lines).
 // The helpers model that: each entry becomes one JSON line, exactly as the json template function prints it.
@@ -29,7 +33,13 @@ const run = (input) => {
   return runEntries(entries);
 };
 const runEntries = (entries) => {
-  const r = spawnSync("awk", [envAwk()], { input: dockerLines(entries), encoding: "utf8" });
+  // `env` models the command prefix the script ships: with `LC_ALL=C awk` the awk runs byte-wise whatever the session
+  // locale is; without the prefix it inherits TEST_LOCALE, exactly as it would on a host with a UTF-8 session.
+  const r = spawnSync("env", [...(envAwkPinsC() ? ["LC_ALL=C"] : []), "awk", envAwk()], {
+    input: dockerLines(entries),
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: TEST_LOCALE },
+  });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 };
@@ -182,6 +192,41 @@ test("docker inspect is asked for one JSON string per entry, not a println that 
   assert.ok(inspect.includes('{{range .Config.Env}}{{json .}}{{"\\n"}}{{end}}'), inspect);
   assert.doesNotMatch(inspect, /println/);
   assert.doesNotMatch(m, /stray space or newline makes it false/, "the wrong comment is gone");
+});
+
+// BRA-310 r3 (T2): invisible characters. macOS awk compares with the locale's collation, where BOM, ZWSP and the soft
+// hyphen are ignorable, so a value holding one read as equal. The shipped awk runs with LC_ALL=C (bytes).
+test("an invisible character in the value never gives true (LC_ALL=C), whatever the session locale is", () => {
+  assert.ok(envAwkPinsC(), "the container-environment awk must run as LC_ALL=C awk");
+  const expected = envAwk().match(/expected = "([^"]+)"/)[1];
+  const bundle = (entries) => runEntries(entries).split("\n").find((l) => l.startsWith("apple_bundle_id_matches_expected="));
+  const INVISIBLE = { BOM: "﻿", ZWSP: "​", SHY: "­", ZWJ: "‍", COMBINING: "́" };
+  for (const [name, ch] of Object.entries(INVISIBLE)) {
+    for (const wrong of [ch + expected, expected + ch, expected.slice(0, 4) + ch + expected.slice(4)]) {
+      assert.equal(bundle([`APPLE_BUNDLE_ID=${wrong}`]), "apple_bundle_id_matches_expected=false", `${name} ${JSON.stringify(wrong)}`);
+    }
+    const out = runEntries([`EXACT_ACTION_APPROVAL=true${ch}`, `OFFLINE_MODE=${ch}false`]);
+    assert.match(out, /^EXACT_ACTION_APPROVAL=other$/m, name);
+    assert.match(out, /^OFFLINE_MODE=other$/m, name);
+  }
+  // and the plain values still read right
+  assert.equal(bundle([`APPLE_BUNDLE_ID=${expected}`]), "apple_bundle_id_matches_expected=true");
+  assert.match(runEntries(["EXACT_ACTION_APPROVAL=true"]), /^EXACT_ACTION_APPROVAL=true$/m);
+});
+
+// BRA-310 r3 (T3): a name that appears twice in Config.Env has no single value: no guess.
+test("a duplicated name in the container environment is never guessed: match line unavailable, flag other", () => {
+  const expected = envAwk().match(/expected = "([^"]+)"/)[1];
+  const lines = (entries) => runEntries(entries).split("\n");
+  for (const pair of [[`APPLE_BUNDLE_ID=${expected}`, "APPLE_BUNDLE_ID=com.other.app"], ["APPLE_BUNDLE_ID=com.other.app", `APPLE_BUNDLE_ID=${expected}`], [`APPLE_BUNDLE_ID=${expected}`, `APPLE_BUNDLE_ID=${expected}`]]) {
+    assert.ok(lines(["OFFLINE_MODE=true", ...pair]).includes("apple_bundle_id_matches_expected=unavailable"), JSON.stringify(pair));
+  }
+  for (const pair of [["EXACT_ACTION_APPROVAL=true", "EXACT_ACTION_APPROVAL=false"], ["EXACT_ACTION_APPROVAL=false", "EXACT_ACTION_APPROVAL=true"], ["EXACT_ACTION_APPROVAL=true", "EXACT_ACTION_APPROVAL=true"]]) {
+    assert.match(runEntries(pair), /^EXACT_ACTION_APPROVAL=other$/m, JSON.stringify(pair));
+  }
+  // a single occurrence is unchanged, and a duplicate of ANOTHER name does not disturb the bundle line
+  assert.ok(lines([`APPLE_BUNDLE_ID=${expected}`, "OFFLINE_MODE=true", "OFFLINE_MODE=false"]).includes("apple_bundle_id_matches_expected=true"));
+  assertShape(runEntries(["SENTRY_DSN=a", "SENTRY_DSN=b"]));
 });
 
 // BRA-310: which of six fixed names are written in the host .env file: var|yok only, never a value.
