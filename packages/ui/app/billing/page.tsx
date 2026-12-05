@@ -176,7 +176,7 @@ export default function BillingPage() {
             </div>
 
             {/* Manage subscription card */}
-            <div className="bv-glass p-[22px] flex flex-col gap-2">
+            <div className="bv-glass p-[22px] flex flex-col gap-2" data-testid="manage-subscription-card">
               <p className="bv-micro mb-2">{uiText("m3aacf07b35fc")}</p>
               <p className="bv-caption leading-relaxed mb-2">{uiText("m480aee3b6717")}</p>
 
