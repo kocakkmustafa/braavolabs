@@ -823,7 +823,7 @@ predeploy_backup() {
   local mode="${1:-new}" dir="$app_root/predeploy-backups" stamp final part size digest old existing prev_umask
   prev_umask="$(umask)"
   umask 077
-  install -d -m 0700 "$dir" || { umask "$prev_umask"; return 1; }
+  install -d -m 0700 "$dir" 2>/dev/null || { umask "$prev_umask"; return 1; }
   if test "$mode" = reuse; then
     existing="$(ls -1t "$dir"/predeploy-"${release_commit}"-*.sql.gz 2>/dev/null | head -n 1 || :)"
     if test -n "$existing" && gzip -t "$existing" 2>/dev/null; then
@@ -840,13 +840,13 @@ predeploy_backup() {
   final="$dir/predeploy-${release_commit}-${stamp}.sql.gz"
   part="${final}.part.$$"
   # timeout runs inside the postgres container (a hung dump must not hold the deploy lock).
-  if ! { compose exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod | gzip > "$part"; }; then
+  if ! { compose exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod | gzip > "$part"; } 2>/dev/null; then
     rm -f -- "$part"; umask "$prev_umask"; return 1
   fi
-  gzip -t "$part" || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
-  size="$(wc -c < "$part" | tr -d ' ')"
+  gzip -t "$part" 2>/dev/null || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
+  size="$(wc -c < "$part" 2>/dev/null | tr -d ' ')"
   [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
-  mv -f -- "$part" "$final" || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
+  mv -f -- "$part" "$final" 2>/dev/null || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
   digest="$(sha256sum "$final" | awk '{print $1}')"
   [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { rm -f -- "$final"; umask "$prev_umask"; return 1; }
   printf 'predeploy backup: size_bytes=%s sha256=%s\n' "$size" "$digest"

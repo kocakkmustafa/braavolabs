@@ -305,7 +305,7 @@ function makeHarness() {
   writeKnownHosts(h, [`deploy.example.test ssh-ed25519 ${KEY_A}`]);
 
   primitive(h, "gzip", `
-[ "${'${FAIL_PRIMITIVE:-}'}" = gzip-test ] && [ "$1" = -t ] && exit 1
+if [ "${'${FAIL_PRIMITIVE:-}'}" = gzip-test ] && [ "${'${1:-}'}" = -t ]; then echo "gzip: ${'${2:-}'}: not in gzip format" >&2; exit 1; fi
 real=/usr/bin/gzip; [ -x "$real" ] || real=/bin/gzip
 exec "$real" "$@"`);
   primitive(h, "flock",`[ "${'${FAIL_PRIMITIVE:-}'}" = flock ] && exit 1; exit 0`);
@@ -1071,10 +1071,11 @@ test("unwritable backup target stops deploy with 73 before migration", () => wit
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
   assert.doesNotMatch(result.calls, /pg_dump|run --rm --no-deps api/);
+  assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /predeploy-backups/);
   assert.equal(readTransitions(h).at(-1).migration, "backup-failed");
 }));
 
-for (const mode of ["pg_dump", "pg_dump-tiny", "pg_dump-timeout"]) {
+for (const mode of ["pg_dump", "pg_dump-tiny", "pg_dump-timeout", "gzip-test"]) {
   test(`failed backup (${mode}) leaks no dump path, file name or connection string`, () => withHarness((h) => {
     const result = runRemote(h, { FAIL_PRIMITIVE: mode });
     assert.equal(result.status, 73);
