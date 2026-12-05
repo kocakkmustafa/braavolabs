@@ -202,6 +202,49 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     }
   });
 
+  // O1 (md.18 (3); #374 r2-O1): in a parallel group the decision can arrive while the ORIGINAL worker is still running the sibling
+  // step. The resuming worker waits for it; when the sibling COMPLETES meanwhile it drops out of the candidate list, and the
+  // resuming worker used to start it AGAIN (a second execution of a finished step). It now restores the finished row.
+  describe("O1: the sibling step finishes while the resuming worker waits", () => {
+    const stepIdx1 = async (runId: string) => {
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      return runWithTenant(seed.tenantId, () => executeStep(runId, { name: "sibling", agentRole: "buyer", order: 0, writeMemoryKey: "mk" }, 1, {}));
+    };
+    const siblingRowRunning = async (runId: string) => {
+      const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "buyer" } });
+      return db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 1, name: "sibling", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } });
+    };
+
+    it("restores the COMPLETED sibling row (no second execution, no new row), with its cost", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      PARK_WAIT.maxMs = 2000;
+      const runId = await seedRun(db, seed, "RUNNING");
+      const sibling = await siblingRowRunning(runId);
+      const resuming = stepIdx1(runId); // polls: the sibling is RUNNING, i.e. the original worker is racing
+      await new Promise((res) => setTimeout(res, 150));
+      await db.runStep.update({ where: { id: sibling.id, ...tenantRun(runId) }, data: { status: "COMPLETED", completedAt: new Date(), output: { content: "sibling done" } as never, costUsd: 0.3 } });
+      const r = await resuming;
+      expect(loopMock).not.toHaveBeenCalled();
+      expect(r.status).toBe("COMPLETED");
+      expect(r.stepId).toBe(sibling.id);
+      expect(r.output).toMatchObject({ content: "sibling done" });
+      expect(r.costUsd).toBeCloseTo(0.3, 9); // not in the runner's seed (it completed after the snapshot)
+      expect(r.memoryKey).toBe("mk");
+      expect(await db.runStep.count({ where: { ...tenantRun(runId), stepIndex: 1 } })).toBe(1);
+    });
+
+    it("a sibling that never finishes inside the wait still starts fresh (unchanged)", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      PARK_WAIT.maxMs = 150;
+      const runId = await seedRun(db, seed, "RUNNING");
+      await siblingRowRunning(runId);
+      loopMock.mockResolvedValue({ finalContent: "x", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+      const r = await stepIdx1(runId);
+      expect(r.status).toBe("COMPLETED");
+      expect(loopMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // O2 (md.18 (4); #374 Codex executor.ts:139): a worker that died AFTER claiming the paused row leaves a fresh claim marker. A
   // redelivery that crash recovery authorised (recoverCrashedRun 'resumed' = the CAS winner) takes the row over and resumes it ONCE;
   // an ordinary duplicate job still stands down.

@@ -124,6 +124,8 @@ async function resolveStepTakeover(
 type PausedStepClaim =
   | { kind: "none" }
   | { kind: "lost" }
+  /** the step already COMPLETED (finished by another worker while this one waited): restore it, never run it again. */
+  | { kind: "completed"; rowId: string; output: unknown; costUsd: number }
   | {
       kind: "resume";
       rowId: string;
@@ -180,7 +182,17 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     if (row) break;
     const since = Date.now() - PARK_WAIT.runningWindowMs;
     const racing = candidates.some((c) => c.status === "RUNNING" && (c.startedAt ?? c.createdAt).getTime() >= since);
-    if (!racing || Date.now() >= deadline) return { kind: "none" };
+    if (!racing || Date.now() >= deadline) {
+      // O1 (BRA-227 PR-2b-2): a step that COMPLETED meanwhile (the original worker finished the sibling while we waited) is no
+      // longer a candidate, but it must not start a second time: hand its finished row back to be restored
+      const done = await prisma.runStep.findFirst({
+        where: { runId, stepIndex, status: "COMPLETED", ...tenantScope },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, output: true, costUsd: true },
+      });
+      if (done) return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
+      return { kind: "none" };
+    }
     await new Promise((resolve) => setTimeout(resolve, PARK_WAIT.pollMs));
   }
   // a taken-over row is RUNNING and its output is the dead worker's claim (it carries the approval ids)
@@ -390,6 +402,18 @@ export async function executeStep(
     const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, delivery);
     if (claim.kind === "lost") {
       return { stepId: "", status: "INTERRUPTED", reasoning: "Step was already resumed by another worker", output: null, costUsd: 0, toolCallIds: [] };
+    }
+    if (claim.kind === "completed") {
+      logger.info({ runId, stepIndex, runStepId: claim.rowId }, "Step completed while this worker waited for its park — restoring the finished row, not running it again");
+      return {
+        stepId: claim.rowId,
+        status: "COMPLETED",
+        reasoning: "(resumed — step already completed by another worker)",
+        output: claim.output,
+        costUsd: claim.costUsd,
+        toolCallIds: [],
+        memoryKey: stepDef.writeMemoryKey,
+      };
     }
     if (claim.kind === "resume") resumed = claim;
   }
