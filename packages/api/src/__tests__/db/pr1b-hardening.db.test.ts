@@ -52,18 +52,31 @@ function openTx(db: PrismaClient, body: (tx: Prisma.TransactionClient) => Promis
   const gate = new Promise<void>((r) => { release = r; });
   let ready!: () => void;
   const readyP = new Promise<void>((r) => { ready = r; });
-  const done = db.$transaction(async (tx) => { await body(tx); ready(); await gate; }, { timeout: 30_000, maxWait: 10_000 });
+  const holder = { pid: 0 };
+  const done = db.$transaction(async (tx) => {
+    // the backend of THIS transaction: waiters are recognised by who blocks them (pg_blocking_pids), not by "any lock wait in the database"
+    holder.pid = (await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid()::int AS pid`)[0].pid;
+    await body(tx);
+    ready();
+    await gate;
+  }, { timeout: 30_000, maxWait: 10_000 });
   done.catch(() => undefined); // a test may deliberately abort the tx; the caller awaits `done` itself
-  return { ready: readyP, release, done };
+  return { ready: readyP, release, done, holder };
 }
-/** Polls until some backend waits on a lock (the request under test is parked behind our open transaction). */
-async function waitForBlockedLock(db: PrismaClient): Promise<void> {
-  for (let i = 0; i < 100; i++) {
-    const rows = await db.$queryRaw<Array<{ c: number }>>`SELECT count(*)::int AS c FROM pg_locks WHERE NOT granted`;
+/**
+ * Polls until a backend is parked BEHIND OUR open transaction (pg_blocking_pids contains the holder's pid). Other test files run in
+ * parallel in CI and have their own lock waits; a database-wide "some lock is not granted" check returned early on those
+ * (BRA-227 PR-1b(b), review of #380, Ş1).
+ */
+async function waitForBlockedLock(db: PrismaClient, holder: { holder: { pid: number } }): Promise<void> {
+  const pid = holder.holder.pid;
+  if (!pid) throw new Error("holder transaction has no backend pid (call after holder.ready)");
+  for (let i = 0; i < 200; i++) {
+    const rows = await db.$queryRaw<Array<{ c: number }>>`SELECT count(*)::int AS c FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
     if ((rows[0]?.c ?? 0) > 0) return;
     await sleep(50);
   }
-  throw new Error("request under test never blocked on a lock");
+  throw new Error("request under test never blocked behind the holder transaction");
 }
 
 d("PR-1b(b) hardening on a real Postgres", () => {
@@ -115,7 +128,7 @@ d("PR-1b(b) hardening on a real Postgres", () => {
       const holder = openTx(db, async (tx) => { await tx.approval.update({ where: { id: a.id }, data: { status: "REJECTED", decidedAt: new Date() } }); });
       await holder.ready;
       const p = invoke(decide, { params: { id: a.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId);
-      await waitForBlockedLock(db);
+      await waitForBlockedLock(db, holder);
       holder.release();
       await holder.done;
       const r = await p;
@@ -131,7 +144,7 @@ d("PR-1b(b) hardening on a real Postgres", () => {
       const holder = openTx(db, async (tx) => { await tx.approval.update({ where: { id: a.id }, data: { status: "APPROVED", decidedBy: userId, decidedAt: new Date() } }); });
       await holder.ready;
       const p = invoke(decide, { params: { id: a.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId);
-      await waitForBlockedLock(db);
+      await waitForBlockedLock(db, holder);
       holder.release();
       await holder.done;
       const r = await p;
@@ -221,7 +234,7 @@ d("PR-1b(b) hardening on a real Postgres", () => {
         });
         await holder.ready;
         const p = invoke(deletePipeline, { params: { id: s.pipelineId }, auth: { tenantId: s.tenantId, userId: uid, role: "ADMIN" } }, s.tenantId);
-        await waitForBlockedLock(db);
+        await waitForBlockedLock(db, holder);
         let probeError: unknown;
         try {
           await tx2.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE NOWAIT`;
