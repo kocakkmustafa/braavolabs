@@ -157,10 +157,10 @@ name: Ops Read-Only Server Probe
 #                                            with Apple" user, so it is a separate label;
 #                   reverify_candidates_expiring_soon | _lapsed_recent | _in_grace | _closed_real_env_60d (BRA-314)
 #                                            the candidate groups of the BRA-297a re-verification sweeper, counted WITHOUT opening any flag
-#                                            (Apple records only): expiring_soon = status 'active' and the end within the next 2 hours;
-#                                            lapsed_recent = status 'active' and the end passed within the last 24 hours; in_grace = status
+#                                            (Apple records only): expiring_soon = status 'active' or 'in_grace_period' and the end within the next 2 hours (the sweeper's open states);
+#                                            lapsed_recent = status 'active' or 'in_grace_period' and the end passed within the last 24 hours; in_grace = status
 #                                            'in_grace_period'; closed_real_env_60d = status 'expired', environment not 'sandbox' (unknown
-#                                            counts as real) and the end within the last 60 days (the stored data cannot tell a billing-retry
+#                                            counts as real) and the end already passed, within the last 60 days (the stored data cannot tell a billing-retry
 #                                            close from a plain expiry, so this is the upper bound of the "billing retry closed" group);
 #                   tenants_paid_plan_without_entitlement_events (BRA-285)
 #                                            tenants whose tenants.plan is not FREE or MANUAL_REVIEW and that have no
@@ -685,17 +685,25 @@ jobs:
             union all select 'tenants_paid_plan_without_entitlement_events', count(*) from public.tenants t
               where t.plan::text not in ('FREE', 'MANUAL_REVIEW')
                 and not exists (select 1 from public.entitlement_events e where e.tenant_id = t.id)
-            union all select 'reverify_candidates_expiring_soon', count(*) from public.mobile_subscriptions
-              where provider = 'apple' and status = 'active' and expires_at >= (now() at time zone 'utc') and expires_at <= (now() at time zone 'utc') + interval '2 hours'
-            union all select 'reverify_candidates_lapsed_recent', count(*) from public.mobile_subscriptions
-              where provider = 'apple' and status = 'active' and expires_at < (now() at time zone 'utc') and expires_at >= (now() at time zone 'utc') - interval '24 hours'
-            union all select 'reverify_candidates_in_grace', count(*) from public.mobile_subscriptions
-              where provider = 'apple' and status = 'in_grace_period'
-            union all select 'reverify_candidates_closed_real_env_60d', count(*) from public.mobile_subscriptions
-              where provider = 'apple' and status = 'expired' and coalesce(store_environment, '') <> 'sandbox' and expires_at >= (now() at time zone 'utc') - interval '60 days'
           ) as r;
           commit;
           SQLC10
+            # BRA-314: own group, so a database without the store_environment column loses only these four labels, not SQLC10's.
+            pgq <<'SQLC11'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'reverify_candidates_expiring_soon' as k, count(*) as n from public.mobile_subscriptions
+              where provider = 'apple' and status in ('active', 'in_grace_period') and expires_at >= (now() at time zone 'utc') and expires_at <= (now() at time zone 'utc') + interval '2 hours'
+            union all select 'reverify_candidates_lapsed_recent', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status in ('active', 'in_grace_period') and expires_at < (now() at time zone 'utc') and expires_at >= (now() at time zone 'utc') - interval '24 hours'
+            union all select 'reverify_candidates_in_grace', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status = 'in_grace_period'
+            union all select 'reverify_candidates_closed_real_env_60d', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status = 'expired' and coalesce(store_environment, '') <> 'sandbox' and expires_at <= (now() at time zone 'utc') and expires_at >= (now() at time zone 'utc') - interval '60 days'
+          ) as r;
+          commit;
+          SQLC11
           fi
           true
           REMOTE_CENSUS

@@ -1380,10 +1380,10 @@ test("census is a dispatch option and a validated mode, has its own remote scrip
   for (const line of others) for (const l of CENSUS_LABELS) assert.ok(!line.split(/[ "=]/).includes(l), `${l} leaked into another mode's label list`);
 });
 
-test("census: ten separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
+test("census: eleven separate psql calls, each a READ ONLY transaction in a read-only UTC session with a statement limit", () => {
   const script = censusScript();
   const blocks = censusBlocks();
-  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7", "SQLC8", "SQLC9", "SQLC10"]);
+  assert.deepEqual(blocks.map((b) => b.tag), ["SQLC1", "SQLC2", "SQLC3", "SQLC4", "SQLC5", "SQLC6", "SQLC7", "SQLC8", "SQLC9", "SQLC10", "SQLC11"]);
   const fn = script.match(/pgq\(\) \{ (.*) \}\n/)[1];
   assert.match(fn, /-e PGOPTIONS='-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=20000 -c idle_in_transaction_session_timeout=20000'/);
   assert.match(fn, /psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null/);
@@ -1482,12 +1482,12 @@ test("census BRA-314: the four re-verification candidate buckets mirror the swee
   const stmt = (label) => statements.find((x) => x.includes(`'${label}'`));
   const soon = stmt("reverify_candidates_expiring_soon");
   assert.match(soon, /provider = 'apple'/);
-  assert.match(soon, /status = 'active'/);
+  assert.match(soon, /status in \('active', 'in_grace_period'\)/); // the sweeper's OPEN states
   assert.match(soon, /expires_at >= \(now\(\) at time zone 'utc'\)/);
   assert.match(soon, /expires_at <= \(now\(\) at time zone 'utc'\) \+ interval '2 hours'/);
   const lapsed = stmt("reverify_candidates_lapsed_recent");
   assert.match(lapsed, /provider = 'apple'/);
-  assert.match(lapsed, /status = 'active'/);
+  assert.match(lapsed, /status in \('active', 'in_grace_period'\)/); // the sweeper's OPEN states
   assert.match(lapsed, /expires_at < \(now\(\) at time zone 'utc'\)/);
   assert.match(lapsed, /expires_at >= \(now\(\) at time zone 'utc'\) - interval '24 hours'/);
   const grace = stmt("reverify_candidates_in_grace");
@@ -1497,9 +1497,11 @@ test("census BRA-314: the four re-verification candidate buckets mirror the swee
   assert.match(closed, /provider = 'apple'/);
   assert.match(closed, /status = 'expired'/);
   assert.match(closed, /coalesce\(store_environment, ''\) <> 'sandbox'/);
+  assert.match(closed, /expires_at <= \(now\(\) at time zone 'utc'\)/);
   assert.match(closed, /expires_at >= \(now\(\) at time zone 'utc'\) - interval '60 days'/);
+  assert.notEqual(block.tag, "SQLC10", "own group: a missing store_environment column must not blank the SQLC10 labels");
   // rows are only counted: no column of the table is selected for output
-  for (const l of REVERIFY_CENSUS_LABELS) assert.match(stmt(l), /^\s*(?:select )?'[a-z_0-9]+'(?: as k)?, count\(\*\)(?: as n)? from public\.mobile_subscriptions/, l);
+  for (const l of REVERIFY_CENSUS_LABELS) assert.match(stmt(l).slice(stmt(l).indexOf(`'${l}'`) - 7), /^(?:select |union all select )?'[a-z_0-9]+'(?: as k)?, count\(\*\)(?: as n)? from public\.mobile_subscriptions/, l);
 });
 
 test("census: nothing of census is written to the job summary (the log only); every other mode still is", () => {
