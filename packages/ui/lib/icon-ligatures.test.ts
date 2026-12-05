@@ -7,7 +7,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 
-const NOT_IN_MATERIAL_SYMBOLS = ["apple", "google", "android", "stripe", "github", "facebook", "twitter", "linkedin", "slack", "windows", "linux"];
+const NOT_IN_MATERIAL_SYMBOLS = ["apple", "google", "stripe", "github", "facebook", "twitter", "linkedin", "slack", "windows", "linux"];
 const ICON_LITERAL = /material-symbols-outlined[^>]*>\s*([a-z0-9_]+)\s*</g;
 
 function sources(dir: string, out: string[] = []): string[] {
