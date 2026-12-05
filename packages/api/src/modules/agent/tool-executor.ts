@@ -18,6 +18,7 @@ import {
 import { notifyTenantUsers } from "../../services/push";
 import { publishRunEvent } from "../../lib/runEvents";
 import { runWithToolCallContext } from "../../lib/tool-call-context";
+import { NOT_APPROVAL_PENDING_CALL } from "./approval-pause";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError, type ToolCallGateOpts } from "../../lib/outbound-gates";
 import {
   buildApprovalStamp,
@@ -318,6 +319,9 @@ export async function toolRateLimitError(toolName: string, rateLimit: number | u
       toolName,
       runStep: { run: { pipeline: { companyId } } },
       createdAt: { gte: oneMinuteAgo },
+      // approval-pending requests are logged but never executed: they are not "calls" for the limit (see approval-pause.ts);
+      // the one shared counter covers executeTool AND the replay's pre-check (#374 Codex executor.ts:584, #383 Ş3)
+      ...NOT_APPROVAL_PENDING_CALL,
     },
   });
   return recentCalls >= rateLimit ? `Rate limit exceeded: ${recentCalls}/${rateLimit} calls/min for "${toolName}"` : null;
