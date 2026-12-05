@@ -348,8 +348,8 @@ d("Apple notify poison rows and error classes (BRA-301 r2)", () => {
       it("signedDate within 4 days of now and the chain valid at signedDate: 503, no row, error log, counter internal (our clock)", async () => {
         const jws = await signedOtherAppNotification(Date.now());
         m.clock.now = FAR_FUTURE_CLOCK();
-        // the router compares signedDate with the real clock; make the real clock "far future" too is not needed:
-        // what matters is that the chain is expired for the verifier and valid at signedDate
+        // the verifier's clock is far in the future (chain expired for it); the router's own clock is real, and
+        // signedDate (now) is within 4 days of it and inside the chain's validity
         const res = await post(jws);
         expect(res.status).toBe(503);
         expect(res.body).toMatchObject({ ok: false, reason: "retry-required" });
