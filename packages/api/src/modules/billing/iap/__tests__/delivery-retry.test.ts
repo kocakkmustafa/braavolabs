@@ -565,6 +565,38 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     expect(routeMocks.recordEntitlementEvent.mock.calls.length - before).toBe(1);
   });
 
+  // BRA-253 (Codex P1): the notification route runs in system scope, so the store-environment stamp is the
+  // only guard between an Apple transaction id and a row; it must carry the tenant the preceding update resolved.
+  it("stamps the store environment of an Apple notification only within the resolved tenant", async () => {
+    const note = {
+      notificationUUID: "apple-stamp-tenant-1",
+      originalTransactionId: "apple-stream-stamp",
+      productId: "com.braavolabs.individual.monthly",
+      notificationType: "DID_RENEW",
+      signedDate: new Date("2026-08-25T20:00:00Z"),
+      expiresAt: new Date("2026-09-25T20:00:00Z"),
+      status: "active",
+      autoRenew: true,
+    };
+    routeMocks.parseAppleNotification.mockResolvedValue(note);
+    routeMocks.verifyAppleReceipt.mockResolvedValue({
+      originalTransactionId: note.originalTransactionId,
+      status: "active",
+      startedAt: new Date("2026-08-01T00:00:00Z"),
+      expiresAt: note.expiresAt,
+      autoRenew: true,
+      storeEnvironment: "sandbox",
+    });
+    const updateMany = (routeMocks.prisma.mobileSubscription as { updateMany: ReturnType<typeof vi.fn> }).updateMany;
+    updateMany.mockClear();
+    expect((await post("/apple/notify", { signedPayload: "stamp-tenant-jws" })).status).toBe(200);
+    const stamps = updateMany.mock.calls
+      .map(([args]) => args as { where: { AND: Array<Record<string, unknown>> }; data: { storeEnvironment?: string } })
+      .filter((args) => args.data?.storeEnvironment === "sandbox");
+    expect(stamps).toHaveLength(1);
+    expect(stamps[0]!.where.AND).toContainEqual({ originalTransactionId: note.originalTransactionId, tenantId: "tenant-1" });
+  });
+
   it("provider-relooks up a manual-review notification and updates only its durable case state", async () => {
     const note = {
       notificationUUID: "apple-manual-review-1",

@@ -155,6 +155,39 @@ describe("mapStripeChargeRefunded", () => {
   });
 });
 
+// BRA-253: the store environment rides on the event; it never changes the dedup identity or the plan decision.
+describe("store environment on IAP events", () => {
+  const GOOGLE = `google:${"b".repeat(64)}`;
+  it("mapIapVerify, mapAppleNotify and mapGoogleNotify carry it when known", () => {
+    const r = receipt({ storeEnvironment: "sandbox" });
+    expect(mapIapVerify("apple", r, "TEAM").storeEnvironment).toBe("sandbox");
+    expect(mapIapVerify("google", receipt({ storeEnvironment: "test" }), "TEAM", GOOGLE).storeEnvironment).toBe("test");
+    expect(mapAppleNotify({ notificationUUID: "n1", signedDate: new Date(0), productId: "p" }, r, "TEAM").storeEnvironment).toBe("sandbox");
+    expect(mapGoogleNotify({ messageId: "m1", publishTime: new Date(0) }, receipt({ storeEnvironment: "production" }), "TEAM").storeEnvironment).toBe("production");
+  });
+  it("leaves the key out entirely when unknown (the stored value stays NULL, existing equality checks stay valid)", () => {
+    for (const out of [
+      mapIapVerify("apple", receipt(), "TEAM"),
+      mapAppleNotify({ notificationUUID: "n1", signedDate: new Date(0), productId: "p" }, receipt(), "TEAM"),
+      mapGoogleNotify({ messageId: "m1", publishTime: new Date(0) }, receipt(), "TEAM"),
+    ]) expect("storeEnvironment" in out).toBe(false);
+  });
+  it("does not change the verify dedup id: the same receipt in sandbox and in production maps to the same sourceEventId", () => {
+    const a = mapIapVerify("apple", receipt({ storeEnvironment: "sandbox" }), "TEAM");
+    const b = mapIapVerify("apple", receipt({ storeEnvironment: "production" }), "TEAM");
+    const c = mapIapVerify("apple", receipt(), "TEAM");
+    expect(a.sourceEventId).toBe(b.sourceEventId);
+    expect(a.sourceEventId).toBe(c.sourceEventId);
+  });
+  it("does not change the plan decision (decision b): sandbox grants like production", () => {
+    const sandbox = mapIapVerify("apple", receipt({ storeEnvironment: "sandbox" }), "TEAM");
+    const prod = mapIapVerify("apple", receipt({ storeEnvironment: "production" }), "TEAM");
+    const { storeEnvironment: _s, ...sandboxRest } = sandbox;
+    const { storeEnvironment: _p, ...prodRest } = prod;
+    expect(sandboxRest).toEqual({ ...prodRest, sourceTimestamp: expect.any(Date) });
+  });
+});
+
 describe("mapIapVerify", () => {
   it("active → purchase, carries the resolved plan tier + real expiresAt", () => {
     const out = mapIapVerify("apple", receipt({ status: "active" }), "TEAM");
