@@ -39,6 +39,11 @@ describe("subscriptionLine (BRA-274)", () => {
     expect(line({ entitlement: ent({ provider: "apple", autoRenew: false }) })).toEqual({ kind: "ends", date: FUTURE, source: "apple" });
     expect(line({ stripe: stripe({ cancelAtPeriodEnd: true }) })).toEqual({ kind: "ends", date: FUTURE, source: "stripe" });
   });
+  it("ledger says auto-renew but the live Stripe record is cancelled at period end: Ends, never Renews", () => {
+    expect(line({ stripe: stripe({ cancelAtPeriodEnd: true }), entitlement: ent({ autoRenew: true }) })).toEqual({ kind: "ends", date: FUTURE, source: "stripe" });
+    // a store subscription is not affected by a Stripe record
+    expect(line({ stripe: stripe({ cancelAtPeriodEnd: true }), entitlement: ent({ provider: "apple", autoRenew: true }) })).toEqual({ kind: "renews", date: FUTURE, source: "apple" });
+  });
   it("no date known: no line (no guessing)", () => {
     expect(line({ entitlement: ent({ expiresAt: null }) })).toBeNull();
     expect(line({ entitlement: ent({ expiresAt: "not-a-date" }) })).toBeNull();

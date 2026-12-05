@@ -76,7 +76,11 @@ export function subscriptionLine(input: {
     const end = timeOf(entitlement.expiresAt);
     if (end === null || end <= now) return null;
     const source = knownSource(entitlement.provider);
-    if (entitlement.autoRenew === true) return { kind: "renews", date: entitlement.expiresAt!, source };
+    // A live Stripe record that says "cancel at period end" wins over a ledger flag that may lag: never "Renews" for a cancelled one.
+    if (entitlement.autoRenew === true) {
+      const cancelled = source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status) && stripe.cancelAtPeriodEnd;
+      return { kind: cancelled ? "ends" : "renews", date: entitlement.expiresAt!, source };
+    }
     if (entitlement.autoRenew === false) return { kind: "ends", date: entitlement.expiresAt!, source };
     // Renewal flag unknown: only a live Stripe record can say it; otherwise no line.
     if (source === "stripe" && stripe && STRIPE_LIVE.has(stripe.status)) {
