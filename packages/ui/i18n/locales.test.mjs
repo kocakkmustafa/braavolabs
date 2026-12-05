@@ -233,8 +233,7 @@ const REMOVED_TEAM_PLAN_IDS = ["m10a01ee78fc0", "m6c35c098be76", "ma8499c1fc913"
 const KNOWN_DEAD_ID_DEBT = [
   "m03899b81220f", "mc46ba3b782c7", "md8ec6425984e", "m6a7a58f3cdb0", "m3c85b69d5453", "m2fb2177fcf22", "m0a048a01849e",
   "m865128d3e4d4", "m81a36cd86bb2", "m70488646d660", "mc6572473d51f", "m18629becb717", "m9d2f4b435f53", "m55b34f1cdcf3",
-  "m245c12189d91", "m671caa428e4c", "m9d5e808eecb2", "m26f640894104", "m5e369d5a7fd5", "mdd0763b9fc75", "m8502572a269d",
-  "m8779b63b388b", "m739f35478664", "m4d03ba19634f", "m7ab3157462b0", "ma865952c238b",
+  "m245c12189d91", "m671caa428e4c",
 ];
 const hashIds = catalogue => Object.keys(flatten(catalogue)).map(path => path.split(".").pop()).filter(id => /^m[0-9a-f]{12}$/.test(id));
 const catalogueFiles = () => readdirSync(resolve(UI, "messages")).filter(name => name.endsWith(".json"));
