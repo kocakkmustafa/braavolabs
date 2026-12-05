@@ -28,6 +28,11 @@ describe("PlanSummaryCard (BRA-273)", () => {
       expect(html, plan).not.toContain("runs remaining");
     }
   });
+  it("fills its grid column (flex-1) so a subscriber's plan card stays bottom-aligned with the Manage subscription card at >=1024px", () => {
+    for (const plan of ["INDIVIDUAL", "TEAM", "MANUAL_REVIEW"]) {
+      expect(card(plan), plan).toMatch(/class="[^"]*\bbv-glass\b[^"]*\bflex-1\b/);
+    }
+  });
   it("Individual: name, ACTIVE badge, price line and run telemetry are unchanged", () => {
     const html = card("INDIVIDUAL", { runsRemaining: null, renewalText: "Renews Jan 1, 2027" });
     expect(html).toContain("Individual");

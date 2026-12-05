@@ -23,7 +23,7 @@ export interface PlanSummaryCardProps {
 export default function PlanSummaryCard({ view, plan, noSubscriptionLabel, activeLabel, priceSuffix, runsRemainingLabel, renewalText, runsRemaining }: PlanSummaryCardProps) {
   const name = view.kind === "named" ? view.name : view.kind === "none" ? noSubscriptionLabel : "—";
   return (
-    <div className="bv-glass p-[26px]">
+    <div className="bv-glass p-[26px] flex-1">
       <div className="flex items-center gap-3 mb-[14px]">
         <span className="bv-display uppercase tracking-tight text-on-surface">{name}</span>
         {view.kind === "named" && <span className="bv-pill bv-pill-cyan">{activeLabel}</span>}
