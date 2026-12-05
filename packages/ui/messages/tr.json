@@ -1289,7 +1289,12 @@
       "claimFailed": "{run} için onayınız kaydedildi, ancak iş devam ettirilemedi ve başarısız kalabilir. Takıldı sekmesinden kontrol edip yeniden deneyin.",
       "dismiss": "Kapat",
       "approvalForbidden": "Onay kararı vermek için yetkiniz yok.",
-      "actionRejected": "İş bu eyleme izin veren bir durumda değil."
+      "actionRejected": "İş bu eyleme izin veren bir durumda değil.",
+      "waitingTitle": "Sizi bekleyenler",
+      "waitingNone": "Sizi bekleyen bir şey yok.",
+      "waitingApprovals": "Bekleyen onaylar: {count}",
+      "waitingStuck": "Son 24 saatte takılan veya başarısız işler: {count}",
+      "waitingError": "Sizi bekleyenler kontrol edilemedi."
     },
     "jobs": {
       "title": "İşler",

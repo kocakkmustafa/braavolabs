@@ -5,6 +5,7 @@ import { logger } from "../../lib/logger";
 import { getTool, type ToolDefinition } from "./registry";
 import { executeTool, guardUngovernedTenantScope, withActingTenant, type ToolExecResult } from "./tool-executor";
 import { runLocalAgentLoop } from "./claude-local";
+import { approvalIdFromPauseError, approvalPauseText } from "./approval-pause";
 import { assertReasoningEffortSupported, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
 import {
   chatCompletion,
@@ -71,6 +72,14 @@ export interface AgentGovContext {
    * Absent (sequential runner, bare calls) = unchanged behaviour.
    */
   hierarchical?: "manager" | "worker";
+  /**
+   * BRA-227 PR-1: set by the sequential executor ONLY while EXACT_ACTION_APPROVAL is ON. A turn in which a tool call
+   * opened an approval ends the loop at the turn boundary (checkpoint persisted, tool results included) by throwing
+   * ApprovalPauseInterrupt, so the executor can keep the step PENDING and resume it after the decision instead of
+   * writing it COMPLETED (BRA-226: the approved call never ran). Absent/false = the historical loop, unchanged.
+   * Ignored for hierarchical loops (they have their own gate handling).
+   */
+  stopOnApproval?: boolean;
 }
 
 const isLocalMode = env.LLM_PROVIDER === "local";
@@ -348,7 +357,7 @@ async function executeToolCalls(
       });
       const errorMsg =
         result.status === "PENDING_APPROVAL"
-          ? `Action paused — waiting for spend approval (approval id ${result.approvalId})`
+          ? approvalPauseText(result.approvalId)
           : result.error;
       return {
         id: call.id,
@@ -537,6 +546,26 @@ export class HandoffInterrupt extends Error {
         `${handoffLedgerId ? `, open handoff ${handoffLedgerId}` : ""})`,
     );
     this.name = "HandoffInterrupt";
+  }
+}
+
+/**
+ * BRA-227 PR-1: a sequential loop that stops because a tool call opened an approval (govContext.stopOnApproval).
+ * It IS a HandoffInterrupt (same graceful-exit contract: checkpoint already persisted, no failure, runner exits without
+ * finalizing), so every existing `instanceof HandoffInterrupt` branch parks the step PENDING; the executor additionally
+ * records the approval ids so the step resumes on its own row after the decision.
+ */
+export class ApprovalPauseInterrupt extends HandoffInterrupt {
+  constructor(
+    runId: string,
+    /** Ids of every approval the stopping turn opened (a turn can open several). */
+    public readonly approvalIds: readonly string[],
+    costSoFarUsd: number = 0,
+    /** Every turn of this leg (tool calls incl. the paused one): the executor writes them to tool_calls, an exception carries no result. */
+    public readonly turns: readonly AgentTurnResult[] = [],
+  ) {
+    super(runId, "WAITING_APPROVAL", null, costSoFarUsd);
+    this.name = "ApprovalPauseInterrupt";
   }
 }
 
@@ -1287,6 +1316,18 @@ async function runProviderAgentLoopInner(
         govContext,
         serializeCheckpoint(checkpointMessages, turns.length, toolUseMode, totalCost, systemPromptHash),
       );
+    }
+
+    // BRA-227 PR-1: a tool call opened an approval and the executor can resume this step (flag ON): stop HERE, at
+    // the turn boundary, after the checkpoint above (the paused call's result is in it) — never ask the model again
+    // while the human has not decided. Parallel calls of this turn have already finished. Not for hierarchical loops.
+    if (govContext?.stopOnApproval && !govContext.hierarchical) {
+      const pausedIds = toolCallResults
+        .map((tc) => approvalIdFromPauseError(tc.error))
+        .filter((id): id is string => id !== null);
+      if (pausedIds.length > 0) {
+        throw new ApprovalPauseInterrupt(govContext.runId, pausedIds, totalCost, [...turns]);
+      }
     }
 
     // Budget check

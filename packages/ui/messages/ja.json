@@ -1289,7 +1289,12 @@
       "claimFailed": "{run} の承認は保存されましたが、ジョブを再開できず失敗のままになる可能性があります。「停止中」タブで確認し、再試行してください。",
       "dismiss": "閉じる",
       "approvalForbidden": "承認を決定する権限がありません。",
-      "actionRejected": "ジョブはこの操作を許可する状態ではありません。"
+      "actionRejected": "ジョブはこの操作を許可する状態ではありません。",
+      "waitingTitle": "対応待ち",
+      "waitingNone": "対応待ちはありません。",
+      "waitingApprovals": "保留中の承認: {count}",
+      "waitingStuck": "行き詰まったジョブまたは失敗したジョブ（過去24時間）: {count}",
+      "waitingError": "対応待ちの項目を確認できませんでした。"
     },
     "jobs": {
       "title": "ジョブ",

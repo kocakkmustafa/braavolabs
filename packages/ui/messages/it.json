@@ -1289,7 +1289,12 @@
       "claimFailed": "La tua approvazione per {run} è stata salvata, ma il lavoro non è potuto riprendere e potrebbe restare fallito. Controlla in Bloccati e riprova.",
       "dismiss": "Chiudi",
       "approvalForbidden": "Non hai il permesso di decidere le approvazioni.",
-      "actionRejected": "Il lavoro non è in uno stato che consenta questa azione."
+      "actionRejected": "Il lavoro non è in uno stato che consenta questa azione.",
+      "waitingTitle": "In attesa di te",
+      "waitingNone": "Niente è in attesa di te.",
+      "waitingApprovals": "Approvazioni in sospeso: {count}",
+      "waitingStuck": "Attività bloccate o non riuscite (ultime 24 h): {count}",
+      "waitingError": "Impossibile verificare cosa è in attesa di te."
     },
     "jobs": {
       "title": "Attività",
