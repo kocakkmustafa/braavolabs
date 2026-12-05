@@ -37,6 +37,11 @@ export interface ToolExecResult {
   approvalId?: string;
   /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
   replayRefused?: true;
+  /**
+   * md.18 (13): the call was refused by the per-minute limit (or the limit could not be read) BEFORE any approval was spent, so
+   * nothing ran and the grant is intact. The replay reports it DEFERRED ("call it again"), never "ran and failed".
+   */
+  rateLimited?: true;
   /** BRA-227 PR-2b-1: id of the tool_calls row this execution wrote (completed or failed); the replay reports it for usage accounting. */
   toolCallId?: string;
 }
@@ -720,6 +725,8 @@ export async function executeTool(
   const autonomy: AgentAutonomyLevel = context.autonomy ?? "BALANCED";
   // A replay of an APPROVED call always passes this gate: the agent's autonomy may have changed since the call paused
   // (SUPERVISED -> AUTONOMOUS), but the grant (tenant + run + hash, expiry, single use) is spent regardless (Codex #383 P2).
+  // set once the limit was checked ahead of the grant spend (flag ON approval path): the check below is then not repeated
+  let rateLimitChecked = false;
   if (requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved) {
     const refusedGate = refuseApprovalInHierarchical(context, toolName, start);
     if (refusedGate) return refusedGate;
@@ -762,6 +769,25 @@ export async function executeTool(
     let exactStamp: ApprovalStamp | undefined;
     let grantConsumed = false;
     if (isExactActionApprovalEnabled()) {
+      // md.18 (13): the per-minute limit is checked BEFORE the human's approval is spent. A full limit, a race for the last slot
+      // and an unreadable check all end here with the grant intact: the call is not run and the same approval can still run it
+      // once there is room (the model's "call it again" and the replay's DEFERRED both rely on this order). Flag OFF: unchanged.
+      try {
+        const limited = await toolRateLimitError(toolName, meta?.rateLimit, context.companyId);
+        if (limited) {
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: limited, rateLimited: true };
+        }
+      } catch (err) {
+        logger.error({ toolName, err }, "Rate limit check failed before spending an approval — not running");
+        return {
+          output: null,
+          status: "FAILED",
+          durationMs: Date.now() - start,
+          error: `Rate limit for "${toolName}" could not be checked; the action was not run and its approval is unspent`,
+          rateLimited: true,
+        };
+      }
+      rateLimitChecked = true;
       try {
         const action: ExactAction = {
           tenantId: context.tenantId,
@@ -876,7 +902,8 @@ export async function executeTool(
   }
 
   // --- Rate limit check ---
-  const rateLimited = await toolRateLimitError(toolName, meta?.rateLimit, context.companyId);
+  // (a spent grant was already checked against the limit before it was spent: re-checking now could burn it, md.18 (13))
+  const rateLimited = rateLimitChecked ? null : await toolRateLimitError(toolName, meta?.rateLimit, context.companyId);
   if (rateLimited) {
     return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rateLimited };
   }
