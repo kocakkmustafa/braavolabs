@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -312,8 +312,11 @@ exec "$real" "$@"`);
   // Readiness uses the real bounded loop with injectable command primitives;
   // only explicit signal-test pauses sleep in wall-clock time.
   primitive(h, "sleep", `[ "$1" = 30 ] && exec /bin/sleep "$@"; exit 0`);
-  primitive(h, "timeout", `test "$1" = --signal=KILL; shift 2; exec "$@"`);
-  primitive(h, "date", `printf '%s\\n' 2026-08-29T00:00:00Z`);
+  primitive(h, "timeout", `case "$1" in --signal=KILL) shift 2 ;; -k) shift 3 ;; *) exit 98 ;; esac; exec "$@"`);
+  primitive(h, "date", `case "$*" in *%Y%m%dT%H%M%SZ*) exec /bin/date "$@" ;; esac; printf '%s\\n' 2026-08-29T00:00:00Z`);
+  primitive(h, "df", `
+if [ -n "${'${FAKE_DF_KIB:-}'}" ]; then printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfake 9999999 1 %s 1%% /\\n' "$FAKE_DF_KIB"; exit 0; fi
+exec /bin/df "$@"`);
   primitive(h, "sync", `
 [ "${'${PAUSE_AT:-}'}" = journal-finalize ] && case "${'${DEPLOY_WRITE_PHASE:-}'}" in commit-release-*) sleep 30 ;; esac
 [ -n "${'${FAIL_WRITE_PHASE:-}'}" ] && [ "${'${FAIL_WRITE_PHASE:-}'}" = "${'${DEPLOY_WRITE_PHASE:-}'}" ] && exit 1
@@ -476,6 +479,8 @@ case "$*" in
       pg_dump) printf 'partial'; exit 1 ;;
       pg_dump-timeout) printf 'partial'; exit 124 ;;
       pg_dump-tiny) printf 'x'; exit 0 ;;
+      pg_dump-late) head -c 8192 /dev/urandom | base64; exit 1 ;;
+      pg_dump-stderr) printf 'pg_dump: error: /opt/braavolabs/predeploy-backups/leak.sql.gz postgresql://u:p@h/db\\n' >&2; exit 1 ;;
     esac
     head -c 8192 /dev/urandom | base64; exit 0 ;;
   *'compose'*'run --rm --no-deps api'*)
@@ -1092,6 +1097,125 @@ test("backup is taken on every deploy that reaches the migration step (no pendin
   assert.equal(result.status, 0);
   assert.match(result.stdout, /^predeploy backup: size_bytes=\d+ sha256=[0-9a-f]{64}$/m);
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
+}));
+
+// ---- BRA-123 review closure (S1, S2, S3, S5, S7, S8) ----
+const HEX_A = "a".repeat(40);
+const backupName = (commit, stamp) => `predeploy-${commit}-${stamp}.sql.gz`;
+const setAge = (file, hoursAgo) => {
+  const when = new Date(Date.now() - hoursAgo * 3600 * 1000);
+  utimesSync(file, when, when);
+};
+const seedResume = (h) => {
+  seedSuccessfulJournal(h);
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+};
+const backupDir = (h) => {
+  const dir = join(h.appRoot, "predeploy-backups");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+
+test("S1: resume path never takes a backup and a failing dump neither rolls back nor exits 73", () => withHarness((h) => {
+  seedResume(h);
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.calls, /pg_dump/);
+  assert.doesNotMatch(result.calls, /up -d --no-deps api ui/);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), API);
+  assert.match(result.stdout, /^predeploy backup: none \(resume\)$/m);
+  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+}));
+
+test("S3: backup is not attempted below 1 GiB free and exits 73 with reason=disk", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_DF_KIB: "1048575" });
+  assert.equal(result.status, 73);
+  assert.match(result.stdout, /^predeploy backup: failed reason=disk$/m);
+  assert.doesNotMatch(result.calls, /pg_dump|run --rm --no-deps api|up -d --no-deps api ui/);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+
+test("S3: free space must also cover three times the newest existing backup", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const big = join(dir, backupName(HEX_A, "20260101T000000Z"));
+  writeFileSync(big, "");
+  truncateSync(big, 400 * 1024 * 1024); // sparse: 400 MiB, needs 1200 MiB free
+  const low = runRemote(h, { FAKE_DF_KIB: String(1100 * 1024) });
+  assert.equal(low.status, 73);
+  assert.match(low.stdout, /^predeploy backup: failed reason=disk$/m);
+  assert.doesNotMatch(low.calls, /pg_dump/);
+}));
+
+test("S3: enough free space lets the backup proceed", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const big = join(dir, backupName(HEX_A, "20260101T000000Z"));
+  writeFileSync(big, "");
+  truncateSync(big, 400 * 1024 * 1024);
+  const ok = runRemote(h, { FAKE_DF_KIB: String(1300 * 1024) });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.calls, /pg_dump/);
+}));
+
+test("S5: retention and .part cleanup only touch exact-pattern plain files", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const stamps = ["20260101T000001Z", "20260101T000002Z", "20260101T000003Z", "20260101T000004Z"];
+  const valid = stamps.map((st) => backupName(HEX_A, st));
+  valid.forEach((name, i) => { writeFileSync(join(dir, name), "old"); setAge(join(dir, name), 400 - i); });
+  const bystanders = ["predeploy-elle.sql.gz", "predeploy-*.sql.gz", "predeploy-a b.sql.gz", "predeploy-elle.sql.gz.part.1", "keep-me.txt"];
+  for (const name of bystanders) { writeFileSync(join(dir, name), "keep"); setAge(join(dir, name), 1000); }
+  mkdirSync(join(dir, "predeploy-subdir.sql.gz"));
+  writeFileSync(join(dir, "predeploy-subdir.sql.gz", "inside"), "keep");
+  const stalePart = `${backupName(HEX_A, "20250101T000000Z")}.part.4242`;
+  writeFileSync(join(dir, stalePart), "x"); setAge(join(dir, stalePart), 72);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const names = readdirSync(dir);
+  for (const name of bystanders) assert.ok(names.includes(name), `${name} must survive`);
+  assert.ok(names.includes("predeploy-subdir.sql.gz"));
+  assert.ok(existsSync(join(dir, "predeploy-subdir.sql.gz", "inside")));
+  assert.ok(!names.includes(stalePart), "exact-pattern stale .part is removed");
+  const kept = names.filter((n) => /^predeploy-[0-9a-f]{40}-\d{8}T\d{6}Z\.sql\.gz$/.test(n));
+  assert.equal(kept.length, 3);
+  assert.ok(!names.includes(valid[0]) && !names.includes(valid[1]));
+  assert.ok(names.includes(valid[3]) && names.includes(valid[2]));
+}));
+
+test("S8 (M5): a dump that is large enough but exits 1 is rejected with 73 reason=dump", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump-late" });
+  assert.equal(result.status, 73);
+  assert.match(result.stdout, /^predeploy backup: failed reason=dump$/m);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+}));
+
+test("S8 (M7): a valid backup of another release is never reused", () => withHarness((h) => {
+  seedResume(h);
+  const dir = backupDir(h);
+  writeFileSync(join(dir, backupName("9".repeat(40), "20260101T000000Z")), gzipSync(randomBytes(4096)));
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /reused=yes/);
+  assert.match(result.stdout, /^predeploy backup: none \(resume\)$/m);
+}));
+
+test("S8 (M8): a corrupt or tiny backup of this release is never reused", () => withHarness((h) => {
+  seedResume(h);
+  const dir = backupDir(h);
+  writeFileSync(join(dir, backupName(RELEASE, "20260101T000000Z")), randomBytes(4096));
+  writeFileSync(join(dir, backupName(RELEASE, "20260101T000001Z")), gzipSync("tiny"));
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /reused=yes/);
+  assert.match(result.stdout, /^predeploy backup: none \(resume\)$/m);
+}));
+
+test("S8 (M9): dump stderr carrying paths and connection strings never reaches the output", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump-stderr" });
+  assert.equal(result.status, 73);
+  const output = `${result.stdout}\n${result.stderr}`;
+  assert.doesNotMatch(output, /leak\.sql\.gz|postgres(?:ql)?:\/\/|\/opt\/braavolabs|predeploy-/);
 }));
 
 test("backup-shaped unmanifested release input is still rejected on retry",() => withHarness((h) => {
