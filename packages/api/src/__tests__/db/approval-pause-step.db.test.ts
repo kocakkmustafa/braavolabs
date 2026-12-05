@@ -177,6 +177,31 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect(rows[0].output).toMatchObject({ content: "bought" });
   });
 
+  it("resumed CASCADE step (#374 Codex executor.ts:439): the strong attempt gets the REMAINING budget (run budget - paused leg), not almost the whole budget again", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const runId = await seedRun(db, seed, "RUNNING");
+    await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1 } });
+    const ap = await mkApproval(runId, "PENDING");
+    await pauseFirstLeg(runId, ap.id, 0.8);
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "buyer" } });
+    await db.agent.update({ where: { id: agent.id, companyId: seed.companyId }, data: { model: "claude-sonnet-5-5", modelMode: "CASCADE" as never } });
+    try {
+      const bad = "I cannot answer that, insufficient information.";
+      loopMock.mockImplementation(async (p: LoopParams & { model?: string }) => ({
+        finalContent: p.model === "claude-sonnet-5-5" ? "strong answer, long and complete enough to be fine and final for this test" : bad,
+        turns: [{ content: bad, toolCalls: [], inputTokens: 1, outputTokens: 1, costUsd: 0.01, stopReason: "end_turn" }],
+        totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.01, totalToolCalls: 0, model: p.model, provider: "ANTHROPIC",
+      }));
+      await step(runId);
+      const strong = loopMock.mock.calls.map((c) => c[0] as LoopParams & { model?: string }).filter((p) => p.model === "claude-sonnet-5-5");
+      expect(strong).toHaveLength(1);
+      expect(strong[0].budgetUsd).toBeLessThanOrEqual(0.2 + 1e-9); // 1 - 0.8 - 0.01 cheap = 0.19 (the bug gave ~0.99)
+    } finally {
+      await db.agent.update({ where: { id: agent.id, companyId: seed.companyId }, data: { model: agent.model, modelMode: agent.modelMode as never } });
+    }
+  });
+
   it("N9 double enqueue: two workers race to resume the same paused step -> the loop runs for ONE of them only (at most one resumption), on the one row", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");

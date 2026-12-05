@@ -470,6 +470,8 @@ export async function executeStep(
       runLoop: (p) => runAgentLoop(p),
       // Koşunun toplam bütçesi (loop budgetUsd ile aynı değer); runner denemelere min() ile paylaştırır.
       runBudgetUsd: Number(run.budgetUsd ?? 1),
+      // a resumed step's paused leg(s) already spent part of it: the CASCADE strong attempt gets only what is left (0 otherwise)
+      priorSpentUsd: priorCostUsd,
       ...(takeover ? { forceDirectReason: "takeover" } : {}),
       loopParams: {
         systemPrompt: agent.systemPrompt,
