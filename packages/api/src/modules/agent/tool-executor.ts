@@ -838,8 +838,9 @@ export async function executeTool(
         toolName,
         runStep: { run: { pipeline: { companyId: context.companyId } } },
         createdAt: { gte: oneMinuteAgo },
-        // approval-pending requests are logged but never executed: they are not "calls" for the limit (see approval-pause.ts)
-        ...NOT_APPROVAL_PENDING_CALL,
+        // approval-pending requests are logged but never executed: they are not "calls" for the limit (see approval-pause.ts).
+        // Only with EXACT_ACTION_APPROVAL on: with it off (live) the count stays exactly as it was (md.21)
+        ...(isExactActionApprovalEnabled() ? NOT_APPROVAL_PENDING_CALL : {}),
       },
     });
     if (recentCalls >= meta.rateLimit) {
