@@ -36,6 +36,8 @@ import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
 import { AppleNotificationScopeError } from "./apple-scope";
+import { APPLE_CERT_RETRY_WINDOW_MS, APPLE_SIGNED_PAYLOAD_MAX_CHARS, appleSignedInput, countAppleNotifyRejection } from "./limits";
+import { JwsCertificateValidityError } from "./jws";
 import { appleScopeRefusedCounter } from "../../../lib/telemetry";
 import { knownGoogleAncestorResolver } from "./google-known-ancestry";
 import { stampStoreEnvironment } from "./store-environment-write";
@@ -1322,16 +1324,33 @@ function reportAppleScopeRefusal(error: AppleNotificationScopeError, mode: "reli
 
 async function handleAppleReliable(req: Request, res: Response): Promise<void> {
   const signedPayload = (req.body as { signedPayload?: string })?.signedPayload;
-  const rawForDigest = typeof signedPayload === "string"
-    ? signedPayload
-    : "apple:missing-signed-payload";
-  const fingerprint = deliveryFingerprint(rawForDigest);
   let note: AppleNotification;
 
+  // BRA-301: this endpoint is unauthenticated. Nothing that has not passed the Apple signature check may cost
+  // a database row (a stream of distinct garbage bodies would otherwise grow the ledger without bound), so the
+  // checks below answer without writing; only a SIGNED refusal is recorded (see the catch block).
+  if (!signedPayload || typeof signedPayload !== "string") {
+    logger.warn({ provider: "apple", code: "APPLE_SIGNED_PAYLOAD_MISSING" }, "Apple notification rejected before verification");
+    res.status(200).json({ ok: false, reason: "apple_signed_payload_missing" });
+    return;
+  }
+  if (signedPayload.length > APPLE_SIGNED_PAYLOAD_MAX_CHARS) {
+    logger.warn({ provider: "apple", code: "APPLE_PAYLOAD_TOO_LARGE" }, "Apple notification rejected before verification");
+    countAppleNotifyRejection("payload_too_large");
+    res.status(413).json({ ok: false, reason: "payload-too-large" });
+    return;
+  }
+  // K1: only a strictly shaped compact JWS is verified at all; the signature segment is read loosely by the JWS
+  // library, so a malformed one is unsigned. The poison row key comes from the signed bytes (header.payload).
+  const signedInput = appleSignedInput(signedPayload);
+  if (signedInput === null) {
+    logger.warn({ provider: "apple", code: "APPLE_JWS_INVALID" }, "Apple notification rejected (malformed JWS): no ledger row");
+    res.status(200).json({ ok: false, reason: "apple_jws_invalid" });
+    return;
+  }
+  const fingerprint = deliveryFingerprint(signedInput);
+
   try {
-    if (!signedPayload || typeof signedPayload !== "string") {
-      throw new IapPoisonDeliveryError("APPLE_SIGNED_PAYLOAD_MISSING");
-    }
     note = await parseAppleNotification(signedPayload);
     if (!note.notificationUUID) {
       throw new IapPoisonDeliveryError("APPLE_NOTIFICATION_ID_MISSING");
@@ -1344,11 +1363,43 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
       res.status(503).json({ ok: false, reason: "retry-required" });
       return;
     }
-    const code = error instanceof IapPoisonDeliveryError
+    // K2, three classes (table in the PR body):
+    //  (b) the signature verified and we refuse for good: scope refusal, signed payload without the transaction,
+    //      missing notification id -> the fixed-code poison row, keyed by the signed bytes;
+    //  (a) the signature or chain is certainly invalid (AppError 401 wraps every JwsVerificationError of the OUTER
+    //      JWS) -> answered, logged, no row;
+    //  (c) everything else is OUR fault or unproven (unexpected error, nested JWS that did not verify, certificate
+    //      validity window, configuration): a real Apple notification must not vanish for it -> 503 so Apple
+    //      retries, no row, error log, counter.
+    const signedRefusal =
+      error instanceof AppleNotificationScopeError ||
+      error instanceof IapPoisonDeliveryError ||
+      (error instanceof AppError && error.statusCode === 400);
+    if (!signedRefusal) {
+      if (error instanceof AppError && error.statusCode === 401) {
+        logger.warn({ provider: "apple", code: "APPLE_JWS_INVALID" }, "Apple notification rejected (unsigned): no ledger row");
+        res.status(200).json({ ok: false, reason: "apple_jws_invalid" });
+        return;
+      }
+      // A genuine chain outside its validity window: retried only if Apple's own signed clock says OUR clock may be
+      // wrong (signedDate close to now AND the chain valid at signedDate); anything else is an old JWS replayed.
+      if (
+        error instanceof JwsCertificateValidityError &&
+        !(error.validAtSignedDate && error.signedDate !== undefined && Math.abs(Date.now() - error.signedDate) <= APPLE_CERT_RETRY_WINDOW_MS)
+      ) {
+        logger.warn({ provider: "apple", code: "APPLE_CERT_STALE" }, "Apple notification certificate outside its validity window at signedDate: no ledger row");
+        countAppleNotifyRejection("stale_certificate");
+        res.status(200).json({ ok: false, reason: "apple_jws_invalid" });
+        return;
+      }
+      logger.error({ provider: "apple", code: "APPLE_NOTIFY_INTERNAL" }, "Apple notification failed for an internal reason: retry required, no ledger row");
+      countAppleNotifyRejection("internal");
+      res.status(503).json({ ok: false, reason: "retry-required" });
+      return;
+    }
+    const code = error instanceof IapPoisonDeliveryError || error instanceof AppleNotificationScopeError
       ? error.code
-      : error instanceof AppleNotificationScopeError
-        ? error.code
-        : "APPLE_JWS_INVALID";
+      : "APPLE_JWS_INVALID"; // unchanged stored code for the signed-but-no-transaction refusal
     const result = await processIapDelivery(
       { provider: "apple", deliveryId: `poison:${fingerprint}`, fingerprint },
       async () => {
@@ -1400,6 +1451,20 @@ iapRouter.post("/apple/notify", systemScope("webhook:iap-apple"), iapWebhookRate
     return;
   }
   let note: AppleNotification;
+  // BRA-301 r2 (K1, K3): the same size cap and strict JWS shape as the reliable path, and the poison key below
+  // comes from the signed bytes. Nothing else about this route changes.
+  if (signedPayload.length > APPLE_SIGNED_PAYLOAD_MAX_CHARS) {
+    logger.warn({ provider: "apple", code: "APPLE_PAYLOAD_TOO_LARGE" }, "Apple notification rejected before verification");
+    countAppleNotifyRejection("payload_too_large");
+    res.status(413).json({ ok: false, reason: "payload-too-large" });
+    return;
+  }
+  const signedInput = appleSignedInput(signedPayload);
+  if (signedInput === null) {
+    logger.warn({ provider: "apple", code: "APPLE_JWS_INVALID" }, "Apple notification rejected (malformed JWS)");
+    res.status(200).json({ ok: false, reason: "invalid-signature" });
+    return;
+  }
   try {
     // This verifies the JWS chain before any provider or database work.
     note = await parseAppleNotification(signedPayload);
@@ -1414,7 +1479,7 @@ iapRouter.post("/apple/notify", systemScope("webhook:iap-apple"), iapWebhookRate
       // route records its refusals there too). Best effort: if the ledger is unavailable the answer stays 200
       // (as before this change) and the error log + counter above remain the record.
       try {
-        const fingerprint = deliveryFingerprint(signedPayload);
+        const fingerprint = deliveryFingerprint(signedInput);
         await processIapDelivery(
           { provider: "apple", deliveryId: `poison:${fingerprint}`, fingerprint },
           async () => {
