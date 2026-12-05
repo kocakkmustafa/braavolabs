@@ -1293,7 +1293,7 @@
       "waitingTitle": "Esperando tu acción",
       "waitingNone": "No hay nada esperándote.",
       "waitingApprovals": "Aprobaciones pendientes: {count}",
-      "waitingStuck": "Trabajos que necesitan atención en las últimas 24 horas: {count}",
+      "waitingStuck": "Trabajos atascados o fallidos (últimas 24 h): {count}",
       "waitingError": "No se pudo comprobar qué te está esperando."
     },
     "jobs": {

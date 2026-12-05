@@ -1293,8 +1293,8 @@
       "waitingTitle": "Wartet auf Sie",
       "waitingNone": "Nichts wartet auf Sie.",
       "waitingApprovals": "Offene Freigaben: {count}",
-      "waitingStuck": "Aufgaben mit Handlungsbedarf in den letzten 24 Stunden: {count}",
-      "waitingError": "Konnte nicht prüfen, was auf Sie wartet."
+      "waitingStuck": "Hängende oder fehlgeschlagene Aufgaben (letzte 24 Std.): {count}",
+      "waitingError": "Es konnte nicht geprüft werden, was auf Sie wartet."
     },
     "jobs": {
       "title": "Aufgaben",

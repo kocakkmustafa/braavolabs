@@ -1293,7 +1293,7 @@
       "waitingTitle": "In attesa di te",
       "waitingNone": "Niente è in attesa di te.",
       "waitingApprovals": "Approvazioni in sospeso: {count}",
-      "waitingStuck": "Attività che richiedono attenzione nelle ultime 24 ore: {count}",
+      "waitingStuck": "Attività bloccate o non riuscite (ultime 24 h): {count}",
       "waitingError": "Impossibile verificare cosa è in attesa di te."
     },
     "jobs": {

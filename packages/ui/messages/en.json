@@ -1293,7 +1293,7 @@
       "waitingTitle": "Waiting on you",
       "waitingNone": "Nothing is waiting on you.",
       "waitingApprovals": "Approvals waiting: {count}",
-      "waitingStuck": "Jobs that need attention in the last 24 hours: {count}",
+      "waitingStuck": "Stuck or failed (last 24 h): {count}",
       "waitingError": "Couldn't check what is waiting on you."
     },
     "jobs": {

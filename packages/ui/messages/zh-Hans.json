@@ -1293,7 +1293,7 @@
       "waitingTitle": "等待你处理",
       "waitingNone": "目前没有需要你处理的事项。",
       "waitingApprovals": "待审批：{count}",
-      "waitingStuck": "过去 24 小时内需要关注的任务：{count}",
+      "waitingStuck": "卡住或失败的任务（过去 24 小时）：{count}",
       "waitingError": "无法检查有哪些事项在等你处理。"
     },
     "jobs": {

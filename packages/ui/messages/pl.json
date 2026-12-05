@@ -1293,7 +1293,7 @@
       "waitingTitle": "Czeka na Ciebie",
       "waitingNone": "Nic na Ciebie nie czeka.",
       "waitingApprovals": "Oczekujące zatwierdzenia: {count}",
-      "waitingStuck": "Zadania wymagające uwagi w ostatnich 24 godzinach: {count}",
+      "waitingStuck": "Zadania zawieszone lub nieudane (ostatnie 24 godz.): {count}",
       "waitingError": "Nie udało się sprawdzić, co na Ciebie czeka."
     },
     "jobs": {

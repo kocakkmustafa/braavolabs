@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import type { InboxBucket } from "@ai-company-os/core";
 import { api } from "../../lib/api";
-import { jumpTab, recentStuck, waitingTotal, type WaitingSummary } from "../../lib/ux-inbox/waiting";
+import { jumpTab, nothingWaiting, recentStuck, stuckCountLabel, type WaitingSummary } from "../../lib/ux-inbox/waiting";
 import type { T } from "./InboxParts";
 
 const REFRESH_MS = 30_000;
@@ -26,15 +26,15 @@ export function WaitingView({ state, t, onJump, onRetry }: { state: WaitingState
       <h2 id="waiting-strip-h" style={{ fontWeight: 700, marginBottom: 8, color: "var(--color-on-surface)" }}>{t("app.inbox.waitingTitle")}</h2>
       <div role="status" aria-live="polite" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         {state.status === "loading" && <span style={{ color: "var(--color-on-surface-variant)", fontSize: 13 }}>{t("app.inbox.loading")}</span>}
-        {state.status === "ready" && waitingTotal(state.summary) === 0 && <span style={{ color: "var(--color-on-surface-variant)", fontSize: 14 }}>{t("app.inbox.waitingNone")}</span>}
+        {state.status === "ready" && nothingWaiting(state.summary) && <span style={{ color: "var(--color-on-surface-variant)", fontSize: 14 }}>{t("app.inbox.waitingNone")}</span>}
         {summary && summary.approvals > 0 && (
           <button type="button" data-testid="waiting-approvals" style={pill} onClick={() => onJump(jumpTab("approvals"))}>
             {t("app.inbox.waitingApprovals", { count: summary.approvals })}
           </button>
         )}
-        {summary && summary.stuck > 0 && (
+        {summary && (summary.stuck > 0 || summary.stuckMore) && (
           <button type="button" data-testid="waiting-stuck" style={pill} onClick={() => onJump(jumpTab("stuck"))}>
-            {t("app.inbox.waitingStuck", { count: summary.stuck })}
+            {t("app.inbox.waitingStuck", { count: stuckCountLabel(summary) })}
           </button>
         )}
       </div>
@@ -59,7 +59,7 @@ export default function WaitingStrip({ token, onJump }: { token: string; onJump:
       .then(([approvals, page]) => {
         if (mine !== seq.current) return;
         if (!Array.isArray(approvals)) throw new Error("Invalid approval response");
-        setState({ status: "ready", summary: { approvals: approvals.length, stuck: recentStuck(page.runs, Date.now()).length } });
+        setState({ status: "ready", summary: { approvals: approvals.length, stuck: recentStuck(page.runs, Date.now()).length, stuckMore: page.nextCursor !== null } });
       })
       .catch(() => {
         if (mine === seq.current) setState((prev) => ({ status: "error", last: prev.status === "ready" ? prev.summary : prev.status === "error" ? prev.last : null }));

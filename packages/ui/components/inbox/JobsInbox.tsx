@@ -6,7 +6,7 @@
  * Satırda ajan adı ve koşu riski YOK: liste ucu bu alanları vermiyor (BACKLOG `BRA-UX-API-04`); uydurulmaz.
  * Bayrak kapalıyken bu bileşen hiç sunulmaz (`app/inbox/page.tsx`).
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
@@ -18,7 +18,7 @@ import type { InboxBucket } from "@ai-company-os/core";
 import { ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, money, type T } from "./InboxParts";
 import JobDrawer from "./JobDrawer";
 import WaitingStrip from "./WaitingStrip";
-import { bucketFromQuery } from "../../lib/ux-inbox/waiting";
+import BucketUrlSync from "./BucketUrlSync";
 
 const EMPTY_KEY: Record<InboxBucket, string> = {
   working: "app.inbox.emptyWorking", needs_approval: "app.inbox.emptyNeedsApproval", done: "app.inbox.emptyDone", stuck: "app.inbox.emptyStuck",
@@ -45,13 +45,6 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
   const [message, setMessage] = useState<{ runId: string; kind: "ok" | "error"; text: string } | null>(null);
   const [approvalErrors, setApprovalErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
-  // BRA-240 (bayrak `UX_INBOX`): `/approvals` buraya `?bucket=needs_approval` ile yönlenir. Yalnız bayrak açıkken ve yalnız ilk
-  // yüklemede okunur; kapalıyken bileşenin davranışı değişmez.
-  useEffect(() => {
-    if (!waitingStrip) return;
-    const bucket = bucketFromQuery(new URLSearchParams(window.location.search).get("bucket"), INBOX_TABS);
-    if (bucket) setTab(bucket);
-  }, [waitingStrip]);
   const tabRef = useRef<InboxBucket>(tab);
   tabRef.current = tab; // eylem sürerken sekme değişirse yenileme güncel kovaya gitsin (bayat kapanış yok)
   const runsSeq = useRef(0);
@@ -156,6 +149,12 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
     </div>
   );
   const riskLabel = (a: InboxApproval) => { const r = approvalRisk(a as { details?: { risk?: unknown } | null }); return r ? t("app.jobs.riskLabel", { value: t(`app.jobs.risk.${r}`) }) : null; };
+  // BRA-240 (bayrak `UX_INBOX`): sekme URL'deki `?bucket=` ile eşzamanlı (geri/ileri, `/approvals` yönlenmesi). Kapalıyken URL'e dokunulmaz.
+  const resetTab = (b: InboxBucket) => { setTab(b); setOpen(null); setMessage(null); };
+  const selectTab = (b: InboxBucket) => {
+    resetTab(b);
+    if (waitingStrip) window.history.replaceState(window.history.state, "", `?bucket=${b}`);
+  };
   const drawerRun = open && runs.status === "ready" ? runs.data.find((r) => r.id === open.id) ?? open : open;
 
   return (
@@ -164,9 +163,8 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
         <h1 className="bv-headline text-on-surface">{t("app.jobs.title")}</h1>
         <p className="bv-caption mt-1">{t("app.inbox.subtitle")}</p>
       </header>
-      {waitingStrip && hydrated && token && (
-        <WaitingStrip token={token} onJump={(b) => { setTab(b); setOpen(null); setMessage(null); }} />
-      )}
+      {waitingStrip && <Suspense fallback={null}><BucketUrlSync onBucket={(b) => resetTab(b ?? INBOX_TABS[0])} /></Suspense>}
+      {waitingStrip && hydrated && token && <WaitingStrip token={token} onJump={selectTab} />}
       {notice && (
         <div role="alert" style={{ ...card, marginBottom: 12, borderColor: "var(--color-error)", display: "flex", gap: 12, alignItems: "flex-start", justifyContent: "space-between" }}>
           <p style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>{notice}</p>
@@ -174,7 +172,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
         </div>
       )}
       {message && !open && <p role={message.kind === "error" ? "alert" : "status"} style={{ ...muted, marginBottom: 8, color: message.kind === "error" ? "var(--color-error)" : muted.color }}>{message.text}</p>}
-      <BucketTabs tabs={INBOX_TABS} active={tab} onChange={(b) => { setTab(b); setOpen(null); setMessage(null); }} t={t} rtl={rtl} />
+      <BucketTabs tabs={INBOX_TABS} active={tab} onChange={selectTab} t={t} rtl={rtl} />
       <div className={drawerRun ? "lg:grid lg:gap-5 lg:grid-cols-[minmax(0,1fr)_400px]" : ""} style={{ marginTop: 16 }}>
         <div id="inbox-panel" role="tabpanel" aria-labelledby={`inbox-tab-${tab}`} tabIndex={0} style={{ display: "grid", gap: 20, alignContent: "start", minWidth: 0 }}>
           {tab === "needs_approval" && (
@@ -184,7 +182,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
               {groups.status === "error" && <ErrorBox t={t} title={t("app.inbox.approvalsErrorTitle")} body={t("app.inbox.errorBody")} onRetry={() => void loadGroups(null)} />}
               {groups.status === "ready" && (groups.data.length === 0 ? <EmptyBox text={t("app.inbox.approvalsEmpty")} /> : (
                 <>
-                  <ApprovalGroups groups={groups.data} busyIds={busyApprovals} errorByApproval={approvalErrors} onDecide={decide} t={t} locale={locale} riskLabel={riskLabel} />
+                  <ApprovalGroups groups={groups.data} busyIds={busyApprovals} errorByApproval={approvalErrors} onDecide={decide} t={t} locale={locale} riskLabel={riskLabel} dangerGate={waitingStrip || undefined} />
                   {groups.cursor && moreBtn(groups.more, groups.moreError, () => void loadGroups(groups.cursor))}
                 </>
               ))}

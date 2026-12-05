@@ -1293,7 +1293,7 @@
       "waitingTitle": "対応待ち",
       "waitingNone": "対応待ちはありません。",
       "waitingApprovals": "保留中の承認: {count}",
-      "waitingStuck": "過去24時間で対応が必要なジョブ: {count}",
+      "waitingStuck": "停止または失敗したジョブ（過去24時間）: {count}",
       "waitingError": "対応待ちの項目を確認できませんでした。"
     },
     "jobs": {

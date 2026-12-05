@@ -1293,7 +1293,7 @@
       "waitingTitle": "내 확인 대기",
       "waitingNone": "대기 중인 항목이 없습니다.",
       "waitingApprovals": "대기 중인 승인: {count}",
-      "waitingStuck": "최근 24시간 내 확인이 필요한 작업: {count}",
+      "waitingStuck": "멈추거나 실패한 작업(최근 24시간): {count}",
       "waitingError": "대기 중인 항목을 확인하지 못했습니다."
     },
     "jobs": {

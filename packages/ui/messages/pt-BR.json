@@ -1293,7 +1293,7 @@
       "waitingTitle": "Aguardando você",
       "waitingNone": "Nada está aguardando você.",
       "waitingApprovals": "Aprovações pendentes: {count}",
-      "waitingStuck": "Tarefas que precisam de atenção nas últimas 24 horas: {count}",
+      "waitingStuck": "Tarefas travadas ou com falha (últimas 24 h): {count}",
       "waitingError": "Não foi possível verificar o que está aguardando você."
     },
     "jobs": {

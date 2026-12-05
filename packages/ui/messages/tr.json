@@ -1293,7 +1293,7 @@
       "waitingTitle": "Sizi bekleyenler",
       "waitingNone": "Sizi bekleyen bir şey yok.",
       "waitingApprovals": "Bekleyen onaylar: {count}",
-      "waitingStuck": "Son 24 saatte dikkat isteyen işler: {count}",
+      "waitingStuck": "Son 24 saatte takılan veya başarısız işler: {count}",
       "waitingError": "Sizi bekleyenler kontrol edilemedi."
     },
     "jobs": {

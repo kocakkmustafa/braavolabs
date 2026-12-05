@@ -1293,7 +1293,7 @@
       "waitingTitle": "Menunggu Anda",
       "waitingNone": "Tidak ada yang menunggu Anda.",
       "waitingApprovals": "Persetujuan tertunda: {count}",
-      "waitingStuck": "Tugas yang perlu perhatian dalam 24 jam terakhir: {count}",
+      "waitingStuck": "Tugas macet atau gagal (24 jam terakhir): {count}",
       "waitingError": "Tidak dapat memeriksa apa yang menunggu Anda."
     },
     "jobs": {

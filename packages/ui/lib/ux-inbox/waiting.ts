@@ -8,7 +8,8 @@ import type { InboxRun } from "../inbox";
 
 export const STUCK_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export interface WaitingSummary { approvals: number; stuck: number }
+/** `stuckMore`: takılan kovasının sonraki sayfası var → `stuck` kesin sayı değil, "en az" (alt sınır). Sunucudan kesin sayı PR-B'de. */
+export interface WaitingSummary { approvals: number; stuck: number; stuckMore?: boolean }
 
 /** `stuck` kovasındaki koşulardan son 24 saatte güncellenenler (geçersiz/eksik tarih = dışarıda; uydurma yok). */
 export function recentStuck(runs: readonly InboxRun[], now: number): InboxRun[] {
@@ -20,6 +21,16 @@ export function recentStuck(runs: readonly InboxRun[], now: number): InboxRun[] 
 
 export function waitingTotal(summary: WaitingSummary): number {
   return summary.approvals + summary.stuck;
+}
+
+/** "Hiçbir şey beklemiyor" yalnız sayı sıfır VE sonraki sayfa yokken söylenir; sonraki sayfa varsa bilinmeyen kalan olabilir. */
+export function nothingWaiting(summary: WaitingSummary): boolean {
+  return waitingTotal(summary) === 0 && !summary.stuckMore;
+}
+
+/** Sayı etiketinin değeri: kesin ise "3", alt sınır ise "3+" (yeni metin gerekmez; mevcut `{count}` anahtarı kullanılır). */
+export function stuckCountLabel(summary: WaitingSummary): string {
+  return summary.stuckMore ? `${summary.stuck}+` : String(summary.stuck);
 }
 
 /** Şeritteki bir sayıya basılınca ya da `/approvals` yönlenince açılacak sekme. */
