@@ -2,20 +2,16 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it, expect, vi } from "vitest";
 
-vi.mock("../api", () => ({ api: { listApprovals: vi.fn(), inboxRuns: vi.fn() } }));
+vi.mock("../api", () => ({ api: { listApprovals: vi.fn(), inboxRuns: vi.fn(), waitingCount: vi.fn() } }));
 
 import { WaitingView, type WaitingState } from "../../components/inbox/WaitingStrip";
 import type { T } from "../../components/inbox/InboxParts";
 import { approvalsRedirectsToInbox, uxInboxEnabled, UX_INBOX_ENV } from "./flag";
-import { STUCK_WINDOW_MS, bucketFromQuery, jumpTab, recentStuck, waitingTotal } from "./waiting";
-import { INBOX_TABS, type InboxRun } from "../inbox";
+import { bucketFromQuery, jumpTab, waitingTotal } from "./waiting";
+import { INBOX_TABS } from "../inbox";
 
 const t: T = (key, v) => (v ? `${key}:${Object.values(v).join(",")}` : key);
 const noop = () => {};
-const NOW = Date.parse("2026-12-05T12:00:00Z");
-const run = (id: string, updatedAt: string): InboxRun => ({
-  id, pipelineId: "p", status: "FAILED", state: null, resultStatus: null, createdAt: updatedAt, updatedAt, bucket: "stuck", pipeline: null,
-});
 const view = (state: WaitingState) => renderToStaticMarkup(<WaitingView state={state} t={t} onJump={noop} onRetry={noop} />);
 
 describe("BRA-240 bayrağı", () => {
@@ -35,11 +31,6 @@ describe("BRA-240 bayrağı", () => {
 });
 
 describe("beni bekleyenler mantığı", () => {
-  it("son 24 saat: sınır dâhil; eski, geçersiz ve gelecekteki (>1 dk) tarih dışarıda", () => {
-    const at = (ms: number) => new Date(NOW - ms).toISOString();
-    const runs = [run("new", at(1000)), run("edge", at(STUCK_WINDOW_MS)), run("old", at(STUCK_WINDOW_MS + 1000)), run("bad", "not-a-date"), run("future", new Date(NOW + 120_000).toISOString())];
-    expect(recentStuck(runs, NOW).map((r) => r.id)).toEqual(["new", "edge"]);
-  });
   it("sayılar ve sekme geçişi", () => {
     expect(waitingTotal({ approvals: 2, stuck: 3 })).toBe(5);
     expect(jumpTab("approvals")).toBe("needs_approval");

@@ -21,7 +21,7 @@ import type { Router } from "express";
 import { randomUUID } from "node:crypto";
 import { ApprovalPauseInterrupt } from "../../modules/agent/claude";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
 const TEST_REDIS_URL = process.env.TEST_REDIS_URL;
@@ -76,6 +76,9 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
   let executeToolFn: typeof import("../../modules/agent/tool-executor").executeTool;
   let stepsRun: string[];
 
+  let releaseQueueLock: () => Promise<void>;
+  beforeAll(async () => { releaseQueueLock = await acquireRealQueueLock(TEST_REDIS_URL!); }, 300_000); // one real-queue file at a time
+  afterAll(async () => { await releaseQueueLock?.(); }); // registered first: runs last, after the worker is closed
   beforeAll(async () => {
     db = makeClient();
     await db.$connect();

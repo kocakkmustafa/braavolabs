@@ -145,6 +145,43 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect(await db.toolCall.count({ where: { runStepId: done.stepId } })).toBe(1);
   });
 
+  it("BRA-291 x PR-1: a RESUMED leg whose only calls the executor already recorded still reports the WHOLE step's calls (paused leg + this leg), never only its own", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const { registerTool } = await import("../../modules/agent/registry");
+    const { executeTool } = await import("../../modules/agent/tool-executor");
+    registerTool({
+      name: "resume_log_probe", description: "probe (test)", inputSchema: { type: "object", properties: {} },
+      meta: { riskLevel: "low" as const }, handler: async () => ({ ok: true }),
+    } as never);
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    const turns = [{
+      content: "one", inputTokens: 1, outputTokens: 1, costUsd: 0.4, stopReason: "tool_calls",
+      toolCalls: [{ id: "c1", name: "paid_x", input: { q: "a" }, output: null, durationMs: 1, error: `Action paused — waiting for spend approval (approval id ${ap.id})` }],
+    }];
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES, 0.4) as never } });
+      throw new ApprovalPauseInterrupt(runId, [ap.id], 0.4, turns);
+    });
+    await step(runId);
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    // the resumed leg runs ONE governed call through the REAL executeTool: that row is written by the executor and carries its id
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      const res = await executeTool("resume_log_probe", {}, p.govContext as never);
+      return {
+        finalContent: "done",
+        turns: [{ content: "calling", inputTokens: 1, outputTokens: 1, costUsd: 0.1, stopReason: "tool_calls", toolCalls: [{ id: "c2", name: "resume_log_probe", input: {}, output: res.output, durationMs: res.durationMs, ...(res.toolCallId ? { toolCallId: res.toolCallId } : {}) }] }],
+        totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 1,
+      };
+    });
+    const done = await step(runId);
+    expect(done.status).toBe("COMPLETED");
+    const rows = await db.toolCall.findMany({ where: { runStepId: done.stepId } });
+    expect(rows.map((r) => r.toolName).sort()).toEqual(["paid_x", "resume_log_probe"]); // exactly one row per call
+    expect(done.toolCallIds).toHaveLength(2); // the step's usage counts both: the paused leg's call AND this leg's
+    expect(new Set(done.toolCallIds)).toEqual(new Set(rows.map((r) => r.id)));
+  });
+
   it("resume after APPROVED: SAME row (no second row), loop seeded from the checkpoint + a guidance note that says APPROVED, completes with cost = paused leg + new leg", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");
