@@ -6,7 +6,7 @@ vi.mock("../api", () => ({ api: { listApprovals: vi.fn(), inboxRuns: vi.fn() } }
 
 import { WaitingView, type WaitingState } from "../../components/inbox/WaitingStrip";
 import type { T } from "../../components/inbox/InboxParts";
-import { nothingWaiting, stuckCountLabel } from "./waiting";
+import { approvalsCountLabel, approvalsTruncated, nothingWaiting, stuckCountLabel, APPROVALS_LIST_CAP } from "./waiting";
 
 const t: T = (key, v) => (v ? `${key}:${Object.values(v).join(",")}` : key);
 const view = (state: WaitingState) => renderToStaticMarkup(<WaitingView state={state} t={t} onJump={() => {}} onRetry={() => {}} />);
@@ -34,5 +34,25 @@ describe("BRA-240 — takılan sayısı alt sınır (#386 Ş3)", () => {
     const exact = view({ status: "ready", summary: { approvals: 0, stuck: 4, stuckMore: false } });
     expect(exact).toContain("app.inbox.waitingStuck:4");
     expect(exact).not.toContain("4+");
+  });
+});
+
+describe("BRA-240 — onay sayısı API'de 100'de kesilir (#386 Codex dizisi)", () => {
+  it("sunucu listesi en çok 100 satır döner: 100 ve üstü alt sınırdır → 'N+'", () => {
+    expect(APPROVALS_LIST_CAP).toBe(100);
+    expect(approvalsTruncated(99)).toBe(false);
+    expect(approvalsTruncated(100)).toBe(true);
+    expect(approvalsTruncated(101)).toBe(true);
+  });
+  it("etiket: 99 → '99'; 100 → '100+'; yardımcı takılanla aynı biçimi üretir", () => {
+    expect(approvalsCountLabel({ approvals: 99, stuck: 0, approvalsMore: false })).toBe("99");
+    expect(approvalsCountLabel({ approvals: 100, stuck: 0, approvalsMore: true })).toBe("100+");
+    expect(approvalsCountLabel({ approvals: 100, stuck: 0 })).toBe("100");
+  });
+  it("görünüm: 100 onay kesin sayı gibi gösterilmez ('100+'); 7 onayda '+' yok", () => {
+    expect(view({ status: "ready", summary: { approvals: 100, stuck: 0, approvalsMore: true } })).toContain("app.inbox.waitingApprovals:100+");
+    const few = view({ status: "ready", summary: { approvals: 7, stuck: 0, approvalsMore: false } });
+    expect(few).toContain("app.inbox.waitingApprovals:7");
+    expect(few).not.toContain("7+");
   });
 });

@@ -9,7 +9,20 @@ import type { InboxRun } from "../inbox";
 export const STUCK_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** `stuckMore`: takılan kovasının sonraki sayfası var → `stuck` kesin sayı değil, "en az" (alt sınır). Sunucudan kesin sayı PR-B'de. */
-export interface WaitingSummary { approvals: number; stuck: number; stuckMore?: boolean }
+export interface WaitingSummary { approvals: number; stuck: number; stuckMore?: boolean; approvalsMore?: boolean }
+
+/** Sunucunun sayfasız onay listesi en çok bu kadar satır döner (`api/src/lib/list-cap.ts` MAX_LIST_ROWS; kesilirse `X-Result-Truncated`). */
+export const APPROVALS_LIST_CAP = 100;
+
+/** Liste uzunluğu üst sınıra ulaştıysa gerçek sayı daha büyük olabilir: alt sınırdır ("100+"). */
+export function approvalsTruncated(listLength: number): boolean {
+  return listLength >= APPROVALS_LIST_CAP;
+}
+
+/** Onay sayısı etiketi: kesin ise "3", alt sınır ise "100+" (takılanla aynı biçim). */
+export function approvalsCountLabel(summary: WaitingSummary): string {
+  return summary.approvalsMore ? `${summary.approvals}+` : String(summary.approvals);
+}
 
 /** `stuck` kovasındaki koşulardan son 24 saatte güncellenenler (geçersiz/eksik tarih = dışarıda; uydurma yok). */
 export function recentStuck(runs: readonly InboxRun[], now: number): InboxRun[] {

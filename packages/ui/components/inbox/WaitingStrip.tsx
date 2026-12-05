@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import type { InboxBucket } from "@ai-company-os/core";
 import { api } from "../../lib/api";
-import { jumpTab, nothingWaiting, recentStuck, stuckCountLabel, type WaitingSummary } from "../../lib/ux-inbox/waiting";
+import { approvalsCountLabel, approvalsTruncated, jumpTab, nothingWaiting, recentStuck, stuckCountLabel, type WaitingSummary } from "../../lib/ux-inbox/waiting";
 import type { T } from "./InboxParts";
 
 const REFRESH_MS = 30_000;
@@ -29,7 +29,7 @@ export function WaitingView({ state, t, onJump, onRetry }: { state: WaitingState
         {state.status === "ready" && nothingWaiting(state.summary) && <span style={{ color: "var(--color-on-surface-variant)", fontSize: 14 }}>{t("app.inbox.waitingNone")}</span>}
         {summary && summary.approvals > 0 && (
           <button type="button" data-testid="waiting-approvals" style={pill} onClick={() => onJump(jumpTab("approvals"))}>
-            {t("app.inbox.waitingApprovals", { count: summary.approvals })}
+            {t("app.inbox.waitingApprovals", { count: approvalsCountLabel(summary) })}
           </button>
         )}
         {summary && (summary.stuck > 0 || summary.stuckMore) && (
@@ -59,7 +59,7 @@ export default function WaitingStrip({ token, onJump }: { token: string; onJump:
       .then(([approvals, page]) => {
         if (mine !== seq.current) return;
         if (!Array.isArray(approvals)) throw new Error("Invalid approval response");
-        setState({ status: "ready", summary: { approvals: approvals.length, stuck: recentStuck(page.runs, Date.now()).length, stuckMore: page.nextCursor !== null } });
+        setState({ status: "ready", summary: { approvals: approvals.length, approvalsMore: approvalsTruncated(approvals.length), stuck: recentStuck(page.runs, Date.now()).length, stuckMore: page.nextCursor !== null } });
       })
       .catch(() => {
         if (mine === seq.current) setState((prev) => ({ status: "error", last: prev.status === "ready" ? prev.summary : prev.status === "error" ? prev.last : null }));
