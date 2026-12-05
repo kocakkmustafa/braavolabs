@@ -643,18 +643,18 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const DONE = { finalContent: "done", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 };
 
     /** Leg 1: the scripted loop asks the REAL executeTool for the paid call (opens the approval), persists its checkpoint, stops. */
-    async function realFirstLeg(runId: string) {
+    async function realFirstLeg(runId: string, tool: typeof paidTool = paidTool) {
       const { executeTool } = await import("../../modules/agent/tool-executor");
       const { approvalPauseText } = await import("../../modules/agent/approval-pause");
-      connectorTools.list = [paidTool];
+      connectorTools.list = [tool];
       let approvalId = "";
       loopMock.mockImplementationOnce(async (p: LoopParams) => {
-        const ctx = { ...(p.govContext as Govern), extraTools: new Map([[paidTool.name, paidTool as never]]) };
-        const res = await executeTool(paidTool.name, { q: "a" }, ctx as never);
+        const ctx = { ...(p.govContext as Govern), extraTools: new Map([[tool.name, tool as never]]) };
+        const res = await executeTool(tool.name, { q: "a" }, ctx as never);
         approvalId = res.approvalId as string;
         const messages = [
           { role: "user", content: p.userMessage },
-          { role: "assistant", content: "calling", toolCalls: [{ id: "c1", name: paidTool.name, argumentsJson: '{"q":"a"}' }] },
+          { role: "assistant", content: "calling", toolCalls: [{ id: "c1", name: tool.name, argumentsJson: '{"q":"a"}' }] },
           { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(approvalId) }) },
         ];
         await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(messages, 0.4) as never } });
@@ -692,14 +692,20 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       const cut = await cutResumedLeg(runId);
       expect(cut.status).toBe("INTERRUPTED");
       expect(paidHandler).toHaveBeenCalledTimes(1);
-      expect((await stepRows(runId))[0].output).toMatchObject({ approvalPause: { approvalIds: [approvalId] } });
 
-      loopMock.mockResolvedValueOnce({ ...DONE, totalCostUsd: 0.05 });
+      // a FRESH start (no resume checkpoint: what a lost re-park would cause) re-asks for the paid call, exactly like the real model would
+      loopMock.mockImplementationOnce(async (p: LoopParams) => {
+        if (!p.resumeMessages) {
+          const { executeTool } = await import("../../modules/agent/tool-executor");
+          await executeTool(paidTool.name, { q: "a" }, { ...(p.govContext as Govern), extraTools: new Map([[paidTool.name, paidTool as never]]) } as never);
+        }
+        return { ...DONE, totalCostUsd: 0.05 };
+      });
       const done = await step(runId);
+      expect(await db.approval.count({ where: { runId } })).toBe(1); // no new approval request (a fresh start would have opened a second one)
+      expect(paidHandler).toHaveBeenCalledTimes(1); // THE ACTION NEVER RAN TWICE
       expect(done.status).toBe("COMPLETED");
       expect(done.stepId).toBe(paused.id);
-      expect(paidHandler).toHaveBeenCalledTimes(1); // THE ACTION NEVER RAN TWICE
-      expect(await db.approval.count({ where: { runId } })).toBe(1); // and no new approval request
       const p3 = loopMock.mock.calls[2][0] as LoopParams;
       expect(JSON.stringify(p3.resumeMessages)).toContain("paid-handler-result-marker"); // its result is in the model's context
       expect(guidanceOf(p3)).toMatch(/ALREADY RUN/);
@@ -756,6 +762,97 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       expect(seenInsideTool).toBe(true); // spent (separate write) before the tool, outcome not yet written while it runs
       const after = await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } });
       expect((after.metadata as { execution?: { state?: string } }).execution?.state).toBe("RAN");
+    });
+
+    // teyit r4 B-1: an approved call that the replay could NOT run YET (rate limit / run not running) must still be replayable after the
+    // step is cut and re-parked: the pause text stays in the checkpoint, so the next resume finds the call and runs it (once).
+    it("B-1 DEFERRED (rate limit): the call is postponed -> /pause cuts the step -> resumed: the call is found again and runs ONCE, no 'not in the checkpoint', no new approval", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      // its own tool name: the per-minute counter is per tool and company, earlier tests' calls must not fill it
+      const limited = { ...paidTool, name: "paid_q_limited", meta: { ...paidTool.meta, rateLimit: 1 } };
+      const runId = await seedRun(db, seed, "RUNNING");
+      const approvalId = await realFirstLeg(runId, limited);
+      connectorTools.list = [limited];
+      await approve(approvalId);
+      const [paused] = await stepRows(runId);
+      const filler = await db.toolCall.create({ data: { runStepId: paused.id, toolName: limited.name, input: {} as never, status: "COMPLETED" } }); // one call in the last minute: the limit is full
+
+      const cut = await cutResumedLeg(runId);
+      expect(cut.status).toBe("INTERRUPTED");
+      expect(paidHandler).not.toHaveBeenCalled(); // postponed
+      expect((await stepRows(runId))[0].output).toMatchObject({ approvalPause: { approvalIds: [approvalId] } });
+      await db.toolCall.delete({ where: { id: filler.id } }); // the minute passes
+
+      loopMock.mockResolvedValueOnce(DONE);
+      const done = await step(runId);
+      expect(done.status).toBe("COMPLETED");
+      expect(paidHandler).toHaveBeenCalledTimes(1); // the approved action was NOT lost and ran exactly once
+      expect(await db.approval.count({ where: { runId } })).toBe(1);
+      const g = guidanceOf(loopMock.mock.calls[2][0] as LoopParams);
+      expect(g).not.toMatch(/not in the checkpoint/i);
+      expect(g).toMatch(/ALREADY RUN/);
+    });
+
+    it("B-1 NOT_RUN ('the run is not running'): same: cut and re-parked, the next resume runs the approved call ONCE, no new approval", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      const { HandoffInterrupt } = await import("../../modules/agent/claude");
+      const runId = await seedRun(db, seed, "RUNNING");
+      const approvalId = await realFirstLeg(runId);
+      await approve(approvalId);
+      await db.run.updateMany({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "PAUSED" } }); // the replay sees a run that is not RUNNING
+      loopMock.mockImplementationOnce(async (p: LoopParams) => {
+        await db.run.updateMany({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } }); // resumed by the operator meanwhile
+        await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf([...p.resumeMessages!, { role: "assistant", content: "more work" }], 0.5) as never } });
+        throw new HandoffInterrupt(runId, "PAUSED", null, 0.1);
+      });
+      const cut = await step(runId);
+      expect(cut.status).toBe("INTERRUPTED");
+      expect(paidHandler).not.toHaveBeenCalled(); // not run while the run was PAUSED
+
+      loopMock.mockResolvedValueOnce(DONE);
+      const done = await step(runId);
+      expect(done.status).toBe("COMPLETED");
+      expect(paidHandler).toHaveBeenCalledTimes(1);
+      expect(await db.approval.count({ where: { runId } })).toBe(1);
+      expect(guidanceOf(loopMock.mock.calls[2][0] as LoopParams)).not.toMatch(/not in the checkpoint/i);
+    });
+
+    it("text consistency: 'no record' says ONE thing ('may have run, outcome unknown'), never also 'not run'; a recorded FAILED is given in the error field", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      const runId = await seedRun(db, seed, "RUNNING");
+      const approvalId = await realFirstLeg(runId);
+      await approve(approvalId);
+      await db.approval.update({ where: { id: approvalId, tenantId: seed.tenantId }, data: { consumedAt: new Date() } });
+      loopMock.mockResolvedValueOnce(DONE);
+      await step(runId);
+      const p2 = loopMock.mock.calls[1][0] as LoopParams;
+      const toolMsg = JSON.stringify(p2.resumeMessages!.filter((m) => m.role === "tool"));
+      expect(toolMsg).toMatch(/may have run/i);
+      expect(toolMsg).not.toMatch(/was not run/i);
+      expect(guidanceOf(p2)).toMatch(/MAY HAVE RUN/);
+      expect(guidanceOf(p2)).not.toMatch(/could NOT run/i);
+    });
+
+    // teyit r4 B-5: the re-park write only happens while the row is still THIS worker's claim.
+    it("B-5: a stuck old worker cut AFTER another worker took the row over does not overwrite the new claim (no second executor)", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      const { HandoffInterrupt } = await import("../../modules/agent/claude");
+      const { buildResumeClaimMarker } = await import("../../modules/pipeline/approval-resume");
+      const runId = await seedRun(db, seed, "RUNNING");
+      const approvalId = await realFirstLeg(runId);
+      await approve(approvalId);
+      const [paused] = await stepRows(runId);
+      loopMock.mockImplementationOnce(async (p: LoopParams) => {
+        // while this worker is stuck, a crash-recovered delivery took the row over: a NEW claim (other worker, new time)
+        await db.runStep.update({ where: { id: paused.id }, data: { status: "RUNNING", startedAt: new Date(Date.now() + 5), output: buildResumeClaimMarker(new Date(), "job-2#0", [approvalId], 1) as never } });
+        throw new HandoffInterrupt(runId, "PAUSED", null, 0.1);
+      });
+      const cut = await step(runId);
+      expect(cut.status).toBe("INTERRUPTED");
+      const [row] = await stepRows(runId);
+      expect(row.status).toBe("RUNNING"); // the newer claim stands
+      expect(row.output).toMatchObject({ approvalResume: { by: "job-2#0" } });
+      expect((row.output as Record<string, unknown>).approvalPause).toBeUndefined();
     });
   });
 

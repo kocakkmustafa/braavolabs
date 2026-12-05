@@ -55,6 +55,20 @@ describe("guidance states only what the approval rows say", () => {
     expect(text).toMatch(/send \(approval a3\): PENDING.*do NOT call it yet/);
     expect(text).toMatch(/a4\): EXPIRED.*do NOT call/);
   });
+  // teyit r4 r3 text consistency: one meaning per state
+  it("NOT_RUN with mayHaveRun says ONE thing (may have run, outcome unknown, ask first); RAN with the result not kept does not point at a message above", () => {
+    const unknown = buildApprovalResumeGuidance([{ id: "u1", status: "APPROVED", type: "SPEND", toolName: "paid_x", execution: { state: "NOT_RUN", mayHaveRun: true, error: "the approval was already used" } }]);
+    expect(unknown).toMatch(/MAY HAVE RUN/);
+    expect(unknown).toMatch(/unknown/i);
+    expect(unknown).toMatch(/Do NOT call it again without asking/);
+    expect(unknown).not.toMatch(/could NOT run/i);
+    const notKept = buildApprovalResumeGuidance([{ id: "r1", status: "APPROVED", type: "SPEND", toolName: "paid_x", execution: { state: "RAN", resultKept: false } }]);
+    expect(notKept).toMatch(/ALREADY RUN/);
+    expect(notKept).toMatch(/NOT kept/);
+    expect(notKept).not.toMatch(/tool message above/);
+    const kept = buildApprovalResumeGuidance([{ id: "r2", status: "APPROVED", type: "SPEND", toolName: "paid_x", execution: { state: "RAN" } }]);
+    expect(kept).toMatch(/tool message above/);
+  });
   // Codex P2 on #374: only a SPEND approval is a grant the executor consumes when the model repeats the call.
   // INPUT (ask_user): the answer is delivered as a message. EXTERNAL_CONTROL: the platform ALREADY ran the action on approve.
   it("INPUT: the answer comes as a message; the model must NOT ask / call again", () => {
