@@ -21,8 +21,9 @@ const AWS_ID = join2("AK", "IA", "ABCDEFGHIJKLMNOP");
 const DB_REAL = join2("postgresql", "://app:", "n0tTheRealPw9", "@db.internal/x");
 const DB_PLACEHOLDER = join2("postgresql", "://user:", "password", "@localhost/x");
 
-/** layers: array of { "path": "content" } objects; the first is the bottom layer. Returns the archive path. */
-function image(layers) {
+/** layers: array of { "path": "content" } objects; the first is the bottom layer. opts.env = image config ENV list.
+ *  Returns the archive path. */
+function image(layers, opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), "braavo-layerscan-"));
   const names = [];
   layers.forEach((files, i) => {
@@ -40,14 +41,15 @@ function image(layers) {
     names.push(`l${i}/layer.tar`);
   });
   const stage = join(dir, "arc");
+  writeFileSync(join(stage, "c.json"), JSON.stringify({ config: { Env: opts.env ?? ["PATH=/usr/bin", "NODE_ENV=production"] }, history: [{ created_by: "RUN build" }] }));
   writeFileSync(join(stage, "manifest.json"), JSON.stringify([{ Config: "c.json", RepoTags: ["x:y"], Layers: names }]));
   const tar = join(dir, "image.tar");
   const r = spawnSync("tar", ["-cf", tar, "-C", stage, "."], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   return { dir, tar };
 }
-function scan(layers, allow) {
-  const img = image(layers);
+function scan(layers, allow, opts) {
+  const img = image(layers, opts);
   try {
     const args = [SCAN, img.tar];
     if (allow) { writeFileSync(join(img.dir, "allow.json"), JSON.stringify({ allow })); args.push("--allow", join(img.dir, "allow.json")); }
@@ -59,7 +61,7 @@ function scan(layers, allow) {
 test("a clean image passes (exit 0) and prints only the summary", () => {
   const r = scan([{ "app/server.js": "console.log('hello');\n", "app/package.json": "{\"name\":\"x\"}\n" }]);
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /^scanned layers=1 entries=\d+ findings_blocking=0 findings_allowed=0$/m);
+  assert.match(r.out, /^scanned layers=1 entries=\d+ findings_blocking=0 findings_allowed=0 skipped_large_files=0 archives_not_opened=0$/m);
 });
 
 test("secret-looking FILE names stop the release: .env, .mcp.json, .codex/, .claude/, .git/, pem, key, ssh keys, .npmrc, credentials, service account", () => {
@@ -114,6 +116,45 @@ test("the reviewed allow-list covers exactly the (rule, path) pair it names; any
   assert.equal(scan([{ [dep]: `K="${LIVE_KEY}"\n` }], allow).status, 1);
 });
 
+const SENTRY_TOKEN = join2("sn", "tys_", "aB3".repeat(16));
+
+test("root-level names keep their dot (.env, .npmrc at the layer root), keystore names (.p8), a Sentry token in a bundle", () => {
+  const r = scan([{ ".env": "A=1\n", ".npmrc": "x\n", "app/AuthKey_ABC123.p8": "x\n", "app/.next/static/a.js": `var t="${SENTRY_TOKEN}";\n` }]);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /^finding env-file app \.env:0 x1$/m);
+  assert.match(r.out, /^finding npmrc app \.npmrc:0 x1$/m);
+  assert.match(r.out, /^finding keystore-file app app\/AuthKey_ABC123\.p8:0 x1$/m);
+  assert.match(r.out, /^finding sentry-auth-token app app\/\.next\/static\/a\.js:1 x1$/m);
+  assert.ok(!r.out.includes(SENTRY_TOKEN.slice(6, 30)), "matched text leaked into the output");
+});
+
+test("the image config is scanned: a secret-looking ENV NAME stops the release (NEXT_PUBLIC_* does not), the value is never printed", () => {
+  const value = join2("not-printed-", "value-9f8e7d6c");
+  const bad = scan([{ "app/a.js": "1\n" }], undefined, { env: ["PATH=/usr/bin", `STRIPE_SECRET_KEY=${value}`] });
+  assert.equal(bad.status, 1, bad.out);
+  assert.match(bad.out, /^finding image-env-secret-name app config\/Env\/STRIPE_SECRET_KEY:0 x1$/m);
+  assert.ok(!bad.out.includes(value), "ENV value leaked into the output");
+  const ok = scan([{ "app/a.js": "1\n" }], undefined, { env: ["PATH=/usr/bin", `NEXT_PUBLIC_SENTRY_DSN=${value}`] });
+  assert.equal(ok.status, 0, ok.out);
+});
+
+test("printed paths cannot inject workflow commands or extra lines (anything outside a plain set becomes ?)", () => {
+  const r = scan([{ "app/::error::x/.env": "A=1\n", "app/line\nfinding fake x/.env": "A=1\n" }]);
+  assert.equal(r.status, 1, r.out);
+  assert.ok(!r.out.includes("::"), "workflow-command marker survived\n" + r.out);
+  for (const line of r.out.split("\n").filter(Boolean)) assert.match(line, /^(finding \S+ (app|3p) \S+:\d+ x\d+|scanned layers=.*)$/, "unexpected line: " + line);
+});
+
+test("usage errors stop (exit 2): --allow as the last argument, no archive", () => {
+  const dir = mkdtempSync(join(tmpdir(), "braavo-layerscan-"));
+  try {
+    writeFileSync(join(dir, "x.tar"), "x");
+    assert.equal(spawnSync("python3", ["-I", SCAN, join(dir, "x.tar"), "--allow"], { encoding: "utf8" }).status, 2);
+    assert.equal(spawnSync("python3", ["-I", SCAN], { encoding: "utf8" }).status, 2);
+    assert.equal(spawnSync("python3", ["-I", SCAN, "--allow", ALLOW], { encoding: "utf8" }).status, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a corrupt or unreadable archive stops the release too (exit 2, error type only)", () => {
   const dir = mkdtempSync(join(tmpdir(), "braavo-layerscan-"));
   try {
@@ -154,6 +195,10 @@ test("deploy.yml: a scan job builds both images WITHOUT pushing, scans every lay
   assert.equal((scanJob.match(/load: true/g) ?? []).length, 2);
   assert.match(scanJob, /python3 scripts\/image-layer-scan\.py .* --allow scripts\/image-scan-allow\.json/);
   assert.doesNotMatch(scanJob, /continue-on-error|\|\| true/, "a finding must fail the job");
+  const scanStep = scanJob.slice(scanJob.indexOf("- name: Scan every layer"));
+  assert.doesNotMatch(scanStep.split("run:")[0], /\n\s+if:/, "the scan step cannot be skipped by a condition");
+  assert.match(scanStep, /set -euo pipefail/, "the scan step stops on the first error");
+  assert.match(scanJob, /docker save -o/);
   assert.match(j["build-images"], /needs: \[require-green-ci, scan-images\]/);
   assert.match(j.deploy, /needs: build-images/);
 });
@@ -173,6 +218,10 @@ test("deploy.yml: the scanned build and the pushed build use identical inputs (c
   const scanUi = inputs(grab(j["scan-images"], "Build ui image for the layer scan", "- name:"));
   const pushApi = inputs(grab(j["build-images"], "Build and push api image", "- name:"));
   const pushUi = inputs(grab(j["build-images"], "Build and push ui image", "- name:"));
+  for (const [name, v] of Object.entries({ scanApi, scanUi, pushApi, pushUi })) {
+    assert.ok(v.file && v.context, name + ": file and context must be defined (an undefined == undefined match proves nothing)");
+    assert.ok(v.args.length > 0, name + ": build args must be found");
+  }
   assert.deepEqual(scanApi, pushApi, "api inputs differ between the scanned and the pushed build");
   assert.deepEqual(scanUi, pushUi, "ui inputs differ between the scanned and the pushed build");
   assert.match(pushUi.secrets, /sentry_auth_token/);

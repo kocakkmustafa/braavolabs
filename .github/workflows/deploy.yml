@@ -57,8 +57,10 @@ jobs:
   # (scripts/image-layer-scan.py). A finding fails this job, so build-images (the only job that pushes) and
   # deploy never start: a release with a leaked secret stops before anything is published. The log is
   # public: the scanner prints rule, path and line only, never the matched text. The reviewed third-party
-  # hits live in scripts/image-scan-allow.json. The push job's build is a cache hit of this build (same
-  # scope), so the pushed layers are the scanned layers.
+  # hits live in scripts/image-scan-allow.json. The push job runs the same build with the same inputs and
+  # cache scope, so it normally reuses these layers; this gate does NOT prove the pushed layers are
+  # byte-identical to the scanned ones (a cache miss rebuilds), it proves the inputs are the same and the
+  # scanned build is clean. Provenance/attestation manifests are not scanned.
   scan-images:
     name: Scan image layers (api + ui; nothing is pushed)
     runs-on: ubuntu-latest

@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""BRA-248 (d): release gate that scans every layer of a built image for secret-looking FILES and CONTENT.
+"""BRA-248 (d): release gate that scans an image for secret-looking FILES and CONTENT, layer by layer.
 
-Input : a `docker save` archive (docker-archive layout: manifest.json + layer tars) of the image that is
-        about to be pushed. Nothing is pulled, nothing is written to disk, nothing leaves the runner.
-Output: one line per finding `finding <rule> <class> <path>:<line> x<count>` and a summary. THE MATCHED TEXT
-        IS NEVER PRINTED OR STORED (the CI log of this repository is public): only the rule name, the path,
-        the first line number and a count. Exceptions print only their type.
+Input : a `docker save` archive (docker-archive layout: manifest.json + layer tars + image config) of the image
+        that is about to be pushed. Nothing is pulled, nothing is written to disk, nothing leaves the runner.
+Output: one line per finding `finding <rule> <app|3p> <path>:<line> x<count>` and a summary. THE MATCHED TEXT
+        IS NEVER PRINTED OR STORED (the CI log of this repository is public): only the rule name, a sanitised
+        path, the first line number and a count. Exceptions print only their type.
 Exit  : 0 clean (every finding is covered by the reviewed allow-list), 1 at least one finding that is NOT on
         the allow-list (the release must stop), 2 the scan itself could not run (also stops the release).
 
 usage: image-layer-scan.py <image.tar> [--allow scripts/image-scan-allow.json]
-The rules are the ones of the 2026-12 BRA-248 stage 1/2 scans of all published images (file-name rules +
-key-pattern rules); the allow-list holds the reviewed third-party hits found there (rule + path regex).
+
+Scope (stated so nobody reads more into a green run): every file NAME in every layer; the CONTENT of every
+text-like file up to 30 MB (known extensions or no extension); the image CONFIG (ENV names and every string in
+the config/history against the key patterns). NOT covered: files above 30 MB and binary files (their number is
+printed), archives inside layers (.tgz/.zip/.gz are not opened; their number is printed), and secrets that match
+none of the rules (a rule list is not proof of absence).
+The rules are the ones of the 2026-12 BRA-248 stage 1/2 scans of all published images; the allow-list holds the
+reviewed third-party hits found there (rule + anchored path regex).
 """
 import json
 import re
@@ -19,8 +25,9 @@ import sys
 import tarfile
 
 MAX_FILE = 30 * 1024 * 1024
-TEXT_EXT = (".js", ".mjs", ".cjs", ".json", ".map", ".html", ".htm", ".txt", ".css", ".env", ".yml", ".yaml",
-            ".toml", ".ini", ".cfg", ".conf", ".md", ".sh", ".ts")
+TEXT_EXT = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".json", ".map", ".html", ".htm", ".txt", ".css", ".env", ".yml",
+            ".yaml", ".toml", ".ini", ".cfg", ".conf", ".md", ".sh", ".py", ".sql", ".xml", ".properties", ".rsc")
+ARCHIVE_EXT = (".tgz", ".tar", ".gz", ".zip", ".bz2", ".xz", ".7z")
 
 NAME_RULES = [
     ("mcp-json", re.compile(r"(^|/)\.mcp(\.[^/]*)?\.json$", re.I)),
@@ -30,11 +37,15 @@ NAME_RULES = [
     ("env-file", re.compile(r"(^|/)\.env($|\.)", re.I)),
     ("pem-file", re.compile(r"\.pem$", re.I)),
     ("key-file", re.compile(r"\.key$", re.I)),
+    ("keystore-file", re.compile(r"\.(p8|p12|pfx|jks|keystore)$", re.I)),
     ("ssh-private-key-name", re.compile(r"(^|/)id_(rsa|ed25519|ecdsa|dsa)[^/]*$", re.I)),
     ("npmrc", re.compile(r"(^|/)\.npmrc$", re.I)),
+    ("sentryclirc", re.compile(r"(^|/)\.sentryclirc$", re.I)),
+    ("netrc-pgpass-htpasswd", re.compile(r"(^|/)\.(netrc|pgpass|htpasswd)$", re.I)),
+    ("docker-config", re.compile(r"(^|/)\.docker/config\.json$|(^|/)\.dockercfg$", re.I)),
     ("credentials-name", re.compile(r"(^|/)credentials[^/]*$", re.I)),
     ("service-account-json", re.compile(r"(^|/)service-account[^/]*\.json$", re.I)),
-    ("whiteout-of-above", re.compile(r"(^|/)\.wh\.(\.env|\.mcp|\.codex|\.claude|\.git|\.npmrc|id_rsa|id_ed25519|credentials|service-account)", re.I)),
+    ("whiteout-of-above", re.compile(r"(^|/)\.wh\.(\.env|\.mcp|\.codex|\.claude|\.git|\.npmrc|\.sentryclirc|\.netrc|\.pgpass|id_rsa|id_ed25519|credentials|service-account)", re.I)),
 ]
 
 CONTENT_RULES = [
@@ -45,6 +56,7 @@ CONTENT_RULES = [
     ("stripe-webhook-secret", re.compile(rb"\bwhsec_[A-Za-z0-9]{20,}")),
     ("anthropic-key", re.compile(rb"\bsk-ant-[A-Za-z0-9_-]{20,}")),
     ("openai-style-key", re.compile(rb"\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}")),
+    ("sentry-auth-token", re.compile(rb"\bsnty[su]_[A-Za-z0-9+/=_-]{40,}")),
     ("google-api-key", re.compile(rb"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("private-key-block", re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY")),
     ("jwt", re.compile(rb"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
@@ -53,6 +65,19 @@ CONTENT_RULES = [
 ]
 DBURL = re.compile(rb"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://([^\s:/@'\"<>]+):([^\s@'\"<>]{1,})@")
 PLACEHOLDER_PW = re.compile(rb"^(?:password|pass|passwd|pwd|test|example|changeme|secret|xxx+|\*+|user|postgres|redis|root|admin|\$\{?[A-Za-z_]+\}?|%s|\{\w+\}|<[^>]*>|\.\.\.)$", re.I)
+SECRET_NAME = re.compile(r"(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|API_KEY|APIKEY|ACCESS_KEY|CREDENTIAL|DATABASE_URL|_DSN|AUTH|COOKIE|SESSION|JWT|STRIPE|SUPABASE_SERVICE|OPENAI|ANTHROPIC|GITHUB|NPM_TOKEN)", re.I)
+
+
+def norm(name):
+    """Archive member name without a leading ./ or /: `.env` stays `.env` (str.lstrip('./') would eat the dot)."""
+    while name.startswith("./"):
+        name = name[2:]
+    return name.lstrip("/")
+
+
+def safe(path):
+    """Printable path: anything outside a plain set becomes ? (no newline or `::` workflow-command injection)."""
+    return re.sub(r"[^A-Za-z0-9._/@+~=-]", "?", path)[:300]
 
 
 def klass(path):
@@ -79,6 +104,61 @@ def content_findings(path, data):
     return out
 
 
+def scan_tar(tf, content="all", stats=None, on_file=None):
+    """Walk one (streamed) layer tar. content: 'all' = text-like files, 'env' = only .env* files, False = names only.
+    Returns [(rule, class, path, line, count)]. stats (dict) gets entries, skipped_large, archives_not_opened."""
+    st = stats if stats is not None else {}
+    for k in ("entries", "skipped_large", "archives_not_opened"):
+        st.setdefault(k, 0)
+    out = []
+    for m in tf:
+        st["entries"] += 1
+        path = norm(m.name)
+        low = path.lower()
+        for rule, rx in NAME_RULES:
+            if rx.search(low):
+                out.append((rule, klass(path), path, 0, 1))
+        if not m.isfile() or m.size == 0:
+            continue
+        base = low.rsplit("/", 1)[-1]
+        if low.endswith(ARCHIVE_EXT):
+            st["archives_not_opened"] += 1
+            continue
+        if not content:
+            continue
+        text_like = low.endswith(TEXT_EXT) or base.startswith(".env") or "." not in base
+        if content == "env":
+            text_like = base.startswith(".env")
+        if not text_like:
+            continue
+        if m.size > MAX_FILE:
+            st["skipped_large"] += 1
+            continue
+        ef = tf.extractfile(m)
+        if ef is None:
+            continue
+        data = ef.read()
+        if on_file is not None:  # measurement hook of the one-off scans (never used by the gate)
+            on_file(path, data)
+        for rule, p, line, count in content_findings(path, data):
+            out.append((rule, klass(p), p, line, count))
+    return out
+
+
+def config_findings(raw):
+    """The image config: ENV names that look like secrets (NEXT_PUBLIC_* is public by design) and every string of
+    the config/history against the key patterns. Names only; values are never printed."""
+    out = []
+    cfg = json.loads(raw)
+    for kv in (cfg.get("config", {}) or {}).get("Env", []) or []:
+        name = kv.split("=", 1)[0]
+        if SECRET_NAME.search(name) and not name.startswith("NEXT_PUBLIC_"):
+            out.append(("image-env-secret-name", "app", "config/Env/" + safe(name), 0, 1))
+    for rule, p, line, count in content_findings("config", raw if isinstance(raw, bytes) else raw.encode()):
+        out.append((rule, "app", "config/json", 0, count))
+    return out
+
+
 def load_allow(path):
     if not path:
         return []
@@ -101,62 +181,50 @@ def member_file(outer, name):
     raise ValueError("archive member missing")
 
 
-def layer_paths(outer):
-    """docker-archive: manifest.json lists the layer files in order. Returns the member names."""
+def manifest_of(outer):
     mf = member_file(outer, "manifest.json")
     if mf is None:
         raise ValueError("manifest.json missing")
     manifest = json.load(mf)
-    layers = []
+    layers, configs = [], []
     for img in manifest:
         for name in img.get("Layers", []):
             if name not in layers:
                 layers.append(name)
+        if img.get("Config"):
+            configs.append(img["Config"])
     if not layers:
         raise ValueError("no layers")
-    return layers
-
-
-def scan_layer(outer, name, allow, results):
-    f = member_file(outer, name)
-    if f is None:
-        raise ValueError("layer missing")
-    entries = 0
-    with tarfile.open(fileobj=f, mode="r|*") as tf:
-        for m in tf:
-            entries += 1
-            path = m.name.lstrip("./")
-            low = path.lower()
-            for rule, rx in NAME_RULES:
-                if rx.search(low):
-                    results.append((rule, klass(path), path, 0, 1))
-            if not m.isfile() or m.size == 0 or m.size > MAX_FILE:
-                continue
-            base = low.rsplit("/", 1)[-1]
-            if not (low.endswith(TEXT_EXT) or base.startswith(".env")):
-                continue
-            ef = tf.extractfile(m)
-            if ef is None:
-                continue
-            data = ef.read()
-            for rule, p, line, count in content_findings(path, data):
-                results.append((rule, klass(p), p, line, count))
-    return entries
+    return layers, configs
 
 
 def main(argv):
-    if len(argv) < 2:
-        print("usage: image-layer-scan.py <image.tar> [--allow file]", file=sys.stderr)
+    allow_file = None
+    if "--allow" in argv:
+        i = argv.index("--allow")
+        if i + 1 >= len(argv):
+            print("usage: image-layer-scan.py <image.tar> [--allow file]")
+            return 2
+        allow_file = argv[i + 1]
+    if len(argv) < 2 or argv[1].startswith("--"):
+        print("usage: image-layer-scan.py <image.tar> [--allow file]")
         return 2
-    image = argv[1]
-    allow_file = argv[argv.index("--allow") + 1] if "--allow" in argv else None
     try:
         allow = load_allow(allow_file)
-        results, entries = [], 0
-        with tarfile.open(image, "r:") as outer:
-            layers = layer_paths(outer)
+        results, stats = [], {}
+        with tarfile.open(argv[1], "r:") as outer:
+            layers, configs = manifest_of(outer)
             for name in layers:
-                entries += scan_layer(outer, name, allow, results)
+                f = member_file(outer, name)
+                if f is None:
+                    raise ValueError("layer missing")
+                with tarfile.open(fileobj=f, mode="r|*") as tf:
+                    results.extend(scan_tar(tf, "all", stats))
+            for name in configs:
+                cf = member_file(outer, name)
+                if cf is None:
+                    raise ValueError("config missing")
+                results.extend(config_findings(cf.read()))
     except Exception as e:  # the message could carry data: print the type only
         print("scan-error " + type(e).__name__)
         return 2
@@ -170,9 +238,11 @@ def main(argv):
             allowed_n += 1
             continue
         blocking += 1
-        print("finding %s %s %s:%d x%d" % (rule, cls, path, line, count))
-    print("scanned layers=%d entries=%d findings_blocking=%d findings_allowed=%d" % (len(layers), entries, blocking, allowed_n))
+        print("finding %s %s %s:%d x%d" % (rule, cls, safe(path), line, count))
+    print("scanned layers=%d entries=%d findings_blocking=%d findings_allowed=%d skipped_large_files=%d archives_not_opened=%d"
+          % (len(layers), stats["entries"], blocking, allowed_n, stats["skipped_large"], stats["archives_not_opened"]))
     return 1 if blocking else 0
 
 
-sys.exit(main(sys.argv))
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
