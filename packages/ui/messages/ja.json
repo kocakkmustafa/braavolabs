@@ -657,7 +657,7 @@
       "noSubscription": "サブスクリプションなし",
       "unlimited": "無制限",
       "active": "有効",
-      "renews": "更新日",
+      "renews": "更新日：",
       "ends": "終了予定日：",
       "ended": "終了日：",
       "viaSource": "· {source}経由",
