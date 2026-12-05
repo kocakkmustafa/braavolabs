@@ -35,6 +35,8 @@ import { AppError } from "../../../middleware/error";
 import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
+import { AppleNotificationScopeError } from "./apple-scope";
+import { appleScopeRefusedCounter } from "../../../lib/telemetry";
 import { knownGoogleAncestorResolver } from "./google-known-ancestry";
 import { stampStoreEnvironment } from "./store-environment-write";
 import { assertGoogleLineage, persistGoogleLineage, googleLineageStore } from "./google-lineage";
@@ -1298,6 +1300,26 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
   }
 }
 
+/**
+ * BRA-300 (B3): make a refused scope visible. A genuine Production notification must NEVER be refused for its
+ * bundle id (a wrong APPLE_BUNDLE_ID would silently swallow every real event, and Apple does not resend a 200),
+ * so a bundle mismatch is logged at error level; an unaccepted environment is expected noise (warn). Counted by
+ * fixed code and route mode. Only the fixed code is ever written, never a value from the payload.
+ */
+function reportAppleScopeRefusal(error: AppleNotificationScopeError, mode: "reliable" | "legacy"): void {
+  const fields = { provider: "apple", code: error.code, mode, event: "iap.apple.scope_refused" };
+  if (error.code === "APPLE_BUNDLE_MISMATCH") {
+    logger.error(fields, "Apple notification refused: bundle id does not match APPLE_BUNDLE_ID");
+  } else {
+    logger.warn(fields, "Apple notification refused");
+  }
+  try {
+    appleScopeRefusedCounter.add(1, { code: error.code, mode });
+  } catch {
+    // metrics must never change the answer
+  }
+}
+
 async function handleAppleReliable(req: Request, res: Response): Promise<void> {
   const signedPayload = (req.body as { signedPayload?: string })?.signedPayload;
   const rawForDigest = typeof signedPayload === "string"
@@ -1315,9 +1337,18 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
       throw new IapPoisonDeliveryError("APPLE_NOTIFICATION_ID_MISSING");
     }
   } catch (error) {
+    if (error instanceof AppleNotificationScopeError) reportAppleScopeRefusal(error, "reliable");
+    if (error instanceof AppleNotificationScopeError && error.retryable) {
+      // BRA-300: our own configuration is incomplete (no bundle id): this says nothing about the notification.
+      // Never acknowledge and drop a genuine event for that: Apple retries on 503.
+      res.status(503).json({ ok: false, reason: "retry-required" });
+      return;
+    }
     const code = error instanceof IapPoisonDeliveryError
       ? error.code
-      : "APPLE_JWS_INVALID";
+      : error instanceof AppleNotificationScopeError
+        ? error.code
+        : "APPLE_JWS_INVALID";
     const result = await processIapDelivery(
       { provider: "apple", deliveryId: `poison:${fingerprint}`, fingerprint },
       async () => {
@@ -1372,7 +1403,30 @@ iapRouter.post("/apple/notify", systemScope("webhook:iap-apple"), iapWebhookRate
   try {
     // This verifies the JWS chain before any provider or database work.
     note = await parseAppleNotification(signedPayload);
-  } catch {
+  } catch (error) {
+    if (error instanceof AppleNotificationScopeError) {
+      reportAppleScopeRefusal(error, "legacy");
+      if (error.retryable) {
+        res.status(503).json({ ok: false, reason: "retry-required" });
+        return;
+      }
+      // Durable record (B2): the same fixed-code POISONED ledger row the reliable path writes (the Google legacy
+      // route records its refusals there too). Best effort: if the ledger is unavailable the answer stays 200
+      // (as before this change) and the error log + counter above remain the record.
+      try {
+        const fingerprint = deliveryFingerprint(signedPayload);
+        await processIapDelivery(
+          { provider: "apple", deliveryId: `poison:${fingerprint}`, fingerprint },
+          async () => {
+            throw new IapPoisonDeliveryError(error.code);
+          },
+        );
+      } catch {
+        logger.warn({ provider: "apple", code: "DELIVERY_LEDGER_UNAVAILABLE" }, "Apple scope refusal not recorded");
+      }
+      res.status(200).json({ ok: false, reason: error.code.toLowerCase() });
+      return;
+    }
     logger.warn({ provider: "apple", code: "APPLE_JWS_INVALID" }, "Apple notification rejected");
     res.status(200).json({ ok: false, reason: "invalid-signature" });
     return;

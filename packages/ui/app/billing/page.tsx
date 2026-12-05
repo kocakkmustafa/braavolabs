@@ -208,7 +208,7 @@ export default function BillingPage() {
                   className="w-[30px] h-[30px] rounded-[8px] flex items-center justify-center flex-shrink-0 border"
                   style={{ background: "var(--color-surface-container)", borderColor: "var(--bv-steel-highlight)" }}
                 >
-                  <span className="material-symbols-outlined text-sm text-on-surface-variant">apple</span>
+                  <span className="material-symbols-outlined text-sm text-on-surface-variant">smartphone</span>
                 </div>
                 <span className="bv-body text-on-surface flex-1">{uiText("m659adfa80ad7")}</span>
                 <span className="bv-caption text-on-surface-variant">{uiText("mcd435f3d6d13")}</span>
