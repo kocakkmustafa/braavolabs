@@ -43,8 +43,33 @@ export const RESUME_CLAIM_LEASE_MS = 15 * 60 * 1000;
  */
 export const PARK_WAIT = { maxMs: 30_000, pollMs: 250, runningWindowMs: 10 * 60 * 1000 };
 
-export function buildResumeClaimMarker(now: Date = new Date()): { approvalResume: { at: string } } {
-  return { approvalResume: { at: now.toISOString() } };
+/**
+ * `by` is the claiming delivery (job id + attempt) and `approvalIds` the approvals of the paused row: a redelivery that crash
+ * recovery authorised needs both to take over the row of a worker that died after claiming it (BRA-227 PR-2b-2, O2).
+ */
+export function buildResumeClaimMarker(
+  now: Date = new Date(),
+  by?: string,
+  approvalIds?: readonly string[],
+  gen: number = 0,
+): { approvalResume: { at: string; by?: string; approvalIds?: string[]; gen: number } } {
+  return { approvalResume: { at: now.toISOString(), ...(by ? { by } : {}), ...(approvalIds ? { approvalIds: [...approvalIds] } : {}), gen } };
+}
+
+/**
+ * The resume claim on `output` (any age), or null. `gen` is the crash-recovery generation (run.retryCount) of the claiming
+ * delivery, 0 for an ordinary one: only a LATER generation may take a claim over (two recovered deliveries of the same
+ * generation never take each other's live claim). Older claims carry no `by`/`approvalIds`/`gen`.
+ */
+export function readResumeClaim(output: unknown): { at: number; by?: string; approvalIds?: string[]; gen: number } | null {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return null;
+  const claim = (output as { approvalResume?: unknown }).approvalResume;
+  if (!claim || typeof claim !== "object") return null;
+  const c = claim as { at?: unknown; by?: unknown; approvalIds?: unknown; gen?: unknown };
+  const at = Date.parse(String(c.at));
+  if (!Number.isFinite(at)) return null;
+  const ids = Array.isArray(c.approvalIds) && c.approvalIds.every((i) => typeof i === "string") ? (c.approvalIds as string[]) : undefined;
+  return { at, ...(typeof c.by === "string" ? { by: c.by } : {}), ...(ids ? { approvalIds: ids } : {}), gen: typeof c.gen === "number" && Number.isFinite(c.gen) ? c.gen : 0 };
 }
 
 /** True when `output` carries a resume claim younger than the lease (a live resumption is in flight). */
@@ -85,7 +110,14 @@ export interface PausedApprovalView {
    * BRA-227 PR-2b-1 (R): what the executor itself did with an APPROVED SPEND call before the model was asked (approved-calls.ts).
    * Absent = the executor did not try (milestone M: the model must repeat the call).
    */
-  execution?: { state: "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN"; error?: string };
+  execution?: {
+    state: "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN";
+    error?: string;
+    /** NOT_RUN only: the approval was already used but no result was recorded, so the action MAY have run (one meaning, not "not run"). */
+    mayHaveRun?: boolean;
+    /** RAN only: false when the result is not in the checkpoint's tool message (the platform ran it, the result was not kept). */
+    resultKept?: boolean;
+  };
 }
 
 /** Read the tool name out of an approval's metadata (written by the gate), tolerating anything else. */
@@ -112,10 +144,15 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
         if (a.type === "SPEND") {
           switch (a.execution?.state) {
             case "RAN":
-              return `- ${who}: APPROVED and ALREADY RUN by the platform, exactly once; its result is in the tool message above. Do NOT call it again.`;
+              return a.execution.resultKept === false
+                ? `- ${who}: APPROVED and ALREADY RUN by the platform, exactly once; its result was NOT kept in the checkpoint. Do NOT call it again.`
+                : `- ${who}: APPROVED and ALREADY RUN by the platform, exactly once; its result is in the tool message above. Do NOT call it again.`;
             case "FAILED":
               return `- ${who}: APPROVED and run by the platform, but it FAILED (see the tool message above). Do NOT repeat it without asking the user.`;
             case "NOT_RUN":
+              if (a.execution.mayHaveRun) {
+                return `- ${who}: APPROVED and its approval was already used: the action MAY HAVE RUN, but its result was not recorded; the outcome is unknown. Do NOT call it again without asking the user.`;
+              }
               return `- ${who}: APPROVED, but the platform could NOT run it${a.execution.error ? ` (${a.execution.error})` : ""}; its outcome may be unknown. Do NOT call it again without asking the user.`;
             case "DEFERRED":
               return `- ${who}: APPROVED but POSTPONED by the platform${a.execution.error ? ` (${a.execution.error})` : ""}; it was not run. Call it again with exactly the same input and it will run once.`;
