@@ -17,6 +17,18 @@ import { isPushSessionId } from "../../lib/pushCleanup";
 import { logger } from "../../lib/logger";
 import { applySignupReferral } from "./referral-signup";
 import type { AuthPayload } from "../../middleware/auth";
+import {
+  assertSecondFactorNotLocked,
+  checkSecondFactor,
+  clearSecondFactorFailures,
+  consumeMfaChallenge,
+  createMfaChallenge,
+  discardMfaChallenge,
+  peekMfaChallenge,
+  recordSecondFactorFailure,
+  userHasMfa,
+  type SecondFactorInput,
+} from "./mfa.service";
 
 function getGoogleClient(): OAuth2Client {
   if (!env.GOOGLE_CLIENT_ID) {
@@ -201,7 +213,7 @@ function oauthExchangeKey(code: string): string {
   return `oauth:exchange:${code}`;
 }
 
-export async function stashOAuthExchange(bundle: OAuthTokenBundle): Promise<string> {
+export async function stashOAuthExchange(bundle: OAuthTokenBundle | MfaChallengeResult): Promise<string> {
   const code = crypto.randomBytes(32).toString("hex");
   // SETNX so a (vanishingly unlikely) code collision can't overwrite an
   // in-flight bundle and accidentally hand the wrong tenant's tokens to
@@ -219,7 +231,7 @@ export async function stashOAuthExchange(bundle: OAuthTokenBundle): Promise<stri
   return code;
 }
 
-export async function redeemOAuthExchange(code: string): Promise<OAuthTokenBundle> {
+export async function redeemOAuthExchange(code: string): Promise<OAuthTokenBundle | MfaChallengeResult> {
   const key = oauthExchangeKey(code);
   // GETDEL semantics — atomic read-and-clear so the code is single-use
   // even under concurrent redemption attempts.
@@ -237,7 +249,7 @@ export async function redeemOAuthExchange(code: string): Promise<OAuthTokenBundl
     throw new AppError(401, "OAuth exchange code is invalid or already used");
   }
   try {
-    return JSON.parse(raw) as OAuthTokenBundle;
+    return JSON.parse(raw) as OAuthTokenBundle | MfaChallengeResult;
   } catch {
     throw new AppError(500, "OAuth exchange payload was corrupted");
   }
@@ -505,7 +517,7 @@ export async function register(data: {
 export async function login(
   data: { email: string; password: string },
   ip?: string,
-): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+): Promise<LoginResult> {
   // Canonicalise email — must match the same normalisation that register()
   // applies, otherwise " Foo@Bar.com" at register vs "foo@bar.com" at login
   // creates a silent lockout where the legitimate user cannot find their row.
@@ -562,6 +574,27 @@ export async function login(
     throw new AppError(401, "Invalid email or password");
   }
 
+  // BRA-118: the password was right. A user who confirmed TOTP enrolment gets
+  // an opaque challenge instead of tokens; tokens are minted only by
+  // completeMfaLogin() after a valid code. Users without MFA are unaffected.
+  if (await userHasMfa(user!.id)) {
+    const mfaToken = await createMfaChallenge({ userId: user!.id, tenantId: user!.tenantId, role: user!.role });
+    try {
+      await redis.del(failKey);
+      await redis.del(lockKey);
+    } catch { /* Redis failure — skip */ }
+    await prisma.activityLog.create({
+      data: {
+        tenantId: user!.tenantId,
+        actor: user!.id,
+        action: "auth.login_mfa_challenge",
+        resource: "user",
+        resourceId: user!.id,
+      },
+    });
+    return { mfaRequired: true, mfaToken, methods: ["totp", "recovery_code"] };
+  }
+
   await prisma.activityLog.create({
     data: {
       tenantId: user!.tenantId,
@@ -588,6 +621,122 @@ export async function login(
     refreshToken,
     user: { id: user!.id, email: user!.email, name: user!.name, role: user!.role },
     tenant: { id: user!.tenant.id, name: user!.tenant.name, slug: user!.tenant.slug, plan: user!.tenant.plan },
+  };
+}
+
+/**
+ * BRA-181: tail of every provider sign-in (Google/GitHub/Apple web + mobile).
+ * The provider has already proven the identity; a user with TOTP enabled now
+ * gets the same opaque second-factor challenge as a password login, everyone
+ * else gets tokens exactly as before.
+ */
+export async function issueSessionOrChallenge(user: {
+  id: string;
+  tenantId: string;
+  role: string;
+  email: string;
+  name: string | null;
+  tenant: { id: string; name: string; slug: string; plan: string };
+}): Promise<LoginResult> {
+  if (await userHasMfa(user.id)) {
+    const mfaToken = await createMfaChallenge({ userId: user.id, tenantId: user.tenantId, role: user.role });
+    await prisma.activityLog.create({
+      data: {
+        tenantId: user.tenantId,
+        actor: user.id,
+        action: "auth.login_mfa_challenge",
+        resource: "user",
+        resourceId: user.id,
+      },
+    });
+    return { mfaRequired: true, mfaToken, methods: ["totp", "recovery_code"] };
+  }
+  const { token, refreshToken } = await issueTokenPair({
+    userId: user.id,
+    tenantId: user.tenantId,
+    role: user.role,
+  });
+  return {
+    token,
+    refreshToken,
+    user: { id: user.id, email: user.email, name: user.name, role: user.role },
+    tenant: { id: user.tenant.id, name: user.tenant.name, slug: user.tenant.slug, plan: user.tenant.plan },
+  };
+}
+
+// Re-checked inside the link write itself: an enrolment confirmed between the
+// refusal check and the UPDATE makes the UPDATE match nothing (BRA-181).
+const noEnabledMfaWhere = {
+  NOT: { mfa: { is: { enabledAt: { not: null } } } },
+} as const;
+
+/**
+ * BRA-181: an account with TOTP enabled never gets a NEW provider identity
+ * linked from an unauthenticated provider sign-in (the provider email match
+ * is the only evidence there, and the second factor has not been presented).
+ * An already linked identity signs in through the challenge instead. Linking
+ * from settings, with a verified session, is a separate ticket (BRA-194).
+ * Thrown BEFORE any link write, push cleanup or session revocation.
+ */
+export async function refuseNewProviderLinkWhenMfaEnabled(userId: string): Promise<void> {
+  if (await userHasMfa(userId)) {
+    throw new AppError(
+      403,
+      "Two-factor authentication is enabled for this account. To connect this sign-in method for the first time, sign in with your email, password and verification code, then add it from settings.",
+      undefined,
+      "MFA_REQUIRED_TO_LINK",
+    );
+  }
+}
+
+export type LoginSession = { token: string; refreshToken: string; user: any; tenant: any };
+export type MfaChallengeResult = { mfaRequired: true; mfaToken: string; methods: string[] };
+export type LoginResult = LoginSession | MfaChallengeResult;
+
+/**
+ * BRA-118: second step of a password login for a user with TOTP enabled.
+ * Takes the opaque challenge from login(), checks one factor (6-digit code or a
+ * recovery code), and only then issues the token pair. Wrong codes are counted
+ * per user (5 → 15-minute lock) and the 5th wrong code also kills the challenge,
+ * so the password step has to be repeated.
+ */
+export async function completeMfaLogin(
+  data: { mfaToken: string } & SecondFactorInput,
+): Promise<LoginSession> {
+  const subject = await peekMfaChallenge(data.mfaToken);
+  if (!subject) throw new AppError(401, "Verification session expired. Sign in again.");
+
+  await assertSecondFactorNotLocked(subject.userId);
+  const factor = await checkSecondFactor({ id: subject.userId, tenantId: subject.tenantId }, data);
+  if (!factor) {
+    const locked = await recordSecondFactorFailure(subject.userId, subject.tenantId);
+    if (locked) await discardMfaChallenge(data.mfaToken);
+    throw new AppError(401, "Invalid verification code");
+  }
+  // Single use: whoever takes the challenge first wins; a parallel replay gets 401.
+  if (!(await consumeMfaChallenge(data.mfaToken))) {
+    throw new AppError(401, "Verification session expired. Sign in again.");
+  }
+  await clearSecondFactorFailures(subject.userId);
+
+  const user = await prisma.user.findUnique({ where: { id: subject.userId }, include: { tenant: true } });
+  if (!user || user.tenantId !== subject.tenantId) throw new AppError(401, "Verification session expired. Sign in again.");
+
+  await prisma.activityLog.create({
+    data: {
+      tenantId: user.tenantId,
+      actor: user.id,
+      action: factor === "recovery" ? "auth.login_recovery_code" : "auth.login",
+      resource: "user",
+      resourceId: user.id,
+    },
+  });
+  const { token, refreshToken } = await issueTokenPair({ userId: user.id, tenantId: user.tenantId, role: user.role });
+  return {
+    token,
+    refreshToken,
+    user: { id: user.id, email: user.email, name: user.name, role: user.role },
+    tenant: { id: user.tenant.id, name: user.tenant.name, slug: user.tenant.slug, plan: user.tenant.plan },
   };
 }
 
@@ -676,11 +825,12 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
       throw new AppError(401, "Sign in to your existing account before linking Google");
     }
     if (!user.googleId) {
+      await refuseNewProviderLinkWhenMfaEnabled(user.id);
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
       await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
         // The verification state we decided on must still hold at write time.
-        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null, ...noEnabledMfaWhere },
         data: {
           googleId,
           avatarUrl: payload.picture ?? user.avatarUrl,
@@ -711,7 +861,7 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
 export async function googleCallback(
   code: string,
   ref?: string,
-): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+): Promise<LoginResult> {
   const client = getGoogleClient();
 
   // Exchange code for tokens
@@ -800,18 +950,8 @@ export async function googleCallback(
     }
   }
 
-  const { token, refreshToken } = await issueTokenPair({
-    userId: user!.id,
-    tenantId: user!.tenantId,
-    role: user!.role,
-  });
-
-  return {
-    token,
-    refreshToken,
-    user: { id: user!.id, email: user!.email, name: user!.name, role: user!.role },
-    tenant: { id: user!.tenant.id, name: user!.tenant.name, slug: user!.tenant.slug, plan: user!.tenant.plan },
-  };
+  // BRA-181: a user with TOTP enabled gets the second-factor challenge instead of tokens.
+  return issueSessionOrChallenge(user!);
 }
 
 /**
@@ -999,11 +1139,12 @@ async function resolveVerifiedProviderIdentity(
       throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
     }
     if (!user[idField]) {
+      await refuseNewProviderLinkWhenMfaEnabled(user.id);
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
       await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
         // The verification state we decided on must still hold at write time.
-        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null, ...noEnabledMfaWhere },
         data: {
           [idField]: providerUserId,
           avatarUrl: avatarUrl ?? user.avatarUrl,
@@ -1051,7 +1192,7 @@ async function getVerifiedGitHubEmail(accessToken: string): Promise<string> {
 export async function githubCallback(
   code: string,
   ref?: string,
-): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+): Promise<LoginResult> {
   requireGitHubConfig();
 
   // 1) Exchange the authorization code for an access token. GitHub's
@@ -1164,18 +1305,8 @@ export async function githubCallback(
   // diverged from refreshKey(userId, jti) and made GitHub-issued refresh
   // tokens permanently un-refreshable (their key lived under refresh:${jti}
   // but the verifier looked at refresh:${userId}:${jti}).
-  const { token, refreshToken } = await issueTokenPair({
-    userId: user!.id,
-    tenantId: user!.tenantId,
-    role: user!.role,
-  });
-
-  return {
-    token,
-    refreshToken,
-    user: { id: user!.id, email: user!.email, name: user!.name, role: user!.role },
-    tenant: { id: user!.tenant.id, name: user!.tenant.name, slug: user!.tenant.slug, plan: user!.tenant.plan },
-  };
+  // BRA-181: a user with TOTP enabled gets the second-factor challenge instead of tokens.
+  return issueSessionOrChallenge(user!);
 }
 
 // ─── Mobile OAuth (native flows) ────────────────────────────────────
@@ -1211,7 +1342,7 @@ async function upsertAndIssueTokens(args: {
   googleClaims?: TokenPayload;
   emailVerified?: boolean;
   verifiedEmail?: () => Promise<string>;
-}): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+}): Promise<LoginResult> {
   const { provider, providerUserId, name, avatarUrl } = args;
   const identity = provider === "google"
     ? await resolveGoogleIdentity(args.googleClaims)
@@ -1277,23 +1408,8 @@ async function upsertAndIssueTokens(args: {
     user = { ...result.user, tenant: result.tenant } as any;
   }
 
-  const { token, refreshToken } = await issueTokenPair({
-    userId: user!.id,
-    tenantId: user!.tenantId,
-    role: user!.role,
-  });
-
-  return {
-    token,
-    refreshToken,
-    user: { id: user!.id, email: user!.email, name: user!.name, role: user!.role },
-    tenant: {
-      id: user!.tenant.id,
-      name: user!.tenant.name,
-      slug: user!.tenant.slug,
-      plan: user!.tenant.plan,
-    },
-  };
+  // BRA-181: a user with TOTP enabled gets the second-factor challenge instead of tokens.
+  return issueSessionOrChallenge(user!);
 }
 
 /**
@@ -1332,7 +1448,7 @@ export async function appleMobileSignIn(
   identityToken: string,
   fullName?: string | null,
   nonce?: string,
-): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+): Promise<LoginResult> {
   if (!env.APPLE_SIWA_BUNDLE_ID) {
     throw new AppError(503, "Apple Sign-In is not configured");
   }
@@ -1376,7 +1492,7 @@ export async function appleMobileSignIn(
 export async function googleMobileSignIn(
   idToken: string,
   nonce?: string,
-): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+): Promise<LoginResult> {
   const allowedAudiences = [
     env.GOOGLE_IOS_CLIENT_ID,
     env.GOOGLE_ANDROID_CLIENT_ID,
@@ -1420,7 +1536,7 @@ export async function googleMobileSignIn(
  * authorization code once; the backend verifies the returned ID token before
  * applying the same subject-first identity policy as all Google entry points.
  */
-export async function googleMobileCodeSignIn(code: string): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+export async function googleMobileCodeSignIn(code: string): Promise<LoginResult> {
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) throw new AppError(503, "Google mobile code exchange is not configured");
   // google-auth-library uses `option.redirect_uri || client.redirectUri`.
   // The supported JSON credential alias preserves the empty native redirect
@@ -1452,7 +1568,7 @@ export async function googleMobileCodeSignIn(code: string): Promise<{ token: str
 export async function githubMobileSignIn(
   code: string,
   redirectUri: string,
-): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+): Promise<LoginResult> {
   if (!env.GITHUB_MOBILE_CLIENT_ID || !env.GITHUB_MOBILE_CLIENT_SECRET) {
     throw new AppError(503, "GitHub OAuth not configured for mobile");
   }
@@ -1651,7 +1767,7 @@ export function getAppleWebAuthUrl(state: string): string {
 export async function appleWebCallback(
   idToken: string,
   userJson: string | null,
-): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
+): Promise<LoginResult> {
   if (!env.APPLE_WEB_SERVICE_ID) {
     throw new AppError(503, "Apple Sign-In is not configured for web");
   }

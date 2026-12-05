@@ -21,10 +21,13 @@ const envMock = vi.hoisted(() => ({
   GITHUB_MOBILE_CLIENT_ID: "test-github-mobile",
   GITHUB_MOBILE_CLIENT_SECRET: "synthetic-github-mobile-secret",
 }));
+const mfaFlag = vi.hoisted(() => ({ on: false }));
 const db = vi.hoisted(() => ({
   user: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
   tenant: { create: vi.fn() },
   activityLog: { create: vi.fn() },
+  // BRA-118: provider sign-in asks whether TOTP is enabled (default: not enabled)
+  userMfa: { findUnique: async () => (mfaFlag.on ? { enabledAt: new Date() } : null) },
   pushSession: { deleteMany: vi.fn() },
   device: { deleteMany: vi.fn() },
 }));
@@ -93,6 +96,8 @@ function matches(user: UserRow, where: Record<string, any>): boolean {
   if (where.OR && !where.OR.some((candidate: Record<string, any>) => matches(user, candidate))) return false;
   for (const [field, expected] of Object.entries(where)) {
     if (field === "OR") continue;
+    // BRA-181: the only NOT filter is "no ENABLED second factor on this user".
+    if (field === "NOT") { if (mfaFlag.on) return false; continue; }
     const actual = (user as any)[field];
     if (expected && typeof expected === "object" && "gt" in expected) {
       if (!(actual instanceof Date) || actual <= expected.gt) return false;
@@ -389,6 +394,72 @@ describe.each([
 });
 
 describe.each([
+  { surface: "Google web", signIn: () => googleCallback("synthetic-code"),
+    profile: () => googleProfile({ sub: "google-own", email: "owner@gmail.com", email_verified: true }), field: "googleId", subject: "google-own" },
+  { surface: "Google mobile", signIn: () => googleMobileSignIn("header.google-payload.signature", mobileNonce),
+    profile: () => googleProfile({ sub: "google-own", email: "owner@gmail.com", email_verified: true }), field: "googleId", subject: "google-own" },
+  { surface: "Apple web", signIn: () => appleWebCallback("synthetic-apple-token", null),
+    profile: () => appleProfile({ sub: "apple-own", email: "owner@gmail.com", email_verified: true }), field: "appleId", subject: "apple-own" },
+  { surface: "Apple mobile", signIn: () => appleMobileSignIn("header.apple-payload.signature", null, mobileNonce),
+    profile: () => appleProfile({ sub: "apple-own", email: "owner@gmail.com", email_verified: true }), field: "appleId", subject: "apple-own" },
+  { surface: "GitHub web", signIn: () => githubCallback("synthetic-github-code"),
+    profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }]), field: "githubId", subject: "101" },
+  { surface: "GitHub mobile", signIn: () => githubMobileSignIn("synthetic-github-code", "braavolabs://oauth/github/callback"),
+    profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }]), field: "githubId", subject: "101" },
+])("BRA-181: $surface sign-in with an enabled second factor", ({ signIn, profile, field, subject }) => {
+  afterEach(() => { mfaFlag.on = false; });
+
+  it("an already linked identity gets the second-factor challenge, never tokens or a refresh session", async () => {
+    (users[0] as any)[field] = subject;
+    profile();
+    mfaFlag.on = true;
+    const result: any = await signIn();
+    expect(result).toMatchObject({ mfaRequired: true, methods: ["totp", "recovery_code"] });
+    expect(typeof result.mfaToken).toBe("string");
+    expect(result).not.toHaveProperty("token");
+    expect(result).not.toHaveProperty("refreshToken");
+    // the only Redis write is the opaque challenge; no refresh allowlist entry exists
+    const keys = redisMock.set.mock.calls.map((c: unknown[]) => String(c[0]));
+    expect(keys.some((k) => k.startsWith("mfa:chal:"))).toBe(true);
+    expect(keys.some((k) => k.startsWith("refresh:"))).toBe(false);
+    expect(() => jwt.verify(result.mfaToken, envMock.JWT_SECRET)).toThrow(); // opaque, not a JWT
+  });
+
+  it("a NEW provider link (email fallback) on an MFA account is refused 403 MFA_REQUIRED_TO_LINK before any write", async () => {
+    // users[0] has no provider id yet: the only evidence would be the provider's email claim
+    profile();
+    mfaFlag.on = true;
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 403, code: "MFA_REQUIRED_TO_LINK" });
+    expect(db.user.update).not.toHaveBeenCalled();
+    expect(db.user.updateMany).not.toHaveBeenCalled();
+    expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
+    expect(db.device.deleteMany).not.toHaveBeenCalled();
+    expect(redisMock.set).not.toHaveBeenCalled();
+    expect((users[0] as any)[field]).toBeNull();
+  });
+
+  it("a second factor confirmed between the refusal check and the link write still blocks the link", async () => {
+    profile();
+    mfaFlag.on = false; // the check passes ...
+    const realUpdateMany = db.user.updateMany.getMockImplementation()!;
+    db.user.updateMany.mockImplementationOnce(async (args: any) => {
+      mfaFlag.on = true; // ... then the user confirms enrolment before the UPDATE runs
+      return realUpdateMany(args);
+    });
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 401 });
+    expect((users[0] as any)[field]).toBeNull();
+    expect(redisMock.set).not.toHaveBeenCalled(); // no session, no challenge, no refresh entry
+  });
+
+  it("control: the very same sign-in works when MFA is not enabled", async () => {
+    (users[0] as any)[field] = subject;
+    profile();
+    mfaFlag.on = false;
+    expect((await signIn()).user.id).toBe("user-a");
+  });
+});
+
+describe.each([
   { surface: "Apple web", provider: "apple", field: "appleId", subject: "apple-own",
     signIn: () => appleWebCallback("synthetic-apple-token", null),
     profile: (email?: string) => appleProfile({ sub: "apple-own", email, email_verified: true }) },
@@ -441,7 +512,11 @@ describe.each([
     expect((users[0] as any)[field]).toBe(subject);
     expect(users[0].emailVerifiedAt).toBeInstanceOf(Date);
     expect(db.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "user-a", email: "owner@gmail.com", [field]: null, emailVerifiedAt: null },
+      where: {
+        id: "user-a", email: "owner@gmail.com", [field]: null, emailVerifiedAt: null,
+        // BRA-181: the write itself refuses an account that has an enabled second factor
+        NOT: { mfa: { is: { enabledAt: { not: null } } } },
+      },
     }));
   });
 

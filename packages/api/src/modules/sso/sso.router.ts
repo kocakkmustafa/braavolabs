@@ -32,7 +32,7 @@ import {
   buildAuthUrl,
   consumeCallback,
 } from "./sso.service";
-import { stashOAuthExchange, issueTokenPair } from "../auth/auth.service";
+import { stashOAuthExchange, issueSessionOrChallenge, refuseNewProviderLinkWhenMfaEnabled } from "../auth/auth.service";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 
 // ─── /sso/oidc — owner-only config CRUD ──────────────────────
@@ -200,6 +200,8 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
         },
       });
     } else if (!user.oidcSubject) {
+      // BRA-181: no first-time IdP link on an account with TOTP enabled (no session, no second factor yet).
+      await refuseNewProviderLinkWhenMfaEnabled(user.id);
       // Existing user — link the SSO subject.
       user = await prisma.user.update({
         where: { id: user.id },
@@ -220,17 +222,17 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
     // Issue token bundle via the shared OAuth-exchange flow so the
     // browser never sees the bearer token in the URL.
     const tenantRow = await prisma.tenant.findUniqueOrThrow({ where: { id: profile.tenantId } });
-    const tokens = await issueTokenPair({
-      userId: user.id,
+    // BRA-181: a linked user with TOTP enabled gets a second-factor challenge, everyone else tokens.
+    // Either way only the single-use exchange code travels in the redirect URL.
+    const outcome = await issueSessionOrChallenge({
+      id: user.id,
       tenantId: user.tenantId,
       role: user.role,
-    });
-    const code2 = await stashOAuthExchange({
-      token: tokens.token,
-      refreshToken: tokens.refreshToken,
-      user: { id: user.id, email: user.email, name: user.name, role: user.role },
+      email: user.email,
+      name: user.name,
       tenant: { id: tenantRow.id, name: tenantRow.name, slug: tenantRow.slug, plan: tenantRow.plan },
     });
+    const code2 = await stashOAuthExchange(outcome);
     const redirectUrl = new URL("/auth/callback", env.APP_URL);
     redirectUrl.searchParams.set("code", code2);
     res.redirect(redirectUrl.toString());
