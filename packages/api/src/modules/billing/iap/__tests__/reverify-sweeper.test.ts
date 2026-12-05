@@ -15,6 +15,7 @@
  *  - shadow mode (DRY_RUN=true, SHADOW=true): asks Apple, decides, logs bucketed would_* counts, writes nothing;
  *  - the sweeper never writes `latestReceipt` (md.36);
  *  - output/log carries ONLY buckets (0 | 1-4 | 5-19 | 20-99 | 100+), never an exact count, tenant or id.
+ * BRA-297b (recovery group, event id K3): see reverify-sweeper-297b.test.ts.
  * NOT covered here: real SQL candidate selection, the ledger, row-level security (the .db test).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,6 +51,7 @@ vi.mock("../../../../lib/tenant-context", () => ({
 vi.mock("../../entitlement-ledger.service", () => ledgerMock);
 vi.mock("../apple", () => ({ verifyAppleReceipt: (...a: unknown[]) => verifyMock(...a) }));
 
+import { mapAppleReverify } from "../../entitlement-mapping";
 import {
   bucketLabel,
   decideReverify,
@@ -222,8 +224,8 @@ describe("count mode (DRY_RUN=true, SHADOW=false): counts only, nothing else", (
   });
 
   it("no Apple call, no write, no claim; the log carries buckets only", async () => {
-    // four categories counted in order: a_lapsed_recent, a_expiring, a_lapsed_old, c_stale
-    prismaMock.mobileSubscription.count.mockResolvedValueOnce(7).mockResolvedValueOnce(0).mockResolvedValueOnce(120).mockResolvedValueOnce(1);
+    // five categories counted in order: a_lapsed_recent, a_expiring, a_lapsed_old, c_stale, d_recovery
+    prismaMock.mobileSubscription.count.mockResolvedValueOnce(7).mockResolvedValueOnce(0).mockResolvedValueOnce(120).mockResolvedValueOnce(1).mockResolvedValueOnce(3);
     const claim = vi.fn();
     const r = await sweepIapReverify({ now: NOW, verify: verifyMock, claim });
     expect(r.dryRun).toBe(true);
@@ -309,7 +311,7 @@ describe("write mode", () => {
   });
   const only = (cat: number, rows: unknown[]) => {
     prismaMock.mobileSubscription.findMany.mockImplementation(async () => []);
-    for (let i = 0; i < 4; i++) prismaMock.mobileSubscription.findMany.mockResolvedValueOnce(i === cat ? rows : []);
+    for (let i = 0; i < 5; i++) prismaMock.mobileSubscription.findMany.mockResolvedValueOnce(i === cat ? rows : []);
   };
   const run = (extra: Record<string, unknown> = {}) =>
     sweepIapReverify({ now: NOW, verify: verifyMock, claim: async () => true, pause: async () => undefined, ...extra });
@@ -448,8 +450,8 @@ describe("write mode", () => {
     prismaMock.mobileSubscription.findMany.mockImplementation(async () => page);
     const r = await run({ batch: 2, claim: async () => false });
     expect(verifyMock).not.toHaveBeenCalled();
-    // 4 categories × at most 10 pages × 6 rows
-    expect(prismaMock.mobileSubscription.findMany.mock.calls.length).toBeLessThanOrEqual(40);
+    // 5 groups (BRA-297b added the recovery group) × at most 10 pages × 6 rows
+    expect(prismaMock.mobileSubscription.findMany.mock.calls.length).toBeLessThanOrEqual(50);
     expect(r.skippedClaimed).toBeGreaterThan(6);
   });
 
