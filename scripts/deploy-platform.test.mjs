@@ -976,24 +976,27 @@ test("predeploy backup runs before migration and logs only size and sha256", () 
   assert.equal(statSync(join(dir, files[0])).mode & 0o777, 0o600);
   const size = statSync(join(dir, files[0])).size;
   const line = result.stdout.split("\n").find((l) => l.startsWith("predeploy backup:"));
-  assert.equal(line, `predeploy backup: size_bytes=${size} sha256=${sha256File(join(dir, files[0]))}`);
+  assert.equal(line, `predeploy backup: size_mib=${Math.floor(size / 1048576)} sha256=${sha256File(join(dir, files[0]))}`);
+  assert.doesNotMatch(result.stdout, /size_bytes/);
   assert.equal(result.stdout.includes(files[0]), false);
   assert.equal(result.stdout.includes(dir), false);
   assert.equal(existsSync(join(h.appRoot, "releases", RELEASE, "input", "predeploy-backups")), false);
   assertNoExternalNetwork(h);
 }));
 
-for (const [name, primitiveName] of [
-  ["pg_dump failure", "pg_dump"],
-  ["gzip integrity failure", "gzip-test"],
-  ["too-small dump", "pg_dump-tiny"],
+for (const [name, primitiveName, reason] of [
+  ["pg_dump failure", "pg_dump", "dump"],
+  ["gzip integrity failure", "gzip-test", "gzip"],
+  ["too-small dump", "pg_dump-tiny", "size"],
 ]) test(`${name} stops deploy with 73 before migration and cutover`, () => withHarness((h) => {
   const result = runRemote(h, { FAIL_PRIMITIVE: primitiveName });
   assert.equal(result.status, 73);
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
   assert.doesNotMatch(result.calls, /run --rm --no-deps api|up -d --no-deps api ui|curl /);
-  assert.doesNotMatch(result.stdout, /predeploy backup:/);
+  assert.deepEqual(result.stdout.split("\n").filter((l) => l.startsWith("predeploy backup:")),
+    [`predeploy backup: failed reason=${reason}`]);
+  assert.doesNotMatch(result.stdout, /size_mib|sha256=/);
   assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
   const last = readTransitions(h).at(-1);
   assert.equal(last.state, "MIGRATE_CANDIDATE");
@@ -1006,7 +1009,7 @@ test("predeploy backup retention keeps the newest three dumps", () => withHarnes
   const dir = join(h.appRoot, "predeploy-backups");
   mkdirSync(dir, { recursive: true });
   for (let i = 1; i <= 4; i += 1) {
-    const file = join(dir, `predeploy-old${i}-20260101T00000${i}Z.sql.gz`);
+    const file = join(dir, backupName(HEX_A, `20260101T00000${i}Z`));
     writeFileSync(file, "old");
     const when = new Date(2026, 0, 1, 0, 0, i);
     utimesSync(file, when, when);
@@ -1016,20 +1019,8 @@ test("predeploy backup retention keeps the newest three dumps", () => withHarnes
   const names = readdirSync(dir).sort();
   assert.equal(names.filter((n) => n.startsWith("predeploy-")).length, 3);
   assert.ok(names.includes("keep-me.txt"));
-  assert.ok(!names.includes("predeploy-old1-20260101T000001Z.sql.gz"));
-  assert.ok(!names.includes("predeploy-old2-20260101T000002Z.sql.gz"));
-}));
-
-test("resume path also takes a predeploy backup before migration", () => withHarness((h) => {
-  seedSuccessfulJournal(h);
-  writeFileSync(join(h.state, "active-api"), API);
-  writeFileSync(join(h.state, "active-ui"), UI);
-  const result = runRemote(h);
-  assert.equal(result.status, 0);
-  const dump = result.calls.indexOf("pg_dump --no-owner --no-acl -U aicos -d aicos_prod");
-  const migrate = result.calls.indexOf("run --rm --no-deps api");
-  assert.ok(dump >= 0 && migrate > dump);
-  assert.match(result.stdout, /^predeploy backup: size_bytes=\d+ sha256=[0-9a-f]{64}$/m);
+  assert.ok(!names.includes(backupName(HEX_A, "20260101T000001Z")));
+  assert.ok(!names.includes(backupName(HEX_A, "20260101T000002Z")));
 }));
 
 test("resume path reuses the release's verified fresh-path backup instead of dumping a migrated database", () => withHarness((h) => {
@@ -1043,20 +1034,53 @@ test("resume path reuses the release's verified fresh-path backup instead of dum
   const result = runRemote(h);
   assert.equal(result.status, 0);
   assert.doesNotMatch(result.calls, /pg_dump --no-owner/);
-  assert.match(result.stdout, /^predeploy backup: size_bytes=\d+ sha256=[0-9a-f]{64} reused=yes$/m);
+  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64} reused=yes$/m);
   assert.doesNotMatch(result.stdout, /predeploy-|\.sql\.gz/);
   assert.equal(readdirSync(dir).filter((n) => n.startsWith("predeploy-")).length, 1);
   assert.match(result.calls, /run --rm --no-deps api/);
 }));
 
-test("resume path backup failure exits 73 without migration", () => withHarness((h) => {
-  seedSuccessfulJournal(h);
-  writeFileSync(join(h.state, "active-api"), API);
-  writeFileSync(join(h.state, "active-ui"), UI);
-  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump" });
-  assert.equal(result.status, 73);
-  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
-  assert.doesNotMatch(result.calls, /run --rm --no-deps api/);
+test("S2: fresh path reuses this release's verified backup younger than 24 h (no new dump)", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const existing = join(dir, backupName(RELEASE, "20260101T000000Z"));
+  writeFileSync(existing, gzipSync(randomBytes(4096)));
+  setAge(existing, 2);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.calls, /pg_dump --no-owner/);
+  assert.match(result.stdout, /^predeploy backup: size_mib=0 sha256=[0-9a-f]{64} reused=yes$/m);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
+}));
+
+test("S2: a backup older than 24 h is not reused; a new one is taken", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const existing = join(dir, backupName(RELEASE, "20260101T000000Z"));
+  writeFileSync(existing, gzipSync(randomBytes(4096)));
+  setAge(existing, 30);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /pg_dump --no-owner/);
+  assert.doesNotMatch(result.stdout, /reused=yes/);
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith("predeploy-")).length, 2);
+}));
+
+test("S2: retention never deletes the backup reused in this run", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const reused = join(dir, backupName(RELEASE, "20250101T000000Z"));
+  writeFileSync(reused, gzipSync(randomBytes(4096)));
+  setAge(reused, 2);
+  for (const st of ["20260101T000001Z", "20260101T000002Z", "20260101T000003Z"]) {
+    writeFileSync(join(dir, backupName(HEX_A, st)), "x");
+  }
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /reused=yes/);
+  assert.ok(existsSync(reused));
+}));
+
+test("S7: the compose exec call is wrapped in an outer timeout -k 10 660; 124 and 137 mean reason=timeout", () => withHarness((h) => {
+  const ok = runRemote(h);
+  assert.match(ok.calls, /^timeout -k 10 660 docker compose .* exec -T postgres timeout 600 pg_dump /m);
 }));
 
 test("dump timeout (timeout 600 exits 124) stops deploy with 73 before migration", () => withHarness((h) => {
@@ -1066,6 +1090,7 @@ test("dump timeout (timeout 600 exits 124) stops deploy with 73 before migration
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
   assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+  assert.match(result.stdout, /^predeploy backup: failed reason=timeout$/m);
 }));
 
 test("unwritable backup target stops deploy with 73 before migration", () => withHarness((h) => {
@@ -1077,6 +1102,7 @@ test("unwritable backup target stops deploy with 73 before migration", () => wit
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
   assert.doesNotMatch(result.calls, /pg_dump|run --rm --no-deps api/);
   assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /predeploy-backups/);
+  assert.match(result.stdout, /^predeploy backup: failed reason=dir$/m);
   assert.equal(readTransitions(h).at(-1).migration, "backup-failed");
 }));
 
@@ -1095,7 +1121,7 @@ test("backup is taken on every deploy that reaches the migration step (no pendin
   // do: a dump is taken before every migration invocation, even a no-op one.
   const result = runRemote(h);
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /^predeploy backup: size_bytes=\d+ sha256=[0-9a-f]{64}$/m);
+  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64}$/m);
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
 }));
 
@@ -1125,7 +1151,7 @@ test("S1: resume path never takes a backup and a failing dump neither rolls back
   assert.doesNotMatch(result.calls, /up -d --no-deps api ui/);
   assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), API);
   assert.match(result.stdout, /^predeploy backup: none \(resume\)$/m);
-  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+  assert.equal(existsSync(join(h.appRoot, "predeploy-backups")), false);
 }));
 
 test("S3: backup is not attempted below 1 GiB free and exits 73 with reason=disk", () => withHarness((h) => {

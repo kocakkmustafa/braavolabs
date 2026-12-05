@@ -813,49 +813,154 @@ run_candidate_migration() {
 
 # Mandatory pre-migration logical backup (BRA-123). The dump lives under
 # $app_root/predeploy-backups (mutable state, outside the sealed release input).
-# Only size and sha256 are logged; never the file name, path or any content.
+# Output is limited to fixed words, whole MiB (rounded down) and sha256; never a
+# path, file name, connection string or command output. Every failure prints ONE
+# line: `predeploy backup: failed reason=<dir|disk|dump|timeout|gzip|size|move|digest>`.
 #
-# Argument "reuse" (resume path, after cutover): if this release already has a
-# verified dump taken by the fresh path, log it and take no new one. A dump taken
-# after the migration ran is not a pre-migration backup and must not push the
-# real one out of the retention window.
-predeploy_backup() {
-  local mode="${1:-new}" dir="$app_root/predeploy-backups" stamp final part size digest old existing prev_umask
-  prev_umask="$(umask)"
-  umask 077
-  install -d -m 0700 "$dir" 2>/dev/null || { umask "$prev_umask"; return 1; }
-  if test "$mode" = reuse; then
-    existing="$(ls -1t "$dir"/predeploy-"${release_commit}"-*.sql.gz 2>/dev/null | head -n 1 || :)"
-    if test -n "$existing" && gzip -t "$existing" 2>/dev/null; then
-      size="$(wc -c < "$existing" | tr -d ' ')"
-      digest="$(sha256sum "$existing" | awk '{print $1}')"
+# Only plain files whose name matches EXACTLY
+#   predeploy-<40 hex>-<YYYYMMDDTHHMMSSZ>.sql.gz   (and its .part.<digits> form)
+# are ever read, counted or deleted; nothing else in the directory is touched.
+#
+# Argument "resume" (release already cut over; its migration was applied by the
+# earlier run): NO new dump is taken and a backup problem can never fail the
+# deploy or roll back. A verified backup of this release is reported if present.
+# Fresh path: a verified backup of this release younger than 24 h is reused (a
+# retried failed migration must not store a half-migrated database as the
+# "pre-migration" backup); otherwise a new one is taken after a free-space check.
+
+# Prints "<stamp> <name>" for each exact-pattern plain file ($1 = commit filter,
+# $2 = max age in minutes; both optional). Needs $dir.
+backup_candidates() {
+  local commit="${1:-}" maxmin="${2:-}" file base
+  { if test -n "$maxmin"; then
+      find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz' -mmin "-$maxmin" -print0
+    else
+      find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz' -print0
+    fi; } 2>/dev/null | while IFS= read -r -d '' file; do
+    base="${file##*/}"
+    [[ "$base" =~ ^predeploy-([0-9a-f]{40})-([0-9]{8}T[0-9]{6}Z)\.sql\.gz$ ]] || continue
+    test -z "$commit" || test "${BASH_REMATCH[1]}" = "$commit" || continue
+    printf '%s %s\n' "${BASH_REMATCH[2]}" "$base"
+  done || :
+}
+
+# Sets reuse_size / reuse_digest / reuse_path from the newest verified backup of
+# this release ($1 = max age in minutes, empty = any age).
+find_verified_backup() {
+  local list line path size digest
+  list="$(backup_candidates "$release_commit" "${1:-}" | sort -r || :)"
+  test -n "$list" || return 1
+  while IFS= read -r line; do
+    path="$dir/${line#* }"
+    if test -f "$path" && ! test -L "$path" && gzip -t "$path" 2>/dev/null; then
+      size="$(wc -c < "$path" 2>/dev/null | tr -d ' ')"
+      digest="$(sha256sum "$path" 2>/dev/null | awk '{print $1}')"
       if [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 && [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
-        printf 'predeploy backup: size_bytes=%s sha256=%s reused=yes\n' "$size" "$digest"
-        umask "$prev_umask"
+        reuse_size="$size"; reuse_digest="$digest"; reuse_path="$path"
         return 0
       fi
     fi
+  done <<< "$list"
+  return 1
+}
+
+# Keep the newest three exact-pattern backups ($1 = file that must survive this
+# run) and drop exact-pattern .part leftovers older than a day. Never blocks.
+backup_retention() {
+  local protect="${1:-}" list line path kept=0 file base
+  list="$(backup_candidates | sort -r || :)"
+  if test -n "$list"; then
+    while IFS= read -r line; do
+      kept=$((kept + 1))
+      test "$kept" -gt 3 || continue
+      path="$dir/${line#* }"
+      test "$path" != "$protect" || continue
+      rm -f -- "$path" 2>/dev/null || :
+    done <<< "$list"
+  fi
+  find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz.part.*' -mtime +1 -print0 2>/dev/null |
+    while IFS= read -r -d '' file; do
+      base="${file##*/}"
+      [[ "$base" =~ ^predeploy-[0-9a-f]{40}-[0-9]{8}T[0-9]{6}Z\.sql\.gz\.part\.[0-9]+$ ]] || continue
+      rm -f -- "$file" 2>/dev/null || :
+    done || :
+}
+
+predeploy_backup() {
+  local mode="${1:-new}" dir="$app_root/predeploy-backups" stamp final part size digest prev_umask
+  local reuse_size='' reuse_digest='' reuse_path='' newest newest_size free_kib need_kib reason rcs=()
+  prev_umask="$(umask)"
+  umask 077
+  if test "$mode" = resume; then
+    if test -d "$dir" && ! test -L "$dir" && find_verified_backup ''; then
+      printf 'predeploy backup: size_mib=%s sha256=%s reused=yes\n' "$((reuse_size / 1048576))" "$reuse_digest"
+    else
+      printf 'predeploy backup: none (resume)\n'
+    fi
+    umask "$prev_umask"
+    return 0
+  fi
+  if test -L "$dir" || ! install -d -m 0700 "$dir" 2>/dev/null; then
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=dir\n'; return 1
+  fi
+  if find_verified_backup 1440; then
+    printf 'predeploy backup: size_mib=%s sha256=%s reused=yes\n' "$((reuse_size / 1048576))" "$reuse_digest"
+    backup_retention "$reuse_path"
+    umask "$prev_umask"
+    return 0
+  fi
+  # Free-space check (backup directory's file system): at least 1 GiB and three
+  # times the newest existing backup; otherwise no dump is attempted.
+  newest_size=0
+  newest="$(backup_candidates | sort -r | head -n 1 || :)"
+  if test -n "$newest"; then
+    newest_size="$(wc -c < "$dir/${newest#* }" 2>/dev/null | tr -d ' ')"
+    [[ "$newest_size" =~ ^[0-9]+$ ]] || newest_size=0
+  fi
+  need_kib=$(( (newest_size * 3 + 1023) / 1024 ))
+  test "$need_kib" -ge 1048576 || need_kib=1048576
+  free_kib="$(df -Pk "$dir" 2>/dev/null | awk 'NR==2 {print $4}' || :)"
+  if ! [[ "$free_kib" =~ ^[0-9]+$ ]] || test "$free_kib" -lt "$need_kib"; then
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=disk\n'; return 1
   fi
   stamp="$(date -u '+%Y%m%dT%H%M%SZ')"
   final="$dir/predeploy-${release_commit}-${stamp}.sql.gz"
   part="${final}.part.$$"
-  # timeout runs inside the postgres container (a hung dump must not hold the deploy lock).
-  if ! { compose exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod | gzip > "$part"; } 2>/dev/null; then
-    rm -f -- "$part"; umask "$prev_umask"; return 1
+  # Two time limits: `timeout 600` inside the postgres container, and an outer
+  # `timeout -k 10 660` so a hung docker client cannot hold the deploy lock.
+  reason=''
+  timeout -k 10 660 docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+    -f "$compose_file" -f "$override_file" \
+    exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod 2>/dev/null |
+    gzip 2>/dev/null > "$part" 2>/dev/null || { rcs=("${PIPESTATUS[@]}"); reason=dump; }
+  if test -n "$reason"; then
+    case "${rcs[0]:-0}" in
+      124|137) reason=timeout ;;
+      0) reason=gzip ;;
+    esac
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=%s\n' "$reason"; return 1
   fi
-  gzip -t "$part" 2>/dev/null || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
+  if ! gzip -t "$part" 2>/dev/null; then
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=gzip\n'; return 1
+  fi
   size="$(wc -c < "$part" 2>/dev/null | tr -d ' ')"
-  [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
-  mv -f -- "$part" "$final" 2>/dev/null || { rm -f -- "$part"; umask "$prev_umask"; return 1; }
-  digest="$(sha256sum "$final" | awk '{print $1}')"
-  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { rm -f -- "$final"; umask "$prev_umask"; return 1; }
-  printf 'predeploy backup: size_bytes=%s sha256=%s\n' "$size" "$digest"
-  # Retention: keep the newest three predeploy dumps and drop orphaned .part files
-  # older than a day; failures here never block.
-  for old in $(ls -1t "$dir"/predeploy-*.sql.gz 2>/dev/null | tail -n +4); do
-    rm -f -- "$old" || :
-  done
-  find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz.part.*' -mtime +1 -exec rm -f -- {} + 2>/dev/null || :
+  if ! { [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024; }; then
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=size\n'; return 1
+  fi
+  if ! mv -f -- "$part" "$final" 2>/dev/null; then
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=move\n'; return 1
+  fi
+  digest="$(sha256sum "$final" 2>/dev/null | awk '{print $1}')"
+  if ! [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+    rm -f -- "$final" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=digest\n'; return 1
+  fi
+  printf 'predeploy backup: size_mib=%s sha256=%s\n' "$((size / 1048576))" "$digest"
+  backup_retention "$final"
   umask "$prev_umask"
   return 0
 }
@@ -969,7 +1074,9 @@ remote_main() {
 
   if test "$resume_candidate" = 1; then
     verify_candidate_running || { fail_after_cutover "$EXIT_IMAGE"; exit "$?"; }
-    predeploy_backup reuse || { migration_result=backup-failed; fail_after_cutover "$EXIT_BACKUP"; exit "$?"; }
+    # Resume: the migration was already applied; no new dump, and a missing
+    # backup never fails or rolls back this release (always returns 0).
+    predeploy_backup resume
     migration_result=pending
     run_candidate_migration || { fail_after_cutover "$EXIT_MIGRATION"; exit "$?"; }
     migration_result=no-op

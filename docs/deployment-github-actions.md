@@ -21,8 +21,10 @@ assert that CI, DNS/TLS work, migrations, or deployment have completed.
   only: BRA-123 removed the `staging` environment choice because the script
   always targets `/opt/braavolabs`, so it could never be isolated.
 - Before the database migration the deploy takes a mandatory `pg_dump`
-  snapshot (size and checksum in the log); if it cannot be taken or verified the
-  deploy stops with exit 73 and the migration does not run.
+  snapshot (whole MiB and checksum in the log); if it cannot be taken or verified
+  the deploy stops with exit 73 and the migration does not run. A resume of an
+  already cut-over release takes no snapshot and is never failed or rolled back
+  because of one.
 - Check remaining Actions/storage allowance first. Stay free-first; no paid
   runner, host upgrade, new service, package visibility change, or account/secret
   change is implied by permission to prepare a release.
