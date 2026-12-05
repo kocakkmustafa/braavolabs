@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../api", () => ({ api: { listApprovals: vi.fn(), inboxRuns: vi.fn(), waitingCount: vi.fn() } }));
 
-import { badgeText, nextWaitingState, parseWaitingCount, startWaitingPoll, type WaitingState } from "./waiting-count";
+import { badgeText, nextWaitingState, parseWaitingCount, shouldPoll, startWaitingPoll, type WaitingState } from "./waiting-count";
 import { UnifiedBellView } from "../../components/NotificationBell";
 import { navItemsFor } from "../../components/Sidebar";
 import type { T } from "../../components/inbox/InboxParts";
@@ -108,6 +108,61 @@ describe("startWaitingPoll", () => {
     expect(states.length).toBe(before);
   });
 
+  // İkinci teyit (Yönetim): uç sunucuda bayrakla kapalı değil; istemci sıklığı sınırlar.
+  function visibility(initial: boolean) {
+    let visible = initial;
+    const listeners = new Set<() => void>();
+    return {
+      api: { isVisible: () => visible, subscribe: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; } },
+      set(v: boolean) { visible = v; listeners.forEach((cb) => cb()); },
+      listeners,
+    };
+  }
+
+  it("sekme gizliyken aralık tikleri istek ATMAZ; görünür olunca (son istekten ≥ minGap sonra) bir kez yeniler", async () => {
+    const fetchCounts = vi.fn().mockResolvedValue(ok);
+    const vis = visibility(true);
+    const poll = startWaitingPoll({ fetchCounts, onState: sink().onState, intervalMs: 30_000, minGapMs: 10_000, visibility: vis.api });
+    await flush();
+    expect(fetchCounts).toHaveBeenCalledTimes(1);
+    vis.set(false);
+    await vi.advanceTimersByTimeAsync(5 * 60_000); // 5 dk gizli: 10 tik, sıfır istek
+    expect(fetchCounts).toHaveBeenCalledTimes(1);
+    vis.set(true); // geri dönüş: son istek çok önce → hemen yenile
+    await flush();
+    expect(fetchCounts).toHaveBeenCalledTimes(2);
+    poll.stop();
+  });
+
+  it("görünür olma olayları sık gelse de en az minGap aralık korunur (odak fırtınası)", async () => {
+    const fetchCounts = vi.fn().mockResolvedValue(ok);
+    const vis = visibility(true);
+    const poll = startWaitingPoll({ fetchCounts, onState: sink().onState, intervalMs: 30_000, minGapMs: 10_000, visibility: vis.api });
+    await flush();
+    for (let i = 0; i < 20; i++) { vis.set(false); vis.set(true); await vi.advanceTimersByTimeAsync(100); } // ~2 sn içinde 20 geçiş
+    expect(fetchCounts).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(9_000); // toplam ~11 sn
+    vis.set(false); vis.set(true);
+    await flush();
+    expect(fetchCounts).toHaveBeenCalledTimes(2);
+    poll.stop();
+  });
+
+  it("durdurulunca görünürlük dinleyicisi bırakılır", async () => {
+    const vis = visibility(true);
+    const poll = startWaitingPoll({ fetchCounts: vi.fn().mockResolvedValue(ok), onState: sink().onState, intervalMs: 30_000, minGapMs: 10_000, visibility: vis.api });
+    await flush();
+    expect(vis.listeners.size).toBe(1);
+    poll.stop();
+    expect(vis.listeners.size).toBe(0);
+  });
+
+  it("sağlayıcı: bayrak KAPALI ya da oturum yok → yoklama kararı 'hayır' (hiç istek yok)", () => {
+    expect(shouldPoll(false, "token")).toBe(false);
+    expect(shouldPoll(true, null)).toBe(false);
+    expect(shouldPoll(true, "token")).toBe(true);
+  });
+
   it("refresh() elle yeniler (Try again)", async () => {
     const fetchCounts = vi.fn().mockResolvedValue(ok);
     const poll = startWaitingPoll({ fetchCounts, onState: sink().onState, intervalMs: 30_000 });
@@ -170,7 +225,15 @@ describe("kablolama (bayrak KAPALI = bu biletten önceki hâl)", () => {
   });
   it("zil: bayrak yoksa eski zil; sağlayıcı kapalıyken yoklama başlamaz", () => {
     expect(read("components/NotificationBell.tsx")).toContain("unified ? <UnifiedNotificationBell /> : <LegacyNotificationBell />");
-    expect(read("components/inbox/WaitingCountProvider.tsx")).toContain("if (!enabled || !token) return;");
+    const provider = read("components/inbox/WaitingCountProvider.tsx");
+    expect(provider).toContain("if (!shouldPoll(enabled, token)) return;");
+    expect(provider).toContain("visibility: documentVisibility()");
+    expect(provider).toMatch(/minGapMs: MIN_GAP_MS/);
+    // yoklama başlatan TEK yer sağlayıcıdır (zil, kenar çubuğu ve şerit sayıyı bağlamdan okur, kendi isteğini atmaz)
+    for (const file of ["components/NotificationBell.tsx", "components/Sidebar.tsx", "components/inbox/WaitingStrip.tsx"]) {
+      expect(read(file), file).not.toContain("api.waitingCount");
+      expect(read(file), file).not.toContain("startWaitingPoll");
+    }
   });
 });
 

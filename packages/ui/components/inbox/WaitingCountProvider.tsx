@@ -8,9 +8,11 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import { useAppStore } from "../../lib/store";
-import { startWaitingPoll, type WaitingState } from "../../lib/ux-inbox/waiting-count";
+import { documentVisibility, shouldPoll, startWaitingPoll, type WaitingState } from "../../lib/ux-inbox/waiting-count";
 
 const REFRESH_MS = 30_000;
+/** İstekler arası alt sınır (odak/görünürlük olayları dâhil). */
+const MIN_GAP_MS = 10_000;
 
 export interface WaitingContextValue { state: WaitingState; refresh: () => void }
 const WaitingContext = createContext<WaitingContextValue | null>(null);
@@ -30,12 +32,14 @@ export default function WaitingCountProvider({ enabled, children }: { enabled: b
   useEffect(() => {
     setState({ status: "loading" });
     setPoll(null);
-    if (!enabled || !token) return;
+    if (!shouldPoll(enabled, token)) return;
     const controller = new AbortController();
     const started = startWaitingPoll({
-      fetchCounts: () => api.waitingCount(token, controller.signal),
+      fetchCounts: () => api.waitingCount(token!, controller.signal),
       onState: setState,
       intervalMs: REFRESH_MS,
+      minGapMs: MIN_GAP_MS,
+      visibility: documentVisibility(),
     });
     setPoll({ refresh: started.refresh });
     return () => { started.stop(); controller.abort(); };

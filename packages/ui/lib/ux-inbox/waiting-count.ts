@@ -41,19 +41,51 @@ export function nextWaitingState(prev: WaitingState, outcome: WaitingOutcome): W
 
 export interface WaitingPoll { refresh(): void; stop(): void }
 
+/** Sekme görünürlüğü (tarayıcıda `document.visibilityState`); testte sahte verilir. */
+export interface Visibility { isVisible(): boolean; subscribe(onChange: () => void): () => void }
+
+/** Yoklama yalnız bayrak AÇIK ve oturum VARKEN başlar; bayrak KAPALIyken HİÇ istek atılmaz (uç sunucuda bayrakla kapalı değildir). */
+export function shouldPoll(enabled: boolean, token: string | null): boolean {
+  return enabled && Boolean(token);
+}
+
+/** Tarayıcı görünürlüğü; `document` yoksa (SSR) hep görünür sayılır. */
+export function documentVisibility(): Visibility {
+  return {
+    isVisible: () => typeof document === "undefined" || document.visibilityState !== "hidden",
+    subscribe: (onChange) => {
+      if (typeof document === "undefined") return () => {};
+      document.addEventListener("visibilitychange", onChange);
+      return () => document.removeEventListener("visibilitychange", onChange);
+    },
+  };
+}
+
 /**
- * Hemen yükler, her `intervalMs`'de yeniler. Eski yanıt yeni yanıtı ezmez (sıra numarası); `stop()` sonrası gelen yanıt yok sayılır.
+ * Hemen yükler, her `intervalMs`'de yeniler. Sıklık sınırı (uç sunucuda kapatılamaz, istemci kısar):
+ *  - sekme GİZLİyken aralık tikleri istek atmaz; görünür olunca, son istekten en az `minGapMs` geçtiyse bir kez yeniler;
+ *  - görünürlük olayları (odak fırtınası) `minGapMs`'den sık istek üretmez;
+ *  - elle `refresh()` (Try again) sınırsız çalışır (kullanıcı eylemi).
+ * Eski yanıt yeni yanıtı ezmez (sıra numarası); `stop()` sonrası gelen yanıt yok sayılır.
  * Durum `onState(prev => next)` ile verilir (React `setState` ile doğrudan uyumlu).
  */
 export function startWaitingPoll(deps: {
   fetchCounts: () => Promise<unknown>;
   onState: (update: (prev: WaitingState) => WaitingState) => void;
   intervalMs: number;
+  minGapMs?: number;
+  visibility?: Visibility;
+  now?: () => number;
 }): WaitingPoll {
+  const minGapMs = deps.minGapMs ?? 0;
+  const visibility = deps.visibility;
+  const now = deps.now ?? Date.now;
   let seq = 0;
   let stopped = false;
-  const refresh = () => {
+  let lastAt = Number.NEGATIVE_INFINITY;
+  const request = () => {
     if (stopped) return;
+    lastAt = now();
     const mine = ++seq;
     deps.fetchCounts().then(
       (raw) => {
@@ -67,7 +99,13 @@ export function startWaitingPoll(deps: {
       },
     );
   };
-  refresh();
-  const timer = setInterval(refresh, deps.intervalMs);
-  return { refresh, stop: () => { stopped = true; seq++; clearInterval(timer); } };
+  const guarded = () => {
+    if (visibility && !visibility.isVisible()) return;
+    if (now() - lastAt < minGapMs) return;
+    request();
+  };
+  request();
+  const timer = setInterval(guarded, deps.intervalMs);
+  const unsubscribe = visibility ? visibility.subscribe(guarded) : () => {};
+  return { refresh: request, stop: () => { stopped = true; seq++; clearInterval(timer); unsubscribe(); } };
 }
