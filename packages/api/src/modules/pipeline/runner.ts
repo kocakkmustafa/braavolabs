@@ -143,6 +143,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
 
   // BRA-P0-02c-4 crash recovery (flag on only): BullMQ re-delivered this job
   // (retry/stall) while the run is RUNNING/RESUMING → consume one retry or fail.
+  // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
+  // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
+  const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
   const redelivered =
     (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
   if (redelivered) {
@@ -170,7 +173,10 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       runFailedCounter.add(1, { runId });
       return;
     }
-    if (rec.action === "resumed") logger.info({ runId, retryCount: rec.retryCount }, "Crash recovery: resuming from persisted steps");
+    if (rec.action === "resumed") {
+      stepDelivery.recoveryGeneration = rec.retryCount;
+      logger.info({ runId, retryCount: rec.retryCount }, "Crash recovery: resuming from persisted steps");
+    }
   }
 
   // Update status to RUNNING (RESUMING→RUNNING is advanced here too, ADR-0001 (e))
@@ -418,13 +424,15 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         `Executing ${stepsAtOrder.length} parallel steps at order ${orderIndex}`,
       );
 
+      // which steps of the group are restored from the snapshot taken at this job's start (they ran nowhere in this job)
+      const fromSnapshot = stepsAtOrder.map((_s, idx) => priorByIndex.has(globalStepIndex + idx));
       const parallelResults = await Promise.allSettled(
         stepsAtOrder.map((stepDef, idx) => {
           const prior = priorByIndex.get(globalStepIndex + idx);
           // Resume: a step already COMPLETED before the pause is restored, not re-run.
           return prior
             ? Promise.resolve(restoredResult(stepDef, prior))
-            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory);
+            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, stepDelivery);
         }),
       );
 
@@ -434,6 +442,14 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       const parallelOutputs: unknown[] = [];
       let stepFailed = false;
       let interrupted = false;
+      // teyit #391 r2 Y-r2-1: a sibling that another worker COMPLETED while this one waited (`lateCompleted`). If this job itself
+      // ran, resumed or failed a step of the group it is the one that carries the run on (the finisher exits on its own parked
+      // sibling): the finished sibling is restored. If it did nothing itself, the finisher carries the run: stand down.
+      const lateCount = parallelResults.filter((pr) => pr.status === "fulfilled" && pr.value.lateCompleted).length;
+      const didWork = parallelResults.some(
+        (pr, j) => pr.status === "rejected" || (!fromSnapshot[j] && !pr.value.lateCompleted && pr.value.status !== "INTERRUPTED"),
+      );
+      const standDownLate = lateCount > 0 && !didWork;
 
       for (let j = 0; j < parallelResults.length; j++) {
         const pr = parallelResults[j];
@@ -454,6 +470,20 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         }
 
         const result = pr.value;
+
+        if (result.lateCompleted) {
+          // finished by another worker: its cost and tool calls are counted there (the cost seed of this job predates it, so it
+          // is added here only when this job carries the run on); the run_step.complete record was written by the finisher
+          if (standDownLate) {
+            interrupted = true;
+            continue;
+          }
+          totalCost += result.costUsd;
+          parallelOutputs.push(result.output);
+          if (result.memoryKey) sharedMemory.set(result.memoryKey, result.output);
+          continue;
+        }
+
         totalCost += result.costUsd;
 
         // E3/T2 (§2.3a-2): a turn-boundary interrupt is neither a completion
@@ -513,7 +543,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         await publishRunEvent(runId, {
           type: "RUN_STATUS",
           status: current?.status ?? "PAUSED",
-          reason: "interrupted at a turn boundary (pause/handoff)",
+          reason: standDownLate && !parallelResults.some((pr) => pr.status === "fulfilled" && pr.value.status === "INTERRUPTED")
+            ? "another worker finished the step and carries the run"
+            : "interrupted at a turn boundary (pause/handoff)",
         });
         return;
       }
@@ -539,8 +571,16 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       const priorSeq = priorByIndex.get(globalStepIndex);
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
-        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory);
+        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, stepDelivery);
       globalStepIndex += 1;
+
+      // BRA-227 PR-2b-2 O1 (sequential group): the step was completed by ANOTHER worker while this one waited for its park. That
+      // worker carries the run on (one run = one live job); this one did nothing and exits without finalizing. (A parallel group
+      // decides this per group above: there the finisher can be the one that exits.)
+      if (result.lateCompleted) {
+        logger.info({ runId, step: stepDef.name }, "Step was completed by another worker while this one waited — standing down (that worker carries the run)");
+        return;
+      }
       totalCost += result.costUsd;
 
       await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
