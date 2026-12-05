@@ -145,6 +145,43 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect(await db.toolCall.count({ where: { runStepId: done.stepId } })).toBe(1);
   });
 
+  it("BRA-291 x PR-1: a RESUMED leg whose only calls the executor already recorded still reports the WHOLE step's calls (paused leg + this leg), never only its own", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const { registerTool } = await import("../../modules/agent/registry");
+    const { executeTool } = await import("../../modules/agent/tool-executor");
+    registerTool({
+      name: "resume_log_probe", description: "probe (test)", inputSchema: { type: "object", properties: {} },
+      meta: { riskLevel: "low" as const }, handler: async () => ({ ok: true }),
+    } as never);
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    const turns = [{
+      content: "one", inputTokens: 1, outputTokens: 1, costUsd: 0.4, stopReason: "tool_calls",
+      toolCalls: [{ id: "c1", name: "paid_x", input: { q: "a" }, output: null, durationMs: 1, error: `Action paused — waiting for spend approval (approval id ${ap.id})` }],
+    }];
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES, 0.4) as never } });
+      throw new ApprovalPauseInterrupt(runId, [ap.id], 0.4, turns);
+    });
+    await step(runId);
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    // the resumed leg runs ONE governed call through the REAL executeTool: that row is written by the executor and carries its id
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      const res = await executeTool("resume_log_probe", {}, p.govContext as never);
+      return {
+        finalContent: "done",
+        turns: [{ content: "calling", inputTokens: 1, outputTokens: 1, costUsd: 0.1, stopReason: "tool_calls", toolCalls: [{ id: "c2", name: "resume_log_probe", input: {}, output: res.output, durationMs: res.durationMs, ...(res.toolCallId ? { toolCallId: res.toolCallId } : {}) }] }],
+        totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 1,
+      };
+    });
+    const done = await step(runId);
+    expect(done.status).toBe("COMPLETED");
+    const rows = await db.toolCall.findMany({ where: { runStepId: done.stepId } });
+    expect(rows.map((r) => r.toolName).sort()).toEqual(["paid_x", "resume_log_probe"]); // exactly one row per call
+    expect(done.toolCallIds).toHaveLength(2); // the step's usage counts both: the paused leg's call AND this leg's
+    expect(new Set(done.toolCallIds)).toEqual(new Set(rows.map((r) => r.id)));
+  });
+
   it("resume after APPROVED: SAME row (no second row), loop seeded from the checkpoint + a guidance note that says APPROVED, completes with cost = paused leg + new leg", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");
@@ -204,7 +241,9 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
 
   // O1 (md.18 (3); #374 r2-O1): in a parallel group the decision can arrive while the ORIGINAL worker is still running the sibling
   // step. The resuming worker waits for it; when the sibling COMPLETES meanwhile it drops out of the candidate list, and the
-  // resuming worker used to start it AGAIN (a second execution of a finished step). It now restores the finished row.
+  // resuming worker used to start it AGAIN (a second execution of a finished step). It now reports the finished row as
+  // `lateCompleted` (nothing ran, its own output and cost); the RUNNER decides who carries the run (teyit #391 r2 Y-r2-1 — see
+  // parallel-group-resume.db.test.ts for the runner-level proof, in both directions).
   describe("O1: the sibling step finishes while the resuming worker waits", () => {
     const stepIdx1 = async (runId: string) => {
       const { runWithTenant } = await import("../../lib/tenant-context");
@@ -215,7 +254,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       return db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 1, name: "sibling", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } });
     };
 
-    it("a sibling that COMPLETED while this worker waited: this worker STANDS DOWN — no second execution, no new row, no cost, the finished row untouched (the worker that finished it carries the run)", async () => {
+    it("a sibling that COMPLETED while this worker waited: NOT run again — no new row; reported lateCompleted with the finished row's own output, memory key and cost (the runner restores it or stands down)", async () => {
       process.env.EXACT_ACTION_APPROVAL = "true";
       PARK_WAIT.maxMs = 2000;
       const runId = await seedRun(db, seed, "RUNNING");
@@ -225,8 +264,13 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       await db.runStep.update({ where: { id: sibling.id, ...tenantRun(runId) }, data: { status: "COMPLETED", completedAt: new Date(), output: { content: "sibling done" } as never, costUsd: 0.3 } });
       const r = await resuming;
       expect(loopMock).not.toHaveBeenCalled();
-      expect(r.status).toBe("INTERRUPTED"); // the runner exits without finalizing: the other worker continues the run
-      expect(r.costUsd).toBe(0); // the finished step's cost is counted by the worker that finished it, not a second time here
+      expect(r.status).toBe("COMPLETED");
+      expect(r.lateCompleted).toBe(true); // nothing ran here: the runner stands down or restores it, by what the rest of the group did
+      expect(r.stepId).toBe(sibling.id);
+      expect(r.output).toEqual({ content: "sibling done" });
+      expect(r.memoryKey).toBe("mk");
+      expect(r.costUsd).toBeCloseTo(0.3, 9); // the row's own cost; the runner adds it only when this job carries the run on
+      expect(r.toolCallIds).toEqual([]);
       expect(await db.runStep.count({ where: { ...tenantRun(runId), stepIndex: 1 } })).toBe(1);
       const row = await db.runStep.findUniqueOrThrow({ where: { id: sibling.id, ...tenantRun(runId) } });
       expect(row.status).toBe("COMPLETED");
@@ -251,6 +295,49 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       loopMock.mockResolvedValue({ finalContent: "x", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
       const r = await stepIdx1(runId);
       expect(r.status).toBe("COMPLETED");
+      expect(loopMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // teyit #391 r2 Y-r2-2: a parked row whose approval is still PENDING must not be claimed (the model would be told "not decided
+  // yet" and could finish the step without the action; the later approval then restores that step as COMPLETED).
+  describe("Y-r2-2: a parked row with an undecided approval is not claimed", () => {
+    it("the approval is still PENDING: the resuming worker stands down (the loop is not called, the row stays PENDING and marked); once it is APPROVED the same row is claimed and resumed", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      const runId = await seedRun(db, seed, "RUNNING");
+      const ap = await mkApproval(runId, "PENDING");
+      await pauseFirstLeg(runId, ap.id, 0.4);
+      loopMock.mockReset();
+      const early = await step(runId); // e.g. a job started by ANOTHER approval of the same run while this one is undecided
+      expect(early.status).toBe("INTERRUPTED");
+      expect(loopMock).not.toHaveBeenCalled();
+      const [parked] = await stepRows(runId);
+      expect(parked.status).toBe("PENDING");
+      expect(parked.output).toMatchObject({ approvalPause: { approvalIds: [ap.id] } });
+      await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      loopMock.mockResolvedValue({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+      const late = await step(runId);
+      expect(late.status).toBe("COMPLETED");
+      expect(loopMock).toHaveBeenCalledTimes(1);
+      expect(await stepRows(runId)).toHaveLength(1); // the SAME row
+    });
+
+    it("two approvals on the row, one decided and one still PENDING: not claimed until BOTH are decided", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      const runId = await seedRun(db, seed, "RUNNING");
+      const a = await mkApproval(runId, "APPROVED");
+      const b = await mkApproval(runId, "PENDING");
+      loopMock.mockImplementationOnce(async (p: LoopParams) => {
+        await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES, 0.4) as never } });
+        throw new ApprovalPauseInterrupt(runId, [a.id, b.id], 0.4);
+      });
+      await step(runId);
+      loopMock.mockReset();
+      expect((await step(runId)).status).toBe("INTERRUPTED");
+      expect(loopMock).not.toHaveBeenCalled();
+      await db.approval.update({ where: { id: b.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      loopMock.mockResolvedValue({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+      expect((await step(runId)).status).toBe("COMPLETED");
       expect(loopMock).toHaveBeenCalledTimes(1);
     });
   });
@@ -345,6 +432,19 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       void ap;
     });
 
+    it("teyit #391 r2 O-yeni-1: a recovered delivery of ANOTHER job never takes over a live claim, even of an older generation — only a redelivery of the claimant's own job does", async () => {
+      const { runId, ap } = await pausedThenClaimedByDeadWorker();
+      await killAfterClaim(runId, ap, "job-2#0", 0); // job 2's live claim (generation 0)
+      loopMock.mockReset();
+      loopMock.mockResolvedValue({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+      const other = await stepAs(runId, "job-1#1", 1); // job 1 was redelivered and recovered (generation 1): job 2 is not its worker
+      expect(other.status).toBe("INTERRUPTED");
+      expect(loopMock).not.toHaveBeenCalled();
+      const own = await stepAs(runId, "job-2#1", 1); // job 2's OWN redelivery takes over its earlier attempt's claim
+      expect(own.status).toBe("COMPLETED");
+      expect(loopMock).toHaveBeenCalledTimes(1);
+    });
+
     it("a delivery never takes over a claim of its OWN (or a later) generation: that worker is live", async () => {
       const { runId, ap } = await pausedThenClaimedByDeadWorker();
       await killAfterClaim(runId, ap, "job-1#1", 1);
@@ -373,10 +473,12 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect(rows[0].status).toBe("COMPLETED");
   });
 
-  it("guidance says what is still undecided: PENDING -> do not call yet; REJECTED -> do not retry", async () => {
+  // teyit #391 r2 Y-r2-2: a row with a still-PENDING approval is no longer claimed, so the PENDING wording of the guidance is
+  // unreachable from the claim (its text is covered by the pure approval-resume tests); the decided kinds are what the model sees.
+  it("guidance says what was decided: APPROVED -> run by the platform; REJECTED -> do not retry", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");
-    const a1 = await mkApproval(runId, "PENDING");
+    const a1 = await mkApproval(runId, "APPROVED");
     const a2 = await mkApproval(runId, "REJECTED");
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
       await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES) as never } });
@@ -386,7 +488,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     loopMock.mockResolvedValueOnce({ finalContent: "x", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 });
     await step(runId);
     const text = (loopMock.mock.calls[1][0] as LoopParams).resumeMessages![3].content!;
-    expect(text).toMatch(new RegExp(`${a1.id}[^\\n]*PENDING[^\\n]*(do not|not yet)`, "i"));
+    expect(text).toContain(a1.id);
     expect(text).toMatch(new RegExp(`${a2.id}[^\\n]*REJECTED[^\\n]*(do not|never)`, "i"));
   });
 

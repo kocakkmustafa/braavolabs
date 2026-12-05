@@ -380,7 +380,13 @@ test("public message pruning retains every namespace used by about and changelog
     assert.ok(messages.static?.about, `${locale}: static.about missing`);
     assert.ok(messages.static?.changelog, `${locale}: static.changelog missing`);
     assert.equal(messages.app?.billing?.planCreatorName, "Individual", `${locale}: billing Individual drift`);
-    assert.equal(messages.app?.billing?.planProName, "Team", `${locale}: billing Team drift`);
+    // BRA-288: the Team plan name key was dead (nothing referenced it) and said "Team" in every locale; it is gone.
+    assert.equal(messages.app?.billing?.planProName, undefined, `${locale}: dead billing.planProName is back`);
+    // BRA-288: old Individual-plan card copy in the bare `runtime` namespace shipped in the /pricing payload without being shown
+    // ("5 workspaces", "Single account", "Tenant BYOK or local providers", "/month" ...). None of it may return.
+    for (const id of ["m8502572a269d", "m4d03ba19634f", "m739f35478664", "m5e369d5a7fd5", "m8779b63b388b", "m7ab3157462b0", "m26f640894104", "m9d5e808eecb2", "mdd0763b9fc75", "ma865952c238b"]) {
+      assert.equal(messages.runtime?.[id], undefined, `${locale}: dead Individual-plan runtime.${id} is back`);
+    }
     // BRA-006: the retired 5-tier "pricing" namespace and the Team/preview plan copy are gone;
     // the single subscribe-in-the-app box copy exists in every locale and carries the price slot.
     assert.equal(messages.pricing, undefined, `${locale}: retired pricing namespace remains`);
@@ -758,7 +764,7 @@ test("UI build keeps the Sentry upload token ephemeral", () => {
 
 test("deploy workflow delegates one fail-closed release invocation", () => {
   const workflow = read(".github/workflows/deploy.yml");
-  assert.match(workflow, /actions\/download-artifact@v4/);
+  assert.match(workflow, /actions\/download-artifact@(?:v4|[0-9a-f]{40} # v4)/);
   assert.match(workflow, /scripts\/deploy-platform\.sh/);
   // One release invocation; BRA-096 adds one read-only --resolve-previous call before it.
   assert.equal((workflow.match(/scripts\/deploy-platform\.sh(?! --resolve-previous)/g) ?? []).length, 1);

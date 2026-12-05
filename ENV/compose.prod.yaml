@@ -161,6 +161,10 @@ services:
       APPLE_KEY_ID: ${APPLE_KEY_ID:-}
       APPLE_PRIVATE_KEY: ${APPLE_PRIVATE_KEY:-}
       APPLE_BUNDLE_ID: ${APPLE_BUNDLE_ID:-com.braavolabs.mobile}
+      # BRA-300: environments the Apple server-notification endpoint accepts (comma separated; Production,
+      # Sandbox, Xcode, LocalTesting). Production by default: a Sandbox/TestFlight notification is refused (200,
+      # recorded). It does NOT limit the in-app /verify path. A typo stops the API at boot.
+      APPLE_ASN_ACCEPTED_ENVIRONMENTS: ${APPLE_ASN_ACCEPTED_ENVIRONMENTS:-Production}
       APPLE_SHARED_SECRET: ${APPLE_SHARED_SECRET:-}
       GOOGLE_PLAY_PACKAGE_NAME: ${GOOGLE_PLAY_PACKAGE_NAME:-com.braavolabs.mobile}
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:-}
@@ -174,6 +178,13 @@ services:
       # readback are accepted; the host .env can then enable it explicitly.
       IAP_DELIVERY_RELIABILITY_ENABLED: ${IAP_DELIVERY_RELIABILITY_ENABLED:-false}
       IAP_DELIVERY_MAX_ATTEMPTS: ${IAP_DELIVERY_MAX_ATTEMPTS:-5}
+      # BRA-297a Apple re-verification sweeper: off by default, and while on it stays
+      # in dry-run (counts only) until DRY_RUN is explicitly set to false.
+      IAP_REVERIFY_ENABLED: ${IAP_REVERIFY_ENABLED:-false}
+      IAP_REVERIFY_DRY_RUN: ${IAP_REVERIFY_DRY_RUN:-true}
+      IAP_REVERIFY_SHADOW: ${IAP_REVERIFY_SHADOW:-false}
+      IAP_REVERIFY_BATCH: ${IAP_REVERIFY_BATCH:-50}
+      IAP_REVERIFY_INTERVAL_MIN: ${IAP_REVERIFY_INTERVAL_MIN:-60}
       # Google purchase lineage evidence (linkedPurchaseToken ownership and
       # stale checks). Stays off until migration 20261003000000_google_verified_lineage
       # is applied to the production database and the Google readback is
