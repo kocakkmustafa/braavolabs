@@ -21,10 +21,13 @@ const envMock = vi.hoisted(() => ({
   GITHUB_MOBILE_CLIENT_ID: "test-github-mobile",
   GITHUB_MOBILE_CLIENT_SECRET: "synthetic-github-mobile-secret",
 }));
+const mfaFlag = vi.hoisted(() => ({ on: false }));
 const db = vi.hoisted(() => ({
   user: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
   tenant: { create: vi.fn() },
   activityLog: { create: vi.fn() },
+  // BRA-118: provider sign-in asks whether TOTP is enabled (default: not enabled)
+  userMfa: { findUnique: async () => (mfaFlag.on ? { enabledAt: new Date() } : null) },
   pushSession: { deleteMany: vi.fn() },
   device: { deleteMany: vi.fn() },
 }));
@@ -385,6 +388,38 @@ describe.each([
     await expect(signIn()).rejects.toMatchObject({ statusCode: 401 });
     expect(db.user.create).not.toHaveBeenCalled();
     expect(redisMock.set).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  { surface: "Google web", signIn: () => googleCallback("synthetic-code"),
+    profile: () => googleProfile({ sub: "google-own", email: "owner@gmail.com", email_verified: true }), field: "googleId", subject: "google-own" },
+  { surface: "Google mobile", signIn: () => googleMobileSignIn("header.google-payload.signature", mobileNonce),
+    profile: () => googleProfile({ sub: "google-own", email: "owner@gmail.com", email_verified: true }), field: "googleId", subject: "google-own" },
+  { surface: "Apple web", signIn: () => appleWebCallback("synthetic-apple-token", null),
+    profile: () => appleProfile({ sub: "apple-own", email: "owner@gmail.com", email_verified: true }), field: "appleId", subject: "apple-own" },
+  { surface: "Apple mobile", signIn: () => appleMobileSignIn("header.apple-payload.signature", null, mobileNonce),
+    profile: () => appleProfile({ sub: "apple-own", email: "owner@gmail.com", email_verified: true }), field: "appleId", subject: "apple-own" },
+  { surface: "GitHub web", signIn: () => githubCallback("synthetic-github-code"),
+    profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }], 503), field: "githubId", subject: "101" },
+  { surface: "GitHub mobile", signIn: () => githubMobileSignIn("synthetic-github-code", "braavolabs://oauth/github/callback"),
+    profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }], 503), field: "githubId", subject: "101" },
+])("BRA-118: $surface sign-in cannot bypass an enabled second factor", ({ signIn, profile, field, subject }) => {
+  afterEach(() => { mfaFlag.on = false; });
+
+  it("is refused with 403 MFA_REQUIRED and issues no refresh session", async () => {
+    (users[0] as any)[field] = subject;
+    profile();
+    mfaFlag.on = true;
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 403, code: "MFA_REQUIRED" });
+    expect(redisMock.set).not.toHaveBeenCalled(); // no refresh allowlist entry, so no usable session
+  });
+
+  it("control: the very same sign-in works when MFA is not enabled", async () => {
+    (users[0] as any)[field] = subject;
+    profile();
+    mfaFlag.on = false;
+    expect((await signIn()).user.id).toBe("user-a");
   });
 });
 

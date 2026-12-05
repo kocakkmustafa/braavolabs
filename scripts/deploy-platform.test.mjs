@@ -1502,6 +1502,19 @@ for (const [name, sql, status] of migrationCases) test(`migration policy ${name}
   if (status === 68) assert.doesNotMatch(result.calls, /migrate deploy|up -d --no-deps/);
 }));
 
+test("migration policy admits the real BRA-118 user_mfa migration (hand-written in the gate's accepted shape)", () => withHarness((h) => {
+  const sql = readFileSync(join(ROOT, "packages/db/prisma/migrations/20261202010000_user_mfa/migration.sql"), "utf8");
+  const result = runRemote(h, { MIGRATION_SQL: sql });
+  assert.equal(result.status, 0, result.stderr);
+}));
+
+test("migration policy refuses the Prisma-generated shape of the same tables (quoted names, ALTER ... ADD CONSTRAINT)", () => withHarness((h) => {
+  const generated = 'CREATE TABLE "user_mfa" ("user_id" TEXT NOT NULL, CONSTRAINT "user_mfa_pkey" PRIMARY KEY ("user_id"));\n'
+    + 'ALTER TABLE "user_mfa" ADD CONSTRAINT "user_mfa_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id");';
+  const result = runRemote(h, { MIGRATION_SQL: generated });
+  assert.equal(result.status, 68);
+}));
+
 const COREPACK_ARCHIVE_SHA256 = "d389715b4d2966e8c84103387f83d2ea698d797bf678f56b6895f179be7db6a5";
 const COREPACK_EMBEDDED_SHA512 = "b2dc20e2fc72b3e18848459b37359a32064663e5627a51e4c74b2c29dd8e8e0491483c3abb40789cfd578bf362fb6ba8261b05f0387d76792ed6e23ea3b1b6a0";
 const COREPACK_ORIGIN = "https://registry.npmjs.org/pnpm/-/pnpm-9.15.4.tgz";
