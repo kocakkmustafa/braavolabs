@@ -42,10 +42,12 @@ const lineRe = () => {
   const flags = names.filter((n) => !SECRET_SHAPED.includes(n));
   return [new RegExp(`^(${flags.join("|")})=(true|false|other|unset)$`), new RegExp(`^(${secrets.join("|")})=(set|empty|unset)$`)];
 };
+// BRA-310: one extra line, a boolean computed on the server (never the value).
+const BUNDLE_LINE = /^apple_bundle_id_matches_expected=(true|false|unavailable)$/;
 const assertShape = (out) => {
   const lines = out.split("\n").filter(Boolean);
-  assert.equal(lines.length, allowlist().length);
-  const res = lineRe();
+  assert.equal(lines.length, allowlist().length + 1);
+  const res = [...lineRe(), BUNDLE_LINE];
   for (const l of lines) assert.ok(res.some((re) => re.test(l)), `unsafe output line: ${l}`);
 };
 
@@ -129,6 +131,76 @@ test("env-inventory prints the five Apple store credentials (BRA-285) only as se
   assert.equal(short, long);
 });
 
+// BRA-310: apple_bundle_id_matches_expected is computed on the server; only true|false|unavailable leaves.
+test("env-inventory prints apple_bundle_id_matches_expected as true|false|unavailable and never a value", () => {
+  const expected = envAwk().match(/expected = "([^"]+)"/)[1];
+  assert.equal(expected, "com.braavolabs.mobile", "the public bundle id of the app");
+  const bundle = (input) => run(input).split("\n").find((l) => l.startsWith("apple_bundle_id_matches_expected="));
+  assert.equal(bundle(`APPLE_BUNDLE_ID=${expected}\nOFFLINE_MODE=true\n`), "apple_bundle_id_matches_expected=true");
+  for (const wrong of [`${expected} `, ` ${expected}`, `${expected}\t`, expected.toUpperCase(), "com.braavolabs.mobil", "com.example.other", "", "true"]) {
+    assert.equal(bundle(`APPLE_BUNDLE_ID=${wrong}\nOFFLINE_MODE=true\n`), "apple_bundle_id_matches_expected=false", JSON.stringify(wrong));
+  }
+  assert.equal(bundle("OFFLINE_MODE=true\n"), "apple_bundle_id_matches_expected=unavailable");
+  assert.equal(bundle("APPLE_BUNDLE_ID_2=x\napple_bundle_id=com.braavolabs.mobile\n"), "apple_bundle_id_matches_expected=unavailable");
+  // a wrong value is never echoed, in any form
+  const out = run("APPLE_BUNDLE_ID=com.attacker.secretish.app\nOFFLINE_MODE=true\n");
+  assertShape(out);
+  assert.match(out, /^APPLE_BUNDLE_ID=set$/m);
+  for (const bad of ["attacker", "secretish"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+  // the output does not depend on the length of a wrong value
+  assert.equal(run("APPLE_BUNDLE_ID=a\n"), run("APPLE_BUNDLE_ID=" + "b".repeat(300) + "\n"));
+});
+
+// BRA-310: which of six fixed names are written in the host .env file: var|yok only, never a value.
+const HOST_NAMES = ["APPLE_BUNDLE_ID", "APPLE_ASN_ACCEPTED_ENVIRONMENTS", "IAP_DELIVERY_RELIABILITY_ENABLED", "IAP_REVERIFY_ENABLED", "IAP_REVERIFY_DRY_RUN", "EXACT_ACTION_APPROVAL"];
+function hostEnvBlock() {
+  const m = workflow.match(/( {10}host_env=\/opt\/braavolabs\/app\/\.env\n[\s\S]*?\n {10}fi\n)/);
+  assert.ok(m, "host .env block present in env-inventory mode");
+  return m[1];
+}
+function runHost(content) {
+  const dir = mkdtempSync(join(tmpdir(), "host-env-"));
+  try {
+    const file = join(dir, "dot-env");
+    if (content !== null) writeFileSync(file, content);
+    const script = hostEnvBlock().replace("/opt/braavolabs/app/.env", file);
+    const r = spawnSync("bash", ["-c", "set +x; set -u\n" + script], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const hostShape = (out) => {
+  const lines = out.split("\n").filter(Boolean);
+  assert.equal(lines.length, HOST_NAMES.length, out);
+  lines.forEach((l, i) => assert.equal(l.replace(/=(var|yok)$/, "=X"), `host_env:${HOST_NAMES[i]}=X`, `unsafe line: ${l}`));
+};
+
+test("host .env presence check: the six fixed names, var|yok only", () => {
+  assert.deepEqual(hostEnvBlock().match(/split\("([^"]+)"/)[1].split(" "), HOST_NAMES, "the list is fixed in the script");
+  const out = runHost([
+    "APPLE_BUNDLE_ID=com.attacker.secretish.app", "export IAP_REVERIFY_ENABLED=true", "  EXACT_ACTION_APPROVAL=\"yes\"\r",
+    "# IAP_REVERIFY_DRY_RUN=true", "APPLE_ASN_ACCEPTED_ENVIRONMENTS_2=x", "XIAP_DELIVERY_RELIABILITY_ENABLED=x", "iap_reverify_dry_run=x",
+    "IAP_DELIVERY_RELIABILITY_ENABLED", "JWT_SECRET=do-not-leak-this", "",
+  ].join("\n"));
+  hostShape(out);
+  assert.match(out, /^host_env:APPLE_BUNDLE_ID=var$/m);
+  assert.match(out, /^host_env:IAP_REVERIFY_ENABLED=var$/m);
+  assert.match(out, /^host_env:EXACT_ACTION_APPROVAL=var$/m);
+  assert.match(out, /^host_env:APPLE_ASN_ACCEPTED_ENVIRONMENTS=yok$/m); // only a look-alike name
+  assert.match(out, /^host_env:IAP_REVERIFY_DRY_RUN=yok$/m); // commented out
+  assert.match(out, /^host_env:IAP_DELIVERY_RELIABILITY_ENABLED=yok$/m); // a name with no "=" is not a setting
+  for (const bad of ["attacker", "secretish", "do-not-leak", "true", "yes", "JWT_SECRET"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+test("host .env presence check: no value, length or character reaches the output; unreadable file is said so", () => {
+  assert.equal(runHost("APPLE_BUNDLE_ID=a\n"), runHost("APPLE_BUNDLE_ID=" + "b".repeat(500) + "\n"));
+  assert.equal(runHost("APPLE_BUNDLE_ID=\n"), runHost("APPLE_BUNDLE_ID=-----BEGIN PRIVATE KEY-----\n"));
+  hostShape(runHost(""));
+  assert.equal(runHost(null), "host_env: unreadable\n");
+});
+
 test("env-inventory hostile input never changes the output shape or leaks", () => {
   const hostile = [
     "-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "abcDEF123==", "-----END PRIVATE KEY-----",
@@ -160,7 +232,7 @@ test("env-inventory refuses an ambiguous container match and writes no container
   assert.match(m[0], /docker ps[^\n]*2>\/dev\/null/);
   // The only echo lines allowed in this mode are the fixed sentinels.
   const echoes = (m[0].match(/echo "[^"]*"/g) ?? []).sort();
-  assert.deepEqual(echoes, ['echo "api container: ambiguous"', 'echo "api container: not found"']);
+  assert.deepEqual(echoes, ['echo "api container: ambiguous"', 'echo "api container: not found"', 'echo "host_env: unreadable"']);
 });
 
 test("workflow header describes the real behaviour (memory prints container names; env prints raw states)", () => {

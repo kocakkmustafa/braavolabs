@@ -16,6 +16,13 @@ name: Ops Read-Only Server Probe
 #                 APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_SHARED_SECRET also print ONLY
 #                 set | empty | unset. Never the value, its length, a digest or a first/last
 #                 character; a value that reads "true" or "false" is still just "set".)
+#                 (BRA-310: also apple_bundle_id_matches_expected = true | false |
+#                 unavailable, compared on the server with the public bundle id of the app;
+#                 and, for six fixed names APPLE_BUNDLE_ID, APPLE_ASN_ACCEPTED_ENVIRONMENTS,
+#                 IAP_DELIVERY_RELIABILITY_ENABLED, IAP_REVERIFY_ENABLED, IAP_REVERIFY_DRY_RUN,
+#                 EXACT_ACTION_APPROVAL, whether the HOST .env file (the one compose reads)
+#                 contains the name: "host_env:NAME=var|yok", or "host_env: unreadable".
+#                 No value of that file is printed, measured or compared.)
 #                 No container name, DB user, host, other variable name or value
 #                 ever reaches the log. docker stderr is discarded. If more than
 #                 one container matches the API name it prints
@@ -262,12 +269,35 @@ jobs:
             # else leaves the server; docker stderr is discarded.
             ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_ENV' | tee "$probe_out"
           set +x; set -u
+          # BRA-310: which of six fixed names are WRITTEN in the host .env file (the file compose reads). Only
+          # var|yok per name; no value is captured into a variable, printed, measured or compared. If the file
+          # cannot be read by this user the line says so and nothing else.
+          host_env=/opt/braavolabs/app/.env
+          if test -r "$host_env"; then
+            awk 'BEGIN {
+                n = split("APPLE_BUNDLE_ID APPLE_ASN_ACCEPTED_ENVIRONMENTS IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_ENABLED IAP_REVERIFY_DRY_RUN EXACT_ACTION_APPROVAL", order, " ")
+                for (i = 1; i <= n; i++) want[order[i]] = 1
+              }
+              {
+                sub(/\r$/, "")
+                sub(/^[ \t]*(export[ \t]+)?/, "")
+                eq = index($0, "=")
+                if (eq < 2) next
+                if (substr($0, 1, eq - 1) in want) seen[substr($0, 1, eq - 1)] = 1
+              }
+              END {
+                for (i = 1; i <= n; i++) print "host_env:" order[i] "=" ((order[i] in seen) ? "var" : "yok")
+              }' "$host_env" 2>/dev/null
+          else
+            echo "host_env: unreadable"
+          fi
           names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$')"
           count="$(printf '%s\n' "$names" | grep -c . || true)"
           if test "$count" -gt 1; then echo "api container: ambiguous"; exit 0; fi
           if test "$count" -lt 1; then echo "api container: not found"; exit 0; fi
           sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$names" 2>/dev/null | awk '
             BEGIN {
+              expected = "com.braavolabs.mobile"
               n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET VOYAGE_API_KEY TAVILY_API_KEY SERPER_API_KEY BRAVE_API_KEY APPLE_ISSUER_ID APPLE_KEY_ID APPLE_PRIVATE_KEY APPLE_BUNDLE_ID APPLE_SHARED_SECRET", order, " ")
               for (i = 1; i <= n; i++) allow[order[i]] = 1
             }
@@ -278,12 +308,16 @@ jobs:
               name = substr($0, 1, eq - 1)
               if (!(name in allow)) next
               v = substr($0, eq + 1)
+              # BRA-310: the Apple bundle id is compared on the server with the public expected id; only the
+              # boolean leaves. Exact equality: a stray space or newline makes it false, which is the point.
+              if (name == "APPLE_BUNDLE_ID") { has_bundle = 1; bundle_ok = (v == expected) }
               if (name ~ /_(URL|DSN|KEY|BUCKET|ID|SECRET)$/) seen[name] = (v == "" ? "empty" : "set")
               else seen[name] = (v == "true" ? "true" : (v == "false" ? "false" : "other"))
             }
             END {
               if (NR == 0) { print "env: no data"; exit }
               for (i = 1; i <= n; i++) print order[i] "=" ((order[i] in seen) ? seen[order[i]] : "unset")
+              print "apple_bundle_id_matches_expected=" (has_bundle ? (bundle_ok ? "true" : "false") : "unavailable")
             }'
           REMOTE_ENV
           elif [[ "$PROBE_MODE" == rls-readout ]]; then
