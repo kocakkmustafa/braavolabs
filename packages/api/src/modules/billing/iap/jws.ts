@@ -135,6 +135,15 @@ export function certificateExtensionOids(cert: X509Certificate): Set<string> {
   return oids;
 }
 
+/** BRA-301 r2: a certificate whose extensions cannot be read is a bad certificate (class a), never an unexpected error. */
+function safeExtensionOids(cert: X509Certificate): Set<string> {
+  try {
+    return certificateExtensionOids(cert);
+  } catch {
+    throw new JwsVerificationError("JWS certificate extensions are unreadable");
+  }
+}
+
 export interface VerifyJwsOptions {
   /** Trusted root certs (PEM). Defaults to the pinned Apple Root CA - G3.
    *  Overridable so tests can anchor a locally-generated chain. */
@@ -214,13 +223,13 @@ export async function verifyAppleJws(
   if (leafCert.ca) {
     throw new JwsVerificationError("JWS leaf certificate must not be a CA");
   }
-  if (!certificateExtensionOids(leafCert).has(APPLE_LEAF_MARKER_OID)) {
+  if (!safeExtensionOids(leafCert).has(APPLE_LEAF_MARKER_OID)) {
     throw new JwsVerificationError("JWS leaf certificate lacks the App Store marker");
   }
   if (!intermediateCert.ca) {
     throw new JwsVerificationError("JWS intermediate certificate is not a CA");
   }
-  if (!certificateExtensionOids(intermediateCert).has(APPLE_INTERMEDIATE_MARKER_OID)) {
+  if (!safeExtensionOids(intermediateCert).has(APPLE_INTERMEDIATE_MARKER_OID)) {
     throw new JwsVerificationError("JWS intermediate certificate lacks the App Store marker");
   }
 
