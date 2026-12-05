@@ -22,12 +22,21 @@ const pipelineFindMany = vi.hoisted(() => vi.fn());
 const runCreate = vi.hoisted(() => vi.fn());
 const activityLogCreate = vi.hoisted(() => vi.fn());
 const runUpdateMany = vi.hoisted(() => vi.fn());
+// BRA-219: makbuz bağlı bağlantıda (tenantTx) yazılır; sentinel çıplak prisma'dan ayırt edilir.
+const TX = vi.hoisted(() => ({ __tenantTx: true }));
+const txTenants = vi.hoisted(() => [] as Array<string | undefined>);
 vi.mock("../../../lib/db", () => ({
   prisma: {
     company: { findMany: (...a: unknown[]) => companyFindMany(...a) },
     pipeline: { findMany: (...a: unknown[]) => pipelineFindMany(...a) },
     run: { create: (...a: unknown[]) => runCreate(...a), updateMany: (...a: unknown[]) => runUpdateMany(...a) },
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
+  },
+  // tenantTx görünen kiracı bağlamını kaydeder: webhook yolu sistem kapsamlıdır, makbuz için runWithTenant şart.
+  tenantTx: async (fn: (tx: unknown) => unknown) => {
+    const { currentTenantId } = await import("../../../lib/tenant-context");
+    txTenants.push(currentTenantId());
+    return fn(TX);
   },
 }));
 
@@ -112,6 +121,7 @@ describe("POST /hooks/:companySlug/:event", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    txTenants.length = 0;
     redisIncr.mockResolvedValue(1);
     redisExpire.mockResolvedValue(1);
     redisSet.mockResolvedValue("OK"); // NX SETNX succeeds → not a duplicate
@@ -341,6 +351,24 @@ describe("POST /hooks/:companySlug/:event", () => {
       await invoke(handler, validReq());
       expect(runUpdateMany).toHaveBeenCalledWith({ where: { id: "run-1", status: "PENDING" }, data: { status: "FAILED", state: "FAILED", error: "enqueue_failed" } });
       expect(receiptMock.mock.calls[0].slice(1)).toEqual(["run-1", "FAILED", "tenant-1"]);
+      // BRA-219 (F4): ilk argüman tenantTx'in tx'i; çıplak prisma değil (raw run_steps okuması bağsız kalırdı).
+      expect(receiptMock.mock.calls[0][0]).toBe(TX);
+      expect(txTenants).toEqual(["tenant-1"]);
+    } finally {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+    }
+  });
+
+  it("BRA-219: makbuz transaction'ı reddedilse de CAS kazanılmıştır → kota yine iade edilir", async () => {
+    process.env.JOB_STATE_DUAL_WRITE = "true";
+    try {
+      pipelineFindMany.mockResolvedValue([{ id: "pipe-1", companyId: "company-1", trigger: "WEBHOOK", enabled: true }]);
+      runCreate.mockResolvedValue({ id: "run-1" });
+      enqueueRunMock.mockRejectedValue(new Error("queue unavailable"));
+      receiptMock.mockRejectedValueOnce(new Error("tenantTx could not open"));
+      await invoke(handler, validReq());
+      expect(receiptMock).toHaveBeenCalledTimes(1);
+      expect(releaseQuotaMock).toHaveBeenCalledTimes(1);
     } finally {
       delete process.env.JOB_STATE_DUAL_WRITE;
     }

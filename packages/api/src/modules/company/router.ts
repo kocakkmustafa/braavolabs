@@ -3,12 +3,14 @@ import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { PLAN_LIMITS, MODEL_MODES, type ModelMode } from "@ai-company-os/core";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { applyNaturalLanguageEdit, AgentConfig } from "../agent/nl-editor";
+import type { AgentConfig } from "../agent/nl-editor";
+import { previewNaturalLanguageEdit } from "../agent/nl-edit-preview";
 import {
   startBuildSession,
   continueBuildSession,
@@ -20,6 +22,7 @@ import { composeAgent } from "../agent/composer";
 import { sanitizeComposedDraft } from "../agent/compose-draft";
 import { assertCompanyCapacity } from "./company-capacity";
 import { createAgentGuarded, precheckAgentCapacity } from "./agent-capacity";
+import { filterAgentTools, guardAgentTools } from "../agent/tool-policy";
 import { seedCreatorAsOwner } from "./owner-seed";
 import { companyMembersRouter } from "./members";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
@@ -78,6 +81,7 @@ companyRouter.get("/", async (req, res, next) => {
           select: { agents: true, pipelines: true },
         },
       },
+      take: LIST_TAKE,
     });
 
     await prisma.activityLog.create({
@@ -89,7 +93,7 @@ companyRouter.get("/", async (req, res, next) => {
       },
     });
 
-    res.json(companies.map((c) => toPublicCompany(c)));
+    res.json(capRows(res, companies).map((c) => toPublicCompany(c)));
   } catch (err) { next(err); }
 });
 
@@ -382,13 +386,14 @@ companyRouter.post("/build/:sessionId/answer", buildAnswerLimiter, async (req, r
 // POST /api/v1/companies/build/:sessionId/confirm — confirm and create the company
 companyRouter.post("/build/:sessionId/confirm", async (req, res, next) => {
   try {
-    const session = await confirmBuild(req.params.sessionId, req.auth!.tenantId, req.auth!.userId);
+    const session = await confirmBuild(req.params.sessionId, req.auth!.tenantId, req.auth!.userId, { role: req.auth!.role });
 
     res.status(201).json({
       sessionId: session.sessionId,
       status: session.status,
       companyId: session.companyId,
       companySpec: session.companySpec,
+      droppedTools: (session as any).droppedTools ?? [],
     });
   } catch (err) { next(err); }
 });
@@ -444,8 +449,9 @@ companyRouter.get("/:id/agents", async (req, res, next) => {
     const agents = await prisma.agent.findMany({
       where: { companyId: company.id },
       orderBy: { createdAt: "desc" },
+      take: LIST_TAKE,
     });
-    res.json(agents);
+    res.json(capRows(res, agents));
   } catch (err) { next(err); }
 });
 
@@ -632,13 +638,17 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
     if (!company) throw new AppError(404, "Company not found");
 
     const data = agentCreateSchema.parse(req.body);
+    // BRA-217: the tool list goes through the one validator BEFORE any write (role + plan + registry).
+    const tools = await guardAgentTools({
+      tenantId: req.auth!.tenantId, role: req.auth!.role, requested: data.tools ?? [], previous: [], where: "company.agent.create",
+    });
     const agent = await createAgentGuarded(req.auth!.tenantId, (db) => db.agent.create({
       data: {
         companyId: company.id,
         name: data.name,
         role: data.role,
         systemPrompt: data.systemPrompt ?? "",
-        tools: (data.tools ?? []) as any,
+        tools: tools as any,
         ...agentModeFields(data),
       },
     }));
@@ -694,18 +704,23 @@ async function runComposer(tenantId: string, description: string) {
 
 // Tek kayıt yolu: eski compose ve yeni confirm aynı satırı/aynı audit'i yazar.
 async function persistComposedAgent(
-  req: { auth?: { tenantId: string; userId: string } },
+  req: { auth?: { tenantId: string; userId: string; role: string } },
   companyId: string,
   composed: { name: string; role: string; systemPrompt: string; tools: string[] },
   details: Record<string, unknown>,
 ) {
+  // BRA-217: the tools here were chosen by a model (compose) or sent back by the client (confirm): names this actor
+  // may not assign are dropped (and reported as droppedTools), never persisted.
+  const { accepted, dropped: policyDropped } = await filterAgentTools({
+    tenantId: req.auth!.tenantId, role: req.auth!.role, requested: composed.tools, previous: [], where: "company.agent.compose",
+  });
   const agent = await createAgentGuarded(req.auth!.tenantId, (db) => db.agent.create({
     data: {
       companyId,
       name: composed.name,
       role: composed.role,
       systemPrompt: composed.systemPrompt,
-      tools: composed.tools as any,
+      tools: accepted as any,
     },
   }));
   await prisma.activityLog.create({
@@ -715,10 +730,10 @@ async function persistComposedAgent(
       action: "agent.compose",
       resource: "agent",
       resourceId: agent.id,
-      details: { companyId, ...details },
+      details: { companyId, ...details, ...(policyDropped.length > 0 ? { policyDroppedTools: policyDropped } : {}) },
     },
   });
-  return agent;
+  return { agent, policyDropped };
 }
 
 async function findOwnCompany(req: { auth?: { tenantId: string } }, companyId: string) {
@@ -765,8 +780,8 @@ companyRouter.post("/:id/agents/compose/confirm", agentComposeConfirmLimiter, as
     const company = await findOwnCompany(req, companyId);
     const { draft } = agentComposeConfirmSchema.parse(req.body);
     const { agent: composed, droppedTools } = sanitizeComposedDraft(draft);
-    const agent = await persistComposedAgent(req, company.id, composed, { source: "draft", droppedTools });
-    res.status(201).json({ agent, droppedTools });
+    const { agent, policyDropped } = await persistComposedAgent(req, company.id, composed, { source: "draft", droppedTools });
+    res.status(201).json({ agent, droppedTools: [...droppedTools, ...policyDropped] });
   } catch (err) { next(err); }
 });
 
@@ -783,7 +798,7 @@ companyRouter.post("/:id/agents/compose", agentComposeLimiter, async (req, res, 
     await precheckAgentCapacity(req.auth!.tenantId); // BRA-UX-API-03k: no LLM spend / trial usage for a tenant already at its agent limit
     const result = await runComposer(req.auth!.tenantId, description);
 
-    const agent = await persistComposedAgent(req, company.id, result.agent, {
+    const { agent, policyDropped } = await persistComposedAgent(req, company.id, result.agent, {
       provider: result.provider,
       model: result.model,
       inputTokens: result.inputTokens,
@@ -794,7 +809,7 @@ companyRouter.post("/:id/agents/compose", agentComposeLimiter, async (req, res, 
 
     res.status(201).json({
       agent,
-      droppedTools: result.droppedTools,
+      droppedTools: [...result.droppedTools, ...policyDropped],
       provider: result.provider,
       model: result.model,
       tokens: { input: result.inputTokens, output: result.outputTokens },
@@ -813,6 +828,7 @@ companyRouter.patch("/:companyId/agents/:agentId", async (req, res, next) => {
       actor: req.auth!.userId,
       data: { ...updateData, tools: updateData.tools as any, ...agentModeFields({ modelMode, modelModeConfig }) },
       kind: "update",
+      toolActor: { role: req.auth!.role },
     });
 
     res.json(updated);
@@ -891,7 +907,13 @@ companyRouter.post("/:companyId/agents/:agentId/nl-edit", async (req, res, next)
       tools: agentTools,
     };
 
-    const preview = applyNaturalLanguageEdit({ instruction, currentConfig });
+    // BRA-261: only registered tools are ever proposed; a tool this user may not assign is dropped and reported.
+    const preview = await previewNaturalLanguageEdit({
+      instruction,
+      currentConfig,
+      tenantId: req.auth!.tenantId,
+      role: req.auth!.role,
+    });
 
     await prisma.activityLog.create({
       data: {
@@ -904,6 +926,7 @@ companyRouter.post("/:companyId/agents/:agentId/nl-edit", async (req, res, next)
           instruction,
           changesCount: preview.changes.length,
           fields: preview.changes.map((c) => c.field),
+          droppedToolsCount: preview.droppedTools.length,
         },
       },
     });
@@ -911,6 +934,7 @@ companyRouter.post("/:companyId/agents/:agentId/nl-edit", async (req, res, next)
     res.json({
       agentId: agent.id,
       preview,
+      droppedTools: preview.droppedTools,
     });
   } catch (err) { next(err); }
 });
@@ -935,6 +959,7 @@ companyRouter.post("/:companyId/agents/:agentId/nl-edit/apply", async (req, res,
       },
       kind: "nl-edit",
       updatedFields: Object.keys(updatedConfig),
+      toolActor: { role: req.auth!.role },
     });
 
     logger.info({ agentId: updated.id, version: nextVersion }, "NL edit applied to agent");
@@ -1032,8 +1057,9 @@ companyRouter.get("/:id/deals", async (req, res, next) => {
       where: { companyId: company.id },
       include: { contact: true },
       orderBy: { createdAt: "desc" },
+      take: LIST_TAKE,
     });
-    res.json(deals);
+    res.json(capRows(res, deals));
   } catch (err) { next(err); }
 });
 

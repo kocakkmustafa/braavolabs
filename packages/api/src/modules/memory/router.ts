@@ -1,10 +1,12 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
+import { embedInBackground } from "./embed-background";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { z } from "zod";
 import {
+  generateEmbedding,
   searchMemory,
   searchMemoryText,
   storeEpisodicMemory,
@@ -42,10 +44,18 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
     });
     if (!company) throw new AppError(404, "Company not found");
 
-    const results =
+    // Defence in depth (BRA-198): the package re-filters by tenantId and runs on
+    // the tenantTx connection (app.tenant_id bound). The company check above stays.
+    const tenantId = req.auth!.tenantId;
+    // BRA-202: the query embedding (provider network call) is computed BEFORE the
+    // transaction opens, so the call never holds a pooled connection.
+    const queryEmbedding =
+      params.mode === "vector" ? await generateEmbedding(params.query) : undefined;
+    const results = await tenantTx((tx) =>
       params.mode === "vector"
-        ? await searchMemory(params)
-        : await searchMemoryText(params);
+        ? searchMemory({ ...params, tenantId, queryEmbedding }, tx)
+        : searchMemoryText({ ...params, tenantId }, tx),
+    );
 
     await prisma.activityLog.create({
       data: {
@@ -108,7 +118,11 @@ memoryRouter.post("/", async (req, res, next) => {
       PROCEDURAL: storeProceduralMemory,
     }[data.type];
 
-    const memoryId = await storeFn(data);
+    // Package re-verifies company->tenant and runs on the tenantTx connection.
+    // Embedding runs after commit (the package does not embed on a caller tx).
+    const tenantId = req.auth!.tenantId;
+    const memoryId = await tenantTx((tx) => storeFn({ ...data, tenantId }, tx));
+    embedInBackground(tenantId, memoryId);
 
     await prisma.activityLog.create({
       data: {
@@ -138,9 +152,9 @@ memoryRouter.get("/:id/related", async (req, res, next) => {
     }
 
     const { relation } = req.query;
-    const related = await getRelatedMemories(
-      req.params.id,
-      relation as string | undefined,
+    const tenantId = req.auth!.tenantId;
+    const related = await tenantTx((tx) =>
+      getRelatedMemories(tenantId, req.params.id, relation as string | undefined, "both", tx),
     );
     res.json(related);
   } catch (err) { next(err); }
@@ -170,7 +184,8 @@ memoryRouter.post("/edges", async (req, res, next) => {
       throw new AppError(404, "Target memory item not found");
     }
 
-    const edgeId = await addEdge(data);
+    const tenantId = req.auth!.tenantId;
+    const edgeId = await tenantTx((tx) => addEdge({ ...data, tenantId }, tx));
     res.status(201).json({ edgeId });
   } catch (err) { next(err); }
 });
@@ -178,7 +193,9 @@ memoryRouter.post("/edges", async (req, res, next) => {
 // POST /api/v1/memory/consolidate — trigger consolidation
 memoryRouter.post("/consolidate", memoryConsolidateLimiter, async (req, res, next) => {
   try {
-    const result = await runConsolidation(req.auth!.tenantId);
+    // BRA-221: every database step of the consolidation runs through tenantTx (app.tenant_id
+    // bound, short transactions; the embedding provider is called outside any of them).
+    const result = await runConsolidation(req.auth!.tenantId, (fn) => tenantTx(fn));
 
     await prisma.activityLog.create({
       data: {

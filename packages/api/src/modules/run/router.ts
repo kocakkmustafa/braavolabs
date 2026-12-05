@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
@@ -36,6 +37,7 @@ import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } 
 import { deriveStepGraph } from "./step-graph";
 import { loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
+import { ownRunStep } from "./own-run-step";
 
 export const runRouter = Router();
 runRouter.use(authMiddleware);
@@ -273,7 +275,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       );
     } catch (err) {
       logger.warn(
-        { runId: run.id, tenantId: req.auth!.tenantId, err: (err as Error).message },
+        { runId: run.id, tenantId: req.auth!.tenantId, err },
         "run explain LLM call failed",
       );
       // Refund an unused hosted-trial cost reservation before rethrowing —
@@ -341,12 +343,61 @@ runRouter.post("/:id/stop", async (req, res, next) => {
     }
 
     await tenantTx(async (tx) => {
+      // BRA-227 PR-1a: a stopped run must not keep an undecided approval. Left PENDING, a later "approve" used to
+      // be able to move the CANCELLED run back to RUNNING and enqueue it (flag OFF). The gate is closed with the
+      // stop itself (REJECTED), in the same transaction. A HANDOFF takeover proposal is closed too (PR-1b(b), DÜŞÜK-1):
+      // it normally lives on a FAILED run (which /stop refuses), but it is opened while the run is still momentarily
+      // RUNNING, and an "approve" after a stop in that window would have taken over the CANCELLED run. Its OPEN ledger
+      // is cancelled with it.
+      // LOCK ORDER (Codex P1): the decide path (approval/router.ts) claims the approval row first and then locks the
+      // run (driveApprovedRun / cancelRunAfterReject). /stop therefore closes the approvals FIRST and transitions the
+      // run SECOND, so both paths take approval -> run and a concurrent stop + decide cannot deadlock. A refused
+      // transition (400) throws inside this tenantTx and rolls the approval closures back.
+      const tenantScope = { pipeline: { company: { tenantId: req.auth!.tenantId } } };
+      const open = (await tx.approval.findMany({
+        where: { runId: run.id, status: "PENDING", run: tenantScope },
+        select: { id: true, type: true, metadata: true },
+        // deterministic lock order when a run has 2+ open approvals (two concurrent /stop calls must not lock them crosswise)
+        orderBy: { id: "asc" },
+      })) as Array<{ id: string; type: string; metadata: unknown }>;
+      const closedIds: string[] = [];
+      for (const a of open) {
+        const closed = await tx.approval.updateMany({
+          where: { id: a.id, status: "PENDING", run: tenantScope },
+          // decidedBy stays NULL on purpose: approvals.decided_by is a FOREIGN KEY to users(id) (init migration), a
+          // "system:*" marker would be rejected by the database. The actor is the operator who stopped the run.
+          data: { status: "REJECTED", decidedAt: new Date() },
+        });
+        if (closed.count === 1) closedIds.push(a.id);
+        if (closed.count === 1 && a.type === "HANDOFF") {
+          const meta = a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata) ? (a.metadata as Record<string, unknown>) : {};
+          const handoffId = typeof meta.handoffId === "string" ? meta.handoffId : "";
+          if (handoffId) {
+            await tx.handoffLedger.updateMany({
+              where: { id: handoffId, status: "OPEN", tenantId: req.auth!.tenantId, runId: run.id },
+              data: { status: "CANCELLED", completedAt: new Date() },
+            });
+          }
+        }
+      }
       const o = await transitionRun(tx, run.id, "CANCELLED", {
         tenantId: req.auth!.tenantId,
         extra: { completedAt: new Date() },
         legacyUnchecked: true,
       });
       assertTransitioned(o, { status: 400, message: "Run is not in a stoppable state" });
+      for (const id of closedIds) {
+        await tx.activityLog.create({
+          data: {
+            tenantId: req.auth!.tenantId,
+            actor: req.auth!.userId,
+            action: "approval.closed_by_stop",
+            resource: "approval",
+            resourceId: id,
+            details: { runId: run.id, closedBy: "system:stop" },
+          },
+        });
+      }
       if (o.ok && o.noop) return;
       await tx.activityLog.create({
         data: {
@@ -752,27 +803,31 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
         // The run did not start (lost CAS / finished meanwhile): give the ledger
         // back so the operator can retry /continue instead of "No open handoff".
         await reopenClaimedHandoff(claimed.id, claimed.claimedAt as Date).catch((e) =>
-          logger.warn({ runId: run.id, handoffId: claimed.id, err: (e as Error).message }, "handoff reopen after lost /continue failed"));
+          logger.warn({ runId: run.id, handoffId: claimed.id, err: e }, "handoff reopen after lost /continue failed"));
         throw err;
       }
     }
     // BRA-P0-02c-3 (flag on): the takeover is done, so a still-PENDING HANDOFF
-    // proposal for this run is obsolete — close it (REJECTED by "system:continue";
-    // the enum has no CANCELLED and 02c adds no migration). Otherwise a later
+    // proposal for this run is obsolete — close it (REJECTED, decided_by NULL, closer in
+    // metadata.closedBy = "system:continue"; the enum has no CANCELLED and 02c adds no migration). Otherwise a later
     // `decide` on it would act on a run that is already running. Best-effort:
     // `decide`'s run-state guard covers the gap if this write fails.
     if (dual) {
       await tenantTx(async (tx) => {
         const open = (await tx.approval.findMany({
           where: { runId: run.id, type: "HANDOFF", status: "PENDING" },
-          select: { id: true },
-        })) as Array<{ id: string }>;
+          select: { id: true, metadata: true },
+        })) as Array<{ id: string; metadata: unknown }>;
         for (const a of open) {
+          const tenantScope = { pipeline: { company: { tenantId: req.auth!.tenantId } } };
           const closed = await tx.approval.updateMany({
-            where: { id: a.id, status: "PENDING" },
-            data: { status: "REJECTED", decidedBy: "system:continue", decidedAt: new Date() },
+            where: { id: a.id, status: "PENDING", run: tenantScope },
+            // decidedBy stays NULL (approvals.decided_by is a FK to users(id); BRA-250); the closer goes to metadata.closedBy.
+            data: { status: "REJECTED", decidedAt: new Date() },
           });
           if (closed.count !== 1) continue;
+          const prev = a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata) ? (a.metadata as Record<string, unknown>) : {};
+          await tx.approval.update({ where: { id: a.id, run: tenantScope }, data: { metadata: { ...prev, closedBy: "system:continue" } as never } });
           // Rule #9: the system decision is logged like approval.rejected / approval.expired.
           await tx.activityLog.create({
             data: {
@@ -786,7 +841,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
           });
         }
       }).catch((e) =>
-        logger.warn({ runId: run.id, err: (e as Error).message }, "close pending HANDOFF approval after /continue failed"));
+        logger.warn({ runId: run.id, err: e }, "close pending HANDOFF approval after /continue failed"));
     }
 
     if (!alreadyRunning) {
@@ -801,7 +856,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
         const reverted = await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom)).catch(() => false);
         if (reverted) {
           await reopenClaimedHandoff(claimed.id, claimed.claimedAt as Date).catch((e) =>
-            logger.warn({ runId: run.id, handoffId: claimed.id, err: (e as Error).message }, "handoff reopen after enqueue failure failed"));
+            logger.warn({ runId: run.id, handoffId: claimed.id, err: e }, "handoff reopen after enqueue failure failed"));
         }
         throw err;
       }
@@ -869,7 +924,8 @@ runRouter.get("/:id/chat", async (req, res, next) => {
 });
 runRouter.post("/:id/chat", chatLimiter, async (req, res, next) => {
   try {
-    const out = await postChat(prisma, { tenantId: req.auth!.tenantId, userId: req.auth!.userId, runId: req.params.id as string, body: req.body });
+    // tenantTxDb (BRA-204 F2): the chat insert (count + create + steer) is one unit on one tenant-bound connection.
+    const out = await postChat(tenantTxDb, { tenantId: req.auth!.tenantId, userId: req.auth!.userId, runId: req.params.id as string, body: req.body });
     res.status(201).json(out);
   } catch (err) { next(err); }
 });
@@ -1088,7 +1144,7 @@ runRouter.get("/:id/stream", async (req, res) => {
       requestEnd();
     }
   } catch (err) {
-    logger.warn({ runId, err: (err as Error).message }, "run stream subscribe failed");
+    logger.warn({ runId, err }, "run stream subscribe failed");
     cleanup();
   }
 });
@@ -1097,7 +1153,8 @@ runRouter.get("/:id/stream", async (req, res) => {
 runRouter.post("/steps/:id/rollback", async (req, res, next) => {
   try {
     const step = await prisma.runStep.findUnique({
-      where: { id: req.params.id },
+      // BRA-225: the tenant is part of the read (a foreign step is "not found"); the compare below stays as defence in depth.
+      where: { id: req.params.id, ...ownRunStep(req.auth!.tenantId) },
       include: { run: { include: { pipeline: { include: { company: true } } } } },
     });
     if (!step || step.run.pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -1128,7 +1185,7 @@ runRouter.post("/steps/:id/rollback", async (req, res, next) => {
 runRouter.post("/steps/:id/rerun", async (req, res, next) => {
   try {
     const step = await prisma.runStep.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, ...ownRunStep(req.auth!.tenantId) }, // BRA-225: tenant in the read
       include: { run: { include: { pipeline: { include: { company: true } } } } },
     });
     if (!step || step.run.pipeline.company.tenantId !== req.auth!.tenantId) {

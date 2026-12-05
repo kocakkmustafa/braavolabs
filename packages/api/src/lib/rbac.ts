@@ -75,6 +75,12 @@ export const PRIVILEGED_ACTIONS = {
   // BRA-P1-03-N1: the tenant repository allowlist decides which repositories a later read-only integration may
   // touch. Listing stays open to members; changing it is an admin act.
   "repo:manage": "ADMIN",
+
+  // BRA-217: putting a paid, money-touching, externally acting or otherwise high-impact tool on an agent. The
+  // agent write routes only ask for a login, so a MEMBER could attach (and then run) such a tool. Decision
+  // (Orchestration 2026-12-02): ADMIN. Moving the bar to OWNER is this one value; the tests read the bar from
+  // here, they do not hard-code it. Tool classification and the plan layer: modules/agent/tool-policy.ts.
+  "agent:assign-elevated-tool": "ADMIN",
 } as const satisfies Record<string, AppRole>;
 
 export type PrivilegedAction = keyof typeof PRIVILEGED_ACTIONS;

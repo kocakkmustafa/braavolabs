@@ -24,6 +24,8 @@ import { AppError } from "../../../middleware/error";
 import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleJws, JwsVerificationError, type VerifyJwsOptions } from "./jws";
+import { appleStoreEnvironment, type StoreEnvironment } from "../store-environment";
+import { assertAppleNotificationScope, parseAcceptedEnvironments } from "./apple-scope";
 
 export interface VerifiedReceipt {
   originalTransactionId: string;
@@ -31,6 +33,21 @@ export interface VerifiedReceipt {
   startedAt: Date;
   expiresAt: Date;
   autoRenew: boolean;
+  /** BRA-253: store environment when the store told us (a mark only; absent = unknown, stored as NULL). */
+  storeEnvironment?: StoreEnvironment;
+  /**
+   * BRA-297a: the bundle id of the SIGNED transaction. Present only when the caller asked for signature verification
+   * (`verifyAppleReceipt(..., { verifySignature: true })`); every other caller gets exactly the object it always got.
+   */
+  bundleId?: string;
+}
+
+/** BRA-297a: extras the periodic re-verification asks for. Omitted = the historical behaviour, byte for byte. */
+export interface VerifyAppleReceiptOptions {
+  /** Abort the Apple HTTP call after this many ms (default: no explicit timeout, as before). */
+  timeoutMs?: number;
+  /** Verify the x5c chain and signature of the signed transaction/renewal blobs (verifyAppleJws) instead of only decoding them. */
+  verifySignature?: boolean;
 }
 
 const PRODUCTION_BASE = "https://api.storekit.itunes.apple.com";
@@ -117,12 +134,14 @@ interface AppleSubscriptionResponse {
 
 interface AppleTransactionPayload {
   originalTransactionId: string;
+  bundleId?: string;
   productId: string;
   purchaseDate: number;
   originalPurchaseDate: number;
   expiresDate?: number;
   type?: string;
-  environment?: "Production" | "Sandbox";
+  /** Apple documents Production | Sandbox | Xcode | LocalTesting; read as an open string and classified. */
+  environment?: string;
 }
 
 interface AppleRenewalPayload {
@@ -134,11 +153,13 @@ interface AppleRenewalPayload {
 async function callAppleSubscriptionApi(
   transactionId: string,
   base: string,
+  timeoutMs?: number,
 ): Promise<AppleSubscriptionResponse | null> {
   const token = signAppStoreJwt();
   const res = await fetch(`${base}/inApps/v1/subscriptions/${encodeURIComponent(transactionId)}`, {
     method: "GET",
     headers: { Authorization: `Bearer ${token}` },
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
   // 404 in production usually means the receipt belongs to sandbox —
   // caller retries against sandbox base.
@@ -154,6 +175,7 @@ async function callAppleSubscriptionApi(
 export async function verifyAppleReceipt(
   receipt: string,
   productId: string,
+  options: VerifyAppleReceiptOptions = {},
 ): Promise<VerifiedReceipt> {
   const hasServerApi =
     !!env.APPLE_ISSUER_ID && !!env.APPLE_KEY_ID && !!env.APPLE_PRIVATE_KEY && !!env.APPLE_BUNDLE_ID;
@@ -172,9 +194,11 @@ export async function verifyAppleReceipt(
     // first, then sandbox on 404 — sandbox transactions live on the
     // sandbox base, and we don't always know which environment the
     // mobile build pointed at.
-    let resp = await callAppleSubscriptionApi(receipt, PRODUCTION_BASE);
+    let answeringBase: "production" | "sandbox" = "production";
+    let resp = await callAppleSubscriptionApi(receipt, PRODUCTION_BASE, options.timeoutMs);
     if (!resp) {
-      resp = await callAppleSubscriptionApi(receipt, SANDBOX_BASE);
+      answeringBase = "sandbox";
+      resp = await callAppleSubscriptionApi(receipt, SANDBOX_BASE, options.timeoutMs);
     }
     if (!resp || !resp.data || resp.data.length === 0) {
       throw new AppError(404, "Apple did not return a subscription record for that transaction");
@@ -187,8 +211,21 @@ export async function verifyAppleReceipt(
     const last = group.lastTransactions?.[0];
     if (!last) throw new AppError(404, "Apple subscription has no recent transactions");
 
-    const tx = decodeJws(last.signedTransactionInfo) as unknown as AppleTransactionPayload;
-    const renewal = decodeJws(last.signedRenewalInfo) as unknown as AppleRenewalPayload;
+    let tx: AppleTransactionPayload;
+    let renewal: AppleRenewalPayload;
+    if (options.verifySignature) {
+      // BRA-297a: a right is only ever closed on a SIGNED answer (x5c chain to the Apple root + ES256 signature).
+      try {
+        tx = (await verifyAppleJws(last.signedTransactionInfo)) as unknown as AppleTransactionPayload;
+        renewal = (await verifyAppleJws(last.signedRenewalInfo)) as unknown as AppleRenewalPayload;
+      } catch (err) {
+        if (err instanceof JwsVerificationError) throw new AppError(502, "Apple response signature could not be verified");
+        throw err;
+      }
+    } else {
+      tx = decodeJws(last.signedTransactionInfo) as unknown as AppleTransactionPayload;
+      renewal = decodeJws(last.signedRenewalInfo) as unknown as AppleRenewalPayload;
+    }
 
     if (tx.productId !== productId) {
       throw new AppError(
@@ -205,6 +242,9 @@ export async function verifyAppleReceipt(
       startedAt,
       expiresAt,
       autoRenew: renewal.autoRenewStatus === 1,
+      // the signed transaction's own environment wins; else the base that answered
+      storeEnvironment: appleStoreEnvironment(tx.environment, answeringBase),
+      ...(options.verifySignature && typeof tx.bundleId === "string" ? { bundleId: tx.bundleId } : {}),
     };
   }
 
@@ -233,8 +273,10 @@ export async function verifyAppleReceipt(
     }>;
   };
 
+  let legacyBase: "production" | "sandbox" = "production";
   let body = await verify("https://buy.itunes.apple.com");
   if (body.status === 21007) {
+    legacyBase = "sandbox";
     body = await verify("https://sandbox.itunes.apple.com");
   }
   if (body.status !== 0 || !body.latest_receipt_info?.length) {
@@ -256,6 +298,8 @@ export async function verifyAppleReceipt(
     startedAt,
     expiresAt,
     autoRenew,
+    // the legacy response carries no per-transaction environment here: the endpoint that answered (21007 -> sandbox)
+    storeEnvironment: appleStoreEnvironment(undefined, legacyBase),
   };
 }
 
@@ -298,7 +342,7 @@ export async function parseAppleNotification(
     subtype?: string;
     notificationUUID?: string;
     signedDate?: number;
-    data?: { signedTransactionInfo?: string; signedRenewalInfo?: string };
+    data?: { signedTransactionInfo?: string; signedRenewalInfo?: string; bundleId?: string; environment?: string };
   };
   try {
     payload = await verifyAppleJws(signedPayload, opts);
@@ -315,6 +359,20 @@ export async function parseAppleNotification(
     ? ((await verifyAppleJws(payload.data.signedRenewalInfo, opts)) as unknown as AppleRenewalPayload)
     : null;
   if (!tx) throw new AppError(400, "Apple notification missing transaction payload");
+  // BRA-300 (A3): Apple's signature says "from Apple", not "for this app, from this environment". The bundle id
+  // and environment of BOTH signed parts must match configuration before anything else is done with the payload.
+  assertAppleNotificationScope(
+    {
+      dataBundleId: payload.data?.bundleId,
+      dataEnvironment: payload.data?.environment,
+      txBundleId: tx.bundleId,
+      txEnvironment: tx.environment,
+    },
+    {
+      bundleId: env.APPLE_BUNDLE_ID,
+      acceptedEnvironments: parseAcceptedEnvironments(env.APPLE_ASN_ACCEPTED_ENVIRONMENTS),
+    },
+  );
 
   const expiresAt = new Date(tx.expiresDate ?? Date.now());
   const notificationType = String(payload.notificationType ?? "UNKNOWN");

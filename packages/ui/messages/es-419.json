@@ -51,10 +51,6 @@
         "title": "Analítica y CRM",
         "desc": "Integración con HubSpot, seguimiento de deals, historial completo de ejecuciones, desglose de costos y métricas de tasa de éxito."
       },
-      "billing": {
-        "title": "Facturación por Uso",
-        "desc": "Los precios previstos son Individual a $19.99/mes y Team a $39/usuario activo/mes. Actualmente no se pueden comprar; la inferencia no está incluida."
-      },
       "audit": {
         "title": "Registro de Auditoría Completo",
         "desc": "Cada acción, cada llamada a herramienta, cada decisión — registrada permanentemente con actor, marca de tiempo y costo."
@@ -293,8 +289,7 @@
         "disconnect": "Desconectar SSO",
         "confirm_disconnect": "¿Eliminar la conexión SSO? Los usuarios SSO existentes volverán al inicio de sesión por correo/contraseña.",
         "test_sign_in": "Probar inicio de sesión →",
-        "plan_gate_body": "El SSO de organización está en desarrollo y no se puede comprar actualmente.",
-        "plan_gate_cta": "Ver planes →",
+        "plan_gate_body": "El SSO de organización está en desarrollo y aún no está disponible.",
         "enterprise_sso": "SSO empresarial"
       },
       "fieldName": "Nombre",
@@ -302,8 +297,8 @@
       "saveFailedToast": "No se pudo guardar — inténtalo de nuevo.",
       "localPlanRequired": "Elige un plan compatible para configurar un proveedor local",
       "planRequired": "Se requiere un plan",
-      "localPlanDescription": "Individual y Team admiten puntos de conexión locales configurados. La inferencia no está incluida.",
-      "viewPlans": "Ver planes",
+      "localPlanDescription": "Individual admite puntos de conexión locales configurados. La inferencia no está incluida.",
+      "viewPlans": "Cómo suscribirte",
       "aiStorageDescription": "Las credenciales del proveedor se cifran antes de almacenarse. El acceso a la red y el tratamiento de datos dependen del proveedor y del endpoint configurados.",
       "localEndpointDescription": "Los endpoints locales se ejecutan donde los configuras. Otras funciones del producto pueden seguir necesitando acceso a la red; esta configuración no garantiza un funcionamiento completamente sin conexión."
     },
@@ -656,7 +651,7 @@
     },
     "billing": {
       "title": "Facturación y Uso",
-      "subtitle": "Gestiona tu plan, monitoriza el uso y mejora cuando estés listo.",
+      "subtitle": "Administra tu plan y supervisa el uso.",
       "dismiss": "Descartar",
       "planSuffix": "Plan",
       "active": "ACTIVO",
@@ -675,9 +670,6 @@
       "usageHistory": "Historial de Uso",
       "thMetric": "Métrica",
       "thValue": "Valor",
-      "planFreeName": "Vista previa de precios",
-      "planFreeNote": "no se puede comprar actualmente",
-      "planProName": "Team",
       "planProNote": "/mes",
       "planEnterpriseName": "Plan histórico — revisión manual",
       "planEnterprisePrice": "Personalizado",
@@ -1296,7 +1288,12 @@
       "claimFailed": "Tu aprobación de {run} se guardó, pero el trabajo no pudo reanudarse y puede quedar fallido. Revísalo en Atascados y reintenta.",
       "dismiss": "Cerrar",
       "approvalForbidden": "No tienes permiso para decidir aprobaciones.",
-      "actionRejected": "El trabajo no está en un estado que permita esta acción."
+      "actionRejected": "El trabajo no está en un estado que permita esta acción.",
+      "waitingTitle": "Esperando tu acción",
+      "waitingNone": "No hay nada esperándote.",
+      "waitingApprovals": "Aprobaciones pendientes: {count}",
+      "waitingStuck": "Trabajos atascados o fallidos (últimas 24 h): {count}",
+      "waitingError": "No se pudo comprobar qué te está esperando."
     },
     "jobs": {
       "title": "Trabajos",
@@ -1877,11 +1874,11 @@
     "legal": {
       "privacy": {
         "title": "Política de Privacidad",
-        "date": "Octubre 2026",
+        "date": "Diciembre 2026",
         "sections": [
           {
             "title": "Datos que recopilamos",
-            "body": "Recopilamos datos de la cuenta (nombre, correo y organización), contenido del espacio de trabajo vinculado al tenant (prompts, entradas y salidas de agentes y pipelines, registros de ejecución, mensajes de dirección, informes y actividad de uso) y datos del dispositivo para notificaciones (push token, plataforma y versión del sistema operativo). Para suscripciones de Apple App Store o Google Play conservamos producto, token de transacción o compra, recibo, estado y fechas. No recibimos datos brutos de tarjeta; Stripe procesa la facturación web."
+            "body": "Recopilamos datos de la cuenta (nombre, correo y organización), contenido del espacio de trabajo vinculado al tenant (prompts, entradas y salidas de agentes y pipelines, registros de ejecución, mensajes de dirección, informes y actividad de uso) y datos del dispositivo para notificaciones (push token, plataforma y versión del sistema operativo). Para suscripciones de Apple App Store o Google Play conservamos producto, token de transacción o compra, recibo, estado y fechas. No recibimos datos brutos de tarjeta; Apple o Google procesan la facturación de la tienda."
           },
           {
             "title": "Cómo usamos tus datos",
@@ -1893,11 +1890,11 @@
           },
           {
             "title": "Servicios de terceros",
-            "body": "Usamos Stripe para facturación web; Apple App Store y Google Play para facturación de tienda; Expo para entregar notificaciones push; SendGrid para correo transaccional; Google OAuth para autenticación opcional y HubSpot para CRM con opt-in. Sentry puede recibir eventos de fallos, trazas y diagnóstico de sesión. Cada proveedor trata datos según sus propios términos y ajustes. Como proveedores de servicios nuestros, Anthropic y Groq (para un número limitado de ejecuciones iniciales en espacios de trabajo sin suscripción) tratan las solicitudes de IA hechas con nuestras claves."
+            "body": "Usamos Apple App Store y Google Play para facturación de tienda; Stripe para facturación web, que actualmente no se ofrece; Expo para entregar notificaciones push; SendGrid para correo transaccional; Google OAuth para autenticación opcional y HubSpot para CRM con opt-in. Sentry puede recibir eventos de fallos, trazas y diagnóstico de sesión. Cada proveedor trata datos según sus propios términos y ajustes. Como proveedores de servicios nuestros, Anthropic y Groq (para un número limitado de ejecuciones iniciales en espacios de trabajo sin suscripción) tratan las solicitudes de IA hechas con nuestras claves."
           },
           {
             "title": "Tus derechos",
-            "body": "Puedes solicitar acceso, exportación, corrección o eliminación escribiendo a privacy@braavolabs.com. La eliminación de cuenta sigue el comportamiento de membresía del tenant descrito arriba; cancelar una suscripción de Stripe, Apple App Store o Google Play es una acción separada. Responderemos en 30 días."
+            "body": "Puedes solicitar acceso, exportación, corrección o eliminación escribiendo a privacy@braavolabs.com. La eliminación de cuenta sigue el comportamiento de membresía del tenant descrito arriba; cancelar una suscripción de Apple App Store o Google Play es una acción separada. Responderemos en 30 días."
           },
           {
             "title": "Seguridad",
@@ -1915,7 +1912,7 @@
       },
       "terms": {
         "title": "Términos del Servicio",
-        "date": "Octubre 2026",
+        "date": "Diciembre 2026",
         "sections": [
           {
             "title": "1. Aceptación",
@@ -1930,12 +1927,12 @@
             "body": "No puedes usar la plataforma para generar spam, realizar actividades ilegales, violar derechos de terceros o eludir los controles de gobernanza y riesgo de la plataforma. El outreach automatizado está sujeto a los límites antispam integrados en la plataforma."
           },
           {
-            "title": "4. Suscripciones planificadas",
-            "body": "Individual está planificado a $19.99/mes y Team a $39/usuario activo/mes. El checkout web no está disponible actualmente y la inferencia no está incluida. Una oferta dentro de la app se muestra y vende mediante la ficha aplicable de Apple App Store o Google Play."
+            "title": "4. Suscripciones",
+            "body": "Individual se vende en la app para iOS a través de App Store al precio que se muestra allí ($19.99/mes en EE. UU.; los precios locales varían). El checkout web no está disponible y la inferencia no está incluida."
           },
           {
             "title": "5. Planes de Pago",
-            "body": "Las suscripciones web se facturan mediante Stripe. Las suscripciones dentro de la app las factura Apple mediante App Store o Google mediante Google Play y se rigen por las reglas de facturación, cancelación y reembolso de esa tienda. Gestiona o cancela en el canal donde te suscribiste. La cancelación no elimina por sí sola tu cuenta ni los datos del espacio del tenant."
+            "body": "Las suscripciones dentro de la app las factura Apple mediante App Store o Google mediante Google Play y se rigen por las reglas de facturación, cancelación y reembolso de esa tienda. Gestiona o cancela en el canal donde te suscribiste. La cancelación no elimina por sí sola tu cuenta ni los datos del espacio del tenant."
           },
           {
             "title": "6. Propiedad de los Datos",
@@ -1965,7 +1962,7 @@
       },
       "cookies": {
         "title": "Política de Cookies",
-        "date": "Mayo 2026",
+        "date": "Diciembre 2026",
         "sections": [
           {
             "title": "Qué son las Cookies",
@@ -1977,7 +1974,7 @@
           },
           {
             "title": "Cookies de Terceros",
-            "body": "Stripe Checkout coloca cookies durante los flujos de pago para prevenir fraude. Los píxeles de seguimiento de HubSpot se ejecutan solo si das opt-in. Google o GitHub OAuth colocan sus propias cookies durante el inicio de sesión — están regidas por sus políticas respectivas."
+            "body": "Los píxeles de seguimiento de HubSpot se ejecutan solo si das opt-in. Google o GitHub OAuth colocan sus propias cookies durante el inicio de sesión — están regidas por sus políticas respectivas."
           },
           {
             "title": "Cómo Gestionar las Cookies",
@@ -2220,95 +2217,6 @@
       "unavailable": "El inicio de sesión no está disponible temporalmente. Vuelve a intentarlo más tarde."
     }
   },
-  "pricing": {
-    "badge": "PRECIOS PLANIFICADOS · NO DISPONIBLES PARA COMPRA",
-    "title": "Precios simples y transparentes",
-    "subtitle": "Individual está planificado a $19.99/mes y Team a $39/usuario activo/mes. La inferencia no está incluida.",
-    "cycle": {
-      "monthly": "Mensual",
-      "yearly": "Anual",
-      "save": "−20 %"
-    },
-    "period": {
-      "forever": "para siempre",
-      "monthBilledYearly": "/ mes · facturado anualmente",
-      "month": "/ mes"
-    },
-    "mostPopular": "Más Popular",
-    "plans": {
-      "free": {
-        "name": "Vista previa de precios",
-        "desc": "Solo información de precios; las suscripciones no se pueden comprar actualmente.",
-        "features": [
-          "Individual — planificado a $19.99/mes",
-          "Team — planificado a $39/usuario activo/mes",
-          "La inferencia no está incluida"
-        ],
-        "cta": "Ver vista previa de precios"
-      },
-      "creator": {
-        "name": "Individual",
-        "desc": "Suscripción planificada para un operador individual; no se puede comprar actualmente.",
-        "features": [
-          "$19.99/mes — precio planificado",
-          "BYOK del tenant o runtime local configurado",
-          "La inferencia no está incluida"
-        ],
-        "cta": "Vista previa de Individual"
-      },
-      "pro": {
-        "name": "Team",
-        "desc": "Suscripción planificada por usuario activo; no se puede comprar actualmente.",
-        "features": [
-          "$39/usuario activo/mes — precio planificado",
-          "BYOK del tenant o runtime local configurado",
-          "La inferencia no está incluida"
-        ],
-        "cta": "Vista previa de Team"
-      },
-      "business": {
-        "name": "Controles adicionales — en desarrollo",
-        "desc": "Los controles de organización más allá de las dos suscripciones planificadas siguen en desarrollo.",
-        "features": [
-          "Private Mode — vista previa",
-          "Cloud Agent Mode — en desarrollo",
-          "Exact-action approval — en desarrollo"
-        ],
-        "cta": "Ver hoja de ruta"
-      }
-    },
-    "enterprise": {
-      "title": "¿Necesitas más?",
-      "desc": "Los controles adicionales de organización están en desarrollo; las suscripciones no se pueden comprar actualmente.",
-      "cta": "Habla con el fundador"
-    },
-    "faq": [
-      {
-        "q": "¿Puedo comprar una suscripción hoy?",
-        "a": "No. Los precios de Individual y Team son una vista previa y no se pueden comprar actualmente. La inferencia no está incluida."
-      },
-      {
-        "q": "¿Qué cuenta como una 'ejecución'?",
-        "a": "Cada ejecución de pipeline es una ejecución. Ejemplo: 1 generación de post TikTok = 1 ejecución. 1 secuencia de outreach por email = 1 ejecución."
-      },
-      {
-        "q": "¿Quién paga la inferencia?",
-        "a": "El cliente. Usa claves de proveedor del tenant o un runtime local configurado; la inferencia no está incluida."
-      },
-      {
-        "q": "¿Qué pasa si supero mi cuota de ejecuciones?",
-        "a": "Tus pipelines se pausan hasta el próximo mes o hasta que mejores el plan. Sin cargos sorpresa."
-      },
-      {
-        "q": "¿Puedo cancelar en cualquier momento?",
-        "a": "Gestiona las suscripciones web de Stripe en los ajustes de facturación web. Gestiona o cancela las suscripciones de Apple App Store o Google Play en esa tienda; la facturación, cancelación, acceso y reembolsos siguen las reglas del canal aplicable."
-      },
-      {
-        "q": "¿Mis datos son privados?",
-        "a": "El contenido del espacio de trabajo está vinculado al tenant en Braavolabs. El contenido puede enviarse a los proveedores de IA que selecciones o conectes para los flujos solicitados. Su tratamiento sigue los términos y ajustes aplicables del proveedor."
-      }
-    ]
-  },
   "footer": {
     "rights": "© 2026 Braavolabs. Hecho con Claude.",
     "privacy": "Privacidad",
@@ -2336,27 +2244,10 @@
     "homeTitle": "IA de varios proveedores, bajo tu control.",
     "homeIntro": "Braavolabs es un entorno de trabajo y una plataforma de control de IA entre proveedores para ejecuciones gobernadas, acciones explícitas, elección de modelos y aprobación humana en escritorio, CLI, móvil y nube.",
     "previewBadge": "Vista previa pública del producto",
-    "pricingBadge": "Vista previa de precios — compra aún no disponible",
-    "pricingTitle": "Precios previstos. Condiciones claras.",
+    "pricingBadge": "Precios",
+    "pricingTitle": "Precios. Condiciones claras.",
     "inferenceFunding": "La inferencia no está incluida. Usa tus propias claves de proveedor (BYOK) o modelos locales.",
     "individualPeriod": "{price}/mes",
-    "teamPeriod": "{price}/usuario activo/mes",
-    "individualSummary": "Un usuario, con las mismas opciones de modelo y modo de datos.",
-    "teamSummary": "Los usuarios comparten la política del espacio de trabajo y las aprobaciones.",
-    "individualAudience": "Una persona que opera tareas de IA gobernadas en las interfaces compatibles.",
-    "teamAudience": "Usuarios que comparten políticas, aprobaciones y contexto operativo del espacio de trabajo.",
-    "individualItems": [
-      "Un usuario",
-      "Enrutamiento BYOK o a modelos locales",
-      "Hoja de ruta de modos de datos con nivel de madurez indicado",
-      "Alcance de aprobación vinculado"
-    ],
-    "teamItems": [
-      "Facturación por usuario",
-      "Roles compartidos del espacio de trabajo",
-      "Políticas y aprobaciones compartidas",
-      "Contexto operativo del equipo"
-    ],
     "dataMode": "Modo de datos",
     "privateMode": "Private Mode — vista previa",
     "privateModeCopy": "Su contrato completo de tratamiento de datos y seguridad sigue en desarrollo y no se presenta como disponible para uso general.",
@@ -2365,7 +2256,7 @@
     "maturity": "Madurez",
     "holding": "Holding — vista previa premium/privada",
     "holdingCopy": "El empaquetado de agentes persistentes no forma parte de los planes públicos.",
-    "holdingSubscription": "Holding no está incluido en ninguna de las dos suscripciones públicas.",
+    "holdingSubscription": "Holding no está incluido en la suscripción.",
     "verification": "Verificación",
     "signedEvidence": "Evidencia firmada — en desarrollo",
     "signedEvidenceCopy": "Las afirmaciones públicas de verificación sin conexión esperan evidencia aceptada.",
@@ -2373,9 +2264,6 @@
     "readDocs": "Leer documentación",
     "signIn": "Iniciar sesión",
     "signUp": "Registrarse",
-    "subscription": "Suscripción",
-    "unavailable": "Compra aún no disponible",
-    "unavailableLabel": "{plan} aún no está disponible para compra",
     "links": {
       "features": "Funciones",
       "pricing": "Precios",
@@ -2384,7 +2272,11 @@
       "cli": "Disponibilidad de CLI",
       "status": "Estado",
       "support": "Soporte"
-    }
+    },
+    "appSubscribeTitle": "Suscríbete en la app",
+    "appSubscribeBody": "Las suscripciones de Braavolabs se venden únicamente en la app de iOS, a través de la App Store. Individual — {price} (precio en EE. UU.; el precio de tu país se muestra en la app antes de comprar). La inferencia no está incluida. La compra desde la web y desde Android aún no está disponible.",
+    "appSubscribeCta": "Obtener la app para iOS",
+    "appSubscribeSignedIn": "¿Ya estás suscrito? Inicia sesión y tu plan aparecerá automáticamente."
   },
   "uiCopy": {
     "m938c91ff1f31": "braavolabs",
@@ -2494,12 +2386,11 @@
     "mcc7dbaccf493": "Cuenta",
     "m3ed9a01e9231": "Activo",
     "m1f1c52f4af63": "Revisión manual",
-    "m10a01ee78fc0": "/ puesto activo / mes",
     "m36319a66e749": "/ mes",
     "m2abded1f04d2": "· mediante Stripe",
     "m52ef97127549": "ejecuciones restantes en",
     "m3aacf07b35fc": "Administrar suscripción",
-    "m480aee3b6717": "Los planes web se facturan mediante Stripe: adminístralos, cámbialos o cancélalos cuando quieras desde el portal de facturación. Las suscripciones móviles se administran en la tienda donde te suscribiste; los cambios se sincronizan aquí automáticamente.",
+    "m480aee3b6717": "Las suscripciones compradas en la app de iOS se administran en la App Store; los cambios se sincronizan aquí automáticamente.",
     "mc55a17a9d9c0": "Suscripción de Stripe",
     "mcceb0b8f209d": "Administrar",
     "m03899b81220f": "Inactivo",
@@ -2569,7 +2460,7 @@
     "mc341c520640c": "Dirigir · agregar indicaciones",
     "m4180d6eb1e87": "Espacios de trabajo",
     "mf854b0d01bb8": "Nuevo",
-    "m2a1f8f8329c8": "Mejorar plan",
+    "m2a1f8f8329c8": "Cómo suscribirte",
     "m81541c4b81fd": "Empieza con una idea",
     "m98f5541fecce": "Elige un punto de partida: completaremos el resumen de abajo y la IA lo adaptará a ti.",
     "m84436181ca66": "Categorías de plantillas",
@@ -2622,14 +2513,14 @@
     "md2c8631b73dd": "Información legal",
     "mf2c79d7c83e6": "Precios",
     "m3aaa432f7378": "Abrir la aplicación",
-    "m9680189524a4": "Vista previa de precios — compra aún no disponible",
-    "m58ba90a040a3": "Precios de suscripción previstos",
-    "mfdf38497de3a": "La migración de facturación sigue en desarrollo, así que esta página no calcula una cotización pagadera ni inicia una compra. El catálogo previsto solo incluye Individual y Team.",
+    "m9680189524a4": "Precios",
+    "m58ba90a040a3": "Precios. Condiciones claras.",
+    "mfdf38497de3a": "La inferencia no está incluida. Usa tus propias claves de proveedor (BYOK) o modelos locales.",
     "m0a048a01849e": "Planes previstos",
     "m865128d3e4d4": "Plan previsto",
     "m4d17edf4bcc6": "Aviso sobre costos de inferencia",
     "m17a77e8ea42f": "La inferencia no está incluida",
-    "m52f120c3db8b": "El uso del modelo se paga al proveedor que configures mediante BYOK o se ejecuta a través de tu propia ruta de modelo local. Braavolabs aún no ofrece estas suscripciones previstas para comprar.",
+    "m52f120c3db8b": "El uso del modelo se paga al proveedor que configures mediante BYOK o se ejecuta a través de tu propia ruta de modelo local.",
     "me587bca8ef51": "Ejecuciones activas",
     "m975cf8ab658e": "Tasa de éxito de las ejecuciones",
     "m1ca31645c880": "Actividad",
@@ -2663,7 +2554,7 @@
     "m074fdba85cf1": "← ANTERIOR",
     "m1388671ac3bc": "SIGUIENTE →",
     "m90aeded95734": "Dirige los agentes que ya usas.",
-    "mf8873bd65493": "Los precios son una vista previa y aún no se puede comprar. La inferencia no está incluida.",
+    "mf8873bd65493": "Las suscripciones se venden únicamente en la app de iOS, a través de la App Store. La inferencia es independiente de la suscripción.",
     "m906152f47b4f": "Dirige los agentes de IA y las automatizaciones que ya utilizas.",
     "m1ec39ca165b6": "Producto",
     "mbb3043a7f2cf": "Registro de cambios",
@@ -2805,8 +2696,6 @@
     "m38c2aea0c076": "paso 3 de",
     "m4cab4d533f77": "paso 4 de",
     "m6c1c3f135744": "paso 5 de",
-    "me9694a186010": "Individual —",
-    "m032b7cca868a": "Team —",
     "m37d5c6a2c645": "© 2026 Braavolabs",
     "m4c15cd976fb7": "Tipos de paso · arrastra",
     "ma71448498846": "Inspector",
@@ -2983,7 +2872,7 @@
     "m1fc91bf085eb": "Configuración → tu nombre → Suscripciones",
     "md62504ec7e39": "; en Android abre",
     "mb71b1e7e1c1e": "Google Play → Perfil → Pagos y suscripciones",
-    "m9ad3281dcc2d": ". Los reembolsos de compras en tiendas los gestiona Apple (reportaproblem.apple.com) o Google Play según sus políticas; si necesitas ayuda, escríbenos y te acompañaremos. Las suscripciones web facturadas por Stripe se administran en",
+    "m9ad3281dcc2d": ". Los reembolsos de compras en tiendas los gestiona Apple (reportaproblem.apple.com) o Google Play según sus políticas; si necesitas ayuda, escríbenos y te acompañaremos. Las suscripciones compradas en la app de iOS aparecen en",
     "m9b8015792921": "Configuración → Facturación",
     "mfa4b446e8ff6": "dentro de la app.",
     "mdb4dc1cc9096": "¿Qué proveedores de IA usa Braavolabs?",
@@ -3135,7 +3024,7 @@
             "text": "Planes e inferencia"
           },
           "4": {
-            "text": "Individual ($19.99/mes) y Team ($39/usuario activo/mes) son descripciones preliminares de planes y actualmente no están disponibles para comprar. La inferencia se cobra por separado: no se incluyen los cargos del proveedor ni los costos de hardware local y operación."
+            "text": "Las suscripciones se venden únicamente en la app de iOS, a través de la App Store. La inferencia se cobra por separado: no se incluyen los cargos del proveedor ni los costos de hardware local y operación."
           },
           "5": {
             "text": "Private Mode está en versión preliminar. Cloud Agent Mode y la evidencia firmada siguen en desarrollo. Holding es una versión preliminar premium/privada. No interpretes estas etiquetas como una garantía completa de seguridad o disponibilidad."
@@ -3347,7 +3236,7 @@
             "items": [
               {
                 "q": "¿Puedo comprar un plan ahora?",
-                "a": "Individual ($19.99/mes) y Team ($39/usuario activo/mes) son descripciones preliminares y actualmente no están disponibles para comprar. La inferencia es independiente de la suscripción propuesta."
+                "a": "Las suscripciones se venden únicamente en la app de iOS, a través de la App Store. La compra desde la web y desde Android aún no está disponible. La inferencia es independiente de la suscripción."
               },
               {
                 "q": "¿Todos los cargos requieren aprobación?",
@@ -3396,7 +3285,7 @@
       "byok-routing-without-lock-in": {
         "title": "Elegir rutas hacia modelos en la nube y locales",
         "desc": "Elige explícitamente al proveedor mientras verificas capacidades, costos y los límites de las credenciales.",
-        "body": "Braavolabs admite credenciales de nube configuradas y endpoints compatibles operados por el cliente. La promesa útil es poder elegir una ruta explícita, no que todos los modelos sean intercambiables ni que un modelo sin evaluar sea siempre el mejor.\n\n## Revisa la ruta que eliges\n\nRevisa el modelo disponible, la compatibilidad con herramientas, el modo de datos y la accesibilidad del endpoint. Cambiar de proveedor puede modificar la calidad de los resultados, la latencia, el precio y los parámetros compatibles. Si la ruta seleccionada no está disponible, revisa el error en vez de suponer que otro modelo completó el trabajo silenciosamente.\n\n## Separa la suscripción de la inferencia\n\nLas suscripciones propuestas Individual y Team no incluyen inferencia. Los cargos del proveedor corresponden a la cuenta configurada; los modelos locales siguen requiriendo hardware y operación. Compara el uso reportado con la facturación del proveedor. Un costo desconocido no es un costo de cero.\n\n## Protege el almacén de credenciales correspondiente\n\nLas claves de nube guardadas en el servidor usan el formato AES-256-GCM implementado. La protección de la clave del servidor, el acceso durante la ejecución y las copias de seguridad siguen siendo importantes. La configuración CLI para llamadas directas al proveedor y el almacenamiento de credenciales de escritorio tienen límites distintos. Revisa el almacén que realmente se usa para la solicitud y revoca también el acceso en el proveedor cuando sea necesario. Una interfaz común ayuda a organizar el trabajo; no demuestra una seguridad ni una economía idénticas entre rutas."
+        "body": "Braavolabs admite credenciales de nube configuradas y endpoints compatibles operados por el cliente. La promesa útil es poder elegir una ruta explícita, no que todos los modelos sean intercambiables ni que un modelo sin evaluar sea siempre el mejor.\n\n## Revisa la ruta que eliges\n\nRevisa el modelo disponible, la compatibilidad con herramientas, el modo de datos y la accesibilidad del endpoint. Cambiar de proveedor puede modificar la calidad de los resultados, la latencia, el precio y los parámetros compatibles. Si la ruta seleccionada no está disponible, revisa el error en vez de suponer que otro modelo completó el trabajo silenciosamente.\n\n## Separa la suscripción de la inferencia\n\nLa suscripción Individual no incluye inferencia. Los cargos del proveedor corresponden a la cuenta configurada; los modelos locales siguen requiriendo hardware y operación. Compara el uso reportado con la facturación del proveedor. Un costo desconocido no es un costo de cero.\n\n## Protege el almacén de credenciales correspondiente\n\nLas claves de nube guardadas en el servidor usan el formato AES-256-GCM implementado. La protección de la clave del servidor, el acceso durante la ejecución y las copias de seguridad siguen siendo importantes. La configuración CLI para llamadas directas al proveedor y el almacenamiento de credenciales de escritorio tienen límites distintos. Revisa el almacén que realmente se usa para la solicitud y revoca también el acceso en el proveedor cuando sea necesario. Una interfaz común ayuda a organizar el trabajo; no demuestra una seguridad ni una economía idénticas entre rutas."
       },
       "pocket-steering": {
         "title": "Supervisar y decidir desde tu teléfono",
@@ -4034,11 +3923,11 @@
     "m5d4c651fc9a1": "Contactar a Braavolabs",
     "m224950150646": "Canales de contacto para soporte, alianzas, seguridad y consultas de privacidad.",
     "m18c6bf133be5": "Calculadora de costos — Braavolabs",
-    "md250d02e7765": "Vista previa estática de los precios de suscripción previstos para Individual y Team; no incluye inferencia.",
-    "m63664d2ded81": "Vista previa de precios previstos para Individual y Team; las suscripciones no pueden comprarse actualmente.",
+    "md250d02e7765": "Las suscripciones se venden en la app de iOS a través de la App Store. Individual $19.99/mes (EE. UU.). No incluye inferencia.",
+    "m63664d2ded81": "Las suscripciones se venden en la app de iOS a través de la App Store. Individual $19.99/mes (EE. UU.). No incluye inferencia.",
     "m3ca87fbbac15": "Vista previa de precios — Braavolabs",
-    "m4bd9b811878a": "Consulta los precios de suscripción previstos de Braavolabs Individual y Team. La compra no está disponible actualmente y no se incluye inferencia.",
-    "m81acc1f0380d": "Precios previstos para Individual y Team. La compra no está disponible actualmente y no se incluye inferencia.",
+    "m4bd9b811878a": "Las suscripciones se venden en la app de iOS a través de la App Store. Individual $19.99/mes (EE. UU.). No incluye inferencia.",
+    "m81acc1f0380d": "Las suscripciones se venden en la app de iOS a través de la App Store. Individual $19.99/mes (EE. UU.). No incluye inferencia.",
     "ma9faa242317f": "Documentación — Braavolabs",
     "m365f82802c67": "Documentación de Braavolabs: primeros pasos, configuración de BYOK y rutas locales, orientación durante la ejecución, webhooks, conexiones de automatización externa, aplicación móvil y preguntas frecuentes.",
     "mee84ba24e941": "Documentación de Braavolabs",
@@ -4060,7 +3949,7 @@
     "m265910871d03": "Cómo eliminar permanentemente tu cuenta de Braavolabs, qué datos se eliminan y cómo solicitar asistencia.",
     "m7221097dfb51": "Eliminación de cuenta de Braavolabs",
     "md6e50ceecc93": "Precios — Braavolabs",
-    "m907e61f93ecc": "Vista previa de precios previstos: Individual $19.99/mes y Team $39/usuario activo/mes. No pueden comprarse actualmente; no incluye inferencia.",
+    "m907e61f93ecc": "Las suscripciones se venden en la app de iOS a través de la App Store. Individual $19.99/mes (EE. UU.). No incluye inferencia.",
     "mae42d1776ea3": "Restablecer contraseña",
     "m81bf5e60c133": "Establece una contraseña nueva para tu cuenta de Braavolabs.",
     "m8931468be759": "Seguridad — Braavolabs",
@@ -4095,9 +3984,6 @@
     "mb195583a6e7f": "Notificación push cuando una detención obligatoria frena una ejecución",
     "m13641fc2a8c0": "Ejecución completada",
     "m6e87b3db013a": "Notificar cuando termina una ejecución",
-    "m9d5e808eecb2": "${value0}/mes",
-    "m26f640894104": "{count, plural, one {# ejecución/mes} other {# ejecuciones/mes}}",
-    "m5e369d5a7fd5": "Proveedor local autohospedado (Ollama / LM Studio)",
     "mc058d692e6cc": "Aprobación de gasto requerida",
     "me68fc6aed4e7": "Acciones de gasto compatibles",
     "m04508baa9aeb": "Umbral de detección de bucles",
@@ -4141,16 +4027,6 @@
     "m6c6656e064e0": "Paso {value0} {value1}, costo {value2}, duración {value3}",
     "m9f9acdbf39bc": "Espacios de trabajo",
     "m3800b6e67ce8": "sin límite en {value0}",
-    "mdd0763b9fc75": "/mes",
-    "m8502572a269d": "Cuenta única",
-    "m8779b63b388b": "Inferencia no incluida",
-    "m739f35478664": "BYOK del tenant o proveedores locales",
-    "m4d03ba19634f": "5 espacios de trabajo",
-    "m7ab3157462b0": "Sin créditos de modelos financiados por el plan",
-    "m6c35c098be76": "/puesto activo/mes",
-    "ma8499c1fc913": "Facturación por puesto activo",
-    "m5ad4deeaabd5": "20 espacios de trabajo",
-    "m3fcd392b558f": "Colaboración en equipo",
     "m1e3a5507bb67": " +{value0} más",
     "ma301be6d35b3": " · última vez: {value0}",
     "m67cb524a0f61": "Última verificación: {value0} (tu hora local)",
@@ -4165,7 +4041,6 @@
     "mc9d5631084a5": "Panel",
     "m596d0616eb4f": "Pipelines",
     "mc8f971fe29fd": "Ejecuciones",
-    "ma865952c238b": "Agentes",
     "m76c4258af622": "Empresas",
     "ma4435cd673fd": "Activador",
     "m2908b886157a": "Agente",

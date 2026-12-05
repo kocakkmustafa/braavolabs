@@ -6,8 +6,15 @@ import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
 import { runWithoutTenant } from "../../lib/tenant-context";
 import { env } from "../../config/env";
-import { runQueue, scheduleQueue, createWorker } from "../../lib/queue";
+import {
+  runQueue,
+  scheduleQueue,
+  createWorker,
+  closeWorkers,
+} from "../../lib/queue";
+import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
+import { pausedStepsCostSeed } from "./approval-resume";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
 import { writeLifecycle } from "../run/write-lifecycle";
@@ -285,9 +292,18 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   for (const ps of priorCompleted) {
     priorByIndex.set(ps.stepIndex, { id: ps.id, output: ps.output, costUsd: Number(ps.costUsd ?? 0) });
   }
-  if (priorByIndex.size > 0) {
-    totalCost = planResume(priorCompleted.map((ps) => ({ stepIndex: ps.stepIndex, costUsd: Number(ps.costUsd ?? 0) }))).seededCost;
-    logger.info({ runId, restoredSteps: priorByIndex.size, seededCost: totalCost }, "Resume: restoring completed steps (idempotent skip — no re-execution)");
+  // BRA-227 PR-1: a step parked for approval (EXACT_ACTION_APPROVAL ON) is PENDING with its paid leg(s) on the row; that
+  // spend is real and, without this seed, the next pass would forget it (only COMPLETED rows were seeded). Rows without
+  // the approval-pause marker (flag OFF = every row) add nothing, so the live behaviour is unchanged.
+  const pausedRows = await prisma.runStep.findMany({
+    where: { runId, status: "PENDING", run: { pipeline: { company: { tenantId } } } },
+    select: { stepIndex: true, output: true, costUsd: true },
+  });
+  const pausedCost = pausedStepsCostSeed(pausedRows);
+  if (priorByIndex.size > 0 || pausedCost > 0) {
+    totalCost =
+      planResume(priorCompleted.map((ps) => ({ stepIndex: ps.stepIndex, costUsd: Number(ps.costUsd ?? 0) }))).seededCost + pausedCost;
+    logger.info({ runId, restoredSteps: priorByIndex.size, pausedCost, seededCost: totalCost }, "Resume: restoring completed steps (idempotent skip — no re-execution)");
   }
   // Synthetic COMPLETED result for a restored step (no re-run; its cost is
   // already in the seed above, so costUsd: 0 to avoid double-counting).
@@ -590,6 +606,20 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
     }
   }
 
+  // BRA-155: the budget gate above runs BEFORE each order group, so the last group's spend was never
+  // checked: a run whose final step overshot the job budget ended COMPLETED. Re-check the FINAL total
+  // strictly (only an overshoot stops it; reaching the limit while finishing is a success), like the
+  // hierarchical runner. Inert for a run with no jobBudget.
+  if (!failed) {
+    const finalBudget = await checkGovernance(runId, totalCost, { finalJobBudget: true });
+    if (!finalBudget.allowed) {
+      failed = true;
+      failureReason = finalBudget.reason ?? "Job budget exceeded";
+      governanceStopCounter.add(1, { reason: finalBudget.reason ?? "unknown" });
+      logger.warn({ runId, reason: finalBudget.reason, costUsd: totalCost }, "Final job-budget check failed — run marked FAILED");
+    }
+  }
+
   // Finalize run
   if (
     !(await writeLifecycle(runId, tenantId, failed ? "FAILED" : "COMPLETED", {
@@ -691,10 +721,54 @@ export async function enqueueRun(runId: string, opts: { jobId?: string } = {}): 
  * Claude with potentially long tool-use loops, and the BullMQ default
  * 30s lock would expire mid-run and trigger re-pickup mid-execution
  * (double-billing the tenant + duplicate side effects).
+ *
+ * Concurrency comes from RUN_WORKER_CONCURRENCY (default 1). With
+ * RUN_WORKER_ENABLED=false this process does not consume the queue (API-only;
+ * a separate worker process owns it — see runStandaloneWorker).
  */
 export function initPipelineRunner(): void {
-  createWorker<RunJobData>("pipeline-runs", processRunTracked);
-  logger.info("Pipeline runner worker initialized");
+  if (!isWorkerEnabled()) {
+    logger.info("Pipeline runner worker disabled (RUN_WORKER_ENABLED=false)");
+    return;
+  }
+  const concurrency = resolveRunWorkerConcurrency();
+  createWorker<RunJobData>("pipeline-runs", processRunTracked, { concurrency });
+  logger.info({ concurrency }, "Pipeline runner worker initialized");
+}
+
+/**
+ * Entry for a dedicated worker process (no HTTP server). Starts both workers
+ * regardless of RUN_WORKER_ENABLED and drains them on SIGTERM/SIGINT so an
+ * in-flight run is finished (or re-queued by BullMQ's stall check), not lost.
+ * afterDrain (e.g. telemetry flush) runs once the workers have drained or the
+ * drain timed out. Returns the shutdown function for callers/tests.
+ */
+export function runStandaloneWorker(afterDrain?: () => Promise<void>): () => Promise<void> {
+  createWorker<RunJobData>("pipeline-runs", processRunTracked, {
+    concurrency: resolveRunWorkerConcurrency(),
+  });
+  initScheduledTickWorker();
+  const shutdown = async () => {
+    logger.info("Worker shutting down — draining in-flight jobs");
+    await closeWorkers();
+    if (afterDrain) await afterDrain().catch(() => undefined);
+  };
+  let signalled = false;
+  const onSignal = () => {
+    // A repeated signal while draining is ignored (one drain, not a second kill);
+    // the force-exit timer below bounds the whole shutdown, including afterDrain.
+    if (signalled) return;
+    signalled = true;
+    const force = setTimeout(() => {
+      logger.error("Forced worker exit — shutdown did not finish in time");
+      process.exit(1);
+    }, resolveWorkerDrainTimeoutMs() + 5_000);
+    force.unref();
+    void shutdown().finally(() => process.exit(0));
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+  return shutdown;
 }
 
 // ─── Scheduled pipelines — BullMQ JobScheduler (E4) ───────────────────────

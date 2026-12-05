@@ -2,6 +2,7 @@ import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { z } from "zod";
 import { notifyTenantUsers } from "../../services/push";
@@ -144,8 +145,9 @@ draftRouter.get("/", async (req, res, next) => {
         ...(status && { status: status as any }),
       },
       orderBy: { createdAt: "desc" },
+      take: LIST_TAKE,
     });
-    res.json(drafts);
+    res.json(capRows(res, drafts));
   } catch (err) { next(err); }
 });
 

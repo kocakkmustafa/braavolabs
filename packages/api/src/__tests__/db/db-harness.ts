@@ -23,13 +23,23 @@ import { randomUUID } from "node:crypto";
 
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL;
 
+/**
+ * BRA-174: connection string of the RESTRICTED runtime role (`aicos_app`: no
+ * superuser, no BYPASSRLS, owns nothing). When set, production code under test
+ * (it reads DATABASE_URL at import) runs as that role, while seeding and
+ * assertions keep using TEST_DATABASE_URL (the schema owner). Unset: the
+ * historical single-user behaviour.
+ */
+export const TEST_RUNTIME_DB_URL = process.env.TEST_RUNTIME_DATABASE_URL;
+export const hasRuntimeRoleDb = Boolean(TEST_DB_URL && TEST_RUNTIME_DB_URL);
+
 /** `describe` when a test database is configured, `describe.skip` otherwise. */
 export const hasTestDb = Boolean(TEST_DB_URL);
 
 /** Real routers/`env.ts` read DATABASE_URL at import; only point it at the test DB when one is configured. */
 export function bindEnvToTestDb(): void {
   if (!TEST_DB_URL) return;
-  process.env.DATABASE_URL = TEST_DB_URL;
+  process.env.DATABASE_URL = TEST_RUNTIME_DB_URL ?? TEST_DB_URL;
   process.env.JWT_SECRET ??= "db-test-secret-at-least-32-chars-long-xxxx";
   process.env.ENCRYPTION_KEY ??= "0".repeat(32);
   process.env.NODE_ENV = "test";
@@ -41,6 +51,35 @@ export function makeClient(): PrismaClient {
   u.searchParams.set("connection_limit", "12");
   u.searchParams.set("pool_timeout", "20");
   return new PrismaClient({ datasources: { db: { url: u.toString() } } });
+}
+
+/**
+ * The real BullMQ queue name ("pipeline-runs") is fixed and every test file that starts a worker on it gets its own process
+ * (vitest runs files in parallel): two such files at once pick up EACH OTHER's jobs and both go red. A file that drives the
+ * real queue holds this Redis lock from its first hook to its last (waits for the other file to finish; the lock expires by
+ * itself if a process dies). Returns the release function. Other DB tests stay parallel.
+ */
+export async function acquireRealQueueLock(redisUrl: string, ttlMs = 120_000, waitMs = 240_000): Promise<() => Promise<void>> {
+  const { default: IORedis } = await import("ioredis");
+  const r = new IORedis(redisUrl, { maxRetriesPerRequest: 2 });
+  const key = "test:real-queue-lock";
+  const token = randomUUID();
+  const t0 = Date.now();
+  for (;;) {
+    if ((await r.set(key, token, "PX", ttlMs, "NX")) === "OK") break;
+    if (Date.now() - t0 > waitMs) {
+      r.disconnect();
+      throw new Error("timeout waiting for the real-queue test lock");
+    }
+    await new Promise((res) => setTimeout(res, 250));
+  }
+  return async () => {
+    try {
+      if ((await r.get(key)) === token) await r.del(key);
+    } finally {
+      r.disconnect();
+    }
+  };
 }
 
 /** Resolves once `n` callers have reached it (all callers then proceed together). */

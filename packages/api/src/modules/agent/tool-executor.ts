@@ -17,6 +17,8 @@ import {
 } from "./registry";
 import { notifyTenantUsers } from "../../services/push";
 import { publishRunEvent } from "../../lib/runEvents";
+import { runWithToolCallContext } from "../../lib/tool-call-context";
+import { NOT_APPROVAL_PENDING_CALL } from "./approval-pause";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError, type ToolCallGateOpts } from "../../lib/outbound-gates";
 import {
   buildApprovalStamp,
@@ -33,6 +35,14 @@ export interface ToolExecResult {
   durationMs: number;
   error?: string;
   approvalId?: string;
+  /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
+  replayRefused?: true;
+  /**
+   * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
+   * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
+   * (BRA-227 PR-2b-1) reports it for the step's usage accounting.
+   */
+  toolCallId?: string;
 }
 
 /**
@@ -248,12 +258,21 @@ export async function guardUngovernedTenantScope(
  * result without any push / event / activity row.
  */
 async function enterWaitingApproval(runId: string, tenantId: string, approvalId: string): Promise<boolean> {
-  const o = await transitionRun(prisma, runId, "NEEDS_APPROVAL", { tenantId, legacyUnchecked: true });
+  // BRA-227 PR-1a (Yönetim ORTA-1): with the state graph off (live) `legacyUnchecked` skips the edge check, so without an
+  // explicit status guard a /stop that landed while the model call was in flight (the turn-start check in claude.ts only
+  // looks at the BEGINNING of a turn) was overwritten here: CANCELLED -> WAITING_APPROVAL with a fresh PENDING approval,
+  // and "approve" then revived the stopped run. Only a run that is RUNNING (the normal case) or already WAITING_APPROVAL
+  // (a parallel sibling call parked it first) may enter the gate; same guard as pipeline/step-approval.ts.
+  const o = await transitionRun(prisma, runId, "NEEDS_APPROVAL", {
+    tenantId,
+    legacyUnchecked: true,
+    onlyIfStatus: ["RUNNING", "WAITING_APPROVAL"],
+  });
   if (o.ok) return true;
   logger.warn({ runId, approvalId, reason: o.reason }, "Approval gate: run could not enter WAITING_APPROVAL — approval withdrawn");
   await prisma.approval
-    .deleteMany({ where: { id: approvalId, status: "PENDING" } })
-    .catch((err) => logger.warn({ approvalId, err: (err as Error).message }, "Approval gate: withdrawing approval failed"));
+    .deleteMany({ where: { id: approvalId, tenantId, status: "PENDING" } })
+    .catch((err) => logger.warn({ approvalId, err }, "Approval gate: withdrawing approval failed"));
   return false;
 }
 
@@ -268,8 +287,51 @@ function gateTransitionFailed(start: number): ToolExecResult {
 
 
 /**
+ * BRA-111 P3 (flag-off behaviour of a hierarchical loop). An approval-needing call from a
+ * manager/worker loop is refused WITHOUT opening an approval unless EXACT_ACTION_APPROVAL is
+ * on: only the exact-action grant lets a resumed loop run the approved call once; without it
+ * the same call would ask again after every decision. The live (pre-BRA-111) behaviour was the
+ * same refusal, so nothing is lost; with the flag on the loop pauses (P1) and resumes (P2).
+ */
+function refuseApprovalInHierarchical(
+  context: { hierarchical?: "manager" | "worker" },
+  toolName: string,
+  start: number,
+): ToolExecResult | null {
+  if (!context.hierarchical || isExactActionApprovalEnabled()) return null;
+  return {
+    output: null,
+    status: "FAILED",
+    durationMs: Date.now() - start,
+    error: `Tool "${toolName}" requires approval, which is not available in hierarchical runs`,
+  };
+}
+
+/**
  * Execute a tool call with governance checks.
  */
+/**
+ * The per-minute call limit of a tool as an error text, or null while there is room (or no limit). One definition for the
+ * executor's own check and for R's pre-check (the replay checks BEFORE it spends a grant, so a full limit defers the call
+ * instead of consuming the human's approval; BRA-227 PR-2b-1).
+ */
+export async function toolRateLimitError(toolName: string, rateLimit: number | undefined, companyId: string): Promise<string | null> {
+  if (!rateLimit) return null;
+  const oneMinuteAgo = new Date(Date.now() - 60_000);
+  const recentCalls = await prisma.toolCall.count({
+    where: {
+      toolName,
+      runStep: { run: { pipeline: { companyId } } },
+      createdAt: { gte: oneMinuteAgo },
+      // approval-pending requests are logged but never executed: they are not "calls" for the limit (see approval-pause.ts);
+      // the one shared counter covers executeTool AND the replay's pre-check (#374 Codex executor.ts:584, #383 Ş3)
+      // Only with EXACT_ACTION_APPROVAL on: with it off (live) the count stays exactly as it was (md.21)
+      ...(isExactActionApprovalEnabled() ? NOT_APPROVAL_PENDING_CALL : {}),
+    },
+  });
+  return recentCalls >= rateLimit ? `Rate limit exceeded: ${recentCalls}/${rateLimit} calls/min for "${toolName}"` : null;
+}
+
 export async function executeTool(
   toolName: string,
   input: unknown,
@@ -294,6 +356,19 @@ export async function executeTool(
      * exactly like a static tool's.
      */
     extraTools?: Map<string, ToolDefinition>;
+    /**
+     * BRA-111: the call comes from a hierarchical-runner loop (see AgentGovContext.hierarchical).
+     * Such a call is deferred while the run is WAITING_APPROVAL and, with EXACT_ACTION_APPROVAL
+     * off, an approval-needing tool is refused instead of opening an approval nobody can resume.
+     */
+    hierarchical?: "manager" | "worker";
+    /**
+     * BRA-227 PR-2b-1 (R, EXACT_ACTION_APPROVAL on only): the EXECUTOR replays a call a human already APPROVED (the
+     * approval's own recorded input). The gate may only SPEND an existing grant here: when none can be spent (expired, used,
+     * changed) the call fails with a clear text and NO new approval is opened (a replay must never ask the human again behind
+     * their back). Absent everywhere else.
+     */
+    replayApproved?: boolean;
   },
 ): Promise<ToolExecResult> {
   const start = Date.now();
@@ -310,6 +385,47 @@ export async function executeTool(
       durationMs: Date.now() - start,
       error: `Tool "${toolName}" not found in registry`,
     };
+  }
+
+  // BRA-111 / BRA-214(a): a paid outside call (meta.paidExternalCall) is refused in EVERY loop, whatever the flags:
+  // hierarchical (live v0.2.7 refused these for workers) and, since BRA-214(a), SEQUENTIAL too. The governed path would
+  // otherwise run them without approval, budget or rate limit, and an approval cannot carry them yet: a sequential step
+  // that is waiting for approval is written COMPLETED and skipped on resume (BRA-226), so an approved paid call would
+  // never run. One rule, one place; BRA-214(b) (approval grant + budget share + rate limit) lifts it per tool.
+  // Read from the tool's own meta.
+  if (meta?.paidExternalCall) {
+    return {
+      output: null,
+      status: "FAILED",
+      durationMs: Date.now() - start,
+      error: context.hierarchical
+        ? `Tool "${toolName}" is not available in hierarchical runs`
+        : `Tool "${toolName}" is not available yet: paid outside calls need an approval grant that is not enabled`,
+    };
+  }
+
+  // BRA-111 P1: a hierarchical loop whose run is already waiting for a decision starts nothing
+  // new (calls queued behind the gated one, a second worker racing the first). The error text
+  // is deliberately NOT the approval-pause text: this call did not open an approval.
+  if (context.hierarchical && context.runId) {
+    // Tenant-scoped (rule #10): the run must belong to the acting tenant's pipeline/company.
+    // Fail-closed, like the runner's strict pre-delegation read: a read that fails starts nothing (the model is told
+    // the call was deferred and may retry); starting a tool on an unreadable status could repeat a side effect.
+    const runStatus = await prisma.run
+      .findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } })
+      .then((r) => r?.status ?? null)
+      .catch(() => "UNREADABLE" as const);
+    if (runStatus === "WAITING_APPROVAL" || runStatus === "UNREADABLE") {
+      return {
+        output: null,
+        status: "FAILED",
+        durationMs: Date.now() - start,
+        error:
+          runStatus === "UNREADABLE"
+            ? `Deferred: the run status could not be read; "${toolName}" was not started`
+            : `Deferred: the run is waiting for an approval; "${toolName}" was not started`,
+      };
+    }
   }
 
   // B-06: outbound-contact tools (outreach enrollment, voice dialing) are
@@ -348,10 +464,11 @@ export async function executeTool(
     };
   }
   if (disabledFeature) {
+    let refusalRowId: string | undefined;
     if (disabledFeature === "deploy_merge" && context.runStepId) {
       // Refusal row for audit; no input/output (never log args or tokens).
       try {
-        await prisma.toolCall.create({
+        const row = await prisma.toolCall.create({
           data: {
             runStepId: context.runStepId,
             toolName,
@@ -362,6 +479,7 @@ export async function executeTool(
             error: "DEPLOY_MERGE_TOOLS_DISABLED",
           },
         });
+        refusalRowId = row?.id;
       } catch (logErr) {
         logger.warn({ toolName }, "Could not record refused deploy/merge tool call");
       }
@@ -372,6 +490,7 @@ export async function executeTool(
       status: "FAILED",
       durationMs: Date.now() - start,
       error: `${disabled.code}: ${disabled.message}`,
+      ...(refusalRowId ? { toolCallId: refusalRowId } : {}),
     };
   }
 
@@ -440,6 +559,8 @@ export async function executeTool(
         error: `Tool "${toolName}" requires a run context`,
       };
     }
+    const refusedInput = refuseApprovalInHierarchical(context, toolName, start);
+    if (refusedInput) return refusedInput;
     const question =
       typeof (scopedInput as any)?.question === "string"
         ? (scopedInput as any).question
@@ -513,6 +634,8 @@ export async function executeTool(
         error: `Tool "${toolName}" requires a run context`,
       };
     }
+    const refusedControl = refuseApprovalInHierarchical(context, toolName, start);
+    if (refusedControl) return refusedControl;
     const ci = (scopedInput ?? {}) as Record<string, unknown>;
     const connectionId = typeof ci.connectionId === "string" ? ci.connectionId : "";
     const action = typeof ci.action === "string" ? ci.action.toUpperCase() : "";
@@ -602,7 +725,11 @@ export async function executeTool(
   //   AUTONOMOUS → never pause for routine tools (only money + risk-stops gate)
   // BALANCED is the safe default when no autonomy is threaded (bare calls).
   const autonomy: AgentAutonomyLevel = context.autonomy ?? "BALANCED";
-  if (requiresApprovalForAutonomy(meta, autonomy)) {
+  // A replay of an APPROVED call always passes this gate: the agent's autonomy may have changed since the call paused
+  // (SUPERVISED -> AUTONOMOUS), but the grant (tenant + run + hash, expiry, single use) is spent regardless (Codex #383 P2).
+  if (requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved) {
+    const refusedGate = refuseApprovalInHierarchical(context, toolName, start);
+    if (refusedGate) return refusedGate;
     if (!context.runId) {
       logger.error({ toolName }, "Approval required but no runId in context — blocking");
       return {
@@ -671,7 +798,7 @@ export async function executeTool(
         }
       } catch (err) {
         // Un-hashable input (BigInt, non-finite number, …): never run it unbound.
-        logger.error({ toolName, err: (err as Error).message }, "Exact-action binding failed — blocking");
+        logger.error({ toolName, err }, "Exact-action binding failed — blocking");
         return {
           output: null,
           status: "FAILED",
@@ -679,6 +806,16 @@ export async function executeTool(
           error: `Tool "${toolName}" input cannot be bound to an approval`,
         };
       }
+    }
+
+    if (!grantConsumed && context.replayApproved) {
+      return {
+        output: null,
+        status: "FAILED",
+        durationMs: Date.now() - start,
+        error: `Approval is no longer valid for "${toolName}" (expired, already used or changed); the action was not run`,
+        replayRefused: true,
+      };
     }
 
     if (!grantConsumed) {
@@ -697,6 +834,8 @@ export async function executeTool(
             costField,
             moneyTouching: money,
             autonomy,
+            // BRA-111 P2: lets the hierarchical runner find the decisions of ITS delegation on resume.
+            ...(context.hierarchical && context.runStepId ? { runStepId: context.runStepId } : {}),
             riskLevel: meta?.riskLevel,
             ...(money ? { reversible: false } : {}),
           } as any,
@@ -744,33 +883,23 @@ export async function executeTool(
   }
 
   // --- Rate limit check ---
-  if (meta?.rateLimit) {
-    const oneMinuteAgo = new Date(Date.now() - 60_000);
-    const recentCalls = await prisma.toolCall.count({
-      where: {
-        toolName,
-        runStep: { run: { pipeline: { companyId: context.companyId } } },
-        createdAt: { gte: oneMinuteAgo },
-      },
-    });
-    if (recentCalls >= meta.rateLimit) {
-      return {
-        output: null,
-        status: "FAILED",
-        durationMs: Date.now() - start,
-        error: `Rate limit exceeded: ${recentCalls}/${meta.rateLimit} calls/min for "${toolName}"`,
-      };
-    }
+  const rateLimited = await toolRateLimitError(toolName, meta?.rateLimit, context.companyId);
+  if (rateLimited) {
+    return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rateLimited };
   }
 
   // --- Execute with tenant-scoped input ---
   try {
-    const output = await tool.handler(scopedInput);
+    const output = await runWithToolCallContext(
+      { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId },
+      () => tool.handler(scopedInput),
+    );
     const durationMs = Date.now() - start;
 
     // Log tool call
+    let toolCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
@@ -780,15 +909,17 @@ export async function executeTool(
           durationMs,
         },
       });
+      toolCallId = row?.id;
     }
 
-    return { output, status: "COMPLETED", durationMs };
+    return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
 
+    let failedCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
@@ -799,9 +930,10 @@ export async function executeTool(
           error,
         },
       });
+      failedCallId = row?.id;
     }
 
     logger.error({ toolName, error }, "Tool execution failed");
-    return { output: null, status: "FAILED", durationMs, error };
+    return { output: null, status: "FAILED", durationMs, error, ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   }
 }
