@@ -21,6 +21,7 @@ import { decryptForTenant } from "../../lib/encryption";
 import { orderRowsForCandidates, dropCloudRowsBehindLocalDefault } from "../../services/provider-chain";
 import { getProviderModels, isKnownProvider } from "./provider-models";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
+import { SUBSCRIBE_IN_APP_COPY } from "../../lib/subscription-copy";
 
 export const settingsRouter = Router();
 settingsRouter.use(authMiddleware);
@@ -204,7 +205,7 @@ settingsRouter.put("/ai-config", requirePermission("settings:ai-config"), async 
       if (!tenant || !LOCAL_LLM_PLANS.has(plan)) {
         throw new AppError(
           402,
-          "Self-hosted LLM providers (Ollama / LM Studio / Custom) require an Individual or Team subscription. Visit /pricing to subscribe."
+          `Self-hosted LLM providers (Ollama / LM Studio / Custom) require an Individual subscription. ${SUBSCRIBE_IN_APP_COPY}`
         );
       }
     }

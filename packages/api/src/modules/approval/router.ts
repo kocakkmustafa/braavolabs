@@ -7,7 +7,7 @@ import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
-import { decideResume, type JobState } from "../run/job-state";
+import { decideResume, isTerminal, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { z } from "zod";
@@ -205,6 +205,14 @@ export async function driveApprovedRun(
   tenantId: string,
 ): Promise<{ enqueue: boolean; from: JobState }> {
   if (!isJobStateDualWriteEnabled()) {
+    // BRA-227 PR-1a: the legacy write below is unchecked (transitionRun skips the graph while the flag is off), so
+    // an approval decided on a run that already ENDED (/stop, completed) used to move it back to RUNNING and
+    // enqueue it: a cancelled run came back to life. A finished run is never started by a decision; the decision
+    // itself stands (same as the flag-ON path, where decideResume refuses it). Every other state keeps the legacy
+    // behaviour (A/B, PAUSED, FAILED, already RUNNING) unchanged.
+    const cur = await readRunState(tx, runId, tenantId);
+    if (!cur) throw new AppError(404, "Run not found");
+    if (isTerminal(cur)) return { enqueue: false, from: cur };
     const r = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: false });
     return { enqueue: true, from: r.from };
   }
@@ -219,7 +227,8 @@ export async function driveApprovedRun(
     await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
   }
   const otherGate = await tx.approval.findFirst({
-    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" } },
+    // tenant scope through the run (approvals.tenant_id is nullable for legacy rows)
+    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
     select: { id: true },
   });
   if (otherGate) return { enqueue: false, from: "NEEDS_APPROVAL" };
@@ -281,7 +290,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     const result = await tenantTx(async (tx) => {
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
-        where: { id: approval.id, status: "PENDING" },
+        where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
         data: {
           status: decision,
           decidedBy: req.auth!.userId,
@@ -352,7 +361,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             ? (approval.metadata as Record<string, unknown>)
             : {};
         await tx.approval.update({
-          where: { id: approval.id },
+          where: { id: approval.id, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
           data: { metadata: { ...prevMeta, note: note.trim() } as any },
         });
         if (approval.type === "INPUT" && decision === "APPROVED") {
