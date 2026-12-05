@@ -4,7 +4,7 @@
 --
 -- Covers every policy SHAPE in the schema:
 --   direct tenant_id ...... companies, users, usage_meters, user_ai_configs,
---                           activity_log, company_members,
+--                           activity_log, email_suppressions, company_members,
 --                           external_connections, ab_tests, web_research_sessions
 --   company_id → company .. agents, pipelines, memory_items
 --   user_id → user ........ devices, notification_prefs
@@ -28,9 +28,8 @@ SELECT 'rls-ag-' || s, 'rls-co-' || s, 'Agent ' || s, 'worker', 'x', now() FROM 
 INSERT INTO pipelines (id, company_id, name, updated_at)
 SELECT 'rls-pl-' || s, 'rls-co-' || s, 'Pipeline ' || s, now() FROM (VALUES ('a'), ('b')) v(s);
 
--- tenant_id on runs / approvals is left NULL on purpose: that is the production
--- shape, and the policies must isolate such rows through the pipeline → company
--- chain.
+-- tenant_id on runs / approvals is left NULL on purpose: the column is nullable,
+-- and the policies must isolate such rows through the pipeline → company chain.
 INSERT INTO runs (id, pipeline_id, updated_at)
 SELECT 'rls-ru-' || s, 'rls-pl-' || s, now() FROM (VALUES ('a'), ('b')) v(s);
 
@@ -100,7 +99,7 @@ CREATE TEMP TABLE rls_probe (tbl text PRIMARY KEY, a_id text NOT NULL, b_id text
 INSERT INTO rls_probe (tbl, a_id, b_id) VALUES
   ('companies', 'rls-co-a', 'rls-co-b'), ('users', 'rls-u-a', 'rls-u-b'),
   ('usage_meters', 'rls-um-a', 'rls-um-b'), ('user_ai_configs', 'rls-uc-a', 'rls-uc-b'),
-  ('activity_log', 'rls-al-a', 'rls-al-b'),
+  ('activity_log', 'rls-al-a', 'rls-al-b'), ('email_suppressions', 'rls-es-a', 'rls-es-b'),
   ('company_members', 'rls-cm-a', 'rls-cm-b'), ('external_connections', 'rls-ec-a', 'rls-ec-b'),
   ('ab_tests', 'rls-ab-a', 'rls-ab-b'), ('web_research_sessions', 'rls-wr-a', 'rls-wr-b'),
   ('agents', 'rls-ag-a', 'rls-ag-b'), ('pipelines', 'rls-pl-a', 'rls-pl-b'),

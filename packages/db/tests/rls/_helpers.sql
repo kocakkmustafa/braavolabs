@@ -10,11 +10,9 @@
 --   tenant  → app.tenant_id   (NULL/'' = no tenant bound)
 --   mode    → 'legacy' (app.rls_fail_closed off) | 'closed' (on)
 --   system  → app.system_scope on
--- (The 'closed' mode and the system flag only matter once a database-side
--- fail-closed switch exists; today the policies ignore both GUCs.) The role is
--- created with CREATE ROLE and entered with SET ROLE, so run the suite as a
--- superuser; the role is cluster-wide, so do not run two suites in one cluster
--- at the same time.
+-- The role is created with CREATE ROLE and entered with SET ROLE, so run the
+-- suite as a superuser; the role is cluster-wide, so do not run two suites in
+-- one cluster at the same time.
 -- It returns the scalar as text, or 'ERR:<sqlstate>' when the statement fails
 -- (e.g. 42501 for a WITH CHECK violation). Assertions stay plain pgTAP `is()`
 -- calls made by the owner; only the probed statement runs under RLS.
