@@ -302,6 +302,49 @@ describe("BRA-297b K1/K2 — recovery group d_recovery", () => {
     expect(ledgerMock.recordEntitlementEvent).toHaveBeenCalledTimes(1);
   });
 
+  it("A1: an answer that is not from production is never enough, whatever the ROW's environment (other/test rows + 'other' answer → recovery_held)", async () => {
+    for (const rowEnv of ["other", "test", "production", null]) {
+      for (const answerEnv of ["other", "test"]) {
+        vi.clearAllMocks();
+        only(REC, [closedRow({ storeEnvironment: rowEnv })]);
+        verifyMock.mockResolvedValueOnce(renewed({ storeEnvironment: answerEnv }));
+        const r = await run();
+        expect(r.recovered, `${rowEnv}/${answerEnv}`).toBe(0);
+        expect(r.recoveryHeld, `${rowEnv}/${answerEnv}`).toBe(1);
+        nothingWritten();
+      }
+    }
+  });
+
+  it("A1: production row or unknown row + production answer is recovered as before", async () => {
+    for (const rowEnv of ["production", null]) {
+      vi.clearAllMocks();
+      only(REC, [closedRow({ storeEnvironment: rowEnv })]);
+      verifyMock.mockResolvedValueOnce(renewed({ storeEnvironment: "production" }));
+      const r = await run();
+      expect(r.recovered, String(rowEnv)).toBe(1);
+    }
+  });
+
+  it("A1: decideReverify and the other groups are unchanged: an 'other' row answered 'other' still updates in a lapsed group", async () => {
+    prismaMock.mobileSubscription.findMany.mockResolvedValueOnce([row({ storeEnvironment: "other", expiresAt: new Date(NOW - H) })]);
+    prismaMock.mobileSubscription.findFirst.mockImplementation(async () => row({ storeEnvironment: "other", expiresAt: new Date(NOW - H) }));
+    verifyMock.mockResolvedValueOnce(renewed({ storeEnvironment: "other" }));
+    const r = await run();
+    expect(r.updated).toBe(1);
+    expect(r.held).toBe(0);
+  });
+
+  it("A2: a recovery decision 'hold' lands in recovery_held, never in held or unchanged (environment-mismatched 'expired' answer)", async () => {
+    only(REC, [closedRow({ storeEnvironment: "production" })]);
+    verifyMock.mockResolvedValueOnce(apple({ status: "expired", expiresAt: new Date(NOW - 3 * DAY), storeEnvironment: "sandbox" }));
+    const r = await run();
+    expect(r.recoveryHeld).toBe(1);
+    expect(r.held).toBe(0);
+    expect(r.unchanged).toBe(0);
+    nothingWritten();
+  });
+
   it("R2: the stricter rule is recovery-only: an open row of unknown environment answered 'active' without environment still updates", async () => {
     prismaMock.mobileSubscription.findMany.mockResolvedValueOnce([row({ storeEnvironment: null, expiresAt: new Date(NOW - H) })]);
     prismaMock.mobileSubscription.findFirst.mockImplementation(async () => row({ storeEnvironment: null, expiresAt: new Date(NOW - H) }));
@@ -443,6 +486,25 @@ describe("BRA-297b K3 — reverify event id", () => {
       await go();
       expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
       expect(ledgerMock.reprojectEntitlement).toHaveBeenCalledWith("tenant-1");
+    });
+
+    it("A3: when R4 skipped the event, the row mirror is NOT written either: skippedChanged, ledger and row never disagree", async () => {
+      prismaMock.entitlementEvent.findFirst
+        .mockResolvedValueOnce({ id: "evt-off" })
+        .mockResolvedValueOnce({ ...onState, sourceTimestamp: new Date(Date.now() + 60_000) });
+      const r = await go();
+      expect(r.skippedChanged).toBe(1);
+      expect(r.updated).toBe(0);
+      expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
+      expect(prismaMock.mobileSubscription.updateMany).not.toHaveBeenCalled();
+      expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
+    });
+
+    it("A3: a normal write (plain id new, or re-delivery) still mirrors the row", async () => {
+      prismaMock.entitlementEvent.findFirst.mockResolvedValue(null);
+      const r = await go();
+      expect(r.updated).toBe(1);
+      expect(prismaMock.mobileSubscription.updateMany).toHaveBeenCalledTimes(1);
     });
 
     it("R4: an equal sourceTimestamp is treated the same (not older → not superseded)", async () => {
