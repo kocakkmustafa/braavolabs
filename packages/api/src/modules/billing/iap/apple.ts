@@ -23,7 +23,7 @@ import jwt from "jsonwebtoken";
 import { AppError } from "../../../middleware/error";
 import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
-import { verifyAppleJws, JwsVerificationError, type VerifyJwsOptions } from "./jws";
+import { verifyAppleJws, JwsVerificationError, JwsCertificateValidityError, type VerifyJwsOptions } from "./jws";
 import { appleStoreEnvironment, type StoreEnvironment } from "../store-environment";
 import { assertAppleNotificationScope, parseAcceptedEnvironments } from "./apple-scope";
 
@@ -317,6 +317,8 @@ export async function parseAppleNotification(
   try {
     payload = await verifyAppleJws(signedPayload, opts);
   } catch (err) {
+    // A genuine chain outside its validity window is not a forgery: surface it as is (BRA-301 r2, class c).
+    if (err instanceof JwsCertificateValidityError) throw err;
     if (err instanceof JwsVerificationError) {
       throw new AppError(401, `Apple notification signature invalid: ${err.message}`);
     }

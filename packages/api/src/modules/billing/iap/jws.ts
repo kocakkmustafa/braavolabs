@@ -65,6 +65,13 @@ export const APPLE_INTERMEDIATE_MARKER_OID = "1.2.840.113635.100.6.2.1";
 
 export class JwsVerificationError extends Error {}
 
+/**
+ * BRA-301 r2: a chain that is genuinely Apple's (anchored, linked, signature verified) but outside its validity
+ * window. Raised only AFTER the signature proof, so a forged request can never produce it; it usually means OUR
+ * clock is wrong, which must never silently swallow a real notification (the route answers 503, Apple retries).
+ */
+export class JwsCertificateValidityError extends JwsVerificationError {}
+
 /** Minimal DER reader: just enough to list the OIDs of a certificate's extensions (not the node API: it has none). */
 function derTlv(buf: Buffer, off: number): { tag: number; start: number; end: number } {
   if (off + 2 > buf.length) throw new JwsVerificationError("JWS x5c contains an invalid certificate");
@@ -163,6 +170,9 @@ export async function verifyAppleJws(
   }
   // Pin the algorithm — never let the header downgrade us to "none" or
   // an unexpected curve.
+  if (typeof header !== "object" || header === null || Array.isArray(header)) {
+    throw new JwsVerificationError("Invalid JWS header");
+  }
   if (header.alg !== "ES256") {
     throw new JwsVerificationError(`Unexpected JWS alg: ${String(header.alg)}`);
   }
@@ -194,13 +204,6 @@ export async function verifyAppleJws(
     certs = (header.x5c as string[]).map((b64) => new X509Certificate(Buffer.from(b64, "base64")));
   } catch {
     throw new JwsVerificationError("JWS x5c contains an invalid certificate");
-  }
-
-  const now = opts.now ?? new Date();
-  for (const c of certs) {
-    if (now < new Date(c.validFrom) || now > new Date(c.validTo)) {
-      throw new JwsVerificationError("JWS certificate expired or not yet valid");
-    }
   }
 
   // BRA-299 (A1): purpose of the chain, before any signature work (cheap, structural). Apple's order is
@@ -252,10 +255,25 @@ export async function verifyAppleJws(
   } catch {
     throw new JwsVerificationError("Could not import leaf certificate key");
   }
+  let verifiedPayload: Uint8Array;
   try {
-    const { payload } = await compactVerify(jws, leafKey);
-    return JSON.parse(Buffer.from(payload).toString("utf8")) as Record<string, unknown>;
+    verifiedPayload = (await compactVerify(jws, leafKey)).payload;
   } catch {
     throw new JwsVerificationError("JWS signature verification failed");
+  }
+
+  // Validity window LAST (BRA-301 r2): only a chain that is anchored, linked and signature-verified can fail here,
+  // so this failure is distinguishable from a forgery (see JwsCertificateValidityError).
+  const now = opts.now ?? new Date();
+  for (const c of certs) {
+    if (now < new Date(c.validFrom) || now > new Date(c.validTo)) {
+      throw new JwsCertificateValidityError("JWS certificate expired or not yet valid");
+    }
+  }
+
+  try {
+    return JSON.parse(Buffer.from(verifiedPayload).toString("utf8")) as Record<string, unknown>;
+  } catch {
+    throw new JwsVerificationError("JWS payload is not JSON");
   }
 }

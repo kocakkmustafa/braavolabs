@@ -1,9 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import express from "express";
-import { readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
 import { APPLE_NOTIFY_BODY_LIMIT, APPLE_NOTIFY_PATH, appleNotifyBodyParser } from "../limits";
 
 // BRA-301 (A5): the notify endpoint is public. The global 1 MB JSON parser would let anybody make us read and
@@ -15,7 +13,7 @@ describe("Apple notify body limit (BRA-301)", () => {
 
   beforeAll(async () => {
     const app = express();
-    app.use(APPLE_NOTIFY_PATH, appleNotifyBodyParser());
+    app.use(appleNotifyBodyParser());
     app.use(express.json({ limit: "1mb" })); // the global parser, as in index.ts
     app.post(APPLE_NOTIFY_PATH, (req, res) => res.status(200).json({ ok: true, size: JSON.stringify(req.body).length }));
     app.post("/other", (req, res) => res.status(200).json({ ok: true, size: JSON.stringify(req.body).length }));
@@ -36,20 +34,12 @@ describe("Apple notify body limit (BRA-301)", () => {
   });
 
   it("a body above the route limit is refused with 413 (the 1 MB global limit is not what applies)", async () => {
-    expect(APPLE_NOTIFY_BODY_LIMIT).toBe("64kb");
-    expect((await post(APPLE_NOTIFY_PATH, 70_000)).status).toBe(413);
+    expect(APPLE_NOTIFY_BODY_LIMIT).toBe("128kb");
+    expect((await post(APPLE_NOTIFY_PATH, 200_000)).status).toBe(413);
   });
 
   it("other routes keep the global limit (the same size passes there)", async () => {
-    expect((await post("/other", 70_000)).status).toBe(200);
+    expect((await post("/other", 200_000)).status).toBe(200);
   });
 
-  it("index.ts mounts the route parser BEFORE the global JSON parser (source order)", () => {
-    const src = readFileSync(join(__dirname, "../../../../index.ts"), "utf8");
-    const route = src.indexOf("appleNotifyBodyParser()");
-    const global = src.indexOf('express.json({ limit: "1mb" })');
-    expect(route).toBeGreaterThan(-1);
-    expect(global).toBeGreaterThan(-1);
-    expect(route).toBeLessThan(global);
-  });
 });

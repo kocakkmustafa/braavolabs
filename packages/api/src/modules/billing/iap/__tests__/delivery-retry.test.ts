@@ -464,7 +464,18 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
 
   afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
-  async function post(path: string, body: unknown, authorization?: string) {
+  // BRA-301 r2: the route now refuses anything that is not a strictly shaped compact JWS before it asks the
+  // (mocked) parser, so these tests, which name their payloads freely, send them in that shape. Distinct names
+  // stay distinct; an oversized one is left alone (it must still trip the size cap).
+  function shaped(body: unknown): unknown {
+    const sp = (body as { signedPayload?: unknown } | null)?.signedPayload;
+    if (typeof sp !== "string" || sp.length > APPLE_SIGNED_PAYLOAD_MAX_CHARS) return body;
+    const b64u = (v: string) => Buffer.from(v).toString("base64url");
+    return { ...(body as object), signedPayload: `${b64u(sp)}.${b64u("{}")}.${"A".repeat(86)}` };
+  }
+
+  async function post(path: string, rawBody: unknown, authorization?: string) {
+    const body = path === "/apple/notify" ? shaped(rawBody) : rawBody;
     const response = await fetch(`${baseUrl}/api/v1/billing/iap${path}`, {
       method: "POST",
       headers: {
@@ -488,7 +499,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     expect(missing.status).toBe(200);
     expect(missing.body).toMatchObject({ ok: false });
 
-    routeMocks.parseAppleNotification.mockRejectedValueOnce(new Error("bad signature"));
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppError(401, "Apple notification signature invalid: bad"));
     const invalid = await post("/apple/notify", { signedPayload: "raw-jws-secret" });
     expect(invalid.status).toBe(200);
     expect(JSON.stringify(db.writes)).not.toContain("raw-jws-secret");
@@ -518,7 +529,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     const invalid = await post("/apple/notify", { signedPayload: "garbage-one" });
     expect(invalid.status).toBe(200);
     expect(invalid.body).toMatchObject({ ok: false, reason: "apple_jws_invalid" });
-    routeMocks.parseAppleNotification.mockRejectedValueOnce(new Error("anything unexpected"));
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppError(401, "Apple notification signature invalid: y"));
     expect((await post("/apple/notify", { signedPayload: "garbage-two" })).status).toBe(200);
     const missing = await post("/apple/notify", {});
     expect(missing.status).toBe(200);
@@ -556,7 +567,9 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
   // BRA-300 (B2/B3): the refusal is recorded with the fixed code, never calls Apple, and is VISIBLE: a bundle
   // mismatch (a wrong APPLE_BUNDLE_ID would swallow every genuine event) is an error log, counted by code.
   describe("scope refusal is recorded and visible", () => {
-    const poisonRow = (payload: string) => db.rows.get(`apple:poison:${deliveryFingerprint(payload)}`);
+    // the row key is the digest of the SIGNED bytes (header.payload), see shaped() above: header = base64url(name), payload = "{}"
+    const poisonRow = (payload: string) =>
+      db.rows.get(`apple:poison:${deliveryFingerprint(`${Buffer.from(payload).toString("base64url")}.${Buffer.from("{}").toString("base64url")}`)}`);
     const notLogged = (payload: string) => {
       const calls = JSON.stringify([
         ...routeMocks.logger.error.mock.calls,

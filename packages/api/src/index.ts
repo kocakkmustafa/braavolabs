@@ -38,7 +38,7 @@ import { unsubscribeRouter } from "./modules/outreach/unsubscribe.router";
 import { webhookRouter, webhookTemplateRouter } from "./modules/webhook/router";
 import { billingRouter, stripeWebhookRouter } from "./modules/billing/router";
 import { iapRouter } from "./modules/billing/iap/router";
-import { APPLE_NOTIFY_PATH, appleNotifyBodyParser } from "./modules/billing/iap/limits";
+import { appleNotifyBodyParser } from "./modules/billing/iap/limits";
 import { automationImporterRouter } from "./modules/automation-importer/router";
 import { externalRouter } from "./modules/external/router";
 import { relayRouter } from "./modules/relay/router";
@@ -220,9 +220,11 @@ app.use("/hooks", stripeWebhookRouter);
 // otherwise allow an attacker to mutate a captured signed payload).
 app.use("/hooks", webhookRouter);
 
-// BRA-301: the Apple notification endpoint is public; its real body is a few KB. Its own small parser comes
-// BEFORE the global one (which skips a body that is already parsed), so a request cannot make us read 1 MB.
-app.use(APPLE_NOTIFY_PATH, appleNotifyBodyParser());
+// BRA-301: the Apple notification endpoint is public; its real body is about 19 KB. Its own parser (128 kb) comes
+// BEFORE the global one (which skips a body that is already parsed), so a request cannot make us read 1 MB. It is
+// mounted without a path on purpose: it matches every spelling Express would still route to the handler (doubled
+// slash, trailing slash, letter case), not only the canonical one.
+app.use(appleNotifyBodyParser());
 
 // JSON body limit tightened to 1mb — typical API payloads are <100KB.
 // Larger-than-necessary limit is a DoS vector (memory exhaustion via oversized POSTs).

@@ -1,0 +1,74 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import express from "express";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+
+/**
+ * BRA-301 r2 (K3, K4): the body bound of the Apple notify endpoint, proven on the REAL app, the one index.ts
+ * builds (only app.listen is stubbed so nothing binds a port or starts workers). No source-text order check:
+ * a request is sent and the answer is read.
+ *
+ * Every spelling that reaches the notify handler must meet the route's own small parser (128 kb), not the global
+ * 1 MB one: the canonical path, a doubled slash (Express still routes it), a trailing slash, other letter case.
+ */
+vi.hoisted(() => {
+  process.env.DATABASE_URL = "postgresql://u:p@127.0.0.1:1/x";
+  process.env.JWT_SECRET = "j".repeat(40);
+  process.env.ENCRYPTION_KEY = "e".repeat(40);
+});
+
+let server: http.Server;
+let baseUrl: string;
+let rejected: ReturnType<typeof vi.fn>;
+
+beforeAll(async () => {
+  let captured: express.Express | undefined;
+  vi.spyOn(express.application, "listen").mockImplementation(function (this: express.Express) {
+    captured = this;
+    return { close() {} } as unknown as http.Server;
+  });
+  const telemetry = await import("../../../../lib/telemetry");
+  rejected = vi.spyOn(telemetry.appleNotifyRejectedCounter, "add").mockImplementation(() => undefined) as unknown as ReturnType<typeof vi.fn>;
+  await import("../../../../index");
+  server = http.createServer(captured!);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}, 60_000);
+
+afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+const big = JSON.stringify({ signedPayload: "a".repeat(200_000) });
+const send = (path: string, body = big) =>
+  fetch(baseUrl + path, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+
+describe("Apple notify body bound on the real app (BRA-301 K3/K4)", () => {
+  it.each([
+    "/api/v1/billing/iap/apple/notify",
+    "/api/v1/billing/iap//apple/notify",
+    "/api/v1/billing/iap/apple/notify/",
+    "/api/v1/billing/iap/Apple/Notify",
+    "/api/v1/billing/iap/apple/notify?x=1",
+  ])("200 KB to %s is refused by the route parser with the route's own 413", async (path) => {
+    rejected.mockClear();
+    const res = await send(path);
+    expect(res.status).toBe(413);
+    const body = (await res.json()) as { ok?: boolean; reason?: string };
+    expect(body).toMatchObject({ ok: false, reason: "payload-too-large" });
+    expect(JSON.stringify(body)).not.toMatch(/1\s?MB/i);
+    expect(rejected).toHaveBeenCalledWith(1, { reason: "body_too_large" });
+  });
+
+  it("another route keeps the global 1 MB limit: the same body is not refused by the Apple parser", async () => {
+    rejected.mockClear();
+    const res = await send("/api/v1/does-not-exist");
+    expect(res.status).not.toBe(413);
+    expect(rejected).not.toHaveBeenCalled();
+  });
+
+  it("a 100 KB body (above the old 64 kb, below the 128 kb bound) is read by the Apple parser and reaches the handler", async () => {
+    rejected.mockClear();
+    const res = await send("/api/v1/billing/iap/apple/notify", JSON.stringify({ signedPayload: "a".repeat(1_000), pad: "x".repeat(100_000) }));
+    expect(res.status).not.toBe(413);
+    expect(rejected).not.toHaveBeenCalled();
+  });
+});
