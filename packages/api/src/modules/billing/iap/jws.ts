@@ -49,11 +49,10 @@ at+qIxUCMG1mihDK1A3UT82NQz60imOlM27jbdoXt2QfyFMm+YhidDkLF1vLUagM
 -----END CERTIFICATE-----`;
 
 /**
- * Maximum x5c chain length accepted. Apple sends leaf + intermediate + root;
- * anything beyond this is either malformed or an attempt to make an
- * unauthenticated request expensive to reject.
+ * Upper bound (base64 characters) of one x5c element. Apple's real certificates are about 0.6 to 1 KB of
+ * base64; 8 KB leaves generous headroom while keeping an unauthenticated request cheap to refuse.
  */
-const MAX_X5C_CHAIN = 5;
+const X5C_ELEMENT_MAX_CHARS = 8 * 1024;
 
 /**
  * BRA-299 (A1): the marker extensions of Apple's App Store signing chain (the same ones Apple's own server
@@ -170,22 +169,24 @@ export async function verifyAppleJws(
   if (!Array.isArray(header.x5c) || header.x5c.length < 2) {
     throw new JwsVerificationError("JWS missing x5c certificate chain");
   }
-  // Cap the chain BEFORE parsing or verifying anything. Apple's real chain is
-  // leaf + intermediate + root; MAX_X5C_CHAIN leaves headroom without letting
-  // an unauthenticated caller buy an unbounded number of ECDSA verifications
-  // (this endpoint is a public webhook — see the F-8 tests in __tests__/jws.test.ts).
-  if (header.x5c.length > MAX_X5C_CHAIN) {
-    throw new JwsVerificationError(
-      `JWS x5c chain is too long (${header.x5c.length} > ${MAX_X5C_CHAIN})`,
-    );
-  }
-
-  // BRA-299 (teyit 2): EXACTLY leaf, intermediate, root (as Apple's own app-store-server-library requires).
+  // EXACTLY leaf, intermediate, root (BRA-299 teyit 2; as Apple's own app-store-server-library requires).
   // Any longer chain lets a holder of an Apple-rooted CA certificate insert certificates he issued himself
   // (with the marker extensions) between the leaf and the real intermediate; any shorter one has no
-  // intermediate or no root to check. Checked before any certificate is parsed.
+  // intermediate or no root to check. The fixed length also bounds the work an unauthenticated caller can buy
+  // (this endpoint is a public webhook, see the F-8 tests in __tests__/jws.test.ts). Checked before any
+  // certificate is parsed.
   if (header.x5c.length !== 3) {
     throw new JwsVerificationError("JWS x5c chain must have exactly 3 certificates (leaf, intermediate, root)");
+  }
+  // BRA-299 (r3b K-1): the header is attacker controlled, so each element is checked as bounded text BEFORE
+  // anything decodes it. An array-like object such as {"length":100000000} is accepted by Buffer.from, which
+  // allocated and filled that many bytes (seconds of blocked event loop for a ~120 byte request).
+  for (const el of header.x5c as unknown[]) {
+    if (typeof el !== "string" || el.length === 0 || el.length > X5C_ELEMENT_MAX_CHARS) {
+      throw new JwsVerificationError(
+        `JWS x5c element must be a base64 string of at most ${X5C_ELEMENT_MAX_CHARS} characters`,
+      );
+    }
   }
 
   let certs: X509Certificate[];

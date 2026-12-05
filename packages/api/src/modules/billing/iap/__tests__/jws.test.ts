@@ -102,7 +102,7 @@ d("verifyAppleJws", () => {
     const bloat = Array.from({ length: 200 }, () => pemBodyToDerB64(rootPem));
     const jws = await signJws({ a: 1 }, bloat);
     await expect(verifyAppleJws(jws, { trustedRootsPem: [rootPem] })).rejects.toThrow(
-      /x5c chain is too long/i,
+      /exactly 3 certificates/i,
     );
   });
 
@@ -227,6 +227,18 @@ d("verifyAppleJws", () => {
       await expect(verify(jws)).rejects.toThrow(/chain is broken/i);
     });
 
+    it("rejects a chain where ONLY the name link is wrong (the signature verifies, the issuer name does not match)", async () => {
+      // The intermediate is re-issued by the real root with the SAME key but another subject name. The leaf's
+      // signature verifies against that key, so only the issuer/subject comparison can refuse it.
+      const ssl = (args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "pipe" });
+      ssl(["req", "-new", "-key", "good-int.key", "-subj", "/CN=Renamed Intermediate", "-out", "renamed-int.csr"]);
+      ssl(["x509", "-req", "-in", "renamed-int.csr", "-CA", "root.pem", "-CAkey", "root.key", "-CAcreateserial",
+        "-days", "3650", "-sha256", "-extfile", "good-int.ext", "-out", "renamed-int.pem"]);
+      const renamed = readFileSync(join(dir, "renamed-int.pem"), "utf8");
+      const jws = await signJws({ forged: 1 }, [b(leafPem), b(renamed), b(rootPem)]);
+      await expect(verify(jws)).rejects.toThrow(/chain is broken/i);
+    });
+
     it("rejects a two certificate chain (no root, or no intermediate)", async () => {
       await expect(verify(await signJws({ a: 1 }, [b(leafPem), b(intPem)]))).rejects.toThrow(/exactly 3/i);
       await expect(verify(await signJws({ a: 1 }, [b(leafPem), b(rootPem)]))).rejects.toThrow(/exactly 3/i);
@@ -279,6 +291,67 @@ d("verifyAppleJws", () => {
     const body = Buffer.from(JSON.stringify({ a: 1 })).toString("base64url");
     await expect(verifyAppleJws(`${header}.${body}.`, { trustedRootsPem: [rootPem] }))
       .rejects.toThrow(/alg/i);
+  });
+
+  it.each(["HS256", "ES384", "RS256"])("rejects the %s algorithm (only ES256 is pinned)", async (alg) => {
+    const header = Buffer.from(JSON.stringify({ alg, x5c: [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem), pemBodyToDerB64(rootPem)] }))
+      .toString("base64url");
+    const body = Buffer.from(JSON.stringify({ a: 1 })).toString("base64url");
+    await expect(verifyAppleJws(`${header}.${body}.AAAA`, { trustedRootsPem: [rootPem] })).rejects.toThrow(/Unexpected JWS alg/i);
+  });
+
+  it("without trustedRootsPem the pinned Apple root applies: a chain from a test root is refused as not anchored", async () => {
+    const jws = await signJws({ a: 1 }, [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem), pemBodyToDerB64(rootPem)]);
+    await expect(verifyAppleJws(jws)).rejects.toThrow(/not anchored to a trusted root/i);
+  });
+
+  // ── BRA-299 / r3b K-1: every x5c element is checked as bounded text BEFORE anything parses it ──
+  //
+  // The header is attacker controlled (this endpoint is unauthenticated). An element like {"length":100000000}
+  // is array-like to Buffer.from, which allocated and filled that many bytes (seconds of blocked event loop for
+  // a request of about 120 bytes) before the certificate parser finally refused it.
+  describe("x5c elements must be bounded text (K-1)", () => {
+    const rawJws = (x5c: unknown[]) => {
+      const header = Buffer.from(JSON.stringify({ alg: "ES256", x5c })).toString("base64url");
+      const body = Buffer.from(JSON.stringify({ a: 1 })).toString("base64url");
+      return `${header}.${body}.AAAA`;
+    };
+    const good = () => [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem), pemBodyToDerB64(rootPem)];
+
+    it.each([
+      ["an array-like object with a huge length", { length: 100_000_000 }],
+      ["an empty object", {}],
+      ["a number", 12345],
+      ["null", null],
+      ["a nested array", ["AAAA"]],
+      ["a boolean", true],
+    ])("refuses %s as an element, quickly and before parsing", async (_name, bad) => {
+      for (const pos of [0, 1, 2]) {
+        const x5c: unknown[] = good();
+        x5c[pos] = bad;
+        const started = Date.now();
+        await expect(verifyAppleJws(rawJws(x5c), { trustedRootsPem: [rootPem] })).rejects.toThrow(/x5c element must be a base64 string/i);
+        expect(Date.now() - started).toBeLessThan(500);
+      }
+    });
+
+    it("refuses an element above the length bound without decoding it", async () => {
+      const x5c = good();
+      x5c[1] = "A".repeat(8 * 1024 + 1);
+      await expect(verifyAppleJws(rawJws(x5c), { trustedRootsPem: [rootPem] })).rejects.toThrow(/x5c element must be a base64 string/i);
+    });
+
+    it("refuses an empty string element", async () => {
+      const x5c = good();
+      x5c[0] = "";
+      await expect(verifyAppleJws(rawJws(x5c), { trustedRootsPem: [rootPem] })).rejects.toThrow(/x5c element must be a base64 string/i);
+    });
+
+    it("real certificates stay far below the bound (the genuine chain still verifies)", async () => {
+      for (const c of good()) expect(c.length).toBeLessThan(2048);
+      const jws = await signJws({ ok: true }, good());
+      await expect(verifyAppleJws(jws, { trustedRootsPem: [rootPem] })).resolves.toMatchObject({ ok: true });
+    });
   });
 
   // ── BRA-299 / A1: a chain that merely reaches Apple's root is not enough ─────
