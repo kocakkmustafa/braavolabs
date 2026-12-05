@@ -128,7 +128,8 @@ function harness(overrides = {}) {
     '    *"relrowsecurity"*) [ "$db" = aicos_prod ] && echo "$FX_RLS_LIVE" || echo "$FX_RLS_DRILL";;',
     '    *"FROM pg_indexes"*) [ "$db" = aicos_prod ] && echo "$FX_IDX_LIVE" || echo "$FX_IDX_DRILL";;',
     '    *"_prisma_migrations"*) [ "$db" = aicos_prod ] && echo "$FX_MIG_LIVE" || echo "$FX_MIG_DRILL";;',
-    '    "SELECT count(*) FROM public."*) [ "$db" = aicos_prod ] && echo "$FX_SEL_LIVE" || echo "$FX_SEL_DRILL";;',
+    // per-table override FX_SEL_<table>_DRILL / _LIVE, else the common FX_SEL_DRILL / FX_SEL_LIVE
+    '    "SELECT count(*) FROM public."*) t="${sql##*public.}"; side=DRILL; [ "$db" = aicos_prod ] && side=LIVE; v="FX_SEL_${t}_${side}"; w="FX_SEL_${side}"; echo "${!v:-${!w}}";;',
     '    *) exit 9;;',
     '  esac',
     'done',
@@ -356,6 +357,28 @@ test("row counts of the four selected tables are printed as buckets, never as ex
     for (const exact of ["1500", "123456"]) assert.ok(!r.stdout.includes(": " + exact), "no exact count in the public output");
     assertPublicShape(r);
   }
+});
+
+test("each table gets ITS OWN bucket (no label/table mix-up), bucket edges are exact, a leading zero counts as decimal", () => {
+  const edges = [["9", "1-9"], ["10", "10-99"], ["99", "10-99"], ["100", "100-999"], ["999", "100-999"], ["1000", "1000-9999"], ["9999", "1000-9999"], ["10000", "10000-up"]];
+  for (const [n, bucket] of edges) {
+    const r = drill({ FX_SEL_DRILL: n, FX_SEL_LIVE: "20000" });
+    assert.equal(r.status, 0, n + "\n" + r.stdout);
+    assert.ok(r.stdout.split("\n").includes("users rows restored: " + bucket), n + " -> " + bucket + "\n" + r.stdout);
+  }
+  const r = drill({
+    FX_SEL_tenants_DRILL: "5", FX_SEL_tenants_LIVE: "9", FX_SEL_users_DRILL: "50", FX_SEL_users_LIVE: "99",
+    FX_SEL_runs_DRILL: "500", FX_SEL_runs_LIVE: "999", FX_SEL_approvals_DRILL: "5000", FX_SEL_approvals_LIVE: "9999",
+  });
+  assert.equal(r.status, 0, r.stdout);
+  for (const l of ["tenants rows restored: 1-9", "tenants rows live: 1-9", "users rows restored: 10-99", "users rows live: 10-99",
+    "runs rows restored: 100-999", "runs rows live: 100-999", "approvals rows restored: 1000-9999", "approvals rows live: 1000-9999"]) {
+    assert.ok(r.stdout.split("\n").includes(l), "missing " + l + "\n" + r.stdout);
+  }
+  // "08" is 8, not an invalid octal: 8 <= 10 holds and the run passes
+  const z = drill({ FX_SEL_DRILL: "08", FX_SEL_LIVE: "10" });
+  assert.equal(z.status, 0, z.stdout);
+  assert.ok(z.stdout.split("\n").includes("tenants rows restored: 1-9"), z.stdout);
 });
 
 test("every line the script can print matches the workflow's public filter (nothing is dropped by accident)", () => {

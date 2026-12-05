@@ -210,7 +210,10 @@ test("real PG: full PASS: real dump restored into the throw-away database, count
     const r = h.runSync();
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const out = lines(r);
-    for (const l of ["result: PASS", "restore ok: yes", "watchdog tripped: no", "temp db dropped: yes", "table count equal: yes", "rls table count equal: yes", "newest migration equal: yes", "selected tables restored<=live: yes"]) {
+    for (const l of ["result: PASS", "restore ok: yes", "watchdog tripped: no", "temp db dropped: yes", "table count equal: yes", "rls table count equal: yes", "newest migration equal: yes", "selected tables restored<=live: yes",
+      // fixture rows: tenants 5, users 40, runs 25, approvals 10 (REAL restore, REAL counts -> buckets)
+      "tenants rows restored: 1-9", "tenants rows live: 1-9", "users rows restored: 10-99", "users rows live: 10-99",
+      "runs rows restored: 10-99", "runs rows live: 10-99", "approvals rows restored: 10-99", "approvals rows live: 10-99"]) {
       assert.ok(out.includes(l), "missing line: " + l + "\n" + r.stdout);
     }
     assert.equal(dbExists(), "0", "the throw-away database must be gone");

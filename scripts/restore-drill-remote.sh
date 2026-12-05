@@ -346,6 +346,7 @@ if [[ "$restore_ok" == yes ]]; then
     if ! [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]]; then
       sel=no; bk_drill=unreadable; bk_live=unreadable
     else
+      a=$((10#$a)); b=$((10#$b))   # decimal even for a count with a leading zero
       if (( a == 0 || a > b )); then sel=no; fi
       bk_drill="$(bucket "$a")"; bk_live="$(bucket "$b")"
     fi

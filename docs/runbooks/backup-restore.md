@@ -167,6 +167,13 @@ with `not run reason: temp-db-exists` and does NOT delete it. Everything the dri
 | `~/.aicos-restore-drill.lock` (empty file) | SSH user's home | none (`flock` is released with the process) | stays, never delete by hand |
 | `~/.aicos-restore-drill.tripped` (empty flag) | SSH user's home | none (a `full` run deletes it before it starts) | next `full` run |
 
+How to read a `full` run's row-count evidence: for `tenants`, `users`, `runs` and `approvals` the public log shows
+`<table> rows restored` (the throw-away copy) and `<table> rows live` as buckets (`zero`, `1-9`, `10-99`, `100-999`,
+`1000-9999`, `10000-up`; never an exact count). `zero` in the restored copy is a FAIL (a restored table that is empty);
+`unreadable` means the count could not be read (also a FAIL). The live bucket is read after the dump, so it may be
+equal or higher, never lower than the restored one without `selected tables restored<=live: no`. These four tables are
+the only per-table row-count comparison; the other tables are covered by the table, RLS and index counts only.
+
 No dump copy and no other temporary file is written on the host (the dump is streamed). Needed only when the
 output of a `full` run lacks `temp db dropped: yes` (timeout, cancel, exit 124/137/255, no `result:` line), or
 `temp db dropped: no`, or a later run says `temp-db-exists`. Do not start before 30 minutes after the run began.
