@@ -337,6 +337,34 @@ describe("P4 spend record: before the handler, append-only, no input content", (
   });
 });
 
+describe("review fixes", () => {
+  it("a correction row lowered an earlier call: the next call the run lock authorised still RUNS (no spent grant without a run)", async () => {
+    // limit 2.00; own charge of call 1 stays 1.00 in memory while its recorded total fell to 0.10 (reserve 1.00, adjust 0.10)
+    const { ctx } = makeCtx({ limit: 2 });
+    expect(ctx.spend.charge(1).ok).toBe(true);
+    activityLogFindMany.mockResolvedValue([reserveRow("s1", 1_000_000), { id: "a1", action: "tool.spend.adjust", details: { spendId: "s1", actualMicros: 100_000 } }]);
+    estimate.mockReturnValue(1.5);
+    approvalFindMany.mockResolvedValue([grant(1.5)]);
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("COMPLETED");
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+  it("a call cancelled in flight writes NO correction row (no refund after a cancel)", async () => {
+    handler.mockResolvedValue({ ok: true, costUsd: 0.01 });
+    runFindFirst.mockResolvedValueOnce({ status: "RUNNING" }).mockResolvedValue({ status: "CANCELLED" });
+    const { ctx } = makeCtx();
+    await executeTool("paid_x", input, ctx);
+    expect(activityLogCreate.mock.calls.map((c) => c[0].data.action)).not.toContain("tool.spend.adjust");
+  });
+  it("a positive sub-micro estimate counts as one micro-dollar, never free", async () => {
+    estimate.mockReturnValue(4e-7);
+    approvalFindMany.mockResolvedValue([grant(0.000001)]);
+    const { ctx } = makeCtx({ limit: 0 });
+    expect((await executeTool("paid_x", input, ctx)).status).toBe("FAILED");
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
 describe("P5 cancel: no refund, in-flight outcome recorded, nothing starts afterwards", () => {
   it("run cancelled while the handler ran → result cancelled_in_flight, charge stays", async () => {
     runFindFirst.mockResolvedValueOnce({ status: "RUNNING" }) // gate (i), the only read before the handler

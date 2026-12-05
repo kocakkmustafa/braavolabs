@@ -352,7 +352,8 @@ async function settlePaidSpend(
     }
     const outcome: SpendOutcome = status === "CANCELLED" ? "cancelled_in_flight" : base;
     await recordSpendResult(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, outcome });
-    const actual = base === "completed" ? reportedCostUsd(output) : null;
+    // no refund after a cancel: a correction row is only for a call that completed normally
+    const actual = base === "completed" && outcome === "completed" ? reportedCostUsd(output) : null;
     if (actual !== null) {
       await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
     }
@@ -827,7 +828,10 @@ export async function executeTool(
     let paidEstimateMicros: number | null = null;
     if (paidTool) {
       try {
-        paidEstimateMicros = usdToMicros(meta!.estimateCostUsd!(scopedInput));
+        const rawEstimate = meta!.estimateCostUsd!(scopedInput);
+        paidEstimateMicros = usdToMicros(rawEstimate);
+        // an upper bound never rounds down to free: a positive sub-micro estimate counts as one micro-dollar
+        if (paidEstimateMicros === 0 && (rawEstimate as number) > 0) paidEstimateMicros = 1;
       } catch {
         paidEstimateMicros = null;
       }
@@ -947,11 +951,10 @@ export async function executeTool(
         logger.warn({ toolName, runId: context.runId, gate: reserved.gate }, "Paid call refused while recording its spend");
         return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reserved.error}` };
       }
-      const charged = context.spend.charge(paidEstimateMicros / 1_000_000);
-      if (!charged.ok) {
-        // cannot happen (own charges <= own recorded rows, which the lock check just covered); if it ever does, the row stays counted
-        return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": the budget share could not be charged; the action was not run` };
-      }
+      // the run lock just authorised this call against the recorded rows; the in-memory check can be stricter after a correction
+      // row lowered an earlier call, so a refusal there must not strand a spent grant and a counted row: commit unchecked
+      const usd = paidEstimateMicros / 1_000_000;
+      if (!context.spend.charge(usd).ok) context.spend.commit(usd);
       paidReservation = { spendId: reserved.spendId, estimateMicros: paidEstimateMicros, done: false };
     }
 

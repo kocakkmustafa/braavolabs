@@ -98,6 +98,11 @@ export interface PaidSpend {
   remainingUsd(): number;
   /** Check AND add in one synchronous block: five parallel calls of one turn can never add up past the remainder. */
   charge(usd: number): ChargeResult;
+  /**
+   * Add a charge WITHOUT the check: only for a call the run lock in `reserveSpend` already authorised against the recorded rows
+   * (a correction row can make the recorded total lower than this loop's own charges, so the in-memory check may be stricter).
+   */
+  commit(usd: number): void;
   /** seed + loop LLM cost (what is committed WITHOUT this loop's paid charges), micro-dollars. */
   committedMicros(): number;
   /** The limit in micro-dollars, null = unknown. */
@@ -127,6 +132,12 @@ export function createPaidSpend(o: PaidSpendOptions): PaidSpend {
       charged += m;
       o.onCharge(m);
       return { ok: true };
+    },
+    commit(usd) {
+      const m = usdToMicros(usd);
+      if (m === null) return;
+      charged += m;
+      o.onCharge(m);
     },
     committedMicros: committed,
     limitMicros: () => o.limitMicros,
