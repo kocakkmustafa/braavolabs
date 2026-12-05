@@ -137,6 +137,11 @@ export const appleScopeRefusedCounter = meter.createCounter("aicos.iap.apple_sco
   description: "Apple notifications refused because of bundle id or environment",
 });
 
+/** BRA-301: Apple notify requests refused by the size bounds, or failed by OUR fault (503); labelled by fixed reason only. */
+export const appleNotifyRejectedCounter = meter.createCounter("aicos.iap.apple_notify_rejected", {
+  description: "Apple notifications refused for size (413) or failed for an internal reason (503)",
+});
+
 // Histograms
 export const runDurationHistogram = meter.createHistogram("aicos.runs.duration_ms", {
   description: "Pipeline run duration in milliseconds",
