@@ -1,6 +1,6 @@
-import { prisma } from "./db";
+import { prisma, assertTenantId } from "./db";
 import { logger } from "./logger";
-import { generateEmbedding, storeEmbedding } from "./embedding";
+import { generateEmbedding, storeEmbedding, type TenantTxRunner } from "./embedding";
 import { addEdge } from "./graph";
 
 /**
@@ -17,7 +17,17 @@ import { addEdge } from "./graph";
  * - Never directly write APPROVED — must go through CANDIDATE first
  * - Holding brain promotion requires 2+ companies showing same pattern
  * - Single-example generalization is FORBIDDEN
+ *
+ * Tenant scope (BRA-221): every query carries the tenant itself (`company: { tenantId }`)
+ * and not only a companyId taken from an earlier query, and every database step runs
+ * through `runInTx`. The API passes its `tenantTx` so each step runs on the connection
+ * with `app.tenant_id` bound (RLS); without it the package falls back to its own plain
+ * client (no RLS binding, legacy behaviour). The embedding provider (network) is never
+ * called inside a transaction (BRA-202): reads/writes are separate short transactions.
  */
+
+/** Legacy runner: this package's own client, no `app.tenant_id` binding. */
+const unboundRunner: TenantTxRunner = (fn) => fn(prisma);
 
 export interface ConsolidationResult {
   promoted: number;
@@ -30,7 +40,13 @@ export interface ConsolidationResult {
 /**
  * Run full consolidation for a tenant.
  */
-export async function runConsolidation(tenantId: string): Promise<ConsolidationResult> {
+export async function runConsolidation(
+  tenantId: string,
+  runInTx: TenantTxRunner = unboundRunner,
+): Promise<ConsolidationResult> {
+  // An undefined/empty tenantId would turn `where: { tenantId }` into "no filter" in Prisma
+  // (every tenant's companies); refuse it here like every other entry point.
+  assertTenantId("runConsolidation", tenantId);
   logger.info({ tenantId }, "Starting memory consolidation");
 
   const result: ConsolidationResult = {
@@ -42,13 +58,15 @@ export async function runConsolidation(tenantId: string): Promise<ConsolidationR
   };
 
   // Get all companies for this tenant
-  const companies = await prisma.company.findMany({
-    where: { tenantId },
-    select: { id: true },
-  });
+  const companies = await runInTx((tx) =>
+    tx.company.findMany({
+      where: { tenantId },
+      select: { id: true },
+    }),
+  );
 
   for (const company of companies) {
-    const companyResult = await consolidateCompany(company.id);
+    const companyResult = await consolidateCompany(tenantId, company.id, runInTx);
     result.promoted += companyResult.promoted;
     result.deprecated += companyResult.deprecated;
     result.edgesCreated += companyResult.edgesCreated;
@@ -60,6 +78,7 @@ export async function runConsolidation(tenantId: string): Promise<ConsolidationR
     result.holdingBrainCandidates = await checkHoldingBrainPromotion(
       tenantId,
       companies.map((c) => c.id),
+      runInTx,
     );
   }
 
@@ -70,89 +89,112 @@ export async function runConsolidation(tenantId: string): Promise<ConsolidationR
 /**
  * Consolidate memories for a single company.
  */
-async function consolidateCompany(companyId: string): Promise<{
+async function consolidateCompany(
+  tenantId: string,
+  companyId: string,
+  runInTx: TenantTxRunner,
+): Promise<{
   promoted: number;
   deprecated: number;
   edgesCreated: number;
   embeddingsGenerated: number;
 }> {
-  let promoted = 0;
-  let deprecated = 0;
   let edgesCreated = 0;
   let embeddingsGenerated = 0;
 
-  // ── 1. Promote high-confidence candidates ──────────────
-  // Requirements: confidence >= 0.7, used >= 3 times, aged >= 7 days
   const sevenDaysAgo = new Date();
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-
-  const promotable = await prisma.memoryItem.findMany({
-    where: {
-      companyId,
-      status: "CANDIDATE",
-      confidence: { gte: 0.7 },
-      useCount: { gte: 3 },
-      createdAt: { lte: sevenDaysAgo },
-    },
-  });
-
-  if (promotable.length > 0) {
-    const promoteResult = await prisma.memoryItem.updateMany({
-      where: { id: { in: promotable.map((p) => p.id) } },
-      data: { status: "APPROVED", promotedAt: new Date() },
-    });
-    promoted = promoteResult.count;
-    logger.info({ companyId, promoted }, "Memories promoted to APPROVED");
-  }
-
-  // ── 2. Deprecate stale memories ────────────────────────
-  // APPROVED memories not used in 90 days
   const ninetyDaysAgo = new Date();
   ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
-
-  const staleResult = await prisma.memoryItem.updateMany({
-    where: {
-      companyId,
-      status: "APPROVED",
-      OR: [
-        { lastUsedAt: { lt: ninetyDaysAgo } },
-        { lastUsedAt: null, createdAt: { lt: ninetyDaysAgo } },
-      ],
-    },
-    data: { status: "DEPRECATED" },
-  });
-  deprecated = staleResult.count;
-
-  // Deprecate low-confidence candidates older than 30 days with 0 uses
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-  const abandonedResult = await prisma.memoryItem.updateMany({
-    where: {
-      companyId,
-      status: "CANDIDATE",
-      confidence: { lt: 0.4 },
-      useCount: 0,
-      createdAt: { lt: thirtyDaysAgo },
-    },
-    data: { status: "DEPRECATED" },
+  // ── 1+2. Promote and deprecate: one short transaction (no network inside) ──
+  const { promoted, deprecated } = await runInTx(async (tx) => {
+    // Promote high-confidence candidates.
+    // Requirements: confidence >= 0.7, used >= 3 times, aged >= 7 days
+    const promotable = await tx.memoryItem.findMany({
+      where: {
+        companyId,
+        company: { tenantId },
+        status: "CANDIDATE",
+        confidence: { gte: 0.7 },
+        useCount: { gte: 3 },
+        createdAt: { lte: sevenDaysAgo },
+      },
+      select: { id: true },
+    });
+
+    let promotedCount = 0;
+    if (promotable.length > 0) {
+      // Scope and lifecycle are re-stated on the write itself: only a still-CANDIDATE item of
+      // THIS tenant's company can become APPROVED (an item that changed state since the read,
+      // or an id from anywhere else, matches nothing).
+      const promoteResult = await tx.memoryItem.updateMany({
+        where: {
+          id: { in: promotable.map((p) => p.id) },
+          companyId,
+          company: { tenantId },
+          status: "CANDIDATE",
+        },
+        data: { status: "APPROVED", promotedAt: new Date() },
+      });
+      promotedCount = promoteResult.count;
+    }
+
+    // Deprecate stale memories: APPROVED memories not used in 90 days
+    const staleResult = await tx.memoryItem.updateMany({
+      where: {
+        companyId,
+        company: { tenantId },
+        status: "APPROVED",
+        OR: [
+          { lastUsedAt: { lt: ninetyDaysAgo } },
+          { lastUsedAt: null, createdAt: { lt: ninetyDaysAgo } },
+        ],
+      },
+      data: { status: "DEPRECATED" },
+    });
+
+    // Deprecate low-confidence candidates older than 30 days with 0 uses
+    const abandonedResult = await tx.memoryItem.updateMany({
+      where: {
+        companyId,
+        company: { tenantId },
+        status: "CANDIDATE",
+        confidence: { lt: 0.4 },
+        useCount: 0,
+        createdAt: { lt: thirtyDaysAgo },
+      },
+      data: { status: "DEPRECATED" },
+    });
+
+    return { promoted: promotedCount, deprecated: staleResult.count + abandonedResult.count };
   });
-  deprecated += abandonedResult.count;
+  if (promoted > 0) {
+    logger.info({ companyId, promoted }, "Memories promoted to APPROVED");
+  }
 
   // ── 3. Generate missing embeddings ─────────────────────
-  const withoutEmbeddings = await prisma.memoryItem.findMany({
-    where: {
-      companyId,
-      status: { in: ["CANDIDATE", "APPROVED"] },
-      embedding: null,
-    },
-    take: 50, // batch limit
-  });
+  const withoutEmbeddings = await runInTx((tx) =>
+    tx.memoryItem.findMany({
+      where: {
+        companyId,
+        company: { tenantId },
+        status: { in: ["CANDIDATE", "APPROVED"] },
+        embedding: null,
+      },
+      select: { id: true, content: true },
+      take: 50, // batch limit
+    }),
+  );
 
   for (const item of withoutEmbeddings) {
     try {
+      // Provider call with NO transaction open; the store is its own short transaction
+      // (tenant re-verified by storeEmbedding's INSERT ... SELECT).
       const embedding = await generateEmbedding(item.content);
-      await storeEmbedding(item.id, embedding);
+      await runInTx((tx) => storeEmbedding(tenantId, item.id, embedding, tx));
       embeddingsGenerated++;
     } catch (err) {
       logger.error(
@@ -164,11 +206,14 @@ async function consolidateCompany(companyId: string): Promise<{
 
   // ── 4. Detect similar memories and create edges ────────
   // Find pairs of APPROVED memories that might be related
-  const approved = await prisma.memoryItem.findMany({
-    where: { companyId, status: "APPROVED" },
-    orderBy: { createdAt: "desc" },
-    take: 100,
-  });
+  const approved = await runInTx((tx) =>
+    tx.memoryItem.findMany({
+      where: { companyId, company: { tenantId }, status: "APPROVED" },
+      orderBy: { createdAt: "desc" },
+      take: 100,
+      select: { id: true, type: true, content: true },
+    }),
+  );
 
   // Simple content overlap detection (full vector similarity in production)
   for (let i = 0; i < approved.length; i++) {
@@ -179,12 +224,20 @@ async function consolidateCompany(companyId: string): Promise<{
         const relation =
           approved[i].type === approved[j].type ? "supports" : "derives_from";
         try {
-          await addEdge({
-            fromId: approved[i].id,
-            toId: approved[j].id,
-            relation,
-            weight: overlap,
-          });
+          // One short transaction per edge: a failed statement must not poison the rest
+          // (a Postgres transaction is aborted by its first error).
+          await runInTx((tx) =>
+            addEdge(
+              {
+                tenantId,
+                fromId: approved[i].id,
+                toId: approved[j].id,
+                relation,
+                weight: overlap,
+              },
+              tx,
+            ),
+          );
           edgesCreated++;
         } catch {
           // Edge might already exist — ignore
@@ -205,19 +258,23 @@ async function consolidateCompany(companyId: string): Promise<{
 async function checkHoldingBrainPromotion(
   tenantId: string,
   companyIds: string[],
+  runInTx: TenantTxRunner,
 ): Promise<number> {
   let candidates = 0;
 
   // Get approved procedural memories from all companies
-  const proceduralMemories = await prisma.memoryItem.findMany({
-    where: {
-      companyId: { in: companyIds },
-      type: "PROCEDURAL",
-      status: "APPROVED",
-      confidence: { gte: 0.8 },
-    },
-    select: { id: true, content: true, companyId: true, metadata: true },
-  });
+  const proceduralMemories = await runInTx((tx) =>
+    tx.memoryItem.findMany({
+      where: {
+        companyId: { in: companyIds },
+        company: { tenantId },
+        type: "PROCEDURAL",
+        status: "APPROVED",
+        confidence: { gte: 0.8 },
+      },
+      select: { id: true, content: true, companyId: true, metadata: true },
+    }),
+  );
 
   // Group by content similarity — find patterns that appear in 2+ companies
   const patterns = new Map<string, Set<string>>(); // pattern key → set of companyIds

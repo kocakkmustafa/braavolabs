@@ -17,12 +17,14 @@ const approvalFindMany = vi.hoisted(() => vi.fn());
 const approvalUpdateMany = vi.hoisted(() => vi.fn());
 const runUpdate = vi.hoisted(() => vi.fn());
 const activityLogCreate = vi.hoisted(() => vi.fn());
+const approvalUpdate = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => {
   const prisma = {
     approval: {
       findMany: (...a: unknown[]) => approvalFindMany(...a),
       updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
+      update: async (...a: unknown[]) => { approvalUpdate(...a); return {}; },
     },
     // 02c-3: the cancel is a transitionRun (findFirst + updateMany CAS); adapted onto the same spy.
     run: {
@@ -91,6 +93,25 @@ describe("expiry cron — HANDOFF branch (B6.1)", () => {
     expect(txTenants).toEqual(["tenant-A", "tenant-B"]);
   });
 
+  it("#365 (PR-1b(b)): the claim and the closedBy note of each approval carry THAT approval's own tenant scope (defence in depth, both branches)", async () => {
+    approvalFindMany.mockResolvedValue([
+      { ...staleApproval("a7", "SPEND"), run: { pipeline: { company: { tenantId: "tenant-A" } } } },
+      { ...staleApproval("a8", "HANDOFF"), run: { pipeline: { company: { tenantId: "tenant-B" } } } },
+    ]);
+
+    await runApprovalExpiry();
+
+    const scope = (t: string) => ({ pipeline: { company: { tenantId: t } } });
+    expect(approvalUpdateMany.mock.calls.map((c) => c[0].where)).toEqual([
+      { id: "a7", status: "PENDING", run: scope("tenant-A") },
+      { id: "a8", status: "PENDING", run: scope("tenant-B") },
+    ]);
+    expect(approvalUpdate.mock.calls.map((c) => c[0].where)).toEqual([
+      { id: "a7", run: scope("tenant-A") },
+      { id: "a8", run: scope("tenant-B") },
+    ]);
+  });
+
   it("ORTA1: a failing approval (3rd, cancel tx throws) is logged and the 4th+ are still processed", async () => {
     approvalFindMany.mockResolvedValue([1, 2, 3, 4, 5].map((n) => staleApproval(`b${n}`, "SPEND")));
     const { logger } = await import("../../../lib/logger");
@@ -98,8 +119,9 @@ describe("expiry cron — HANDOFF branch (B6.1)", () => {
     await runApprovalExpiry();
     failRunId = null;
     expect(runUpdate.mock.calls.map((c) => c[0].where.id)).toEqual(["run-b1", "run-b2", "run-b4", "run-b5"]);
-    expect(logger.error).toHaveBeenCalledTimes(1);
-    expect(logger.info).toHaveBeenCalledWith({ scanned: 5, rejected: 4 }, "Approval expiry cron tick");
+    expect(logger.error).toHaveBeenCalledTimes(2); // the failing row + the one-line failure summary
+    expect(logger.error).toHaveBeenLastCalledWith({ scanned: 5, rejected: 4, failed: 1 }, "approval.expiry.failed count=1");
+    expect(logger.info).toHaveBeenCalledWith({ scanned: 5, rejected: 4, failed: 1 }, "Approval expiry cron tick");
   });
 
   it("a stale SPEND approval STILL cancels its run (generic branch unchanged)", async () => {

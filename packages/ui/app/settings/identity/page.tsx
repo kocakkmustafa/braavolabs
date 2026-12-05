@@ -197,14 +197,7 @@ export default function IdentitySettingsPage() {
               <span className="material-symbols-outlined gradient-text" style={{ fontSize: 28 }}>workspace_premium</span>
             </div>
             <h1 className="bv-headline mb-3">{t("title")}</h1>
-            <p className="bv-caption mb-6 max-w-sm mx-auto">{t("plan_gate_body")}</p>
-            <Link
-              href="/pricing"
-              className="bv-btn bv-btn-primary inline-flex"
-            >
-              <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_upward</span>
-              {t("plan_gate_cta")}
-            </Link>
+            <p className="bv-caption max-w-sm mx-auto">{t("plan_gate_body")}</p>
           </div>
         </div>
       </div>

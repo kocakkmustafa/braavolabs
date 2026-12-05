@@ -24,6 +24,8 @@ const store = vi.hoisted(() => ({
   writes: [] as Array<{ where: Record<string, unknown>; data: Record<string, unknown> }>,
   beforeWriteAt: new Map<number, () => void>(),
   ledgerCancel: vi.fn(),
+  gateWheres: [] as Array<Record<string, unknown>>,
+  updateWheres: [] as Array<Record<string, unknown>>,
   undoLog: [] as Array<{ w: unknown; prev: Record<string, unknown> }>,
 }));
 const approvalFindUnique = vi.hoisted(() => vi.fn());
@@ -62,11 +64,18 @@ vi.mock("../../../lib/db", () => {
       Object.assign(a, args.data);
       return { count: 1 };
     },
-    update: async () => ({}),
-    findFirst: async (args: { where: { runId: string; id: { not: string }; status: string; type: { not: string } } }) =>
-      store.approvals.find(
-        (x) => x.runId === args.where.runId && x.id !== args.where.id.not && x.status === args.where.status && x.type !== args.where.type.not,
-      ) ?? null,
+    update: async (args: { where: Record<string, unknown> }) => {
+      store.updateWheres.push(args.where);
+      return {};
+    },
+    findFirst: async (args: { where: { runId: string; id: { not: string }; status: string; type: { not: string } } }) => {
+      store.gateWheres.push(args.where);
+      return (
+        store.approvals.find(
+          (x) => x.runId === args.where.runId && x.id !== args.where.id.not && x.status === args.where.status && x.type !== args.where.type.not,
+        ) ?? null
+      );
+    },
     findUnique: (...a: unknown[]) => approvalFindUnique(...a),
     findMany: (...a: unknown[]) => approvalFindMany(...a),
   };
@@ -155,6 +164,8 @@ beforeEach(() => {
   store.row = { status: "WAITING_APPROVAL", state: null };
   store.approvals = [];
   store.claims = [];
+  store.gateWheres = [];
+  store.updateWheres = [];
   store.writes = [];
   store.undoLog = [];
   store.beforeWriteAt.clear();
@@ -165,6 +176,35 @@ beforeEach(() => {
   reopenMock.mockResolvedValue(true);
 });
 afterEach(() => { delete process.env.JOB_STATE_DUAL_WRITE; });
+
+// BRA-227 PR-1b (repo rule: every Prisma `where` is tenant-scoped). `approvals.tenant_id` is nullable (legacy rows), so the
+// scope is the traversal through the run, the same path the pre-read already uses.
+const TENANT_SCOPE = { run: { pipeline: { company: { tenantId: "tenant-1" } } } };
+
+describe("decide: every approval query carries the tenant scope (PR-1b)", () => {
+  it("the claim CAS (updateMany) is tenant-scoped", async () => {
+    flag(false);
+    const a = addApproval({ id: "a" }); serve(a);
+    await decide("a", "APPROVED");
+    expect(store.claims).toHaveLength(1);
+    expect(store.claims[0]).toMatchObject({ id: "a", status: "PENDING", ...TENANT_SCOPE });
+  });
+  it("flag ON: the 'is another gate still open' read (otherGate) is tenant-scoped", async () => {
+    flag(true);
+    const a = addApproval({ id: "a" }); serve(a);
+    await decide("a", "APPROVED");
+    expect(store.gateWheres.length).toBeGreaterThan(0);
+    for (const w of store.gateWheres) expect(w).toMatchObject({ runId: "run-1", ...TENANT_SCOPE });
+  });
+  it("the note write (approval.update) is tenant-scoped", async () => {
+    flag(false);
+    const a = addApproval({ id: "a" }); serve(a);
+    const res: any = { statusCode: 200, body: undefined, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
+    await decideHandler()({ auth: { tenantId: "tenant-1", userId: "user-1" }, params: { id: "a" }, body: { decision: "APPROVED", note: "go ahead" } }, res, () => undefined);
+    expect(store.updateWheres).toHaveLength(1);
+    expect(store.updateWheres[0]).toMatchObject({ id: "a", ...TENANT_SCOPE });
+  });
+});
 
 describe("decide APPROVED (non-HANDOFF)", () => {
   it("flag OFF: one status-only write RUNNING + one enqueue (as before)", async () => {
@@ -200,7 +240,7 @@ describe("decide APPROVED (non-HANDOFF)", () => {
     }
     // every call really went through the CAS, conditioned on PENDING
     expect(store.claims).toHaveLength(3);
-    for (const w of store.claims) expect(w).toEqual({ id: "a", status: "PENDING" });
+    for (const w of store.claims) expect(w).toEqual({ id: "a", status: "PENDING", ...TENANT_SCOPE });
     expect(enqueueRunMock).toHaveBeenCalledTimes(1);
     expect(activityLogCreate).toHaveBeenCalledTimes(1);
     // run writes: legacy = 1 (RUNNING); dual-write = 2 (RESUMING, RUNNING); never more
@@ -306,6 +346,41 @@ describe("decide APPROVED (non-HANDOFF)", () => {
     expect(store.approvals[0].status).toBe("PENDING");
     expect(store.row.status).toBe("CANCELLED");
     expect(enqueueRunMock).not.toHaveBeenCalled();
+  });
+
+  // BRA-227 PR-1a: an approval decided AFTER the run ended (stopped / completed) never starts it again, in BOTH
+  // flag modes. Flag OFF used to write RUNNING over CANCELLED (the legacy write skips the graph) and enqueue.
+  it.each([
+    [false, "CANCELLED", null],
+    [false, "COMPLETED", null],
+    [true, "CANCELLED", "CANCELLED"],
+    [true, "COMPLETED", "COMPLETED"],
+  ] as const)("flag %s: APPROVED on an ended run (%s) → decision stands (200), run untouched, no enqueue", async (on, status, state) => {
+    flag(on);
+    setRun(status, state);
+    const a = addApproval({ id: "a" }); serve(a);
+    const { res, nextErr } = await decide("a", "APPROVED");
+    expect(nextErr).toBeUndefined();
+    expect(res.body).toEqual({ success: true, decision: "APPROVED" });
+    expect(store.approvals[0].status).toBe("APPROVED");
+    expect(store.writes).toHaveLength(0);
+    expect(store.row).toEqual({ status, state });
+    expect(enqueueRunMock).not.toHaveBeenCalled();
+  });
+
+  it("flag OFF: every non-ended state keeps the legacy start (WAITING_APPROVAL, PAUSED, FAILED)", async () => {
+    flag(false);
+    for (const st of ["WAITING_APPROVAL", "PAUSED", "FAILED"]) {
+      vi.clearAllMocks();
+      enqueueRunMock.mockResolvedValue(undefined);
+      store.approvals = []; store.writes = [];
+      setRun(st);
+      const a = addApproval({ id: `a-${st}` }); serve(a);
+      const { nextErr } = await decide(`a-${st}`, "APPROVED");
+      expect(nextErr).toBeUndefined();
+      expect(store.row.status).toBe("RUNNING");
+      expect(enqueueRunMock).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

@@ -14,6 +14,7 @@ import * as Sentry from "@sentry/node";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ZodError } from "zod";
 import { AppError } from "../middleware/error";
+import { safeExceptionValue } from "./error-log";
 
 let initialized = false;
 let unreadablePayloadCount = 0;
@@ -307,6 +308,22 @@ function scrubSentryPayload<T>(payload: T): T | null {
   return scrubSentryValue(snapshot, secrets, new WeakSet()) as T;
 }
 
+/**
+ * Validation and database errors echo the rejected value in their message
+ * (BRA-205): reduce those exception values to a safe form. Runs after the
+ * credential scrub, on the detached snapshot it returns.
+ */
+function redactExceptionValues<T>(event: T | null): T | null {
+  const values = (event as { exception?: { values?: Array<{ type?: unknown; value?: unknown }> } } | null)
+    ?.exception?.values;
+  if (Array.isArray(values)) {
+    for (const v of values) {
+      if (v && typeof v === "object") v.value = safeExceptionValue(v.type, v.value);
+    }
+  }
+  return event;
+}
+
 const CREDENTIAL_BEARING_IAP_ROUTE =
   /\/(?:api\/v1\/)?billing\/iap\/(?:verify|manual-reviews\/[^/?#\s]+\/decide)(?:[/?#\s]|$)/i;
 
@@ -378,7 +395,7 @@ export function initSentry(): void {
     },
     sendDefaultPii: false,
     beforeSend(event) {
-      return scrubSentryPayload(event);
+      return redactExceptionValues(scrubSentryPayload(event));
     },
     beforeBreadcrumb(breadcrumb) {
       return scrubSentryPayload(breadcrumb);

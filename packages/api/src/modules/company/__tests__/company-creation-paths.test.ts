@@ -83,7 +83,7 @@ async function attempt(entryPoint: string) {
     const result = await materialiseTemplate("template-1", "tenant-1", {
       name: "Test", description: null, primitives: ["CONTENT"],
       agents: [], pipelines: [], memorySeeds: [],
-    });
+    }, {}, undefined, { role: "OWNER" });
     return { result, error: undefined };
   } catch (error) {
     return { error };
@@ -153,7 +153,7 @@ describe("company creation entry points", () => {
     await expect(materialiseTemplate("template-1", "tenant-1", {
       name: "Test", description: null, primitives: ["CONTENT"],
       agents: [], pipelines: [], memorySeeds: [],
-    })).rejects.toMatchObject({ statusCode: 402 });
+    }, {}, undefined, { role: "OWNER" })).rejects.toMatchObject({ statusCode: 402 });
     expect(queryRaw).toHaveBeenCalledOnce();
     expect(companyCreate).not.toHaveBeenCalled();
     expect(agentCreate).not.toHaveBeenCalled();

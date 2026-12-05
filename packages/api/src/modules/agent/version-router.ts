@@ -140,7 +140,9 @@ agentVersionRouter.post("/:id/rollback", async (req, res, next) => {
     const result = await tenantTx(async (tx) => {
       await lockAgentHistory(tx, req.params.id, req.auth!.tenantId);
       const { targetVersion } = rollbackSchema.parse(req.body);
-      const rolledBack = await rollbackToVersion(req.params.id, targetVersion, req.auth!.userId, tx);
+      const rolledBack = await rollbackToVersion(req.params.id, targetVersion, req.auth!.userId, tx, {
+        tenantId: req.auth!.tenantId, role: req.auth!.role,
+      });
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId, actor: req.auth!.userId,

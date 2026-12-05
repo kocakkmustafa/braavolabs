@@ -360,6 +360,8 @@ services:
       PGDATABASE: aicos_prod
       BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
       BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-aicos-prod/}
+      BACKUP_KEEP_MIN: ${BACKUP_KEEP_MIN:-7}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       AWS_DEFAULT_REGION: ${BACKUP_S3_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
@@ -398,12 +400,25 @@ services:
             else
               echo "[$$(date -Is)] WARN: BACKUP_S3_BUCKET / AWS_ACCESS_KEY_ID unset — local-only retention"
             fi
+            # Local retention runs ONLY after a verified new dump, so a failing dump
+            # can never shrink the set of restorable backups. The newest
+            # BACKUP_KEEP_MIN files are always kept whatever their age; older files
+            # are removed once they are more than BACKUP_RETENTION_DAYS days old.
+            # (File names carry the timestamp, so a reverse name sort is newest first.)
+            # A non-numeric or zero setting falls back to the default (never to "delete everything").
+            KEEP=$${BACKUP_KEEP_MIN:-7}
+            case "$$KEEP" in ""|*[!0-9]*|0) KEEP=7 ;; esac
+            DAYS=$${BACKUP_RETENTION_DAYS:-14}
+            case "$$DAYS" in ""|*[!0-9]*) DAYS=14 ;; esac
+            ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort -r | tail -n +$$((KEEP + 1)) | while read -r OLD; do
+              if [ -n "$$(find "$$OLD" -mtime +"$$DAYS" 2>/dev/null)" ]; then
+                rm -f "$$OLD" && echo "[$$(date -Is)] retention: removed $$(basename "$$OLD")"
+              fi
+            done || true
           else
             rm -f "$$PART"
-            echo "[$$(date -Is)] ERROR: backup creation failed"
+            echo "[$$(date -Is)] ERROR: backup creation failed, retention skipped"
           fi
-          # Retain last 14 days locally
-          find /backups -name "aicos_prod_*.sql.gz" -mtime +14 -delete 2>/dev/null || true
           sleep 86400
         done
       '

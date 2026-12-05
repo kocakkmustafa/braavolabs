@@ -102,8 +102,7 @@ const SCHEMA_LD = {
       description:
         "Inference is not included. Use your own provider keys (BYOK) or local models.",
       featureList: [
-        "Pricing preview — not currently purchasable",
-        "Planned pricing: Individual $19.99/month; Team $39/active-user/month; not currently purchasable",
+        "Subscriptions are sold in the iOS app through the App Store. Individual $19.99/month (US). Inference is not included.",
         "Private Mode — preview; its complete data-handling and security contract remains in development.",
         "Cloud Agent Mode — in development; its execution, consent, and retention contract is not presented as generally available.",
         "Holding — premium/private preview",
@@ -243,8 +242,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const publicCopy = await getTranslations("publicPreview");
   const seoCopy = await getTranslations("seo");
   // English keeps the frozen machine-readable contract verbatim; other locales
-  // localize the same entries, including the planned (not purchasable) pricing.
-  const localizedFeatures = locale === "en" ? undefined : [publicCopy("pricingBadge"), seoCopy("m907e61f93ecc"), publicCopy("privateMode"), publicCopy("privateModeCopy"), publicCopy("cloudMode"), publicCopy("cloudModeCopy"), publicCopy("holding"), publicCopy("signedEvidence")];
+  // localize the same entries, including the subscription-channel line.
+  const localizedFeatures = locale === "en" ? undefined : [seoCopy("m907e61f93ecc"), publicCopy("privateMode"), publicCopy("privateModeCopy"), publicCopy("cloudMode"), publicCopy("cloudModeCopy"), publicCopy("holding"), publicCopy("signedEvidence")];
   const localizedSchema = { ...SCHEMA_LD, "@graph": SCHEMA_LD["@graph"].map(entry => entry["@type"] === "WebSite" ? { ...entry, description: publicCopy("homeIntro"), inLanguage: locale } : entry["@type"] === "SoftwareApplication" ? { ...entry, applicationSubCategory: publicCopy("homeTitle"), description: publicCopy("inferenceFunding"), ...(localizedFeatures ? { featureList: localizedFeatures } : {}) } : entry) };
   const requestSurface =
     requestHeaders.get("x-braavolabs-surface") || surfaceForHost(requestHeaders.get("host"));

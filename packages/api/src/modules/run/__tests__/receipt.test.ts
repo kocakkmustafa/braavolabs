@@ -456,3 +456,46 @@ describe("BRA-P1-03a create_pull_request dry-run vs gercek cikti", () => {
     expect(r.evidence.some((e) => e.kind === "pr" && e.ref === "https://github.com/o/r/pull/12")).toBe(true);
   });
 });
+
+// BRA-219 (F4): makbuz okuması kiracı kapsamlı; çağıranlar artık tenantTx tx'i geçirir (bağlı app.tenant_id).
+// Bu testler yalnız SQL/where kapsamını sahte iki-kiracılı veriyle sınar; gerçek RLS bağı CI gerçek-PG testlerinde.
+describe("BRA-219 — makbuz okuması yabancı kiracıya kapalı", () => {
+  const RUNS: Record<string, { tenantId: string }> = { run_A: { tenantId: "tenant-A" } };
+  const STEPS = [{ runId: "run_A", tenantId: "tenant-A", stepIndex: 0, status: "COMPLETED", provider: "anthropic", model: "m-a" }];
+  const mkClient = () => {
+    const create = vi.fn().mockResolvedValue({ id: "rc" });
+    const runFindFirst = vi.fn(async ({ where }: { where: { id: string; pipeline: { company: { tenantId: string } } } }) => {
+      const r = RUNS[where.id];
+      return r && r.tenantId === where.pipeline.company.tenantId ? { costUsd: null, input: {}, retryCount: 0, approvals: [], steps: [] } : null;
+    });
+    const $queryRaw = vi.fn(async (_s: TemplateStringsArray, runId: string, tenantId: string) =>
+      STEPS.filter((s) => s.runId === runId && s.tenantId === tenantId).map(({ stepIndex, status, provider, model }) => ({ stepIndex, status, provider, model })));
+    const client = { run: { findFirst: runFindFirst }, $queryRaw, jobReceipt: { findFirst: vi.fn().mockResolvedValue(null), create } };
+    return { client, create, $queryRaw, runFindFirst };
+  };
+
+  it("yabancı kiracı A'nın koşusu için makbuz isteyemez: run_not_found, ne adım sorgusu ne yazım", async () => {
+    const { writeReceipt } = await import("../receipt");
+    const { client, create, $queryRaw } = mkClient();
+    const r = await writeReceipt(client, "run_A", "FAILED", "tenant-B");
+    expect(r).toEqual({ written: false, reason: "run_not_found" });
+    expect($queryRaw).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("loadStepModels yabancı kiracı için A'nın adım satırlarını döndürmez, sahibi için döndürür", async () => {
+    const { loadStepModels } = await import("../receipt");
+    const { client } = mkClient();
+    expect(await loadStepModels(client, "run_A", "tenant-B")).toEqual([]);
+    expect(await loadStepModels(client, "run_A", "tenant-A")).toEqual([{ stepIndex: 0, status: "COMPLETED", provider: "anthropic", model: "m-a" }]);
+  });
+
+  it("sahibi için makbuz yazılır ve adım satırı yalnız kendi kiracısından gelir", async () => {
+    const { writeReceipt } = await import("../receipt");
+    const { client, create } = mkClient();
+    const r = await writeReceipt(client, "run_A", "FAILED", "tenant-A");
+    expect(r.written).toBe(true);
+    expect(create.mock.calls[0][0].data.tenantId).toBe("tenant-A");
+    expect(create.mock.calls[0][0].data.evidence).toEqual([{ kind: "step", ref: "step:0", provider: "anthropic", model: "m-a" }]);
+  });
+});

@@ -528,7 +528,7 @@ case " $* " in
 esac
 printf '%s\\n' ssh >> "$FAKE_STATE_ROOT/transport"
 case "$*" in
-  *' true') exit 0 ;;
+  *' true') [ -z "${'${FAKE_SSH_TRUE_STDOUT:-}'}" ] || printf '%s\\n' "$FAKE_SSH_TRUE_STDOUT"; exit 0 ;;
   *'sudo cat /opt/braavolabs/releases/previous-good.json'*)
     exec /bin/cat "$FAKE_APP_ROOT/releases/previous-good.json" ;;
   *'sudo install -d'*) /bin/mkdir -p "$FAKE_APP_ROOT/incoming"; exit 0 ;;
@@ -1347,6 +1347,143 @@ test("remote previous-good drift is rejected before transfer and migration", () 
     assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
   }));
 
+// BRA-096: --resolve-previous derives the effective previous release from the
+// server record, under ancestry + v* tag checks. Real git in a throwaway repo.
+function resolveFixtureRepo(h) {
+  const repo = join(h.root, "resolve-repo");
+  mkdirSync(repo, { recursive: true });
+  const git = (...args) => {
+    const r = spawnSync("/usr/bin/git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.test",
+      "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git("init", "-q", "-b", "main");
+  const commit = (name) => { writeFileSync(join(repo, name), name); git("add", name); git("commit", "-q", "-m", name); return git("rev-parse", "HEAD"); };
+  const a = commit("a");
+  const b = commit("b");
+  const c = commit("c");
+  git("checkout", "-q", "-b", "side", a);
+  const side = commit("side");
+  return { repo, git, a, b, c, side };
+}
+function runResolve(h, fx, server, overrides = {}) {
+  mkdirSync(join(h.appRoot, "releases"), { recursive: true });
+  const record = typeof server === "string" && server.startsWith("{") ? server
+    : JSON.stringify({ release: server, ...(overrides.RECORD_EXTRA ?? {}) });
+  delete overrides.RECORD_EXTRA;
+  writeFileSync(join(h.appRoot, "releases/previous-good.json"), record);
+  const result = spawnSync("bash", [SCRIPT, "--resolve-previous"], {
+    cwd: fx.repo, encoding: "utf8",
+    env: {
+      ...remoteEnvironment(h, { PREVIOUS_RELEASE_COMMIT: fx.a, RELEASE_COMMIT: fx.c, ...overrides }),
+      DEPLOY_HOST: "deploy.example.test", DEPLOY_PORT: "22", DEPLOY_USER: "deploy",
+      SSH_IDENTITY_FILE: h.key, SSH_KNOWN_HOSTS_FILE: h.knownHosts, SSH_HOST_KEY_SHA256: FINGERPRINT_A,
+      API_IMAGE_REF: API, UI_IMAGE_REF: UI, REMOTE_APP_ROOT: "/opt/braavolabs", FAKE_APP_ROOT: h.appRoot,
+    },
+  });
+  return result;
+}
+
+test("resolve-previous keeps the variable when the server record equals it", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  const r = runResolve(h, fx, fx.a);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.a);
+}));
+
+test("resolve-previous adopts a newer v*-tagged server release between variable and candidate", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "v0.0.1", fx.b);
+  const r = runResolve(h, fx, fx.b);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.b);
+  assert.match(r.stderr, /resolved from server record/);
+}));
+
+test("resolve-previous rejects an untagged server release", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  const r = runResolve(h, fx, fx.b);
+  assert.equal(r.status, 68);
+  assert.equal(r.stdout.trim(), "");
+  assert.match(r.stderr, /no v\[0-9\]\* tag/);
+}));
+
+test("resolve-previous ignores non-release tags such as vendor-x", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "vendor-x", fx.b);
+  const r = runResolve(h, fx, fx.b);
+  assert.equal(r.status, 68);
+  assert.match(r.stderr, /no v\[0-9\]\* tag/);
+}));
+
+test("resolve-previous accepts an annotated release tag", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "-a", "v0.0.3", "-m", "release", fx.b);
+  const r = runResolve(h, fx, fx.b);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.b);
+}));
+
+test("resolve-previous idempotent retry (server==candidate) uses the record's previousRelease under the same policy", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "v0.0.4", fx.b);
+  // record previousRelease == variable: keep the variable
+  let r = runResolve(h, fx, fx.c, { RECORD_EXTRA: { previousRelease: fx.a } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.a);
+  // record previousRelease is a tagged release ahead of the variable: adopt it (stale variable retry)
+  r = runResolve(h, fx, fx.c, { RECORD_EXTRA: { previousRelease: fx.b } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.b);
+  // record previousRelease missing: fail closed
+  r = runResolve(h, fx, fx.c);
+  assert.equal(r.status, 66);
+  // record previousRelease untagged/outside lineage: fail closed
+  r = runResolve(h, fx, fx.c, { RECORD_EXTRA: { previousRelease: fx.side } });
+  assert.equal(r.status, 68);
+}));
+
+test("resolve-previous rejects a variable that is ahead of or disjoint from the server release", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "v0.0.5", fx.b);
+  // variable ahead of server: server=a(old), variable=b
+  let r = runResolve(h, fx, fx.a, { PREVIOUS_RELEASE_COMMIT: fx.b });
+  assert.equal(r.status, 68);
+  assert.match(r.stderr, /variable is not an ancestor/);
+  // variable on a disjoint branch
+  r = runResolve(h, fx, fx.b, { PREVIOUS_RELEASE_COMMIT: fx.side });
+  assert.equal(r.status, 68);
+  assert.match(r.stderr, /variable is not an ancestor/);
+}));
+
+test("resolve-previous rejects a record without a release field or with broken JSON", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  assert.equal(runResolve(h, fx, JSON.stringify({ other: 1 })).status, 66);
+  assert.equal(runResolve(h, fx, "{broken").status, 66);
+}));
+
+test("resolve-previous keeps stdout clean when the remote preflight prints a banner", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  const r = runResolve(h, fx, fx.a, { FAKE_SSH_TRUE_STDOUT: "Welcome banner" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), fx.a);
+}));
+
+test("resolve-previous rejects a tagged server release outside the variable..candidate lineage", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  fx.git("tag", "v0.0.2", fx.side);
+  const r = runResolve(h, fx, fx.side);
+  assert.equal(r.status, 68);
+  assert.match(r.stderr, /not an ancestor/);
+}));
+
+test("resolve-previous rejects an unknown server commit and a malformed record", () => withHarness((h) => {
+  const fx = resolveFixtureRepo(h);
+  assert.equal(runResolve(h, fx, "9".repeat(40)).status, 68);
+  assert.equal(runResolve(h, fx, "not-a-commit").status, 66);
+}));
+
 const migrationCases = [
   ["nullable add", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 0],
   ["safe index", "CREATE INDEX IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id);", 0],
@@ -2122,4 +2259,49 @@ for (const [name, mutate] of [
   assert.equal(result.status, 1, result.stderr);
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+}));
+
+// ---- K-88 exit-code coverage (test only; the script is unchanged) ----
+
+test("EXIT_LOCK 75: a held deploy lock stops the release before any pull, migration or cutover", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "flock" });
+  assert.equal(result.status, 75, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /pull |run --rm --no-deps api|up -d|postgres-backup/);
+}));
+
+test("a backup-service start that keeps failing after cutover rolls back the images but cannot verify the rollback: 71", () => withHarness((h) => {
+  // Observed behaviour, pinned as a characterisation test: the sticky fake fails the
+  // backup start during the rollback as well, and the script then reports EXIT_ROLLBACK
+  // (71) rather than 69, after restoring the previous images (cutover count 2).
+  const result = runRemote(h, { FAIL_PRIMITIVE: "backup" });
+  assert.equal(result.status, 71, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
+  // initial cutover plus the verified rollback to the previous digests
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "2");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
+}));
+
+function resumeCandidate(h, overrides = {}) {
+  seedSuccessfulJournal(h);
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+  return runRemote(h, overrides);
+}
+
+test("EXIT_MIGRATION 68 on the resume path: a failing migration rolls back and keeps 68", () => withHarness((h) => {
+  const result = resumeCandidate(h, { FAIL_PRIMITIVE: "migrate" });
+  assert.equal(result.status, 68, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
+}));
+
+test("EXIT_HEALTH_ROLLED_BACK 70 on the resume path: unhealthy candidate after the no-op migration rolls back", () => withHarness((h) => {
+  const result = resumeCandidate(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
 }));

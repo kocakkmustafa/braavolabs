@@ -7,11 +7,12 @@ import type { Router } from "express";
 
 const approvalFindMany = vi.hoisted(() => vi.fn());
 const runFindMany = vi.hoisted(() => vi.fn());
+const draftFindFirst = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({
   prisma: {
     approval: { findMany: (...a: unknown[]) => approvalFindMany(...a) },
     run: { findMany: (...a: unknown[]) => runFindMany(...a) },
-    draft: { findFirst: vi.fn().mockResolvedValue(null) },
+    draft: { findFirst: (...a: unknown[]) => draftFindFirst(...a) },
   },
   tenantTx: vi.fn(),
 }));
@@ -61,6 +62,8 @@ function ap(i: number, runId = `run-${i}`) {
 beforeEach(() => {
   approvalFindMany.mockReset();
   runFindMany.mockReset();
+  draftFindFirst.mockReset();
+  draftFindFirst.mockResolvedValue(null);
   runFindMany.mockResolvedValue([]);
   approvalFindMany.mockResolvedValue([]);
 });
@@ -85,7 +88,7 @@ describe("GET /approvals", () => {
     }
   });
 
-  it("geriye uyum: parametresiz = düz dizi, varsayılan PENDING, sayfalama/take YOK, başlık yok, sızıntı yok", async () => {
+  it("geriye uyum: parametresiz = düz dizi, varsayılan PENDING, sayfalama yok (yalnız 100 satır tavanı), başlık yok, sızıntı yok", async () => {
     approvalFindMany.mockResolvedValue([ap(1), ap(2), ap(3)]);
     const { res, headers } = await invoke();
     expect(Array.isArray(res.body)).toBe(true);
@@ -95,11 +98,26 @@ describe("GET /approvals", () => {
     expect(JSON.stringify(res.body)).not.toContain("SECRET");
     expect(headers["X-Next-Cursor"]).toBeUndefined();
     const arg = approvalFindMany.mock.calls[0][0];
-    expect(arg.take).toBeUndefined();
+    // BRA-121: unpaged callers never load an unbounded list (cap 100, one extra row to detect a cut).
+    expect(arg.take).toBe(101);
+    expect(headers["X-Result-Truncated"]).toBeUndefined();
     expect(arg.where).toEqual({
       run: { pipeline: { company: { tenantId: "tenant-1" } } },
       status: "PENDING",
     });
+  });
+
+  it("parametresiz liste 100 satırda kesilir ve X-Result-Truncated işaretlenir; sayfalı çağrı etkilenmez", async () => {
+    approvalFindMany.mockResolvedValue(Array.from({ length: 101 }, (_, i) => ap(i + 1)));
+    const { res, headers } = await invoke();
+    expect(res.body).toHaveLength(100);
+    expect(res.body[99].id).toBe("ap-100");
+    expect(headers["X-Result-Truncated"]).toBe("true");
+    expect(headers["X-Next-Cursor"]).toBeUndefined();
+    approvalFindMany.mockClear();
+    approvalFindMany.mockResolvedValue([ap(1), ap(2)]);
+    await invoke({ limit: "5" });
+    expect(approvalFindMany.mock.calls[0][0].take).toBe(6);
   });
 
   it("tenant izolasyonu: where her zaman çağıran kiracıyı taşır", async () => {
@@ -141,5 +159,29 @@ describe("GET /approvals", () => {
     const { res } = await invoke({ groupBy: "run", limit: "2" });
     expect(res.body.groups).toHaveLength(1);
     expect(decodeCursor(res.body.nextCursor)?.id).toBe("ap-2");
+  });
+});
+
+describe("GET /approvals: artifact lookup is per company, not per approval (BRA-121)", () => {
+  it("four approvals of two companies run two draft queries and each approval gets its own company's draft", async () => {
+    const mk = (i: number, runId: string) => ap(i, runId);
+    approvalFindMany.mockResolvedValue([mk(1, "run-a1"), mk(2, "run-a2"), mk(3, "run-b1"), mk(4, "run-a3")]);
+    runFindMany.mockResolvedValue([
+      { id: "run-a1", pipeline: { companyId: "co-a" }, createdAt: new Date() },
+      { id: "run-a2", pipeline: { companyId: "co-a" }, createdAt: new Date() },
+      { id: "run-a3", pipeline: { companyId: "co-a" }, createdAt: new Date() },
+      { id: "run-b1", pipeline: { companyId: "co-b" }, createdAt: new Date() },
+    ]);
+    draftFindFirst.mockImplementation(async (a: any) => ({
+      type: "EMAIL", title: "draft of " + a.where.companyId, channel: "email", content: { body: "body of " + a.where.companyId },
+    }));
+    const { res, nextErr } = await invoke();
+    expect(nextErr).toBeUndefined();
+    expect(draftFindFirst).toHaveBeenCalledTimes(2);
+    expect(draftFindFirst.mock.calls.map((c: any[]) => c[0].where.companyId).sort()).toEqual(["co-a", "co-b"]);
+    const byId = new Map((res.body as any[]).map((r) => [r.id, r]));
+    expect(JSON.stringify(byId.get("ap-1").artifact)).toContain("co-a");
+    expect(JSON.stringify(byId.get("ap-4").artifact)).toContain("co-a");
+    expect(JSON.stringify(byId.get("ap-3").artifact)).toContain("co-b");
   });
 });

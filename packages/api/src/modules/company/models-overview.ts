@@ -10,7 +10,7 @@
  * sorguları ayrıca company.tenantId ile kısıtlanır.
  */
 import type { ModelOverviewItem, ModelsOverview, ModelSource } from "@ai-company-os/core";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import {
   PROVIDER_MODELS,
   LOCAL_PROVIDERS,
@@ -96,7 +96,10 @@ export async function buildModelsOverview(
       select: { provider: true, model: true, isDefault: true, encryptedApiKey: true },
       orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
     }),
-    prisma.$queryRaw<StepAggRow[]>`
+    // BRA-121/BRA-112: ham SQL yalnız çağıranın kiracı bağlamında (app.tenant_id) çalışır;
+    // `prisma.$queryRaw` uzantı kancasından geçmediği için bağlamsız kalırdı ve veritabanı
+    // tarafı fail-closed olunca sessizce boş dönerdi.
+    tenantTx((tx) => tx.$queryRaw<StepAggRow[]>`
       SELECT rs.agent_id AS agent_id,
              SUM(rs.cost_usd) AS cost,
              COUNT(DISTINCT rs.run_id) AS runs
@@ -107,7 +110,7 @@ export async function buildModelsOverview(
         AND c.tenant_id = ${tenantId}
         AND rs.created_at >= ${from}
         AND rs.created_at <= ${now}
-      GROUP BY rs.agent_id`,
+      GROUP BY rs.agent_id`),
   ]);
 
   const agentModel = new Map<string, string>();
