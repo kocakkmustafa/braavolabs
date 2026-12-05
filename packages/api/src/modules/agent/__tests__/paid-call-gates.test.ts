@@ -1,0 +1,358 @@
+/**
+ * BRA-227 PR-3 — paid-call budget share, spend record and run-time gates through the REAL executeTool.
+ * The paid tool is a request-scoped test tool (extraTools) carrying meta.estimateCostUsd: the four real paid tools
+ * are wired in PR-4 and stay refused here (tool-executor-paid-refusal.test.ts).
+ *
+ * P1 flag off → nothing new runs. Flag on → state / budget / cap gates BEFORE the grant is spent, a spend row BEFORE the
+ * handler, a result row after, charge into the loop ledger.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const order: string[] = [];
+const approvalCreate = vi.hoisted(() => vi.fn());
+const approvalFindMany = vi.hoisted(() => vi.fn());
+const approvalUpdateMany = vi.hoisted(() => vi.fn());
+const activityLogCreate = vi.hoisted(() => vi.fn());
+const activityLogFindMany = vi.hoisted(() => vi.fn());
+const runFindFirst = vi.hoisted(() => vi.fn());
+const toolCallCreate = vi.hoisted(() => vi.fn());
+const toolCallCount = vi.hoisted(() => vi.fn());
+const txExec = vi.hoisted(() => vi.fn());
+const transaction = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../lib/db", () => {
+  const activityLog = {
+    create: (...a: unknown[]) => activityLogCreate(...a),
+    findMany: (...a: unknown[]) => activityLogFindMany(...a),
+  };
+  return {
+    prisma: {
+      approval: {
+        create: (...a: unknown[]) => approvalCreate(...a),
+        findMany: (...a: unknown[]) => approvalFindMany(...a),
+        updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
+      },
+      run: { findFirst: (...a: unknown[]) => runFindFirst(...a), updateMany: async () => ({ count: 1 }) },
+      activityLog,
+      toolCall: { create: (...a: unknown[]) => toolCallCreate(...a), count: (...a: unknown[]) => toolCallCount(...a) },
+      company: { findFirst: vi.fn() },
+    },
+    // multi-statement unit (RLS-bound in production): the run lock + read + reserve row
+    tenantTx: (fn: (tx: unknown) => unknown) => transaction(fn, { $executeRaw: txExec, activityLog }),
+  };
+});
+vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolvedValue(undefined) }));
+
+import { executeTool } from "../tool-executor";
+import { computeActionHash } from "../../approval/exact-action";
+import { createPaidSpend, MAX_PAID_CALLS_PER_RUN } from "../../approval/paid-spend";
+
+const TENANT = "tenant-a";
+const handler = vi.fn();
+const estimate = vi.fn();
+const tool = {
+  name: "paid_x",
+  description: "paid tool",
+  inputSchema: { type: "object", properties: { q: { type: "string" } } },
+  meta: { requiresApproval: false, riskLevel: "medium" as const, moneyTouching: true, estimateCostUsd: (i: unknown) => estimate(i) },
+  handler: (i: unknown) => { order.push("handler"); return handler(i); },
+};
+const plain = { ...tool, name: "plain_x", meta: { requiresApproval: false, riskLevel: "medium" as const, moneyTouching: true } };
+const input = { q: "hello" };
+
+function makeCtx(over: { limit?: number | null; seed?: number; loop?: number } = {}) {
+  let loop = Math.round((over.loop ?? 0) * 1e6);
+  const charged: number[] = [];
+  const spend = createPaidSpend({
+    limitMicros: over.limit === undefined ? 1_000_000 : over.limit === null ? null : Math.round(over.limit * 1e6),
+    seedMicros: Math.round((over.seed ?? 0) * 1e6),
+    loopLlmMicros: () => loop,
+    onCharge: (m) => { charged.push(m); },
+  });
+  return {
+    charged,
+    setLoop: (m: number) => { loop = m; },
+    ctx: {
+      runId: "run-1", runStepId: "step-1", companyId: "company-a", tenantId: TENANT,
+      autonomy: "AUTONOMOUS" as const,
+      extraTools: new Map([[tool.name, tool as never], [plain.name, plain as never]]),
+      spend,
+    },
+  };
+}
+
+function grant(est: number, name = "paid_x", inp: unknown = input) {
+  const hash = computeActionHash({ tenantId: TENANT, runId: "run-1", type: "SPEND", toolName: name, input: inp, amountUsd: est });
+  return { id: "ap-1", runId: "run-1", tenantId: TENANT, status: "APPROVED", nonce: "n", actionHash: hash, expiresAt: new Date(Date.now() + 60_000), consumedAt: null };
+}
+const reserveRow = (id: string, micros: number) => ({ id, action: "tool.spend", details: { estimatedMicros: micros } });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  order.length = 0;
+  vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+  estimate.mockReturnValue(0.25);
+  handler.mockResolvedValue({ ok: true });
+  approvalCreate.mockImplementation(async () => { order.push("card"); return { id: "card-1" }; });
+  approvalFindMany.mockResolvedValue([grant(0.25)]);
+  approvalUpdateMany.mockImplementation(async () => { order.push("consume"); return { count: 1 }; });
+  activityLogCreate.mockImplementation(async (a: { data: { action: string } }) => { order.push(a.data.action); return { id: `row-${activityLogCreate.mock.calls.length}` }; });
+  activityLogFindMany.mockResolvedValue([]);
+  runFindFirst.mockResolvedValue({ status: "RUNNING" });
+  toolCallCreate.mockResolvedValue({ id: "tc-1" });
+  toolCallCount.mockResolvedValue(0);
+  transaction.mockImplementation(async (fn: (tx: unknown) => unknown, tx: unknown) => fn(tx));
+});
+afterEach(() => { vi.unstubAllEnvs(); });
+
+describe("P1 flag off: nothing new reads, writes or logs", () => {
+  it("the paid test tool behaves like any money tool (card), and none of the new code runs", async () => {
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "");
+    const { ctx } = makeCtx();
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("PENDING_APPROVAL");
+    expect(estimate).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(activityLogFindMany).not.toHaveBeenCalled();
+    expect(txExec).not.toHaveBeenCalled();
+    expect(approvalFindMany).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+    expect(activityLogCreate.mock.calls.map((c) => c[0].data.action)).toEqual(["approval.requested"]);
+    expect(approvalCreate.mock.calls[0][0].data).not.toHaveProperty("actionHash");
+  });
+  it("flag off, no approval needed (AUTONOMOUS, non-money tool with an estimate): runs as before, no spend row", async () => {
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "false");
+    const free = { ...tool, name: "free_x", meta: { requiresApproval: false, riskLevel: "low" as const, moneyTouching: false, estimateCostUsd: () => 5 } };
+    const { ctx } = makeCtx();
+    const r = await executeTool("free_x", input, { ...ctx, extraTools: new Map([["free_x", free as never]]) });
+    expect(r.status).toBe("COMPLETED");
+    expect(activityLogCreate).not.toHaveBeenCalled();
+    expect(runFindFirst).not.toHaveBeenCalled();
+  });
+  it("flag on but a tool WITHOUT estimateCostUsd: none of the paid machinery runs", async () => {
+    approvalFindMany.mockResolvedValue([grant(0, "plain_x")]);
+    const { ctx } = makeCtx();
+    const r = await executeTool("plain_x", input, ctx);
+    expect(r.status).toBe("COMPLETED");
+    expect(transaction).not.toHaveBeenCalled();
+    expect(activityLogFindMany).not.toHaveBeenCalled();
+    expect(activityLogCreate.mock.calls.map((c) => c[0].data.action)).toEqual(["approval.consumed"]);
+  });
+});
+
+describe("P2 (i) run state is read at run time, exactly RUNNING, before the grant is spent", () => {
+  for (const status of ["PAUSED", "CANCELLED", "WAITING_APPROVAL", "COMPLETED", null]) {
+    it(`${String(status)} → refused, grant NOT spent, no card, no handler`, async () => {
+      runFindFirst.mockResolvedValue(status === null ? null : { status });
+      const { ctx } = makeCtx();
+      const r = await executeTool("paid_x", input, ctx);
+      expect(r.status).toBe("FAILED");
+      expect(approvalFindMany).not.toHaveBeenCalled();
+      expect(approvalUpdateMany).not.toHaveBeenCalled();
+      expect(approvalCreate).not.toHaveBeenCalled();
+      expect(handler).not.toHaveBeenCalled();
+      expect(activityLogCreate).not.toHaveBeenCalled();
+    });
+  }
+  it("a status read that throws is a refusal too (unreadable = RET)", async () => {
+    runFindFirst.mockRejectedValue(new Error("db down"));
+    const { ctx } = makeCtx();
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("FAILED");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it("the status read is tenant-scoped (through the run's pipeline company)", async () => {
+    const { ctx } = makeCtx();
+    await executeTool("paid_x", input, ctx);
+    expect(runFindFirst.mock.calls[0][0].where).toEqual({ id: "run-1", pipeline: { company: { tenantId: TENANT } } });
+  });
+});
+
+describe("P2 (ii) estimate ≤ remaining budget, before the grant and before the card", () => {
+  it("estimate above the remainder → refused; no card is shown to the human, grant unspent", async () => {
+    approvalFindMany.mockResolvedValue([]); // no grant: would open a card
+    const { ctx } = makeCtx({ limit: 0.2 });
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("FAILED");
+    expect(approvalCreate).not.toHaveBeenCalled();
+    expect(approvalFindMany).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it("estimate equals the remainder → passes (card opens when there is no grant yet)", async () => {
+    approvalFindMany.mockResolvedValue([]);
+    const { ctx } = makeCtx({ limit: 0.25 });
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("PENDING_APPROVAL");
+    expect(approvalCreate.mock.calls[0][0].data.amountUsd).toBe(0.25); // the card shows the estimate
+  });
+  it("one micro-dollar above the remainder → refused", async () => {
+    estimate.mockReturnValue(0.250001);
+    const { ctx } = makeCtx({ limit: 0.25 });
+    expect((await executeTool("paid_x", input, ctx)).status).toBe("FAILED");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+  });
+  it("remaining counts loop cost, earlier steps' seed and the run's recorded paid spend", async () => {
+    activityLogFindMany.mockResolvedValue([reserveRow("s1", 300_000)]);
+    const { ctx } = makeCtx({ limit: 1, seed: 0.3, loop: 0.2 }); // 0.3 + 0.2 + 0.3 recorded → 0.2 left < 0.25
+    expect((await executeTool("paid_x", input, ctx)).status).toBe("FAILED");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+  });
+  it("undefined budget → refused (never unlimited)", async () => {
+    const { ctx } = makeCtx({ limit: null });
+    expect((await executeTool("paid_x", input, ctx)).status).toBe("FAILED");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+  });
+  it("estimate NaN / Infinity / negative / array / a throwing estimator → refused (design §10 item 18)", async () => {
+    for (const bad of [NaN, Infinity, -1, [1], "1", undefined]) {
+      estimate.mockReturnValue(bad);
+      const { ctx } = makeCtx();
+      expect((await executeTool("paid_x", input, ctx)).status, String(bad)).toBe("FAILED");
+    }
+    estimate.mockImplementation(() => { throw new Error("boom"); });
+    const { ctx } = makeCtx();
+    expect((await executeTool("paid_x", input, ctx)).status).toBe("FAILED");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(approvalCreate).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it("no spend object on the context (e.g. the approved-call replay, wired in PR-4) → refused before the grant", async () => {
+    const { ctx } = makeCtx();
+    const { spend: _spend, ...noSpend } = ctx;
+    const r = await executeTool("paid_x", input, noSpend);
+    expect(r.status).toBe("FAILED");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it("a hierarchical loop keeps the refusal for paid tools", async () => {
+    const { ctx } = makeCtx();
+    const r = await executeTool("paid_x", input, { ...ctx, hierarchical: "worker" });
+    expect(r.status).toBe("FAILED");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe(`P2 (iii) per-run cap of ${MAX_PAID_CALLS_PER_RUN} paid calls`, () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => reserveRow(`s${i}`, 1));
+  it("9 recorded → the 10th call runs", async () => {
+    activityLogFindMany.mockResolvedValue(rows(9));
+    const { ctx } = makeCtx();
+    expect((await executeTool("paid_x", input, ctx)).status).toBe("COMPLETED");
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+  it("10 recorded → the 11th is refused before the grant is spent", async () => {
+    activityLogFindMany.mockResolvedValue(rows(10));
+    const { ctx } = makeCtx();
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("FAILED");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it("the cap is re-checked under the run lock (a call that slipped in between the read and the reserve)", async () => {
+    // outside the lock: 9 → passes the pre-check; inside the lock: 10 → refused, handler never runs
+    activityLogFindMany.mockResolvedValueOnce(rows(9)).mockResolvedValueOnce(rows(10));
+    const { ctx } = makeCtx();
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("FAILED");
+    expect(handler).not.toHaveBeenCalled();
+    expect(activityLogCreate.mock.calls.map((c) => c[0].data.action)).not.toContain("tool.spend");
+  });
+});
+
+describe("P4 spend record: before the handler, append-only, no input content", () => {
+  it("order: grant spent → spend row → handler → result row", async () => {
+    const { ctx } = makeCtx();
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("COMPLETED");
+    expect(order).toEqual(["consume", "approval.consumed", "tool.spend", "handler", "tool.spend.result"]);
+  });
+  it("the spend row carries run, step, tool, approval, estimate, payer — and nothing of the input", async () => {
+    const secret = { q: "secret-prompt-text" };
+    approvalFindMany.mockResolvedValue([grant(0.25, "paid_x", secret)]);
+    const { ctx } = makeCtx();
+    await executeTool("paid_x", secret, ctx);
+    const spendRow = activityLogCreate.mock.calls.map((c) => c[0].data).find((d) => d.action === "tool.spend")!;
+    expect(spendRow).toMatchObject({
+      tenantId: TENANT, actor: "system", action: "tool.spend", resource: "run", resourceId: "run-1",
+      details: { runId: "run-1", runStepId: "step-1", toolName: "paid_x", approvalId: "ap-1", estimatedUsd: 0.25, estimatedMicros: 250_000, paidBy: "platform" },
+    });
+    expect(JSON.stringify(spendRow)).not.toContain("secret-prompt-text");
+  });
+  it("a spend row that cannot be written → the handler is NOT called (no unrecorded spend), ledger not charged", async () => {
+    activityLogCreate.mockImplementation(async (a: { data: { action: string } }) => {
+      if (a.data.action === "tool.spend") throw new Error("disk full");
+      return { id: "x" };
+    });
+    const { ctx } = makeCtx();
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("FAILED");
+    expect(handler).not.toHaveBeenCalled();
+    expect(ctx.spend.remainingUsd()).toBe(1); // nothing ran, nothing stays charged in memory
+  });
+  it("charge goes into the loop ledger BEFORE the handler runs, so a throwing handler cannot lose it", async () => {
+    handler.mockRejectedValue(new Error("provider exploded"));
+    const { ctx, charged } = makeCtx();
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("FAILED");
+    expect(charged).toEqual([250_000]);
+    expect(ctx.spend.remainingUsd()).toBe(0.75);
+    const results = activityLogCreate.mock.calls.map((c) => c[0].data).filter((d) => d.action === "tool.spend.result");
+    expect(results).toHaveLength(1);
+    expect(results[0].details).toMatchObject({ outcome: "failed", spendId: expect.any(String) });
+  });
+  it("a timeout-shaped failure is 'unknown' (the provider may have charged)", async () => {
+    handler.mockRejectedValue(Object.assign(new Error("timed out"), { name: "TimeoutError" }));
+    const { ctx } = makeCtx();
+    await executeTool("paid_x", input, ctx);
+    const res = activityLogCreate.mock.calls.map((c) => c[0].data).find((d) => d.action === "tool.spend.result")!;
+    expect(res.details.outcome).toBe("unknown");
+  });
+  it("a real cost returned by the handler writes ONE correction row at min(actual, estimate)", async () => {
+    handler.mockResolvedValue({ ok: true, costUsd: 0.1 });
+    const { ctx } = makeCtx();
+    await executeTool("paid_x", input, ctx);
+    const adj = activityLogCreate.mock.calls.map((c) => c[0].data).filter((d) => d.action === "tool.spend.adjust");
+    expect(adj).toHaveLength(1);
+    expect(adj[0].details).toMatchObject({ actualMicros: 100_000 });
+  });
+  it("an actual above the estimate never raises the record; no actual → the estimate stays (no row)", async () => {
+    handler.mockResolvedValue({ ok: true, costUsd: 9 });
+    const { ctx } = makeCtx();
+    await executeTool("paid_x", input, ctx);
+    const adj = activityLogCreate.mock.calls.map((c) => c[0].data).filter((d) => d.action === "tool.spend.adjust");
+    expect(adj.every((a) => a.details.actualMicros <= 250_000)).toBe(true);
+    activityLogCreate.mockClear();
+    handler.mockResolvedValue({ ok: true });
+    const { ctx: c2 } = makeCtx();
+    await executeTool("paid_x", input, c2);
+    expect(activityLogCreate.mock.calls.map((c) => c[0].data.action)).not.toContain("tool.spend.adjust");
+  });
+  it("nothing is ever updated or deleted (append-only)", async () => {
+    const { ctx } = makeCtx();
+    await executeTool("paid_x", input, ctx);
+    expect(Object.keys((await import("../../../lib/db")).prisma.activityLog).sort()).toEqual(["create", "findMany"]);
+  });
+});
+
+describe("P5 cancel: no refund, in-flight outcome recorded, nothing starts afterwards", () => {
+  it("run cancelled while the handler ran → result cancelled_in_flight, charge stays", async () => {
+    runFindFirst.mockResolvedValueOnce({ status: "RUNNING" }) // gate (i), the only read before the handler
+      .mockResolvedValue({ status: "CANCELLED" }); // the read after the handler
+    const { ctx, charged } = makeCtx();
+    await executeTool("paid_x", input, ctx);
+    const res = activityLogCreate.mock.calls.map((c) => c[0].data).find((d) => d.action === "tool.spend.result")!;
+    expect(res.details.outcome).toBe("cancelled_in_flight");
+    expect(charged).toEqual([250_000]);
+    expect(ctx.spend.remainingUsd()).toBe(0.75);
+  });
+  it("after the cancel the next paid call does not start", async () => {
+    runFindFirst.mockResolvedValue({ status: "CANCELLED" });
+    const { ctx } = makeCtx();
+    const r = await executeTool("paid_x", input, ctx);
+    expect(r.status).toBe("FAILED");
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
