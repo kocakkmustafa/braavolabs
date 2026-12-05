@@ -52,7 +52,79 @@ at+qIxUCMG1mihDK1A3UT82NQz60imOlM27jbdoXt2QfyFMm+YhidDkLF1vLUagM
  */
 const MAX_X5C_CHAIN = 5;
 
+/**
+ * BRA-299 (A1): the marker extensions of Apple's App Store signing chain (the same ones Apple's own server
+ * libraries require). Reaching Apple Root CA - G3 alone proves nothing about PURPOSE: Apple issues other
+ * certificates under the same root (developer certificates under the WWDR intermediate, for instance), and
+ * their holders would otherwise have a valid chain for a forged notification.
+ */
+export const APPLE_LEAF_MARKER_OID = "1.2.840.113635.100.6.11.1";
+export const APPLE_INTERMEDIATE_MARKER_OID = "1.2.840.113635.100.6.2.1";
+
 export class JwsVerificationError extends Error {}
+
+/** Minimal DER reader: just enough to list the OIDs of a certificate's extensions (not the node API: it has none). */
+function derTlv(buf: Buffer, off: number): { tag: number; start: number; end: number } {
+  if (off + 2 > buf.length) throw new JwsVerificationError("JWS x5c contains an invalid certificate");
+  const tag = buf[off]!;
+  let len = buf[off + 1]!;
+  let hdr = 2;
+  if (len & 0x80) {
+    const n = len & 0x7f;
+    if (n < 1 || n > 4 || off + 2 + n > buf.length) throw new JwsVerificationError("JWS x5c contains an invalid certificate");
+    len = 0;
+    for (let i = 0; i < n; i++) len = len * 256 + buf[off + 2 + i]!;
+    hdr = 2 + n;
+  }
+  const start = off + hdr;
+  const end = start + len;
+  if (end > buf.length) throw new JwsVerificationError("JWS x5c contains an invalid certificate");
+  return { tag, start, end };
+}
+
+function derChildren(buf: Buffer, parent: { start: number; end: number }): Array<{ tag: number; start: number; end: number }> {
+  const out: Array<{ tag: number; start: number; end: number }> = [];
+  let off = parent.start;
+  while (off < parent.end) {
+    const t = derTlv(buf, off);
+    out.push(t);
+    off = t.end;
+  }
+  return out;
+}
+
+function oidToString(buf: Buffer, start: number, end: number): string {
+  if (end <= start) return "";
+  const arcs: number[] = [];
+  let value = 0;
+  for (let i = start; i < end; i++) {
+    const b = buf[i]!;
+    value = value * 128 + (b & 0x7f);
+    if (!(b & 0x80)) {
+      if (arcs.length === 0) arcs.push(Math.min(Math.floor(value / 40), 2), value - 40 * Math.min(Math.floor(value / 40), 2));
+      else arcs.push(value);
+      value = 0;
+    }
+  }
+  return arcs.join(".");
+}
+
+/** OIDs of the X.509 extensions of a certificate (real extensions only: text elsewhere in the certificate never counts). */
+export function certificateExtensionOids(cert: X509Certificate): Set<string> {
+  const raw = cert.raw;
+  const certSeq = derTlv(raw, 0);
+  const tbs = derTlv(raw, certSeq.start);
+  const oids = new Set<string>();
+  for (const child of derChildren(raw, tbs)) {
+    if (child.tag !== 0xa3) continue; // [3] EXPLICIT extensions
+    const extsSeq = derTlv(raw, child.start);
+    for (const ext of derChildren(raw, extsSeq)) {
+      const first = derTlv(raw, ext.start);
+      if (first.tag === 0x06) oids.add(oidToString(raw, first.start, first.end));
+    }
+  }
+  return oids;
+}
 
 export interface VerifyJwsOptions {
   /** Trusted root certs (PEM). Defaults to the pinned Apple Root CA - G3.
@@ -117,6 +189,24 @@ export async function verifyAppleJws(
     if (now < new Date(c.validFrom) || now > new Date(c.validTo)) {
       throw new JwsVerificationError("JWS certificate expired or not yet valid");
     }
+  }
+
+  // BRA-299 (A1): purpose of the chain, before any signature work (cheap, structural). Apple's order is
+  // leaf, intermediate, root: the leaf must carry the App Store leaf marker and must not be a CA; the
+  // intermediate must carry the App Store intermediate marker and be a CA.
+  const leafCert = certs[0]!;
+  const intermediateCert = certs[1]!;
+  if (leafCert.ca) {
+    throw new JwsVerificationError("JWS leaf certificate must not be a CA");
+  }
+  if (!certificateExtensionOids(leafCert).has(APPLE_LEAF_MARKER_OID)) {
+    throw new JwsVerificationError("JWS leaf certificate lacks the App Store marker");
+  }
+  if (!intermediateCert.ca) {
+    throw new JwsVerificationError("JWS intermediate certificate is not a CA");
+  }
+  if (!certificateExtensionOids(intermediateCert).has(APPLE_INTERMEDIATE_MARKER_OID)) {
+    throw new JwsVerificationError("JWS intermediate certificate lacks the App Store marker");
   }
 
   // Anchoring is checked FIRST, before the pairwise walk. Order matters for

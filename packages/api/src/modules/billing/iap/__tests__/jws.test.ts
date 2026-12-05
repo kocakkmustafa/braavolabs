@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CompactSign, importPKCS8 } from "jose";
@@ -26,6 +26,11 @@ function pemBodyToDerB64(pem: string): string {
 
 const d = opensslAvailable ? describe : describe.skip;
 
+// BRA-299 (A1): the marker extensions Apple puts in its App Store signing chain (the same ones Apple's own
+// server libraries require): the leaf carries 1.2.840.113635.100.6.11.1, the intermediate 1.2.840.113635.100.6.2.1.
+const APPLE_LEAF_OID = "1.2.840.113635.100.6.11.1";
+const APPLE_INT_OID = "1.2.840.113635.100.6.2.1";
+
 d("verifyAppleJws", () => {
   let dir: string;
   let rootPem: string;
@@ -41,27 +46,42 @@ d("verifyAppleJws", () => {
     ssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "root.key"]);
     ssl(["req", "-x509", "-new", "-key", "root.key", "-sha256", "-days", "3650",
       "-subj", "/CN=Test Apple Root", "-out", "root.pem"]);
-    // Intermediate (signed by root)
-    ssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "int.key"]);
-    ssl(["req", "-new", "-key", "int.key", "-subj", "/CN=Test Apple Intermediate", "-out", "int.csr"]);
-    ssl(["x509", "-req", "-in", "int.csr", "-CA", "root.pem", "-CAkey", "root.key",
-      "-CAcreateserial", "-days", "3650", "-sha256", "-out", "int.pem"]);
-    // Leaf (signed by intermediate)
-    ssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "leaf.key"]);
-    ssl(["req", "-new", "-key", "leaf.key", "-subj", "/CN=Test Apple Leaf", "-out", "leaf.csr"]);
-    ssl(["x509", "-req", "-in", "leaf.csr", "-CA", "int.pem", "-CAkey", "int.key",
-      "-CAcreateserial", "-days", "3650", "-sha256", "-out", "leaf.pem"]);
-    // Leaf key as PKCS8 for jose.importPKCS8
-    ssl(["pkcs8", "-topk8", "-nocrypt", "-in", "leaf.key", "-out", "leaf.pk8"]);
-
     rootPem = readFileSync(join(dir, "root.pem"), "utf8");
-    intPem = readFileSync(join(dir, "int.pem"), "utf8");
-    leafPem = readFileSync(join(dir, "leaf.pem"), "utf8");
-    leafPk8 = readFileSync(join(dir, "leaf.pk8"), "utf8");
+    // The default chain carries what Apple's real chain carries: the App Store marker OIDs and a CA intermediate.
+    const good = buildPair("good", { intOid: APPLE_INT_OID, intCa: true, leafOid: APPLE_LEAF_OID, leafCa: false });
+    intPem = good.intPem;
+    leafPem = good.leafPem;
+    leafPk8 = good.leafPk8;
   });
 
-  async function signJws(payload: object, x5c: string[]): Promise<string> {
-    const key = await importPKCS8(leafPk8, "ES256");
+  /** A root-anchored intermediate + leaf pair with chosen extensions (variants for the negative tests). */
+  function buildPair(
+    tag: string,
+    v: { intOid: string | null; intCa: boolean; leafOid: string | null; leafCa: boolean },
+  ): { intPem: string; leafPem: string; leafPk8: string } {
+    const ssl = (args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "pipe" });
+    const ext = (ca: boolean, oid: string | null) =>
+      [`basicConstraints=critical,CA:${ca ? "TRUE" : "FALSE"}`, ...(oid ? [`${oid}=ASN1:NULL`] : [])].join("\n") + "\n";
+    writeFileSync(join(dir, `${tag}-int.ext`), ext(v.intCa, v.intOid));
+    writeFileSync(join(dir, `${tag}-leaf.ext`), ext(v.leafCa, v.leafOid));
+    ssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", `${tag}-int.key`]);
+    ssl(["req", "-new", "-key", `${tag}-int.key`, "-subj", "/CN=Test Apple Intermediate", "-out", `${tag}-int.csr`]);
+    ssl(["x509", "-req", "-in", `${tag}-int.csr`, "-CA", "root.pem", "-CAkey", "root.key", "-CAcreateserial",
+      "-days", "3650", "-sha256", "-extfile", `${tag}-int.ext`, "-out", `${tag}-int.pem`]);
+    ssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", `${tag}-leaf.key`]);
+    ssl(["req", "-new", "-key", `${tag}-leaf.key`, "-subj", "/CN=Test Apple Leaf", "-out", `${tag}-leaf.csr`]);
+    ssl(["x509", "-req", "-in", `${tag}-leaf.csr`, "-CA", `${tag}-int.pem`, "-CAkey", `${tag}-int.key`, "-CAcreateserial",
+      "-days", "3650", "-sha256", "-extfile", `${tag}-leaf.ext`, "-out", `${tag}-leaf.pem`]);
+    ssl(["pkcs8", "-topk8", "-nocrypt", "-in", `${tag}-leaf.key`, "-out", `${tag}-leaf.pk8`]);
+    return {
+      intPem: readFileSync(join(dir, `${tag}-int.pem`), "utf8"),
+      leafPem: readFileSync(join(dir, `${tag}-leaf.pem`), "utf8"),
+      leafPk8: readFileSync(join(dir, `${tag}-leaf.pk8`), "utf8"),
+    };
+  }
+
+  async function signJws(payload: object, x5c: string[], pk8: string = leafPk8): Promise<string> {
+    const key = await importPKCS8(pk8, "ES256");
     return new CompactSign(new TextEncoder().encode(JSON.stringify(payload)))
       .setProtectedHeader({ alg: "ES256", x5c })
       .sign(key);
@@ -102,9 +122,16 @@ d("verifyAppleJws", () => {
     // loop would happily verify every pair and only fail at anchoring. If the
     // error says "not anchored" rather than "chain is broken", the cheap check
     // ran first — which is what makes the amplifier unprofitable.
-    const selfSigned = pemBodyToDerB64(leafPem);
-    const jws = await signJws({ a: 1 }, [selfSigned, selfSigned, selfSigned]);
-    await expect(verifyAppleJws(jws, { trustedRootsPem: [rootPem] })).rejects.toThrow(
+    // (Since BRA-299 the cheap structural marker checks run even earlier, so the repeated cert must be a
+    // correctly marked leaf + intermediate. [leaf, int, int]: the pairwise walk would fail at int→int ("broken")
+    // if it ran first; trusting an unrelated root makes anchoring the first failing check.)
+    const otherDir = mkdtempSync(join(tmpdir(), "jws-order-"));
+    execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "o.key"], { cwd: otherDir, stdio: "pipe" });
+    execFileSync("openssl", ["req", "-x509", "-new", "-key", "o.key", "-sha256", "-days", "3650", "-subj", "/CN=Other Root", "-out", "o.pem"], { cwd: otherDir, stdio: "pipe" });
+    const otherRoot = readFileSync(join(otherDir, "o.pem"), "utf8");
+    rmSync(otherDir, { recursive: true, force: true });
+    const jws = await signJws({ a: 1 }, [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem), pemBodyToDerB64(intPem)]);
+    await expect(verifyAppleJws(jws, { trustedRootsPem: [otherRoot] })).rejects.toThrow(
       /not anchored to a trusted root/i,
     );
   });
@@ -164,6 +191,52 @@ d("verifyAppleJws", () => {
     const body = Buffer.from(JSON.stringify({ a: 1 })).toString("base64url");
     await expect(verifyAppleJws(`${header}.${body}.`, { trustedRootsPem: [rootPem] }))
       .rejects.toThrow(/alg/i);
+  });
+
+  // ── BRA-299 / A1: a chain that merely reaches Apple's root is not enough ─────
+  //
+  // Apple issues other certificates under the same root (developer certificates under the WWDR intermediate,
+  // for instance). Anyone holding such a certificate has a perfectly valid x5c chain to Apple Root CA - G3 and
+  // could sign a forged notification. What marks an App Store signing chain is the marker extensions and the
+  // CA flag of the intermediate; without them the chain must be refused.
+  describe("Apple purpose markers (BRA-299)", () => {
+    const sign = async (pair: { intPem: string; leafPem: string; leafPk8: string }) =>
+      signJws({ a: 1 }, [pemBodyToDerB64(pair.leafPem), pemBodyToDerB64(pair.intPem), pemBodyToDerB64(rootPem)], pair.leafPk8);
+    const verify = (jws: string) => verifyAppleJws(jws, { trustedRootsPem: [rootPem] });
+
+    it("accepts the chain that carries both markers, a CA intermediate and a non-CA leaf", async () => {
+      await expect(verify(await sign({ intPem, leafPem, leafPk8 }))).resolves.toMatchObject({ a: 1 });
+    });
+
+    it("rejects a root-anchored chain whose LEAF lacks the App Store leaf marker", async () => {
+      const p = buildPair("noleaf", { intOid: APPLE_INT_OID, intCa: true, leafOid: null, leafCa: false });
+      await expect(verify(await sign(p))).rejects.toThrow(/leaf certificate lacks the App Store marker/i);
+    });
+
+    it("rejects a chain whose INTERMEDIATE lacks the App Store intermediate marker", async () => {
+      const p = buildPair("noint", { intOid: null, intCa: true, leafOid: APPLE_LEAF_OID, leafCa: false });
+      await expect(verify(await sign(p))).rejects.toThrow(/intermediate certificate lacks the App Store marker/i);
+    });
+
+    it("rejects markers on the wrong certificates (leaf carries the intermediate marker)", async () => {
+      const p = buildPair("swapped", { intOid: APPLE_LEAF_OID, intCa: true, leafOid: APPLE_INT_OID, leafCa: false });
+      await expect(verify(await sign(p))).rejects.toBeInstanceOf(JwsVerificationError);
+    });
+
+    it("rejects an intermediate that is not a CA", async () => {
+      const p = buildPair("nonca", { intOid: APPLE_INT_OID, intCa: false, leafOid: APPLE_LEAF_OID, leafCa: false });
+      await expect(verify(await sign(p))).rejects.toThrow(/intermediate .* not a CA/i);
+    });
+
+    it("rejects a leaf that is itself a CA", async () => {
+      const p = buildPair("leafca", { intOid: APPLE_INT_OID, intCa: true, leafOid: APPLE_LEAF_OID, leafCa: true });
+      await expect(verify(await sign(p))).rejects.toThrow(/leaf .* must not be a CA/i);
+    });
+
+    it("rejects a chain in the wrong order (the marked intermediate first)", async () => {
+      const jws = await signJws({ a: 1 }, [pemBodyToDerB64(intPem), pemBodyToDerB64(leafPem), pemBodyToDerB64(rootPem)]);
+      await expect(verify(jws)).rejects.toBeInstanceOf(JwsVerificationError);
+    });
   });
 
   it("rejects certs outside their validity window", async () => {
