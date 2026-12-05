@@ -13,7 +13,7 @@ import { useEffect, useState, useRef } from "react";
 import { useTranslations } from "next-intl";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import PlanSummaryCard from "../../components/plan/PlanSummaryCard";
-import { subscriptionLine, subscriptionLineText, type EntitlementView } from "../../lib/subscription-line";
+import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, type EntitlementView } from "../../lib/subscription-line";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
@@ -97,9 +97,11 @@ export default function BillingPage() {
   const limits = PLAN_LIMITS[plan] ?? PLAN_LIMITS.MANUAL_REVIEW;
   // BRA-273: the internal entitlement code (MANUAL_REVIEW) is never shown. No subscription = "No subscription", no ACTIVE
   // badge, no run telemetry; the Subscribe-in-the-app box sits directly under the plan card.
-  const planView = planLabelView(usage != null, usage?.plan);
+  // BRA-274: a failed/late read of either subscription record never turns into "No subscription" (a paying user must not see the unsubscribed screen).
+  const planView = guardPlanView(planLabelView(usage != null, usage?.plan), { subscription: subscription != null, entitlement: entitlement != null });
+  const unavailable = planUnavailable(planView, !loading);
   const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : "—";
-  const showSubscribeBox = showAppSubscribeBox(usage != null, usage?.plan);
+  const showSubscribeBox = showAppSubscribeBox(usage != null, usage?.plan) && subscription != null && entitlement != null;
   // BRA-274: source and end date come from the records (Stripe + entitlement ledger); no record, no line.
   const line = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named" });
   const renewalText = line
@@ -175,6 +177,7 @@ export default function BillingPage() {
               priceSuffix={uiText("m36319a66e749")}
               runsRemainingLabel={uiText("m52ef97127549")}
               renewalText={renewalText}
+              unavailableText={unavailable ? t("app.billing.planUnavailable") : null}
               runsRemaining={limits.runs < 0 ? null : limits.runs - (usage?.live?.runs ?? 0)}
             />
             {showSubscribeBox && (

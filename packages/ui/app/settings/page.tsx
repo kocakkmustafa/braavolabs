@@ -40,7 +40,7 @@ interface BillingSubscription {
 import { PLAN_LIMITS as SHARED_PLAN_LIMITS } from "@ai-company-os/core";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
-import { subscriptionLine, subscriptionLineText, type EntitlementView } from "../../lib/subscription-line";
+import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, type EntitlementView } from "../../lib/subscription-line";
 
 const PLAN_LIMITS: Record<string, { runs: number; companies: number }> = Object.fromEntries(
   (Object.keys(SHARED_PLAN_LIMITS) as Array<keyof typeof SHARED_PLAN_LIMITS>).map((plan) => [
@@ -173,6 +173,8 @@ function SettingsContent() {
   const [billingUsage, setBillingUsage] = useState<BillingUsage | null>(null);
   const [subscription, setSubscription] = useState<BillingSubscription | null>(null);
   const [entitlement, setEntitlement] = useState<EntitlementView | null>(null);
+  /** BRA-274: the three billing reads have all finished (ok or failed) — only then may "can't be shown right now" appear. */
+  const [billingSettled, setBillingSettled] = useState(false);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
   const [referral, setReferral] = useState<{ code: string; stats: any } | null>(null);
   const [redeemCode, setRedeemCode] = useState("");
@@ -236,9 +238,10 @@ function SettingsContent() {
     let active = true;
     const initialDraft = { ...aiDraft.current };
     const publish = () => active && current();
-    api.billingUsage(token).then(value => { if (publish()) setBillingUsage(value); }).catch(() => {});
-    api.billingSubscription(token).then(value => { if (publish()) setSubscription(value); }).catch(() => {});
-    api.billingEntitlement(token).then(value => { if (publish()) setEntitlement(value); }).catch(() => {});
+    const usageRead = api.billingUsage(token).then(value => { if (publish()) setBillingUsage(value); }).catch(() => {});
+    const subscriptionRead = api.billingSubscription(token).then(value => { if (publish()) setSubscription(value); }).catch(() => {});
+    const entitlementRead = api.billingEntitlement(token).then(value => { if (publish()) setEntitlement(value); }).catch(() => {});
+    void Promise.all([usageRead, subscriptionRead, entitlementRead]).then(() => { if (publish()) setBillingSettled(true); });
     api.getReferral(token).then(value => { if (publish()) setReferral(value); }).catch(() => {});
     api.listProviders(token).then(value => { if (publish()) setProviders(value); }).catch(() => {});
     api.users.me(token).then((u) => {
@@ -496,7 +499,9 @@ function SettingsContent() {
   const currentPlan = billingUsage?.plan ?? "FREE";
   const limits = PLAN_LIMITS[currentPlan] ?? PLAN_LIMITS.FREE;
   // BRA-273: the raw plan code (FREE/MANUAL_REVIEW) is never reader copy. `currentPlan` stays for entitlement checks only.
-  const planView = planLabelView(billingUsage != null, billingUsage?.plan);
+  // BRA-274: a failed/late read of either subscription record never turns into "No subscription".
+  const planView = guardPlanView(planLabelView(billingUsage != null, billingUsage?.plan), { subscription: subscription != null, entitlement: entitlement != null });
+  const planIsUnavailable = planUnavailable(planView, billingSettled);
   const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : null;
   // BRA-274: same rule as /billing (source from the records, "Ended" for a finished one, no guessed date).
   const settingsLine = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named" });
@@ -672,6 +677,7 @@ function SettingsContent() {
                     {planName && (
                     <span className="bv-pill bv-pill-cyan">{planName}{planView.kind === "named" && <>{" "}{uiText("m5836e3f6f284")}</>}</span>
                     )}
+                    {planIsUnavailable && <span className="bv-caption" data-testid="settings-plan-unavailable">{t("app.billing.planUnavailable")}</span>}
                     {settingsLine && (
                       <span className="bv-caption">
                         {subscriptionLineText(settingsLine, t, (iso) => formatDisplayDateTime(iso, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }))}
@@ -699,7 +705,7 @@ function SettingsContent() {
                 )}
 
                 {/* Web checkout is hidden (BRA-006): subscriptions are sold in the iOS app. */}
-                {showAppSubscribeBox(billingUsage != null, billingUsage?.plan) && (
+                {showAppSubscribeBox(billingUsage != null, billingUsage?.plan) && subscription != null && entitlement != null && (
                   <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} />
                 )}
               </ForgeSection>

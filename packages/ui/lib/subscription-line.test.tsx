@@ -2,7 +2,11 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { subscriptionLine, subscriptionLineText, SOURCE_NAME, type EntitlementView, type StripeSubscriptionView } from "./subscription-line";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import PlanSummaryCard from "../components/plan/PlanSummaryCard";
+import { planLabelView } from "./plan-gate";
+import { guardPlanView, planUnavailable, subscriptionLine, subscriptionLineText, SOURCE_NAME, type EntitlementView, type StripeSubscriptionView } from "./subscription-line";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
 const FUTURE = "2026-12-25T00:00:00.000Z";
@@ -31,9 +35,9 @@ describe("subscriptionLine (BRA-274)", () => {
     // the ledger read failed: the Stripe record alone still reports the end
     expect(line({ stripe: stripe({ status: "canceled", currentPeriodEnd: PAST }), planNamed: false })).toEqual({ kind: "ended", date: PAST, source: "stripe" });
   });
-  it("auto-renew off: Cancels <date>", () => {
-    expect(line({ entitlement: ent({ provider: "apple", autoRenew: false }) })).toEqual({ kind: "cancels", date: FUTURE, source: "apple" });
-    expect(line({ stripe: stripe({ cancelAtPeriodEnd: true }) })).toEqual({ kind: "cancels", date: FUTURE, source: "stripe" });
+  it("cancelled but still running: Ends <date>, never Renews", () => {
+    expect(line({ entitlement: ent({ provider: "apple", autoRenew: false }) })).toEqual({ kind: "ends", date: FUTURE, source: "apple" });
+    expect(line({ stripe: stripe({ cancelAtPeriodEnd: true }) })).toEqual({ kind: "ends", date: FUTURE, source: "stripe" });
   });
   it("no date known: no line (no guessing)", () => {
     expect(line({ entitlement: ent({ expiresAt: null }) })).toBeNull();
@@ -79,18 +83,59 @@ describe("subscriptionLineText + catalogues (BRA-274)", () => {
     const fmt = (iso: string) => "D(" + iso.slice(0, 10) + ")";
     expect(subscriptionLineText({ kind: "renews", date: FUTURE, source: "apple" }, t, fmt)).toBe("Renews D(2026-12-25) · via App Store");
     expect(subscriptionLineText({ kind: "ended", date: PAST, source: "stripe" }, t, fmt)).toBe("Ended D(2026-11-30) · via Stripe");
-    expect(subscriptionLineText({ kind: "cancels", date: FUTURE, source: null }, t, fmt)).toBe("Cancels D(2026-12-25)");
+    expect(subscriptionLineText({ kind: "ends", date: FUTURE, source: null }, t, fmt)).toBe("Ends D(2026-12-25)");
   });
   it("the old fixed 'via Stripe' suffix id is gone from the billing page", () => {
     expect(readFileSync(join(process.cwd(), "app/billing/page.tsx"), "utf8")).not.toContain("m2abded1f04d2");
   });
-  it("app.billing.ended and app.billing.viaSource exist in all 15 catalogues; viaSource keeps its {source} placeholder", () => {
+  it("app.billing.ends / ended / viaSource / planUnavailable exist in all 15 catalogues; viaSource keeps {source}; the retired cancels key is gone; no price or legal promise in the new copy", () => {
     const files = readdirSync(join(process.cwd(), "messages")).filter((f) => f.endsWith(".json"));
     expect(files.length).toBe(15);
     for (const file of files) {
       const m = messages(file.replace(".json", ""));
       expect(m.ended?.trim(), file).toBeTruthy();
+      expect(m.ends?.trim(), file).toBeTruthy();
+      expect(m.planUnavailable?.trim(), file).toBeTruthy();
+      expect(m.cancels, file).toBeUndefined();
+      for (const key of ["ends", "ended", "planUnavailable"]) expect(m[key], file + " " + key).not.toMatch(/[$€£¥₺]|\d/);
       expect(m.viaSource, file).toContain("{source}");
     }
+  });
+});
+
+describe("a failed billing read never reads as 'No subscription' (BRA-274)", () => {
+  const none = planLabelView(true, "MANUAL_REVIEW");
+  const named = planLabelView(true, "INDIVIDUAL");
+  const ok = { subscription: true, entitlement: true };
+  it("'none' only when both subscription records were read; a failed/late read of either turns it into 'pending'", () => {
+    expect(guardPlanView(none, ok)).toEqual({ kind: "none" });
+    expect(guardPlanView(none, { subscription: false, entitlement: true })).toEqual({ kind: "pending" });
+    expect(guardPlanView(none, { subscription: true, entitlement: false })).toEqual({ kind: "pending" });
+    expect(guardPlanView(none, { subscription: false, entitlement: false })).toEqual({ kind: "pending" });
+  });
+  it("a named (paid) plan and a pending view are never changed by the guard", () => {
+    expect(guardPlanView(named, { subscription: false, entitlement: false })).toEqual(named);
+    expect(guardPlanView({ kind: "pending" }, ok)).toEqual({ kind: "pending" });
+  });
+  it("'can't be shown right now' only once loading is over and the plan is still unknown", () => {
+    expect(planUnavailable({ kind: "pending" }, false)).toBe(false);
+    expect(planUnavailable({ kind: "pending" }, true)).toBe(true);
+    expect(planUnavailable(none, true)).toBe(false);
+    expect(planUnavailable(named, true)).toBe(false);
+  });
+  const card = (view: ReturnType<typeof planLabelView>, unavailableText: string | null) => renderToStaticMarkup(
+    <PlanSummaryCard view={view} plan="MANUAL_REVIEW" noSubscriptionLabel="No subscription" activeLabel="Active" priceSuffix="/month"
+      runsRemainingLabel="runs remaining on" renewalText={null} runsRemaining={0} unavailableText={unavailableText} />,
+  );
+  it("card with a failed read: shows the unavailable text, not 'No subscription', no ACTIVE, no raw code", () => {
+    const html = card(guardPlanView(none, { subscription: true, entitlement: false }), "Plan cannot be shown right now");
+    expect(html).toContain("Plan cannot be shown right now");
+    expect(html).not.toContain("No subscription");
+    expect(html).not.toMatch(/Active|MANUAL_REVIEW|undefined|null|Invalid Date/);
+  });
+  it("card with both reads fine and no subscription: 'No subscription' and no unavailable text", () => {
+    const html = card(guardPlanView(none, ok), null);
+    expect(html).toContain("No subscription");
+    expect(html).not.toContain("cannot be shown");
   });
 });
