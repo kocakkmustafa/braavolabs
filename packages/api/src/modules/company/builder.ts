@@ -4,6 +4,7 @@ import { env } from "../../config/env";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
+import { planLimitHint } from "../../lib/subscription-copy";
 import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { slugify } from "@ai-company-os/core";
 import { PRIMITIVES, PLAN_LIMITS } from "@ai-company-os/core";
@@ -297,7 +298,7 @@ function titleCase(s: string): string {
 }
 
 /** Recheck capacity before spending a completion, including open sessions. */
-async function hasBuilderCapacity(tenantId: string): Promise<boolean> {
+async function builderCapacity(tenantId: string): Promise<{ allowed: boolean; limit: number }> {
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
     include: { companies: { select: { id: true } } },
@@ -305,7 +306,7 @@ async function hasBuilderCapacity(tenantId: string): Promise<boolean> {
   if (!tenant) throw new AppError(401, "Tenant not found");
   const plan = await getEffectivePlan(tenantId, tenant.plan);
   const limit = PLAN_LIMITS[plan].maxCompanies;
-  return limit === -1 || tenant.companies.length < limit;
+  return { allowed: limit === -1 || tenant.companies.length < limit, limit };
 }
 
 /**
@@ -317,7 +318,7 @@ export async function startBuildSession(
 ): Promise<BuilderSession> {
   const sessionId = `build_${crypto.randomUUID()}`;
 
-  if (!await hasBuilderCapacity(tenantId)) {
+  if (!(await builderCapacity(tenantId)).allowed) {
     return {
       sessionId,
       tenantId,
@@ -406,8 +407,9 @@ export async function continueBuildSession(
   }
   if (session.tenantId !== tenantId) throw new AppError(403, "Not authorized to access this session");
   if (session.status !== "clarifying") throw new AppError(400, "Session is not in clarification state");
-  if (!await hasBuilderCapacity(tenantId)) {
-    throw new AppError(402, "Company limit reached for your current plan. Upgrade to build more.");
+  const capacity = await builderCapacity(tenantId);
+  if (!capacity.allowed) {
+    throw new AppError(402, `Company limit reached for your current plan.${planLimitHint(capacity.limit)}`);
   }
 
   session.messages.push({ role: "user", content: userResponse });
