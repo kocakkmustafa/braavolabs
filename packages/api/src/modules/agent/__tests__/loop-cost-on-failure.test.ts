@@ -284,6 +284,16 @@ describe("BRA-210 — the spend of finished turns rides on the error of a dying 
     expect(costOf(err)).toBeCloseTo(2 * oneTurn, 12);
   });
 
+  it("BRA-291: the id of the tool_calls row executeTool wrote rides on the turn's tool call (the pipeline executor must not write it again); absent when executeTool wrote none", async () => {
+    chatCompletionMock.mockResolvedValueOnce(toolTurn("c1")).mockResolvedValueOnce(toolTurn("c2")).mockResolvedValueOnce(finalTurn());
+    executeToolMock
+      .mockResolvedValueOnce({ status: "COMPLETED", output: { ok: true }, durationMs: 2, toolCallId: "row-1" })
+      .mockResolvedValueOnce({ status: "PENDING_APPROVAL", output: null, durationMs: 1, approvalId: "ap-1" });
+    const r = await run();
+    expect(r.turns[0].toolCalls[0].toolCallId).toBe("row-1");
+    expect(r.turns[1].toolCalls[0]).not.toHaveProperty("toolCallId"); // a paused call has no row yet: the executor records it
+  });
+
   it("the success path is unchanged: totalCostUsd is the sum, nothing is thrown", async () => {
     chatCompletionMock.mockResolvedValueOnce(toolTurn("c1")).mockResolvedValueOnce(finalTurn());
     const r = await run();

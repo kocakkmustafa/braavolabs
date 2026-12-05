@@ -37,7 +37,11 @@ export interface ToolExecResult {
   approvalId?: string;
   /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
   replayRefused?: true;
-  /** BRA-227 PR-2b-1: id of the tool_calls row this execution wrote (completed or failed); the replay reports it for usage accounting. */
+  /**
+   * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
+   * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
+   * (BRA-227 PR-2b-1) reports it for the step's usage accounting.
+   */
   toolCallId?: string;
 }
 
@@ -460,10 +464,11 @@ export async function executeTool(
     };
   }
   if (disabledFeature) {
+    let refusalRowId: string | undefined;
     if (disabledFeature === "deploy_merge" && context.runStepId) {
       // Refusal row for audit; no input/output (never log args or tokens).
       try {
-        await prisma.toolCall.create({
+        const row = await prisma.toolCall.create({
           data: {
             runStepId: context.runStepId,
             toolName,
@@ -474,6 +479,7 @@ export async function executeTool(
             error: "DEPLOY_MERGE_TOOLS_DISABLED",
           },
         });
+        refusalRowId = row?.id;
       } catch (logErr) {
         logger.warn({ toolName }, "Could not record refused deploy/merge tool call");
       }
@@ -484,6 +490,7 @@ export async function executeTool(
       status: "FAILED",
       durationMs: Date.now() - start,
       error: `${disabled.code}: ${disabled.message}`,
+      ...(refusalRowId ? { toolCallId: refusalRowId } : {}),
     };
   }
 
