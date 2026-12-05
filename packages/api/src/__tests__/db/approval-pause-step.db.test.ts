@@ -568,6 +568,62 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect((rows[0].output as Record<string, unknown>).approvalPause).toBeUndefined();
   });
 
+  it("md.18 (11), twice in a row: a re-parked step cut AGAIN stays the same row, the cost keeps adding up (leg1 + leg2 + leg3), one approval, finishes from the LAST checkpoint", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const { HandoffInterrupt } = await import("../../modules/agent/claude");
+    const { pausedStepsCostSeed } = await import("../../modules/pipeline/approval-resume");
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    await pauseFirstLeg(runId, ap.id, 0.4);
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    const [paused] = await stepRows(runId);
+    const cutOnce = (note: string, checkpointCost: number, legCost: number) =>
+      loopMock.mockImplementationOnce(async (p: LoopParams) => {
+        await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf([...PAUSED_MESSAGES, { role: "assistant", content: note }], checkpointCost) as never } });
+        throw new HandoffInterrupt(runId, "PAUSED", null, legCost);
+      });
+
+    cutOnce("first cut", 0.5, 0.1);
+    const c1 = await step(runId);
+    expect(c1.status).toBe("INTERRUPTED");
+    expect(c1.stepId).toBe(paused.id);
+    cutOnce("second cut", 0.6, 0.1);
+    const c2 = await step(runId);
+    expect(c2.status).toBe("INTERRUPTED");
+    expect(c2.stepId).toBe(paused.id); // still the SAME row, not a fresh one
+    let rows = await stepRows(runId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe("PENDING");
+    expect(rows[0].output).toMatchObject({ approvalPause: { approvalIds: [ap.id] } });
+    expect(Number(rows[0].costUsd)).toBeCloseTo(0.6, 9); // 0.4 + 0.1 + 0.1: nothing lost, nothing counted twice
+    expect(pausedStepsCostSeed(rows)).toBeCloseTo(0.6, 9);
+
+    loopMock.mockResolvedValueOnce({ finalContent: "done", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.05, totalToolCalls: 0 });
+    const done = await step(runId);
+    expect(done.status).toBe("COMPLETED");
+    expect(done.stepId).toBe(paused.id);
+    expect(JSON.stringify((loopMock.mock.calls[3][0] as LoopParams).resumeMessages)).toContain("second cut");
+    rows = await stepRows(runId);
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0].costUsd)).toBeCloseTo(0.65, 9);
+    expect(await db.approval.count({ where: { runId } })).toBe(1);
+  });
+
+  it("md.18 (11), golden, flag OFF (live): a step cut at a turn boundary behaves as before — PENDING, no approval-pause marker, row cost untouched, this leg reports 0", async () => {
+    delete process.env.EXACT_ACTION_APPROVAL;
+    const { HandoffInterrupt } = await import("../../modules/agent/claude");
+    const runId = await seedRun(db, seed, "RUNNING");
+    loopMock.mockImplementationOnce(async () => { throw new HandoffInterrupt(runId, "PAUSED", null, 0.1); });
+    const cut = await step(runId);
+    expect(cut.status).toBe("INTERRUPTED");
+    expect(cut.costUsd).toBe(0);
+    const rows = await stepRows(runId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe("PENDING");
+    expect((rows[0].output as Record<string, unknown> | null)?.approvalPause).toBeUndefined();
+    expect(Number(rows[0].costUsd ?? 0)).toBe(0);
+  });
+
   it("unreadable checkpoint (default-deny): the step runs FRESH on a NEW row, the old paused row is closed FAILED with the reason, nothing runs silently", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");
