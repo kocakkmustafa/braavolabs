@@ -34,6 +34,8 @@ export interface ToolExecResult {
   durationMs: number;
   error?: string;
   approvalId?: string;
+  /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
+  replayRefused?: true;
 }
 
 /**
@@ -301,6 +303,24 @@ function refuseApprovalInHierarchical(
 /**
  * Execute a tool call with governance checks.
  */
+/**
+ * The per-minute call limit of a tool as an error text, or null while there is room (or no limit). One definition for the
+ * executor's own check and for R's pre-check (the replay checks BEFORE it spends a grant, so a full limit defers the call
+ * instead of consuming the human's approval; BRA-227 PR-2b-1).
+ */
+export async function toolRateLimitError(toolName: string, rateLimit: number | undefined, companyId: string): Promise<string | null> {
+  if (!rateLimit) return null;
+  const oneMinuteAgo = new Date(Date.now() - 60_000);
+  const recentCalls = await prisma.toolCall.count({
+    where: {
+      toolName,
+      runStep: { run: { pipeline: { companyId } } },
+      createdAt: { gte: oneMinuteAgo },
+    },
+  });
+  return recentCalls >= rateLimit ? `Rate limit exceeded: ${recentCalls}/${rateLimit} calls/min for "${toolName}"` : null;
+}
+
 export async function executeTool(
   toolName: string,
   input: unknown,
@@ -331,6 +351,13 @@ export async function executeTool(
      * off, an approval-needing tool is refused instead of opening an approval nobody can resume.
      */
     hierarchical?: "manager" | "worker";
+    /**
+     * BRA-227 PR-2b-1 (R, EXACT_ACTION_APPROVAL on only): the EXECUTOR replays a call a human already APPROVED (the
+     * approval's own recorded input). The gate may only SPEND an existing grant here: when none can be spent (expired, used,
+     * changed) the call fails with a clear text and NO new approval is opened (a replay must never ask the human again behind
+     * their back). Absent everywhere else.
+     */
+    replayApproved?: boolean;
   },
 ): Promise<ToolExecResult> {
   const start = Date.now();
@@ -765,6 +792,16 @@ export async function executeTool(
       }
     }
 
+    if (!grantConsumed && context.replayApproved) {
+      return {
+        output: null,
+        status: "FAILED",
+        durationMs: Date.now() - start,
+        error: `Approval is no longer valid for "${toolName}" (expired, already used or changed); the action was not run`,
+        replayRefused: true,
+      };
+    }
+
     if (!grantConsumed) {
       const approval = await prisma.approval.create({
         data: {
@@ -830,23 +867,9 @@ export async function executeTool(
   }
 
   // --- Rate limit check ---
-  if (meta?.rateLimit) {
-    const oneMinuteAgo = new Date(Date.now() - 60_000);
-    const recentCalls = await prisma.toolCall.count({
-      where: {
-        toolName,
-        runStep: { run: { pipeline: { companyId: context.companyId } } },
-        createdAt: { gte: oneMinuteAgo },
-      },
-    });
-    if (recentCalls >= meta.rateLimit) {
-      return {
-        output: null,
-        status: "FAILED",
-        durationMs: Date.now() - start,
-        error: `Rate limit exceeded: ${recentCalls}/${meta.rateLimit} calls/min for "${toolName}"`,
-      };
-    }
+  const rateLimited = await toolRateLimitError(toolName, meta?.rateLimit, context.companyId);
+  if (rateLimited) {
+    return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rateLimited };
   }
 
   // --- Execute with tenant-scoped input ---

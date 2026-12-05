@@ -28,6 +28,12 @@ vi.mock("../../modules/agent/claude", async (importOriginal) => {
 });
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../modules/run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
+// the paid test tool is resolved by the executor like a tenant connector tool (a real paid tool is a registered one)
+const connectorTools = vi.hoisted(() => ({ list: [] as unknown[] }));
+vi.mock("../../modules/marketplace/dynamic-tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/marketplace/dynamic-tools")>();
+  return { ...actual, listConnectorToolsForTenant: async () => connectorTools.list };
+});
 
 const d = hasTestDb ? describe : describe.skip;
 const dRedis = hasTestDb && TEST_REDIS_URL ? describe : describe.skip;
@@ -303,6 +309,7 @@ dRedis("R: end to end — the model does NOTHING after the approval, the approve
     await db.$disconnect();
   });
   beforeEach(() => {
+    connectorTools.list = [tool];
     stepsRun = [];
     seenResume = [];
     paidHandler.mockReset();

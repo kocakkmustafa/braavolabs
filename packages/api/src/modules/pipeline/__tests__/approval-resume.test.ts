@@ -95,6 +95,28 @@ describe("guidance states only what the approval rows say", () => {
   });
 });
 
+// BRA-227 PR-2b-1 (R): once the EXECUTOR ran (or tried to run) the approved call, the note says exactly what happened
+describe("guidance after the executor replayed an approved SPEND call", () => {
+  const g = (execution?: { state: "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN"; error?: string }) =>
+    buildApprovalResumeGuidance([{ id: "a1", status: "APPROVED", type: "SPEND", toolName: "paid_x", ...(execution ? { execution } : {}) }]);
+  it("RAN: already run once, result above, do NOT call again", () => {
+    expect(g({ state: "RAN" })).toMatch(/ALREADY RUN by the platform.*exactly once.*Do NOT call it again/);
+    expect(g({ state: "RAN" })).not.toMatch(/Call it again with exactly the same input/);
+  });
+  it("FAILED: says it failed and is not repeated without asking the user", () => {
+    expect(g({ state: "FAILED", error: "boom" })).toMatch(/FAILED.*Do NOT repeat it without asking the user/);
+  });
+  it("NOT_RUN: says the platform could not run it, outcome may be unknown, with the reason", () => {
+    expect(g({ state: "NOT_RUN", error: "already used" })).toMatch(/could NOT run it \(already used\).*unknown.*Do NOT call it again without asking/);
+  });
+  it("DEFERRED: postponed, not run; the model may call again with the same input (milestone M stays available)", () => {
+    expect(g({ state: "DEFERRED", error: "Rate limit exceeded: 5/5" })).toMatch(/POSTPONED.*not run.*same input and it will run once/);
+  });
+  it("no execution info: unchanged milestone-M wording", () => {
+    expect(g()).toMatch(/APPROVED\. Call it again with exactly the same input; it will run once/);
+  });
+});
+
 describe("cost helpers", () => {
   it.each([[0.5, 0.5], ["0.25", 0.25], [-1, 0], [NaN, 0], [Infinity, 0], [null, 0], [undefined, 0], ["abc", 0]])("safeCost(%j) = %j", (v, want) => {
     expect(safeCost(v)).toBe(want);
