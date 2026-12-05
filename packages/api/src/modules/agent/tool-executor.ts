@@ -6,6 +6,7 @@
 import { prisma, tenantTx } from "../../lib/db";
 import { transitionRun } from "../run/transition";
 import { logger } from "../../lib/logger";
+import { errorForLog } from "../../lib/error-log";
 import {
   getTool,
   getToolMeta,
@@ -26,7 +27,7 @@ import {
   recordSpendResult,
   reportedCostUsd,
   reserveSpend,
-  usdToMicros,
+  estimateUsdToMicros,
   type PaidSpend,
   type SpendDeps,
   type SpendOutcome,
@@ -53,6 +54,11 @@ export interface ToolExecResult {
    * nothing ran and the grant is intact. The replay reports it DEFERRED ("call it again"), never "ran and failed".
    */
   rateLimited?: true;
+  /**
+   * BRA-227 PR-3 r2 N3: a PAID call refused BEFORE its grant was spent (run state, budget, cap, no budget share, unusable estimate):
+   * it did not run and the approval is intact. The replay reports it NOT_RUN (transient), never "ran and failed".
+   */
+  paidRefused?: true;
   /**
    * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
    * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
@@ -358,7 +364,8 @@ async function settlePaidSpend(
       await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
     }
   } catch (err) {
-    logger.error({ err, runId: context.runId }, "Could not settle the paid call's spend record");
+    // the shared safe reducer (no rejected values in the log); only the run id, no tenant, input or amount
+    logger.error({ errInfo: errorForLog(err), runId: context.runId }, "Could not settle the paid call's spend record");
   }
 }
 
@@ -829,9 +836,8 @@ export async function executeTool(
     if (paidTool) {
       try {
         const rawEstimate = meta!.estimateCostUsd!(scopedInput);
-        paidEstimateMicros = usdToMicros(rawEstimate);
-        // an upper bound never rounds down to free: a positive sub-micro estimate counts as one micro-dollar
-        if (paidEstimateMicros === 0 && (rawEstimate as number) > 0) paidEstimateMicros = 1;
+        // an estimate is an upper bound: it always rounds UP to whole micro-dollars (a positive sub-micro estimate is never free)
+        paidEstimateMicros = estimateUsdToMicros(rawEstimate);
       } catch {
         paidEstimateMicros = null;
       }
@@ -861,7 +867,7 @@ export async function executeTool(
       // fail-closed; a refusal spends no grant and opens no card (a call that cannot be afforded is never shown to the human).
       if (paidTool) {
         if (!context.spend) {
-          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" has no budget share in this context; the action was not run` };
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" has no budget share in this context; the action was not run`, paidRefused: true };
         }
         const gates = await checkPaidCallGates(paidSpendDeps(), {
           tenantId: context.tenantId,
@@ -871,7 +877,7 @@ export async function executeTool(
         });
         if (!gates.ok) {
           logger.warn({ toolName, runId: context.runId, gate: gates.gate }, "Paid call refused by a run-time gate");
-          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}` };
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true };
         }
       }
       // md.18 (13): the per-minute limit is checked BEFORE the human's approval is spent. A full limit, a race for the last slot

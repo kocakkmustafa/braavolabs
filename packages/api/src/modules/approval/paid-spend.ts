@@ -44,8 +44,23 @@ export function usdToMicros(usd: unknown): number | null {
   return Number.isSafeInteger(m) ? m : null;
 }
 
+/**
+ * An ESTIMATE is an upper bound, so it rounds UP to whole micro-dollars (actuals keep `usdToMicros`, nearest). The product is
+ * cleaned to 12 significant digits first so float noise (0.1 + 0.2 → 300000.00000000006) cannot push an exact value up by one.
+ */
+export function estimateUsdToMicros(usd: unknown): number | null {
+  if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) return null;
+  const m = Math.ceil(Number((usd * MICROS).toPrecision(12)));
+  return Number.isSafeInteger(m) ? m : null;
+}
+
 export function microsToUsd(micros: number): number {
   return micros / MICROS;
+}
+
+/** limit − (committed + recorded paid rows), micro-dollars; may be negative. The one budget formula (gate, lock re-check). */
+export function remainingBudgetMicros(limitMicros: number, committedMicros: number, recordedMicros: number): number {
+  return limitMicros - (committedMicros + recordedMicros);
 }
 
 /**
@@ -74,20 +89,52 @@ function decimalToNumber(v: unknown): number {
 }
 
 /**
- * What the sequential executor hands the loop (AgentGovContext.spendBudget): the limit and the seed (cost of earlier steps as
- * the runner has stored it on the run, plus this step's paused leg). A seed that cannot be read makes the limit unknown, so
- * every paid call refuses.
+ * What the sequential executor hands the loop (AgentGovContext.spendBudget): the limit and the NON-paid seed. Every cost is
+ * counted ONCE: the seed is the larger of what the runner stored on the run (`run.costUsd`, which already holds the paused
+ * leg) and what the rows say (completed steps + this step's paused leg), minus the paid spend already in the record at that
+ * moment (paid spend is counted from the record rows only, see `remainingBudgetMicros`). Sources that disagree: the larger
+ * wins, so the remainder is never larger than the truth. Anything unreadable makes the limit unknown (every paid call refuses).
  */
 export function buildSpendBudget(
   run: { budgetUsd: unknown; jobBudget: unknown; costUsd: unknown },
   priorCostUsd: number,
+  completedCostUsd: number,
+  recordedPaidMicros: number,
 ): { limitMicros: number | null; seedMicros: number } {
-  const stored = run.costUsd === null || run.costUsd === undefined ? 0 : decimalToNumber(run.costUsd);
-  const seed = usdToMicros(stored);
+  const stored = usdToMicros(run.costUsd === null || run.costUsd === undefined ? 0 : decimalToNumber(run.costUsd));
   const prior = usdToMicros(priorCostUsd);
+  const completed = usdToMicros(completedCostUsd);
   const { limitMicros } = resolveSpendLimit(run.budgetUsd, run.jobBudget);
-  if (seed === null || prior === null) return { limitMicros: null, seedMicros: 0 };
-  return { limitMicros, seedMicros: seed + prior };
+  if (stored === null || prior === null || completed === null || !Number.isSafeInteger(recordedPaidMicros) || recordedPaidMicros < 0) {
+    return { limitMicros: null, seedMicros: 0 };
+  }
+  return { limitMicros, seedMicros: Math.max(0, Math.max(stored, completed + prior) - recordedPaidMicros) };
+}
+
+/**
+ * The executor's entry (flag on only): reads the completed steps and the spend record, then `buildSpendBudget`. Any read
+ * failure leaves the limit unknown, so every paid call of the loop refuses.
+ */
+export async function loadSpendBudget(
+  db: SpendReader & { runStep: { findMany(args: any): PromiseLike<Array<{ costUsd: unknown }>> } }, // eslint-disable-line @typescript-eslint/no-explicit-any
+  a: { tenantId: string; runId: string; run: { budgetUsd: unknown; jobBudget: unknown; costUsd: unknown }; priorCostUsd: number },
+): Promise<{ limitMicros: number | null; seedMicros: number }> {
+  try {
+    const steps = await db.runStep.findMany({
+      where: { runId: a.runId, status: "COMPLETED", run: { pipeline: { company: { tenantId: a.tenantId } } } },
+      select: { costUsd: true },
+    });
+    let completed = 0;
+    for (const s of steps) {
+      const v = s.costUsd === null || s.costUsd === undefined ? 0 : decimalToNumber(s.costUsd);
+      if (!Number.isFinite(v) || v < 0) return { limitMicros: null, seedMicros: 0 };
+      completed += v;
+    }
+    const recorded = await readRecorded(db, a.tenantId, a.runId);
+    return buildSpendBudget(a.run, a.priorCostUsd, completed, recorded.micros);
+  } catch {
+    return { limitMicros: null, seedMicros: 0 };
+  }
 }
 
 export type ChargeResult = { ok: true } | { ok: false; reason: "over_budget" | "invalid_amount" };
@@ -160,7 +207,7 @@ export interface BudgetCapInput {
 export function evaluateBudgetAndCap(i: BudgetCapInput): GateVerdict {
   if (i.estimateMicros === null) return refuse("budget", "the cost of this paid call could not be estimated; the action was not run");
   if (i.limitMicros === null) return refuse("budget", "no budget is defined for this run; a paid call is not run without one");
-  const remaining = i.limitMicros - (i.committedMicros + i.recordedMicros);
+  const remaining = remainingBudgetMicros(i.limitMicros, i.committedMicros, i.recordedMicros);
   if (i.estimateMicros > remaining) return refuse("budget", "the estimated cost is above the remaining budget; the action was not run");
   if (i.recordedCount >= MAX_PAID_CALLS_PER_RUN) return refuse("call_cap", `this run already made ${MAX_PAID_CALLS_PER_RUN} paid calls; the action was not run`);
   return { ok: true };
@@ -230,6 +277,8 @@ export interface SpendWriter extends SpendReader {
 export interface SpendTx extends SpendWriter {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   $executeRaw(strings: TemplateStringsArray, ...values: any[]): PromiseLike<unknown>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  $queryRaw(strings: TemplateStringsArray, ...values: any[]): PromiseLike<unknown>;
 }
 export interface SpendDeps {
   db: SpendWriter & {
@@ -239,7 +288,7 @@ export interface SpendDeps {
     };
   };
   /** RLS-bound multi-statement unit (`tenantTx`). */
-  tx: <T>(fn: (tx: SpendTx) => Promise<T>) => Promise<T>;
+  tx: <T>(fn: (tx: SpendTx) => Promise<T>, options?: { isolationLevel?: "ReadCommitted" }) => Promise<T>;
 }
 
 const spendRowsWhere = (tenantId: string, runId: string) => ({
@@ -319,6 +368,13 @@ export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ o
   try {
     return await deps.tx(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.runId}))`;
+      // r2 N2: the run is re-read HERE, under the lock and with a row lock (FOR SHARE: a cancel or pause that is writing waits for
+      // this transaction or is seen by it), so a cancel that landed after the gate read still stops the call. Exactly RUNNING or
+      // refuse; unreadable (or not this tenant's run) refuses. Nothing is written on refusal.
+      const stateRows = (await tx.$queryRaw`SELECT r.status::text AS status FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id WHERE r.id = ${a.runId} AND c.tenant_id = ${a.tenantId} FOR SHARE OF r`) as Array<{ status: string }>;
+      if (stateRows[0]?.status !== "RUNNING") {
+        return { ok: false as const, gate: "run_state" as const, error: "the run is not running; the paid call was not started" };
+      }
       const recorded = await readRecorded(tx, a.tenantId, a.runId);
       const verdict = evaluateBudgetAndCap({
         estimateMicros: a.estimateMicros,
@@ -348,7 +404,8 @@ export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ o
         },
       });
       return { ok: true as const, spendId: row.id };
-    });
+      // the lock + re-read design needs READ COMMITTED: a snapshot taken before the lock would hide a row committed while waiting
+    }, { isolationLevel: "ReadCommitted" });
   } catch {
     return { ok: false, gate: "record", error: "the spend could not be recorded; the action was not run" };
   }

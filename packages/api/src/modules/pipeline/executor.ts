@@ -20,7 +20,7 @@ import type { ToolDefinition } from "../agent/registry";
 import { requireStepApproval } from "./step-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
-import { buildSpendBudget } from "../approval/paid-spend";
+import { loadSpendBudget } from "../approval/paid-spend";
 import {
   buildApprovalPauseMarker,
   buildApprovalResumeGuidance,
@@ -585,6 +585,15 @@ export async function executeStep(
     // up "from where the leaving provider stopped". Everything else — govContext,
     // tools, budget — is identical, so tool governance still applies to the
     // takeover leg.
+    // BRA-227 PR-3 (flag ON only): the paid-call budget share of this loop, every cost counted once (r2 N1); any read failure = no limit
+    const spendBudget = exactOn
+      ? await loadSpendBudget(prisma as never, {
+          tenantId: stepTenantId,
+          runId: run.id,
+          run: { budgetUsd: run.budgetUsd, jobBudget: (run as { jobBudget?: unknown }).jobBudget, costUsd: (run as { costUsd?: unknown }).costUsd },
+          priorCostUsd,
+        })
+      : undefined;
     const modeRun = await runStepWithModelMode({
       agent,
       companyConfig: run.pipeline.company.config,
@@ -619,7 +628,7 @@ export async function executeStep(
           // BRA-227 PR-1: flag ON only (absent otherwise = the historical loop)
           ...(exactOn ? { stopOnApproval: true } : {}),
           // BRA-227 PR-3: flag ON only. The paid-call budget share: min(run, job) budget and the seed (earlier steps + this step's paused leg).
-          ...(exactOn ? { spendBudget: buildSpendBudget({ budgetUsd: run.budgetUsd, jobBudget: (run as { jobBudget?: unknown }).jobBudget, costUsd: (run as { costUsd?: unknown }).costUsd }, priorCostUsd) } : {}),
+          ...(spendBudget ? { spendBudget } : {}),
         },
       },
     });
