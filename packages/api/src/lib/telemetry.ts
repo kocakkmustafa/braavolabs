@@ -132,6 +132,11 @@ export const governanceStopCounter = meter.createCounter("aicos.governance.stops
   description: "Number of governance stops triggered",
 });
 
+/** BRA-300: Apple notifications refused for scope (labelled by fixed code and route mode; never a value). */
+export const appleScopeRefusedCounter = meter.createCounter("aicos.iap.apple_scope_refused", {
+  description: "Apple notifications refused because of bundle id or environment",
+});
+
 // Histograms
 export const runDurationHistogram = meter.createHistogram("aicos.runs.duration_ms", {
   description: "Pipeline run duration in milliseconds",

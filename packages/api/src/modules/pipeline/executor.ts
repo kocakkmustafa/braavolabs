@@ -876,8 +876,14 @@ async function logToolCalls(
     error: string | null;
   }> = [];
 
+  // BRA-291: a governed call that executeTool already recorded (it carries that row's id) is NOT written a second time
+  const alreadyRecorded: string[] = [];
   for (const turn of result.turns) {
     for (const tc of turn.toolCalls) {
+      if (tc.toolCallId) {
+        alreadyRecorded.push(tc.toolCallId);
+        continue;
+      }
       rows.push({
         runStepId,
         toolName: tc.name,
@@ -890,7 +896,9 @@ async function logToolCalls(
     }
   }
 
-  if (rows.length === 0 && !includeExisting) return [];
+  // Nothing to insert: a fresh step's ids are exactly the ones the executor already wrote. A RESUMED step (includeExisting) must
+  // fall through to the re-fetch below: its row also holds the paused leg(s)' calls, which are part of the step (BRA-291 x PR-1).
+  if (rows.length === 0 && !includeExisting) return alreadyRecorded;
 
   if (rows.length > 0) await prisma.toolCall.createMany({ data: rows as any });
 
