@@ -3,7 +3,6 @@ import {
   STORE_ENVIRONMENTS,
   appleStoreEnvironment,
   googleStoreEnvironment,
-  mergeStoreEnvironment,
 } from "../store-environment";
 
 // BRA-253: which store environment a purchase came from. Fixed dictionary
@@ -65,23 +64,5 @@ describe("Google: subscriptionsv2 testPurchase", () => {
   });
   it("a non-object testPurchase is not trusted: 'other'", () => {
     for (const v of ["yes", 1, true, []]) expect(googleStoreEnvironment({ testPurchase: v })).toBe("other");
-  });
-});
-
-describe("merge: a stored value is never overwritten by a different one", () => {
-  it("NULL takes the new value", () => {
-    expect(mergeStoreEnvironment(null, "sandbox")).toEqual({ value: "sandbox", conflict: false });
-    expect(mergeStoreEnvironment(undefined, "production")).toEqual({ value: "production", conflict: false });
-  });
-  it("the same value stays", () => {
-    expect(mergeStoreEnvironment("production", "production")).toEqual({ value: "production", conflict: false });
-  });
-  it("a different value keeps the stored one and reports a conflict", () => {
-    expect(mergeStoreEnvironment("production", "sandbox")).toEqual({ value: "production", conflict: true });
-    expect(mergeStoreEnvironment("sandbox", "production")).toEqual({ value: "sandbox", conflict: true });
-  });
-  it("an unknown new value changes nothing", () => {
-    expect(mergeStoreEnvironment("test", undefined)).toEqual({ value: "test", conflict: false });
-    expect(mergeStoreEnvironment(null, undefined)).toEqual({ value: null, conflict: false });
   });
 });

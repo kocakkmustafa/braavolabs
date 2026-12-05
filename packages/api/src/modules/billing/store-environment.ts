@@ -2,8 +2,10 @@
  * BRA-253 — which store environment a mobile purchase came from.
  *
  * Fixed dictionary stored in `mobile_subscriptions.store_environment` and
- * `entitlement_events.store_environment` (a database CHECK enforces the same
- * four words): production | sandbox | test | other. NULL means "environment
+ * `entitlement_events.store_environment`: production | sandbox | test | other.
+ * The four words are enforced HERE, by this type and its tests; there is NO
+ * database CHECK (the deploy gate refuses CHECK / ADD CONSTRAINT in a
+ * migration; a CHECK would be a later, separately reviewed delta). NULL means "environment
  * unknown" (every row written before this change, and any event whose store
  * response carried no usable information): it is never guessed or backfilled.
  *
@@ -53,20 +55,4 @@ export function googleStoreEnvironment(subscription: { testPurchase?: unknown })
   if (t === undefined || t === null) return "production";
   if (typeof t === "object" && !Array.isArray(t)) return "test";
   return "other";
-}
-
-/**
- * Merge rule for the stored copy on `mobile_subscriptions`: NULL takes the new
- * value, the same value stays, and a DIFFERENT value never overwrites the
- * stored one (one provider transaction lives in one environment, so a
- * difference is abnormal and is reported to the caller for a warning).
- */
-export function mergeStoreEnvironment(
-  stored: string | null | undefined,
-  incoming: StoreEnvironment | undefined,
-): { value: string | null; conflict: boolean } {
-  if (incoming === undefined) return { value: stored ?? null, conflict: false };
-  if (stored === null || stored === undefined) return { value: incoming, conflict: false };
-  if (stored === incoming) return { value: stored, conflict: false };
-  return { value: stored, conflict: true };
 }

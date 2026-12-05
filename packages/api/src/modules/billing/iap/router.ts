@@ -1215,7 +1215,7 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
     });
     await stampStoreEnvironment(
       prisma,
-      { originalTransactionId: verified.originalTransactionId },
+      { originalTransactionId: verified.originalTransactionId, tenantId: updated.tenantId },
       verified.storeEnvironment,
     );
   } catch {
