@@ -221,7 +221,7 @@ log_statement="$(run_sql "SHOW log_statement;" "$RO_OPTS")" || not_run "log-stat
 if [[ "$log_statement" == none ]]; then emit log_statement_none true; else emit log_statement_none false; not_run "log-statement-not-none"; fi
 before="$(run_sql "$VERIFY_SQL" "$RO_OPTS")" || not_run "verify-query-failed"
 emit_verify before "$before" || not_run "verify-output-malformed"
-if matches_all "$EXPECTED_NOLOGIN" "$before"; then emit before_is_step1_state true; else emit before_is_step1_state false; not_run "before-not-step1-state"; fi
+if matches_all "$EXPECTED_NOLOGIN" "$before"; then emit before_is_step1_state true; else emit before_is_step1_state false; not_run "before-not-nologin-state"; fi
 
 if [[ "$MODE" == check ]]; then finish PRECHECK-PASS 0; fi
 
