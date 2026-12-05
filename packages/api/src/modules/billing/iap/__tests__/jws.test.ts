@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CompactSign, importPKCS8 } from "jose";
-import { verifyAppleJws, JwsVerificationError } from "../jws";
+import { verifyAppleJws, JwsVerificationError, certificateExtensionOids } from "../jws";
 
 // Builds a real EC P-256 cert chain (root → intermediate → leaf) with
 // openssl so we can exercise verifyAppleJws end-to-end the way Apple's
@@ -140,9 +140,97 @@ d("verifyAppleJws", () => {
     const jws = await signJws({ hello: "world", n: 42 }, [
       pemBodyToDerB64(leafPem),
       pemBodyToDerB64(intPem),
+      pemBodyToDerB64(rootPem),
     ]);
     const payload = await verifyAppleJws(jws, { trustedRootsPem: [rootPem] });
     expect(payload).toMatchObject({ hello: "world", n: 42 });
+  });
+
+  // ── BRA-299 / teyit 2: EXACTLY leaf, intermediate, root ──────────────────
+  //
+  // Anyone who holds ANY CA certificate under Apple's root (an intermediate that carries the marker, or one
+  // signed by such an intermediate) could put his own certificate in the middle of the chain and add the marker
+  // extensions to certificates he issues himself. Like Apple's app-store-server-library, the chain is exactly
+  // three certificates: leaf directly signed by the intermediate, intermediate directly signed by the pinned root,
+  // and the third certificate IS the pinned root.
+  describe("exactly three certificates (leaf, intermediate, pinned root)", () => {
+    let atk1: { pem: string; pk8: string; pemFile: string; keyFile: string };
+    let atk2: { pem: string; pk8: string; pemFile: string; keyFile: string };
+    let leafFromAtk1: { pem: string; pk8: string };
+    let leafFromAtk2: { pem: string; pk8: string };
+    const issue = (tag: string, issuerPemFile: string, issuerKeyFile: string, ca: boolean, oid: string | null) => {
+      const ssl = (args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "pipe" });
+      writeFileSync(
+        join(dir, `${tag}.ext`),
+        [`basicConstraints=critical,CA:${ca ? "TRUE" : "FALSE"}`, ...(oid ? [`${oid}=ASN1:NULL`] : [])].join("\n") + "\n",
+      );
+      ssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", `${tag}.key`]);
+      ssl(["req", "-new", "-key", `${tag}.key`, "-subj", `/CN=Attacker ${tag}`, "-out", `${tag}.csr`]);
+      ssl(["x509", "-req", "-in", `${tag}.csr`, "-CA", issuerPemFile, "-CAkey", issuerKeyFile, "-CAcreateserial",
+        "-days", "3650", "-sha256", "-extfile", `${tag}.ext`, "-out", `${tag}.pem`]);
+      ssl(["pkcs8", "-topk8", "-nocrypt", "-in", `${tag}.key`, "-out", `${tag}.pk8`]);
+      return {
+        pem: readFileSync(join(dir, `${tag}.pem`), "utf8"),
+        pk8: readFileSync(join(dir, `${tag}.pk8`), "utf8"),
+        pemFile: `${tag}.pem`,
+        keyFile: `${tag}.key`,
+      };
+    };
+    const b = pemBodyToDerB64;
+    const verify = (jws: string) => verifyAppleJws(jws, { trustedRootsPem: [rootPem] });
+
+    beforeAll(() => {
+      // an attacker-controlled CA with the markers, issued by the LEGITIMATE marked intermediate ("good-int")
+      atk1 = issue("atk1", "good-int.pem", "good-int.key", true, APPLE_INT_OID);
+      atk2 = issue("atk2", atk1.pemFile, atk1.keyFile, true, APPLE_INT_OID);
+      leafFromAtk1 = issue("atk-leaf1", atk1.pemFile, atk1.keyFile, false, APPLE_LEAF_OID);
+      leafFromAtk2 = issue("atk-leaf2", atk2.pemFile, atk2.keyFile, false, APPLE_LEAF_OID);
+    });
+
+    it("rejects a FOUR certificate chain with an attacker-issued CA in the middle", async () => {
+      const jws = await signJws({ forged: 1 }, [b(leafFromAtk1.pem), b(atk1.pem), b(intPem), b(rootPem)], leafFromAtk1.pk8);
+      await expect(verify(jws)).rejects.toThrow(/exactly 3/i);
+    });
+
+    it("rejects a FIVE certificate chain with two attacker-issued CAs in the middle", async () => {
+      const jws = await signJws({ forged: 1 }, [b(leafFromAtk2.pem), b(atk2.pem), b(atk1.pem), b(intPem), b(rootPem)], leafFromAtk2.pk8);
+      await expect(verify(jws)).rejects.toThrow(/exactly 3/i);
+    });
+
+    it("rejects a three certificate chain whose intermediate is NOT signed directly by the pinned root", async () => {
+      const jws = await signJws({ forged: 1 }, [b(leafFromAtk1.pem), b(atk1.pem), b(rootPem)], leafFromAtk1.pk8);
+      await expect(verify(jws)).rejects.toThrow(/chain is broken/i);
+    });
+
+    it("rejects a three certificate chain whose third certificate is not the pinned root itself", async () => {
+      // leaf, intermediate, and a DIFFERENT certificate signed by the root in the root position
+      const jws = await signJws({ forged: 1 }, [b(leafPem), b(intPem), b(intPem)]);
+      await expect(verify(jws)).rejects.toThrow(/not anchored/i);
+    });
+
+    it("certificateExtensionOids refuses damaged DER with a JwsVerificationError, never a crash or a hang", () => {
+      const bad = [
+        Buffer.from([0x30]),
+        Buffer.from([0x30, 0x82, 0xff, 0xff]),
+        Buffer.from([0x30, 0x80, 0x00]),
+        Buffer.from([0x30, 0x03, 0x30, 0x01]),
+      ];
+      for (const raw of bad) {
+        expect(() => certificateExtensionOids({ raw } as unknown as import("node:crypto").X509Certificate)).toThrow(JwsVerificationError);
+      }
+    });
+
+    it("rejects a three certificate chain whose names do not link (issuer of the lower is not the subject of the upper)", async () => {
+      // same keys and signatures would verify, but a rebuilt chain with a foreign subject must not pass: here the
+      // leaf is signed by atk1 yet presented above the legitimate intermediate (names and signature both differ)
+      const jws = await signJws({ forged: 1 }, [b(leafFromAtk1.pem), b(intPem), b(rootPem)], leafFromAtk1.pk8);
+      await expect(verify(jws)).rejects.toThrow(/chain is broken/i);
+    });
+
+    it("rejects a two certificate chain (no root, or no intermediate)", async () => {
+      await expect(verify(await signJws({ a: 1 }, [b(leafPem), b(intPem)]))).rejects.toThrow(/exactly 3/i);
+      await expect(verify(await signJws({ a: 1 }, [b(leafPem), b(rootPem)]))).rejects.toThrow(/exactly 3/i);
+    });
   });
 
   it("accepts a chain that also includes the root cert", async () => {
@@ -156,7 +244,7 @@ d("verifyAppleJws", () => {
   });
 
   it("rejects when the chain is NOT anchored to the trusted root", async () => {
-    const jws = await signJws({ x: 1 }, [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem)]);
+    const jws = await signJws({ x: 1 }, [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem), pemBodyToDerB64(rootPem)]);
     // Trust a different (unrelated) root → must fail to anchor.
     const otherDir = mkdtempSync(join(tmpdir(), "jws-other-"));
     execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "o.key"], { cwd: otherDir, stdio: "pipe" });
@@ -167,7 +255,7 @@ d("verifyAppleJws", () => {
   });
 
   it("rejects a tampered payload (signature mismatch)", async () => {
-    const jws = await signJws({ amount: 1 }, [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem)]);
+    const jws = await signJws({ amount: 1 }, [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem), pemBodyToDerB64(rootPem)]);
     const parts = jws.split(".");
     // Replace the payload segment with a different (validly-encoded) one.
     const forgedPayload = Buffer.from(JSON.stringify({ amount: 999999 }))
@@ -240,7 +328,7 @@ d("verifyAppleJws", () => {
   });
 
   it("rejects certs outside their validity window", async () => {
-    const jws = await signJws({ a: 1 }, [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem)]);
+    const jws = await signJws({ a: 1 }, [pemBodyToDerB64(leafPem), pemBodyToDerB64(intPem), pemBodyToDerB64(rootPem)]);
     // A clock far in the future → leaf/intermediate expired.
     await expect(
       verifyAppleJws(jws, { trustedRootsPem: [rootPem], now: new Date("2099-01-01T00:00:00Z") }),

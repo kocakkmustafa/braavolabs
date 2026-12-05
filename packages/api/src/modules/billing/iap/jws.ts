@@ -10,11 +10,14 @@
  * drove a Server-API re-fetch and a tenant plan mutation.
  *
  * This module verifies that a JWS was actually signed by Apple:
- *   1. the protected header carries an `x5c` certificate chain;
- *   2. each cert in the chain is signed by the next;
- *   3. the chain is anchored to Apple Root CA - G3 (pinned below);
- *   4. every cert is within its validity window;
- *   5. the JWS signature verifies against the leaf certificate's key.
+ *   1. the protected header carries an `x5c` chain of EXACTLY three certificates (leaf, intermediate, root);
+ *   2. every cert is within its validity window;
+ *   3. purpose (BRA-299): the leaf carries Apple's App Store leaf marker OID and is not a CA, the
+ *      intermediate carries Apple's intermediate marker OID and is a CA;
+ *   4. the third certificate IS Apple Root CA - G3 (pinned below, byte-identical);
+ *   5. the leaf is signed directly by the intermediate and the intermediate directly by the root (issuer
+ *      and subject names linked, signature checked);
+ *   6. the JWS signature verifies against the leaf certificate's key.
  *
  * Only used on the notification (push) path — the Server-API response
  * path in apple.ts is authenticated by our outbound HTTPS request, so it
@@ -177,6 +180,14 @@ export async function verifyAppleJws(
     );
   }
 
+  // BRA-299 (teyit 2): EXACTLY leaf, intermediate, root (as Apple's own app-store-server-library requires).
+  // Any longer chain lets a holder of an Apple-rooted CA certificate insert certificates he issued himself
+  // (with the marker extensions) between the leaf and the real intermediate; any shorter one has no
+  // intermediate or no root to check. Checked before any certificate is parsed.
+  if (header.x5c.length !== 3) {
+    throw new JwsVerificationError("JWS x5c chain must have exactly 3 certificates (leaf, intermediate, root)");
+  }
+
   let certs: X509Certificate[];
   try {
     certs = (header.x5c as string[]).map((b64) => new X509Certificate(Buffer.from(b64, "base64")));
@@ -218,16 +229,17 @@ export async function verifyAppleJws(
     (pem) => new X509Certificate(pem),
   );
   const top = certs[certs.length - 1]!;
-  const anchored = trustedRoots.some(
-    (root) => top.raw.equals(root.raw) || top.verify(root.publicKey),
-  );
+  // BRA-299 (teyit 2): the third certificate must BE a pinned root (byte-identical), not merely be signed by
+  // one: a certificate signed by the root in the root position is just another intermediate.
+  const anchored = trustedRoots.some((root) => top.raw.equals(root.raw));
   if (!anchored) {
     throw new JwsVerificationError("JWS x5c chain is not anchored to a trusted root");
   }
 
   // Each cert must be signed by the next one up the chain.
   for (let i = 0; i < certs.length - 1; i++) {
-    if (!certs[i]!.verify(certs[i + 1]!.publicKey)) {
+    // signature AND name linkage (issuer of the lower = subject of the upper), as Apple's own library does
+    if (certs[i]!.issuer !== certs[i + 1]!.subject || !certs[i]!.verify(certs[i + 1]!.publicKey)) {
       throw new JwsVerificationError("JWS x5c chain is broken");
     }
   }
