@@ -474,6 +474,7 @@ case "$*" in
   *'compose'*'exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod'*)
     case "${'${FAIL_PRIMITIVE:-}'}" in
       pg_dump) printf 'partial'; exit 1 ;;
+      pg_dump-timeout) printf 'partial'; exit 124 ;;
       pg_dump-tiny) printf 'x'; exit 0 ;;
     esac
     head -c 8192 /dev/urandom | base64; exit 0 ;;
@@ -1051,6 +1052,45 @@ test("resume path backup failure exits 73 without migration", () => withHarness(
   assert.equal(result.status, 73);
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
   assert.doesNotMatch(result.calls, /run --rm --no-deps api/);
+}));
+
+test("dump timeout (timeout 600 exits 124) stops deploy with 73 before migration", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump-timeout" });
+  assert.equal(result.status, 73);
+  assert.match(result.calls, /exec -T postgres timeout 600 pg_dump /);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+}));
+
+test("unwritable backup target stops deploy with 73 before migration", () => withHarness((h) => {
+  // A regular file where the backup directory must be makes `install -d` fail.
+  writeFileSync(join(h.appRoot, "predeploy-backups"), "not a directory");
+  const result = runRemote(h);
+  assert.equal(result.status, 73);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /pg_dump|run --rm --no-deps api/);
+  assert.equal(readTransitions(h).at(-1).migration, "backup-failed");
+}));
+
+for (const mode of ["pg_dump", "pg_dump-tiny", "pg_dump-timeout"]) {
+  test(`failed backup (${mode}) leaks no dump path, file name or connection string`, () => withHarness((h) => {
+    const result = runRemote(h, { FAIL_PRIMITIVE: mode });
+    assert.equal(result.status, 73);
+    const output = `${result.stdout}\n${result.stderr}`;
+    assert.doesNotMatch(output, /predeploy-|\.sql\.gz|\.part\.|predeploy-backups/);
+    assert.doesNotMatch(output, /postgres(?:ql)?:\/\/|DATABASE_URL=/);
+  }));
+}
+
+test("backup is taken on every deploy that reaches the migration step (no pending-migration detection)", () => withHarness((h) => {
+  // The gate does not try to detect whether `prisma migrate deploy` has work to
+  // do: a dump is taken before every migration invocation, even a no-op one.
+  const result = runRemote(h);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /^predeploy backup: size_bytes=\d+ sha256=[0-9a-f]{64}$/m);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
 }));
 
 test("backup-shaped unmanifested release input is still rejected on retry",() => withHarness((h) => {
