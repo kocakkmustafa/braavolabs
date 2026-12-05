@@ -1,7 +1,34 @@
-import { prisma } from "./db";
+import { Prisma } from "@prisma/client";
+import { prisma, assertTenantId, type MemoryDb } from "./db";
 import { logger } from "./logger";
 
-const EMBEDDING_DIM = 1536;
+/** Width of `memory_embeddings.embedding` (`vector(1536)`: migration 20260324210323_init, schema.prisma). */
+export const EMBEDDING_DIM = 1536;
+
+/**
+ * An embedding whose length differs from the column (BRA-222). Voyage `voyage-3` returns 1024
+ * numbers; pgvector would reject the write/compare with a bare dimension error that the
+ * fire-and-forget caller used to log without context. This names the cause and carries a code.
+ */
+export class EmbeddingDimensionError extends Error {
+  readonly code = "EMBEDDING_DIM_MISMATCH";
+  constructor(
+    readonly actual: number,
+    readonly source: string,
+  ) {
+    super(
+      `Embedding dimension mismatch (${source}): got ${actual}, expected ${EMBEDDING_DIM} ` +
+        "(memory_embeddings.embedding is vector(1536)). The embedding model/provider output does " +
+        "not fit the column; fix the model or the column, do not pad or truncate.",
+    );
+    this.name = "EmbeddingDimensionError";
+  }
+}
+
+/** Throws EmbeddingDimensionError unless `embedding` has exactly EMBEDDING_DIM numbers. */
+export function assertEmbeddingDim(embedding: readonly number[], source: string): void {
+  if (embedding.length !== EMBEDDING_DIM) throw new EmbeddingDimensionError(embedding.length, source);
+}
 
 /**
  * Generate a vector embedding for text.
@@ -16,18 +43,41 @@ export async function generateEmbedding(text: string): Promise<number[]> {
   return hashEmbed(text);
 }
 
+/** Default per-request budget for the embedding provider call (BRA-202). */
+export const DEFAULT_EMBEDDING_TIMEOUT_MS = 10_000;
+
+/** Provider timeout: VOYAGE_TIMEOUT_MS if it is a sane positive number, else the default. */
+function embeddingTimeoutMs(): number {
+  const raw = Number(process.env.VOYAGE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 100 && raw <= 120_000 ? raw : DEFAULT_EMBEDDING_TIMEOUT_MS;
+}
+
 async function voyageEmbed(text: string): Promise<number[]> {
-  const res = await fetch("https://api.voyageai.com/v1/embeddings", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.VOYAGE_API_KEY}`,
-    },
-    body: JSON.stringify({ input: [text], model: "voyage-3" }),
-  });
+  const timeoutMs = embeddingTimeoutMs();
+  let res: Response;
+  try {
+    res = await fetch("https://api.voyageai.com/v1/embeddings", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.VOYAGE_API_KEY}`,
+      },
+      body: JSON.stringify({ input: [text], model: "voyage-3" }),
+      // A stalled provider must not hold the caller (and any pool connection it
+      // holds) forever: abort after the budget and fail with a clear error.
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new Error(`Voyage API timeout after ${timeoutMs}ms`);
+    }
+    throw err;
+  }
   if (!res.ok) throw new Error(`Voyage API error: ${res.status}`);
   const data = (await res.json()) as { data: Array<{ embedding: number[] }> };
-  return data.data[0].embedding;
+  const embedding = data.data[0].embedding;
+  assertEmbeddingDim(embedding, "voyage-3");
+  return embedding;
 }
 
 function hashEmbed(text: string): number[] {
@@ -51,29 +101,80 @@ function hashEmbed(text: string): number[] {
 
 /**
  * Store embedding in memory_embeddings via raw SQL (pgvector).
+ *
+ * Tenant-scoped: the row is inserted with INSERT ... SELECT from memory_items
+ * joined to companies and filtered by `c.tenant_id = tenantId`, so an item that
+ * belongs to another tenant inserts/updates nothing and the call throws.
  */
 export async function storeEmbedding(
+  tenantId: string,
   memoryItemId: string,
   embedding: number[],
+  db: MemoryDb = prisma,
 ): Promise<void> {
+  assertTenantId("storeEmbedding", tenantId);
+  assertEmbeddingDim(embedding, "storeEmbedding");
   const vecStr = `[${embedding.join(",")}]`;
-  await prisma.$executeRawUnsafe(
-    `INSERT INTO memory_embeddings (id, memory_item_id, embedding, created_at)
-     VALUES (gen_random_uuid(), $1, $2::vector, NOW())
+  const affected = await db.$executeRaw(
+    Prisma.sql`INSERT INTO memory_embeddings (id, memory_item_id, embedding, created_at)
+     SELECT gen_random_uuid(), mi.id, ${vecStr}::vector, NOW()
+     FROM memory_items mi
+     JOIN companies c ON c.id = mi.company_id
+     WHERE mi.id = ${memoryItemId} AND c.tenant_id = ${tenantId}
      ON CONFLICT (memory_item_id)
-     DO UPDATE SET embedding = $2::vector`,
-    memoryItemId,
-    vecStr,
+     DO UPDATE SET embedding = ${vecStr}::vector`,
   );
-  logger.debug({ memoryItemId }, "Embedding stored");
+  if (affected === 0) {
+    throw new Error(`Memory item ${memoryItemId} not found for tenant`);
+  }
+  logger.debug({ tenantId, memoryItemId }, "Embedding stored");
+}
+
+/** Runs `fn` in a short, tenant-bound transaction (the API passes its `tenantTx`). */
+export type TenantTxRunner = <T>(fn: (tx: MemoryDb) => Promise<T>) => Promise<T>;
+
+/**
+ * Embed a memory item WITHOUT holding a transaction (pool connection) across the
+ * provider network call (BRA-202):
+ *   1. short tx: read the item's content (tenant-verified);
+ *   2. NO tx: generate the embedding (Voyage fetch, bounded by a timeout);
+ *   3. short tx: store it (tenant-verified INSERT…SELECT).
+ * Throws if the item does not belong to the tenant.
+ */
+export async function embedMemoryItemOutsideTx(
+  tenantId: string,
+  memoryItemId: string,
+  runInTx: TenantTxRunner,
+): Promise<void> {
+  assertTenantId("embedMemoryItemOutsideTx", tenantId);
+  const content = await runInTx(async (tx) => {
+    const item = await tx.memoryItem.findFirst({
+      where: { id: memoryItemId, company: { tenantId } },
+      select: { content: true },
+    });
+    return item ? item.content : null;
+  });
+  if (content === null) throw new Error(`Memory item ${memoryItemId} not found`);
+  const embedding = await generateEmbedding(content);
+  await runInTx((tx) => storeEmbedding(tenantId, memoryItemId, embedding, tx));
 }
 
 /**
- * Generate + store embedding for a memory item.
+ * Generate + store embedding for a memory item (tenant-verified).
+ *
+ * NOTE: with a transaction `db` this holds the transaction across the provider
+ * call; API paths use `embedMemoryItemOutsideTx` instead.
  */
-export async function embedMemoryItem(memoryItemId: string): Promise<void> {
-  const item = await prisma.memoryItem.findUnique({ where: { id: memoryItemId } });
+export async function embedMemoryItem(
+  tenantId: string,
+  memoryItemId: string,
+  db: MemoryDb = prisma,
+): Promise<void> {
+  assertTenantId("embedMemoryItem", tenantId);
+  const item = await db.memoryItem.findFirst({
+    where: { id: memoryItemId, company: { tenantId } },
+  });
   if (!item) throw new Error(`Memory item ${memoryItemId} not found`);
   const embedding = await generateEmbedding(item.content);
-  await storeEmbedding(memoryItemId, embedding);
+  await storeEmbedding(tenantId, memoryItemId, embedding, db);
 }

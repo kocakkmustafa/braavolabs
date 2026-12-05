@@ -27,6 +27,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { logger } from "../../lib/logger";
 import type { ConvertedPipeline } from "./adapters/types";
 import { deriveAgentsFromSteps } from "./agent-synthesis";
@@ -123,6 +124,7 @@ automationImporterRouter.post("/", async (req, res, next) => {
       ...s,
       config: maskSecrets(s.config),
     }));
+    assertNoReservedStepNames(maskedSteps); // BRA-111b: imported node names must not shadow hierarchical bookkeeping rows
     const maskedConverted: ConvertedPipeline["pipeline"] = {
       ...result.pipeline,
       steps: maskedSteps,

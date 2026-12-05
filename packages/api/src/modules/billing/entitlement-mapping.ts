@@ -320,6 +320,11 @@ function mobileStatusToEventType(status: VerifiedReceipt["status"]): Entitlement
  * the same expiry and tier, yet must produce a new grant after an old-token
  * revoke on the shared root stream.
  */
+/** BRA-253: the environment is a mark only; the key is left out entirely when unknown (stored as NULL). */
+function withStoreEnvironment(verified: VerifiedReceipt): { storeEnvironment?: NonNullable<VerifiedReceipt["storeEnvironment"]> } {
+  return verified.storeEnvironment === undefined ? {} : { storeEnvironment: verified.storeEnvironment };
+}
+
 export function mapIapVerify(
   source: EntitlementSource,
   verified: VerifiedReceipt,
@@ -355,6 +360,7 @@ export function mapIapVerify(
     planTier: granting ? canonicalPlan : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }
 
@@ -384,6 +390,48 @@ export function mapAppleNotify(
     planTier: granting ? normalizePlanForEntitlement(planTier) : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
+  };
+}
+
+/**
+ * BRA-297a — periodic Apple re-verification sweeper (iap/reverify-sweeper.ts). Same trust model as /verify:
+ * only the fresh Server API answer decides the type and the grant.
+ *
+ * `observedAt` is the moment BEFORE the Apple read started, never "now": a /verify renewal that lands while
+ * the sweeper is still writing then sorts AFTER this event, so a stale "revoked/expired" read can never
+ * overwrite a fresher renewal in the reducer's (sourceTimestamp, id) order.
+ *
+ * Event id is content-derived (`reverify:` prefix, own domain) like `verify:`: a repeated sweep over an
+ * unchanged answer dedupes on @@unique(source, sourceEventId); any real change is a new event.
+ */
+export function mapAppleReverify(
+  verified: VerifiedReceipt,
+  planTier: PlanTier,
+  observedAt: Date,
+): EntitlementEventInput {
+  const type = mobileStatusToEventType(verified.status);
+  const granting = type === "renewal" || type === "grace";
+  const canonicalPlan = normalizePlanForEntitlement(planTier);
+  const streamId = iapLedgerStreamId("apple", verified.originalTransactionId);
+  return {
+    source: "apple",
+    streamId,
+    sourceEventId: `reverify:${domainDigest(
+      "braavo:iap:reverify-event:v1",
+      "apple",
+      streamId,
+      verified.status,
+      String(verified.expiresAt.getTime()),
+      canonicalPlan,
+      String(verified.autoRenew),
+    )}`,
+    sourceTimestamp: observedAt,
+    type,
+    planTier: granting ? canonicalPlan : null,
+    expiresAt: granting ? verified.expiresAt : null,
+    autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }
 
@@ -405,5 +453,6 @@ export function mapGoogleNotify(
     planTier: granting ? normalizePlanForEntitlement(planTier) : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }

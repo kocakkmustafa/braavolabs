@@ -330,3 +330,45 @@ describe("graph runner — flag ON", () => {
     });
   });
 });
+
+describe("final job-budget check after the last order group (BRA-155)", () => {
+  const finalCalls = () => h.checkGovernance.mock.calls.filter((c) => (c[2] as { finalJobBudget?: boolean } | undefined)?.finalJobBudget === true);
+
+  for (const flag of ["false", "true"]) {
+    it(`last step overshoots the job budget → run FAILED with the reason, not COMPLETED (flag ${flag})`, async () => {
+      process.env.JOB_STATE_DUAL_WRITE = flag;
+      setRow({ status: "PENDING", state: "READY", jobBudget: { maxUsd: 0.005 } });
+      // the pre-group check passes (nothing was spent yet); the strict end-of-run check sees the overshoot
+      h.checkGovernance.mockImplementation(async (_id: string, _cost: number, opts?: { finalJobBudget?: boolean }) =>
+        opts?.finalJobBudget ? { allowed: false, reason: "Job budget exceeded: usd" } : { allowed: true });
+      await run();
+      expect(h.row.status).toBe("FAILED");
+      expect(h.row.error).toBe("Job budget exceeded: usd");
+      expect(h.activity).toContain("run.failed");
+      expect(h.activity).not.toContain("run.completed");
+      expect(h.events).toContain("RUN_FAILED");
+      expect(h.events).not.toContain("RUN_COMPLETED");
+      // the final check got the run's TOTAL cost (the one step's 0.01)
+      expect(finalCalls()).toHaveLength(1);
+      expect(finalCalls()[0][1]).toBeCloseTo(0.01, 6);
+    });
+
+    it(`within budget (or no budget) → COMPLETED as before; the final check still ran once (flag ${flag})`, async () => {
+      process.env.JOB_STATE_DUAL_WRITE = flag;
+      setRow({ status: "PENDING", state: "READY" });
+      await run();
+      expect(h.row.status).toBe("COMPLETED");
+      expect(h.events).toContain("RUN_COMPLETED");
+      expect(finalCalls()).toHaveLength(1);
+    });
+  }
+
+  it("a run that already failed on a step is not re-checked (the step's reason stays the run error)", async () => {
+    setRow({ status: "PENDING", state: "READY" });
+    h.executeStep.mockResolvedValue({ ...okStep, status: "FAILED", reasoning: "step broke" });
+    await run();
+    expect(h.row.status).toBe("FAILED");
+    expect(h.row.error).toBe("step broke");
+    expect(finalCalls()).toHaveLength(0);
+  });
+});

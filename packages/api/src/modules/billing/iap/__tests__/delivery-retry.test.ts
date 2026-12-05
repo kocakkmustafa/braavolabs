@@ -23,6 +23,7 @@ const routeMocks = vi.hoisted(() => ({
   googlePurchaseAliasCreateMany: vi.fn(),
   tenantTx: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  appleScopeRefusedCounter: { add: vi.fn() },
 }));
 
 vi.mock("../../../../lib/db", () => ({
@@ -30,6 +31,7 @@ vi.mock("../../../../lib/db", () => ({
   tenantTx: routeMocks.tenantTx,
 }));
 vi.mock("../../../../lib/logger", () => ({ logger: routeMocks.logger }));
+vi.mock("../../../../lib/telemetry", () => ({ appleScopeRefusedCounter: routeMocks.appleScopeRefusedCounter }));
 vi.mock("../../../../middleware/rateLimit", () => ({
   rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
@@ -121,6 +123,7 @@ import {
 } from "../delivery-ledger";
 import { env } from "../../../../config/env";
 import { AppError } from "../../../../middleware/error";
+import { AppleNotificationScopeError } from "../apple-scope";
 
 type DeliveryRow = {
   id: string;
@@ -490,6 +493,135 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     expect(JSON.stringify(db.writes)).not.toContain("raw-jws-secret");
   });
 
+  // BRA-300: a correctly signed notification of ANOTHER app or an unaccepted environment is refused for good
+  // (200, recorded as poison with a fixed code), while an incomplete configuration is retried (503).
+  it("terminally refuses an Apple notification of another bundle or an unaccepted environment, with a fixed code", async () => {
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+    const other = await post("/apple/notify", { signedPayload: "jws-other-bundle" });
+    expect(other.status).toBe(200);
+    expect(other.body).toMatchObject({ ok: false, reason: "apple_bundle_mismatch" });
+
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED"));
+    const env = await post("/apple/notify", { signedPayload: "jws-sandbox" });
+    expect(env.status).toBe(200);
+    expect(env.body).toMatchObject({ ok: false, reason: "apple_environment_not_accepted" });
+    expect(JSON.stringify(db.writes)).not.toContain("jws-other-bundle");
+  });
+
+  it("returns 503 (never an acknowledgement) when the bundle id is not configured", async () => {
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_NOT_CONFIGURED", true));
+    const r = await post("/apple/notify", { signedPayload: "jws-unconfigured" });
+    expect(r.status).toBe(503);
+    expect(r.body).toMatchObject({ ok: false, reason: "retry-required" });
+    expect(JSON.stringify(db.writes)).not.toContain("jws-unconfigured");
+  });
+
+  // BRA-300 (B2/B3): the refusal is recorded with the fixed code, never calls Apple, and is VISIBLE: a bundle
+  // mismatch (a wrong APPLE_BUNDLE_ID would swallow every genuine event) is an error log, counted by code.
+  describe("scope refusal is recorded and visible", () => {
+    const poisonRow = (payload: string) => db.rows.get(`apple:poison:${deliveryFingerprint(payload)}`);
+    const notLogged = (payload: string) => {
+      const calls = JSON.stringify([
+        ...routeMocks.logger.error.mock.calls,
+        ...routeMocks.logger.warn.mock.calls,
+        ...routeMocks.appleScopeRefusedCounter.add.mock.calls,
+      ]);
+      expect(calls).not.toContain(payload);
+    };
+
+    it("reliable path: POISONED row with the fixed code, no Apple call, error log + counter by code", async () => {
+      const apiCalls = routeMocks.verifyAppleReceipt.mock.calls.length;
+      routeMocks.logger.error.mockClear();
+      routeMocks.appleScopeRefusedCounter.add.mockClear();
+      routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+      const r = await post("/apple/notify", { signedPayload: "reliable-mismatch-payload" });
+      expect(r.status).toBe(200);
+      expect(poisonRow("reliable-mismatch-payload")).toMatchObject({ status: "POISONED", failureCode: "APPLE_BUNDLE_MISMATCH" });
+      expect(routeMocks.verifyAppleReceipt.mock.calls.length).toBe(apiCalls);
+      expect(routeMocks.logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "APPLE_BUNDLE_MISMATCH", mode: "reliable" }),
+        expect.any(String),
+      );
+      expect(routeMocks.appleScopeRefusedCounter.add).toHaveBeenCalledWith(1, { code: "APPLE_BUNDLE_MISMATCH", mode: "reliable" });
+      notLogged("reliable-mismatch-payload");
+    });
+
+    it("an unaccepted environment is counted but only a warning (expected noise)", async () => {
+      routeMocks.logger.error.mockClear();
+      routeMocks.appleScopeRefusedCounter.add.mockClear();
+      routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED"));
+      const r = await post("/apple/notify", { signedPayload: "reliable-sandbox-payload" });
+      expect(r.status).toBe(200);
+      expect(poisonRow("reliable-sandbox-payload")).toMatchObject({ failureCode: "APPLE_ENVIRONMENT_NOT_ACCEPTED" });
+      expect(routeMocks.logger.error).not.toHaveBeenCalled();
+      expect(routeMocks.appleScopeRefusedCounter.add).toHaveBeenCalledWith(1, { code: "APPLE_ENVIRONMENT_NOT_ACCEPTED", mode: "reliable" });
+    });
+
+    describe("flag-off (default production) route", () => {
+      const withFlagOff = async (fn: () => Promise<void>) => {
+        env.IAP_DELIVERY_RELIABILITY_ENABLED = false;
+        try {
+          await fn();
+        } finally {
+          env.IAP_DELIVERY_RELIABILITY_ENABLED = true;
+        }
+      };
+
+      it("bundle mismatch: 200 with the fixed reason, POISONED row, no Apple call, error log + counter", () =>
+        withFlagOff(async () => {
+          const apiCalls = routeMocks.verifyAppleReceipt.mock.calls.length;
+          routeMocks.logger.error.mockClear();
+          routeMocks.appleScopeRefusedCounter.add.mockClear();
+          routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+          const r = await post("/apple/notify", { signedPayload: "legacy-mismatch-payload" });
+          expect(r).toEqual({ status: 200, body: { ok: false, reason: "apple_bundle_mismatch" } });
+          expect(poisonRow("legacy-mismatch-payload")).toMatchObject({ status: "POISONED", failureCode: "APPLE_BUNDLE_MISMATCH" });
+          expect(routeMocks.verifyAppleReceipt.mock.calls.length).toBe(apiCalls);
+          expect(routeMocks.logger.error).toHaveBeenCalledWith(
+            expect.objectContaining({ code: "APPLE_BUNDLE_MISMATCH", mode: "legacy" }),
+            expect.any(String),
+          );
+          expect(routeMocks.appleScopeRefusedCounter.add).toHaveBeenCalledWith(1, { code: "APPLE_BUNDLE_MISMATCH", mode: "legacy" });
+          notLogged("legacy-mismatch-payload");
+        }));
+
+      it("environment not accepted: 200 with the fixed reason and a POISONED row", () =>
+        withFlagOff(async () => {
+          routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED"));
+          const r = await post("/apple/notify", { signedPayload: "legacy-sandbox-payload" });
+          expect(r).toEqual({ status: 200, body: { ok: false, reason: "apple_environment_not_accepted" } });
+          expect(poisonRow("legacy-sandbox-payload")).toMatchObject({ failureCode: "APPLE_ENVIRONMENT_NOT_ACCEPTED" });
+        }));
+
+      it("bundle id not configured: 503 (Apple retries), nothing recorded", () =>
+        withFlagOff(async () => {
+          routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_NOT_CONFIGURED", true));
+          const r = await post("/apple/notify", { signedPayload: "legacy-unconfigured-payload" });
+          expect(r).toEqual({ status: 503, body: { ok: false, reason: "retry-required" } });
+          expect(poisonRow("legacy-unconfigured-payload")).toBeUndefined();
+        }));
+
+      it("a ledger that cannot be written does not change the answer (still 200, log + counter remain)", () =>
+        withFlagOff(async () => {
+          routeMocks.appleScopeRefusedCounter.add.mockClear();
+          db.failTerminalWrite();
+          routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+          const r = await post("/apple/notify", { signedPayload: "legacy-ledger-down-payload" });
+          expect(r).toEqual({ status: 200, body: { ok: false, reason: "apple_bundle_mismatch" } });
+          expect(routeMocks.appleScopeRefusedCounter.add).toHaveBeenCalledTimes(1);
+        }));
+
+      it("an invalid signature keeps its old answer (200 invalid-signature) and is not counted as a scope refusal", () =>
+        withFlagOff(async () => {
+          routeMocks.appleScopeRefusedCounter.add.mockClear();
+          routeMocks.parseAppleNotification.mockRejectedValueOnce(new Error("bad signature"));
+          const r = await post("/apple/notify", { signedPayload: "legacy-bad-sig-payload" });
+          expect(r).toEqual({ status: 200, body: { ok: false, reason: "invalid-signature" } });
+          expect(routeMocks.appleScopeRefusedCounter.add).not.toHaveBeenCalled();
+        }));
+    });
+  });
+
   it("returns 503 for a transient Apple provider failure and does not false-ack", async () => {
     routeMocks.parseAppleNotification.mockResolvedValueOnce({
       notificationUUID: "apple-provider-retry-1",
@@ -563,6 +695,38 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     expect((await post("/apple/notify", { signedPayload: "same-jws" })).status).toBe(200);
     expect((await post("/apple/notify", { signedPayload: "same-jws" })).status).toBe(200);
     expect(routeMocks.recordEntitlementEvent.mock.calls.length - before).toBe(1);
+  });
+
+  // BRA-253 (Codex P1): the notification route runs in system scope, so the store-environment stamp is the
+  // only guard between an Apple transaction id and a row; it must carry the tenant the preceding update resolved.
+  it("stamps the store environment of an Apple notification only within the resolved tenant", async () => {
+    const note = {
+      notificationUUID: "apple-stamp-tenant-1",
+      originalTransactionId: "apple-stream-stamp",
+      productId: "com.braavolabs.individual.monthly",
+      notificationType: "DID_RENEW",
+      signedDate: new Date("2026-08-25T20:00:00Z"),
+      expiresAt: new Date("2026-09-25T20:00:00Z"),
+      status: "active",
+      autoRenew: true,
+    };
+    routeMocks.parseAppleNotification.mockResolvedValue(note);
+    routeMocks.verifyAppleReceipt.mockResolvedValue({
+      originalTransactionId: note.originalTransactionId,
+      status: "active",
+      startedAt: new Date("2026-08-01T00:00:00Z"),
+      expiresAt: note.expiresAt,
+      autoRenew: true,
+      storeEnvironment: "sandbox",
+    });
+    const updateMany = (routeMocks.prisma.mobileSubscription as { updateMany: ReturnType<typeof vi.fn> }).updateMany;
+    updateMany.mockClear();
+    expect((await post("/apple/notify", { signedPayload: "stamp-tenant-jws" })).status).toBe(200);
+    const stamps = updateMany.mock.calls
+      .map(([args]) => args as { where: { AND: Array<Record<string, unknown>> }; data: { storeEnvironment?: string } })
+      .filter((args) => args.data?.storeEnvironment === "sandbox");
+    expect(stamps).toHaveLength(1);
+    expect(stamps[0]!.where.AND).toContainEqual({ originalTransactionId: note.originalTransactionId, tenantId: "tenant-1" });
   });
 
   it("provider-relooks up a manual-review notification and updates only its durable case state", async () => {

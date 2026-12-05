@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { guardAgentTools } from "../agent/tool-policy";
 
 type AgentChanges = Pick<Prisma.AgentUpdateInput,
   "name" | "role" | "systemPrompt" | "model" | "maxTokens" | "tools" | "autonomy" | "modelMode" | "modelModeConfig">;
@@ -14,6 +15,12 @@ export function updateAgentWithHistory(input: {
   data: AgentChanges;
   kind: "update" | "nl-edit";
   updatedFields?: string[];
+  /**
+   * BRA-217: REQUIRED, so no caller can write a tool list without saying who is acting. When `data.tools` is set,
+   * the DELTA against the locked row's current tools is validated (role + plan + registry) before anything is
+   * written; names already on the agent pass unchanged.
+   */
+  toolActor: { role: string };
 }) {
   return tenantTx(async (tx) => {
     const company = await tx.company.findFirst({
@@ -34,6 +41,18 @@ export function updateAgentWithHistory(input: {
       where: { id: input.agentId, companyId: company.id, company: { tenantId: input.tenantId } },
     });
     if (!agent) throw new AppError(404, "Agent not found");
+    // BRA-217: validate BEFORE the first write (version row, update, audit) so a refusal leaves no trace.
+    let data = input.data;
+    if (input.data.tools !== undefined) {
+      const accepted = await guardAgentTools({
+        tenantId: input.tenantId,
+        role: input.toolActor.role,
+        requested: input.data.tools,
+        previous: Array.isArray(agent.tools) ? agent.tools.filter((t): t is string => typeof t === "string") : [],
+        where: input.kind === "nl-edit" ? "agent.nl-edit" : "agent.update",
+      });
+      data = { ...input.data, tools: accepted as any };
+    }
     const latest = await tx.agentVersion.findFirst({
       where: { agentId: agent.id, agent: { company: { tenantId: input.tenantId } } }, orderBy: { version: "desc" },
     });
@@ -55,7 +74,7 @@ export function updateAgentWithHistory(input: {
         createdBy: input.actor,
       },
     });
-    const updated = await tx.agent.update({ where: { id: agent.id, company: { tenantId: input.tenantId } }, data: input.data });
+    const updated = await tx.agent.update({ where: { id: agent.id, company: { tenantId: input.tenantId } }, data });
     await tx.activityLog.create({
       data: {
         tenantId: input.tenantId, actor: input.actor,

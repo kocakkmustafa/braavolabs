@@ -95,13 +95,46 @@ export interface ExternalAdapter {
 // through lib/ssrf: `assertPublicUrl` is an early, user-friendly check, and
 // `externalFetch` re-resolves and pins the destination for the actual request
 // (no validate-then-fetch gap, redirects limited to the same origin).
+//
+// BRA-093: the request carries the tenant's API key / webhook secret, so it must
+// be encrypted. Only https:// is accepted. The single exception is a LOCAL
+// DEVELOPMENT escape hatch, off unless EXTERNAL_ALLOW_INSECURE_HTTP is the
+// literal "true" (never set in production): then http:// is allowed to a
+// loopback host only (localhost, 127.0.0.1, [::1]) so a developer can point the
+// adapters at an n8n running on the same machine. Private-network and public
+// hosts over plain http stay refused whatever the flag says.
+
+/** Message stored in `lastError` for a connection saved before BRA-093 with an http:// URL. */
+export const HTTP_NOT_ALLOWED_MESSAGE =
+  "Plain http:// is not allowed for automation connections (the API key would travel unencrypted). Delete this connection and add it again with an https:// URL.";
+
+/** Read at call time (like lib/outbound-gates): the literal "true" only. */
+export function insecureLoopbackHttpAllowed(): boolean {
+  return process.env.EXTERNAL_ALLOW_INSECURE_HTTP === "true";
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1";
+}
+
+/** True when this URL is plain http to a loopback host AND the dev flag is on. */
+function isAllowedLocalHttp(url: URL): boolean {
+  return url.protocol === "http:" && insecureLoopbackHttpAllowed() && isLoopbackHostname(url.hostname);
+}
+
 export async function assertPublicUrl(raw: string): Promise<URL> {
   const url = new URL(raw);
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new Error(`Unsupported protocol: ${url.protocol}`);
+  if (url.protocol === "https:") {
+    await assertSafeExternalUrl(url.toString());
+    return url;
   }
-  await assertSafeExternalUrl(url.toString());
-  return url;
+  if (url.protocol === "http:") {
+    if (!isAllowedLocalHttp(url)) throw new Error(HTTP_NOT_ALLOWED_MESSAGE);
+    await assertSafeExternalUrl(url.toString(), { allowLoopback: true });
+    return url;
+  }
+  throw new Error(`Unsupported protocol: ${url.protocol}`);
 }
 
 /** Outbound request to a tenant-supplied URL with the shared timeout. */
@@ -110,10 +143,17 @@ export async function externalFetch(
   init: RequestInit = {},
   timeoutMs = 12_000,
 ): Promise<Response> {
+  const target = url instanceof URL ? url : new URL(url);
+  // Re-check the scheme at request time too (an adapter must not reach the socket with plain http, even if a caller skipped assertPublicUrl).
+  if (target.protocol === "http:" && !isAllowedLocalHttp(target)) throw new Error(HTTP_NOT_ALLOWED_MESSAGE);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await safeExternalFetch(url, { ...init, signal: controller.signal });
+    return await safeExternalFetch(
+      target,
+      { ...init, signal: controller.signal },
+      isAllowedLocalHttp(target) ? { allowLoopback: true } : {},
+    );
   } finally {
     clearTimeout(timer);
   }

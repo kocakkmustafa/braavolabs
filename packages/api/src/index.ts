@@ -31,6 +31,7 @@ import { approvalRouter } from "./modules/approval/router";
 import { memoryRouter } from "./modules/memory/router";
 import { draftRouter } from "./modules/draft/router";
 import { dashboardRouter } from "./modules/dashboard/router";
+import { inboxRouter } from "./modules/inbox/router";
 import { crmRouter } from "./modules/crm/router";
 import { outreachRouter } from "./modules/outreach/router";
 import { unsubscribeRouter } from "./modules/outreach/unsubscribe.router";
@@ -69,10 +70,12 @@ import { collaborationRouter } from "./modules/collaboration/router";
 import { abTestRouter } from "./modules/ab-test/router";
 import { mediaRouter } from "./modules/media/media.router";
 import { initPipelineRunner, initScheduledPipelines, initScheduledTickWorker, stopScheduledPipelines } from "./modules/pipeline/runner";
+import { closeWorkers } from "./lib/queue";
 import { initOutreachWorker } from "./modules/outreach/sequence-runner";
 import { initConsolidationCron, stopConsolidationCron } from "./modules/memory/consolidation-cron";
 import { initApprovalExpiryCron, stopApprovalExpiryCron } from "./modules/approval/expiry-cron";
 import { initPendingSweeper, stopPendingSweeper } from "./modules/run/pending-sweeper";
+import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
 
 // Import tool registry to trigger tool registration on startup
 import "./modules/agent/registry";
@@ -320,6 +323,8 @@ api.use("/approvals", approvalRouter);
 api.use("/memory", memoryRouter);
 api.use("/drafts", draftRouter);
 api.use("/dashboard", dashboardRouter);
+// BRA-240 PR-B: tenant-wide "waiting on you" counts (bell, sidebar badge, inbox strip).
+api.use("/inbox", inboxRouter);
 api.use("/crm", crmRouter);
 api.use("/outreach", outreachRouter);
 // Mobile IAP entitlement bridge — mounted under /billing/iap so the path
@@ -404,6 +409,7 @@ app.listen(env.API_PORT, env.API_HOST, () => {
   // BRA-P0-03e: PENDING koşu süpürücüsü (5 dk) — enqueue öncesi süreç ölümünde kuyruksuz kalan
   // PENDING koşuyu yeniden kuyruğa alır (≤24 sa) ya da FAILED yapar (>24 sa).
   initPendingSweeper();
+  initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
 
   // Initialize the external-automation poller (30s tick) — mirrors connected
   // n8n/Make/Zapier executions into ExternalRun for the unified dashboard.
@@ -449,7 +455,13 @@ process.on("SIGTERM", async () => {
   stopConsolidationCron();
   stopApprovalExpiryCron();
   stopPendingSweeper();
+  stopIapReverifySweeper();
   stopExternalPoller();
+
+  // Drain BullMQ workers first: stop taking jobs and let in-flight runs finish
+  // (bounded; stragglers are re-queued by BullMQ's stall check) BEFORE Redis
+  // and Prisma are closed underneath them.
+  try { await closeWorkers(); } catch (e) { logger.warn({ err: e }, "Worker drain failed during shutdown"); }
 
   // Close Redis
   try { await redis.quit(); } catch (e) { logger.warn({ err: e }, "Redis close failed during shutdown"); }

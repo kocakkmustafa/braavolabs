@@ -74,7 +74,8 @@ describe("index.ts mount order", () => {
     // 46 → 47: BRA-P1-03-N1 added `/tenant-repos` (tenantRepoRouter, behind TENANT_REPOS_ENABLED).
     // 47 → 48: community skill registry added `/skills` (skillsRegistryRouter).
     // 48 → 49: outbound legal guards added `/public/unsubscribe` (unsubscribeRouter, signed token, no auth).
-    expect(mounts().length).toBe(49);
+    // 49 → 50: BRA-240 PR-B added `/inbox` (inboxRouter, tenant-wide waiting counts).
+    expect(mounts().length).toBe(50);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {
