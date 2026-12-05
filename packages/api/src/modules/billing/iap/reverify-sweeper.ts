@@ -1,3 +1,6 @@
+// Tenancy note: the discovery queries (count/findMany of candidate rows) run in system scope, without a tenant.
+// Every tenant-specific read and write happens inside runWithTenant with the row's own tenantId.
+// Precedent: run/pending-sweeper.ts (accepted exception, decided by Braavolabs Orchestration).
 /**
  * BRA-297a (md.31) — periodic Apple re-verification sweeper: the safety net for a lost Apple notification.
  *

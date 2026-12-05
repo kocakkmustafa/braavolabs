@@ -136,7 +136,6 @@ interface AppleTransactionPayload {
   originalTransactionId: string;
   bundleId?: string;
   productId: string;
-  bundleId?: string;
   purchaseDate: number;
   originalPurchaseDate: number;
   expiresDate?: number;
