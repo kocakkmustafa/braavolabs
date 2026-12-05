@@ -14,6 +14,7 @@ import {
 } from "../../lib/queue";
 import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
+import { pausedStepsCostSeed } from "./approval-resume";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
 import { writeLifecycle } from "../run/write-lifecycle";
@@ -291,9 +292,18 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   for (const ps of priorCompleted) {
     priorByIndex.set(ps.stepIndex, { id: ps.id, output: ps.output, costUsd: Number(ps.costUsd ?? 0) });
   }
-  if (priorByIndex.size > 0) {
-    totalCost = planResume(priorCompleted.map((ps) => ({ stepIndex: ps.stepIndex, costUsd: Number(ps.costUsd ?? 0) }))).seededCost;
-    logger.info({ runId, restoredSteps: priorByIndex.size, seededCost: totalCost }, "Resume: restoring completed steps (idempotent skip — no re-execution)");
+  // BRA-227 PR-1: a step parked for approval (EXACT_ACTION_APPROVAL ON) is PENDING with its paid leg(s) on the row; that
+  // spend is real and, without this seed, the next pass would forget it (only COMPLETED rows were seeded). Rows without
+  // the approval-pause marker (flag OFF = every row) add nothing, so the live behaviour is unchanged.
+  const pausedRows = await prisma.runStep.findMany({
+    where: { runId, status: "PENDING", run: { pipeline: { company: { tenantId } } } },
+    select: { stepIndex: true, output: true, costUsd: true },
+  });
+  const pausedCost = pausedStepsCostSeed(pausedRows);
+  if (priorByIndex.size > 0 || pausedCost > 0) {
+    totalCost =
+      planResume(priorCompleted.map((ps) => ({ stepIndex: ps.stepIndex, costUsd: Number(ps.costUsd ?? 0) }))).seededCost + pausedCost;
+    logger.info({ runId, restoredSteps: priorByIndex.size, pausedCost, seededCost: totalCost }, "Resume: restoring completed steps (idempotent skip — no re-execution)");
   }
   // Synthetic COMPLETED result for a restored step (no re-run; its cost is
   // already in the seed above, so costUsd: 0 to avoid double-counting).

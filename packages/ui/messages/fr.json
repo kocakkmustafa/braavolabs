@@ -1289,7 +1289,12 @@
       "claimFailed": "Votre approbation pour {run} a été enregistrée, mais la tâche n’a pas pu reprendre et peut rester en échec. Vérifiez dans Bloquées puis réessayez.",
       "dismiss": "Fermer",
       "approvalForbidden": "Vous n’avez pas l’autorisation de décider des approbations.",
-      "actionRejected": "La tâche n’est pas dans un état qui permet cette action."
+      "actionRejected": "La tâche n’est pas dans un état qui permet cette action.",
+      "waitingTitle": "En attente de votre action",
+      "waitingNone": "Rien n’attend votre action.",
+      "waitingApprovals": "Approbations en attente : {count}",
+      "waitingStuck": "Tâches bloquées ou en échec (dernières 24 h) : {count}",
+      "waitingError": "Impossible de vérifier ce qui vous attend."
     },
     "jobs": {
       "title": "Tâches",

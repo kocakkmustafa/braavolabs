@@ -2,7 +2,7 @@ import { prisma } from "../../lib/db";
 import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
-import { guardAgentTools } from "./tool-policy";
+import { guardRestoredAgentTools } from "./tool-policy";
 import type { AgentDiff } from "@ai-company-os/core";
 
 /** Serialize every authenticated history writer on the same tenant-owned agent. */
@@ -143,11 +143,15 @@ export async function rollbackToVersion(
 
   const snap = target.snapshot as Record<string, any>;
   // Old snapshots without a `tools` key leave the agent's tools untouched (Prisma ignores undefined).
-  const restoredTools = snap.tools === undefined
+  // BRA-271: an unregistered / malformed name (a tool retired since the version was saved) is dropped and reported in
+  // `droppedTools`; a role / plan refusal is still an error and writes nothing.
+  const restored = snap.tools === undefined
     ? undefined
-    : await guardAgentTools({
+    : await guardRestoredAgentTools({
       tenantId: toolActor.tenantId, role: toolActor.role, requested: snap.tools, previous: [], where: "agent.rollback",
     });
+  const restoredTools = restored?.accepted;
+  const droppedTools = restored?.dropped ?? [];
 
   // Update agent to the target snapshot's values
   const updated = await db.agent.update({
@@ -176,5 +180,5 @@ export async function rollbackToVersion(
     "Agent rolled back",
   );
 
-  return { agent: updated, version: rollbackVersion };
+  return { agent: updated, version: rollbackVersion, droppedTools };
 }

@@ -247,6 +247,27 @@ export async function guardAgentTools(input: GuardAgentToolsInput): Promise<stri
 }
 
 /**
+ * For a tool list RESTORED from stored state (agent version rollback; BRA-271): the user typed no name, and a tool that was
+ * valid when the version was saved can have been unregistered since. Unknown / malformed names are DROPPED and reported
+ * (the NL-edit way) so the rest of the restore still happens; a role / plan refusal stays an error (403) — the policy never
+ * relaxes, and a dropped name never hides one. Nothing is written here; the caller must surface `dropped` to the user.
+ */
+export async function guardRestoredAgentTools(input: GuardAgentToolsInput): Promise<{ accepted: string[]; dropped: string[] }> {
+  const connectorTools = await loadConnectorToolMeta(input.tenantId, input.requested, input.previous);
+  const plan = needsEntitlement(input.requested, input.previous, connectorTools) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
+  const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous, connectorTools });
+  // A whole-list problem (not an array / too many names, reported as "<list>") is not a retired tool: it stays a 400.
+  const droppable = (r: ToolRejection) => (r.reason === "shape" || r.reason === "unknown") && r.name !== "<list>";
+  const dropped = [...new Set(result.rejected.filter(droppable).map((r) => r.name))];
+  const refused = result.rejected.filter((r) => !droppable(r));
+  if (refused.length > 0) throw toError({ ...result, ok: false, rejected: refused }, { tenantId: input.tenantId, role: input.role, where: input.where });
+  if (dropped.length > 0) {
+    logger.warn({ tenantId: input.tenantId, where: input.where, dropped: dropped.slice(0, 20) }, "restored agent tools: unregistered names dropped");
+  }
+  return { accepted: result.accepted, dropped };
+}
+
+/**
  * For tool lists a MODEL chose (composer, company builder): the user did not type these names, so a name the
  * actor may not assign is dropped and reported rather than failing the whole request. Same rules as
  * guardAgentTools; the caller must surface `dropped` to the user.

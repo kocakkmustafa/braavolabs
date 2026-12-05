@@ -24,6 +24,7 @@ import { getTenantAIConfig, chatCompletion, type AIProviderType, type ChatMessag
 import { resolveTenantCompletionLink, commitTrialCompletion, refundTrialCompletion } from "../../services/provider-chain";
 import { estimatePipelineCostUsd } from "../../lib/modelPricing";
 import { assertNoReservedStepNames } from "./reserved-step-names";
+import { planLimitHint } from "../../lib/subscription-copy";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
 const naturalLanguageBuilderLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "rl:pipeline:nl" });
@@ -464,7 +465,7 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
     if (!claim.claimed) {
       throw new AppError(
         429,
-        `Monthly run limit reached (${claim.value}/${claim.limit}). Upgrade your plan for more runs.`,
+        `Monthly run limit reached (${claim.value}/${claim.limit}).${planLimitHint(claim.limit)}`,
       );
     }
 

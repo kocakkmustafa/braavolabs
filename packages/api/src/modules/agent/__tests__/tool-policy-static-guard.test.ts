@@ -28,7 +28,8 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 const WRITE = /\bagent\.(create|createMany|update|updateMany|upsert)\s*\(/g;
-const POLICY = /\b(guardAgentTools|filterAgentTools|assertSystemToolsRegistered)\s*\(/g;
+// guardRestoredAgentTools (BRA-271): the rollback variant of guardAgentTools — same role / plan rules, only unknown names are dropped
+const POLICY = /\b(guardAgentTools|guardRestoredAgentTools|filterAgentTools|assertSystemToolsRegistered)\s*\(/g;
 const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
 
 /** Files that write agent rows WITHOUT a tools field. Each entry states why it needs no policy call. */

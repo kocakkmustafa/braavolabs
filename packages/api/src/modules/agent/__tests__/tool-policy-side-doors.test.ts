@@ -74,10 +74,49 @@ describe("rollback is a side door", () => {
     expect(h.rec.calls).toEqual([]);
   });
 
-  it("an unknown name in a stored snapshot is a 400 and writes nothing", async () => {
-    const { tx } = fakeTx(["ghost_tool"], []);
+  // BRA-271: a tool that was valid when the version was saved can be unregistered later (renamed / retired). The user did
+  // not type the name, so the rollback restores everything else and REPORTS the name (the NL-edit way) instead of a 400.
+  it("BRA-271: an unregistered name in a stored snapshot is dropped and reported; the rest of the rollback is applied", async () => {
+    const { tx, agentUpdate } = fakeTx(["ghost_tool"], []);
+    const res = await rollbackToVersion("a1", 1, "u1", tx, { tenantId: "t", role: "OWNER" });
+    expect(res.droppedTools).toEqual(["ghost_tool"]);
+    expect((agentUpdate.mock.calls[0][0] as any).data.tools).toEqual([]);
+    expect(h.rec.calls).toContain("agent.update");
+    expect(h.rec.calls).toContain("agentVersion.create");
+  });
+
+  it("BRA-271: valid names are kept next to the dropped one, and the dropped list is distinct and ordered", async () => {
+    const OPEN = getToolNames().find((n) => classifyTool(n) === "open")!;
+    const { tx, agentUpdate } = fakeTx([OPEN, "ghost_a", "ghost_a", "ghost_b"], []);
+    const res = await rollbackToVersion("a1", 1, "u1", tx, { tenantId: "t", role: "MEMBER" });
+    expect((agentUpdate.mock.calls[0][0] as any).data.tools).toEqual([OPEN]);
+    expect(res.droppedTools).toEqual(["ghost_a", "ghost_b"]);
+  });
+
+  it("BRA-271: a rollback with nothing to drop reports an empty list (unchanged result otherwise)", async () => {
+    const { tx } = fakeTx([ELEVATED], []);
+    const res = await rollbackToVersion("a1", 1, "u1", tx, { tenantId: "t", role: "OWNER" });
+    expect(res.droppedTools).toEqual([]);
+  });
+
+  it("BRA-271 boundary: an unregistered name does NOT hide a role refusal — an elevated tool for a MEMBER still gives 403 and writes nothing", async () => {
+    const { tx } = fakeTx(["ghost_tool", ELEVATED], []);
+    await expect(rollbackToVersion("a1", 1, "u1", tx, { tenantId: "t", role: "MEMBER" }))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(h.rec.calls).toEqual([]);
+  });
+
+  it("BRA-271 boundary: a snapshot whose tools field is not a list (corrupt) is still a 400, not an empty restore; nothing written", async () => {
+    const { tx } = fakeTx("not-a-list", []);
     await expect(rollbackToVersion("a1", 1, "u1", tx, { tenantId: "t", role: "OWNER" }))
       .rejects.toMatchObject({ statusCode: 400 });
+    expect(h.rec.calls).toEqual([]);
+  });
+
+  it("BRA-271 boundary: a paid tool next to an unregistered one is still refused (403), nothing written", async () => {
+    const { tx } = fakeTx(["ghost_tool", PAID], []);
+    await expect(rollbackToVersion("a1", 1, "u1", tx, { tenantId: "t", role: "OWNER" }))
+      .rejects.toMatchObject({ statusCode: 403 });
     expect(h.rec.calls).toEqual([]);
   });
 
