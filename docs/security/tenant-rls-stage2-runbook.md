@@ -26,30 +26,23 @@ Any missing item keeps this task at `EXTERNAL_GATE`.
 
 ## Create the non-owner role (manual production step)
 
-Connect with the schema-owner migration identity. Use `\password` so the new
-secret is prompted rather than written into shell history:
+Superseded by `packages/db/docs/app-role-cutover.md` (BRA-174) and the scripts
+`packages/db/scripts/app-role-setup.sql` / `app-role-verify.sql`. Connect with the
+schema-owner migration identity (the one that runs `prisma migrate deploy`). The role
+may already exist as `NOLOGIN` (the `rls_phase2_fail_closed_switch` migration of #281 creates it, when #281 merges),
+so the script creates *or* hardens it; do not `CREATE ROLE` by hand:
 
 ```sql
-\set ON_ERROR_STOP on
-CREATE ROLE aicos_app
-  LOGIN
-  NOSUPERUSER
-  NOCREATEDB
-  NOCREATEROLE
-  NOINHERIT
-  NOBYPASSRLS;
-\password aicos_app
-
-GRANT CONNECT ON DATABASE aicos_prod TO aicos_app;
-GRANT USAGE ON SCHEMA public TO aicos_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aicos_app;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO aicos_app;
-
-ALTER DEFAULT PRIVILEGES FOR ROLE aicos IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO aicos_app;
-ALTER DEFAULT PRIVILEGES FOR ROLE aicos IN SCHEMA public
-  GRANT USAGE, SELECT ON SEQUENCES TO aicos_app;
+-- psql "<owner connection>" -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql
+\password aicos_app          -- interactive prompt, never a shell argument
+ALTER ROLE aicos_app LOGIN;   -- only after the password is set
 ```
+
+The script grants `CONNECT`, schema `USAGE`, DML on all tables and `USAGE, SELECT` on
+sequences, sets default privileges for later migrations, and withholds the migration
+ledger (`_prisma_migrations`), `TRUNCATE`/`REFERENCES`/`TRIGGER`, `CREATE` and ownership.
+(The earlier statements in this section granted DML on `ALL TABLES`, which included the
+ledger, and would have failed with "role already exists" once the migration had created the role.)
 
 The runtime role must not own the database, schema or tenant tables. It receives
 data-plane DML only; schema changes continue through the owner connection.
