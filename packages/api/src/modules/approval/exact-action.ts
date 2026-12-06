@@ -163,15 +163,22 @@ export interface ExpectedGrant {
   actionHash: string;
 }
 
+function assertWindowOption(opts: unknown): void {
+  if (!opts || typeof (opts as { useWindow?: unknown }).useWindow !== "boolean") {
+    throw new TypeError("evaluateGrant / consumeGrant: the `useWindow` option (boolean) is required");
+  }
+}
+
 /** Pure check of one approval row against the action about to run. */
 export function evaluateGrant(
   row: GrantRow,
   expected: ExpectedGrant,
   now: Date = new Date(),
-  // Required in the type: a caller that does not decide does not compile. At run time only an explicit `false` switches the window
-  // off (a JS caller that forgets it keeps the strict 30:00 rule, the safe side).
-  opts: { useWindow: boolean } = { useWindow: true },
+  // REQUIRED, no default (PR-4b): the caller says whether the 30-minute use window applies. The type requires it; test files are outside tsc,
+  // so a missing or non-boolean value also throws at run time (a forgotten option must be loud, not silently strict or silently off).
+  opts: { useWindow: boolean },
 ): { ok: true } | { ok: false; reason: GrantRejection } {
+  assertWindowOption(opts);
   if (!row.nonce || !row.actionHash || !row.tenantId || !row.expiresAt) {
     return { ok: false, reason: "not_exact_action" };
   }
@@ -216,8 +223,9 @@ export async function consumeGrant(
   client: GrantClient,
   expected: ExpectedGrant,
   now: Date = new Date(),
-  opts: { approvalId?: string; useWindow: boolean } = { useWindow: true },
+  opts: { approvalId?: string; useWindow: boolean },
 ): Promise<{ ok: true; approvalId: string } | { ok: false; reason: GrantRejection }> {
+  assertWindowOption(opts); // before any database read
   // A4: a replay names ITS OWN approval. Then only that row is looked at (by id, tenant and run) and `evaluateGrant` judges it
   // against the action hash: an id that belongs to a grant for another action is refused, never swapped for another grant.
   const byId = opts.approvalId !== undefined;

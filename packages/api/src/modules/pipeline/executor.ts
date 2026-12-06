@@ -891,7 +891,10 @@ export async function executeStep(
         // Cost burned before the interrupt travels in the checkpoint
         // (costSoFarUsd) — the takeover leg accounts for it (T6). A re-parked (resumed) step reports this leg like an approval
         // pause does: the runner adds it now and seeds the row's total on the next pass.
-        costUsd: repark ? safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd : 0,
+        // PR-4b (B8): the amount a replayed paid call spent in THIS leg is committed (the spend row is written) and is carried on EVERY exit: when
+        // the step is not re-parked (an open handoff ledger, or the row is no longer this worker's claim) it travels in this returned leg cost.
+        // The row of a lost claim is never written here. Counting it twice later is accepted (safe side); losing it is not.
+        costUsd: repark ? safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd : replayUsd(),
         toolCallIds: [],
       };
     }

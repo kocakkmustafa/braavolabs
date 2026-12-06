@@ -47,7 +47,7 @@ describe("P2 gates (all fail-closed), in the documented order", () => {
   it("gate order and constants live in one place", () => {
     expect([...PAID_GATE_ORDER]).toEqual(["run_state", "budget", "call_cap", "rate_limit"]);
     expect(MAX_PAID_CALLS_PER_RUN).toBe(10);
-    expect(PAID_CALLS_PER_MINUTE).toEqual({}); // PR-4 fills it per tool
+    expect(PAID_CALLS_PER_MINUTE).toEqual({ generate_image: 5, generate_video: 2, text_to_speech: 10, web_research_deep: 3 }); // PR-4b filled it (was {} in PR-4a)
   });
   it("(i) only RUNNING passes; PAUSED, CANCELLED, WAITING_APPROVAL, unreadable (null) and anything else are refused", () => {
     expect(evaluatePaidGates(ok).ok).toBe(true);
