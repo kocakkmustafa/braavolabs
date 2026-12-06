@@ -151,12 +151,22 @@ default privileges expect.
    backup service connect to that name). On the same server as a live `aicos_prod`
    use another name and follow step 8 for every connection string. The dump
    runs `CREATE EXTENSION vector`, which the image superuser may do.
-3. Restore in one transaction, stop at the first error:
+3. Restore in one transaction, stop at the first error. Target: the NEW PostgreSQL
+   server of step 2, run as the owner role `aicos` (the connection of the `psql` on that
+   server, not the live container), into the NEW empty database `aicos_prod` there. It
+   is a test (restore) target, never the live database. This command is for a NEW server
+   only: on the same server as a live `aicos_prod` do not run it as written; use the
+   `docker exec` form of the pre-migration option in step 1 with the other name from step 2:
    `gunzip -c <file> | psql -X -v ON_ERROR_STOP=1 -1 aicos_prod`
 4. `ANALYZE` the new database.
 5. Re-issue the runtime role's grants and default privileges. Run as the owner role
    `aicos` (the same role that ran step 3; the script refuses to run when a public
    table belongs to someone else, and it must never run as the runtime role):
+   Target of both commands in this step: the restored database of step 3, on the server
+   where you restored it, as the owner role `aicos`. `<database>` is that restored
+   (test) database: the NEW server's `aicos_prod`, or on the same server as a live
+   database the other name from step 2. `<database>` can never be the live database's
+   name (`aicos_prod`) on the same server as the live one.
    `psql -X -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql <database>`
    (BRA-174; idempotent, carries no secret). It creates `aicos_app` as `NOLOGIN` if the
    server does not have it (roles are not in the dump), then `CONNECT`, `USAGE` on the
@@ -165,7 +175,7 @@ default privileges expect.
    <database>` with `packages/db/scripts/app-role-verify.expected-nologin.txt`
    (`app_role_login=true` instead of `false` when the role can log in; the `tables_*`
    and `current_user_is_superuser` lines are not part of the comparison). On a NEW
-   server the role has no login and no password: enabling it (`\password aicos_app`,
+   server (same target `<database>` as above) the role has no login and no password: enabling it (`\password aicos_app`,
    `ALTER ROLE aicos_app LOGIN`) is a secret and stays with the founder; the dump
    never contains it and must not. Until the BRA-174 files are on `main` (the two scripts
    are in #302, the expected-output file only in #308) the script is not there; use the
