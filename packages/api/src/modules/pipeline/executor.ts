@@ -35,6 +35,7 @@ import {
   type PausedApprovalView,
 } from "./approval-resume";
 import { runApprovedPausedCalls } from "./approved-calls";
+import { writeStepCostFloor } from "./step-cost";
 
 /**
  * E3/T6 takeover plan (§2.5): a CLAIMED handoff for THIS run+stepIndex means the
@@ -489,6 +490,13 @@ export async function executeStep(
   // cost and the loop's remaining budget. The loop's own spend share also sees it through the record (counted twice there: the safe side).
   const replayPaid = { micros: 0 };
   const replayUsd = () => replayPaid.micros / 1_000_000;
+  // BRA-335 PR-1: what THIS call's loop(s) already PAID (every paid LLM turn and paid tool charge, across the CASCADE / COMPARE attempts),
+  // reported by the loop through govContext.onPaid. Used ONLY by the failure and cut exits; the success and park paths keep the
+  // loop's own totals (no double counting). A figure that is not a finite number > 0 is ignored: a total never goes down.
+  let liveUsd = 0;
+  const onPaid = (deltaUsd: number) => {
+    if (typeof deltaUsd === "number" && Number.isFinite(deltaUsd) && deltaUsd > 0) liveUsd += deltaUsd;
+  };
 
   // Create run step record (or continue the paused one: same row, same checkpoint)
   const runStep = resumed
@@ -637,6 +645,7 @@ export async function executeStep(
           companyId: run.pipeline.company.id,
           runId: run.id,
           runStepId: runStep.id,
+          onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
           autonomy: agent.autonomy,
@@ -873,6 +882,8 @@ export async function executeStep(
             completedAt: null,
           },
         });
+        // BRA-335 PR-1: the cut leg's paid cost goes on the row (never lowers it): earlier legs + the replayed paid call + what this loop paid
+        await writeStepCostFloor(runStep.id, run.pipeline.company.tenantId, priorCostUsd + replayUsd() + liveUsd);
         }
       } catch (updateErr) {
         // Swallow: propagating would fail the BullMQ job, and its retry
@@ -888,13 +899,14 @@ export async function executeStep(
         status: "INTERRUPTED",
         reasoning: interruptNote,
         output: null,
-        // Cost burned before the interrupt travels in the checkpoint
-        // (costSoFarUsd) — the takeover leg accounts for it (T6). A re-parked (resumed) step reports this leg like an approval
-        // pause does: the runner adds it now and seeds the row's total on the next pass.
+        // Cost burned before the interrupt travels in the checkpoint (costSoFarUsd), but the takeover leg starts counting from ZERO
+        // (it does not inherit it; BRA-335 PR-3 owns the run-total seed), so a cut that is not re-parked reports what it paid itself
+        // (`liveUsd`, BRA-335 PR-1). A re-parked (resumed) step reports this leg like an approval pause does: the runner adds it now and
+        // seeds the row's total on the next pass.
         // PR-4b (B8): the amount a replayed paid call spent in THIS leg is committed (the spend row is written) and is carried on EVERY exit: when
         // the step is not re-parked (an open handoff ledger, or the row is no longer this worker's claim) it travels in this returned leg cost.
         // The row of a lost claim is never written here. Counting it twice later is accepted (safe side); losing it is not.
-        costUsd: repark ? safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd : replayUsd(),
+        costUsd: repark ? safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd : replayUsd() + liveUsd + carriedCostUsd,
         toolCallIds: [],
       };
     }
@@ -908,10 +920,11 @@ export async function executeStep(
         reasoning: `Step failed: ${errorMsg}`,
         error: errorMsg,
         completedAt: new Date(),
-        // a resumed step keeps the spend of its paused leg(s) on the row
-        ...(priorCostUsd + replayUsd() > 0 ? { costUsd: priorCostUsd + replayUsd() } : {}),
       },
     });
+    // BRA-335 PR-1: the row keeps what was already paid: the paused leg(s) + the replayed paid call + what this call's loop(s) paid
+    // (a failed CASCADE / COMPARE attempt keeps the earlier attempts). Raise-only write; nothing paid and nothing carried writes nothing.
+    await writeStepCostFloor(runStep.id, run.pipeline.company.tenantId, priorCostUsd + replayUsd() + liveUsd);
 
     // E3/T6 (§2.5): a takeover leg that FAILED closes its ledger FAILED. The
     // auto-trigger below may then open a FRESH handoff if the failure was a
@@ -957,7 +970,9 @@ export async function executeStep(
       status: "FAILED",
       reasoning: `Step failed: ${errorMsg}`,
       output: null,
-      costUsd: replayUsd(),
+      // BRA-335 PR-1: what was paid before the failure is part of the run total in the same pass; a taken-over row's earlier legs are
+      // carried too (the runner's seed skipped that RUNNING row)
+      costUsd: replayUsd() + liveUsd + carriedCostUsd,
       toolCallIds: [],
     };
   }

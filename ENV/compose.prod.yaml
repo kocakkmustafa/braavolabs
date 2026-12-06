@@ -318,6 +318,12 @@ services:
           memory: 256M
 
   # Optional: OTEL collector for observability (profile: observability)
+  # No healthcheck on purpose (BRA-192): the collector image is a minimal
+  # (scratch-style) image that, to our knowledge, ships no shell, curl or wget,
+  # and its default configuration does not enable the health_check extension.
+  # A container-level probe would need a custom config mounted AND a probe
+  # binary the image does not provide (not verified on a running container).
+  # The profile is off in production; revisit if the collector is enabled there.
   otel-collector:
     image: otel/opentelemetry-collector-contrib:latest
     container_name: aicos-otel
@@ -434,6 +440,19 @@ services:
           sleep 86400
         done
       '
+    # BRA-192: "running" is not "backing up". Healthy means a finished, verified
+    # dump (the loop only renames a file to its final name after gzip -t passes;
+    # in-flight ".part" files do not match) younger than 26 h exists. The loop
+    # runs every 24 h, so a day of failed dumps turns the container unhealthy
+    # instead of staying silently "Up". start_period covers the first dump.
+    # The deploy gate only checks that this container is running, so a failing
+    # dump can never block or roll back a release; it is a signal for operators.
+    healthcheck:
+      test: ["CMD-SHELL", "find /backups -maxdepth 1 -name 'aicos_prod_*.sql.gz' -mmin -1560 | grep -q ."]
+      interval: 10m
+      timeout: 10s
+      retries: 2
+      start_period: 15m
     profiles:
       - backup
     security_opt:
