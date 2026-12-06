@@ -957,6 +957,7 @@ export async function executeTool(
         };
       }
       rateLimitChecked = true;
+      let inputBound = false;
       try {
         const action: ExactAction = {
           tenantId: context.tenantId,
@@ -967,6 +968,7 @@ export async function executeTool(
           amountUsd,
         };
         const actionHash = computeActionHash(action);
+        inputBound = true;
         const expectedGrant = { tenantId: context.tenantId, runId: context.runId, actionHash };
         if (paidTool && context.spend && paidEstimateMicros !== null) {
           // PR-4a (A1-A4): a paid call spends its grant INSIDE the reservation transaction (locks, record, minute counter, grant
@@ -1002,7 +1004,7 @@ export async function executeTool(
             exactStamp = buildApprovalStamp(action);
           }
         } else {
-          const grant = await consumeGrant(prisma, expectedGrant, new Date(), context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {});
+          const grant = await consumeGrant(prisma, expectedGrant, new Date(), { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) });
           if (grant.ok) {
             grantConsumed = true;
             await prisma.activityLog.create({
@@ -1021,6 +1023,18 @@ export async function executeTool(
           }
         }
       } catch (err) {
+        if (inputBound && paidTool && context.spend && paidEstimateMicros !== null) {
+          // R3: the input WAS bound; this is a database error (grant probe, reservation set-up). Nothing was run and nothing was spent:
+          // a TEMPORARY refusal ("not run"), so the approval record never says "ran and failed" and the same approval can still run.
+          logger.error({ toolName, err }, "Paid call: database error before the reservation — not run");
+          return {
+            output: null,
+            status: "FAILED",
+            durationMs: Date.now() - start,
+            error: `Tool "${toolName}": the approval could not be checked right now; the action was not run`,
+            paidRefused: true,
+          };
+        }
         // Un-hashable input (BigInt, non-finite number, …): never run it unbound.
         logger.error({ toolName, err }, "Exact-action binding failed — blocking");
         return {

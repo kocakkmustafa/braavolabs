@@ -36,7 +36,9 @@ export const DEFAULT_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 /**
  * BRA-227 PR-4a (A3): an APPROVED grant may be USED only within this long after its decision (`decided_at`), whatever its
  * 24 h expiry says: `decidedAt + 30:00 <= now` is refused (exactly 30:00 is refused). Judged on the database clock inside the
- * consuming transaction. Every exact-action grant is subject to it (this module is reached only with EXACT_ACTION_APPROVAL on).
+ * consuming transaction. The window is an EXPLICIT option of `evaluateGrant` / `consumeGrant` (`useWindow`): callers pass it ON only while
+ * EXACT_ACTION_APPROVAL is on (the paid path always does). This module is ALSO reached with that flag off (the step gate, STEP_APPROVAL_GATE):
+ * there `useWindow: false` keeps the legacy behaviour (24 h validity, an empty decision time accepted).
  */
 export const GRANT_USE_WINDOW_MS = 30 * 60 * 1000;
 
@@ -166,6 +168,9 @@ export function evaluateGrant(
   row: GrantRow,
   expected: ExpectedGrant,
   now: Date = new Date(),
+  // Required in the type: a caller that does not decide does not compile. At run time only an explicit `false` switches the window
+  // off (a JS caller that forgets it keeps the strict 30:00 rule, the safe side).
+  opts: { useWindow: boolean } = { useWindow: true },
 ): { ok: true } | { ok: false; reason: GrantRejection } {
   if (!row.nonce || !row.actionHash || !row.tenantId || !row.expiresAt) {
     return { ok: false, reason: "not_exact_action" };
@@ -176,6 +181,7 @@ export function evaluateGrant(
   if (row.consumedAt) return { ok: false, reason: "already_consumed" };
   if (row.actionHash !== expected.actionHash) return { ok: false, reason: "hash_mismatch" };
   if (row.expiresAt.getTime() <= now.getTime()) return { ok: false, reason: "expired" };
+  if (opts.useWindow === false) return { ok: true };
   // A3: the use window. Anything that is not a real decision time refuses (fail closed).
   const decided = row.decidedAt;
   if (!(decided instanceof Date) || !Number.isFinite(decided.getTime())) return { ok: false, reason: "decision_time_invalid" };
@@ -210,7 +216,7 @@ export async function consumeGrant(
   client: GrantClient,
   expected: ExpectedGrant,
   now: Date = new Date(),
-  opts: { approvalId?: string } = {},
+  opts: { approvalId?: string; useWindow: boolean } = { useWindow: true },
 ): Promise<{ ok: true; approvalId: string } | { ok: false; reason: GrantRejection }> {
   // A4: a replay names ITS OWN approval. Then only that row is looked at (by id, tenant and run) and `evaluateGrant` judges it
   // against the action hash: an id that belongs to a grant for another action is refused, never swapped for another grant.
@@ -232,7 +238,7 @@ export async function consumeGrant(
 
   let lastReason: GrantRejection = "no_grant";
   for (const row of candidates) {
-    const verdict = evaluateGrant(row, expected, now);
+    const verdict = evaluateGrant(row, expected, now, { useWindow: opts.useWindow });
     if (!verdict.ok) {
       lastReason = verdict.reason;
       continue;

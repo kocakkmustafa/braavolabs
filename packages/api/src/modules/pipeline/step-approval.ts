@@ -28,6 +28,7 @@ import {
   canonicalize,
   computeActionHash,
   consumeGrant,
+  isExactActionApprovalEnabled,
   type ExactAction,
 } from "../approval/exact-action";
 
@@ -128,7 +129,8 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
     return { proceed: false, reason: "gate_unavailable", message: `Step "${input.stepName}" cannot be bound to an approval` };
   }
 
-  const grant = await consumeGrant(prisma, { tenantId: input.tenantId, runId: input.runId, actionHash });
+  // The 30-minute use window belongs to the exact-action flag: with it off (step gate only) the approval is valid 24 h as on main.
+  const grant = await consumeGrant(prisma, { tenantId: input.tenantId, runId: input.runId, actionHash }, new Date(), { useWindow: isExactActionApprovalEnabled() });
   if (grant.ok) {
     await prisma.activityLog.create({
       data: {

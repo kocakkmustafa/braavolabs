@@ -18,6 +18,9 @@
 import { parseJobBudget } from "../run/job-budget";
 import { consumeGrant, type ExpectedGrant, type GrantClient, type GrantRejection } from "./exact-action";
 
+/** Longest the reservation transaction waits for a lock (run lock, tenant+tool lock): 5 s, then a temporary refusal ("not run"), nothing written. */
+export const PAID_LOCK_TIMEOUT_MS = 5000;
+
 /** Per-run ceiling of paid calls (the 10th passes, the 11th is refused). */
 export const MAX_PAID_CALLS_PER_RUN = 10;
 
@@ -434,6 +437,9 @@ export interface ReserveArgs {
 export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ ok: true; spendId: string } | { ok: false; gate: PaidGate | "record"; error: string }> {
   try {
     const result = await deps.tx(async (tx) => {
+      // FIRST statement: a lock wait is bounded (SET LOCAL semantics: set_config(..., is_local = true)). On expiry the statement fails, the
+      // transaction rolls back (nothing written, the grant stays) and the catch below answers "not run" (temporary). Never "ran", never permanent.
+      await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${PAID_LOCK_TIMEOUT_MS}ms`}, true)`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.runId}))`;
       // r2 N2: the run is re-read HERE, under the lock and with a row lock (FOR SHARE: a cancel or pause that is writing waits for
       // this transaction or is seen by it), so a cancel that landed after the gate read still stops the call. Exactly RUNNING or
@@ -517,6 +523,9 @@ export type ReserveConsumeResult =
 export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs): Promise<ReserveConsumeResult> {
   try {
     const result = await deps.tx(async (tx) => {
+      // FIRST statement: a lock wait is bounded (SET LOCAL semantics: set_config(..., is_local = true)). On expiry the statement fails, the
+      // transaction rolls back (nothing written, the grant stays) and the catch below answers "not run" (temporary). Never "ran", never permanent.
+      await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${PAID_LOCK_TIMEOUT_MS}ms`}, true)`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.runId}))`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('paid-tool'), hashtext(${`${a.tenantId}:${a.toolName}`}))`;
       // The run is re-read here under the locks with a row lock (FOR SHARE: a cancel or pause that is writing waits for this
@@ -554,7 +563,8 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
         rateLimited,
       });
       if (!verdict.ok) return { ok: false as const, kind: "refused" as const, gate: verdict.gate, error: verdict.error };
-      const grant = await consumeGrant(tx, a.expected, now, a.grantApprovalId !== undefined ? { approvalId: a.grantApprovalId } : {});
+      // the paid path ALWAYS applies the 30-minute window (not tied to any flag)
+      const grant = await consumeGrant(tx, a.expected, now, { useWindow: true, ...(a.grantApprovalId !== undefined ? { approvalId: a.grantApprovalId } : {}) });
       if (!grant.ok) return { ok: false as const, kind: "grant" as const, reason: grant.reason };
       // the audit row of the consumption is written in the SAME transaction as the compare-and-set (no spent grant without its row)
       await tx.activityLog.create({
