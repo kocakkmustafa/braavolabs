@@ -238,19 +238,24 @@ d("paid-call execution core on a real database", () => {
       for (const id of ids) if ((await consumed(id)) === null) unspent += 1;
       expect(unspent).toBe(4);
     });
-    // BRA-334: the aged row is INSERTed with a past created_at (an UPDATE of a spend row is refused by the database).
-    const insertAgedSpend = (ms: number) => db.$executeRaw`INSERT INTO activity_log (id, tenant_id, actor, action, resource, resource_id, details, created_at) VALUES (${randomUUID()}, ${seed.tenantId}, 'system', 'tool.spend', 'run', ${runId}, ${JSON.stringify({ toolName: tool.name, estimatedMicros: 10_000 })}::jsonb, (clock_timestamp() AT TIME ZONE 'UTC') - make_interval(secs => ${ms / 1000}))`;
-    it("the window: a spend row 59 s old still counts (database clock)", async () => {
+    // BRA-334: a spend row can no longer be UPDATEd, so the aged row is INSERTed. The real path writes the first row (the call
+    // must COMPLETE and its row must match the per-minute count query); a second tenant gets an aged copy of that row's details.
+    async function realCallThenAgedCopy(ageMs: number) {
       LIMITS.paid_core = 1;
-      await insertAgedSpend(59_000);
-      const id2 = await grantFor(tool, { n: 2 });
-      expect((await call(tool, { n: 2 }, { replayApproved: true, replayApprovalId: id2 })).paidRefused).toBe(true);
+      const id1 = await grantFor(tool, { n: 1 });
+      expect((await call(tool, { n: 1 }, { replayApproved: true, replayApprovalId: id1 })).status).toBe("COMPLETED");
+      const real = (await spendRows())[0];
+      const [counted] = (await db.$queryRaw`SELECT count(*)::int AS n FROM activity_log al WHERE al.tenant_id = ${seed.tenantId} AND al.action = 'tool.spend' AND al.details->>'toolName' = ${tool.name} AND al.created_at >= (clock_timestamp() AT TIME ZONE 'UTC') - interval '60 seconds'`) as Array<{ n: number }>;
+      expect(counted.n).toBe(1); // the row the real path wrote is exactly what the count query counts
+      await db.$executeRaw`INSERT INTO activity_log (id, tenant_id, actor, action, resource, resource_id, details, created_at) VALUES (${randomUUID()}, ${other.tenantId}, 'system', 'tool.spend', 'run', ${otherRunId}, ${JSON.stringify(real.details)}::jsonb, (clock_timestamp() AT TIME ZONE 'UTC') - make_interval(secs => ${ageMs / 1000}))`;
+      const id2 = await grantFor(tool, { n: 2 }, { forRun: otherRunId, forSeed: other });
+      return call(tool, { n: 2 }, { replayApproved: true, replayApprovalId: id2 }, other);
+    }
+    it("the window: the real path's row aged to 59 s still counts (database clock)", async () => {
+      expect((await realCallThenAgedCopy(59_000)).paidRefused).toBe(true);
     });
-    it("the window: a spend row 61 s old no longer counts (database clock)", async () => {
-      LIMITS.paid_core = 1;
-      await insertAgedSpend(61_000);
-      const id2 = await grantFor(tool, { n: 2 });
-      expect((await call(tool, { n: 2 }, { replayApproved: true, replayApprovalId: id2 })).status).toBe("COMPLETED");
+    it("the window: the real path's row aged to 61 s no longer counts (database clock)", async () => {
+      expect((await realCallThenAgedCopy(61_000)).status).toBe("COMPLETED");
     });
     it("the application clock does not decide: with the app clock 10 minutes ahead the fresh rows still count", async () => {
       LIMITS.paid_core = 1;

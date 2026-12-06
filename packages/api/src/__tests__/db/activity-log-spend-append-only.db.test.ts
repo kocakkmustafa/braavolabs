@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedRun, seedTenant, TEST_RUNTIME_DB_URL, type Seed,
+  bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedRun, seedTenant, TEST_DB_URL, TEST_RUNTIME_DB_URL, type Seed,
 } from "./db-harness";
 
 bindEnvToTestDb();
@@ -124,6 +124,34 @@ d("BRA-334: spend rows are append-only in the database", () => {
         expect((await owner.activityLog.findUniqueOrThrow({ where: { id: row.id } })).action).toBe("billing.x");
         const fut = await add(owner, s.tenantId, "tool.spend.future", runId);
         await expect(db.activityLog.update({ where: { id: fut.id }, data: { details: {} } })).rejects.toThrow(REFUSED);
+      }
+    });
+    it("raw INSERT ... ON CONFLICT DO UPDATE and MERGE (update and delete) cannot change a spend row", async () => {
+      const { s, runId } = await fresh();
+      for (const { db } of clients) {
+        const row = await add(owner, s.tenantId, "tool.spend", runId);
+        await expect(db.$executeRawUnsafe(`INSERT INTO activity_log (id, tenant_id, actor, action, resource) VALUES ($1, $2, 'x', 'tool.spend', 'run') ON CONFLICT (id) DO UPDATE SET actor = 'changed'`, row.id, s.tenantId)).rejects.toThrow(REFUSED);
+        await expect(db.$executeRawUnsafe(`MERGE INTO activity_log t USING (SELECT $1::text AS id) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET actor = 'changed'`, row.id)).rejects.toThrow(REFUSED);
+        await expect(db.$executeRawUnsafe(`MERGE INTO activity_log t USING (SELECT $1::text AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE`, row.id)).rejects.toThrow(REFUSED);
+        expect((await owner.activityLog.findUniqueOrThrow({ where: { id: row.id } })).actor).toBe("system");
+      }
+    });
+    it.skipIf(!hasRuntimeRoleDb)("restricted role with a tenant context set: own tenant -> refused; ANOTHER tenant's context -> the row is hidden (0 rows), nothing changes", async () => {
+      const a = await fresh();
+      const b = await fresh();
+      const row = await add(owner, a.s.tenantId, "tool.spend", a.runId);
+      for (const op of [`DELETE FROM activity_log WHERE id = $1`, `UPDATE activity_log SET actor = 'x' WHERE id = $1`]) {
+        await expect(app!.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.tenant_id', ${a.s.tenantId}, true)`;
+          await tx.$executeRawUnsafe(op, row.id);
+        })).rejects.toThrow(REFUSED);
+        const changed = await app!.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.tenant_id', ${b.s.tenantId}, true)`;
+          return tx.$executeRawUnsafe(op, row.id);
+        });
+        expect(changed).toBe(0);
+        const after = await owner.activityLog.findUniqueOrThrow({ where: { id: row.id } });
+        expect(after.actor).toBe("system");
       }
     });
     it("Prisma update / updateMany / upsert on a spend row are refused; nothing in a mixed bulk update changes", async () => {
@@ -396,6 +424,27 @@ d("BRA-334: spend rows are append-only in the database", () => {
       sql.split(/\n\s*\n/)
         .map((chunk) => chunk.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").trim())
         .filter(Boolean);
+    // Prisma `migrate deploy` runs the whole file as ONE simple-query script (one implicit transaction); an explicit
+    // transaction over the same statements has the same SET LOCAL / lock / rollback semantics.
+    const applyIn = (db: PrismaClient, after?: (tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0]) => Promise<void>, tweak: (sql: string) => string = (x) => x) =>
+      db.$transaction(async (tx) => {
+        for (const st of statements(tweak(readFileSync(find(), "utf8")))) await tx.$executeRawUnsafe(st);
+        if (after) await after(tx);
+      }, { timeout: 30_000, maxWait: 30_000 });
+    const sleep = (ms: number) => new Promise<"slept">((r) => setTimeout(() => r("slept"), ms));
+    const guardState = async () => ({
+      triggers: ((await owner.$queryRaw`SELECT count(*)::int AS n FROM pg_trigger WHERE tgrelid = 'public.activity_log'::regclass AND NOT tgisinternal AND tgname LIKE 'activity_log_spend_%'`) as Array<{ n: number }>)[0].n,
+      functions: ((await owner.$queryRaw`SELECT count(*)::int AS n FROM pg_proc WHERE proname = 'activity_log_spend_guard' AND pronamespace = 'public'::regnamespace`) as Array<{ n: number }>)[0].n,
+    });
+    function hold(run: (tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0]) => Promise<unknown>) {
+      let release!: () => void;
+      const held = new Promise<void>((r) => { release = r; });
+      let ready!: () => void;
+      const readyP = new Promise<void>((r) => { ready = r; });
+      const done = owner.$transaction(async (tx) => { await run(tx); ready(); await held; }, { timeout: 60_000, maxWait: 30_000 });
+      return { ready: readyP, release, done };
+    }
+
     it("applied a second time raises no error and leaves exactly two guard triggers and one function", async () => {
       const stmts = statements(readFileSync(find(), "utf8"));
       expect(stmts.length).toBeGreaterThanOrEqual(3);
@@ -403,10 +452,74 @@ d("BRA-334: spend rows are append-only in the database", () => {
         for (const st of stmts) await tx.$executeRawUnsafe(st);
         for (const st of stmts) await tx.$executeRawUnsafe(st);
       });
-      const trg = (await owner.$queryRaw`SELECT count(*)::int AS n FROM pg_trigger WHERE tgrelid = 'public.activity_log'::regclass AND NOT tgisinternal AND tgname LIKE 'activity_log_spend_%'`) as Array<{ n: number }>;
-      const fn = (await owner.$queryRaw`SELECT count(*)::int AS n FROM pg_proc WHERE proname = 'activity_log_spend_guard' AND pronamespace = 'public'::regnamespace`) as Array<{ n: number }>;
-      expect(trg[0].n).toBe(2);
-      expect(fn[0].n).toBe(1);
+      expect(await guardState()).toEqual({ triggers: 2, functions: 1 });
+    });
+
+    it("catalog: the guard function is SECURITY DEFINER with search_path = pg_catalog", async () => {
+      const r = (await owner.$queryRaw`SELECT prosecdef, proconfig::text AS cfg FROM pg_proc WHERE proname = 'activity_log_spend_guard' AND pronamespace = 'public'::regnamespace`) as Array<{ prosecdef: boolean; cfg: string }>;
+      expect(r).toHaveLength(1);
+      expect(r[0].prosecdef).toBe(true);
+      expect(r[0].cfg).toContain("search_path=pg_catalog");
+    });
+
+    it("an open READ transaction on activity_log does not delay the migration (done within 2 s)", async () => {
+      const reader = hold(async (tx) => { await tx.$queryRaw`SELECT count(*) FROM activity_log`; });
+      await reader.ready;
+      const t0 = Date.now();
+      const applying = applyIn(owner).then(() => "done", (e: unknown) => `error: ${String(e).slice(0, 120)}`);
+      const first = await Promise.race([applying, sleep(2000)]);
+      reader.release();
+      await reader.done;
+      await applying;
+      expect(first).toBe("done");
+      expect(Date.now() - t0).toBeLessThan(2500);
+    }, 30_000);
+
+    // The 5 s limit itself is pinned by the SHOW test below. Here the same SQL runs with a 1 s limit so that this test does not
+    // stall the other database test files (they run in parallel against the same table) for 5 s.
+    const oneSecond = (sql: string) => { expect(sql).toContain("'5s'"); return sql.replace("'5s'", "'1s'"); };
+    it("an open WRITE transaction: the migration fails by lock timeout (its limit, never forever); other sessions wait only that long; after the writer ends the migration passes with the full state", async () => {
+      const { s, runId } = await fresh();
+      const writer = hold(async (tx) => { await tx.activityLog.create({ data: { tenantId: s.tenantId, actor: "system", action: "billing.lockprobe", resource: "run", resourceId: runId } }); });
+      await writer.ready;
+      const t0 = Date.now();
+      const applying = applyIn(owner, undefined, oneSecond).then(() => "done" as const, (e: unknown) => ({ err: String(e) }));
+      await sleep(500); // the migration is now waiting for its lock
+      const t1 = Date.now();
+      const others = Promise.all([add(owner, s.tenantId, "billing.other", runId), owner.activityLog.count({ where: { tenantId: s.tenantId } })]).then(() => Date.now() - t1);
+      const result = await Promise.race([applying, sleep(6_000)]);
+      const ms = Date.now() - t0;
+      const othersMs = await Promise.race([others, sleep(1_000).then(() => -1)]); // by now (about 6 s) they must be finished
+      writer.release();
+      await writer.done;
+      await applying;
+      await others;
+      expect(result).not.toBe("slept"); // never forever
+      expect(result).not.toBe("done");
+      expect(String((result as { err: string }).err)).toMatch(/lock timeout|55P03/i);
+      expect(ms).toBeGreaterThan(700);
+      expect(ms).toBeLessThan(5_000);
+      expect(othersMs).toBeGreaterThanOrEqual(0);
+      expect(othersMs).toBeLessThan(4_000);
+      expect(await guardState()).toEqual({ triggers: 2, functions: 1 }); // the failed attempt left no half state
+      await applyIn(owner); // writer finished: passes
+      expect(await guardState()).toEqual({ triggers: 2, functions: 1 });
+    }, 60_000);
+
+    it("the migration sets a lock wait limit of 5 s for its own transaction only (SET LOCAL): it is visible inside, gone after", async () => {
+      let inside = "";
+      await applyIn(owner, async (tx) => { inside = ((await tx.$queryRawUnsafe(`SHOW lock_timeout`)) as Array<{ lock_timeout: string }>)[0].lock_timeout; });
+      expect(inside).toBe("5s");
+      const u = new URL(TEST_DB_URL!);
+      u.searchParams.set("connection_limit", "1"); // one connection: the next statement runs in the same session
+      const single = new PrismaClient({ datasources: { db: { url: u.toString() } } });
+      try {
+        await applyIn(single);
+        const after = (await single.$queryRawUnsafe(`SHOW lock_timeout`)) as Array<{ lock_timeout: string }>;
+        expect(after[0].lock_timeout).toBe("0");
+      } finally {
+        await single.$disconnect();
+      }
     });
   });
 });
