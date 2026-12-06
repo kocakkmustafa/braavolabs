@@ -1828,3 +1828,16 @@ test("deploy and ops-readonly-probe workflows pin every action to a 40-hex commi
     }
   }
 });
+
+test("dependabot.yml: weekly single-group github-actions updates only, no automerge/labels/assignees (BRA-325)", () => {
+  const text = readFileSync(join(ROOT, ".github/dependabot.yml"), "utf8");
+  const ecosystems = [...text.matchAll(/package-ecosystem:\s*"?([\w-]+)"?/g)].map((m) => m[1]);
+  assert.deepEqual(ecosystems, ["github-actions"]);
+  assert.match(text, /^version:\s*2\b/m);
+  assert.match(text, /^\s+directory:\s*"\/"/m);
+  assert.match(text, /interval:\s*"weekly"/);
+  assert.match(text, /day:\s*"monday"/);
+  assert.match(text, /open-pull-requests-limit:\s*1\b/);
+  assert.match(text, /^\s+groups:\s*\n\s+[\w-]+:\s*\n\s+patterns:\s*\n\s+- "\*"/m);
+  assert.doesNotMatch(text, /^\s*(labels|assignees|reviewers|automerge)\b/m);
+});
