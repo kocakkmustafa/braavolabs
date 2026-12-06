@@ -396,6 +396,27 @@ describe("r2 N5: the reserve transaction runs at READ COMMITTED, said in code", 
   });
 });
 
+describe("r3 M6/M3: the status query under the lock is tenant-scoped and row-locked; a missing budget share is permanent", () => {
+  it("M6 the FOR SHARE status query carries the call's tenant AND the run id", async () => {
+    await executeTool("paid_x", input, makeCtx().ctx);
+    const [strings, ...values] = txQuery.mock.calls[0] as [string[], ...unknown[]];
+    const sql = strings.join("?");
+    expect(sql).toContain("FOR SHARE");
+    expect(sql).toMatch(/c\.tenant_id = \?/);
+    expect(values).toEqual(["run-1", TENANT]);
+  });
+  it("M3 no budget share → paidRefusedPermanent (the replay will not retry it on every resume); other gate refusals stay transient", async () => {
+    const { spend: _s, ...noSpend } = makeCtx().ctx;
+    const a = await executeTool("paid_x", input, noSpend);
+    expect(a.paidRefused).toBe(true);
+    expect(a.paidRefusedPermanent).toBe(true);
+    runFindFirst.mockResolvedValue({ status: "PAUSED" });
+    const b = await executeTool("paid_x", input, makeCtx().ctx);
+    expect(b.paidRefused).toBe(true);
+    expect(b.paidRefusedPermanent).toBeUndefined();
+  });
+});
+
 describe("r2 N3: a refused paid call says it was NOT run (flag for the replay path)", () => {
   it("every refusal before the grant is spent carries paidRefused", async () => {
     runFindFirst.mockResolvedValue({ status: "PAUSED" });

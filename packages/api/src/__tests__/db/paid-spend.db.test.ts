@@ -213,6 +213,49 @@ d("paid-call budget share on a real database", () => {
     expect(await db.activityLog.count({ where: { action: "tool.spend", resourceId: otherRunId } })).toBe(0);
   });
 
+  it("r3 M5(b): another tenant's completed steps never change this tenant's seed (same-shaped query for a run of the other tenant)", async () => {
+    const { loadSpendBudget } = await import("../../modules/approval/paid-spend");
+    const { prisma } = await import("../../lib/db");
+    const otherStep = await db.runStep.create({ data: { runId: otherRunId, stepIndex: 0, name: "o", status: "COMPLETED", reasoning: "", input: {} as never, costUsd: "5.000000" as never, startedAt: new Date() } });
+    try {
+      const run = { budgetUsd: 10, jobBudget: null, costUsd: 0 };
+      // tenant A asking about tenant B's run: the tenant condition must hide B's 5.00 (without it the seed would be 5.00)
+      const b = await runWithTenant(seed.tenantId, () => loadSpendBudget(prisma as never, { tenantId: seed.tenantId, runId: otherRunId, run, priorCostUsd: 0 }));
+      expect(b.seedMicros).toBe(0);
+      // and for its own tenant the same row IS counted
+      const own = await runWithTenant(other.tenantId, () => loadSpendBudget(prisma as never, { tenantId: other.tenantId, runId: otherRunId, run, priorCostUsd: 0 }));
+      expect(own.seedMicros).toBe(5_000_000);
+    } finally {
+      await db.runStep.delete({ where: { id: otherStep.id } });
+    }
+  });
+
+  it("r3 M6: FOR SHARE is what makes reserve wait for a cancel that is writing (removing it turns this red)", async () => {
+    const { reserveSpend } = await import("../../modules/approval/paid-spend");
+    const { prisma, tenantTx } = await import("../../lib/db");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let locked!: () => void;
+    const lockedP = new Promise<void>((r) => { locked = r; });
+    // connection A: a cancel that has written but not yet committed
+    const holder = db.$transaction(async (tx) => {
+      await tx.run.update({ where: { id: runId }, data: { status: "CANCELLED" } });
+      locked();
+      await gate;
+    }, { timeout: 20_000 });
+    await lockedP;
+    const reservation = runWithTenant(seed.tenantId, () =>
+      reserveSpend({ db: prisma as never, tx: tenantTx as never }, { tenantId: seed.tenantId, runId, toolName: "x", approvalId: "a", estimateMicros: 1000, spend: spendFor(1) }),
+    );
+    const early = await Promise.race([reservation.then(() => "done"), new Promise((r) => setTimeout(() => r("waiting"), 600))]);
+    expect(early).toBe("waiting"); // blocked behind the uncommitted cancel (a plain SELECT would have read RUNNING and gone on)
+    release();
+    await holder;
+    const r = await reservation;
+    expect(r.ok).toBe(false);
+    expect(await spendRows()).toHaveLength(0);
+  });
+
   it("r2 N5: the reserve transaction really runs at READ COMMITTED", async () => {
     const { reserveSpend } = await import("../../modules/approval/paid-spend");
     const { prisma, tenantTx } = await import("../../lib/db");
@@ -250,6 +293,8 @@ d("paid-call budget share on a real database", () => {
     expect(out.outcomes[0].state).toBe("NOT_RUN");
     expect(out.messages[0].content).toContain("not run");
     expect(out.messages[0].content).not.toContain("and failed");
+    // this replay had no budget share (wired in PR-4): permanent, so no replayable marker is left for every later resume (r3 M3)
+    expect(out.messages[0].content).not.toContain("replayableApprovalId");
     expect(handler).not.toHaveBeenCalled();
     expect(await db.approval.count({ where: { id: approvalId, consumedAt: null } })).toBe(1);
   });

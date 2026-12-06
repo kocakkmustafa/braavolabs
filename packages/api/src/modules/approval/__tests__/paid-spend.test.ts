@@ -17,6 +17,7 @@ import {
   buildSpendBudget,
   estimateUsdToMicros,
   remainingBudgetMicros,
+  loadSpendBudget,
 } from "../paid-spend";
 
 describe("P7 money rule: one integer micro-dollar rule (runs.budget_usd is Decimal(10,6))", () => {
@@ -135,50 +136,84 @@ describe("P3 remaining budget = min(run, job) − (loop + seed + recorded)", () 
 const gateRemaining = (b: { limitMicros: number | null; seedMicros: number }, recordedMicros: number) =>
   b.limitMicros === null ? null : remainingBudgetMicros(b.limitMicros, b.seedMicros, recordedMicros);
 
-describe("r2 N1 spend budget handed to the loop: every cost counted ONCE, paid spend only from the record", () => {
-  const run = (costUsd: unknown) => ({ budgetUsd: 1, jobBudget: null, costUsd });
-  it("budget 1.00 · earlier steps 0.30 · paused leg 0.20 (LLM only) → remaining 0.50", () => {
-    // run.costUsd already holds the paused leg (runner sums it); the completed rows + the paused row say the same
-    const b = buildSpendBudget(run(0.5), 0.2, 0.3, 0);
-    expect(gateRemaining(b, 0)).toBe(500_000);
-    // a stale run.costUsd (only the earlier steps) is covered by completed + paused
-    expect(gateRemaining(buildSpendBudget(run(0.3), 0.2, 0.3, 0), 0)).toBe(500_000);
+const rowOf = (costUsd: unknown) => ({ budgetUsd: 1, jobBudget: null, costUsd });
+
+describe("r3 M1 seed = max(run.costUsd, completed + paused leg); recorded paid spend is counted ON TOP (safe side, never subtracted)", () => {
+  it("(1) budget 1.00 · earlier 0.30 · paused leg 0.20 (LLM only) → remaining 0.50 (the paused leg is not counted twice)", () => {
+    expect(gateRemaining(buildSpendBudget(rowOf(0.5), 0.2, 0.3), 0)).toBe(500_000);
+    expect(gateRemaining(buildSpendBudget(rowOf(0.3), 0.2, 0.3), 0)).toBe(500_000); // stale run.costUsd is covered by the rows
   });
-  it("the same, with a 0.10 paid call recorded in the paused leg → remaining 0.40 (not 0.30, not 0.50)", () => {
-    // the paused leg cost 0.30 = 0.20 LLM + 0.10 paid; the paid 0.10 sits in the record AND in the stored costs
-    const b = buildSpendBudget(run(0.6), 0.3, 0.3, 100_000);
-    expect(gateRemaining(b, 100_000)).toBe(400_000);
+  it("(2) the same with a 0.10 paid call recorded in the paused leg → remaining 0.30 (0.40 would over-spend when that amount is outside the seed)", () => {
+    expect(gateRemaining(buildSpendBudget(rowOf(0.6), 0.3, 0.3), 100_000)).toBe(300_000);
   });
-  it("the larger of the two sources wins; never below zero", () => {
-    expect(buildSpendBudget(run(0.9), 0.2, 0.3, 0).seedMicros).toBe(900_000);
-    expect(buildSpendBudget(run(0), 0, 0, 5_000_000).seedMicros).toBe(0);
+  it("(3f) a failed attempt's paid 0.20 is in the record but not in any step cost: remaining ≤ the real remaining", () => {
+    // earlier steps 0.30 completed; the failed attempt spent 0.20 paid that no step row carries; the retry has no paused leg
+    expect(gateRemaining(buildSpendBudget(rowOf(0.3), 0, 0.3), 200_000)).toBe(500_000);
   });
-  it("limit = min(run, job maxUsd)", () => {
-    expect(buildSpendBudget({ budgetUsd: "2.000000", jobBudget: { maxUsd: 1.5 }, costUsd: null }, 0, 0, 0).limitMicros).toBe(1_500_000);
+  it("(3e) crash recovery: the crashed leg's paid 0.30 is only in the record; run.costUsd is stale → remaining ≤ real", () => {
+    expect(gateRemaining(buildSpendBudget(rowOf(0.3), 0, 0.3), 300_000)).toBe(400_000);
   });
-  it("an unreadable stored cost, prior cost, completed sum or budget leaves no limit (every paid call refuses)", () => {
-    expect(buildSpendBudget(run("junk"), 0, 0, 0).limitMicros).toBeNull();
-    expect(buildSpendBudget(run(0), NaN, 0, 0).limitMicros).toBeNull();
-    expect(buildSpendBudget(run(0), 0, NaN, 0).limitMicros).toBeNull();
-    expect(buildSpendBudget({ budgetUsd: null, jobBudget: null, costUsd: 0 }, 0, 0, 0).limitMicros).toBeNull();
+  it("(3d2) parallel group resume race: a sibling's paid 0.30 is recorded, not yet in the seed → remaining ≤ real", () => {
+    expect(gateRemaining(buildSpendBudget(rowOf(0.3), 0, 0.3), 300_000)).toBe(400_000);
   });
-  it("property: over 200 random runs the remaining is never LARGER than the true remaining", () => {
-    let seed = 12345;
+  it("unreadable stored cost, prior or completed sum → no limit; limit = min(run, job maxUsd)", () => {
+    expect(buildSpendBudget(rowOf("junk"), 0, 0).limitMicros).toBeNull();
+    expect(buildSpendBudget(rowOf(0), NaN, 0).limitMicros).toBeNull();
+    expect(buildSpendBudget(rowOf(0), 0, NaN).limitMicros).toBeNull();
+    expect(buildSpendBudget({ budgetUsd: null, jobBudget: null, costUsd: 0 }, 0, 0).limitMicros).toBeNull();
+    expect(buildSpendBudget({ budgetUsd: "2.000000", jobBudget: { maxUsd: 1.5 }, costUsd: null }, 0, 0).limitMicros).toBe(1_500_000);
+  });
+  it("(4) property: paid spend placed INSIDE and OUTSIDE the seed (failed step, recovered run, parallel step), 500 runs: computed remaining ≤ real remaining", () => {
+    let seed = 987654;
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
     const micro = (max: number) => Math.floor(rnd() * max);
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 500; i++) {
       const limit = 1_000_000 + micro(4_000_000);
-      const prevLlm = micro(300_000), prevPaid = micro(200_000);
+      const completedLlm = micro(300_000), completedPaid = micro(200_000);
       const pauseLlm = micro(300_000), pausePaid = micro(200_000);
-      const trueSpent = prevLlm + prevPaid + pauseLlm + pausePaid;
-      const recorded = prevPaid + pausePaid;
-      // stored costs may lag, match or run ahead of the truth
-      const stored = [0, prevLlm + prevPaid, trueSpent, trueSpent + micro(100_000)][micro(4)];
-      const b = buildSpendBudget({ budgetUsd: limit / 1e6, jobBudget: null, costUsd: stored / 1e6 }, (pauseLlm + pausePaid) / 1e6, (prevLlm + prevPaid) / 1e6, recorded);
-      const got = gateRemaining(b, recorded);
-      expect(got, `scenario ${i}`).not.toBeNull();
-      expect(got!).toBeLessThanOrEqual(limit - trueSpent);
+      const outsidePaid = micro(300_000); // failed attempt / crashed leg / parallel sibling: in the record only
+      const knownCost = completedLlm + completedPaid + pauseLlm + pausePaid;
+      const recorded = completedPaid + pausePaid + outsidePaid;
+      const trueRemaining = limit - (completedLlm + pauseLlm + recorded); // every paid row once, every known LLM cost once
+      const stored = [0, completedLlm + completedPaid, knownCost, knownCost + micro(100_000)][micro(4)];
+      const b = buildSpendBudget({ budgetUsd: limit / 1e6, jobBudget: null, costUsd: stored / 1e6 }, (pauseLlm + pausePaid) / 1e6, (completedLlm + completedPaid) / 1e6);
+      expect(gateRemaining(b, recorded), `scenario ${i}`).toBeLessThanOrEqual(trueRemaining);
     }
+  });
+});
+
+describe("r3 M2: remainingUsd() never shows more than the safe remainder (own charges and the last record read)", () => {
+  it("after the record was read, remainingUsd subtracts the larger of own charges and the recorded total", () => {
+    const s = createPaidSpend({ limitMicros: 1_000_000, seedMicros: 100_000, loopLlmMicros: () => 0, onCharge: () => {} });
+    expect(s.remainingUsd()).toBe(0.9);
+    s.noteRecorded(300_000); // sibling loops' rows are in the record
+    expect(s.remainingUsd()).toBe(0.6);
+    expect(s.charge(0.5).ok).toBe(false); // charge uses the same figure
+    expect(s.charge(0.6).ok).toBe(true);
+    expect(s.remainingUsd()).toBe(0);
+  });
+  it("own charges larger than the record (a correction row lowered it) still count: never larger than before", () => {
+    const s = createPaidSpend({ limitMicros: 1_000_000, seedMicros: 0, loopLlmMicros: () => 0, onCharge: () => {} });
+    s.charge(0.5);
+    s.noteRecorded(100_000);
+    expect(s.remainingUsd()).toBe(0.5);
+  });
+});
+
+describe("r3 M5 loadSpendBudget reads the completed steps tenant-scoped; a failed read leaves no limit", () => {
+  const run = { budgetUsd: 1, jobBudget: null, costUsd: 0 };
+  it("(a) the step query carries the run id and the tenant condition", async () => {
+    const findMany = vi.fn().mockResolvedValue([{ costUsd: "0.300000" }]);
+    const db = { runStep: { findMany }, activityLog: { findMany: vi.fn().mockResolvedValue([]) } };
+    const b = await loadSpendBudget(db as never, { tenantId: "tenant-a", runId: "run-9", run, priorCostUsd: 0.2 });
+    expect(findMany.mock.calls[0][0].where).toMatchObject({ runId: "run-9", status: "COMPLETED", run: { pipeline: { company: { tenantId: "tenant-a" } } } });
+    expect(b).toEqual({ limitMicros: 1_000_000, seedMicros: 500_000 });
+  });
+  it("(c) a failing step read → limit unknown (every paid call refuses); an unreadable step cost too", async () => {
+    const db = { runStep: { findMany: vi.fn().mockRejectedValue(new Error("db")) }, activityLog: { findMany: vi.fn() } };
+    expect((await loadSpendBudget(db as never, { tenantId: "t", runId: "r", run, priorCostUsd: 0 })).limitMicros).toBeNull();
+    const bad = { runStep: { findMany: vi.fn().mockResolvedValue([{ costUsd: "junk" }]) }, activityLog: { findMany: vi.fn() } };
+    expect((await loadSpendBudget(bad as never, { tenantId: "t", runId: "r", run, priorCostUsd: 0 })).limitMicros).toBeNull();
   });
 });
 
