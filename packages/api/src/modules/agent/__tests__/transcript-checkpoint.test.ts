@@ -611,7 +611,8 @@ describe("executor — COMPLETED hygiene and HandoffInterrupt handling", () => {
     const res = await executeStep("run-1", STEP_DEF, 0, {});
 
     expect(res.status).toBe("INTERRUPTED");
-    expect(res.costUsd).toBe(0);
+    // BRA-335 PR-1: the paid turn that ran before the cut is reported (this used to pin the bug: 0 although a turn had been paid)
+    expect(res.costUsd).toBeGreaterThan(0);
     expect(res.toolCallIds).toEqual([]);
 
     // Last write: PENDING reset — error/timestamps cleared, and crucially
