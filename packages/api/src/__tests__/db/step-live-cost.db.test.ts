@@ -151,6 +151,9 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     const { logger } = await import("../../lib/logger");
     const warn = vi.spyOn(logger, "warn");
     floorBehaviour = (n) => (n === 2 ? Promise.reject(new Error("boom-secret-sql-text")) : undefined);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => { unhandled.push(e); };
+    process.on("unhandledRejection", onUnhandled);
     const runId = await newRun();
     let afterThird = 0;
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
@@ -166,6 +169,9 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     const lines = warn.mock.calls.filter((c) => /floor write failed/.test(String(c[1] ?? "")));
     expect(lines.length).toBeGreaterThanOrEqual(1);
     expect(JSON.stringify(lines)).not.toContain("boom-secret-sql-text");
+    await sleep(50);
+    process.off("unhandledRejection", onUnhandled);
+    expect(unhandled).toEqual([]); // a failed write is swallowed, never left as an unhandled rejection
     warn.mockRestore();
   });
 
