@@ -2384,7 +2384,7 @@ test("BRA-355 B5: the runner filter covers the new names: bad value, missing, du
 // ======================= BRA-355 header =======================
 test("BRA-355/349 header states the contracts of the new lines and the new mode", () => {
   const header = workflow.split("\non:")[0];
-  for (const t of ["reverify_sum_min_", "reverify_ticks_nonzero_processed", "reverify_ticks_with_write_keys", "LOWER bound", "backup_container_health", "predeploy-preflight", "BRA-349", "predeploy_probe_dump_rc", "predeploy_probe_gz_size", "predeploy_probe_pg_oom_delta", "predeploy_backup_loop_busy", "predeploy_preflight_complete", "full read"]) assert.ok(header.includes(t), `header mentions ${t}`);
+  for (const t of ["reverify_sum_min_", "reverify_ticks_nonzero_processed", "reverify_ticks_with_write_keys", "LOWER bound", "backup_container_health", "predeploy-preflight", "BRA-349", "predeploy_probe_dump_rc", "predeploy_probe_gz_size", "predeploy_probe_pg_oom_delta", "predeploy_backup_loop_busy", "predeploy_preflight_complete", "predeploy_docker_dashdash", "full read"]) assert.ok(header.includes(t), `header mentions ${t}`);
   assert.doesNotMatch(header, /docker compose/);
 });
 
@@ -2414,14 +2414,14 @@ function pfFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const PF_LABELS = ["predeploy_probe_dump_rc", "predeploy_probe_gzip_rc", "predeploy_probe_gz_size", "predeploy_probe_seconds", "predeploy_probe_pg_oom_delta", "predeploy_dir_state", "predeploy_fs_free", "predeploy_fs_enough", "predeploy_tools", "predeploy_backup_loop_busy"];
+const PF_LABELS = ["predeploy_probe_dump_rc", "predeploy_probe_gzip_rc", "predeploy_probe_gz_size", "predeploy_probe_seconds", "predeploy_probe_pg_oom_delta", "predeploy_dir_state", "predeploy_fs_free", "predeploy_fs_enough", "predeploy_tools", "predeploy_docker_dashdash", "predeploy_backup_loop_busy"];
 const PF_DUMP = randomBytes(2_000_000);
 const walkTree = (d) => {
   const r = spawnSync("find", [d, "-print"], { encoding: "utf8" });
   return r.stdout.split("\n").filter(Boolean).sort().join("\n");
 };
 // The remote script against fake sudo/timeout/docker/date/stat/df, a private /opt/braavolabs and a private cgroup tree.
-function pfRun({ names = ["aicos-postgres", "aicos-backup"], top = "COMMAND\nsh\nsleep\n", topRc = 0, dump = PF_DUMP, dumpRc = 0, dir = "dir", stat = "root 700", freeKiB = 50_000_000, stubs = ["sha256sum", "flock", "install"], oomBefore = 0, oomBump = 0, cgroup = true, elapsed = 5, script = pfRemote() } = {}) {
+function pfRun({ names = ["aicos-postgres", "aicos-backup", "aicos-api"], imageId = `sha256:${"c".repeat(64)}`, imageRc = 0, top = "COMMAND\nsh\nsleep\n", topRc = 0, dump = PF_DUMP, dumpRc = 0, dir = "dir", stat = "root 700", freeKiB = 50_000_000, stubs = ["sha256sum", "flock", "install"], oomBefore = 0, oomBump = 0, cgroup = true, elapsed = 5, script = pfRemote() } = {}) {
   const d = mkdtempSync(join(tmpdir(), "pf-remote-"));
   try {
     const root = join(d, "root");
@@ -2453,7 +2453,8 @@ function pfRun({ names = ["aicos-postgres", "aicos-backup"], top = "COMMAND\nsh\
     sh("docker", `echo "$*" >> "${d}/docker.log"
 case "$1" in
   ps) cat "${d}/names" ;;
-  inspect) case "$*" in *'{{.Id}}'*) case "$4" in aicos-postgres) echo ${pgId} ;; *) echo ${"b".repeat(64)} ;; esac ;; *) echo "unexpected inspect" >> "${d}/bad.log"; exit 1 ;; esac ;;
+  inspect) case "$*" in *'{{.Id}}'*) case "$4" in aicos-postgres) echo ${pgId} ;; *) echo ${"b".repeat(64)} ;; esac ;; *'{{.Image}}'*) printf '%s\\n' "${imageId}" ;; *) echo "unexpected inspect" >> "${d}/bad.log"; exit 1 ;; esac ;;
+  image) exit ${imageRc} ;;
   top) cat "${d}/top"; exit ${topRc} ;;
   compose) ${oomBump ? `printf 'low 0\\nhigh 0\\nmax 0\\noom 0\\noom_kill ${oomBefore + oomBump}\\n' > "${cg}/system.slice/docker-${pgId}.scope/memory.events"` : ":"}; cat "${d}/dump"; exit ${dumpRc} ;;
   *) echo "unexpected docker call" >> "${d}/bad.log"; exit 1 ;;
@@ -2494,8 +2495,8 @@ test("BRA-349 A1: the backup command is the deploy script's, run only after the 
   const code = pfRemote().split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
   const calls = [...code.matchAll(/docker [^\n)|]*/g)].map((x) => x[0].trim());
   assert.ok(calls.length >= 4, calls.join(" ; "));
-  for (const c of calls) assert.match(c, /^docker (ps --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$\w+"|top "\$bk" -eo comm|compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null)( 2>\/dev\/null)?$/, c);
-  assert.doesNotMatch(code, /docker (exec|stats|events|logs|restart|stop|start|kill|rm|run|pull|prune|cp|update|image)|\b(rm|mv|cp|tee|dd|touch|mkdir|mktemp|kill|reboot|ssh|curl|wget|nc|psql|redis-cli|chmod|chown)\b|printenv|set -x/);
+  for (const c of calls) assert.match(c, /^docker (ps --format '\{\{\.Names\}\}'|inspect -f '\{\{\.(Id|Image)\}\}' "\$\w+"|image inspect -- "\$\w+"( >\/dev\/null 2>&1)?|top "\$bk" -eo comm|compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null)( 2>\/dev\/null)?$/, c);
+  assert.doesNotMatch(code, /docker (exec|stats|events|logs|restart|stop|start|kill|rm|run|pull|prune|cp|update|image(?! inspect -- ))|\b(rm|mv|cp|tee|dd|touch|mkdir|mktemp|kill|reboot|ssh|curl|wget|nc|psql|redis-cli|chmod|chown)\b|printenv|set -x/);
   assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll("2>&1", "").replaceAll("</dev/null", "").replaceAll(">/dev/null", "").replaceAll(">&2", ""), />/);
   for (const m of code.matchAll(/sudo -n (\S+)/g)) assert.equal(m[1], "docker");
   assert.match(code, /timeout -k 10 660 sudo -n docker compose/);
@@ -2509,7 +2510,7 @@ test("BRA-349 A2: healthy run: ten fixed lines, exact command, nothing written, 
   const lines = r.remote.out.split("\n").filter(Boolean);
   assert.deepEqual(lines, [
     "predeploy_probe_dump_rc=0", "predeploy_probe_gzip_rc=0", "predeploy_probe_gz_size=1-50m", "predeploy_probe_seconds=0-30", "predeploy_probe_pg_oom_delta=0",
-    "predeploy_dir_state=dir_root_0700", "predeploy_fs_free=20g+", "predeploy_fs_enough=yes", "predeploy_tools=ok", "predeploy_backup_loop_busy=no",
+    "predeploy_dir_state=dir_root_0700", "predeploy_fs_free=20g+", "predeploy_fs_enough=yes", "predeploy_tools=ok", "predeploy_docker_dashdash=ok", "predeploy_backup_loop_busy=no",
   ]);
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(r.out.split("\n").filter(Boolean), [...lines, "predeploy_preflight_complete=yes"]);
@@ -2677,6 +2678,41 @@ test("BRA-349 A12: filter rules: a missing label, a duplicated label, a foreign 
   redOut2(pfFilter(""));
   const ok = pfFilter(`${good}reverify_x=1\nusers_total=5\n`);
   assert.equal(ok.status, 0, ok.out);
+});
+
+test("BRA-349 A13: predeploy_docker_dashdash: ok when `docker image inspect -- <running api image id>` succeeds, fail when it does not, unknown without a container or id; the id is never printed", () => {
+  const id = `sha256:${"c".repeat(64)}`;
+  const ok = pfFull({});
+  assert.equal(pfVal(ok.remote.out, "predeploy_docker_dashdash"), "ok");
+  assert.match(ok.remote.calls, new RegExp(`^image inspect -- ${id}$`, "m"));
+  assert.equal(ok.remote.bad, false);
+  assert.equal(ok.status, 0, ok.out);
+  assert.match(ok.out, /^predeploy_docker_dashdash=ok$/m);
+  // docker refusing the `--` form (or the image) is a finding: printed, the readout itself stays complete
+  const fail = pfFull({ imageRc: 1 });
+  assert.equal(pfVal(fail.remote.out, "predeploy_docker_dashdash"), "fail");
+  assert.equal(fail.status, 0, fail.out);
+  assert.match(fail.out, /^predeploy_docker_dashdash=fail$/m);
+  assert.match(fail.out, /^predeploy_preflight_complete=yes$/m);
+  // no (single) api container, or no usable image id: unknown, not complete, red; docker image inspect is not even called without an id
+  for (const opts of [{ names: ["aicos-postgres", "aicos-backup"] }, { names: ["aicos-postgres", "aicos-backup", "aicos-api", "aicos-api-2"] }, { imageId: "" }, { imageId: "not an id; rm" }, { imageId: "sha256:zz" }]) {
+    const r = pfFull(opts);
+    assert.equal(pfVal(r.remote.out, "predeploy_docker_dashdash"), "unknown", JSON.stringify(opts));
+    assert.ok(!r.remote.calls.includes("image inspect"), JSON.stringify(opts));
+    assert.notEqual(r.status, 0, r.out);
+    assert.match(r.out, /^predeploy_preflight_complete=no$/m);
+  }
+  // neither the id nor the image name reaches any output
+  for (const r of [ok, fail]) assert.ok(!r.out.includes("cccc") && !r.remote.out.includes("cccc") && !r.remote.stderr.includes("cccc"));
+  // the filter accepts only its three words (and skipped, when the nightly backup runs)
+  const good = pfRun({}).out;
+  for (const bad of ["yes", "OK", "ok; echo hi", "sha256:cccc"]) {
+    const f = pfFilter(good.split("\n").map((l) => (l.startsWith("predeploy_docker_dashdash=") ? `predeploy_docker_dashdash=${bad}` : l)).join("\n"));
+    redOut2(f);
+    assert.match(f.out, /^predeploy_docker_dashdash=REJECTED$/m, bad);
+    assert.doesNotMatch(f.out, /echo hi|cccc/);
+  }
+  assert.equal(pfVal(pfRun({ top: "COMMAND\npg_dump\n" }).out, "predeploy_docker_dashdash"), "skipped");
 });
 
 // ======================= BRA-349/355 (C): backup_container_health in backup-health =======================
