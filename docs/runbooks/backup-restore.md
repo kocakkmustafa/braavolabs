@@ -158,15 +158,32 @@ default privileges expect.
    only: on the same server as a live `aicos_prod` do not run it as written; use the
    `docker exec` form of the pre-migration option in step 1 with the other name from step 2:
    `gunzip -c <file> | psql -X -v ON_ERROR_STOP=1 -1 aicos_prod`
-4. `ANALYZE` the new database.
+4. `ANALYZE` the new database. Target: the restored database of step 3 on the server
+   where you restored it, connected as the owner role `aicos` (the new server's
+   `aicos_prod`, or on the same server as a live database the other name from step 2;
+   never the live database).
 5. Re-issue the runtime role's grants and default privileges. Run as the owner role
    `aicos` (the same role that ran step 3; the script refuses to run when a public
    table belongs to someone else, and it must never run as the runtime role):
-   Target of both commands in this step: the restored database of step 3, on the server
-   where you restored it, as the owner role `aicos`. `<database>` is that restored
-   (test) database: the NEW server's `aicos_prod`, or on the same server as a live
-   database the other name from step 2. `<database>` can never be the live database's
-   name (`aicos_prod`) on the same server as the live one.
+   Target of both commands in this step, written here because the commands carry no
+   `-h` or `-U`: the server is `<new-server>` (the server where you restored in step 3),
+   the user is the owner role `aicos`, the database is `<database>`, the restored (test)
+   database: the NEW server's `aicos_prod`, or on the same server as a live database the
+   other name from step 2. `psql` connects where your shell's `PGHOST`, `PGUSER` and
+   `PGDATABASE` (or the default socket) point, so check them first. `<database>` can
+   never be the live database's name (`aicos_prod`) on the same server as the live one.
+   The path `packages/db/scripts/...` is a path in a checkout of this repository on the
+   machine running `psql`, not a path inside a container.
+
+   **WARNING, same server as the live database:** the setup script sets role attributes
+   on the cluster-wide role `aicos_app` (`ALTER ROLE aicos_app NOSUPERUSER NOBYPASSRLS
+   NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT`, plus `ALTER ROLE ... LOGIN` is never
+   run by it), and roles belong to the whole server, so running this step there also
+   changes the role the live application may be using. The attributes are the values
+   the role should already have, so no effect is expected, but that was not verified.
+   On the same server as a live database do not run this step without a separate
+   approval of the Orchestration session (the production restore drill leaves it out for
+   the same reason, section 6); a restore on a NEW server is not affected.
    `psql -X -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql <database>`
    (BRA-174; idempotent, carries no secret). It creates `aicos_app` as `NOLOGIN` if the
    server does not have it (roles are not in the dump), then `CONNECT`, `USAGE` on the
