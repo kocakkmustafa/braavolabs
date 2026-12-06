@@ -78,8 +78,8 @@ function settingsHarness() {
   const module = { exports: {} as any };
   const requireLocal = (name: string): any => {
     if (name === "react") return hooks;
-    if (name.endsWith("/localized-error") || name.endsWith("/i18n/locales") || name.endsWith("/settingsTab")) {
-      const relative = name.endsWith("/localized-error") ? "lib/localized-error.ts" : name.endsWith("/settingsTab") ? "lib/settingsTab.ts" : "i18n/locales.ts";
+    if (name.endsWith("/localized-error") || name.endsWith("/i18n/locales") || name.endsWith("/settingsTab") || name.endsWith("/billing-portal")) {
+      const relative = name.endsWith("/billing-portal") ? "lib/billing-portal.ts" : name.endsWith("/localized-error") ? "lib/localized-error.ts" : name.endsWith("/settingsTab") ? "lib/settingsTab.ts" : "i18n/locales.ts";
       const localModule = { exports: {} as any };
       const compiled = ts.transpileModule(readFileSync(resolve(process.cwd(), relative), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
       runInNewContext("(function(require,module,exports){" + compiled + "\n})", { Intl, Date, Error, URLSearchParams })(requireLocal, localModule, localModule.exports);
@@ -225,5 +225,65 @@ it("a retired integration action never follows up against the old company using 
   pending.resolve({ success: true }); await action;
   expect(h.writes).toEqual([]);
   expect(h.calls.filter((call: any[]) => call[0] === "listIntegrations")).toHaveLength(callsBefore);
+  h.unmount();
+});
+
+// ─── BRA-326: Settings "Manage Billing" button ───
+const PORTAL_OK = "https://billing.stripe.com/p/session/test_abc123";
+async function pressManageBilling(h: any, portal: Promise<any>) {
+  h.pending.billingSubscription = Promise.resolve({ stripeCustomerId: "cus_synthetic" });
+  h.pending.billingPortal = portal;
+  await h.mount(); await h.nav("navBilling");
+  const action = h.button("app.settings.manageBilling").props.onClick();
+  await action; h.render();
+}
+const hrefs = (h: any) => h.feedback.filter((f: any[]) => f[0] === "href");
+it.each([[{}], [{ url: "" }], [undefined], [{ url: "undefined" }], [{ url: "/settings/undefined" }], [{ url: "http://insecure.example/x" }], [{ url: "javascript:alert(1)" }]])(
+  "BRA-326 settings: portal response %j does not navigate and shows the portal-unavailable error", async (response) => {
+    const h = settingsHarness(); await pressManageBilling(h, Promise.resolve(response));
+    expect(hrefs(h)).toEqual([]);
+    expect(h.text()).toContain("app.billing.portalUnavailable");
+    h.unmount();
+  });
+it("BRA-326 settings: a valid https address navigates exactly once and shows no error", async () => {
+  const h = settingsHarness(); await pressManageBilling(h, Promise.resolve({ url: PORTAL_OK }));
+  expect(hrefs(h)).toEqual([["href", PORTAL_OK]]);
+  expect(h.text()).not.toContain("app.billing.portalUnavailable");
+  h.unmount();
+});
+it("BRA-326 settings: a thrown request shows an error and does not navigate", async () => {
+  const h = settingsHarness(); const rejected = Promise.reject(new Error("synthetic")); rejected.catch(() => {});
+  await pressManageBilling(h, rejected);
+  expect(hrefs(h)).toEqual([]);
+  expect(h.text()).toContain("app.billing.portalUnavailable");
+  h.unmount();
+});
+it("BRA-326 settings: a timed-out request shows an error and does not navigate", async () => {
+  const h = settingsHarness(); const rejected = Promise.reject(Object.assign(new Error("t"), { name: "TimeoutError" })); rejected.catch(() => {});
+  await pressManageBilling(h, rejected);
+  expect(hrefs(h)).toEqual([]);
+  expect(h.text()).toContain("surface.error.timeout");
+  h.unmount();
+});
+it("BRA-326 settings: a second press while the request is in flight sends no second request, and the button works again after an error", async () => {
+  const h = settingsHarness(), pending = deferred();
+  h.pending.billingSubscription = Promise.resolve({ stripeCustomerId: "cus_synthetic" });
+  h.pending.billingPortal = pending.promise;
+  await h.mount(); await h.nav("navBilling");
+  const first = h.button("app.settings.manageBilling").props.onClick(); h.render();
+  expect(h.button("app.settings.manageBilling").props.disabled).toBe(true);
+  const second = h.button("app.settings.manageBilling").props.onClick();
+  pending.resolve({}); await first; await second; h.render();
+  expect(h.calls.filter((c: any[]) => c[0] === "billingPortal")).toHaveLength(1);
+  expect(h.button("app.settings.manageBilling").props.disabled).toBeFalsy();
+  h.pending.billingPortal = Promise.resolve({ url: PORTAL_OK });
+  await h.button("app.settings.manageBilling").props.onClick();
+  expect(hrefs(h)).toEqual([["href", PORTAL_OK]]);
+  h.unmount();
+});
+it("BRA-326 settings: the error is announced to assistive technology (role=alert)", async () => {
+  const h = settingsHarness(); await pressManageBilling(h, Promise.resolve({}));
+  const alert = h.find((n: any) => n.props?.role === "alert");
+  expect(JSON.stringify(alert.props.children)).toContain("app.billing.portalUnavailable");
   h.unmount();
 });
