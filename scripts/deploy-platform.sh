@@ -121,14 +121,23 @@ verify_pulled_ref() {
 # are left alone; a mutable tag that exists locally is not re-pulled, so a deploy
 # never silently changes a running side service. Needs the override written first.
 # Time limits (seconds, variables so tests can shorten them): image list 60, each
-# pull 300, whole step 900. A limit hit, or no usable `timeout`, returns 1 (the caller
+# pull 300, each inspection 30 (all capped by the remaining budget), whole step 900,
+# checked before every return: an inspection that ends after the budget is a stop. A limit hit, or no usable `timeout`, returns 1 (the caller
 # exits 67 before any migration or cutover); a limit is never read as success. After
 # a timed-out pull the image is still inspected and must be present.
+prepull_inspect() {
+  # 0 present · 1 absent, failed or timed out (never read as present) · 2 no budget left (inspect not called)
+  local image="$1" deadline="$2" inspect_limit="$3" remaining limit
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 2
+  limit="$inspect_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+  timeout -k 10 "$limit" docker image inspect -- "$image" >/dev/null 2>&1 || return 1
+}
+
 prepull_missing_images() {
-  local images image list_limit pull_limit total_limit deadline remaining limit rc=0
+  local images image list_limit pull_limit total_limit inspect_limit deadline remaining limit rc=0 irc
   list_limit="${PREPULL_LIST_TIMEOUT:-60}"; pull_limit="${PREPULL_PULL_TIMEOUT:-300}"
-  total_limit="${PREPULL_TOTAL_TIMEOUT:-900}"
-  for limit in "$list_limit" "$pull_limit" "$total_limit"; do
+  total_limit="${PREPULL_TOTAL_TIMEOUT:-900}"; inspect_limit="${PREPULL_INSPECT_TIMEOUT:-30}"
+  for limit in "$list_limit" "$pull_limit" "$total_limit" "$inspect_limit"; do
     case "$limit" in ""|*[!0-9]*|0) return 1 ;; esac
   done
   command -v timeout >/dev/null 2>&1 || return 1
@@ -138,17 +147,22 @@ prepull_missing_images() {
   images="$(timeout -k 10 "$limit" docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
     -f "$compose_file" -f "$override_file" --profile backup config --images)" || return 1
   test -n "$(printf '%s\n' "$images" | sed '/^[[:space:]]*$/d')" || return 1
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
   while IFS= read -r image; do
     test -n "$image" || continue
-    if docker image inspect -- "$image" >/dev/null 2>&1; then
-      continue
-    fi
+    irc=0; prepull_inspect "$image" "$deadline" "$inspect_limit" || irc=$?
+    case "$irc" in
+      0) remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1; continue ;;
+      1) ;;
+      *) return 1 ;;
+    esac
     remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
     limit="$pull_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
     rc=0
     timeout -k 10 "$limit" docker pull -- "$image" >/dev/null || rc=$?
     case "$rc" in 0|124|137) ;; *) return 1 ;; esac
-    docker image inspect -- "$image" >/dev/null 2>&1 || return 1
+    prepull_inspect "$image" "$deadline" "$inspect_limit" || return 1
+    remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
   done <<EOF
 $images
 EOF
