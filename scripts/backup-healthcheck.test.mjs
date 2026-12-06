@@ -2,9 +2,9 @@
 // The real healthcheck command from ENV/compose.prod.yaml runs against a temp directory; no Docker, no database.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, utimesSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
@@ -21,6 +21,7 @@ function check(files) {
   const now = Date.now() / 1000;
   for (const [name, ageHours] of Object.entries(files)) {
     const path = join(dir, name);
+    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, 'x');
     utimesSync(path, now - ageHours * 3600, now - ageHours * 3600);
   }
@@ -53,4 +54,21 @@ test('unhealthy: no backup yet', () => {
 
 test('unhealthy: a fresh in-flight .part file or an unrelated file is not a finished dump', () => {
   assert.equal(check({ 'aicos_prod_20260908-030000.sql.gz.part.1234': 0.1, 'notes.txt': 0.1 }), 1);
+});
+
+test('unhealthy: a fresh finished-looking dump in a subdirectory does not count (maxdepth 1)', () => {
+  assert.equal(check({ 'old/aicos_prod_20260908-030000.sql.gz': 0.1 }), 1);
+  assert.equal(check({ 'old/aicos_prod_a.sql.gz': 0.1, 'aicos_prod_b.sql.gz': 30 }), 1);
+});
+
+// BRA-192 r2: the probe test itself must run in the "Release contract regressions" CI step.
+// If the file is dropped from that step the contract goes red (ci-test-coverage only requires
+// that SOME node --test step names it).
+test('ci.yml runs this file in the "Release contract regressions" step', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').split('\n');
+  const at = ci.findIndex((line) => /^\s*- name: Release contract regressions\s*$/.test(line));
+  assert.ok(at >= 0, 'the "Release contract regressions" step exists');
+  const run = ci.slice(at + 1).find((line) => /^\s*(- name:|run:)/.test(line));
+  assert.match(run ?? '', /^\s*run: node --test /, 'the next key of the step is its node --test run line');
+  assert.ok(run.trim().split(/\s+/).includes('scripts/backup-healthcheck.test.mjs'), 'scripts/backup-healthcheck.test.mjs is passed to that step');
 });
