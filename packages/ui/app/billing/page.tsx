@@ -17,6 +17,7 @@ import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable,
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
+import { openBillingPortal } from "../../lib/billing-portal";
 import {
   PLAN_LIMITS as SHARED_PLAN_LIMITS,
   PLAN_PRICING,
@@ -72,6 +73,7 @@ export default function BillingPage() {
   const [upgradeLoading, setUpgradeLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [portalLoading, setPortalLoading] = useState(false);
 
   useEffect(() => {
     if (!hydrated || !token) return;
@@ -122,14 +124,17 @@ export default function BillingPage() {
     setUpgradeLoading(false);
   }
 
+  // BRA-326: go to the portal only for an absolute https address; otherwise stay here and say so.
   async function handlePortal() {
+    if (portalLoading) return;
+    setPortalLoading(true);
     setErrorMsg(null);
-    try {
-      const { url } = await api.billingPortal(token!);
-      window.location.href = url;
-    } catch (err) {
-      setErrorMsg(describeFailure(err));
-    }
+    await openBillingPortal({
+      request: () => api.billingPortal(token!),
+      navigate: (url) => { window.location.href = url; },
+      fail: (err) => setErrorMsg(describeFailure(err, t("app.billing.portalUnavailable"))),
+    });
+    setPortalLoading(false);
   }
 
   return (
@@ -146,7 +151,7 @@ export default function BillingPage() {
 
       {/* Error banner */}
       {errorMsg && (
-        <div className="flex items-center gap-3 px-4 py-3 rounded-xl mb-4 text-sm border border-error/20 bg-error/10 text-error">
+        <div role="alert" className="flex items-center gap-3 px-4 py-3 rounded-xl mb-4 text-sm border border-error/20 bg-error/10 text-error">
           <span className="material-symbols-outlined text-base">error</span>
           <span className="flex-1">{errorMsg}</span>
           <button onClick={() => setErrorMsg(null)} className="bv-btn bv-btn-sm bv-btn-ghost">
@@ -204,7 +209,7 @@ export default function BillingPage() {
                   <span className="material-symbols-outlined text-sm text-on-surface-variant">credit_card</span>
                 </div>
                 <span className="bv-body text-on-surface flex-1">{uiText("mc55a17a9d9c0")}</span>
-                <button onClick={handlePortal} className="bv-btn bv-btn-sm bv-btn-primary">{uiText("mcceb0b8f209d")}<span className="material-symbols-outlined text-sm">arrow_forward</span>
+                <button onClick={handlePortal} disabled={portalLoading} className="bv-btn bv-btn-sm bv-btn-primary">{uiText("mcceb0b8f209d")}<span className="material-symbols-outlined text-sm">arrow_forward</span>
                 </button>
               </div>
               )}

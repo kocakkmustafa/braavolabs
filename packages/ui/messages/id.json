@@ -662,6 +662,7 @@
       "ended": "Telah berakhir pada",
       "viaSource": "· melalui {source}",
       "planUnavailable": "Paket Anda tidak dapat ditampilkan saat ini.",
+      "portalUnavailable": "Portal penagihan sedang tidak tersedia. Silakan coba lagi nanti.",
       "manageBilling": "Kelola penagihan",
       "meterRuns": "Eksekusi bulan ini",
       "meterToolCalls": "Panggilan alat",

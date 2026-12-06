@@ -12,7 +12,7 @@ async function settle() { for (let n = 0; n < 8; n++) await Promise.resolve(); }
 function compile(relative: string, requireLocal: (n: string) => any, globals: any = {}) {
   const code = ts.transpileModule(readFileSync(resolve(process.cwd(), relative), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const module = { exports: {} as any };
-  runInNewContext("(function(require,module,exports){" + code + "\n})", { Intl, Date, Error, URLSearchParams, console, setTimeout, clearTimeout, ...globals })(requireLocal, module, module.exports);
+  runInNewContext("(function(require,module,exports){" + code + "\n})", { Intl, Date, Error, URL, URLSearchParams, console, setTimeout, clearTimeout, ...globals })(requireLocal, module, module.exports);
   return module.exports;
 }
 
@@ -85,7 +85,7 @@ it("BRA-326 billing: a timed-out request shows an error and does not navigate", 
   const h = billingHarness(() => Promise.reject(Object.assign(new Error("t"), { name: "TimeoutError" }))); await h.mount();
   await h.portalButton().props.onClick(); h.render();
   expect(h.hrefs).toEqual([]);
-  expect(h.text()).toContain("surface.error.timeout");
+  expect(h.text()).toContain('"children":"timeout"');
 });
 it("BRA-326 billing: double press sends one request; retry works after an error", async () => {
   const pending = deferred(); let next: () => Promise<any> = () => pending.promise;

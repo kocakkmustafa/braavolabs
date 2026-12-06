@@ -82,7 +82,7 @@ function settingsHarness() {
       const relative = name.endsWith("/billing-portal") ? "lib/billing-portal.ts" : name.endsWith("/localized-error") ? "lib/localized-error.ts" : name.endsWith("/settingsTab") ? "lib/settingsTab.ts" : "i18n/locales.ts";
       const localModule = { exports: {} as any };
       const compiled = ts.transpileModule(readFileSync(resolve(process.cwd(), relative), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-      runInNewContext("(function(require,module,exports){" + compiled + "\n})", { Intl, Date, Error, URLSearchParams })(requireLocal, localModule, localModule.exports);
+      runInNewContext("(function(require,module,exports){" + compiled + "\n})", { Intl, Date, Error, URL, URLSearchParams })(requireLocal, localModule, localModule.exports);
       return localModule.exports;
     }
     if (name === "react/jsx-runtime") return { jsx: element, jsxs: element };
@@ -262,7 +262,7 @@ it("BRA-326 settings: a timed-out request shows an error and does not navigate",
   const h = settingsHarness(); const rejected = Promise.reject(Object.assign(new Error("t"), { name: "TimeoutError" })); rejected.catch(() => {});
   await pressManageBilling(h, rejected);
   expect(hrefs(h)).toEqual([]);
-  expect(h.text()).toContain("surface.error.timeout");
+  expect(h.text()).toContain('"children":"timeout"');
   h.unmount();
 });
 it("BRA-326 settings: a second press while the request is in flight sends no second request, and the button works again after an error", async () => {

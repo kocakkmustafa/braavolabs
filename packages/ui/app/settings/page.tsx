@@ -16,6 +16,7 @@ import { api, apiFetch } from "../../lib/api";
 import { useAppStore, captureAuthSession, isAuthSessionCurrent } from "../../lib/store";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { settingsTabFromSearch } from "../../lib/settingsTab";
+import { openBillingPortal } from "../../lib/billing-portal";
 import { useToast } from "../../components/Toast";
 
 interface BillingUsage {
@@ -194,6 +195,7 @@ function SettingsContent() {
   const [redeemCode, setRedeemCode] = useState("");
   const [redeemResult, setRedeemResult] = useState<string | null>(null);
   const [billingError, setBillingError] = useState<string | null>(null);
+  const [portalLoading, setPortalLoading] = useState(false);
   const [saved, setSaved] = useState(false);
   const [notifs, setNotifs] = useState({
     runCompleted: true, spendApproval: true, pipelineErrors: true,
@@ -376,10 +378,18 @@ function SettingsContent() {
     if (current()) setUpgradeLoading(false);
   }
 
+  // BRA-326: go to the portal only for an absolute https address; otherwise stay here and say so.
   async function handleManageBilling() {
+    if (portalLoading) return;
+    setPortalLoading(true);
     setBillingError(null);
-    try { const { url } = await api.billingPortal(token!); if (current()) window.location.href = url; }
-    catch (err) { if (current()) setBillingError(describeFailure(err)); }
+    await openBillingPortal({
+      request: () => api.billingPortal(token!),
+      navigate: (url) => { window.location.href = url; },
+      fail: (err) => setBillingError(describeFailure(err, t("app.billing.portalUnavailable"))),
+      active: current,
+    });
+    if (current()) setPortalLoading(false);
   }
 
   async function handleSaveProfile() {
@@ -682,7 +692,7 @@ function SettingsContent() {
             {active === "billing" && (
               <ForgeSection title={t("app.settings.billingTitle")} subtitle={t("app.settings.billingSubtitle")} icon="credit_card">
                 {billingError && (
-                  <div className="mb-4 px-4 py-3 rounded-xl bg-error-container/20 border border-error/25 text-error text-sm">
+                  <div role="alert" className="mb-4 px-4 py-3 rounded-xl bg-error-container/20 border border-error/25 text-error text-sm">
                     {billingError}
                   </div>
                 )}
@@ -702,6 +712,7 @@ function SettingsContent() {
                   {subscription?.stripeCustomerId && (
                     <button
                       onClick={handleManageBilling}
+                      disabled={portalLoading}
                       className="text-xs font-semibold text-primary hover:opacity-80 transition-opacity"
                     >
                       {t("app.settings.manageBilling")}

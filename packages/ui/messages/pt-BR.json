@@ -662,6 +662,7 @@
       "ended": "Encerrada em",
       "viaSource": "· via {source}",
       "planUnavailable": "Não é possível mostrar seu plano agora.",
+      "portalUnavailable": "O portal de cobrança está indisponível no momento. Tente novamente mais tarde.",
       "manageBilling": "Gerenciar cobrança",
       "meterRuns": "Execuções neste mês",
       "meterToolCalls": "Chamadas de ferramentas",
