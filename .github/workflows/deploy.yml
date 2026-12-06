@@ -8,16 +8,10 @@ on:
     # remain deploy-capable; workflow_dispatch below is also unchanged.
     paths-ignore:
       - ".github/workflows/**"
+  # BRA-123: manual dispatch deploys PRODUCTION only. There is no environment
+  # input: deploy-platform.sh always targets /opt/braavolabs on the production
+  # host, so a "staging" choice could never be isolated from production.
   workflow_dispatch:
-    inputs:
-      environment:
-        description: Deployment environment
-        required: true
-        default: production
-        type: choice
-        options:
-          - production
-          - staging
 
 concurrency:
   group: deploy-${{ github.ref }}
@@ -147,11 +141,11 @@ jobs:
           retention-days: 1
 
   deploy:
-    name: Deploy to ${{ github.event.inputs.environment || 'production' }}
+    name: Deploy to production
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: build-images
-    environment: ${{ github.event.inputs.environment || 'production' }}
+    environment: production
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read

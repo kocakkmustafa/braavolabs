@@ -17,10 +17,14 @@ assert that CI, DNS/TLS work, migrations, or deployment have completed.
   not authorize a `main` merge, release tag, manual deploy, or DB migration.
 - [`deploy.yml`](../.github/workflows/deploy.yml) can deploy on `main` pushes,
   `v*` tag pushes, and manual dispatch. Workflow-only branch changes are excluded;
-  that path filter does not protect tag pushes. Dispatch defaults to production.
-- Do not assume the `staging` choice is isolated: the script targets
-  `/opt/braavolabs`. Prove separate environment credentials and host identity
-  before treating a staging run as non-production.
+  that path filter does not protect tag pushes. Dispatch deploys production
+  only: BRA-123 removed the `staging` environment choice because the script
+  always targets `/opt/braavolabs`, so it could never be isolated.
+- Before the database migration the deploy takes a mandatory `pg_dump`
+  snapshot (whole MiB and checksum in the log); if it cannot be taken or verified
+  the deploy stops with exit 73 and the migration does not run. A resume of an
+  already cut-over release takes no snapshot and is never failed or rolled back
+  because of one.
 - Check remaining Actions/storage allowance first. Stay free-first; no paid
   runner, host upgrade, new service, package visibility change, or account/secret
   change is implied by permission to prepare a release.

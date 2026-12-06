@@ -12,7 +12,7 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
 |---|---|
 | A dump loop in its own container: `pg_dump --no-owner --no-acl \| gzip`, then `gzip -t`, written as a `.part` file and renamed. Plain SQL, one database. | `ENV/compose.prod.yaml` `postgres-backup` |
 | One dump when the container starts, then one per loop of dump time plus 86400 s. A restart of the container resets the clock. | same, `sleep 86400` |
-| The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. So a deploy normally takes no dump, neither before nor after its migration. Exception: a release that changes the backup service's definition or environment recreates it, and its first dump then comes after that release's migration. The script's resume path does not start it at all. The release health check requires the `aicos-backup` container to be running, and the rollback path also runs `up -d postgres-backup`. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
+| The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. The nightly container itself takes no dump around a deploy; instead the deploy script takes its own mandatory pre-migration dump (BRA-123, see section 2). A release that changes the backup service's definition or environment recreates the container, and its first dump then comes after that release's migration. The script's resume path does not start it at all. The release health check requires the `aicos-backup` container to be running, and the rollback path also runs `up -d postgres-backup`. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
 | Local retention: files older than `BACKUP_RETENTION_DAYS` (default 14; `find -mtime`, so about 15 days) are removed from the named volume `postgres_backup_data`, i.e. from the same host as the database, but only **after a verified new dump**, and the newest `BACKUP_KEEP_MIN` (default 7) files are always kept. Before PR #290 (merge `f7321d1f`) the cleanup ran every loop whether or not the dump succeeded, so 15 days of silent dump failures left no local file; a server running a compose file from before that merge still behaves that way until the backup container is recreated by a release that carries it. The compose file sets no retention rule on the S3 side (a bucket lifecycle rule may exist; not knowable from the repository). | compose |
 | Off-site copy to S3 only when `BACKUP_S3_BUCKET` and `AWS_ACCESS_KEY_ID` are set (the secret key and a successful `aws-cli` install are needed too; a failed install or upload is only a log line, the local copy stays). Whether it is configured in production is not knowable from the repository (read it from the server: BRA-008). | compose |
 | A failed dump is logged (`ERROR: backup creation failed`) and the loop sleeps until the next day. Nothing alerts on it. | compose |
@@ -23,11 +23,21 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
 - **RPO (data you can lose): up to 24 h** (a loop is dump time plus 86400 s), plus
   whatever time passed since the last *successful* dump if dumps have been failing
   silently. Off-site copies are as old as the last upload.
-- **No dump is taken before a migration.** The deploy migrates first and only then
-  makes sure the backup container is up (it does not restart a running one), so the
-  dump that would protect a release from its own bad migration does not exist; the
-  newest one is up to a day old and from before the release. A pre-deploy dump is
-  BRA-123.
+- **A dump is taken before every migration (BRA-123).** On the fresh deploy path the
+  script takes a `pg_dump` into `/opt/braavolabs/predeploy-backups` (mode 0700, same
+  server and disk as the database, never copied off-site) before `prisma migrate
+  deploy`; if it cannot be taken or verified the deploy stops with exit 73 and
+  nothing is migrated. Every fresh run takes a NEW dump (an earlier dump is never
+  reused, whatever its age); the newest three are kept, plus the OLDEST verified
+  dump of the release being deployed right now (normally at most four files remain;
+  if the server clock has gone backwards it can be five, which only costs disk space,
+  no data is lost). That protection holds only for the release being deployed: a
+  later release's deploy can delete that dump (at the latest after three fresh
+  deploys; if the release has several dumps, already on the next release's first
+  deploy). See section 4, step 1, if a migration is suspected. A free-space check (at least 1 GiB and 3x the newest dump) runs first. The one
+  exception is the resume path (the release is already cut over): it takes no dump.
+  The log prints only whole MiB, a sha256 and `first_of_release=yes|no`. Not yet tried against the live
+  server: see the read-only checks listed in the PR before the first live deploy.
 - **RTO (time to be back):** detection + decision + restore + app restart. Only the
   restore step is measured below.
 
@@ -90,6 +100,39 @@ default privileges expect.
 
 1. Pick the dump: newest `aicos_prod_<timestamp>.sql.gz` in the backup volume, or the
    S3 object with the same name. Check it: `gzip -t <file>`.
+
+   **Option: pre-migration dump (BRA-123)**, to go back to the state just before a
+   migration that corrupted data:
+   1. *Where and who:* `/opt/braavolabs/predeploy-backups` on the server's own file
+      system (mode 0700, owner root). It is NOT in the Docker volume, so pipe it in
+      from the server. Run this ONLY AFTER the empty target database has been created
+      (step 2), with the same flags as step 3 (single transaction, stop at the first
+      error), against the NEW database; here the new database is called
+      `aicos_restore` (use the name you created in step 2):
+
+          gunzip -c <file> | docker exec -i aicos-postgres psql -X -v ON_ERROR_STOP=1 -1 -U aicos -d aicos_restore
+
+      A full live database must NEVER be piped into: "Dolu bir canlı veritabanına
+      ASLA borulanmaz; tek işlem ve ilk hatada dur bayrakları düşürülmez." (`-1` and
+      `ON_ERROR_STOP=1` are never dropped, and the target is never `aicos_prod` on
+      the live container.) Do not copy step 3's command with its `aicos_prod` target
+      for this option.
+   2. *Which file:* the name is `predeploy-<release sha>-<UTC stamp>.sql.gz`. To return
+      to the state before the migration, take the OLDEST dump of the release that was
+      migrated. The script protects it only while that release is the one being
+      deployed; later releases can remove it. Example: release X was deployed three
+      times (X1, X2, X3); then release Y is deployed once (Y1). Kept: Y1, X3, X2;
+      X1 is deleted. So if a bad migration is suspected, copy that dump AT ONCE,
+      without waiting, to a place on the server OUTSIDE the retention folder (done
+      by whoever performs the manual steps of this runbook; this adds no new
+      authority) and compare it with the deploy log's `sha256=`. Newer dumps of the same release may
+      contain a half-applied migration, but they carry newer writes. Compare the
+      deploy log's `sha256=` with `sha256sum <file>` and run `gzip -t <file>`.
+   3. *Format:* same as the nightly dump (`--no-owner --no-acl`, plain SQL), so steps
+      2-8 apply unchanged. The dump is from BEFORE the migration, so in step 6 run
+      the PREVIOUS release's API and UI images.
+   4. *What is lost:* every write after the dump's stamp. Compare that stamp with the
+      newest nightly dump and take the one that loses less.
 2. Create the target on a NEW PostgreSQL 16 server with pgvector available
    (`pgvector/pgvector:pg16`) and name it `aicos_prod` (the migration job and the
    backup service connect to that name). On the same server as a live `aicos_prod`
@@ -225,7 +268,7 @@ name, `docker system prune`, deleting the lock file, a `psql` call without `-d`.
   database inside the production cluster, and the setup script changes cluster-wide
   role attributes. The 2026-12-02 measurement was PostgreSQL 18, not the production 16.
 
-- Pre-deploy dump (BRA-123): the dump that protects a release from its own migration.
+- Pre-deploy dump (BRA-123): implemented in `scripts/deploy-platform.sh`; the first live use still needs the read-only checks from the PR.
 - Alert when a dump fails or is older than 26 h; today a failure is only a log line.
 - Done in #290: cleanup only after a verified dump and the newest 7 dumps always kept
   (effective once a release recreates the backup container).
