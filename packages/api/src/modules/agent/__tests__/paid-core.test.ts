@@ -251,9 +251,9 @@ describe("A2 · per-minute counter (tenant + tool, 60 s, database clock)", () =>
     }
     expect(handler).not.toHaveBeenCalled();
   });
-  it("the REAL limit map is empty (the four real tools are wired in PR-4b)", async () => {
+  it("the REAL limit map holds exactly the four real tools (wired in PR-4b; it was empty in PR-4a)", async () => {
     const real = await vi.importActual<typeof import("../../approval/paid-spend")>("../../approval/paid-spend");
-    expect(Object.keys(real.PAID_CALLS_PER_MINUTE)).toEqual([]);
+    expect(Object.keys(real.PAID_CALLS_PER_MINUTE).sort()).toEqual(["generate_image", "generate_video", "text_to_speech", "web_research_deep"]);
   });
 });
 

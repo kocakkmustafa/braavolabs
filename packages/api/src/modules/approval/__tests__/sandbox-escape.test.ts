@@ -196,40 +196,40 @@ describe("SANDBOX_ESCAPE exact-action", () => {
 
   it("approved grant is spendable once; the second consume is rejected", async () => {
     const st = store([grant(REQ)]);
-    expect(await consumeGrant(st, expectFor(REQ), NOW)).toEqual({ ok: true, approvalId: "ap-1" });
-    expect(await consumeGrant(st, expectFor(REQ), NOW)).toEqual({ ok: false, reason: "no_grant" });
+    expect(await consumeGrant(st, expectFor(REQ), NOW, { useWindow: true })).toEqual({ ok: true, approvalId: "ap-1" });
+    expect(await consumeGrant(st, expectFor(REQ), NOW, { useWindow: true })).toEqual({ ok: false, reason: "no_grant" });
   });
   it("a grant for one secret path cannot be consumed by the other path with the same mask", async () => {
     const A = { ...REQ, kind: "fs.read", target: "/data/secret-A/f" };
     const B = { ...A, target: "/data/secret-B/f" };
     const st = store([grant(A)]);
-    expect((await consumeGrant(st, expectFor(B), NOW)).ok).toBe(false);
-    expect((await consumeGrant(st, expectFor(A), NOW)).ok).toBe(true);
+    expect((await consumeGrant(st, expectFor(B), NOW, { useWindow: true })).ok).toBe(false);
+    expect((await consumeGrant(st, expectFor(A), NOW, { useWindow: true })).ok).toBe(true);
   });
   it("hash mismatch (different target) is rejected", async () => {
     const st = store([grant(REQ)]);
-    expect((await consumeGrant(st, expectFor({ ...REQ, target: "/etc/shadow" }), NOW)).ok).toBe(false);
+    expect((await consumeGrant(st, expectFor({ ...REQ, target: "/etc/shadow" }), NOW, { useWindow: true })).ok).toBe(false);
   });
   it("evaluateGrant: expired, consumed, hash mismatch, tenant/run mismatch, not approved", () => {
     const row = grant(REQ) as any;
     const exp = expectFor(REQ);
-    expect(evaluateGrant(row, exp, NOW)).toEqual({ ok: true });
-    expect(evaluateGrant(row, exp, new Date(NOW.getTime() + 25 * 3600_000))).toEqual({ ok: false, reason: "expired" });
-    expect(evaluateGrant({ ...row, consumedAt: NOW }, exp, NOW)).toEqual({ ok: false, reason: "already_consumed" });
-    expect(evaluateGrant(row, { ...exp, actionHash: computeSandboxEscapeHash(ctx, { ...REQ, target: "/etc/x" }) }, NOW)).toEqual({ ok: false, reason: "hash_mismatch" });
-    expect(evaluateGrant(row, { ...exp, tenantId: "tenant-2" }, NOW)).toEqual({ ok: false, reason: "tenant_mismatch" });
-    expect(evaluateGrant(row, { ...exp, runId: "run-2" }, NOW)).toEqual({ ok: false, reason: "run_mismatch" });
-    expect(evaluateGrant({ ...row, status: "REJECTED" }, exp, NOW)).toEqual({ ok: false, reason: "not_approved" });
+    expect(evaluateGrant(row, exp, NOW, { useWindow: true })).toEqual({ ok: true });
+    expect(evaluateGrant(row, exp, new Date(NOW.getTime() + 25 * 3600_000), { useWindow: true })).toEqual({ ok: false, reason: "expired" });
+    expect(evaluateGrant({ ...row, consumedAt: NOW }, exp, NOW, { useWindow: true })).toEqual({ ok: false, reason: "already_consumed" });
+    expect(evaluateGrant(row, { ...exp, actionHash: computeSandboxEscapeHash(ctx, { ...REQ, target: "/etc/x" }) }, NOW, { useWindow: true })).toEqual({ ok: false, reason: "hash_mismatch" });
+    expect(evaluateGrant(row, { ...exp, tenantId: "tenant-2" }, NOW, { useWindow: true })).toEqual({ ok: false, reason: "tenant_mismatch" });
+    expect(evaluateGrant(row, { ...exp, runId: "run-2" }, NOW, { useWindow: true })).toEqual({ ok: false, reason: "run_mismatch" });
+    expect(evaluateGrant({ ...row, status: "REJECTED" }, exp, NOW, { useWindow: true })).toEqual({ ok: false, reason: "not_approved" });
   });
   it("expired grant is rejected by consumeGrant", async () => {
     const st = store([grant(REQ)]);
-    const r = await consumeGrant(st, expectFor(REQ), new Date(NOW.getTime() + 25 * 3600_000));
+    const r = await consumeGrant(st, expectFor(REQ), new Date(NOW.getTime() + 25 * 3600_000), { useWindow: true });
     expect(r).toEqual({ ok: false, reason: "expired" });
   });
   it("tenant isolation: another tenant cannot spend the grant", async () => {
     const st = store([grant(REQ)]);
     const other = { tenantId: "tenant-2", runId: "run-1" };
-    expect((await consumeGrant(st, expectFor(REQ, other), NOW)).ok).toBe(false);
+    expect((await consumeGrant(st, expectFor(REQ, other), NOW, { useWindow: true })).ok).toBe(false);
   });
 });
 

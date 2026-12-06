@@ -1,0 +1,485 @@
+/**
+ * BRA-227 PR-4b — the four REAL paid tools through the REAL executeTool and the REAL approved-call replay (real Postgres, fake `fetch`,
+ * no queue). Run it twice: schema owner only (TEST_DATABASE_URL) and again with the restricted role (TEST_RUNTIME_DATABASE_URL = aicos_app).
+ *   E2E  card -> approve -> runs EXACTLY ONCE (fake fetch count 1) -> a second replay never runs it again, for each of the four tools
+ *   B2   three outcome classes -> spend result row + approval execution record + the estimate stays; no provider text anywhere
+ *   B4   minute limits with the real tool names (per tenant), the card is not opened while the minute is full (D-2)
+ *   B5   plan / sandbox / integration gates: no card, grant intact; a plan that drops after approval -> not run
+ *   B6   paidBy per tool; budget, run cap and minute gates apply to all four
+ *   B7   the reservation's lock limit does not leak onto the connection
+ * Price figures and the minute map are the code's named constants, NOT verified list prices.
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import { PrismaClient } from "@prisma/client";
+import { randomUUID } from "node:crypto";
+import { approvalPauseText } from "../../modules/agent/approval-pause";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, TEST_DB_URL, type Seed } from "./db-harness";
+
+bindEnvToTestDb();
+
+const TIERS = vi.hoisted(() => ({ paid: true }));
+const startResearch = vi.hoisted(() => vi.fn());
+const searchConfigured = vi.hoisted(() => ({ ok: true }));
+const integrationRead = vi.hoisted(() => ({ fail: false }));
+const planRead = vi.hoisted(() => ({ fail: false }));
+vi.mock("../../modules/billing/entitlement-ledger.service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/billing/entitlement-ledger.service")>();
+  return { ...actual, getEffectivePlan: (...a: Parameters<typeof actual.getEffectivePlan>) => { if (planRead.fail) throw new Error("plan read failed"); return actual.getEffectivePlan(...a); } };
+});
+vi.mock("../../modules/agent/tool-policy-config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/agent/tool-policy-config")>();
+  // the REAL table has paid:false everywhere (a founder decision); these tests need it open, a few of them use the real one
+  const tiers = new Proxy(actual.TOOL_TIERS_BY_PLAN as object, {
+    get: (t, k) => (TIERS.paid && (k === "INDIVIDUAL" || k === "TEAM") ? { ...((t as Record<string, object>)[k as string]), paid: true } : (t as Record<string, unknown>)[k as string]),
+  });
+  return { ...actual, TOOL_TIERS_BY_PLAN: tiers };
+});
+vi.mock("../../modules/research/research.service", () => ({
+  startResearch: (...a: unknown[]) => startResearch(...a),
+  assertSearchProviderConfigured: () => { if (!searchConfigured.ok) throw new Error("no search provider"); },
+}));
+vi.mock("../../modules/integration/checker", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/integration/checker")>();
+  return { ...actual, getActiveIntegration: (...a: Parameters<typeof actual.getActiveIntegration>) => { if (integrationRead.fail) throw new Error("integration read failed"); return actual.getActiveIntegration(...a); } };
+});
+vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+
+const d = hasTestDb ? describe : describe.skip;
+const MARK = ["leak", "marker", "77c1"].join("-");
+const KEY = ["fake", "provider", "key"].join("-");
+const NAMES = ["generate_image", "generate_video", "text_to_speech", "web_research_deep"] as const;
+type Name = (typeof NAMES)[number];
+const MINUTE: Record<Name, number> = { generate_image: 5, generate_video: 2, text_to_speech: 10, web_research_deep: 3 };
+const PAID_BY: Record<Name, string> = { generate_image: "tenant", generate_video: "tenant", text_to_speech: "tenant", web_research_deep: "platform" };
+const PROVIDER: Record<string, string> = { generate_image: "OPENAI", generate_video: "RUNWAY", text_to_speech: "ELEVENLABS" };
+
+d("BRA-227 PR-4b: the four paid tools, end to end", () => {
+  let db: PrismaClient;
+  let seed: Seed;
+  let executeToolRaw: typeof import("../../modules/agent/tool-executor").executeTool;
+  const executeTool = ((...a: Parameters<typeof executeToolRaw>) => inTenant(() => executeToolRaw(...a))) as typeof executeToolRaw;
+  let runApprovedPausedCalls: typeof import("../../modules/pipeline/approved-calls").runApprovedPausedCalls;
+  let createPaidSpend: typeof import("../../modules/approval/paid-spend").createPaidSpend;
+  let inTenant: <T>(fn: () => Promise<T>) => Promise<T>;
+  let fetchCalls: Array<{ url: string; body: unknown }>;
+  let fetchMode: { kind: "ok" } | { kind: "http"; code: number } | { kind: "timeout" } | { kind: "network" };
+  const inputOf = (n: Name): Record<string, unknown> => ({
+    generate_image: { companyId: "", prompt: "a cat", size: "1024x1024" },
+    generate_video: { companyId: "", prompt: "a cat", duration: 6 },
+    text_to_speech: { companyId: "", text: "hello there" },
+    web_research_deep: { companyId: "", query: "what is new in the market", maxCostUsd: 2 },
+  })[n]!;
+
+  beforeAll(async () => {
+    db = makeClient();
+    await db.$connect();
+    seed = await seedTenant(db, "pr4b");
+    const { encryptForTenant } = await import("../../lib/encryption");
+    for (const provider of ["OPENAI", "RUNWAY", "ELEVENLABS"] as const) {
+      await db.integration.create({ data: { companyId: seed.companyId, provider, status: "ACTIVE", credentials: encryptForTenant(JSON.stringify({ apiKey: KEY }), seed.tenantId) } });
+    }
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    inTenant = (fn) => runWithTenant(seed.tenantId, fn);
+    ({ executeTool: executeToolRaw } = await import("../../modules/agent/tool-executor"));
+    ({ runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls"));
+    ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
+  });
+  afterAll(async () => {
+    await dropTenants(db, [seed.tenantId]);
+    await db.$disconnect();
+  });
+  beforeEach(async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    TIERS.paid = true;
+    searchConfigured.ok = true;
+    integrationRead.fail = false;
+    planRead.fail = false;
+    fetchCalls = [];
+    fetchMode = { kind: "ok" };
+    startResearch.mockReset();
+    startResearch.mockImplementation(async (a: unknown) => { fetchCalls.push({ url: "research", body: a }); return { sessionId: "sess-1" }; });
+    await db.entitlementEvent.deleteMany({ where: { tenantId: seed.tenantId } });
+    // every test starts with an empty per-minute counter (the spend rows of earlier tests would fill it)
+    await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: { in: ["tool.spend", "tool.spend.result", "tool.spend.adjust"] } } });
+    await db.integration.updateMany({ where: { companyId: seed.companyId }, data: { status: "ACTIVE" } });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: { body: string }) => {
+      fetchCalls.push({ url, body: JSON.parse(init.body) });
+      if (fetchMode.kind === "timeout") throw new DOMException(`The operation timed out ${MARK}`, "TimeoutError");
+      if (fetchMode.kind === "network") throw Object.assign(new TypeError(`fetch failed ${MARK}`), { cause: new Error(MARK) });
+      if (fetchMode.kind === "http") return new Response(JSON.stringify({ error: { message: MARK } }), { status: fetchMode.code });
+      return new Response(JSON.stringify({ id: "task-1", data: [{ url: "https://img.example.invalid/x.png" }] }), { status: 200, headers: { "content-type": "audio/mpeg" } });
+    }));
+  });
+  afterEach(() => {
+    delete process.env.EXACT_ACTION_APPROVAL;
+    vi.unstubAllGlobals();
+  });
+
+  const spendOf = (limitUsd = 5) => createPaidSpend({ limitMicros: Math.round(limitUsd * 1e6), seedMicros: 0, loopLlmMicros: () => 0, onCharge: () => {} });
+  async function newRun() {
+    const runId = await seedRun(db, seed, "RUNNING");
+    const step = await db.runStep.create({ data: { runId, stepIndex: 0, name: "s", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } });
+    return { runId, stepId: step.id };
+  }
+  const ctxOf = (r: { runId: string; stepId: string }, over: Record<string, unknown> = {}) =>
+    ({ runId: r.runId, runStepId: r.stepId, companyId: seed.companyId, tenantId: seed.tenantId, autonomy: "AUTONOMOUS", sequential: true, spend: spendOf(), ...over }) as never;
+  const withCompany = (n: Name) => ({ ...inputOf(n), companyId: seed.companyId });
+  const approve = async (approvalId: string, runId: string) => {
+    await db.approval.update({ where: { id: approvalId, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
+  };
+  const replay = (r: { runId: string; stepId: string }, approvalId: string, name: Name, over: Record<string, unknown> = {}) =>
+    inTenant(() => runApprovedPausedCalls({
+      runId: r.runId, runStepId: r.stepId, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "AUTONOMOUS",
+      allowedToolNames: [name], spend: spendOf(), approvalIds: [approvalId],
+      messages: [{ role: "user", content: "go" }, { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(approvalId) }) }] as never,
+      ...over,
+    } as never));
+  const cardCount = (runId: string) => db.approval.count({ where: { runId, tenantId: seed.tenantId } });
+  const rowsOf = (runId: string, action: string) => db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: runId, action } });
+  /** card -> approve; returns the approval id */
+  async function cardAndApprove(n: Name, r: { runId: string; stepId: string }) {
+    const first = await executeTool(n, withCompany(n), ctxOf(r));
+    expect(first.status, `${n}: ${first.error}`).toBe("PENDING_APPROVAL");
+    await approve(first.approvalId!, r.runId);
+    return first.approvalId!;
+  }
+  const insertMinuteRows = async (tool: string, count: number, tenantId = seed.tenantId) => {
+    for (let i = 0; i < count; i++) await db.activityLog.create({ data: { tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: `other-${randomUUID()}`, details: { toolName: tool, estimatedMicros: 1 } as never } });
+  };
+
+  for (const n of NAMES) {
+    it(`E2E ${n}: card -> approve -> ONE provider call -> a second replay does not run it again; paidBy ${PAID_BY[n]}; spend + result rows; approval says RAN`, async () => {
+      const r = await newRun();
+      const approvalId = await cardAndApprove(n, r);
+      expect(fetchCalls).toHaveLength(0);
+      const card = await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } });
+      expect(Number(card.amountUsd)).toBeGreaterThan(0);
+      expect(card.metadata).toMatchObject({ toolName: n, moneyTouching: true });
+
+      const one = await replay(r, approvalId, n);
+      expect(one.outcomes[0].state).toBe("RAN");
+      expect(fetchCalls).toHaveLength(1);
+      const two = await replay(r, approvalId, n);
+      expect(fetchCalls).toHaveLength(1); // THE SECOND REPLAY NEVER RUNS IT
+      expect(two.outcomes[0].state).not.toBe("DEFERRED");
+
+      const spend = await rowsOf(r.runId, "tool.spend");
+      expect(spend).toHaveLength(1);
+      expect((spend[0].details as Record<string, unknown>).paidBy).toBe(PAID_BY[n]);
+      expect((spend[0].details as Record<string, unknown>).toolName).toBe(n);
+      expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe("completed");
+      expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).metadata).toMatchObject({ execution: { state: "RAN" } });
+    });
+  }
+
+  it("E2E video: the provider body carries the clamped duration (the replayed call sends what was priced)", async () => {
+    const r = await newRun();
+    const first = await executeTool("generate_video", { ...withCompany("generate_video"), duration: 1000 }, ctxOf(r));
+    expect(first.status).toBe("PENDING_APPROVAL");
+    await approve(first.approvalId!, r.runId);
+    await replay(r, first.approvalId!, "generate_video");
+    expect((fetchCalls[0].body as { duration: number }).duration).toBe(16);
+  });
+
+  describe("B2 outcome classes", () => {
+    const run3 = (kind: typeof fetchMode) => async () => {
+      fetchMode = kind;
+      const r = await newRun();
+      const approvalId = await cardAndApprove("generate_image", r);
+      const out = await replay(r, approvalId, "generate_image");
+      return { r, approvalId, out };
+    };
+    for (const code of [400, 404, 429]) { // r2 R3: 500+ and 408 are UNKNOWN now (own tests below)
+      it(`HTTP ${code}: spend result failed, approval says it RAN and FAILED, the estimate stays counted (no adjust row), no provider text in any record`, async () => {
+        const { r, approvalId, out } = await run3({ kind: "http", code })();
+        expect(out.outcomes[0].state).toBe("FAILED");
+        expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe("failed");
+        expect(await rowsOf(r.runId, "tool.spend.adjust")).toHaveLength(0);
+        expect((await rowsOf(r.runId, "tool.spend"))).toHaveLength(1);
+        expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).metadata).toMatchObject({ execution: { state: "FAILED" } });
+        const dump = JSON.stringify([
+          await db.toolCall.findMany({ where: { runStepId: r.stepId } }),
+          await db.approval.findMany({ where: { runId: r.runId, tenantId: seed.tenantId } }),
+          await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: { in: [r.runId, approvalId] } } }),
+          out,
+        ]);
+        expect(dump).not.toContain(MARK);
+        expect(dump).toContain(String(code));
+      });
+    }
+    for (const kind of ["timeout", "network"] as const) {
+      it(`${kind}: spend result unknown, the approval says "result unknown" (NOT ran-and-failed, NOT not-run-cleanly), estimate stays, the SAME approval never runs again`, async () => {
+        const { r, approvalId, out } = await run3({ kind })();
+        expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe("unknown");
+        expect(out.outcomes[0].state).not.toBe("FAILED");
+        expect(out.outcomes[0].state).not.toBe("RAN");
+        expect(out.outcomes[0].mayHaveRun).toBe(true);
+        expect(JSON.stringify(out.messages)).toMatch(/unknown/i);
+        expect(JSON.stringify(out.messages)).not.toContain(MARK);
+        expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).consumedAt).not.toBeNull();
+        expect(await rowsOf(r.runId, "tool.spend.adjust")).toHaveLength(0);
+        fetchMode = { kind: "ok" };
+        const again = await replay(r, approvalId, "generate_image");
+        expect(fetchCalls).toHaveLength(1); // after a timeout the same approval is burnt: no second provider call
+        expect(again.outcomes[0].state).not.toBe("RAN");
+      });
+    }
+    it("a timeout/failure leaves the estimate in the run's recorded spend: the next paid call sees less budget", async () => {
+      const { r } = await run3({ kind: "timeout" })();
+      const second = await executeTool("generate_image", withCompany("generate_image"), ctxOf(r, { spend: spendOf(0.1) })); // 0.12 estimate > 0.10 limit anyway
+      expect(second.status).toBe("FAILED");
+      expect(second.paidRefused).toBe(true);
+      const third = await executeTool("generate_image", { ...withCompany("generate_image"), prompt: "other" }, ctxOf(r, { spend: spendOf(0.19) })); // 0.08 estimate; recorded 0.08 + 0.08 > 0.19? 0.16 <= 0.19 passes
+      expect(third.status).toBe("PENDING_APPROVAL");
+      const fourth = await executeTool("generate_image", { ...withCompany("generate_image"), prompt: "third" }, ctxOf(r, { spend: spendOf(0.15) })); // 0.08 recorded + 0.08 > 0.15
+      expect(fourth.paidRefused).toBe(true);
+    });
+  });
+
+  describe("B4 minute limit with the real tool names (D-2: no card while the minute is full)", () => {
+    for (const n of NAMES) {
+      it(`${n}: limit ${MINUTE[n]} per tenant per minute: ${MINUTE[n] - 1} recent calls -> card opens; ${MINUTE[n]} -> refused BEFORE any card; another tenant's calls do not count`, async () => {
+        const other = await seedTenant(db, "pr4b-other");
+        try {
+          await insertMinuteRows(n, MINUTE[n], other.tenantId); // another tenant's rows: no effect
+          await insertMinuteRows(n, MINUTE[n] - 1);
+          const r1 = await newRun();
+          expect((await executeTool(n, withCompany(n), ctxOf(r1))).status).toBe("PENDING_APPROVAL");
+          await insertMinuteRows(n, 1);
+          const r2 = await newRun();
+          const full = await executeTool(n, withCompany(n), ctxOf(r2));
+          expect(full.status).toBe("FAILED");
+          expect(full.paidRefused).toBe(true);
+          expect(full.error).toMatch(/Rate limit exceeded/);
+          expect(await cardCount(r2.runId)).toBe(0);
+        } finally {
+          await db.activityLog.deleteMany({ where: { tenantId: { in: [seed.tenantId] }, action: "tool.spend", resourceId: { startsWith: "other-" } } }).catch(() => undefined);
+          await dropTenants(db, [other.tenantId]);
+        }
+      });
+    }
+    it("a full minute with an APPROVED card: the replay is refused, the grant stays intact", async () => {
+      const r = await newRun();
+      const approvalId = await cardAndApprove("generate_video", r);
+      await insertMinuteRows("generate_video", 2);
+      const out = await replay(r, approvalId, "generate_video");
+      expect(fetchCalls).toHaveLength(0);
+      expect(out.outcomes[0].state).not.toBe("FAILED");
+      expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).consumedAt).toBeNull();
+      await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: "tool.spend", resourceId: { startsWith: "other-" } } });
+    });
+  });
+
+  describe("B5 run-time gates (no card, grant intact)", () => {
+    it("plan tier: the REAL plan table has the paid tier closed for every plan -> all four are refused before any card", async () => {
+      TIERS.paid = false;
+      for (const n of NAMES) {
+        const r = await newRun();
+        const res = await executeTool(n, withCompany(n), ctxOf(r));
+        expect(res.status, n).toBe("FAILED");
+        expect(res.paidRefused, n).toBe(true);
+        expect(await cardCount(r.runId), n).toBe(0);
+      }
+    });
+    it("a plan that cannot be read refuses (fail closed): no card", async () => {
+      planRead.fail = true;
+      const r = await newRun();
+      const res = await executeTool("generate_image", withCompany("generate_image"), ctxOf(r));
+      expect(res.paidRefused).toBe(true);
+      expect(await cardCount(r.runId)).toBe(0);
+    });
+    const sandboxEvent = (env: string | null) => db.entitlementEvent.create({ data: { tenantId: seed.tenantId, source: "apple", streamId: `s-${randomUUID()}`, sourceEventId: randomUUID(), sourceTimestamp: new Date(), type: "purchase", planTier: "INDIVIDUAL", expiresAt: new Date(Date.now() + 86_400_000), storeEnvironment: env } });
+    for (const env of ["sandbox", "test", null] as const) {
+      it(`a subscription whose store environment is ${env ?? "unknown (NULL)"} refuses all four (no card)`, async () => {
+        await sandboxEvent(env);
+        for (const n of NAMES) {
+          const r = await newRun();
+          const res = await executeTool(n, withCompany(n), ctxOf(r));
+          expect(res.paidRefused, n).toBe(true);
+          expect(await cardCount(r.runId), n).toBe(0);
+        }
+      });
+    }
+    it("a production store subscription passes the sandbox gate", async () => {
+      await sandboxEvent("production");
+      const r = await newRun();
+      expect((await executeTool("generate_image", withCompany("generate_image"), ctxOf(r))).status).toBe("PENDING_APPROVAL");
+    });
+    for (const n of ["generate_image", "generate_video", "text_to_speech"] as const) {
+      it(`${n}: no active ${PROVIDER[n]} integration -> refused, no card; an integration read that throws -> refused, no card`, async () => {
+        await db.integration.updateMany({ where: { companyId: seed.companyId, provider: PROVIDER[n] as never }, data: { status: "PENDING" } });
+        const r = await newRun();
+        const res = await executeTool(n, withCompany(n), ctxOf(r));
+        expect(res.paidRefused).toBe(true);
+        expect(await cardCount(r.runId)).toBe(0);
+        await db.integration.updateMany({ where: { companyId: seed.companyId, provider: PROVIDER[n] as never }, data: { status: "ACTIVE" } });
+        integrationRead.fail = true;
+        const r2 = await newRun();
+        const res2 = await executeTool(n, withCompany(n), ctxOf(r2));
+        expect(res2.paidRefused).toBe(true);
+        expect(await cardCount(r2.runId)).toBe(0);
+      });
+    }
+    it("web_research_deep: no platform search key -> refused, no card", async () => {
+      searchConfigured.ok = false;
+      const r = await newRun();
+      const res = await executeTool("web_research_deep", withCompany("web_research_deep"), ctxOf(r));
+      expect(res.paidRefused).toBe(true);
+      expect(await cardCount(r.runId)).toBe(0);
+    });
+    for (const how of ["plan", "sandbox"] as const) {
+      it(`the ${how} drops AFTER the approval: the replay does NOT run, the approval stays unspent (temporary), and runs once when the gate opens again`, async () => {
+        const r = await newRun();
+        const approvalId = await cardAndApprove("generate_image", r);
+        if (how === "plan") TIERS.paid = false; else await db.entitlementEvent.create({ data: { tenantId: seed.tenantId, source: "apple", streamId: `s-${randomUUID()}`, sourceEventId: randomUUID(), sourceTimestamp: new Date(), type: "purchase", planTier: "INDIVIDUAL", expiresAt: new Date(Date.now() + 86_400_000), storeEnvironment: "sandbox" } });
+        const out = await replay(r, approvalId, "generate_image");
+        expect(fetchCalls).toHaveLength(0);
+        expect(out.outcomes[0].state).not.toBe("RAN");
+        expect(out.outcomes[0].state).not.toBe("FAILED");
+        expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).consumedAt).toBeNull();
+        if (how === "plan") TIERS.paid = true; else await db.entitlementEvent.deleteMany({ where: { tenantId: seed.tenantId } });
+        const later = await replay(r, approvalId, "generate_image");
+        expect(later.outcomes[0].state).toBe("RAN");
+        expect(fetchCalls).toHaveLength(1);
+      });
+    }
+  });
+
+  describe("B6 budget, run cap and minute gates apply to all four", () => {
+    for (const n of NAMES) {
+      it(`${n}: an estimate above the remaining budget -> no card; 10 recorded paid calls on the run -> no card`, async () => {
+        const r = await newRun();
+        const poor = await executeTool(n, withCompany(n), ctxOf(r, { spend: spendOf(0.005) })); // r2 R2: the estimate is whole cents (min 0.01), so "poor" is below one cent
+        expect(poor.paidRefused).toBe(true);
+        expect(await cardCount(r.runId)).toBe(0);
+        for (let i = 0; i < 10; i++) await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: r.runId, createdAt: new Date(Date.now() - 3_600_000), details: { toolName: "other_tool", estimatedMicros: 1 } as never } });
+        const capped = await executeTool(n, withCompany(n), ctxOf(r, { spend: spendOf(100) }));
+        expect(capped.paidRefused).toBe(true);
+        expect(await cardCount(r.runId)).toBe(0);
+      });
+    }
+  });
+
+  it("B7 the reservation's lock limit does not leak: after the transaction, SHOW lock_timeout on the SAME connection is the default", async () => {
+    const u = new URL(TEST_DB_URL!);
+    u.searchParams.set("connection_limit", "1");
+    const single = new PrismaClient({ datasources: { db: { url: u.toString() } } });
+    try {
+      const { reserveAndConsume } = await import("../../modules/approval/paid-spend");
+      const { computeActionHash } = await import("../../modules/approval/exact-action");
+      const r = await newRun();
+      const [before] = await single.$queryRaw<Array<{ lock_timeout: string }>>`SHOW lock_timeout`;
+      const input = withCompany("generate_image");
+      const actionHash = computeActionHash({ tenantId: seed.tenantId, runId: r.runId, type: "SPEND", toolName: "generate_image", input, amountUsd: 0.08 });
+      const res = await reserveAndConsume(
+        { db: single as never, tx: (fn: (tx: never) => Promise<unknown>) => single.$transaction((tx) => fn(tx as never), { isolationLevel: "ReadCommitted" }) as never },
+        { tenantId: seed.tenantId, runId: r.runId, toolName: "generate_image", estimateMicros: 80_000, spend: spendOf(), expected: { tenantId: seed.tenantId, runId: r.runId, actionHash }, minuteLimit: 5, paidBy: "tenant" } as never,
+      );
+      expect(JSON.stringify(res)).toBeTruthy();
+      expect(res).toMatchObject({ ok: false, kind: "grant" }); // no grant exists: a "grant" refusal, but the transaction DID run (and set the limit)
+      const [after] = await single.$queryRaw<Array<{ lock_timeout: string }>>`SHOW lock_timeout`;
+      expect(after.lock_timeout).toBe(before.lock_timeout);
+      expect(after.lock_timeout).not.toBe("5s");
+    } finally {
+      await single.$disconnect();
+    }
+  });
+
+  it("D-8 logs: no provider marker, key or request header reaches the logger on a provider failure", async () => {
+    const { logger } = await import("../../lib/logger");
+    const seen: string[] = [];
+    const spies = (["debug", "info", "warn", "error"] as const).map((lvl) => vi.spyOn(logger, lvl).mockImplementation(((...a: unknown[]) => { seen.push(JSON.stringify(a)); }) as never));
+    for (const kind of [{ kind: "http", code: 500 }, { kind: "timeout" }] as const) {
+      fetchMode = kind;
+      const r = await newRun();
+      const approvalId = await cardAndApprove("text_to_speech", r);
+      await replay(r, approvalId, "text_to_speech");
+    }
+    for (const sp of spies) sp.mockRestore();
+    const all = seen.join("\n");
+    expect(all).not.toContain(MARK);
+    expect(all).not.toContain(KEY);
+    expect(all).not.toMatch(/xi-api-key|Authorization/i);
+  });
+
+  describe("r2 (R1-R4, R6/m12)", () => {
+    const approvalOf = (id: string) => db.approval.findUniqueOrThrow({ where: { id, tenantId: seed.tenantId } });
+    const actionsOf = async (approvalId: string) => (await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resource: "approval", resourceId: approvalId } })).map((x) => x.action);
+
+    for (const kind of ["timeout", "network"] as const) {
+      it(`R1 ${kind}: the approval records UNKNOWN / approval.run_outcome_unknown (never NOT_RUN / run_skipped); a second replay keeps it, runs nothing, adds no replayable marker (m12)`, async () => {
+        fetchMode = { kind };
+        const r = await newRun();
+        const approvalId = await cardAndApprove("generate_image", r);
+        const out = await replay(r, approvalId, "generate_image");
+        expect(out.outcomes[0].state).toBe("UNKNOWN");
+        expect((await approvalOf(approvalId)).metadata).toMatchObject({ execution: { state: "UNKNOWN" } });
+        const actions = await actionsOf(approvalId);
+        expect(actions).toContain("approval.run_outcome_unknown");
+        expect(actions).not.toContain("approval.run_skipped");
+        expect(JSON.stringify(out.messages)).not.toContain("replayableApprovalId");
+        fetchMode = { kind: "ok" };
+        const again = await replay(r, approvalId, "generate_image");
+        expect(fetchCalls).toHaveLength(1);
+        expect(again.outcomes[0].state).not.toBe("RAN");
+        expect(JSON.stringify(again.messages)).not.toContain("replayableApprovalId");
+        expect((await approvalOf(approvalId)).metadata).toMatchObject({ execution: { state: "UNKNOWN" } });
+      });
+    }
+
+    const R3: Array<[number, "FAILED" | "UNKNOWN"]> = [[400, "FAILED"], [401, "FAILED"], [403, "FAILED"], [404, "FAILED"], [408, "UNKNOWN"], [429, "FAILED"], [500, "UNKNOWN"], [502, "UNKNOWN"], [503, "UNKNOWN"], [504, "UNKNOWN"]];
+    for (const [code, want] of R3) {
+      it(`R3 HTTP ${code} -> ${want}: spend result ${want.toLowerCase()}, approval ${want}, estimate counted (no adjust row), one provider call even after a second replay`, async () => {
+        fetchMode = { kind: "http", code };
+        const r = await newRun();
+        const approvalId = await cardAndApprove("generate_image", r);
+        const out = await replay(r, approvalId, "generate_image");
+        expect(out.outcomes[0].state).toBe(want);
+        expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe(want.toLowerCase());
+        expect(await rowsOf(r.runId, "tool.spend.adjust")).toHaveLength(0);
+        expect(await rowsOf(r.runId, "tool.spend")).toHaveLength(1);
+        expect((await approvalOf(approvalId)).metadata).toMatchObject({ execution: { state: want } });
+        expect(JSON.stringify([out, await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: { in: [r.runId, approvalId] } } })])).not.toContain(MARK);
+        fetchMode = { kind: "ok" };
+        await replay(r, approvalId, "generate_image");
+        expect(fetchCalls).toHaveLength(1);
+      });
+    }
+
+    for (const [chars, cents] of [[11, 0.01], [34, 0.02], [100, 0.03], [149, 0.05], [5000, 1.5]] as const) {
+      it(`R2 ${chars} characters of speech: the card, the action digest and the reserve all carry ${cents} USD (rounded UP to a cent)`, async () => {
+        const r = await newRun();
+        const input = { companyId: seed.companyId, text: chars === 11 ? "hello there" : "x".repeat(chars) };
+        const first = await executeTool("text_to_speech", input, ctxOf(r, { spend: spendOf(10) }));
+        expect(first.status, first.error).toBe("PENDING_APPROVAL");
+        const card = await approvalOf(first.approvalId!);
+        expect(Number(card.amountUsd)).toBeCloseTo(cents, 9);
+        await approve(first.approvalId!, r.runId);
+        const out = await replay(r, first.approvalId!, "text_to_speech", { spend: spendOf(10) });
+        expect(out.outcomes[0].state).toBe("RAN"); // the digest the grant was bound to matches the replayed amount
+        const reserve = (await rowsOf(r.runId, "tool.spend"))[0].details as Record<string, unknown>;
+        expect(Number(reserve.estimatedMicros)).toBe(Math.round(cents * 1_000_000));
+        expect(Number(reserve.estimatedMicros)).toBeGreaterThanOrEqual(chars * 0.0003 * 1_000_000 - 1e-6);
+      });
+    }
+
+    it("R4 the flag closes AFTER the approval: the refusal text is today's, the approval says NOT_RUN (not 'ran and failed'), the grant is not spent, and it runs once when the flag is back", async () => {
+      const r = await newRun();
+      const approvalId = await cardAndApprove("generate_image", r);
+      delete process.env.EXACT_ACTION_APPROVAL;
+      const out = await replay(r, approvalId, "generate_image");
+      expect(fetchCalls).toHaveLength(0);
+      expect(out.outcomes[0].state).toBe("NOT_RUN");
+      expect(JSON.stringify(out.messages)).toContain("is not available yet: paid outside calls need an approval grant that is not enabled");
+      expect(JSON.stringify(out.messages)).not.toContain("run by the platform and failed");
+      const row = await approvalOf(approvalId);
+      expect(row.consumedAt).toBeNull();
+      expect(row.metadata).not.toMatchObject({ execution: { state: "FAILED" } });
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      const later = await replay(r, approvalId, "generate_image");
+      expect(later.outcomes[0].state).toBe("RAN");
+      expect(fetchCalls).toHaveLength(1);
+    });
+  });
+});
