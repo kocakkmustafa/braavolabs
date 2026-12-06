@@ -195,6 +195,40 @@ name: Ops Read-Only Server Probe
 #                                            at least one mcp_* name (valid only for a tenant owning that connector, so it
 #                                            cannot be judged here). Templates are read from snapshot.agents[].tools, agent
 #                                            versions from snapshot.tools; each count is of templates / versions, never names.
+#   reverify-readout BRA-345. READ-ONLY readout of what the subscription re-verification sweeper
+#                 (BRA-297a, reverify-sweeper.ts) logged in the last 26 hours. On the server it runs
+#                 ONLY docker ps and docker logs --since 26h --tail 200000 on the single API container
+#                 (stderr included), selects ONLY the sweeper's round lines ("IAP reverify tick" and
+#                 "IAP reverify count", the lines written by logBuckets) and its "initialized" line, and
+#                 prints one fixed-label line per value. A raw log line is never printed; no e-mail, id,
+#                 name, address or exact number (outside the buckets below) is ever printed. Nothing is
+#                 written on the server (a pipe, no temp file, no restart, no database or Redis call).
+#                 Labels (name=value):
+#                   reverify_ticks_26h            number of round lines in the window, bucket 0 | 1 | 2-5 | 6-12 | 13-30 | 31+
+#                   reverify_ticks_mode_shadow    rounds whose mode is shadow (same buckets)
+#                   reverify_ticks_mode_other     rounds in any other mode: count, write, off or unrecognised (same buckets)
+#                   reverify_ticks_aborted        rounds with aborted=true (same buckets)
+#                   reverify_init_dry_run, reverify_init_shadow
+#                                                 true | false | unknown, from the LATEST "initialized" line in the window
+#                                                 (unknown when the API was not restarted in the window)
+#                   reverify_last_mode            off | count | shadow | write | unknown, of the LATEST round
+#                   reverify_last_aborted         true | false | unknown
+#                   reverify_last_age             0-90m | 90m-6h | 6h+ | none (no round in the window) | unknown (no usable time)
+#                   reverify_last_<field>         every bucket field logBuckets writes, names exactly as in the code: a_lapsed_recent,
+#                                                 a_expiring, a_lapsed_old, c_stale, d_recovery, processed, closed, updated, held,
+#                                                 recovered, recovery_held, providerErrors, notFound, productMismatch, errors.
+#                                                 closed, updated and recovered come as would_closed, would_updated, would_recovered
+#                                                 in count and shadow mode and without the prefix in write mode: whichever came is
+#                                                 printed under that name. Values are the sweeper's own bucket labels
+#                                                 0 | 1-4 | 5-19 | 20-99 | 100+ or unknown (field missing or not a bucket).
+#                   reverify_last_write_keys      yes | no: does the latest round carry closed, updated or recovered WITHOUT the
+#                                                 would_ prefix (shadow expects no)
+#                   reverify_readout_complete     yes at the very end; no when the container is missing or ambiguous (two API
+#                                                 containers during a release), docker logs fails, the log reaches the 200000
+#                                                 line cap (it would undercount) or any value is REJECTED
+#                 Every label is on an allowlist and every value must match its own pattern; otherwise "<label>=REJECTED" is
+#                 printed (never the value), the readout is not complete and the job ends red. A log line that is not
+#                 JSON, or lacks a field, counts for nothing and gives unknown: it can never read as shadow.
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -212,6 +246,7 @@ on:
           - backup-health
           - mem-peaks
           - census
+          - reverify-readout
 
 concurrency:
   group: ops-readonly-probe
@@ -251,7 +286,7 @@ jobs:
           raw_out="$RUNNER_TEMP/probe-raw.txt"
           trap 'rm -f -- "$identity_file" "$known_hosts_file" "$probe_out" "$raw_out"' EXIT
           trap 'exit 66' HUP INT TERM
-          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory || "$PROBE_MODE" == rls-readout || "$PROBE_MODE" == backup-health || "$PROBE_MODE" == mem-peaks || "$PROBE_MODE" == census ]]
+          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory || "$PROBE_MODE" == rls-readout || "$PROBE_MODE" == backup-health || "$PROBE_MODE" == mem-peaks || "$PROBE_MODE" == census || "$PROBE_MODE" == reverify-readout ]]
           printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
           printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
           chmod 0600 "$identity_file" "$known_hosts_file"
@@ -900,6 +935,126 @@ jobs:
               if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
             done
             cat "$probe_out"
+          elif [[ "$PROBE_MODE" == reverify-readout ]]; then
+            # reverify-readout (BRA-345): read-only. The remote side only runs docker ps and docker logs
+            # on one API container and reduces the log to fixed-label lines in a pipe (no file on the
+            # server). Raw output goes ONLY to the private temp file of the runner; the allowlist filter
+            # below prints the result. A failed or partial readout is never reported as complete.
+            ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_REVERIFY' > "$raw_out" || true
+          set +x; set -u
+          # One running API container or nothing: two containers (a release in flight) are never guessed.
+          names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$')"
+          count="$(printf '%s\n' "$names" | grep -c . || true)"
+          if test "$count" -gt 1; then echo "reverify_remote_status=ambiguous"; exit 0; fi
+          if test "$count" -lt 1; then echo "reverify_remote_status=no_container"; exit 0; fi
+          now_s="$(date +%s)"
+          # The log is read through a pipe into awk; only the sweeper lines are looked at and only fixed words come
+          # out. pino writes the message LAST, so a line counts only if it starts like a pino record, ends with the
+          # exact message and each value matches its own pattern. Anything else is ignored or unknown.
+          res="$(set -o pipefail; timeout 60 sudo -n docker logs --since 26h --tail 200000 "$names" 2>&1 | LC_ALL=C awk -v now="$now_s" -v cap=200000 '
+            function pick(s, key, re,    pat, v) {
+              pat = ",\"" key "\":" re
+              if (match(s, pat)) { v = substr(s, RSTART, RLENGTH); sub(/^[^:]*:/, "", v); gsub(/"/, "", v); return v }
+              return ""
+            }
+            function tb(n) {
+              if (n < 1) return "0"
+              if (n < 2) return "1"
+              if (n < 6) return "2-5"
+              if (n < 13) return "6-12"
+              if (n < 31) return "13-30"
+              return "31+"
+            }
+            function orunk(v) { return (v == "") ? "unknown" : v }
+            { nl++ }
+            /^\{"level":[0-9]+,/ {
+              if ($0 ~ /,"msg":"IAP reverify (tick|count)"\}$/) {
+                ticks++
+                if (pick($0, "mode", "\"(off|count|shadow|write)\"") == "shadow") shadow++; else other++
+                if (pick($0, "aborted", "(true|false)") == "true") aborted++
+                lastline = $0
+              } else if ($0 ~ /,"msg":"IAP reverify sweeper initialized"\}$/) {
+                initline = $0
+              }
+            }
+            END {
+              if (!(nl < cap)) { print "reverify_remote_status=truncated"; exit }
+              print "reverify_remote_status=ok"
+              print "reverify_ticks_26h=" tb(ticks)
+              print "reverify_ticks_mode_shadow=" tb(shadow)
+              print "reverify_ticks_mode_other=" tb(other)
+              print "reverify_ticks_aborted=" tb(aborted)
+              print "reverify_init_dry_run=" orunk(pick(initline, "dryRun", "(true|false)"))
+              print "reverify_init_shadow=" orunk(pick(initline, "shadow", "(true|false)"))
+              print "reverify_last_mode=" orunk(pick(lastline, "mode", "\"(off|count|shadow|write)\""))
+              print "reverify_last_aborted=" orunk(pick(lastline, "aborted", "(true|false)"))
+              age = "none"
+              if (lastline != "") {
+                t = pick(lastline, "time", "[0-9]+")
+                if (length(t) != 13) age = "unknown"
+                else {
+                  d = now - int(t / 1000)
+                  if (d < -600) age = "unknown"
+                  else if (d < 5400) age = "0-90m"
+                  else if (d < 21600) age = "90m-6h"
+                  else age = "6h+"
+                }
+              }
+              print "reverify_last_age=" age
+              B = "\"(0|1-4|5-19|20-99|100\\+)\""
+              n = split("a_lapsed_recent a_expiring a_lapsed_old c_stale d_recovery processed closed updated held recovered recovery_held providerErrors notFound productMismatch errors", K, " ")
+              for (i = 1; i <= n; i++) {
+                k = K[i]
+                if (k == "closed" || k == "updated" || k == "recovered") {
+                  v1 = pick(lastline, k, B); v2 = pick(lastline, "would_" k, B)
+                  if (v1 != "") print "reverify_last_" k "=" v1
+                  if (v2 != "" || v1 == "") print "reverify_last_would_" k "=" orunk(v2)
+                } else {
+                  print "reverify_last_" k "=" orunk(pick(lastline, k, B))
+                }
+              }
+              print "reverify_last_write_keys=" ((lastline ~ /,"(closed|updated|recovered)":/) ? "yes" : "no")
+            }
+          ')"; rc=$?
+          if test "$rc" -ne 0; then echo "reverify_remote_status=logs_failed"; exit 0; fi
+          printf '%s\n' "$res"
+          REMOTE_REVERIFY
+            rv_bad=0
+            : > "$probe_out"
+            rv_line() {
+              local l
+              l="$(grep -E "^${1}=" "$raw_out" | head -1 || true)"
+              if test -z "$l"; then return 1; fi
+              if printf '%s\n' "$l" | grep -E -q "^${1}=${2}\$"; then printf '%s\n' "$l" >> "$probe_out"; else printf '%s=REJECTED\n' "$1" >> "$probe_out"; rv_bad=1; fi
+              return 0
+            }
+            bucket_re='(0|1-4|5-19|20-99|100\+|unknown)'
+            if test "$(grep -E '^reverify_remote_status=' "$raw_out" | head -1 || true)" = "reverify_remote_status=ok"; then
+              labels="reverify_ticks_26h reverify_ticks_mode_shadow reverify_ticks_mode_other reverify_ticks_aborted reverify_init_dry_run reverify_init_shadow reverify_last_mode reverify_last_aborted reverify_last_age reverify_last_a_lapsed_recent reverify_last_a_expiring reverify_last_a_lapsed_old reverify_last_c_stale reverify_last_d_recovery reverify_last_processed fam:closed fam:updated reverify_last_held fam:recovered reverify_last_recovery_held reverify_last_providerErrors reverify_last_notFound reverify_last_productMismatch reverify_last_errors reverify_last_write_keys"
+              for label in $labels; do
+                case "$label" in
+                  fam:*)
+                    rv_found=0
+                    for n in "reverify_last_${label#fam:}" "reverify_last_would_${label#fam:}"; do
+                      if rv_line "$n" "$bucket_re"; then rv_found=1; fi
+                    done
+                    if test "$rv_found" -eq 0; then printf 'reverify_last_would_%s=REJECTED\n' "${label#fam:}" >> "$probe_out"; rv_bad=1; fi
+                    continue ;;
+                  reverify_ticks_*) value_re='(0|1|2-5|6-12|13-30|31\+)' ;;
+                  reverify_init_*|reverify_last_aborted) value_re='(true|false|unknown)' ;;
+                  reverify_last_mode) value_re='(off|count|shadow|write|unknown)' ;;
+                  reverify_last_age) value_re='(0-90m|90m-6h|6h\+|none|unknown)' ;;
+                  reverify_last_write_keys) value_re='(yes|no)' ;;
+                  *) value_re="$bucket_re" ;;
+                esac
+                if ! rv_line "$label" "$value_re"; then printf '%s=REJECTED\n' "$label" >> "$probe_out"; rv_bad=1; fi
+              done
+            else
+              rv_bad=1
+            fi
+            if test "$rv_bad" -eq 0; then echo "reverify_readout_complete=yes" >> "$probe_out"; else echo "reverify_readout_complete=no" >> "$probe_out"; fi
+            probe_rc="$rv_bad"
+            cat "$probe_out"
           else
             # backup-health: raw output goes ONLY to a private temp file; the public
             # log gets fixed labels with numeric / yes / no / set / empty / unset values.
@@ -1068,3 +1223,4 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+          exit "${probe_rc:-0}"

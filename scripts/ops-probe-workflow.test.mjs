@@ -2045,7 +2045,7 @@ test("(d) a foreign log line with e-mail, long numbers or ids never reaches the 
 
 test("(e) a label value outside the fixed set prints <name>=REJECTED, never the value, and the job ends red", () => {
   const good = rvRemoteRun({ log: tickLine({}) }).out;
-  for (const [label, bad] of [["reverify_last_processed", "17"], ["reverify_ticks_26h", "2-4"], ["reverify_last_mode", "dry"], ["reverify_last_age", "3h"], ["reverify_init_dry_run", "yes"], ["reverify_last_write_keys", "maybe"], ["reverify_last_errors", "victim@example.com"]]) {
+  for (const [label, bad] of [["reverify_last_processed", "17"], ["reverify_ticks_26h", "2-4"], ["reverify_last_mode", "bogusmode"], ["reverify_last_age", "3h"], ["reverify_init_dry_run", "yes"], ["reverify_last_write_keys", "maybe"], ["reverify_last_errors", "victim@example.com"]]) {
     const raw = good.split("\n").map((l) => (l.startsWith(`${label}=`) ? `${label}=${bad}` : l)).join("\n");
     const f = rvFilter(raw);
     assert.notEqual(f.status, 0, `${label}: job must be red`);
