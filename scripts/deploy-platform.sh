@@ -880,7 +880,7 @@ run_candidate_migration() {
 # Fresh path: a NEW dump is ALWAYS taken (never reused, whatever the age of an
 # earlier one) after a free-space check. Retention keeps the newest three plus
 # the OLDEST verified dump of this release, the true "pre-migration" one (later
-# dumps of the same release may contain a half-applied migration) A later
+# dumps of the same release may contain a half-applied migration). A later
 # release's deploy can delete it (protection covers only the release being deployed).
 
 # Prints "<stamp> <name>" for each exact-pattern plain file ($1 = commit filter,

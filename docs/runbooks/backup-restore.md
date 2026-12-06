@@ -36,6 +36,10 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
   deploys; if the release has several dumps, already on the next release's first
   deploy). See section 4, step 1, if a migration is suspected. A free-space check (at least 1 GiB and 3x the newest dump) runs first. The one
   exception is the resume path (the release is already cut over): it takes no dump.
+  Known limit: the dump itself is time-limited (600 s in the container, 660 s outside),
+  but the checks after it (`gzip -t`, the size check, the sha256) are NOT; on a very
+  large dump they can take long and the deploy waits for them while holding the deploy
+  lock. A time limit would be a behaviour change and is a separate piece of work.
   The log prints only whole MiB, a sha256 and `first_of_release=yes|no`. Not yet tried against the live
   server: see the read-only checks listed in the PR before the first live deploy.
 - **RTO (time to be back):** detection + decision + restore + app restart. Only the
@@ -108,15 +112,24 @@ default privileges expect.
       from the server. Run this ONLY AFTER the empty target database has been created
       (step 2), with the same flags as step 3 (single transaction, stop at the first
       error), against the NEW database; here the new database is called
-      `aicos_restore` (use the name you created in step 2):
+      `aicos_restore` (use the name you created in step 2). The command below
+      runs in the LIVE container `aicos-postgres`, so on the same server as the live
+      database the name you created in step 2 MUST be different from the live
+      database name `aicos_prod`:
 
           gunzip -c <file> | docker exec -i aicos-postgres psql -X -v ON_ERROR_STOP=1 -1 -U aicos -d aicos_restore
 
-      A full live database must NEVER be piped into: "Dolu bir canlı veritabanına
-      ASLA borulanmaz; tek işlem ve ilk hatada dur bayrakları düşürülmez." (`-1` and
-      `ON_ERROR_STOP=1` are never dropped, and the target is never `aicos_prod` on
-      the live container.) Do not copy step 3's command with its `aicos_prod` target
-      for this option.
+      A full live database must NEVER be piped into, and the single-transaction and
+      stop-at-first-error flags are never dropped (`-1` and `ON_ERROR_STOP=1` stay, and
+      the target is never `aicos_prod` on the live container). Do not copy step 3's
+      command with its `aicos_prod` target for this option. If `aicos_prod` were
+      written after `-d` above anyway, the run is expected to stop at the first
+      statement that already exists (for example `CREATE TABLE`) and roll back as a
+      whole, because of `-1` and `ON_ERROR_STOP=1`; this is read from the flags and was
+      not tried, so do not rely on it. On a NEW server, first copy the dump there (for
+      example `scp <file> <user>@<new-server>:<path>`, placeholders only; no address,
+      user name or secret belongs in this document), then run the step 3 command on
+      that server against its new `aicos_prod`.
    2. *Which file:* the name is `predeploy-<release sha>-<UTC stamp>.sql.gz`. To return
       to the state before the migration, take the OLDEST dump of the release that was
       migrated. The script protects it only while that release is the one being
