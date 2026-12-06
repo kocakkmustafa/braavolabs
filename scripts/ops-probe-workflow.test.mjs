@@ -1841,3 +1841,293 @@ test("dependabot.yml: weekly single-group github-actions updates only, no autome
   assert.match(text, /^\s+groups:\s*\n\s+[\w-]+:\s*\n\s+patterns:\s*\n\s+- "\*"/m);
   assert.doesNotMatch(text, /^\s*(labels|assignees|reviewers|automerge)\b/m);
 });
+
+// ---- BRA-345 reverify-readout: read-only buckets from the API container log of the subscription sweeper ----
+const rvRemote = () => {
+  const m = workflow.match(/<<'REMOTE_REVERIFY' > "\$raw_out" \|\| true\n([\s\S]*?)\n\s+REMOTE_REVERIFY\n/);
+  assert.ok(m, "reverify-readout remote script present");
+  return m[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+};
+const rvFilterText = () => {
+  const m = workflow.match(/( {12}rv_bad=0[\s\S]*?)\n {12}cat "\$probe_out"/);
+  assert.ok(m, "reverify-readout runner filter present");
+  return m[1];
+};
+// The runner-side filter exactly as shipped. Returns the output and the exit code the job would end with.
+function rvFilter(raw, { mutate = (s) => s } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "rv-filter-"));
+  try {
+    writeFileSync(join(dir, "raw.txt"), raw);
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\nraw_out=raw.txt\nprobe_out=out.txt\nprobe_rc=0\n${mutate(rvFilterText())}\ncat out.txt\nexit "$probe_rc"`], { cwd: dir, encoding: "utf8" });
+    return { out: r.stdout, status: r.status, stderr: r.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+// The remote script against a fake docker (ps + logs only) and a fake sudo/timeout.
+function rvRemoteRun({ names = ["braavolabs-api-1"], log = "", logsRc = 0, script = rvRemote() } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "rv-remote-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(dir, "names"), names.join("\n") + (names.length ? "\n" : ""));
+    writeFileSync(join(dir, "log"), log);
+    const sh = (n, body) => writeFileSync(join(bin, n), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    sh("sudo", 'if [ "$1" = -n ]; then shift; fi\nexec "$@"');
+    sh("timeout", 'if [ "$1" = -k ]; then shift 2; fi\nshift\nexec "$@"');
+    sh("docker", `echo "$*" >> "${dir}/docker.log"
+if [ "$1" = ps ] && [ "$2" = --format ] && [ "$3" = '{{.Names}}' ]; then cat "${dir}/names"
+elif [ "$1" = logs ]; then cat "${dir}/log"; echo "stderr noise" >&2; exit ${logsRc}
+else echo "unexpected docker call" >> "${dir}/bad.log"; exit 1; fi`);
+    const r = spawnSync("bash", ["-c", script], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: "utf8" });
+    return { out: r.stdout, stderr: r.stderr, status: r.status, calls: existsSync(join(dir, "docker.log")) ? readFileSync(join(dir, "docker.log"), "utf8") : "", bad: existsSync(join(dir, "bad.log")) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const rvFull = (opts) => {
+  const remote = rvRemoteRun(opts);
+  const f = rvFilter(remote.out);
+  return { ...f, remote };
+};
+const FIELDS = ["a_lapsed_recent", "a_expiring", "a_lapsed_old", "c_stale", "d_recovery", "processed", "held", "recovery_held", "providerErrors", "notFound", "productMismatch", "errors"];
+const minAgo = (m) => Date.now() - m * 60_000;
+// A pino line exactly as the API writes it: level, time, pid, hostname, fields, msg last.
+function tickLine({ minutes = 10, mode = "shadow", aborted = false, msg = "IAP reverify tick", fields = {}, prefixed = true, extra = "" } = {}) {
+  const would = prefixed ? "would_" : "";
+  const f = { a_lapsed_recent: "1-4", a_expiring: "0", a_lapsed_old: "5-19", c_stale: "20-99", d_recovery: "0", processed: "5-19", held: "0", recovery_held: "0", providerErrors: "0", notFound: "0", productMismatch: "0", errors: "0", ...fields };
+  const body = [`"mode":"${mode}"`, `"aborted":${aborted}`, ...FIELDS.slice(0, 6).map((k) => `"${k}":"${f[k]}"`), `"${would}closed":"${f.closed ?? "1-4"}"`, `"${would}updated":"${f.updated ?? "0"}"`, `"held":"${f.held}"`, `"${would}recovered":"${f.recovered ?? "0"}"`, ...FIELDS.slice(7).map((k) => `"${k}":"${f[k]}"`)].join(",");
+  return `{"level":30,"time":${Math.round(minAgo(minutes))},"pid":1,"hostname":"h",${extra}${body},"msg":"${msg}"}\n`;
+}
+const initLine = (dryRun, shadow, minutes = 600) => `{"level":30,"time":${Math.round(minAgo(minutes))},"pid":1,"hostname":"h","dryRun":${dryRun},"shadow":${shadow},"msg":"IAP reverify sweeper initialized"}\n`;
+const RV_LAST = ["a_lapsed_recent", "a_expiring", "a_lapsed_old", "c_stale", "d_recovery", "processed", "would_closed", "would_updated", "held", "would_recovered", "recovery_held", "providerErrors", "notFound", "productMismatch", "errors"];
+
+test("reverify-readout is a dispatch option and a validated mode; the existing six modes stay in place", () => {
+  const modes = probeModes(workflow);
+  assert.deepEqual(modes, ["memory", "env-inventory", "rls-readout", "backup-health", "mem-peaks", "census", "reverify-readout"]);
+  assert.match(workflow, /"\$PROBE_MODE" == census \|\| "\$PROBE_MODE" == reverify-readout \]\]/);
+  assert.match(workflow, /elif \[\[ "\$PROBE_MODE" == reverify-readout \]\]; then/);
+  const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  assert.match(dedented, /^REMOTE_REVERIFY$/m);
+});
+
+test("reverify-readout header states the contract: names, buckets and what is never printed", () => {
+  const header = workflow.split("\non:")[0];
+  assert.match(header, /reverify-readout/);
+  for (const t of ["reverify_ticks_26h", "reverify_ticks_mode_shadow", "reverify_ticks_mode_other", "reverify_ticks_aborted", "reverify_init_dry_run", "reverify_init_shadow", "reverify_last_mode", "reverify_last_aborted", "reverify_last_age", "reverify_last_write_keys", "reverify_readout_complete", "REJECTED", "0-90m", "13-30", "100+", "would_"]) assert.ok(header.includes(t), `header mentions ${t}`);
+  assert.match(header, /never printed|ASLA|never (a|any) raw/i);
+});
+
+test("reverify-readout remote script is read-only: docker ps and docker logs only, no exec, no write, no temp file", () => {
+  const code = rvRemote().split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  const dockerCalls = [...code.matchAll(/docker [^\n)]*/g)].map((x) => x[0].trim());
+  assert.ok(dockerCalls.length >= 2);
+  for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps --format '\{\{\.Names\}\}'|logs --since 26h --tail 200000 "\$names" 2>&1)( 2>\/dev\/null)?$/, c);
+  assert.doesNotMatch(code, /docker (exec|stats|events|inspect|image\b|rm|stop|start|restart|kill|pull|prune|compose|cp|update|run)|\b(rm|mv|cp|tee|dd|touch|mkdir|mktemp|kill|reboot|ssh|curl|wget|nc|psql|redis-cli)\b|printenv|set -x/);
+  assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll("2>&1", ""), />/);
+  for (const m of code.matchAll(/sudo -n (\S+)/g)) assert.equal(m[1], "docker");
+  assert.match(code, /timeout 60 sudo -n docker logs/);
+});
+
+test("(a) a log with shadow ticks gives the expected fixed lines and nothing else", () => {
+  const log = [
+    "plain startup line\n",
+    initLine(true, true),
+    tickLine({ minutes: 300 }),
+    tickLine({ minutes: 200, mode: "count", msg: "IAP reverify count", prefixed: true }),
+    tickLine({ minutes: 100, aborted: true }),
+    tickLine({ minutes: 20, fields: { closed: "1-4", processed: "20-99" } }),
+    '{"level":50,"time":1,"pid":1,"hostname":"h","msg":"IAP reverify: claim store failed"}\n',
+  ].join("");
+  const r = rvFull({ log });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.out.split("\n").filter(Boolean);
+  assert.deepEqual(lines, [
+    "reverify_ticks_26h=2-5",
+    "reverify_ticks_mode_shadow=2-5",
+    "reverify_ticks_mode_other=1",
+    "reverify_ticks_aborted=1",
+    "reverify_init_dry_run=true",
+    "reverify_init_shadow=true",
+    "reverify_last_mode=shadow",
+    "reverify_last_aborted=false",
+    "reverify_last_age=0-90m",
+    "reverify_last_a_lapsed_recent=1-4",
+    "reverify_last_a_expiring=0",
+    "reverify_last_a_lapsed_old=5-19",
+    "reverify_last_c_stale=20-99",
+    "reverify_last_d_recovery=0",
+    "reverify_last_processed=20-99",
+    "reverify_last_would_closed=1-4",
+    "reverify_last_would_updated=0",
+    "reverify_last_held=0",
+    "reverify_last_would_recovered=0",
+    "reverify_last_recovery_held=0",
+    "reverify_last_providerErrors=0",
+    "reverify_last_notFound=0",
+    "reverify_last_productMismatch=0",
+    "reverify_last_errors=0",
+    "reverify_last_write_keys=no",
+    "reverify_readout_complete=yes",
+  ]);
+  assert.match(r.remote.calls, /^ps --format \{\{\.Names\}\}$/m);
+  assert.match(r.remote.calls, /^logs --since 26h --tail 200000 braavolabs-api-1$/m);
+  assert.equal(r.remote.bad, false);
+});
+
+test("(b) no sweeper line in the window: ticks 0, last_* none/unknown, complete=yes, job green", () => {
+  const r = rvFull({ log: "just some other line\n" });
+  assert.equal(r.status, 0, r.stderr);
+  const o = r.out;
+  for (const k of ["reverify_ticks_26h", "reverify_ticks_mode_shadow", "reverify_ticks_mode_other", "reverify_ticks_aborted"]) assert.match(o, new RegExp(`^${k}=0$`, "m"));
+  for (const k of ["reverify_init_dry_run", "reverify_init_shadow", "reverify_last_mode", "reverify_last_aborted"]) assert.match(o, new RegExp(`^${k}=unknown$`, "m"));
+  assert.match(o, /^reverify_last_age=none$/m);
+  for (const f of RV_LAST) assert.match(o, new RegExp(`^reverify_last_${f}=unknown$`, "m"), f);
+  assert.match(o, /^reverify_last_write_keys=no$/m);
+  assert.match(o, /^reverify_readout_complete=yes$/m);
+  assert.equal(rvFull({ log: "" }).status, 0);
+});
+
+test("(c) a last tick in write mode with un-prefixed keys: last_mode=write, write_keys=yes, names as they came", () => {
+  const log = tickLine({ minutes: 30 }) + tickLine({ minutes: 5, mode: "write", prefixed: false, fields: { closed: "5-19", updated: "1-4", recovered: "1-4" } });
+  const r = rvFull({ log });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.out, /^reverify_last_mode=write$/m);
+  assert.match(r.out, /^reverify_last_write_keys=yes$/m);
+  assert.match(r.out, /^reverify_last_closed=5-19$/m);
+  assert.match(r.out, /^reverify_last_updated=1-4$/m);
+  assert.match(r.out, /^reverify_last_recovered=1-4$/m);
+  assert.doesNotMatch(r.out, /would_/);
+  assert.match(r.out, /^reverify_ticks_mode_shadow=1$/m);
+  assert.match(r.out, /^reverify_ticks_mode_other=1$/m);
+  // the shadow-only keys in a shadow line never give write_keys=yes
+  assert.match(rvFull({ log: tickLine({}) }).out, /^reverify_last_write_keys=no$/m);
+});
+
+test("the last tick's age and the tick-count buckets use the fixed sets", () => {
+  const age = (m) => rvFull({ log: tickLine({ minutes: m }) }).out.match(/^reverify_last_age=(.*)$/m)[1];
+  assert.equal(age(5), "0-90m");
+  assert.equal(age(120), "90m-6h");
+  assert.equal(age(7 * 60), "6h+");
+  const ticks = (n) => rvFull({ log: Array.from({ length: n }, (_, i) => tickLine({ minutes: 20 + i })).join("") }).out.match(/^reverify_ticks_26h=(.*)$/m)[1];
+  const expect = { 0: "0", 1: "1", 2: "2-5", 5: "2-5", 6: "6-12", 12: "6-12", 13: "13-30", 30: "13-30", 31: "31+", 80: "31+" };
+  for (const [n, want] of Object.entries(expect)) assert.equal(ticks(Number(n)), want, `n=${n}`);
+  // a time field that is not 13 digits gives unknown, never a guess
+  const odd = tickLine({}).replace(/"time":\d+/, '"time":"2026-12-06T10:00:00Z"');
+  assert.match(rvFull({ log: odd }).out, /^reverify_last_age=unknown$/m);
+  assert.match(rvFull({ log: odd }).out, /^reverify_ticks_26h=1$/m);
+});
+
+test("(d) a foreign log line with e-mail, long numbers or ids never reaches the output, at the remote or the runner filter", () => {
+  const secrets = ["victim@example.com", "123456789012345678", "user_id=7f3a9c10-aaaa-bbbb-cccc-0123456789ab", "SG.verysecret", "10.20.30.40", "Jane Doe"];
+  const hostile = [
+    `{"level":30,"time":${Date.now()},"msg":"login ok","email":"victim@example.com","userId":"7f3a9c10-aaaa-bbbb-cccc-0123456789ab","name":"Jane Doe"}\n`,
+    "GET /x?token=SG.verysecret 10.20.30.40 123456789012345678\n",
+    // a tick whose extra fields carry personal data and unexpected values: only recognised buckets are read
+    tickLine({ extra: '"email":"victim@example.com","tenantId":"123456789012345678","name":"Jane Doe",', fields: { processed: "123456789012345678", errors: "victim@example.com" } }),
+    initLine(false, true),
+  ].join("");
+  const r = rvFull({ log: hostile });
+  assert.equal(r.status, 0, r.stderr);
+  for (const s of secrets) assert.ok(!r.out.includes(s) && !r.remote.out.includes(s), `leaked: ${s}`);
+  assert.match(r.out, /^reverify_last_processed=unknown$/m);
+  assert.match(r.out, /^reverify_last_errors=unknown$/m);
+  assert.match(r.out, /^reverify_init_dry_run=false$/m);
+  assert.doesNotMatch(r.stderr + r.remote.stderr, /victim|Jane|SG\./);
+  // runner filter, fed raw output that carries foreign lines next to good ones: only the allowlisted labels with valid values pass
+  const good = rvRemoteRun({ log: tickLine({}) }).out;
+  const f = rvFilter(`${good}victim@example.com\nreverify_evil=1\nuser_email=victim@example.com\n123456789012345678\nreverify_last_note=Jane Doe\n`);
+  assert.equal(f.status, 0, f.stderr);
+  for (const s of secrets) assert.ok(!f.out.includes(s), `filter leaked: ${s}`);
+  assert.doesNotMatch(f.out, /evil|user_email|note/);
+  for (const l of f.out.split("\n").filter(Boolean)) assert.match(l, /^reverify_[a-zA-Z_0-9]+=[0-9a-z+-]+$/, l);
+});
+
+test("(e) a label value outside the fixed set prints <name>=REJECTED, never the value, and the job ends red", () => {
+  const good = rvRemoteRun({ log: tickLine({}) }).out;
+  for (const [label, bad] of [["reverify_last_processed", "17"], ["reverify_ticks_26h", "2-4"], ["reverify_last_mode", "dry"], ["reverify_last_age", "3h"], ["reverify_init_dry_run", "yes"], ["reverify_last_write_keys", "maybe"], ["reverify_last_errors", "victim@example.com"]]) {
+    const raw = good.split("\n").map((l) => (l.startsWith(`${label}=`) ? `${label}=${bad}` : l)).join("\n");
+    const f = rvFilter(raw);
+    assert.notEqual(f.status, 0, `${label}: job must be red`);
+    assert.match(f.out, new RegExp(`^${label}=REJECTED$`, "m"), label);
+    assert.ok(!f.out.includes(bad), `${label}: the value must not be printed`);
+    assert.match(f.out, /^reverify_readout_complete=no$/m);
+    assert.doesNotMatch(f.out, /complete=yes/);
+  }
+  // a missing label is also not a clean result
+  const lacking = rvFilter(good.split("\n").filter((l) => !l.startsWith("reverify_last_held=")).join("\n"));
+  assert.notEqual(lacking.status, 0);
+  assert.match(lacking.out, /^reverify_last_held=REJECTED$/m);
+});
+
+test("(f) docker logs failing, no api container or two api containers: complete=no and a red job, never a partial 'complete'", () => {
+  const cases = [
+    rvFull({ log: tickLine({}), logsRc: 1 }),
+    rvFull({ names: [] }),
+    rvFull({ names: ["braavolabs-api-1", "braavolabs-api-2"], log: tickLine({}) }),
+  ];
+  for (const r of cases) {
+    assert.notEqual(r.status, 0, r.out);
+    assert.match(r.out, /^reverify_readout_complete=no$/m);
+    assert.doesNotMatch(r.out, /complete=yes|reverify_ticks_|reverify_last_/);
+  }
+  assert.ok(!cases[2].remote.calls.includes("logs"), "two api containers: logs are not read, nothing is guessed");
+  // the ssh transport failing leaves an empty raw file: also red
+  const empty = rvFilter("");
+  assert.notEqual(empty.status, 0);
+  assert.match(empty.out, /^reverify_readout_complete=no$/m);
+  // a log bigger than the line cap would undercount: refused instead of reported
+  const small = rvRemote().replaceAll("200000", "50");
+  const big = Array.from({ length: 60 }, () => tickLine({})).join("");
+  const t = { ...rvFilter(rvRemoteRun({ log: big, script: small }).out) };
+  assert.notEqual(t.status, 0);
+  assert.match(t.out, /^reverify_readout_complete=no$/m);
+});
+
+test("(g) malformed, truncated or non-JSON lines are not counted and never crash the readout", () => {
+  const good = tickLine({ minutes: 15 });
+  const log = [
+    good.slice(0, good.length - 4) + "\n",
+    good.trim().replace(/^\{/, "") + "\n",
+    "IAP reverify tick\n",
+    '{"msg":"IAP reverify tick"}\n',
+    '{"level":30,"time":1,"msg":"IAP reverify tick","mode":"shadow"}\n',
+    "\u0000\u0001garbage IAP reverify tick\n",
+    "x".repeat(200000) + "\n",
+    good,
+  ].join("");
+  const r = rvFull({ log });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.out, /^reverify_ticks_26h=1$/m);
+  assert.match(r.out, /^reverify_last_mode=shadow$/m);
+  assert.match(r.out, /^reverify_readout_complete=yes$/m);
+});
+
+test("a changed log format never reads as shadow: an unknown mode counts as other, unknown shape gives unknown", () => {
+  const r = rvFull({ log: tickLine({ mode: "weird" }) });
+  assert.match(r.out, /^reverify_ticks_mode_shadow=0$/m);
+  assert.match(r.out, /^reverify_ticks_mode_other=1$/m);
+  assert.match(r.out, /^reverify_last_mode=unknown$/m);
+  const renamed = tickLine({}).replace('"mode":"shadow"', '"sweepMode":"shadow"');
+  const r2 = rvFull({ log: renamed });
+  assert.match(r2.out, /^reverify_ticks_mode_shadow=0$/m);
+  assert.match(r2.out, /^reverify_last_mode=unknown$/m);
+});
+
+test("the sweeper's own bucket labels and field names equal what the probe accepts (read from the code)", () => {
+  const src = readFileSync(join(ROOT, "packages/api/src/modules/billing/iap/reverify-sweeper.ts"), "utf8");
+  const labels = [...src.match(/export function bucketLabel[\s\S]*?\n\}/)[0].matchAll(/return "([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(labels, ["0", "1-4", "5-19", "20-99", "100+"]);
+  const body = src.match(/export function logBuckets[\s\S]*?\n\}/)[0];
+  const keys = [...body.matchAll(/^\s+(?:\[`\$\{would\}(\w+)`\]|(\w+)): /gm)].map((m) => (m[1] ? `would_${m[1]}` : m[2])).filter((k) => k !== "mode" && k !== "aborted");
+  assert.deepEqual(keys, RV_LAST);
+  assert.match(src, /logger\.info\(\{ dryRun: env\.IAP_REVERIFY_DRY_RUN, shadow: env\.IAP_REVERIFY_SHADOW \}, "IAP reverify sweeper initialized"\)/);
+  assert.match(src, /logger\.info\(logBuckets\(result\), "IAP reverify tick"\)/);
+  assert.match(src, /logger\.info\(logBuckets\(result\), "IAP reverify count"\)/);
+});
+
+test("reverify-readout does not change the summary or artifact rules: one summary writer, no upload", () => {
+  assert.equal((workflow.match(/>> "\$GITHUB_STEP_SUMMARY"/g) || []).length, 1);
+  assert.doesNotMatch(workflow, /upload-artifact/);
+  assert.match(workflow, /exit "\$\{probe_rc:-0\}"/);
+});
