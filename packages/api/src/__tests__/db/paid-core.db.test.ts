@@ -238,7 +238,7 @@ d("paid-call execution core on a real database", () => {
       const id1 = await grantFor(tool, { n: 1 });
       expect((await call(tool, { n: 1 }, { replayApproved: true, replayApprovalId: id1 })).status).toBe("COMPLETED");
       const row = (await spendRows())[0];
-      const age = (ms: number) => db.$executeRaw`UPDATE activity_log SET created_at = clock_timestamp() - make_interval(secs => ${ms / 1000}) WHERE id = ${row.id}`;
+      const age = (ms: number) => db.$executeRaw`UPDATE activity_log SET created_at = (clock_timestamp() AT TIME ZONE 'UTC') - make_interval(secs => ${ms / 1000}) WHERE id = ${row.id}`;
       await age(59_000);
       const id2 = await grantFor(tool, { n: 2 });
       expect((await call(tool, { n: 2 }, { replayApproved: true, replayApprovalId: id2 })).paidRefused).toBe(true);

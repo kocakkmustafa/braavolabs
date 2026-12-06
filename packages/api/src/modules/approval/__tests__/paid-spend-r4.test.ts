@@ -51,7 +51,7 @@ describe("r4 P2: an unreadable value on the paid path → limit unknown (every p
     const ok = await loadSpendBudget(stepsDb([]) as never, { tenantId: "t", runId: "r", run: run(0), priorCostUsd: 0, priorCostUnreadable: false } as never);
     expect(ok.limitMicros).toBe(1_000_000);
   });
-  it("priorCostUnreadable(raw): NULL/absent is a legit 0 (the park writes a cost only when > 0); negative, NaN, text, Infinity are unreadable", () => {
+  it("priorCostUnreadable(raw): NULL/absent is a legit 0 (a row may carry no cost: the failed-step write stores one only when > 0; the park always writes one); negative, NaN, text, Infinity are unreadable", () => {
     const f = (paid as unknown as { priorCostUnreadable?: (v: unknown) => boolean }).priorCostUnreadable;
     expect(typeof f).toBe("function");
     for (const v of [null, undefined, 0, 0.25, "0.250000"]) expect(f!(v), String(v)).toBe(false);

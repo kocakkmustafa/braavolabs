@@ -12,6 +12,7 @@ const order: string[] = [];
 const approvalCreate = vi.hoisted(() => vi.fn());
 const approvalFindMany = vi.hoisted(() => vi.fn());
 const approvalUpdateMany = vi.hoisted(() => vi.fn());
+const approvalFindFirst = vi.hoisted(() => vi.fn()); // PR-4a: the pending-card lookup (A6)
 const activityLogCreate = vi.hoisted(() => vi.fn());
 const activityLogFindMany = vi.hoisted(() => vi.fn());
 const runFindFirst = vi.hoisted(() => vi.fn());
@@ -33,6 +34,7 @@ vi.mock("../../../lib/db", () => {
         create: (...a: unknown[]) => approvalCreate(...a),
         findMany: (...a: unknown[]) => approvalFindMany(...a),
         updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
+        findFirst: (...a: unknown[]) => approvalFindFirst(...a),
       },
       run: { findFirst: (...a: unknown[]) => runFindFirst(...a), updateMany: async () => ({ count: 1 }) },
       activityLog,
@@ -40,9 +42,19 @@ vi.mock("../../../lib/db", () => {
       company: { findFirst: vi.fn() },
     },
     // multi-statement unit (RLS-bound in production): the run lock + read + reserve row
-    tenantTx: (fn: (tx: unknown) => unknown, opts?: unknown) => { txOptions(opts); return transaction(fn, { $executeRaw: txExec, $queryRaw: txQuery, activityLog }); },
+    // PR-4a: the grant is spent inside the same transaction, and a paid card is opened under a lock: the unit carries `approval` too
+    tenantTx: (fn: (tx: unknown) => unknown, opts?: unknown) => {
+      txOptions(opts);
+      const approval = { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a), findFirst: (...a: unknown[]) => approvalFindFirst(...a), create: (...a: unknown[]) => approvalCreate(...a) };
+      return transaction(fn, { $executeRaw: txExec, $queryRaw: txQuery, activityLog, approval });
+    },
   };
 });
+// PR-4a: the real per-minute map is empty and an unmapped paid tool is refused; the fake paid tools of this file get a limit that never bites
+vi.mock("../../approval/paid-spend", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../approval/paid-spend")>()),
+  PAID_CALLS_PER_MINUTE: { paid_x: 1000 },
+}));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolvedValue(undefined) }));
@@ -81,13 +93,14 @@ function makeCtx(over: { limit?: number | null; seed?: number; loop?: number } =
       autonomy: "AUTONOMOUS" as const,
       extraTools: new Map([[tool.name, tool as never], [plain.name, plain as never]]),
       spend,
+      sequential: true as const, // PR-4a (A5): the paid branch needs the sequential executor's mark
     },
   };
 }
 
 function grant(est: number | null,name = "paid_x", inp: unknown = input) {
   const hash = computeActionHash({ tenantId: TENANT, runId: "run-1", type: "SPEND", toolName: name, input: inp, amountUsd: est });
-  return { id: "ap-1", runId: "run-1", tenantId: TENANT, status: "APPROVED", nonce: "n", actionHash: hash, expiresAt: new Date(Date.now() + 60_000), consumedAt: null };
+  return { id: "ap-1", runId: "run-1", tenantId: TENANT, status: "APPROVED", nonce: "n", actionHash: hash, expiresAt: new Date(Date.now() + 60_000), consumedAt: null, decidedAt: new Date(Date.now() - 60_000) };
 }
 const reserveRow = (id: string, micros: number) => ({ id, action: "tool.spend", details: { estimatedMicros: micros } });
 
@@ -106,7 +119,8 @@ beforeEach(() => {
   toolCallCreate.mockResolvedValue({ id: "tc-1" });
   toolCallCount.mockResolvedValue(0);
   transaction.mockImplementation(async (fn: (tx: unknown) => unknown, tx: unknown) => fn(tx));
-  txQuery.mockResolvedValue([{ status: "RUNNING" }]);
+  txQuery.mockResolvedValue([{ status: "RUNNING", now: new Date(), recent: 0 }]); // PR-4a: also the database clock and the per-minute count
+  approvalFindFirst.mockResolvedValue(null);
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 

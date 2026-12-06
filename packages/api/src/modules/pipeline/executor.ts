@@ -20,7 +20,7 @@ import type { ToolDefinition } from "../agent/registry";
 import { requireStepApproval } from "./step-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
-import { loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
+import { createPaidSpend, loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
 import {
   buildApprovalPauseMarker,
   buildApprovalResumeGuidance,
@@ -484,6 +484,11 @@ export async function executeStep(
   const priorCostUsd = resumed?.priorCostUsd ?? 0;
   // a taken-over row is RUNNING: the runner's cost seed skipped it, so this call carries its earlier legs (teyit #391 Dizi-2)
   const carriedCostUsd = resumed?.takenOver ? priorCostUsd : 0;
+  // BRA-227 PR-4a (A5): the paid amount the replay of an approved call spent in THIS leg (micro-dollars; 0 whenever nothing was replayed,
+  // so with the flag off every figure below is exactly what it was). It is part of this leg's cost: the step row, the reported leg
+  // cost and the loop's remaining budget. The loop's own spend share also sees it through the record (counted twice there: the safe side).
+  const replayPaid = { micros: 0 };
+  const replayUsd = () => replayPaid.micros / 1_000_000;
 
   // Create run step record (or continue the paused one: same row, same checkpoint)
   const runStep = resumed
@@ -551,6 +556,21 @@ export async function executeStep(
     // BRA-227 PR-2b-1 (R): a resumed step first lets the EXECUTOR run the calls a human APPROVED (once, through the governed
     // executeTool), writes each result into the checkpoint in place of the pause text, and only then asks the model, which is
     // told what happened. Never throws: on any failure the step falls back to milestone M (the guidance built at the claim).
+    // BRA-227 PR-3 (flag ON only): the paid-call budget share of this loop, every cost counted once (r2 N1); any read failure = no limit
+    const spendBudget = exactOn
+      ? await loadSpendBudget(prisma as never, {
+          tenantId: stepTenantId,
+          runId: run.id,
+          run: { budgetUsd: run.budgetUsd, jobBudget: (run as { jobBudget?: unknown }).jobBudget, costUsd: (run as { costUsd?: unknown }).costUsd },
+          priorCostUsd,
+          priorCostUnreadable: resumed?.priorCostUnreadable ?? false,
+        })
+      : undefined;
+    // PR-4a (A5): the budget share was loaded ABOVE, before the replay: a replayed paid call spends from a share seeded exactly like the
+    // loop's, and what it spends is counted into this leg (replayPaid) through onCharge.
+    const replaySpend = spendBudget
+      ? createPaidSpend({ limitMicros: spendBudget.limitMicros, seedMicros: spendBudget.seedMicros, loopLlmMicros: () => 0, onCharge: (micros) => { replayPaid.micros += micros; } })
+      : undefined;
     // ids of the tool_calls rows the replay itself wrote: they belong to this step's usage accounting exactly once, even when the
     // resumed model then calls nothing (Codex #383 P2)
     const replayToolCallIds: string[] = [];
@@ -563,6 +583,7 @@ export async function executeStep(
           companyId: run.pipeline.company.id,
           autonomy: agent.autonomy,
           allowedToolNames: agent.tools as string[],
+          ...(replaySpend ? { spend: replaySpend } : {}),
           messages: resumed.checkpointMessages,
           approvalIds: resumed.approvalIds,
           ...(extraTools ? { extraTools } : {}),
@@ -588,16 +609,6 @@ export async function executeStep(
     // up "from where the leaving provider stopped". Everything else — govContext,
     // tools, budget — is identical, so tool governance still applies to the
     // takeover leg.
-    // BRA-227 PR-3 (flag ON only): the paid-call budget share of this loop, every cost counted once (r2 N1); any read failure = no limit
-    const spendBudget = exactOn
-      ? await loadSpendBudget(prisma as never, {
-          tenantId: stepTenantId,
-          runId: run.id,
-          run: { budgetUsd: run.budgetUsd, jobBudget: (run as { jobBudget?: unknown }).jobBudget, costUsd: (run as { costUsd?: unknown }).costUsd },
-          priorCostUsd,
-          priorCostUnreadable: resumed?.priorCostUnreadable ?? false,
-        })
-      : undefined;
     const modeRun = await runStepWithModelMode({
       agent,
       companyConfig: run.pipeline.company.config,
@@ -605,7 +616,7 @@ export async function executeStep(
       // Koşunun toplam bütçesi (loop budgetUsd ile aynı değer); runner denemelere min() ile paylaştırır.
       runBudgetUsd: Number(run.budgetUsd ?? 1),
       // a resumed step's paused leg(s) already spent part of it: the CASCADE strong attempt gets only what is left (0 otherwise)
-      priorSpentUsd: priorCostUsd,
+      priorSpentUsd: priorCostUsd + replayUsd(),
       ...(takeover ? { forceDirectReason: "takeover" } : {}),
       loopParams: {
         systemPrompt: agent.systemPrompt,
@@ -614,7 +625,7 @@ export async function executeStep(
         maxTokens: agent.maxTokens,
         maxTurns: 10,
         // a resumed step has already spent its paused leg(s): the loop gets what is left of the run budget
-        budgetUsd: Math.max(0, Number(run.budgetUsd ?? 1) - priorCostUsd),
+        budgetUsd: Math.max(0, Number(run.budgetUsd ?? 1) - priorCostUsd - replayUsd()),
         tenantId: run.pipeline.company.tenantId,
         ...(extraTools ? { extraTools } : {}),
         ...(takeover
@@ -633,6 +644,8 @@ export async function executeStep(
           ...(exactOn ? { stopOnApproval: true } : {}),
           // BRA-227 PR-3: flag ON only. The paid-call budget share: min(run, job) budget and the seed (earlier steps + this step's paused leg).
           ...(spendBudget ? { spendBudget } : {}),
+          // BRA-227 PR-4a (A5): only this sequential executor says so; a paid tool will not run without it (flag ON only)
+          ...(exactOn ? { sequential: true as const } : {}),
         },
       },
     });
@@ -667,7 +680,7 @@ export async function executeStep(
         } as any,
         // BRA-227 PR-1: a resumed step's row is the whole step (paused leg(s) + this leg); the RESULT below carries only
         // this leg because the runner seeds the paused part itself.
-        costUsd: priorCostUsd + result.totalCostUsd,
+        costUsd: priorCostUsd + replayUsd() + result.totalCostUsd,
         // BRA-P0-06a-2: fiilen uygulanan model kipi + gerekçe (JSON-güvenli, sır yok).
         modelMode: modeRun.modelMode,
         modeDetail: modeRun.modeDetail as any,
@@ -731,7 +744,7 @@ export async function executeStep(
       type: "STEP_COMPLETED",
       stepId: runStep.id,
       reasoning: reasoning || undefined,
-      costUsd: result.totalCostUsd,
+      costUsd: result.totalCostUsd + replayUsd(),
     });
 
     // Write output to shared memory if a key is specified
@@ -744,7 +757,7 @@ export async function executeStep(
       status: "COMPLETED",
       reasoning: reasoning || "No explicit reasoning provided.",
       output: result.finalContent,
-      costUsd: result.totalCostUsd + carriedCostUsd,
+      costUsd: result.totalCostUsd + replayUsd() + carriedCostUsd,
       toolCallIds,
       memoryKey: stepDef.writeMemoryKey,
     };
@@ -782,13 +795,13 @@ export async function executeStep(
               reasoning: "Superseded: the approval was decided before this worker parked the step; a newer row of this step took over.",
               error: "superseded by a resumed row of the same step",
               completedAt: new Date(),
-              costUsd: priorCostUsd + safeCost(err.costSoFarUsd),
+              costUsd: priorCostUsd + replayUsd() + safeCost(err.costSoFarUsd),
             },
           });
         } catch (updateErr) {
           logger.warn({ runId, runStepId: runStep.id, err: updateErr }, "approval-pause superseded write failed (non-fatal)");
         }
-        return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd) + carriedCostUsd, toolCallIds: [] };
+        return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd, toolCallIds: [] };
       }
       try {
         await prisma.runStep.update({
@@ -800,7 +813,7 @@ export async function executeStep(
             startedAt: null,
             completedAt: null,
             output: buildApprovalPauseMarker(err.approvalIds) as unknown as Prisma.InputJsonValue,
-            costUsd: priorCostUsd + safeCost(err.costSoFarUsd),
+            costUsd: priorCostUsd + replayUsd() + safeCost(err.costSoFarUsd),
           },
         });
       } catch (updateErr) {
@@ -815,7 +828,7 @@ export async function executeStep(
         reasoning: note,
         output: null,
         // this leg only: the runner adds it to the run cost now and seeds the row's total on the next pass
-        costUsd: safeCost(err.costSoFarUsd) + carriedCostUsd,
+        costUsd: safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd,
         toolCallIds: [],
       };
     }
@@ -842,7 +855,7 @@ export async function executeStep(
               startedAt: null,
               completedAt: null,
               output: buildApprovalPauseMarker(resumed!.approvalIds) as unknown as Prisma.InputJsonValue,
-              costUsd: priorCostUsd + safeCost(err.costSoFarUsd),
+              costUsd: priorCostUsd + replayUsd() + safeCost(err.costSoFarUsd),
             },
           });
           if (parked.count !== 1) {
@@ -878,7 +891,7 @@ export async function executeStep(
         // Cost burned before the interrupt travels in the checkpoint
         // (costSoFarUsd) — the takeover leg accounts for it (T6). A re-parked (resumed) step reports this leg like an approval
         // pause does: the runner adds it now and seeds the row's total on the next pass.
-        costUsd: repark ? safeCost(err.costSoFarUsd) + carriedCostUsd : 0,
+        costUsd: repark ? safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd : 0,
         toolCallIds: [],
       };
     }
@@ -893,7 +906,7 @@ export async function executeStep(
         error: errorMsg,
         completedAt: new Date(),
         // a resumed step keeps the spend of its paused leg(s) on the row
-        ...(priorCostUsd > 0 ? { costUsd: priorCostUsd } : {}),
+        ...(priorCostUsd + replayUsd() > 0 ? { costUsd: priorCostUsd + replayUsd() } : {}),
       },
     });
 
@@ -941,7 +954,7 @@ export async function executeStep(
       status: "FAILED",
       reasoning: `Step failed: ${errorMsg}`,
       output: null,
-      costUsd: 0,
+      costUsd: replayUsd(),
       toolCallIds: [],
     };
   }

@@ -16,6 +16,7 @@
  * Rows are always read and written with the call's own tenant id.
  */
 import { parseJobBudget } from "../run/job-budget";
+import { consumeGrant, type ExpectedGrant, type GrantClient, type GrantRejection } from "./exact-action";
 
 /** Per-run ceiling of paid calls (the 10th passes, the 11th is refused). */
 export const MAX_PAID_CALLS_PER_RUN = 10;
@@ -24,8 +25,25 @@ export const MAX_PAID_CALLS_PER_RUN = 10;
 export const PAID_GATE_ORDER = ["run_state", "budget", "call_cap", "rate_limit"] as const;
 export type PaidGate = (typeof PAID_GATE_ORDER)[number];
 
-/** Per-minute call limits of paid tools by tool name. Deliberately empty in PR-3: PR-4 fills it when it wires the four tools. */
+/**
+ * Per-minute call limits of paid tools by tool name (per tenant, window 60 s: `reserveAndConsume`). Deliberately EMPTY for the real
+ * tools until PR-4b wires them. A paid tool with no entry here has an UNKNOWN limit, which refuses (never "unlimited").
+ */
 export const PAID_CALLS_PER_MINUTE: Readonly<Record<string, number>> = Object.freeze({});
+
+/** The limit of `toolName` in `map`: a positive whole number, or null (no entry / unusable value = unknown = the caller refuses). */
+export function resolvePaidMinuteLimit(map: Readonly<Record<string, number>>, toolName: string): number | null {
+  if (!Object.prototype.hasOwnProperty.call(map, toolName)) return null;
+  const v = map[toolName];
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 1 ? v : null;
+}
+
+/**
+ * The most spend rows a record read returns. A read that comes back this full is treated as UNREADABLE (it may be cut off, so a
+ * sum over it could be too low): every paid call refuses. A run makes at most MAX_PAID_CALLS_PER_RUN paid calls, so a real record
+ * stays far below it.
+ */
+export const SPEND_READ_CAP = 200;
 
 export const SPEND_ACTION = {
   reserve: "tool.spend",
@@ -146,7 +164,8 @@ export async function loadSpendBudget(
 }
 
 /**
- * r4 P2: a paused leg's stored cost is legitimately NULL (the park writes a cost only when it is > 0 = 0 so far); a negative,
+ * r4 P2: a paused leg's stored cost may legitimately be NULL (a pause/park ALWAYS writes a cost, `priorCostUsd + costSoFar`, 0 included;
+ * the "only when > 0" rule belongs to the FAILED-step write of a resumed step alone, and a row may predate any cost write); a negative,
  * non-finite or non-numeric value is unreadable. `safeCost` (shared with the other users) turns both into 0; the paid-call budget
  * must not, so the executor asks this BEFORE `safeCost` and hands the answer to `loadSpendBudget`.
  */
@@ -321,6 +340,8 @@ export interface SpendTx extends SpendWriter {
   $executeRaw(strings: TemplateStringsArray, ...values: any[]): PromiseLike<unknown>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   $queryRaw(strings: TemplateStringsArray, ...values: any[]): PromiseLike<unknown>;
+  /** PR-4a: the grant is spent in the same transaction (`consumeGrant` needs findMany + updateMany). */
+  approval: GrantClient["approval"];
 }
 export interface SpendDeps {
   db: SpendWriter & {
@@ -345,8 +366,10 @@ async function readRecorded(db: SpendReader, tenantId: string, runId: string) {
     where: spendRowsWhere(tenantId, runId),
     select: { id: true, action: true, details: true },
     orderBy: { createdAt: "asc" },
-    take: 200,
+    take: SPEND_READ_CAP,
   });
+  // A7: a full page may be cut off → the sum could be too low → unreadable (the callers refuse; before PR-4a this was silent)
+  if (rows.length >= SPEND_READ_CAP) throw new Error("spend record read reached its cap");
   return sumRecordedSpend(rows);
 }
 
@@ -456,6 +479,120 @@ export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ o
     return result;
   } catch {
     return { ok: false, gate: "record", error: "the spend could not be recorded; the action was not run" };
+  }
+}
+
+export interface ReserveConsumeArgs {
+  tenantId: string;
+  runId: string;
+  runStepId?: string;
+  toolName: string;
+  estimateMicros: number;
+  spend: PaidSpend;
+  /** The action the grant must be bound to (tenant, run, hash). */
+  expected: ExpectedGrant;
+  /** A replay names its OWN approval (A4); absent = the oldest eligible grant (model path). */
+  grantApprovalId?: string;
+  /** Per-minute limit of this tool from PAID_CALLS_PER_MINUTE (`resolvePaidMinuteLimit`); null = unknown = refuse (A2). */
+  minuteLimit: number | null;
+}
+
+export type ReserveConsumeResult =
+  | { ok: true; spendId: string; approvalId: string }
+  /** Refused INSIDE the transaction: nothing was written, the grant is intact; the caller reports "not run" (temporary). */
+  | { ok: false; kind: "refused"; gate: PaidGate | "record"; error: string }
+  /** The grant could not be spent (none, used, expired, outside the 30-minute window, changed): nothing was written. */
+  | { ok: false; kind: "grant"; reason: GrantRejection };
+
+/**
+ * BRA-227 PR-4a (A1/A2/A3): ONE transaction (READ COMMITTED), in this FIXED order:
+ *   1. run lock · 2. tenant+tool lock · 3. the run is exactly RUNNING (FOR SHARE) + the database clock + the last-minute count of this
+ *   tenant's spend rows for this tool · 4. the record of the run (budget, call cap; a read that hits the cap is unreadable) ·
+ *   5. the gates in `PAID_GATE_ORDER` (the per-minute limit last) · 6. the grant, spent by compare-and-set with the DATABASE clock
+ *   (use window, own approval id) · 7. the `tool.spend` row (created_at = the database clock) · commit.
+ * The handler runs only after the commit, so a refusal anywhere above writes nothing and leaves the grant intact (the caller says
+ * "not run"); a crash after the commit leaves the grant burnt and the estimate counted ("may have run"). The lock order is the same
+ * in every caller (run first, then tenant+tool), so two reservations can never wait for each other. Anything unreadable refuses.
+ */
+export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs): Promise<ReserveConsumeResult> {
+  try {
+    const result = await deps.tx(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.runId}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('paid-tool'), hashtext(${`${a.tenantId}:${a.toolName}`}))`;
+      // The run is re-read here under the locks with a row lock (FOR SHARE: a cancel or pause that is writing waits for this
+      // transaction or is seen by it); the same statement reads the DATABASE clock (`clock_timestamp()`, not the application clock and
+      // not `now()`: the transaction may have waited for the locks). Exactly RUNNING or refuse; unreadable / not this tenant's run refuses.
+      const stateRows = (await tx.$queryRaw`SELECT r.status::text AS status, clock_timestamp() AS now FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id WHERE r.id = ${a.runId} AND c.tenant_id = ${a.tenantId} FOR SHARE OF r`) as Array<{ status: string; now: unknown }>;
+      const state = stateRows[0];
+      if (state?.status !== "RUNNING") {
+        return { ok: false as const, kind: "refused" as const, gate: "run_state" as const, error: "the run is not running; the paid call was not started" };
+      }
+      const now = state.now;
+      if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+        return { ok: false as const, kind: "refused" as const, gate: "record" as const, error: "the database clock could not be read; the action was not run" };
+      }
+      // The per-minute count: this tenant's `tool.spend` rows of THIS tool in the last 60 s (rows are written BEFORE the handler, so an
+      // in-flight call counts). Under the tenant+tool lock above, so no concurrent caller can pass the same free slot. `created_at` is a
+      // naive UTC timestamp (Prisma writes UTC), so the clock is turned into UTC before comparing, whatever the session time zone is.
+      const countRows = (await tx.$queryRaw`SELECT count(*)::int AS recent FROM activity_log al WHERE al.tenant_id = ${a.tenantId} AND al.action = 'tool.spend' AND al.details->>'toolName' = ${a.toolName} AND al.created_at >= (clock_timestamp() AT TIME ZONE 'UTC') - interval '60 seconds'`) as Array<{ recent: unknown }>;
+      const ownBefore = a.spend.ownWrittenMicros();
+      const recorded = await readRecorded(tx, a.tenantId, a.runId);
+      a.spend.noteRecorded(recorded.micros, ownBefore);
+      const recent = countRows[0]?.recent;
+      let rateLimited: string;
+      if (a.minuteLimit === null) rateLimited = "the per-minute limit of this paid tool is not known; the action was not run";
+      else if (typeof recent !== "number" || !Number.isSafeInteger(recent) || recent < 0) rateLimited = "the per-minute count of this paid tool could not be read; the action was not run";
+      else rateLimited = recent >= a.minuteLimit ? `Rate limit exceeded: ${recent}/${a.minuteLimit} paid calls/min for "${a.toolName}"` : "";
+      const verdict = evaluatePaidGates({
+        runStatus: "RUNNING",
+        estimateMicros: a.estimateMicros,
+        limitMicros: a.spend.limitMicros(),
+        // loop-own paid charges are inside `recorded` once written, and are NOT part of committedMicros: no double count
+        committedMicros: a.spend.committedMicros(),
+        recordedMicros: recorded.micros,
+        recordedCount: recorded.count,
+        rateLimited,
+      });
+      if (!verdict.ok) return { ok: false as const, kind: "refused" as const, gate: verdict.gate, error: verdict.error };
+      const grant = await consumeGrant(tx, a.expected, now, a.grantApprovalId !== undefined ? { approvalId: a.grantApprovalId } : {});
+      if (!grant.ok) return { ok: false as const, kind: "grant" as const, reason: grant.reason };
+      // the audit row of the consumption is written in the SAME transaction as the compare-and-set (no spent grant without its row)
+      await tx.activityLog.create({
+        data: {
+          tenantId: a.tenantId,
+          actor: "system",
+          action: "approval.consumed",
+          resource: "approval",
+          resourceId: grant.approvalId,
+          details: { toolName: a.toolName, runId: a.runId, amountUsd: microsToUsd(a.estimateMicros) },
+        },
+      });
+      const row = await tx.activityLog.create({
+        data: {
+          tenantId: a.tenantId,
+          actor: "system",
+          action: SPEND_ACTION.reserve,
+          resource: "run",
+          resourceId: a.runId,
+          createdAt: now, // the database clock: the per-minute window compares this column with the same clock
+          details: {
+            runId: a.runId,
+            runStepId: a.runStepId ?? null,
+            toolName: a.toolName,
+            approvalId: grant.approvalId,
+            estimatedUsd: microsToUsd(a.estimateMicros),
+            estimatedMicros: a.estimateMicros,
+            paidBy: "platform",
+          },
+        },
+      });
+      return { ok: true as const, spendId: row.id, approvalId: grant.approvalId };
+      // the locks + re-read design needs READ COMMITTED: a snapshot taken before the locks would hide a row committed while waiting
+    }, { isolationLevel: "ReadCommitted" });
+    if (result.ok) a.spend.noteWritten(a.estimateMicros); // only once the row is committed
+    return result;
+  } catch {
+    return { ok: false, kind: "refused", gate: "record", error: "the spend could not be recorded; the action was not run" };
   }
 }
 

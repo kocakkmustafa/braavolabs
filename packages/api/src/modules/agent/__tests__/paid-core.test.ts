@@ -380,7 +380,9 @@ describe("A6 · one PENDING card per (tenant, run, action digest) — paid branc
     expect(approvalCreate.mock.calls[0][0].data.actionHash).toBe(hashOf({ q: "b" }));
   });
   it("one approval = one run: after the grant was spent there is no PENDING card, the same input asks again", async () => {
-    approvalFindMany.mockResolvedValueOnce([grant({}, "paid_x", { q: "a" })]).mockResolvedValue([]);
+    // the grant is read twice by the first call (the lock-free probe, then the spend inside the transaction); afterwards it is gone
+    const g = grant({}, "paid_x", { q: "a" });
+    approvalFindMany.mockResolvedValueOnce([g]).mockResolvedValueOnce([g]).mockResolvedValue([]);
     const first = await executeTool("paid_x", { q: "a" }, makeCtx());
     expect(first.status).toBe("COMPLETED");
     const second = await executeTool("paid_x", { q: "a" }, makeCtx());
@@ -390,7 +392,7 @@ describe("A6 · one PENDING card per (tenant, run, action digest) — paid branc
   });
   it("NOT for a non-paid approval-gated tool: no lookup, a card every time (unchanged)", async () => {
     approvalFindFirst.mockResolvedValue({ id: "card-existing" });
-    const r = await executeTool("plain_x", input, makeCtx({ spend: undefined, sequential: undefined }));
+    const r = await executeTool("plain_x", input, makeCtx({ spend: undefined, sequential: undefined, autonomy: "SUPERVISED" }));
     expect(r.status).toBe("PENDING_APPROVAL");
     expect(r.approvalId).toBe("card-1");
     expect(approvalCreate).toHaveBeenCalledTimes(1);

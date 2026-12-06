@@ -22,6 +22,7 @@ import type { ChatMessage } from "../../services/ai-client";
 import { executeTool, toolRateLimitError } from "../agent/tool-executor";
 import { getTool, type ToolDefinition } from "../agent/registry";
 import { approvalIdFromPauseError } from "../agent/approval-pause";
+import type { PaidSpend } from "../approval/paid-spend";
 
 export type ReplayState = "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN";
 
@@ -55,6 +56,11 @@ export interface RunApprovedPausedCallsArgs {
    * tools (`extraTools`); a tool removed while its call awaited approval must not run on approval (checked before the grant is spent).
    */
   allowedToolNames: readonly string[];
+  /**
+   * PR-4a (A5): the budget share a replayed PAID call spends from (built by the executor from the loaded spend budget, before the
+   * replay). Absent = every paid call replays as "no budget share" (permanent refusal). Non-paid tools ignore it.
+   */
+  spend?: PaidSpend;
 }
 
 const NOT_RUN_SUFFIX = "Do not repeat it without asking the user.";
@@ -239,6 +245,12 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
           ...(args.autonomy ? { autonomy: args.autonomy } : {}),
           ...(args.extraTools ? { extraTools: args.extraTools } : {}),
           replayApproved: true,
+          // PR-4a (A4): the replay spends ITS OWN approval (never "the oldest eligible grant" of the same action)
+          replayApprovalId: approvalId,
+          // PR-4a (A5): a paid call replays only with the executor's budget share (absent = refused permanently, as before) and
+          // only from the sequential executor, which is the only caller of this function
+          ...(args.spend ? { spend: args.spend } : {}),
+          sequential: true as const,
         });
         if (res.replayRefused) await finish("NOT_RUN", "the approval can no longer be used (expired, already used or changed)", undefined, idx);
         else if (res.paidRefused) await finish("NOT_RUN", res.error ?? "the paid call was refused", undefined, idx, undefined, !res.paidRefusedPermanent); // permanent (no budget share): final, no replayable marker (r3 M3) // refused BEFORE the grant was spent: not run, approval intact (r2 N3)

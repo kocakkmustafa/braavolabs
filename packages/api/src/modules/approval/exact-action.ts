@@ -33,6 +33,16 @@ export const ACTION_HASH_VERSION = 1;
 /** A grant lives 24h unless the caller passes another TTL. */
 export const DEFAULT_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * BRA-227 PR-4a (A3): an APPROVED grant may be USED only within this long after its decision (`decided_at`), whatever its
+ * 24 h expiry says: `decidedAt + 30:00 <= now` is refused (exactly 30:00 is refused). Judged on the database clock inside the
+ * consuming transaction. Every exact-action grant is subject to it (this module is reached only with EXACT_ACTION_APPROVAL on).
+ */
+export const GRANT_USE_WINDOW_MS = 30 * 60 * 1000;
+
+/** A decision time more than this far AHEAD of `now` is not believable (clock skew allowance) → refused. */
+export const GRANT_DECIDED_AT_MAX_FUTURE_MS = 5 * 60 * 1000;
+
 export interface ExactAction {
   tenantId: string;
   runId: string;
@@ -129,6 +139,8 @@ export type GrantRejection =
   | "run_mismatch"
   | "hash_mismatch"
   | "expired"
+  | "expired_use_window" // A3: decided more than GRANT_USE_WINDOW_MS ago (the call must be asked again)
+  | "decision_time_invalid" // A3: decision time empty / unreadable / too far in the future
   | "no_grant"; // nothing matched at all
 
 export interface GrantRow {
@@ -139,6 +151,8 @@ export interface GrantRow {
   actionHash: string | null;
   expiresAt: Date | null;
   consumedAt: Date | null;
+  /** When the human decided (A3). Empty / unreadable refuses. */
+  decidedAt?: Date | null;
 }
 
 export interface ExpectedGrant {
@@ -162,6 +176,11 @@ export function evaluateGrant(
   if (row.consumedAt) return { ok: false, reason: "already_consumed" };
   if (row.actionHash !== expected.actionHash) return { ok: false, reason: "hash_mismatch" };
   if (row.expiresAt.getTime() <= now.getTime()) return { ok: false, reason: "expired" };
+  // A3: the use window. Anything that is not a real decision time refuses (fail closed).
+  const decided = row.decidedAt;
+  if (!(decided instanceof Date) || !Number.isFinite(decided.getTime())) return { ok: false, reason: "decision_time_invalid" };
+  if (decided.getTime() - now.getTime() > GRANT_DECIDED_AT_MAX_FUTURE_MS) return { ok: false, reason: "decision_time_invalid" };
+  if (decided.getTime() + GRANT_USE_WINDOW_MS <= now.getTime()) return { ok: false, reason: "expired_use_window" };
   return { ok: true };
 }
 
@@ -191,18 +210,25 @@ export async function consumeGrant(
   client: GrantClient,
   expected: ExpectedGrant,
   now: Date = new Date(),
+  opts: { approvalId?: string } = {},
 ): Promise<{ ok: true; approvalId: string } | { ok: false; reason: GrantRejection }> {
-  const candidates = await client.approval.findMany({
-    where: {
-      runId: expected.runId,
-      tenantId: expected.tenantId,
-      actionHash: expected.actionHash,
-      status: "APPROVED",
-      consumedAt: null,
-    },
+  // A4: a replay names ITS OWN approval. Then only that row is looked at (by id, tenant and run) and `evaluateGrant` judges it
+  // against the action hash: an id that belongs to a grant for another action is refused, never swapped for another grant.
+  const byId = opts.approvalId !== undefined;
+  const found = await client.approval.findMany({
+    where: byId
+      ? { id: opts.approvalId, runId: expected.runId, tenantId: expected.tenantId }
+      : {
+          runId: expected.runId,
+          tenantId: expected.tenantId,
+          actionHash: expected.actionHash,
+          status: "APPROVED",
+          consumedAt: null,
+        },
     orderBy: { decidedAt: "asc" },
     take: 5,
   });
+  const candidates = byId ? found.filter((r) => r.id === opts.approvalId) : found;
 
   let lastReason: GrantRejection = "no_grant";
   for (const row of candidates) {
@@ -220,6 +246,22 @@ export async function consumeGrant(
     lastReason = "already_consumed";
   }
   return { ok: false, reason: lastReason };
+}
+
+/**
+ * PR-4a: a cheap, lock-free "is there anything to spend at all" probe (an APPROVED, unconsumed grant for this action; with an
+ * approval id: that approval row). It does NOT judge the grant (no clock, no window): the authoritative check is `consumeGrant`
+ * inside the reservation transaction. It only decides whether that transaction is worth opening (no candidate → card / replay refused).
+ */
+export async function hasGrantCandidate(client: GrantClient, expected: ExpectedGrant, approvalId?: string): Promise<boolean> {
+  const rows = await client.approval.findMany({
+    where:
+      approvalId !== undefined
+        ? { id: approvalId, runId: expected.runId, tenantId: expected.tenantId }
+        : { runId: expected.runId, tenantId: expected.tenantId, actionHash: expected.actionHash, status: "APPROVED", consumedAt: null },
+    take: 1,
+  });
+  return (approvalId !== undefined ? rows.filter((r) => r.id === approvalId) : rows).length > 0;
 }
 
 /** The pending approvals that must be decided before a run may go back to RUNNING. */
