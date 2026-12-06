@@ -52,7 +52,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     status: "active" | "in_grace_period" | "expired" | "revoked" | "paused";
     expiresAt: Date;
     autoRenew?: boolean;
-    storeEnvironment?: "production" | "sandbox";
+    storeEnvironment?: "production" | "sandbox" | "other";
     /** default = our bundle id; null = the answer carries none (unproven) */
     bundleId?: string | null;
     originalTransactionId?: string;
@@ -477,7 +477,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     expect(await planOf(s.tenantId)).toBe("MANUAL_REVIEW");
     const before = (await eventTypes(s.tenantId)).length;
     const newEnd = new Date(Date.now() + 28 * DAY);
-    answers.set(s.otx, { status: "active", expiresAt: newEnd });
+    answers.set(s.otx, { status: "active", expiresAt: newEnd, storeEnvironment: "production" }); // A1: recovery needs a production answer
     const r = await run({ tenantId: s.tenantId });
     expect(r.recovered).toBe(1);
     expect(r.closed).toBe(0);
@@ -547,6 +547,79 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     expect(await planOf(unk.tenantId)).toBe("MANUAL_REVIEW");
   });
 
+  it("A4/R2+A1: a closed row is never recovered from an answer that is not from production (missing, other), whatever the row's environment", async () => {
+    await reset();
+    const future = new Date(Date.now() + 28 * DAY);
+    for (const [label, rowEnv, answerEnv] of [
+      ["null-missing", null, undefined],
+      ["null-other", null, "other"],
+      ["other-other", "other", "other"],
+      ["production-other", "production", "other"],
+    ] as const) {
+      const s = await seedClosed(`rec-env-${label}`, { endedAgoMs: 3 * DAY, storeEnvironment: rowEnv });
+      answers.set(s.otx, { status: "active", expiresAt: future, ...(answerEnv ? { storeEnvironment: answerEnv } : {}) });
+      const before = (await eventTypes(s.tenantId)).length;
+      const r = await run({ tenantId: s.tenantId });
+      expect(r.recovered, label).toBe(0);
+      expect(r.recoveryHeld, label).toBe(1);
+      expect((await rowOf(s.rowId)).status, label).toBe("expired");
+      expect(await planOf(s.tenantId), label).toBe("MANUAL_REVIEW");
+      expect((await eventTypes(s.tenantId)).length, label).toBe(before);
+    }
+    // and the clean cases still recover
+    for (const [label, rowEnv] of [["null-production", null], ["production-production", "production"]] as const) {
+      const s = await seedClosed(`rec-env-ok-${label}`, { endedAgoMs: 3 * DAY, storeEnvironment: rowEnv });
+      answers.set(s.otx, { status: "active", expiresAt: future, storeEnvironment: "production" });
+      expect((await run({ tenantId: s.tenantId })).recovered, label).toBe(1);
+      expect((await rowOf(s.rowId)).status, label).toBe("active");
+    }
+  });
+
+  it("A4/R4+A3: an event written while Apple was being read is fresher: no new event, and the row mirror is not written either", async () => {
+    await reset();
+    const s = await seedSub("r4", { endsInMs: H });
+    const flip = async (autoRenew: boolean) => {
+      answers.set(s.otx, { status: "active", expiresAt: s.expiresAt, autoRenew });
+      await run({ tenantId: s.tenantId });
+    };
+    await flip(false); // plain id A (off)
+    await flip(true); // plain id B (on)
+    const before = (await eventTypes(s.tenantId)).length;
+    // Apple says "off" again (plain id A exists); WHILE it is read, a fresher "on" event lands in the ledger
+    answers.set(s.otx, async () => {
+      const fresh = mapping.mapIapVerify(
+        "apple",
+        { originalTransactionId: s.otx, status: "active", startedAt: new Date(), expiresAt: new Date(s.expiresAt.getTime() + 1_000), autoRenew: true },
+        "CREATOR",
+      );
+      await tenantContext.runWithTenant(s.tenantId, () => ledger.recordEntitlementEvent({ tenantId: s.tenantId, ...fresh, planTier: "CREATOR" }));
+      return { status: "active", expiresAt: s.expiresAt, autoRenew: false };
+    });
+    const r = await run({ tenantId: s.tenantId });
+    expect(r.skippedChanged).toBe(1);
+    expect(r.updated).toBe(0);
+    expect((await eventTypes(s.tenantId)).length).toBe(before + 1); // only the fresher /verify event
+    expect((await reverifyIds(s.tenantId)).length).toBe(2); // no third sweeper event
+    const row = await rowOf(s.rowId);
+    expect(row.autoRenew).toBe(true); // row and ledger agree: both still "on"
+  });
+
+  // NOTE: this case exercises the fresh tenant-scoped read BEFORE the compare-and-set, not the CAS's own autoRenew term
+  // (that one is pinned in reverify-sweeper-297b.test.ts, "R5": the mocked updateMany sees where.autoRenew).
+  it("A4/R5: a row whose autoRenew flipped while Apple was being read is not overwritten (skippedChanged)", async () => {
+    await reset();
+    const s = await seedSub("r5", { endsInMs: H });
+    answers.set(s.otx, async () => {
+      await db.mobileSubscription.updateMany({ where: { id: s.rowId, tenantId: s.tenantId }, data: { autoRenew: false } }); // the user's own flip
+      return { status: "active", expiresAt: s.expiresAt, autoRenew: true, storeEnvironment: "production" };
+    });
+    const before = (await eventTypes(s.tenantId)).length;
+    const r = await run({ tenantId: s.tenantId });
+    expect(r.skippedChanged).toBe(1);
+    expect((await rowOf(s.rowId)).autoRenew).toBe(false);
+    expect((await eventTypes(s.tenantId)).length).toBe(before);
+  });
+
   it("K1: recovery is asked after every other group (shared budget), and tenant A's recovery never touches tenant B", async () => {
     await reset();
     const recent = await seedSub("rec-ord-recent", { endsInMs: -2 * H });
@@ -554,7 +627,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     const a = await seedClosed("rec-iso-a", { endedAgoMs: 3 * DAY });
     const b = await seedClosed("rec-iso-b", { endedAgoMs: 3 * DAY });
     for (const s of [recent, stale]) answers.set(s.otx, { status: "active", expiresAt: s.expiresAt });
-    answers.set(a.otx, { status: "active", expiresAt: new Date(Date.now() + 28 * DAY) });
+    answers.set(a.otx, { status: "active", expiresAt: new Date(Date.now() + 28 * DAY), storeEnvironment: "production" });
     answers.set(b.otx, new Error("apple down for b"));
     await run({ batch: 200 });
     const order = [recent.otx, stale.otx, a.otx].map((o) => asked.indexOf(o));
@@ -569,7 +642,7 @@ d("Apple re-verification sweeper (real Postgres)", () => {
   it("K1: shadow counts a recovery (would_recovered) and writes nothing; count mode does not ask Apple", async () => {
     await reset();
     const s = await seedClosed("rec-shadow", { endedAgoMs: 3 * DAY });
-    answers.set(s.otx, { status: "active", expiresAt: new Date(Date.now() + 28 * DAY) });
+    answers.set(s.otx, { status: "active", expiresAt: new Date(Date.now() + 28 * DAY), storeEnvironment: "production" });
     const before = (await eventTypes(s.tenantId)).length;
     const dry = await run({ tenantId: s.tenantId, dryRun: true, shadow: false });
     expect(dry.candidates.d_recovery).toBe(1);
