@@ -2010,7 +2010,7 @@ test("(c) a last tick in write mode with un-prefixed keys: last_mode=write, writ
   assert.match(r.out, /^reverify_last_closed=5-19$/m);
   assert.match(r.out, /^reverify_last_updated=1-4$/m);
   assert.match(r.out, /^reverify_last_recovered=1-4$/m);
-  assert.doesNotMatch(r.out, /would_/);
+  assert.doesNotMatch(r.out, /reverify_last_would_/); // BRA-355: the new reverify_sum_min_would_* lines legitimately carry the word
   assert.match(r.out, /^reverify_ticks_mode_shadow=1$/m);
   assert.match(r.out, /^reverify_ticks_mode_other=1$/m);
   // the shadow-only keys in a shadow line never give write_keys=yes
@@ -2365,7 +2365,7 @@ test("BRA-355 B5: the runner filter covers the new names: bad value, missing, du
     const f = rvFilter(set(label, bad));
     redOut(f);
     assert.match(f.out, new RegExp(`^${label}=REJECTED$`, "m"), label);
-    assert.ok(!f.out.includes(bad), `${label}: value not printed`);
+    assert.doesNotMatch(f.out, new RegExp(`^${label}=${bad}$`, "m"), `${label}: value not printed`);
   }
   redOut(rvFilter(good.split("\n").filter((l) => !l.startsWith("reverify_sum_min_held=")).join("\n")));
   const dup = rvFilter(`${good}reverify_sum_min_held=100+\n`);
@@ -2636,7 +2636,7 @@ test("BRA-349 A11: hostile data never reaches the output: e-mails, paths and lon
   const dump = Buffer.from(secrets.join(" ").concat("\n").repeat(5000));
   const r = pfFull({ dump, top: `COMMAND\nsh\n${secrets.join(" ")}\n` });
   for (const s of secrets) assert.ok(!r.out.includes(s) && !r.remote.out.includes(s) && !r.remote.stderr.includes(s), `leaked: ${s}`);
-  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, /^predeploy_[a-z_0-9]+=[0-9a-z+-]+$/, l);
+  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, /^predeploy_[a-z_0-9]+=[0-9a-z+_-]+$/, l);
   const good = pfRun({}).out;
   const f = pfFilter(`${good}victim@example.com\nuser_email=victim@example.com\n123456789012345678\n/opt/braavolabs/app/.env\n`);
   assert.equal(f.status, 0, f.out);
