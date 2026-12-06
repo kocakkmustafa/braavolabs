@@ -317,6 +317,34 @@ d("BRA-335 PR-2 r2: the step row never goes down; resumed/taken-over base; owner
     });
   });
 
+  // ── W1 (r3) ──
+  it("W1: a hand-over that lands between this worker's claim and its re-read of the row: the old worker's live writes do NOT reach the row (the key is the value ITS claim wrote)", async () => {
+    const runId = await newRun();
+    const ap = await mkApproval(runId);
+    loopMock.mockImplementationOnce(async (p: LoopParams) => { p.govContext.onPaid?.(0.4); return parkEnd(runId, ap.id, 0.4)(p); });
+    await step(runId);
+    await approve(ap.id);
+    loopMock.mockReset();
+    // the new owner's start time lands right after the claim and before the executor re-reads the row (crash recovery renews startedAt)
+    const real = prisma.runStep.findUniqueOrThrow.bind(prisma.runStep);
+    vi.spyOn(prisma.runStep, "findUniqueOrThrow").mockImplementation((async (args: never) => {
+      const [row] = await rowsOf(runId);
+      await db.runStep.update({ where: { id: row.id, run: { tenantId: seed.tenantId } }, data: { startedAt: new Date(Date.now() + 60_000) } });
+      return real(args);
+    }) as never);
+    let seen = -1;
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      p.govContext.onPaid?.(0.45);
+      await sleep(250);
+      seen = await costOf(runId);
+      return okResult({ totalCostUsd: 0.45 });
+    });
+    const r = await step(runId);
+    expect(r.status).toBe("COMPLETED");
+    expect(r.costUsd).toBeCloseTo(0.45, 9);
+    expect(seen).toBeCloseTo(0.4, 6); // the value the new owner's row held: the old worker's 0.85 never arrived
+  });
+
   // ── V3 ──
   it("V3: a row without ownership information (claim startedAt empty/null) gets NO live write at all", async () => {
     const { createStepCostTail } = await import("../../modules/pipeline/step-cost");
