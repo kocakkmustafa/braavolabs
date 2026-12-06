@@ -10,18 +10,36 @@
 -- unreadable) REFUSE. There is deliberately no TRUNCATE trigger: the restricted app role has no TRUNCATE privilege.
 --
 -- Known limits: the schema owner can still bypass triggers (ALTER TABLE ... DISABLE TRIGGER, SET session_replication_role = replica);
--- full protection comes with the switch to the restricted runtime role.
+-- full protection comes with the switch to the restricted runtime role. A restricted role can today delete ANOTHER tenant (the
+-- tenants table has no row-level restriction; this predates the migration) and that tenant's spend rows go with it, because the
+-- protection rests on "rows go when their tenant goes": full protection needs the tenants table restriction (BRA-359).
 -- ON UPDATE CASCADE of a tenant id would be refused for a tenant that has spend rows (tenant ids are never changed).
+-- If a row-level restriction is ever put on `tenants`, this function must read the tenant independently of it (SECURITY DEFINER
+-- as an owner that bypasses the restriction); otherwise it would see "tenant does not exist" and allow the delete.
 --
--- Locking: CREATE TRIGGER takes a short SHARE ROW EXCLUSIVE lock on activity_log; no row is read or rewritten.
+-- Locking (the real picture; the migration runs while the old API is still serving traffic):
+--   SET LOCAL lock_timeout   no lock. Scope: this migration's own transaction only (Prisma runs the whole file as one script =
+--                            one implicit transaction), so the limit cannot leak into the session or into later migrations.
+--   CREATE OR REPLACE FUNCTION   no table lock (catalog row only).
+--   CREATE OR REPLACE TRIGGER (x2)   SHARE ROW EXCLUSIVE on activity_log, held until the end of the migration transaction
+--                            (milliseconds; no row is read or rewritten). It conflicts with writers (INSERT/UPDATE/DELETE) and
+--                            with other schema changes, NOT with readers (SELECT).
+--   Waiting: if a writer transaction is open on activity_log, the migration waits for it at most 5 s, then fails with a lock
+--   timeout and rolls back completely (no half state). While it waits, new writers queue behind it (at most those 5 s); readers
+--   are never blocked. A failed attempt is simply repeated (see the release note in the PR: Prisma needs the failed entry
+--   resolved as rolled back before the next `migrate deploy`).
+--   (The earlier DROP TRIGGER IF EXISTS form took ACCESS EXCLUSIVE and had no limit: it blocked readers too and could wait forever.)
+--   Requires PostgreSQL 14+ (CREATE OR REPLACE TRIGGER); production and CI run 16.
 --
 -- Rollback (forward migration, or as the owner in an emergency): drop the two triggers, then the function:
 --   DROP TRIGGER IF EXISTS activity_log_spend_no_update ON public.activity_log;
 --   DROP TRIGGER IF EXISTS activity_log_spend_no_delete ON public.activity_log;
 --   DROP FUNCTION IF EXISTS public.activity_log_spend_guard();
 --
--- Idempotent: CREATE OR REPLACE FUNCTION, DROP TRIGGER IF EXISTS + CREATE TRIGGER. (No blank line inside a statement:
+-- Idempotent: CREATE OR REPLACE FUNCTION and CREATE OR REPLACE TRIGGER. (No blank line inside a statement:
 -- the migration test splits statements on blank lines.)
+
+SET LOCAL lock_timeout = '5s';
 
 CREATE OR REPLACE FUNCTION public.activity_log_spend_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -42,16 +60,12 @@ BEGIN
 END
 $$;
 
-DROP TRIGGER IF EXISTS activity_log_spend_no_update ON public.activity_log;
-
-CREATE TRIGGER activity_log_spend_no_update BEFORE UPDATE ON public.activity_log
+CREATE OR REPLACE TRIGGER activity_log_spend_no_update BEFORE UPDATE ON public.activity_log
   FOR EACH ROW
   WHEN (OLD.action = 'tool.spend' OR OLD.action LIKE 'tool.spend.%' OR NEW.action = 'tool.spend' OR NEW.action LIKE 'tool.spend.%')
   EXECUTE FUNCTION public.activity_log_spend_guard();
 
-DROP TRIGGER IF EXISTS activity_log_spend_no_delete ON public.activity_log;
-
-CREATE TRIGGER activity_log_spend_no_delete BEFORE DELETE ON public.activity_log
+CREATE OR REPLACE TRIGGER activity_log_spend_no_delete BEFORE DELETE ON public.activity_log
   FOR EACH ROW
   WHEN (OLD.action = 'tool.spend' OR OLD.action LIKE 'tool.spend.%')
   EXECUTE FUNCTION public.activity_log_spend_guard();
