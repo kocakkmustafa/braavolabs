@@ -179,7 +179,8 @@ d("BRA-334: spend rows are append-only in the database", () => {
       const { s, runId } = await fresh();
       const secretish = "zz-row-content-marker-5521";
       const row = await add(owner, s.tenantId, "tool.spend", runId, { toolName: secretish });
-      const err = await owner.activityLog.delete({ where: { id: row.id } }).catch((e: Error) => e);
+      // raw SQL: Prisma's own error text for the model API echoes the calling source lines, which would hold the marker
+      const err = await owner.$executeRawUnsafe(`DELETE FROM activity_log WHERE id = $1`, row.id).catch((e: Error) => e);
       expect(String((err as Error).message)).toMatch(REFUSED);
       expect(String((err as Error).message)).not.toContain(secretish);
       expect(String((err as Error).message)).not.toContain(s.tenantId);
