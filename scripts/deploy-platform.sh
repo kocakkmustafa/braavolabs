@@ -120,17 +120,35 @@ verify_pulled_ref() {
 # healthy release. Images already present (digest-pinned api/ui, pinned sidecars)
 # are left alone; a mutable tag that exists locally is not re-pulled, so a deploy
 # never silently changes a running side service. Needs the override written first.
+# Time limits (seconds, variables so tests can shorten them): image list 60, each
+# pull 300, whole step 900. A limit hit, or no usable `timeout`, returns 1 (the caller
+# exits 67 before any migration or cutover); a limit is never read as success. After
+# a timed-out pull the image is still inspected and must be present.
 prepull_missing_images() {
-  local images image
-  images="$(compose --profile backup config --images)" || return 1
+  local images image list_limit pull_limit total_limit deadline remaining limit rc=0
+  list_limit="${PREPULL_LIST_TIMEOUT:-60}"; pull_limit="${PREPULL_PULL_TIMEOUT:-300}"
+  total_limit="${PREPULL_TOTAL_TIMEOUT:-900}"
+  for limit in "$list_limit" "$pull_limit" "$total_limit"; do
+    case "$limit" in ""|*[!0-9]*|0) return 1 ;; esac
+  done
+  command -v timeout >/dev/null 2>&1 || return 1
+  deadline=$((SECONDS + total_limit))
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  limit="$list_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+  images="$(timeout -k 10 "$limit" docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+    -f "$compose_file" -f "$override_file" --profile backup config --images)" || return 1
   test -n "$(printf '%s\n' "$images" | sed '/^[[:space:]]*$/d')" || return 1
   while IFS= read -r image; do
     test -n "$image" || continue
-    if docker image inspect "$image" >/dev/null 2>&1; then
+    if docker image inspect -- "$image" >/dev/null 2>&1; then
       continue
     fi
-    docker pull "$image" >/dev/null || return 1
-    docker image inspect "$image" >/dev/null 2>&1 || return 1
+    remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+    limit="$pull_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+    rc=0
+    timeout -k 10 "$limit" docker pull -- "$image" >/dev/null || rc=$?
+    case "$rc" in 0|124|137) ;; *) return 1 ;; esac
+    docker image inspect -- "$image" >/dev/null 2>&1 || return 1
   done <<EOF
 $images
 EOF
@@ -1094,7 +1112,11 @@ remote_main() {
 
   verify_pulled_ref "$api_ref" && verify_pulled_ref "$ui_ref" || exit "$EXIT_IMAGE"
   write_override "$api_ref" "$ui_ref" "$override_file" || exit "$EXIT_JOURNAL"
-  prepull_missing_images || exit "$EXIT_IMAGE"
+  # Resume path: the candidate is already cut over and running; a pull failure or
+  # abort must not roll back a healthy candidate, so nothing is pre-pulled here.
+  if test "$resume_candidate" = 0; then
+    prepull_missing_images || exit "$EXIT_IMAGE"
+  fi
   migration_is_eligible "$staged_root" "$staged_root/migration-delta.sha256" || {
     migration_result=manual-review-required
     journal_transition MIGRATE_CANDIDATE rejected || exit "$EXIT_JOURNAL"
