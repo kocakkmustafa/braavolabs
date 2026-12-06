@@ -49,6 +49,7 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
       workerId ? executeStep(runId, STEP, 0, {}, new Map(), { workerId, ...(gen !== undefined ? { recoveryGeneration: gen } : {}) }) : executeStep(runId, STEP, 0, {}),
     );
   };
+  const inTenant = async (fn: () => Promise<void>) => { const { runWithTenant } = await import("../../lib/tenant-context"); await runWithTenant(seed.tenantId, fn); };
   const rowsOf = (runId: string) => db.runStep.findMany({ where: { runId, stepIndex: 0, run: { tenantId: seed.tenantId } } });
   const costOnRow = async (runId: string) => Number((await rowsOf(runId))[0]?.costUsd ?? 0);
   const newRun = async () => {
@@ -131,6 +132,7 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     const runId = await newRun();
     let release!: (e: Error) => void;
     const hang = new Promise<never>((_, rej) => { release = rej; });
+    hang.catch(() => {});
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
       for (let i = 0; i < 3; i++) { await p.govContext.onPaid?.(0.1); await sleep(30); }
       return hang; // never returns: a dead process
@@ -339,12 +341,10 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     const [row] = await rowsOf(runId);
     const before = Number(row.costUsd);
     const tail = createStepCostTail({ runStepId: row.id, tenantId: other.tenantId, floorUsd: () => 9 });
-    tail.schedule();
-    await tail.drain();
+    await inTenant(async () => { tail.schedule(); await tail.drain(); });
     expect(await costOnRow(runId)).toBeCloseTo(before, 9);
     const mine = createStepCostTail({ runStepId: row.id, tenantId: seed.tenantId, floorUsd: () => 9 });
-    mine.schedule();
-    await mine.drain();
+    await inTenant(async () => { mine.schedule(); await mine.drain(); });
     expect(await costOnRow(runId)).toBeCloseTo(9, 6); // the same call with the right tenant does write (control)
   });
 
@@ -369,7 +369,7 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     const figures = [0.3, Number.NaN, -1, Number.POSITIVE_INFINITY, 0.05];
     let i = 0;
     const tail = createStepCostTail({ runStepId: row.id, tenantId: seed.tenantId, floorUsd: () => figures[i++] });
-    for (let k = 0; k < figures.length; k++) { tail.schedule(); await tail.drain(); }
+    await inTenant(async () => { for (let k = 0; k < figures.length; k++) { tail.schedule(); await tail.drain(); } });
     expect(await costOnRow(runId)).toBeCloseTo(0.3, 6);
   });
 });
