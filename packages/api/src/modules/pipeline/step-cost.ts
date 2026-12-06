@@ -87,3 +87,58 @@ export function createStepCostTail(o: { runStepId: string; tenantId: string; flo
     },
   };
 }
+
+/** An amount on a step row that can be added to a run total: a finite number in [0, 100000) (the column is Decimal(10,6); NaN and negatives are not amounts). */
+const READABLE_COST = { gte: 0, lt: 100000 } as const;
+
+/**
+ * BRA-335 PR-3: what a new pass of a run starts its total from: the readable amounts of ALL step rows of the run (any status; old and new
+ * rows of the same step index included), summed IN THE DATABASE (one aggregate; never one row fetched per step row). Tenant-scoped (the
+ * rows must belong to the acting tenant's pipeline) and run-scoped. An unreadable amount (NaN, negative) adds nothing and is reported by
+ * row id only (from the same bounded row query, at most 20 ids; amounts and error texts are never logged). No row: 0 (the first pass starts from 0 as before).
+ *
+ * `carryable` = the amounts, per row id, of the rows another delivery can hand to this pass (PENDING = parked/cut, RUNNING = claimed by a
+ * worker): the part of such a row that the start counted. It is read BEFORE the sum, and rows only ever get raised, so a figure here is
+ * never above what the sum counted (a write between the two reads makes the sum larger, never smaller: the safe side).
+ */
+export async function readRunCostSeed(runId: string, tenantId: string): Promise<{ totalUsd: number; counted: Map<string, number> }> {
+  const scope = { runId, run: { pipeline: { company: { tenantId } } } };
+  // ONE row query (bounded): the rows another delivery can hand to this pass (PENDING / RUNNING) plus the rows whose amount is unreadable
+  const rows = await prisma.runStep.findMany({
+    where: { ...scope, OR: [{ status: { in: ["PENDING", "RUNNING"] } }, { costUsd: { not: null }, NOT: { costUsd: READABLE_COST } }] },
+    select: { id: true, status: true, costUsd: true },
+    take: 500,
+  });
+  const counted = new Map<string, number>();
+  const unreadable: string[] = [];
+  for (const r of rows) {
+    const n = Number(r.costUsd ?? 0);
+    const readable = r.costUsd === null || (Number.isFinite(n) && n >= 0 && n < 100000);
+    if (!readable) { if (unreadable.length < 20) unreadable.push(r.id); continue; }
+    if ((r.status === "PENDING" || r.status === "RUNNING") && r.costUsd !== null) counted.set(r.id, n);
+  }
+  const agg = await prisma.runStep.aggregate({ where: { ...scope, costUsd: READABLE_COST }, _sum: { costUsd: true } });
+  const total = Number(agg._sum.costUsd ?? 0);
+  const totalUsd = Number.isFinite(total) && total > 0 ? total : 0;
+  if (unreadable.length > 0) logger.warn({ runId, runStepIds: unreadable }, "run total start: step rows with an unreadable cost were not counted");
+  return { totalUsd, counted };
+}
+
+/**
+ * BRA-335 PR-3: what a step result adds to the run total once the part of its row that the start already counted is taken out:
+ * `leg − min(portion, counted, leg)`, never negative. `portion` is how much of the leg's cost is the row's earlier amount (a taken-over row's
+ * carried amount, the finished amount of a row another worker completed; 0 for every other result); `counted` is what the start counted for
+ * that row (0 when the row did not exist then). An unreadable `counted` or `portion` (NaN, negative, not a number) takes nothing out (the
+ * over-counting, safe side) and `onUnreadable` is told (the caller logs the row id only).
+ */
+export function netOfCounted(legCostUsd: number, portionUsd: unknown, countedUsd: unknown, onUnreadable?: () => void): number {
+  const leg = Number.isFinite(legCostUsd) ? legCostUsd : 0;
+  if (portionUsd === undefined || portionUsd === null || portionUsd === 0) return leg;
+  const portion = Number(portionUsd);
+  const counted = countedUsd === undefined || countedUsd === null ? 0 : Number(countedUsd);
+  if (!Number.isFinite(portion) || portion < 0 || !Number.isFinite(counted) || counted < 0) {
+    onUnreadable?.();
+    return leg;
+  }
+  return Math.max(0, leg - Math.min(portion, counted, leg));
+}
