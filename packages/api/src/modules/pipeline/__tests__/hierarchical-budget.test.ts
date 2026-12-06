@@ -17,14 +17,15 @@ const prismaMock = vi.hoisted(() => ({
   agent: { findUnique: vi.fn() },
   run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
   runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
-  activityLog: { create: vi.fn() },
+  activityLog: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
+  toolCall: { findMany: vi.fn().mockResolvedValue([]) },
 }));
 vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
 
 vi.mock("../hierarchical", () => ({
   buildManagerContext: () => "team context",
   loadWorkers: async () => [],
-  recordManagerDispatch: async () => {},
+  recordManagerDispatch: async () => "mgr-step-1",
   resolveWorker: async () => ({ id: "worker-1", name: "Researcher", systemPrompt: "w", tools: [], model: "m", companyId: "co-1" }),
   trackDelegation: () => {},
   clearDelegationCounter: () => {},
@@ -97,9 +98,7 @@ describe("HIERARCHICAL runner — job budget (BRA-P0-08)", () => {
   });
 
   it("cost-based stop: the first delegation spends past maxUsd, the second is refused, run FAILED", async () => {
-    let call = 0;
     prismaMock.run.findUnique.mockImplementation(async () => {
-      call++;
       return runRow({ jobBudget: { maxUsd: 0.5 } });
     });
     runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
@@ -112,7 +111,7 @@ describe("HIERARCHICAL runner — job budget (BRA-P0-08)", () => {
       return loopResult(0.6);
     });
     await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
-    expect(call).toBe(2);
+    expect(prismaMock.run.findUnique.mock.calls.length).toBeGreaterThanOrEqual(2); // both delegations were governance-checked (the stop reads moved to the tenant-scoped findFirst)
     expect(workerLoops()).toBe(1);
     expect(lastRunUpdate()).toMatchObject({ status: "FAILED" });
   });
@@ -228,14 +227,13 @@ describe.each([["flag off", undefined], ["flag on", "true"]])("HIERARCHICAL runn
   it("run cancelled from outside (status CANCELLED) → runner does not overwrite or log", async () => {
     prismaMock.run.findFirst.mockResolvedValue({ status: "CANCELLED", state: "CANCELLED" });
     await runWithDelegations(1);
-    if (flag) {
-      expect(prismaMock.run.updateMany).not.toHaveBeenCalled(); // graph: no edge CANCELLED→COMPLETED
-      expect(actions()).not.toContain("run.hierarchical_completed");
-    } else {
-      // legacyUnchecked (legacy parity, ADR-0001): no graph check, so a status already CANCELLED at read time is
-      // still written; only the status CAS (here: the status we read, not RUNNING) guards the read-write window.
-      expect(prismaMock.run.updateMany.mock.calls.at(-1)![0].where).toEqual({ id: "run-1", status: "CANCELLED" });
-    }
+    // The runner's own tenant-scoped stop read (run.findFirst) sees CANCELLED too, so in BOTH modes it exits
+    // without finalizing: no CAS write, no completion activity (the legacy-unchecked CAS parity is covered by
+    // the transition tests, not here).
+    // (recordRunCost may still write the run's cost counter; that is not a status write.)
+    const statusWrites = prismaMock.run.updateMany.mock.calls.filter((c) => "status" in ((c[0] as { data: object }).data));
+    expect(statusWrites).toEqual([]);
+    expect(actions()).not.toContain("run.hierarchical_completed");
   });
 
   it("flag off never names state in the read or the CAS where; flag on does", async () => {

@@ -51,10 +51,6 @@
         "title": "分析与 CRM",
         "desc": "支持 HubSpot 集成、交易跟踪、完整运行历史、成本明细和成功率指标。"
       },
-      "billing": {
-        "title": "用量计费",
-        "desc": "计划价格为 Individual 每月 $19.99，Team 每位活跃用户每月 $39。目前不可购买，且不包含推理费用。"
-      },
       "audit": {
         "title": "完整审计日志",
         "desc": "每项操作、每次工具调用和每个决策都会永久记录执行者、时间戳和成本。"
@@ -293,8 +289,7 @@
         "disconnect": "断开 SSO",
         "confirm_disconnect": "是否移除 SSO 连接？现有 SSO 用户将改为通过电子邮箱和密码登录。",
         "test_sign_in": "测试登录 →",
-        "plan_gate_body": "组织 SSO 正在开发中，目前不可购买。",
-        "plan_gate_cta": "查看套餐 →",
+        "plan_gate_body": "组织 SSO 正在开发中，暂不可用。",
         "enterprise_sso": "企业 SSO"
       },
       "fieldName": "姓名",
@@ -302,8 +297,8 @@
       "saveFailedToast": "无法保存，请重试。",
       "localPlanRequired": "请选择支持的套餐以配置本地提供商",
       "planRequired": "需要套餐",
-      "localPlanDescription": "Individual 和 Team 支持已配置的本地端点。不包含推理费用。",
-      "viewPlans": "查看套餐",
+      "localPlanDescription": "Individual 支持已配置的本地端点。不包含推理费用。",
+      "viewPlans": "查看订阅方式",
       "aiStorageDescription": "提供商凭据在存储前会进行加密。网络访问和数据处理取决于所配置的提供商与端点。",
       "localEndpointDescription": "本地端点在您配置的环境中运行。其他产品功能可能仍需访问网络；此设置不保证完全离线运行。"
     },
@@ -656,12 +651,18 @@
     },
     "billing": {
       "title": "账单与用量",
-      "subtitle": "管理套餐、监控用量，并在准备好后升级。",
+      "subtitle": "管理你的套餐并查看用量。",
       "dismiss": "关闭",
       "planSuffix": "套餐",
+      "noSubscription": "未订阅",
+      "unlimited": "无限制",
       "active": "活跃",
-      "renews": "续订日期",
-      "cancels": "取消日期",
+      "renews": "续订日期：",
+      "ends": "将结束：",
+      "ended": "已结束：",
+      "viaSource": "· 通过 {source}",
+      "planUnavailable": "暂时无法显示您的套餐。",
+      "portalUnavailable": "账单门户暂时无法使用，请稍后再试。",
       "manageBilling": "管理账单",
       "meterRuns": "本月运行次数",
       "meterToolCalls": "工具调用",
@@ -675,9 +676,6 @@
       "usageHistory": "用量历史",
       "thMetric": "指标",
       "thValue": "数值",
-      "planFreeName": "价格预览",
-      "planFreeNote": "目前不可购买",
-      "planProName": "Team",
       "planProNote": "/月",
       "planEnterpriseName": "历史套餐 — 需人工审核",
       "planEnterprisePrice": "自定义",
@@ -1296,7 +1294,12 @@
       "claimFailed": "你对 {run} 的批准已保存，但任务无法继续，可能仍处于失败状态。请在“已卡住”标签中查看并重试。",
       "dismiss": "关闭",
       "approvalForbidden": "你没有处理审批的权限。",
-      "actionRejected": "任务当前状态不允许此操作。"
+      "actionRejected": "任务当前状态不允许此操作。",
+      "waitingTitle": "等待你处理",
+      "waitingNone": "目前没有需要你处理的事项。",
+      "waitingApprovals": "待审批：{count}",
+      "waitingStuck": "卡住或失败的任务（过去 24 小时）：{count}",
+      "waitingError": "无法检查有哪些事项在等你处理。"
     },
     "jobs": {
       "title": "任务",
@@ -1749,7 +1752,7 @@
       "filesTitle": "文件（{count}）",
       "filesNone": "未列出文件",
       "filesUnknown": "文件：未知",
-      "moreFiles": "另有 {count, number} 个文件",
+      "moreFiles": "{count, plural, other {另有 # 个文件}}",
       "unknown": "未知",
       "totals": "合计：{added} {removed}",
       "totalsAtLeast": "至少：{added} {removed}",
@@ -1764,7 +1767,7 @@
       "testsTotal": "共 {count} 个",
       "testsVerified": "已验证",
       "testsNotVerified": "未验证",
-      "testsRuns": "{count, number} 次测试运行",
+      "testsRuns": "{count, plural, other {# 次测试运行}}",
       "approvalLink": "在审批中心决定",
       "srSummary": "{title}。文件：{files}。测试：{tests}。",
       "stale": "刷新失败；正在显示最近一次的数据。"
@@ -1877,11 +1880,11 @@
     "legal": {
       "privacy": {
         "title": "隐私政策",
-        "date": "2026年10月",
+        "date": "2026年12月",
         "sections": [
           {
             "title": "我们收集的数据",
-            "body": "我们收集账户信息（姓名、电子邮箱、组织名称）、绑定租户的工作区内容（包括提示词、智能体和流水线的输入输出、运行记录、引导消息、报告和使用活动），以及用于通知的设备信息（推送令牌、平台和操作系统版本）。对于 Apple App Store 或 Google Play 订阅，我们保留产品、交易或购买令牌、收据、状态和订阅日期。我们不接收原始银行卡信息，网页支付由 Stripe 处理。"
+            "body": "我们收集账户信息（姓名、电子邮箱、组织名称）、绑定租户的工作区内容（包括提示词、智能体和流水线的输入输出、运行记录、引导消息、报告和使用活动），以及用于通知的设备信息（推送令牌、平台和操作系统版本）。对于 Apple App Store 或 Google Play 订阅，我们保留产品、交易或购买令牌、收据、状态和订阅日期。我们不接收原始银行卡信息，商店支付由 Apple 或 Google 处理。"
           },
           {
             "title": "我们如何使用您的数据",
@@ -1893,11 +1896,11 @@
           },
           {
             "title": "第三方服务",
-            "body": "我们使用 Stripe 处理网页支付，使用 Apple App Store 和 Google Play 处理商店支付，使用 Expo 发送推送通知，使用 SendGrid 发送事务性邮件，使用 Google OAuth 提供可选身份认证，并使用 HubSpot 提供自愿启用的 CRM 集成。Sentry 可能接收崩溃、追踪和会话诊断事件。各提供商按照自身条款和设置处理数据。 使用我们的密钥发出的 AI 请求，由作为我们服务提供商的 Anthropic，以及（在无订阅工作区的有限次数初始运行中）Groq 处理。"
+            "body": "我们使用 Apple App Store 和 Google Play 处理商店支付，使用 Stripe 处理网页支付（目前未提供），使用 Expo 发送推送通知，使用 SendGrid 发送事务性邮件，使用 Google OAuth 提供可选身份认证，并使用 HubSpot 提供自愿启用的 CRM 集成。Sentry 可能接收崩溃、追踪和会话诊断事件。各提供商按照自身条款和设置处理数据。 使用我们的密钥发出的 AI 请求，由作为我们服务提供商的 Anthropic，以及（在无订阅工作区的有限次数初始运行中）Groq 处理。"
           },
           {
             "title": "您的权利",
-            "body": "您可以联系 privacy@braavolabs.com，申请访问、导出、更正或删除数据。账户删除遵循上文所述的租户成员关系规则；取消 Stripe、Apple App Store 或 Google Play 订阅是独立操作。我们将在30天内回复。"
+            "body": "您可以联系 privacy@braavolabs.com，申请访问、导出、更正或删除数据。账户删除遵循上文所述的租户成员关系规则；取消 Apple App Store 或 Google Play 订阅是独立操作。我们将在30天内回复。"
           },
           {
             "title": "安全",
@@ -1915,7 +1918,7 @@
       },
       "terms": {
         "title": "服务条款",
-        "date": "2026年10月",
+        "date": "2026年12月",
         "sections": [
           {
             "title": "1. 接受条款",
@@ -1930,12 +1933,12 @@
             "body": "您不得使用平台生成垃圾信息、从事违法活动、侵犯第三方权利，或绕过平台治理和风险控制。自动外联受平台内置的反垃圾信息限制约束。"
           },
           {
-            "title": "4. 计划中的订阅",
-            "body": "Individual 计划为每月 $19.99，Team 计划为每位活跃用户每月 $39。目前尚不提供网页结账，且不包含推理费用。任何应用内优惠均通过相应 Apple App Store 或 Google Play 商品页面展示和销售。"
+            "title": "4. 订阅",
+            "body": "Individual 在 iOS 应用内通过 App Store 按其中显示的价格销售（美国地区为每月 $19.99，各地区价格可能不同）。不提供网页结账，且不包含推理费用。"
           },
           {
             "title": "5. 付费套餐",
-            "body": "网页订阅由 Stripe 计费。应用内订阅由 Apple 通过 App Store 或 Google 通过 Google Play 计费，并受相应商店的计费、取消和退款规则约束。请在订阅时使用的渠道管理或取消订阅。取消订阅本身不会删除账户或租户工作区数据。"
+            "body": "应用内订阅由 Apple 通过 App Store 或 Google 通过 Google Play 计费，并受相应商店的计费、取消和退款规则约束。请在订阅时使用的渠道管理或取消订阅。取消订阅本身不会删除账户或租户工作区数据。"
           },
           {
             "title": "6. 数据所有权",
@@ -1965,7 +1968,7 @@
       },
       "cookies": {
         "title": "Cookie 政策",
-        "date": "2026年5月",
+        "date": "2026年12月",
         "sections": [
           {
             "title": "什么是 Cookie",
@@ -1977,7 +1980,7 @@
           },
           {
             "title": "第三方 Cookie",
-            "body": "Stripe Checkout 在付款流程中设置 Cookie，以防范欺诈。HubSpot 跟踪像素只在您选择同意后运行。Google 或 GitHub OAuth 会在登录过程中设置各自的 Cookie，受其各自政策约束。"
+            "body": "HubSpot 跟踪像素只在您选择同意后运行。Google 或 GitHub OAuth 会在登录过程中设置各自的 Cookie，受其各自政策约束。"
           },
           {
             "title": "如何管理 Cookie",
@@ -2220,95 +2223,6 @@
       "unavailable": "暂时无法登录，请稍后重试。"
     }
   },
-  "pricing": {
-    "badge": "计划价格 · 目前不可购买",
-    "title": "简单透明的价格",
-    "subtitle": "Individual 计划为每月 $19.99，Team 计划为每位活跃用户每月 $39。不包含推理费用，目前不可购买订阅。",
-    "cycle": {
-      "monthly": "按月",
-      "yearly": "按年",
-      "save": "−20%"
-    },
-    "period": {
-      "forever": "永久",
-      "monthBilledYearly": "/ 月 · 按年计费",
-      "month": "/ 月"
-    },
-    "mostPopular": "最受欢迎",
-    "plans": {
-      "free": {
-        "name": "价格预览",
-        "desc": "仅供查看价格信息，目前不可购买订阅。",
-        "features": [
-          "Individual — 计划每月 $19.99",
-          "Team — 计划每位活跃用户每月 $39",
-          "不包含推理费用"
-        ],
-        "cta": "查看价格预览"
-      },
-      "creator": {
-        "name": "Individual",
-        "desc": "面向个人操作者的计划订阅，目前不可购买。",
-        "features": [
-          "每月 $19.99 — 计划价格",
-          "租户自有 BYOK 或已配置的本地运行环境",
-          "不包含推理费用"
-        ],
-        "cta": "预览 Individual"
-      },
-      "pro": {
-        "name": "Team",
-        "desc": "按活跃用户计费的计划订阅，目前不可购买。",
-        "features": [
-          "每位活跃用户每月 $39 — 计划价格",
-          "租户自有 BYOK 或已配置的本地运行环境",
-          "不包含推理费用"
-        ],
-        "cta": "预览 Team"
-      },
-      "business": {
-        "name": "额外控制功能 — 开发中",
-        "desc": "超出两项计划订阅的组织控制功能仍在开发中。",
-        "features": [
-          "Private Mode — 预览",
-          "Cloud Agent Mode — 开发中",
-          "精确操作审批 — 开发中"
-        ],
-        "cta": "查看路线图"
-      }
-    },
-    "enterprise": {
-      "title": "需要更多？",
-      "desc": "额外的组织控制功能正在开发中，目前不可购买订阅。",
-      "cta": "与创始人交流"
-    },
-    "faq": [
-      {
-        "q": "今天可以购买订阅吗？",
-        "a": "不可以。Individual 和 Team 的价格属于预览，目前不可购买。不包含推理费用。"
-      },
-      {
-        "q": "什么算一次“运行”？",
-        "a": "每次流水线执行算一次运行。例如：生成1篇 TikTok 帖子 = 1次运行；执行1个邮件外联序列 = 1次运行。"
-      },
-      {
-        "q": "谁支付推理费用？",
-        "a": "由客户支付。请使用租户自有的提供商密钥或已配置的本地运行环境，订阅不包含推理费用。"
-      },
-      {
-        "q": "超过运行配额会怎样？",
-        "a": "流水线将暂停，直到下个月或升级套餐。不会产生意外费用。"
-      },
-      {
-        "q": "可以随时取消吗？",
-        "a": "请在网页账单设置中管理 Stripe 网页订阅。在对应商店中管理 Apple App Store 或 Google Play 订阅；计费、取消、访问权限和退款遵循相应渠道的规则。"
-      },
-      {
-        "q": "我的数据是私密的吗？",
-        "a": "工作区内容在 Braavolabs 中绑定租户。为执行所请求工作流，内容可能发送至您选择或连接的 AI 提供商，其处理方式遵循相应提供商的条款和设置。"
-      }
-    ]
-  },
   "footer": {
     "rights": "© 2026 Braavolabs。使用 Claude 构建。",
     "privacy": "隐私",
@@ -2336,27 +2250,10 @@
     "homeTitle": "跨提供商 AI，由您掌控。",
     "homeIntro": "Braavolabs 是跨提供商的 AI 工作台与控制平台，支持桌面、CLI、移动和云端界面上的受控运行、明确操作、模型选择和人工审批。",
     "previewBadge": "产品公开预览",
-    "pricingBadge": "价格预览 — 目前不可购买",
-    "pricingTitle": "计划价格，明确投入。",
+    "pricingBadge": "价格",
+    "pricingTitle": "价格，明确投入。",
     "inferenceFunding": "不包含推理费用。请使用您自己的提供商密钥（BYOK）或本地模型。",
     "individualPeriod": "{price}/月",
-    "teamPeriod": "{price}/活跃用户/月",
-    "individualSummary": "一位用户，同样可以选择模型与数据模式。",
-    "teamSummary": "用户共享工作区策略与审批。",
-    "individualAudience": "面向在受支持界面上执行受控 AI 工作的个人。",
-    "teamAudience": "面向共享工作区策略、审批和运营上下文的用户。",
-    "individualItems": [
-      "一位用户",
-      "BYOK 或本地模型路由",
-      "按成熟度标注的数据模式路线图",
-      "配对审批范围"
-    ],
-    "teamItems": [
-      "按用户计费",
-      "共享工作区角色",
-      "共享策略与审批",
-      "团队运营上下文"
-    ],
     "dataMode": "数据模式",
     "privateMode": "Private Mode — 预览",
     "privateModeCopy": "完整的数据处理和安全约定仍在开发中，尚未作为正式可用功能提供。",
@@ -2365,7 +2262,7 @@
     "maturity": "成熟度",
     "holding": "Holding — 高级 / 私人预览",
     "holdingCopy": "常驻智能体产品包不包含在公开套餐中。",
-    "holdingSubscription": "两项公开订阅均不包含 Holding。",
+    "holdingSubscription": "订阅不包含 Holding。",
     "verification": "验证",
     "signedEvidence": "签名证据 — 开发中",
     "signedEvidenceCopy": "公开的离线验证声明需等待通过验收的证据。",
@@ -2373,9 +2270,6 @@
     "readDocs": "阅读文档",
     "signIn": "登录",
     "signUp": "注册",
-    "subscription": "订阅",
-    "unavailable": "目前不可购买",
-    "unavailableLabel": "{plan} 目前不可购买",
     "links": {
       "features": "功能",
       "pricing": "价格",
@@ -2384,7 +2278,11 @@
       "cli": "CLI 可用情况",
       "status": "状态",
       "support": "支持"
-    }
+    },
+    "appSubscribeTitle": "在应用内订阅",
+    "appSubscribeBody": "Braavolabs 订阅仅在 iOS 应用内通过 App Store 销售。Individual — {price}（美国价格；购买前，应用内会显示你所在地区的价格）。不包含推理。暂不支持通过网页或 Android 购买。",
+    "appSubscribeCta": "获取 iOS 应用",
+    "appSubscribeSignedIn": "已经订阅？登录后，你的套餐会自动显示。"
   },
   "uiCopy": {
     "m938c91ff1f31": "braavolabs",
@@ -2493,13 +2391,10 @@
     "m881b035daeb6": "已更新",
     "mcc7dbaccf493": "账户",
     "m3ed9a01e9231": "活跃",
-    "m1f1c52f4af63": "人工审核",
-    "m10a01ee78fc0": "/ 活跃席位 / 月",
     "m36319a66e749": "/ 月",
-    "m2abded1f04d2": "· 通过 Stripe",
     "m52ef97127549": "剩余运行次数，适用方案：",
     "m3aacf07b35fc": "管理订阅",
-    "m480aee3b6717": "网页版方案通过 Stripe 计费，可随时在账单门户中管理、升级或取消。移动端订阅在购买时使用的应用商店中管理；更改会自动同步到此处。",
+    "m480aee3b6717": "在 iOS 应用中购买的订阅在 App Store 中管理；更改会自动同步到此处。",
     "mc55a17a9d9c0": "Stripe 订阅",
     "mcceb0b8f209d": "管理",
     "m03899b81220f": "未激活",
@@ -2569,7 +2464,7 @@
     "mc341c520640c": "引导 · 注入指导",
     "m4180d6eb1e87": "工作区",
     "mf854b0d01bb8": "新建",
-    "m2a1f8f8329c8": "升级方案",
+    "m2a1f8f8329c8": "查看订阅方式",
     "m81541c4b81fd": "从想法开始",
     "m98f5541fecce": "选择一个起点——我们会预填下方简要说明，AI 会为你量身调整。",
     "m84436181ca66": "模板类别",
@@ -2622,14 +2517,14 @@
     "md2c8631b73dd": "法律",
     "mf2c79d7c83e6": "价格",
     "m3aaa432f7378": "打开应用",
-    "m9680189524a4": "价格预览 — 目前不可购买",
-    "m58ba90a040a3": "计划中的订阅定价",
-    "mfdf38497de3a": "账单迁移仍在开发中，因此本页不会计算可支付报价或发起购买。计划中的目录仅包含 Individual 和 Team。",
+    "m9680189524a4": "价格",
+    "m58ba90a040a3": "价格，明确投入。",
+    "mfdf38497de3a": "不包含推理费用。请使用您自己的提供商密钥（BYOK）或本地模型。",
     "m0a048a01849e": "计划中的方案",
     "m865128d3e4d4": "计划中的方案",
     "m4d17edf4bcc6": "推理成本说明",
     "m17a77e8ea42f": "不包含推理费用",
-    "m52f120c3db8b": "模型用量由你通过 BYOK 配置的提供商计费，或通过你自己的本地模型路径运行。Braavolabs 目前不提供这些计划中订阅的购买。",
+    "m52f120c3db8b": "模型用量由你通过 BYOK 配置的提供商计费，或通过你自己的本地模型路径运行。",
     "me587bca8ef51": "活跃运行",
     "m975cf8ab658e": "运行成功率",
     "m1ca31645c880": "活动",
@@ -2663,7 +2558,7 @@
     "m074fdba85cf1": "← 上一页",
     "m1388671ac3bc": "下一页 →",
     "m90aeded95734": "指挥你已在运行的智能体。",
-    "mf8873bd65493": "定价仅供预览，目前无法购买。不包含推理服务。",
+    "mf8873bd65493": "订阅仅在 iOS 应用内通过 App Store 销售。推理与订阅是分开的。",
     "m906152f47b4f": "掌控您正在使用的 AI 智能体和自动化。",
     "m1ec39ca165b6": "产品",
     "mbb3043a7f2cf": "更新日志",
@@ -2805,8 +2700,6 @@
     "m38c2aea0c076": "第 3 步，共",
     "m4cab4d533f77": "第 4 步，共",
     "m6c1c3f135744": "第 5 步，共",
-    "me9694a186010": "Individual —",
-    "m032b7cca868a": "Team —",
     "m37d5c6a2c645": "© 2026 Braavolabs",
     "m4c15cd976fb7": "步骤类型 · 拖入",
     "ma71448498846": "检查器",
@@ -2983,7 +2876,7 @@
     "m1fc91bf085eb": "设置 → 你的姓名 → 订阅",
     "md62504ec7e39": "；在 Android 上打开",
     "mb71b1e7e1c1e": "Google Play → 个人资料 → 付款和订阅",
-    "m9ad3281dcc2d": "。商店购买的退款由 Apple（reportaproblem.apple.com）或 Google Play 根据其政策处理；如遇困难，请给我们发邮件，我们会协助。通过 Stripe 计费的网页订阅可在以下位置管理：",
+    "m9ad3281dcc2d": "。商店购买的退款由 Apple（reportaproblem.apple.com）或 Google Play 根据其政策处理；如遇困难，请给我们发邮件，我们会协助。在 iOS 应用中购买的订阅会显示在以下位置：",
     "m9b8015792921": "设置 → 账单",
     "mfa4b446e8ff6": "（应用内）。",
     "mdb4dc1cc9096": "Braavolabs 使用哪些 AI 提供商？",
@@ -3135,7 +3028,7 @@
             "text": "方案与推理"
           },
           "4": {
-            "text": "Individual（每月 $19.99）和 Team（每活跃用户每月 $39）是预览方案说明，目前无法购买。推理单独计算：不包含提供商费用、本地硬件和运维成本。"
+            "text": "订阅仅在 iOS 应用内通过 App Store 销售。推理单独计算：不包含提供商费用、本地硬件和运维成本。"
           },
           "5": {
             "text": "Private Mode 为预览功能。Cloud Agent Mode 和签名证据仍在开发中。Holding 为高级/私享预览。不要将这些名称视为完整的安全或可用性保证。"
@@ -3347,7 +3240,7 @@
             "items": [
               {
                 "q": "现在可以买方案吗？",
-                "a": "Individual（每月 $19.99）和 Team（每活跃用户每月 $39）是预览说明，目前无法购买。推理独立于拟议订阅。"
+                "a": "订阅仅在 iOS 应用内通过 App Store 销售。暂不支持通过网页或 Android 购买。推理与订阅是分开的。"
               },
               {
                 "q": "每笔费用都需要审批吗？",
@@ -3396,7 +3289,7 @@
       "byok-routing-without-lock-in": {
         "title": "选择云端与本地模型路径",
         "desc": "明确选择提供商，同时检查能力、成本与凭证边界。",
-        "body": "Braavolabs 支持已配置的云端凭证和客户运行的兼容端点。有用的承诺在于路径选择明确，而不是所有模型都可互换，或未经测量的模型总是最优。\n\n## 检查所选路径\n\n查看可用模型、工具支持、数据模式及端点可达性。更换提供商可能改变输出质量、延迟、价格和支持的参数。所选路径不可用时，请检查错误，不要假设其他模型已悄悄完成工作。\n\n## 区分订阅与推理\n\n拟议的 Individual 和 Team 订阅不包含推理。提供商费用计入所配置的账户；本地模型仍需要硬件和运维。请将上报用量与提供商账单对比。未知成本不等于零成本。\n\n## 保护相关凭证存储\n\n服务器保存的云端密钥采用已实现的 AES-256-GCM 格式。服务器密钥保护、运行时访问与备份仍然重要。CLI 直连提供商的配置和桌面凭证存储有各自的边界。请审查实际发出请求的存储，并在必要时也从提供商处撤销访问。统一界面有助于组织工作，但并不意味着各路径具有相同的安全性或经济性。"
+        "body": "Braavolabs 支持已配置的云端凭证和客户运行的兼容端点。有用的承诺在于路径选择明确，而不是所有模型都可互换，或未经测量的模型总是最优。\n\n## 检查所选路径\n\n查看可用模型、工具支持、数据模式及端点可达性。更换提供商可能改变输出质量、延迟、价格和支持的参数。所选路径不可用时，请检查错误，不要假设其他模型已悄悄完成工作。\n\n## 区分订阅与推理\n\nIndividual 订阅不包含推理。提供商费用计入所配置的账户；本地模型仍需要硬件和运维。请将上报用量与提供商账单对比。未知成本不等于零成本。\n\n## 保护相关凭证存储\n\n服务器保存的云端密钥采用已实现的 AES-256-GCM 格式。服务器密钥保护、运行时访问与备份仍然重要。CLI 直连提供商的配置和桌面凭证存储有各自的边界。请审查实际发出请求的存储，并在必要时也从提供商处撤销访问。统一界面有助于组织工作，但并不意味着各路径具有相同的安全性或经济性。"
       },
       "pocket-steering": {
         "title": "通过手机监控与决策",
@@ -4034,11 +3927,11 @@
     "m5d4c651fc9a1": "联系 Braavolabs",
     "m224950150646": "支持、合作、安全与隐私咨询渠道。",
     "m18c6bf133be5": "成本计算器 — Braavolabs",
-    "md250d02e7765": "拟议 Individual 和 Team 订阅定价的静态预览；不包含推理。",
-    "m63664d2ded81": "Individual 和 Team 拟议定价预览；订阅目前无法购买。",
+    "md250d02e7765": "订阅在 iOS 应用内通过 App Store 销售。Individual 每月 $19.99（美国）。不包含推理。",
+    "m63664d2ded81": "订阅在 iOS 应用内通过 App Store 销售。Individual 每月 $19.99（美国）。不包含推理。",
     "m3ca87fbbac15": "定价预览 — Braavolabs",
-    "m4bd9b811878a": "预览 Braavolabs Individual 和 Team 拟议订阅价格。目前无法购买，不包含推理。",
-    "m81acc1f0380d": "Individual 和 Team 拟议定价。目前无法购买，不包含推理。",
+    "m4bd9b811878a": "订阅在 iOS 应用内通过 App Store 销售。Individual 每月 $19.99（美国）。不包含推理。",
+    "m81acc1f0380d": "订阅在 iOS 应用内通过 App Store 销售。Individual 每月 $19.99（美国）。不包含推理。",
     "ma9faa242317f": "文档 — Braavolabs",
     "m365f82802c67": "Braavolabs 文档：快速开始、BYOK 和本地路径设置、运行中引导、Webhook、外部自动化连接、移动应用及常见问题。",
     "mee84ba24e941": "Braavolabs 文档",
@@ -4060,7 +3953,7 @@
     "m265910871d03": "如何永久删除 Braavolabs 账户、会删除哪些数据，以及如何寻求帮助。",
     "m7221097dfb51": "Braavolabs 账户删除",
     "md6e50ceecc93": "定价 — Braavolabs",
-    "m907e61f93ecc": "拟议定价预览：Individual 每月 $19.99，Team 每活跃用户每月 $39。目前无法购买，不包含推理。",
+    "m907e61f93ecc": "订阅在 iOS 应用内通过 App Store 销售。Individual 每月 $19.99（美国）。不包含推理。",
     "mae42d1776ea3": "重置密码",
     "m81bf5e60c133": "为你的 Braavolabs 账户设置新密码。",
     "m8931468be759": "安全 — Braavolabs",
@@ -4095,9 +3988,6 @@
     "mb195583a6e7f": "硬停止使运行停止时推送通知",
     "m13641fc2a8c0": "运行已完成",
     "m6e87b3db013a": "运行结束时通知",
-    "m9d5e808eecb2": "${value0}/月",
-    "m26f640894104": "{count, plural, other {每月 # 次运行}}",
-    "m5e369d5a7fd5": "自托管本地提供商（Ollama / LM Studio）",
     "mc058d692e6cc": "需要支出审批",
     "me68fc6aed4e7": "受支持的支出操作",
     "m04508baa9aeb": "循环检测阈值",
@@ -4141,16 +4031,6 @@
     "m6c6656e064e0": "步骤 {value0} {value1} 成本 {value2} 时长 {value3}",
     "m9f9acdbf39bc": "工作区",
     "m3800b6e67ce8": "{value0} 中不限数量",
-    "mdd0763b9fc75": "/月",
-    "m8502572a269d": "单一账户",
-    "m8779b63b388b": "不包含推理",
-    "m739f35478664": "租户 BYOK 或本地提供商",
-    "m4d03ba19634f": "5 个工作区",
-    "m7ab3157462b0": "无方案资助的模型额度",
-    "m6c35c098be76": "/活跃席位/月",
-    "ma8499c1fc913": "按活跃席位计费",
-    "m5ad4deeaabd5": "20 个工作区",
-    "m3fcd392b558f": "团队协作",
     "m1e3a5507bb67": " 另有 {value0} 项",
     "ma301be6d35b3": " · 上次 {value0}",
     "m67cb524a0f61": "上次检查：{value0}（你的当地时间）",
@@ -4165,7 +4045,6 @@
     "mc9d5631084a5": "仪表盘",
     "m596d0616eb4f": "流水线",
     "mc8f971fe29fd": "运行",
-    "ma865952c238b": "智能体",
     "m76c4258af622": "公司",
     "ma4435cd673fd": "触发器",
     "m2908b886157a": "智能体",

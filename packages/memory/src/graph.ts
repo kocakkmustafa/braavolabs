@@ -1,5 +1,5 @@
 import type { MemoryEdgeInput } from "@ai-company-os/core";
-import { prisma } from "./db";
+import { prisma, assertTenantId, type MemoryDb, type TenantScoped } from "./db";
 import { logger } from "./logger";
 
 /**
@@ -7,8 +7,27 @@ import { logger } from "./logger";
  * Relations: supports, contradicts, derives_from, generalizes, specializes
  */
 
-export async function addEdge(input: MemoryEdgeInput): Promise<string> {
-  const edge = await prisma.memoryEdge.upsert({
+/**
+ * Add (upsert) an edge. BOTH endpoints must belong to `tenantId`; otherwise
+ * nothing is written and the call throws (a cross-tenant edge is never created).
+ */
+export async function addEdge(
+  input: TenantScoped<MemoryEdgeInput>,
+  db: MemoryDb = prisma,
+): Promise<string> {
+  assertTenantId("addEdge", input.tenantId);
+  const { tenantId } = input;
+
+  const endpoints = [...new Set([input.fromId, input.toId])];
+  const owned = await db.memoryItem.findMany({
+    where: { id: { in: endpoints }, company: { tenantId } },
+    select: { id: true },
+  });
+  if (owned.length !== endpoints.length) {
+    throw new Error("addEdge: memory item not found for tenant");
+  }
+
+  const edge = await db.memoryEdge.upsert({
     where: {
       fromId_toId_relation: {
         fromId: input.fromId,
@@ -26,23 +45,43 @@ export async function addEdge(input: MemoryEdgeInput): Promise<string> {
   });
 
   logger.debug(
-    { edgeId: edge.id, from: input.fromId, to: input.toId, relation: input.relation },
+    { tenantId, edgeId: edge.id, from: input.fromId, to: input.toId, relation: input.relation },
     "Memory edge added",
   );
 
   return edge.id;
 }
 
-export async function removeEdge(fromId: string, toId: string, relation: string): Promise<void> {
-  await prisma.memoryEdge.deleteMany({
-    where: { fromId, toId, relation },
+/** Remove an edge only when both endpoints belong to `tenantId` (else no-op). */
+export async function removeEdge(
+  tenantId: string,
+  fromId: string,
+  toId: string,
+  relation: string,
+  db: MemoryDb = prisma,
+): Promise<void> {
+  assertTenantId("removeEdge", tenantId);
+  await db.memoryEdge.deleteMany({
+    where: {
+      fromId,
+      toId,
+      relation,
+      from: { company: { tenantId } },
+      to: { company: { tenantId } },
+    },
   });
 }
 
+/**
+ * Neighbours of a memory item. The anchor AND every returned neighbour must
+ * belong to `tenantId`: edges whose far end lives in another tenant are dropped.
+ */
 export async function getRelatedMemories(
+  tenantId: string,
   memoryItemId: string,
   relation?: string,
   direction: "outgoing" | "incoming" | "both" = "both",
+  db: MemoryDb = prisma,
 ): Promise<
   Array<{
     id: string;
@@ -62,10 +101,14 @@ export async function getRelatedMemories(
     direction: "outgoing" | "incoming";
   }> = [];
 
+  assertTenantId("getRelatedMemories", tenantId);
+  const sameTenant = { from: { company: { tenantId } }, to: { company: { tenantId } } };
+
   if (direction === "outgoing" || direction === "both") {
-    const outgoing = await prisma.memoryEdge.findMany({
+    const outgoing = await db.memoryEdge.findMany({
       where: {
         fromId: memoryItemId,
+        ...sameTenant,
         ...(relation && { relation }),
       },
       include: { to: true },
@@ -83,9 +126,10 @@ export async function getRelatedMemories(
   }
 
   if (direction === "incoming" || direction === "both") {
-    const incoming = await prisma.memoryEdge.findMany({
+    const incoming = await db.memoryEdge.findMany({
       where: {
         toId: memoryItemId,
+        ...sameTenant,
         ...(relation && { relation }),
       },
       include: { from: true },
@@ -109,9 +153,11 @@ export async function getRelatedMemories(
  * Find contradicting memories for a given memory item.
  */
 export async function findContradictions(
+  tenantId: string,
   memoryItemId: string,
+  db: MemoryDb = prisma,
 ): Promise<Array<{ id: string; content: string }>> {
-  const related = await getRelatedMemories(memoryItemId, "contradicts");
+  const related = await getRelatedMemories(tenantId, memoryItemId, "contradicts", "both", db);
   return related.map((r) => ({ id: r.id, content: r.content }));
 }
 
@@ -119,9 +165,12 @@ export async function findContradictions(
  * Get the full subgraph around a memory item (BFS up to depth).
  */
 export async function getSubgraph(
+  tenantId: string,
   memoryItemId: string,
   maxDepth = 2,
+  db: MemoryDb = prisma,
 ): Promise<Map<string, Array<{ targetId: string; relation: string; weight: number }>>> {
+  assertTenantId("getSubgraph", tenantId);
   const graph = new Map<string, Array<{ targetId: string; relation: string; weight: number }>>();
   const visited = new Set<string>();
   const queue: Array<{ id: string; depth: number }> = [{ id: memoryItemId, depth: 0 }];
@@ -131,8 +180,12 @@ export async function getSubgraph(
     if (visited.has(id) || depth > maxDepth) continue;
     visited.add(id);
 
-    const edges = await prisma.memoryEdge.findMany({
-      where: { fromId: id },
+    const edges = await db.memoryEdge.findMany({
+      where: {
+        fromId: id,
+        from: { company: { tenantId } },
+        to: { company: { tenantId } },
+      },
     });
 
     const connections = edges.map((e) => ({

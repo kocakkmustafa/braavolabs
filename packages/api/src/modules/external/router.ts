@@ -12,6 +12,7 @@ import { PLAN_LIMITS } from "@ai-company-os/core";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { planLimitHint } from "../../lib/subscription-copy";
 import { encrypt } from "../../lib/encryption";
 import { assertPublicUrl } from "./adapters/types";
 import { pollConnection, credentialsAad, validateConnectionCredentials } from "./poller";
@@ -69,7 +70,7 @@ externalRouter.post("/", async (req, res, next) => {
       if (count >= limit) {
         throw new AppError(
           402,
-          `Connected-automation limit reached for ${plan} plan (${limit}). Upgrade to connect more.`,
+          `Connected-automation limit reached for ${plan} plan (${limit}).${planLimitHint(limit)}`,
         );
       }
     }

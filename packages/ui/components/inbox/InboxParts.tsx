@@ -6,6 +6,7 @@ import {
   allowedActions, nextTabIndex, receiptVerified,
   type InboxApproval, type InboxApprovalGroup, type InboxRun, type RunAction,
 } from "../../lib/inbox";
+import { canApprove, decisionNote, isDangerous, type CenterApproval } from "../../lib/ux-approvals/approval";
 
 export type T = (key: string, values?: Record<string, string | number>) => string;
 
@@ -96,11 +97,23 @@ export function ArtifactView({ artifact, t }: { artifact: NonNullable<InboxAppro
   );
 }
 
-function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null }: {
-  a: InboxApproval; busy: boolean; error?: string; risk?: string | null;
+const dangerField: React.CSSProperties = {
+  width: "100%", minHeight: 40, padding: "6px 10px", borderRadius: 10, fontSize: 16,
+  background: "var(--color-surface)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)",
+};
+
+function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, dangerGate = false }: {
+  a: InboxApproval; busy: boolean; error?: string; risk?: string | null; dangerGate?: boolean;
   onDecide: (a: InboxApproval, d: "APPROVED" | "REJECTED", note?: string) => void; t: T; locale: string;
 }) {
   const [note, setNote] = useState("");
+  // BRA-240 (#386 Ş1): `dangerGate` (yalnız bayrak `UX_INBOX` açıkken) onay merkezindeki güvenceyi taşır: harcama / yüksek risk /
+  // geri alınamaz (okunamayan tutar dâhil) onayda onay ifadesi yazılana dek "Approve" devre dışı. Verilmezse eski davranış birebir.
+  const [typed, setTyped] = useState("");
+  const [reason, setReason] = useState("");
+  const gated = dangerGate && isDangerous(a as unknown as Pick<CenterApproval, "amountUsd" | "details">);
+  const phrase = t("app.approvalCenter.danger.phrase");
+  const confirmed = canApprove(gated, typed, phrase, locale);
   const amount = money(a.amountUsd, locale);
   // INPUT (ask_user): onay = ajana yanıt; not yanıt olarak gider (API decideSchema.note) → not zorunlu.
   const isInput = a.type === "INPUT";
@@ -122,8 +135,23 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null }: {
             style={{ width: "100%", padding: "6px 10px", borderRadius: 10, fontSize: 16, background: "var(--color-surface)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)" }} />
         </div>
       )}
+      {gated && (
+        <div data-testid="approval-danger" style={{ display: "grid", gap: 8, marginTop: 8, padding: 12, borderRadius: 12, border: "1px solid rgba(255,77,77,0.35)", background: "rgba(255,77,77,0.06)" }}>
+          <p style={{ margin: 0, fontWeight: 700, fontSize: 14, color: "var(--color-on-surface)" }}>{t("app.approvalCenter.danger.title")}</p>
+          <p id={`danger-body-${a.id}`} style={{ ...muted, margin: 0 }}>{t("app.approvalCenter.danger.body")}</p>
+          <label htmlFor={`danger-phrase-${a.id}`} style={muted}>{t("app.approvalCenter.danger.phraseLabel", { phrase })}</label>
+          <input id={`danger-phrase-${a.id}`} data-testid="approval-confirm-input" type="text" value={typed} autoComplete="off" spellCheck={false}
+            aria-describedby={`danger-body-${a.id}`} style={dangerField} onChange={(e) => setTyped(e.target.value)} />
+          {!isInput && (
+            <>
+              <label htmlFor={`danger-reason-${a.id}`} style={muted}>{t("app.approvalCenter.danger.reasonLabel")}</label>
+              <textarea id={`danger-reason-${a.id}`} data-testid="approval-reason" value={reason} rows={2} maxLength={500} style={dangerField} onChange={(e) => setReason(e.target.value)} />
+            </>
+          )}
+        </div>
+      )}
       <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-        <button type="button" style={btnPrimary} disabled={busy || (isInput && !note.trim())} onClick={() => onDecide(a, "APPROVED", isInput ? note.trim() : undefined)}>
+        <button type="button" style={btnPrimary} disabled={busy || (isInput && !note.trim()) || !confirmed} onClick={() => { if (confirmed) onDecide(a, "APPROVED", isInput ? note.trim() : gated ? decisionNote(reason) : undefined); }}>
           {busy ? t("app.inbox.deciding") : t("app.inbox.approve")}
         </button>
         <button type="button" style={btn} disabled={busy} onClick={() => onDecide(a, "REJECTED")}>{t("app.inbox.reject")}</button>
@@ -133,11 +161,13 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null }: {
   );
 }
 
-export function ApprovalGroups({ groups, busyIds, errorByApproval, onDecide, t, locale, riskLabel }: {
+export function ApprovalGroups({ groups, busyIds, errorByApproval, onDecide, t, locale, riskLabel, dangerGate }: {
   groups: InboxApprovalGroup[]; busyIds: ReadonlySet<string>; errorByApproval: Record<string, string>;
   onDecide: (a: InboxApproval, d: "APPROVED" | "REJECTED", note?: string) => void; t: T; locale: string;
   /** BRA-UX-05c: verilirse onay satırına risk alanı eklenir (varsayılan yok → eski ekran birebir). */
   riskLabel?: (a: InboxApproval) => string | null;
+  /** BRA-240 (bayrak `UX_INBOX`): tehlikeli onayda onay ifadesi şartı (`ApprovalSheet` ile aynı kural). Verilmezse eski davranış birebir. */
+  dangerGate?: boolean;
 }) {
   return (
     <ul style={{ display: "grid", gap: 12, listStyle: "none", margin: 0, padding: 0 }}>
@@ -151,7 +181,7 @@ export function ApprovalGroups({ groups, busyIds, errorByApproval, onDecide, t, 
           </div>
           <ul style={{ display: "grid", gap: 10, listStyle: "none", margin: 0, padding: 0 }}>
             {g.approvals.map((a) => (
-              <ApprovalCard key={a.id} a={a} busy={busyIds.has(a.id)} error={errorByApproval[a.id]} onDecide={onDecide} t={t} locale={locale} risk={riskLabel ? riskLabel(a) : null} />
+              <ApprovalCard key={a.id} a={a} busy={busyIds.has(a.id)} error={errorByApproval[a.id]} onDecide={onDecide} t={t} locale={locale} risk={riskLabel ? riskLabel(a) : null} dangerGate={dangerGate} />
             ))}
           </ul>
         </li>

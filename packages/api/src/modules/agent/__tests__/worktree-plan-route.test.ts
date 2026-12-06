@@ -8,7 +8,7 @@ vi.mock("../../../config/env", async (orig) => {
   return { ...actual, env: new Proxy(actual.env, { get: (t, k) => (k === "WORKTREE_PLAN_ENABLED" ? h.flag : (t as Record<string | symbol, unknown>)[k]) }) };
 });
 vi.mock("../../../lib/db", () => ({ prisma: { agent: { findUnique: h.findUnique } }, tenantTx: vi.fn() }));
-vi.mock("../../../lib/logger", () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }));
+vi.mock("../../../lib/logger", () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: vi.fn() }));
 import { authMiddleware } from "../../../middleware/auth";
 import { agentVersionRouter } from "../version-router";

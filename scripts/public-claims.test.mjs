@@ -70,8 +70,8 @@ const PUBLIC_METADATA_LAYOUT_PATHS = [
 ];
 
 const APPROVED_TRUTH = [
-  "Individual — $19.99/month",
-  "Team — $39/active-user/month",
+  "Subscribe in the app",
+  "Braavolabs subscriptions are sold only in the iOS app, through the App Store. Individual — $19.99/month (US price",
   "Inference is not included",
   "Private Mode — preview",
   "Cloud Agent Mode — in development",
@@ -179,28 +179,32 @@ function reachableCopy(path, locale = "en", source = read(path)) {
 function withCopy(paths, locale = "en") {
   return paths.map((path) => `\n/* ${path} */\n${read(path)}\n/* ${path} ${locale} copy */\n${reachableCopy(path, locale)}`).join("\n");
 }
-// The localized price is rendered as `<plan> — <bdi>{period}</bdi>` from the core
-// plan table; reproduce the English rendering from those exact inputs.
+// BRA-006: the web shows ONE price, inside the "Subscribe in the app" box. The
+// box reads the Individual price from the core plan table and formats it with
+// publicPreview.individualPeriod; reproduce the English rendering from those
+// exact inputs. Every web surface (home, pricing, cost calculator, billing,
+// settings) must use that one box so wording and price cannot drift.
 function renderedEnglishPricing() {
   const plans = read("packages/core/src/constants/plans.ts");
   const usd = (id) => Number(plans.match(new RegExp(`${id}: \\{ monthlyUsd: (\\d+(?:\\.\\d+)?),`))?.[1]);
   const preview = catalog("en").publicPreview;
-  for (const path of ["packages/ui/app/page.tsx", "packages/ui/app/pricing/page.tsx"]) {
-    const source = read(path);
-    assert.match(source, /PLAN_PRICING\[(?:plan|id)\]\.monthlyUsd, "USD"/, `${path}: price comes from the core plan table`);
-    assert.match(source, /"individualPeriod" : "teamPeriod"/, `${path}: period copy comes from publicPreview`);
+  const box = read("packages/ui/components/plan/AppSubscribeBox.tsx");
+  assert.match(box, /PLAN_PRICING\.INDIVIDUAL\.monthlyUsd, "USD"/, "box: price comes from the core plan table");
+  assert.doesNotMatch(box, /PLAN_PRICING\.TEAM|PLAN_PRICING\[/, "box: only the Individual price is ever shown");
+  assert.match(box, /"individualPeriod"/, "box: period copy comes from publicPreview");
+  assert.match(box, /apps\.apple\.com\/app\/id6771440905/, "box: App Store link");
+  for (const path of ["packages/ui/app/page.tsx", "packages/ui/app/pricing/page.tsx", "packages/ui/app/cost-calculator/page.tsx", "packages/ui/app/billing/page.tsx", "packages/ui/app/settings/page.tsx"]) {
+    assert.match(read(path), /<AppSubscribeBox /, `${path}: uses the one subscribe-in-the-app box`);
+    // No web upgrade control in any form (the dead handler may stay defined, but nothing may call it),
+    // no per-plan price lookup (a legacy Team tenant must not see "$39 / active seat" built at run time).
+    assert.doesNotMatch(read(path), /(?<!function )handleUpgrade\(|upgradeTo|app\.billing\.comparePlans|PLAN_PRICING\[|PLAN_PRICING\.TEAM|m10a01ee78fc0/, `${path}: web upgrade control or Team price remains`);
   }
-  // One isolated text run per card: "<plan> — <period>" in the document direction.
-  assert.match(read("packages/ui/app/pricing/page.tsx"), /<bdi dir=\{localeDirection\(locale\)\}>\{`\$\{plan\.name\} — \$\{plan\.price\}`\}<\/bdi>/);
-  for (const id of ["me9694a186010", "m032b7cca868a"]) {
-    assert.match(read("packages/ui/app/page.tsx"), new RegExp(`<bdi dir=\\{localeDirection\\(locale\\)\\}>\\{\`\\$\\{uiText\\("${id}"\\)\\} \\$\\{price\\(`));
+  // Signed-in pages offer the box only to a loaded, unsubscribed tenant (lib/plan-gate.ts, unit-tested).
+  for (const path of ["packages/ui/app/billing/page.tsx", "packages/ui/app/settings/page.tsx"]) {
+    assert.match(read(path), /showAppSubscribeBox\(/, `${path}: box is not gated on loaded usage and an unsubscribed plan`);
   }
-  assert.equal(catalog("en").uiCopy.me9694a186010, "Individual —");
-  assert.equal(catalog("en").uiCopy.m032b7cca868a, "Team —");
-  return [
-    `Individual — ${preview.individualPeriod.replace("{price}", `$${usd("INDIVIDUAL")}`)}`,
-    `Team — ${preview.teamPeriod.replace("{price}", `$${usd("TEAM")}`)}`,
-  ].join("\n");
+  assert.equal(usd("INDIVIDUAL"), 19.99, "Individual price is 19.99 (owner decision Y18)");
+  return `${preview.appSubscribeTitle}\n${preview.appSubscribeBody.replace("{price}", preview.individualPeriod.replace("{price}", `$${usd("INDIVIDUAL")}`))}`;
 }
 
 test("authorized public sources expose only the frozen contract", () => {
@@ -216,7 +220,9 @@ test("authorized public sources expose only the frozen contract", () => {
   const layout = read("packages/ui/app/layout.tsx");
   assert.doesNotMatch(layout, /name:\s*"(?:Free|Creator|Pro|Business|Enterprise)"/);
   assert.doesNotMatch(layout, /"@type":\s*"Offer"/);
-  assert.match(layout, /Planned pricing: Individual \$19\.99\/month; Team \$39\/active-user\/month; not currently purchasable/);
+  // JSON-LD: one subscription-channel line with the single Individual price; no Team plan.
+  assert.match(layout, /Subscriptions are sold in the iOS app through the App Store\. Individual \$19\.99\/month \(US\)\. Inference is not included\./);
+  assert.doesNotMatch(layout, /Team|\$39|Planned pricing|not currently purchasable|Pricing preview/);
 });
 
 test("source and structured-data source cannot publish unsupported shipped security guarantees", () => {
@@ -235,7 +241,7 @@ test("source and structured-data source cannot publish unsupported shipped secur
   assert.match(layout, /Cloud Agent Mode — in development/);
 });
 
-test("planned pricing cannot be presented as currently purchasable", () => {
+test("web pricing says subscriptions are sold only in the iOS app, with one price and no Team plan", () => {
   const source = `${withCopy(ALLOWED_PUBLIC_SOURCE_PATHS)}\n${renderedEnglishPricing()}`;
   const layout = read("packages/ui/app/layout.tsx");
   // Page metadata replaces layout metadata, so each generateMetadata is checked
@@ -247,25 +253,44 @@ test("planned pricing cannot be presented as currently purchasable", () => {
   };
   const pricingPage = metadataOf("packages/ui/app/pricing/page.tsx");
   const pricingLayout = metadataOf("packages/ui/app/pricing/layout.tsx");
-  assert.match(source, /Pricing preview — not currently purchasable/);
-  assert.match(source, /Individual — \$19\.99\/month/);
+  // New truth (BRA-006, owner decision 7a): purchase happens only in the iOS app.
+  assert.match(source, /Subscribe in the app/);
+  assert.match(source, /Individual — \$19\.99\/month \(US price/);
+  assert.match(source, /sold only in the iOS app, through the App Store/);
+  assert.match(source, /Web and Android purchase are not available yet/);
   // Owner decision 2026-10-27 (Y18): one Individual price, $19.99, on web and in the stores.
   assert.doesNotMatch(source, /\$19(?![.,]99)\b/);
-  assert.match(source, /Team — \$39\/active-user\/month/);
+  // Old claims must stay gone: no Team plan, no $39, no "planned"/"preview"/"not purchasable" wording.
+  assert.doesNotMatch(source, /\$39|Team —|\bTeam\b/);
+  assert.doesNotMatch(source, /not currently purchasable|Planned pricing|Pricing preview|Preview (?:Individual|Team)/i);
   assert.doesNotMatch(source, /\bChoose (?:Individual|Team)\b/);
   assert.doesNotMatch(source, /Public pricing contract/);
   assert.doesNotMatch(layout, /"@type":\s*"Offer"/);
-  assert.match(layout, /Planned pricing: Individual \$19\.99\/month; Team \$39\/active-user\/month; not currently purchasable/);
+  assert.match(layout, /Subscriptions are sold in the iOS app through the App Store\. Individual \$19\.99\/month \(US\)\. Inference is not included\./);
+  assert.doesNotMatch(layout, /Team|\$39|Planned pricing|not currently purchasable/);
 
   for (const [path, metadata] of [
     ["packages/ui/app/pricing/page.tsx", pricingPage],
     ["packages/ui/app/pricing/layout.tsx", pricingLayout],
   ]) {
-    assert.match(metadata, /Planned pricing preview:/, `${path}: metadata maturity missing`);
-    assert.match(metadata, /not currently purchasable/i, `${path}: purchase state missing`);
+    assert.match(metadata, /Subscriptions are sold in the iOS app through the App Store\. Individual \$19\.99\/month \(US\)\./, `${path}: subscription channel missing`);
     assert.match(metadata, /inference is not included/i, `${path}: inference exclusion missing`);
-    assert.doesNotMatch(metadata, /Braavolabs Individual and Team subscription pricing\./, `${path}: current-sale metadata remains`);
+    assert.doesNotMatch(metadata, /\bTeam\b|\$39|Planned pricing|not currently purchasable/i, `${path}: retired pricing wording remains`);
   }
+});
+
+test("public blog posts do not mention a Team subscription in any locale (BRA-006)", () => {
+  const blogSources = [["packages/ui/app/blog/posts.ts", read("packages/ui/app/blog/posts.ts")]];
+  for (const file of readdirSync(resolve(ROOT, "packages/ui/messages")).filter((name) => name.endsWith(".json"))) {
+    const blog = JSON.parse(read(`packages/ui/messages/${file}`)).content?.blog;
+    assert.ok(blog && Object.keys(blog).length > 0, `${file}: blog messages missing`);
+    blogSources.push([`packages/ui/messages/${file} content.blog`, JSON.stringify(blog)]);
+  }
+  assert.equal(blogSources.length, 16, "blog scan covers posts.ts and all 15 locales");
+  for (const [where, text] of blogSources) {
+    assert.doesNotMatch(text, /\bTeam\b|\$39/, `${where}: Team plan or $39 mentioned`);
+  }
+  assert.match(blogSources[0][1], /The Individual subscription does not include inference\./);
 });
 
 test("complete reachable public source corpus has zero retired claims", () => {
@@ -349,30 +374,29 @@ test("public message pruning retains every namespace used by about and changelog
   assert.match(layout, /selected\.about\s*=\s*staticMessages\.about/);
   assert.match(layout, /selected\.changelog\s*=\s*staticMessages\.changelog/);
 
-  const informationalLabels = {
-    ar: ["معاينة التسعير", "ضوابط إضافية — قيد التطوير"],
-    de: ["Preisvorschau", "Zusätzliche Kontrollen — in Entwicklung"],
-    en: ["Pricing preview", "Additional controls — in development"],
-    es: ["Vista previa de precios", "Controles adicionales — en desarrollo"],
-    fr: ["Aperçu des tarifs", "Contrôles supplémentaires — en développement"],
-    tr: ["Fiyatlandırma önizlemesi", "Ek kontroller — geliştirme aşamasında"],
-  };
-
   for (const locale of LOCALES) {
     const messages = JSON.parse(read(`packages/ui/messages/${locale}.json`));
     assert.ok(messages.static?.common, `${locale}: static.common missing`);
     assert.ok(messages.static?.about, `${locale}: static.about missing`);
     assert.ok(messages.static?.changelog, `${locale}: static.changelog missing`);
     assert.equal(messages.app?.billing?.planCreatorName, "Individual", `${locale}: billing Individual drift`);
-    assert.equal(messages.app?.billing?.planProName, "Team", `${locale}: billing Team drift`);
-    assert.equal(messages.pricing?.plans?.creator?.name, "Individual", `${locale}: pricing Individual drift`);
-    assert.equal(messages.pricing?.plans?.pro?.name, "Team", `${locale}: pricing Team drift`);
-    assert.equal(messages.pricing?.plans?.free?.name, informationalLabels[locale][0], `${locale}: legacy entry plan remains`);
-    assert.equal(
-      messages.pricing?.plans?.business?.name,
-      informationalLabels[locale][1],
-      `${locale}: legacy organization plan remains`,
-    );
+    // BRA-288: the Team plan name key was dead (nothing referenced it) and said "Team" in every locale; it is gone.
+    assert.equal(messages.app?.billing?.planProName, undefined, `${locale}: dead billing.planProName is back`);
+    // BRA-288: old Individual-plan card copy in the bare `runtime` namespace shipped in the /pricing payload without being shown
+    // ("5 workspaces", "Single account", "Tenant BYOK or local providers", "/month" ...). None of it may return.
+    for (const id of ["m8502572a269d", "m4d03ba19634f", "m739f35478664", "m5e369d5a7fd5", "m8779b63b388b", "m7ab3157462b0", "m26f640894104", "m9d5e808eecb2", "mdd0763b9fc75", "ma865952c238b"]) {
+      assert.equal(messages.runtime?.[id], undefined, `${locale}: dead Individual-plan runtime.${id} is back`);
+    }
+    // BRA-006: the retired 5-tier "pricing" namespace and the Team/preview plan copy are gone;
+    // the single subscribe-in-the-app box copy exists in every locale and carries the price slot.
+    assert.equal(messages.pricing, undefined, `${locale}: retired pricing namespace remains`);
+    for (const key of ["teamPeriod", "teamItems", "unavailable", "unavailableLabel", "individualItems", "teamSummary", "teamAudience"]) {
+      assert.equal(messages.publicPreview?.[key], undefined, `${locale}: retired publicPreview.${key} remains`);
+    }
+    for (const key of ["appSubscribeTitle", "appSubscribeBody", "appSubscribeCta", "appSubscribeSignedIn"]) {
+      assert.ok(messages.publicPreview?.[key]?.trim(), `${locale}: publicPreview.${key} missing`);
+    }
+    assert.match(messages.publicPreview.appSubscribeBody, /\{price\}/, `${locale}: box body lost its price slot`);
   }
 });
 
@@ -521,23 +545,30 @@ test("localized privacy and terms match platform data and billing truth", () => 
     const messages = JSON.parse(read(`packages/ui/messages/${locale}.json`));
     const privacy = messages.static?.legal?.privacy;
     const terms = messages.static?.legal?.terms;
-    const pricingFaq = messages.pricing?.faq;
     assert.equal(privacy?.sections?.length, 8, `${locale}: privacy structure drift`);
     assert.equal(terms?.sections?.length, 11, `${locale}: terms structure drift`);
-    assert.ok(Array.isArray(pricingFaq), `${locale}: pricing FAQ structure drift`);
 
     const privacyCopy = privacy.sections.map(({ body }) => body).join("\n");
     const termsCopy = terms.sections.map(({ body }) => body).join("\n");
-    const faqCopy = pricingFaq.map(({ a }) => a).join("\n");
+    // The retired pricing FAQ (messages.pricing.faq) was never rendered; its promises are
+    // covered by the privacy/terms checks below.
+    const faqCopy = "";
     for (const vendor of ["Stripe", "Apple App Store", "Google Play", "Expo", "Sentry", "Anthropic", "Groq"]) {
       assert.match(privacyCopy, new RegExp(vendor), `${locale}: privacy omits ${vendor}`);
     }
     // The API no longer stores the user-set device name (Y17, 2026-10-27).
     assert.doesNotMatch(privacyCopy, deviceNameTerms[locale], `${locale}: privacy still lists the device name`);
     for (const vendor of ["Stripe", "Apple App Store", "Google Play"]) {
-      assert.match(termsCopy, new RegExp(vendor), `${locale}: terms omit ${vendor} billing`);
-      assert.match(faqCopy, new RegExp(vendor), `${locale}: FAQ omits ${vendor} subscription management`);
+      // "App Store": some locales (ar) name Apple separately from the store, so match the store name.
+      if (vendor !== "Stripe") assert.match(termsCopy, new RegExp(vendor.replace("Apple ", "")), `${locale}: terms omit ${vendor} billing`);
     }
+    // BRA-006b: web checkout is not offered. Terms and cookies must not claim web sales, a Team price
+    // or Stripe billing/cookies; Stripe survives only once in the privacy provider list ("not currently offered").
+    const cookiesCopy = messages.static?.legal?.cookies?.sections?.map(({ body }) => body).join("\n") ?? "";
+    assert.ok(cookiesCopy.length > 0, `${locale}: cookies copy missing`);
+    assert.doesNotMatch(termsCopy, /Stripe|\$39|\bTeam\b/, `${locale}: terms still name Stripe, Team or $39`);
+    assert.doesNotMatch(cookiesCopy, /Stripe/, `${locale}: cookies still describe Stripe Checkout`);
+    assert.equal((privacyCopy.match(/Stripe/g) ?? []).length, 1, `${locale}: Stripe must appear exactly once in the privacy text`);
     for (const phrase of deletionParity[locale]) {
       assert.ok(privacyCopy.includes(phrase), `${locale}: tenant-bound deletion truth omits ${phrase}`);
     }
@@ -551,7 +582,6 @@ test("localized privacy and terms match platform data and billing truth", () => 
   const english = JSON.parse(read("packages/ui/messages/en.json"));
   const englishPrivacy = english.static.legal.privacy.sections.map(({ body }) => body).join("\n");
   const englishTerms = english.static.legal.terms.sections.map(({ body }) => body).join("\n");
-  const englishFaq = english.pricing.faq.map(({ a }) => a).join("\n");
   assert.match(englishPrivacy, /push token, platform, and OS version/);
   // Owner decision K-13: AI transfers are either user-initiated (own key) or
   // processed by our service providers (our keys) — both named in plain words.
@@ -560,7 +590,14 @@ test("localized privacy and terms match platform data and billing truth", () => 
   assert.match(englishPrivacy, /our service providers process the content on our behalf: Anthropic, and Groq for a limited number of starter runs in workspaces without a subscription/);
   assert.match(englishPrivacy, /product, transaction or purchase token, receipt, status, and subscription dates/);
   assert.match(englishPrivacy, /Sentry may receive crash, trace, and session diagnostic events/);
-  assert.match(englishTerms, /Web subscriptions are billed through Stripe/);
+  // BRA-006b: the five legal sentences follow the iOS-only truth (owner decision 7a, legal answer "a").
+  assert.doesNotMatch(englishTerms, /Web subscriptions are billed through Stripe|\$39|\bTeam\b|planned at/);
+  assert.match(englishTerms, /Individual is sold in the iOS app through the App Store at the price shown there \(\$19\.99\/month in the US; local prices vary\)\. Web checkout is not available and inference is not included\./);
+  assert.equal(english.static.legal.terms.sections[3].title, "4. Subscriptions");
+  assert.match(englishPrivacy, /We use Apple App Store and Google Play for store billing; Stripe for web billing, which is not currently offered; Expo for push delivery/);
+  assert.match(englishPrivacy, /cancelling an Apple App Store or Google Play subscription is a separate action/);
+  assert.match(englishPrivacy, /We do not receive raw card details; store billing is handled by Apple or Google\./);
+  assert.doesNotMatch(english.static.legal.cookies.sections.map(({ body }) => body).join("\n"), /Stripe Checkout/);
   assert.match(englishTerms, /In-app subscriptions are billed by Apple through the App Store or by Google through Google Play/);
   assert.match(englishTerms, /Cancellation does not itself delete your account or tenant workspace data/);
   // Apple 3.1.2: the App Store listing links these terms, so every locale
@@ -577,10 +614,7 @@ test("localized privacy and terms match platform data and billing truth", () => 
     for (const name of ["Braavolabs", "YULA Lab", "Apple", "iOS"]) assert.ok(clause.body.includes(name), `${file}: EULA clause omits ${name}`);
     assert.match(terms.sections.at(-1).title, /^11\. /, `${file}: contact is no longer last`);
   }
-  assert.match(englishFaq, /Manage Stripe web subscriptions in web billing settings/);
-  assert.match(englishFaq, /Manage Apple App Store or Google Play subscriptions in that store/);
-  assert.match(englishFaq, /Content may be sent to AI providers you select or connect for requested workflows/);
-  assert.match(englishFaq, /Provider handling follows the applicable provider terms and settings/);
+  assert.equal(english.pricing, undefined, "retired pricing FAQ namespace remains");
 });
 
 test("BRAND-01b-2: legal operator name stays 'YULA Lab' (exempt from the 'Yula Lab' brand spelling)", () => {
@@ -730,7 +764,7 @@ test("UI build keeps the Sentry upload token ephemeral", () => {
 
 test("deploy workflow delegates one fail-closed release invocation", () => {
   const workflow = read(".github/workflows/deploy.yml");
-  assert.match(workflow, /actions\/download-artifact@v4/);
+  assert.match(workflow, /actions\/download-artifact@(?:v4|[0-9a-f]{40} # v4)/);
   assert.match(workflow, /scripts\/deploy-platform\.sh/);
   // One release invocation; BRA-096 adds one read-only --resolve-previous call before it.
   assert.equal((workflow.match(/scripts\/deploy-platform\.sh(?! --resolve-previous)/g) ?? []).length, 1);

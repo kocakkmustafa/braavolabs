@@ -4,11 +4,14 @@ import { env } from "../../config/env";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
+import { planLimitHint } from "../../lib/subscription-copy";
+import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { slugify } from "@ai-company-os/core";
 import { PRIMITIVES, PLAN_LIMITS } from "@ai-company-os/core";
 import { assertCompanyCapacity } from "./company-capacity";
 import { assertAgentBatchCapacity } from "./agent-capacity";
 import { seedCreatorAsOwner } from "./owner-seed";
+import { filterAgentTools } from "../agent/tool-policy";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { chatCompletion, type ChatMessage } from "../../services/ai-client";
 // D-013: resolveTenantCompletionLink (not the raw getTenantAIConfig) — this
@@ -295,7 +298,7 @@ function titleCase(s: string): string {
 }
 
 /** Recheck capacity before spending a completion, including open sessions. */
-async function hasBuilderCapacity(tenantId: string): Promise<boolean> {
+async function builderCapacity(tenantId: string): Promise<{ allowed: boolean; limit: number }> {
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
     include: { companies: { select: { id: true } } },
@@ -303,7 +306,7 @@ async function hasBuilderCapacity(tenantId: string): Promise<boolean> {
   if (!tenant) throw new AppError(401, "Tenant not found");
   const plan = await getEffectivePlan(tenantId, tenant.plan);
   const limit = PLAN_LIMITS[plan].maxCompanies;
-  return limit === -1 || tenant.companies.length < limit;
+  return { allowed: limit === -1 || tenant.companies.length < limit, limit };
 }
 
 /**
@@ -315,7 +318,7 @@ export async function startBuildSession(
 ): Promise<BuilderSession> {
   const sessionId = `build_${crypto.randomUUID()}`;
 
-  if (!await hasBuilderCapacity(tenantId)) {
+  if (!(await builderCapacity(tenantId)).allowed) {
     return {
       sessionId,
       tenantId,
@@ -404,8 +407,9 @@ export async function continueBuildSession(
   }
   if (session.tenantId !== tenantId) throw new AppError(403, "Not authorized to access this session");
   if (session.status !== "clarifying") throw new AppError(400, "Session is not in clarification state");
-  if (!await hasBuilderCapacity(tenantId)) {
-    throw new AppError(402, "Company limit reached for your current plan. Upgrade to build more.");
+  const capacity = await builderCapacity(tenantId);
+  if (!capacity.allowed) {
+    throw new AppError(402, `Company limit reached for your current plan.${planLimitHint(capacity.limit)}`);
   }
 
   session.messages.push({ role: "user", content: userResponse });
@@ -445,7 +449,13 @@ export async function continueBuildSession(
 /**
  * Confirm and create the company from a ready session.
  */
-export async function confirmBuild(sessionId: string, tenantId: string, userId?: string): Promise<BuilderSession> {
+export async function confirmBuild(
+  sessionId: string,
+  tenantId: string,
+  userId: string | undefined,
+  /** BRA-217: REQUIRED. The spec is model output: tools the actor may not assign are dropped per agent. */
+  toolActor: { role: string },
+): Promise<BuilderSession> {
   const session = sessions.get(sessionId);
   if (!session || Date.now() > session.expiresAt) {
     if (session) sessions.delete(sessionId);
@@ -457,6 +467,17 @@ export async function confirmBuild(sessionId: string, tenantId: string, userId?:
   }
 
   const spec = session.companySpec;
+  // BRA-217: the agents' tool lists are model output. Filter them with the confirming user's role and plan BEFORE
+  // the transaction (names the actor may not assign, unknown names: dropped, logged by filterAgentTools).
+  const agentTools: string[][] = [];
+  const droppedTools: string[] = [];
+  for (const agentDef of spec.agents) {
+    const { accepted, dropped } = await filterAgentTools({
+      tenantId, role: toolActor.role, requested: agentDef.tools ?? [], previous: [], where: "company.builder.confirm",
+    });
+    agentTools.push(accepted);
+    for (const name of dropped) if (!droppedTools.includes(name)) droppedTools.push(name);
+  }
 
   const company = await tenantTx(async (tx) => {
     await assertCompanyCapacity(tx, session.tenantId);
@@ -474,19 +495,20 @@ export async function confirmBuild(sessionId: string, tenantId: string, userId?:
     });
     await seedCreatorAsOwner(tx, { tenantId: session.tenantId, companyId: created.id, userId });
 
-    for (const agentDef of spec.agents) {
+    for (const [agentIndex, agentDef] of spec.agents.entries()) {
       await tx.agent.create({
         data: {
           companyId: created.id,
           name: agentDef.name,
           role: agentDef.role,
           systemPrompt: agentDef.systemPrompt,
-          tools: agentDef.tools,
+          tools: agentTools[agentIndex],
         },
       });
     }
 
     for (const pipelineDef of spec.pipelines) {
+      assertNoReservedStepNames(pipelineDef.steps); // BRA-111b (LLM-generated spec)
       await tx.pipeline.create({
         data: {
           companyId: created.id,
@@ -533,6 +555,8 @@ export async function confirmBuild(sessionId: string, tenantId: string, userId?:
   session.status = "created";
   session.companyId = company.id;
   (session as any).missingIntegrations = missingIntegrations;
+  // BRA-217: tell the user which model-chosen tools the policy left off (same contract as agent compose).
+  (session as any).droppedTools = droppedTools;
   sessions.set(sessionId, session);
 
   logger.info(

@@ -27,6 +27,7 @@ vi.mock("../../../lib/db", () => {
     approval: {
       findMany: (...a: unknown[]) => approvalFindMany(...a),
       updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
+      update: async () => ({}),
       findFirst: async () => (st.otherGate ? { id: "other" } : null),
     },
     run: {

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { zodIssueSummary } from "../../lib/validation-log";
+import { getToolCallContext } from "../../lib/tool-call-context";
 
 export interface ToolMeta {
   requiresApproval: boolean;
@@ -41,6 +43,20 @@ export interface ToolMeta {
    * when DEPLOY_MERGE_TOOLS_ENABLED is on — founder-approval requirement.
    */
   alwaysRequiresApproval?: boolean;
+  /**
+   * BRA-111 (Orchestration decision 2026-12-02): the tool makes a PAID call to an outside provider with the
+   * company's own key (image / video / voice generation, deep web research) but is not money-gated, budgeted or
+   * rate-limited. A hierarchical (manager / worker) loop REFUSES it, as live (v0.2.7) did, until BRA-213 / BRA-214
+   * govern it. Refused in every loop (hierarchical since BRA-111, sequential since BRA-214(a)) until BRA-214(b).
+   */
+  paidExternalCall?: boolean;
+  /**
+   * BRA-227 PR-3: a PAID tool declares a deterministic UPPER BOUND of what one call costs, in USD, from its input. Only with
+   * EXACT_ACTION_APPROVAL on does the executor act on it: the estimate becomes the approval's amount (and so part of the action
+   * hash), is checked against the remaining budget before the grant is spent, and is recorded before the handler runs. A throw
+   * or a result that is not a finite non-negative number refuses the call. No tool sets it yet (PR-4 wires the four paid tools).
+   */
+  estimateCostUsd?: (input: unknown) => number;
 }
 
 export type AgentAutonomyLevel = "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
@@ -153,7 +169,8 @@ export function registerZodTool<T>(tool: ZodToolDefinition<T>) {
         const issues = parsed.error.issues
           .map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`)
           .join("; ");
-        logger.warn({ tool: tool.name, issues }, "Tool input validation failed");
+        // Field names + codes only; messages can echo the rejected input (M-35).
+        logger.warn({ tool: tool.name, issues: zodIssueSummary(parsed.error.issues) }, "Tool input validation failed");
         return {
           error: `Invalid input for ${tool.name}: ${issues}`,
           status: "FAILED",
@@ -443,8 +460,11 @@ registerTool({
     },
     required: ["companyId", "reportType"],
   },
+  // BRA-225: the handler scopes its own reads by the acting tenant (injected by the executors after companyId validation).
+  meta: { requiresApproval: false, riskLevel: "low", injectTenantId: true },
   handler: async (input) => {
-    const { companyId, reportType } = input as { companyId: string; reportType: string };
+    const { companyId, reportType, tenantId } = input as { companyId: string; reportType: string; tenantId?: unknown };
+    if (typeof tenantId !== "string" || !tenantId) throw new Error("Tenant scope required for generate_report");
 
     const daysMap: Record<string, number> = { daily: 1, weekly: 7, monthly: 30 };
     const days = daysMap[reportType] ?? 7;
@@ -452,10 +472,10 @@ registerTool({
     since.setDate(since.getDate() - days);
 
     const [runCount, draftCount, stepCount] = await Promise.all([
-      prisma.run.count({ where: { pipeline: { companyId }, createdAt: { gte: since } } }),
-      prisma.draft.count({ where: { companyId, createdAt: { gte: since } } }),
+      prisma.run.count({ where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since } } }),
+      prisma.draft.count({ where: { companyId, company: { tenantId }, createdAt: { gte: since } } }),
       prisma.runStep.count({
-        where: { run: { pipeline: { companyId } }, createdAt: { gte: since } },
+        where: { run: { pipeline: { companyId, company: { tenantId } } }, createdAt: { gte: since } },
       }),
     ]);
 
@@ -481,12 +501,16 @@ registerTool({
     },
     required: ["companyId"],
   },
+  // BRA-225: same as generate_report: the reads carry the acting tenant.
+  meta: { requiresApproval: false, riskLevel: "low", injectTenantId: true },
   handler: async (input) => {
-    const { companyId, currentDays, previousDays } = input as {
+    const { companyId, currentDays, previousDays, tenantId } = input as {
       companyId: string;
       currentDays?: number;
       previousDays?: number;
+      tenantId?: unknown;
     };
+    if (typeof tenantId !== "string" || !tenantId) throw new Error("Tenant scope required for compare_performance");
 
     const now = new Date();
     const currentStart = new Date(now);
@@ -496,11 +520,11 @@ registerTool({
 
     const [currentRuns, previousRuns] = await Promise.all([
       prisma.run.count({
-        where: { pipeline: { companyId }, createdAt: { gte: currentStart } },
+        where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart } },
       }),
       prisma.run.count({
         where: {
-          pipeline: { companyId },
+          pipeline: { companyId, company: { tenantId } },
           createdAt: { gte: previousStart, lt: currentStart },
         },
       }),
@@ -1299,7 +1323,7 @@ registerTool({
     },
     required: ["prompt", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "medium" },
+  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true },
   handler: async (input) => {
     const { prompt, style, size, companyId } = input as {
       prompt: string; style?: string; size?: string; companyId: string;
@@ -1357,7 +1381,7 @@ registerTool({
     },
     required: ["prompt", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "medium" },
+  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true },
   handler: async (input) => {
     const { prompt, duration, imageUrl, companyId } = input as {
       prompt: string; duration?: number; imageUrl?: string; companyId: string;
@@ -1415,7 +1439,7 @@ registerTool({
     },
     required: ["text", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "low" },
+  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true },
   handler: async (input) => {
     const { text, voiceId, companyId } = input as {
       text: string; voiceId?: string; companyId: string;
@@ -1690,7 +1714,7 @@ registerTool({
     },
     required: ["companyId", "query"],
   },
-  meta: { requiresApproval: false, riskLevel: "low" },
+  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true },
   handler: async (input) => {
     const { companyId, query, maxRounds, maxSources, maxCostUsd } = input as {
       companyId: string;
@@ -1699,18 +1723,25 @@ registerTool({
       maxSources?: number;
       maxCostUsd?: number;
     };
-    const { startResearch } = await import("../research/research.service");
+    const { startResearch, assertSearchProviderConfigured } = await import("../research/research.service");
+    const { clampResearchLimits } = await import("../research/research-limits");
     const company = await prisma.company.findUnique({ where: { id: companyId } });
     if (!company) {
       return { error: "Company not found" };
     }
+    // BRA-213: without a search provider key the session could never run. Throw
+    // (the tool call is recorded as FAILED) instead of reporting "PENDING".
+    assertSearchProviderConfigured();
+    // The model chooses these values: clamp them with the same bounds the HTTP
+    // route enforces (a larger value is cut down, never trusted).
+    const limits = clampResearchLimits({ maxRounds, maxSources, maxCostUsd });
     const result = await startResearch({
       tenantId: company.tenantId,
       companyId,
       query,
-      maxRounds,
-      maxSources,
-      maxCostUsd,
+      ...limits,
+      // Ties the session to the calling step so a cancelled run stops it.
+      initiatedByRunStepId: getToolCallContext()?.runStepId,
     });
     return { sessionId: result.sessionId, status: "PENDING" };
   },

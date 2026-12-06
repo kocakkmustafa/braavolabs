@@ -132,6 +132,16 @@ export const governanceStopCounter = meter.createCounter("aicos.governance.stops
   description: "Number of governance stops triggered",
 });
 
+/** BRA-300: Apple notifications refused for scope (labelled by fixed code and route mode; never a value). */
+export const appleScopeRefusedCounter = meter.createCounter("aicos.iap.apple_scope_refused", {
+  description: "Apple notifications refused because of bundle id or environment",
+});
+
+/** BRA-301: Apple notify requests refused by the size bounds, or failed by OUR fault (503); labelled by fixed reason only. */
+export const appleNotifyRejectedCounter = meter.createCounter("aicos.iap.apple_notify_rejected", {
+  description: "Apple notifications refused for size (413) or failed for an internal reason (503)",
+});
+
 // Histograms
 export const runDurationHistogram = meter.createHistogram("aicos.runs.duration_ms", {
   description: "Pipeline run duration in milliseconds",

@@ -266,7 +266,7 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     queryRaw.mockResolvedValue([{ plan: "MANUAL_REVIEW" }]);
     companyCount.mockResolvedValue(0);
 
-    await expect(confirmBuild(session.sessionId, "tenant-1")).rejects.toMatchObject({ statusCode: 402 });
+    await expect(confirmBuild(session.sessionId, "tenant-1", undefined, { role: "OWNER" })).rejects.toMatchObject({ statusCode: 402 });
     expect(companyCount).toHaveBeenCalledWith({ where: { tenantId: "tenant-1" } });
     expect(companyCreate).not.toHaveBeenCalled();
     expect(agentCreate).not.toHaveBeenCalled();
@@ -279,12 +279,39 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     activityLogCreate.mockResolvedValue({});
     userFindFirst.mockResolvedValue({ id: "user-1" });
     memberUpsert.mockResolvedValue({});
-    const created = await confirmBuild(session.sessionId, "tenant-1", "user-1");
+    const created = await confirmBuild(session.sessionId, "tenant-1", "user-1", { role: "OWNER" });
     expect(created.status).toBe("created");
     expect(created.companyId).toBe("co-1");
     expect(companyCreate).toHaveBeenCalledOnce();
     // BRA-P2-07: oluşturan aynı tx'te OWNER
     expect(memberUpsert).toHaveBeenCalledOnce();
     expect(memberUpsert.mock.calls[0][0].create).toMatchObject({ tenantId: "tenant-1", companyId: "co-1", userId: "user-1", role: "OWNER" });
+  });
+
+  // BRA-217: the model chose these tools, the MEMBER did not type them: the elevated one is dropped, not stored.
+  it("confirm by a MEMBER stores no elevated tool from the model's spec", async () => {
+    resolveTenantCompletionLinkMock.mockResolvedValue({
+      provider: "GROQ", source: "byok-default",
+      config: { provider: "GROQ", model: "test-model", apiKey: "synthetic" },
+    });
+    chatCompletionMock.mockResolvedValue({
+      content: JSON.stringify({ ready: false, questions: ["What is the audience?"] }),
+      inputTokens: 1, outputTokens: 1, provider: "GROQ", model: "test-model",
+    });
+    const session = await startBuildSession("tenant-1", "a test studio for tool policy");
+    session.status = "ready";
+    session.companySpec = {
+      name: "Test Studio", slug: "test-studio", description: "Test", primitives: ["CONTENT"], pipelines: [], config: {},
+      agents: [{ name: "Ops", role: "ops", systemPrompt: "Run ops.", tools: ["ad_spend", "recall_memory", "ghost_tool"] }],
+    } as any;
+    queryRaw.mockResolvedValue([{ plan: "INDIVIDUAL" }]);
+    companyCount.mockResolvedValue(0);
+    companyCreate.mockResolvedValue({ id: "co-2", name: "Test Studio" });
+    activityLogCreate.mockResolvedValue({});
+    userFindFirst.mockResolvedValue({ id: "user-1" });
+    memberUpsert.mockResolvedValue({});
+    agentCreate.mockResolvedValue({});
+    await confirmBuild(session.sessionId, "tenant-1", "user-1", { role: "MEMBER" });
+    expect(agentCreate.mock.calls[0][0].data.tools).toEqual(["recall_memory"]);
   });
 });

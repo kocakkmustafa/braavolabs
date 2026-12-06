@@ -3,9 +3,10 @@
  * rate limiting, tenant isolation, and audit logging.
  */
 
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { transitionRun } from "../run/transition";
 import { logger } from "../../lib/logger";
+import { errorForLog } from "../../lib/error-log";
 import {
   getTool,
   getToolMeta,
@@ -17,11 +18,27 @@ import {
 } from "./registry";
 import { notifyTenantUsers } from "../../services/push";
 import { publishRunEvent } from "../../lib/runEvents";
+import { runWithToolCallContext } from "../../lib/tool-call-context";
+import { NOT_APPROVAL_PENDING_CALL } from "./approval-pause";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError, type ToolCallGateOpts } from "../../lib/outbound-gates";
+import {
+  checkPaidCallGates,
+  recordSpendAdjust,
+  recordSpendResult,
+  reportedCostUsd,
+  reserveAndConsume,
+  estimateUsdToMicros,
+  PAID_CALLS_PER_MINUTE,
+  resolvePaidMinuteLimit,
+  type PaidSpend,
+  type SpendDeps,
+  type SpendOutcome,
+} from "../approval/paid-spend";
 import {
   buildApprovalStamp,
   computeActionHash,
   consumeGrant,
+  hasGrantCandidate,
   isExactActionApprovalEnabled,
   type ApprovalStamp,
   type ExactAction,
@@ -33,6 +50,26 @@ export interface ToolExecResult {
   durationMs: number;
   error?: string;
   approvalId?: string;
+  /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
+  replayRefused?: true;
+  /**
+   * md.18 (13): the call was refused by the per-minute limit (or the limit could not be read) BEFORE any approval was spent, so
+   * nothing ran and the grant is intact. The replay reports it DEFERRED ("call it again"), never "ran and failed".
+   */
+  rateLimited?: true;
+  /**
+   * BRA-227 PR-3 r2 N3: a PAID call refused BEFORE its grant was spent (run state, budget, cap, no budget share, unusable estimate):
+   * it did not run and the approval is intact. The replay reports it NOT_RUN (transient), never "ran and failed".
+   */
+  paidRefused?: true;
+  /** r3 M3: the refusal cannot change by waiting (no budget share in this context): the replay records it as final, not retryable. */
+  paidRefusedPermanent?: true;
+  /**
+   * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
+   * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
+   * (BRA-227 PR-2b-1) reports it for the step's usage accounting.
+   */
+  toolCallId?: string;
 }
 
 /**
@@ -248,12 +285,21 @@ export async function guardUngovernedTenantScope(
  * result without any push / event / activity row.
  */
 async function enterWaitingApproval(runId: string, tenantId: string, approvalId: string): Promise<boolean> {
-  const o = await transitionRun(prisma, runId, "NEEDS_APPROVAL", { tenantId, legacyUnchecked: true });
+  // BRA-227 PR-1a (Yönetim ORTA-1): with the state graph off (live) `legacyUnchecked` skips the edge check, so without an
+  // explicit status guard a /stop that landed while the model call was in flight (the turn-start check in claude.ts only
+  // looks at the BEGINNING of a turn) was overwritten here: CANCELLED -> WAITING_APPROVAL with a fresh PENDING approval,
+  // and "approve" then revived the stopped run. Only a run that is RUNNING (the normal case) or already WAITING_APPROVAL
+  // (a parallel sibling call parked it first) may enter the gate; same guard as pipeline/step-approval.ts.
+  const o = await transitionRun(prisma, runId, "NEEDS_APPROVAL", {
+    tenantId,
+    legacyUnchecked: true,
+    onlyIfStatus: ["RUNNING", "WAITING_APPROVAL"],
+  });
   if (o.ok) return true;
   logger.warn({ runId, approvalId, reason: o.reason }, "Approval gate: run could not enter WAITING_APPROVAL — approval withdrawn");
   await prisma.approval
-    .deleteMany({ where: { id: approvalId, status: "PENDING" } })
-    .catch((err) => logger.warn({ approvalId, err: (err as Error).message }, "Approval gate: withdrawing approval failed"));
+    .deleteMany({ where: { id: approvalId, tenantId, status: "PENDING" } })
+    .catch((err) => logger.warn({ approvalId, err }, "Approval gate: withdrawing approval failed"));
   return false;
 }
 
@@ -268,8 +314,118 @@ function gateTransitionFailed(start: number): ToolExecResult {
 
 
 /**
+ * BRA-111 P3 (flag-off behaviour of a hierarchical loop). An approval-needing call from a
+ * manager/worker loop is refused WITHOUT opening an approval unless EXACT_ACTION_APPROVAL is
+ * on: only the exact-action grant lets a resumed loop run the approved call once; without it
+ * the same call would ask again after every decision. The live (pre-BRA-111) behaviour was the
+ * same refusal, so nothing is lost; with the flag on the loop pauses (P1) and resumes (P2).
+ */
+function refuseApprovalInHierarchical(
+  context: { hierarchical?: "manager" | "worker" },
+  toolName: string,
+  start: number,
+): ToolExecResult | null {
+  if (!context.hierarchical || isExactActionApprovalEnabled()) return null;
+  return {
+    output: null,
+    status: "FAILED",
+    durationMs: Date.now() - start,
+    error: `Tool "${toolName}" requires approval, which is not available in hierarchical runs`,
+  };
+}
+
+/**
+ * BRA-227 PR-4a (A9): the UNGOVERNED paths (claude.ts without a governance context, claude-local.ts) never run a paid tool: no
+ * approval, no budget share, no per-minute counter exist there. Called AFTER the tenant-scope refusal (so that text is unchanged).
+ * A tool counts as paid when it carries the paidExternalCall mark (always) or declares an estimate while EXACT_ACTION_APPROVAL is
+ * on (flag off: a bare estimate changes nothing, exactly as before). Returns the refusal text, or null.
+ */
+export function ungovernedPaidRefusal(meta: { paidExternalCall?: boolean; estimateCostUsd?: unknown } | undefined, toolName: string): string | null {
+  const paid = meta?.paidExternalCall === true || (typeof meta?.estimateCostUsd === "function" && isExactActionApprovalEnabled());
+  return paid ? `Tool "${toolName}" is a paid tool and does not run on this path (it needs a governed pipeline run with an approval and a budget share)` : null;
+}
+
+/**
+ * BRA-227 PR-4a (A8): what a paid handler's RETURNED value says about the call. The handlers return `{ status: "FAILED" }` /
+ * `{ status: "UNKNOWN" }` instead of throwing; anything else is a normal result. Applies only to a paid call (a reservation exists).
+ */
+function paidHandlerOutcome(output: unknown): Exclude<SpendOutcome, "cancelled_in_flight"> {
+  const status = output && typeof output === "object" && !Array.isArray(output) ? (output as { status?: unknown }).status : undefined;
+  if (status === "FAILED") return "failed";
+  if (status === "UNKNOWN") return "unknown";
+  return "completed";
+}
+
+/** PR-4a (A6): the PENDING (and not yet expired) card of one action: tenant + run + the digest of tool, WHOLE input and amount. */
+function pendingCardWhere(tenantId: string, runId: string, actionHash: string) {
+  return { tenantId, runId, type: "SPEND" as const, status: "PENDING" as const, actionHash, expiresAt: { gt: new Date() } };
+}
+
+/** BRA-227 PR-3: the database slices the paid-call code needs (the RLS-bound client and its multi-statement unit). */
+function paidSpendDeps(): SpendDeps {
+  return { db: prisma as unknown as SpendDeps["db"], tx: tenantTx as unknown as SpendDeps["tx"] };
+}
+
+/**
+ * BRA-227 PR-3: close a paid call's record once the handler returned or threw. Append-only, best effort (the reserve row written
+ * before the call already carries the money, and the charge is in the loop ledger): one result row, `cancelled_in_flight` when
+ * the run was cancelled meanwhile (the spend is NOT handed back), and a min(actual, estimate) correction row only when the
+ * handler reported a real cost. Never throws: a settle problem must not turn a finished call into a failed one.
+ */
+async function settlePaidSpend(
+  context: { runId?: string; tenantId: string },
+  reservation: { spendId: string; estimateMicros: number; done: boolean },
+  base: Exclude<SpendOutcome, "cancelled_in_flight">,
+  output?: unknown,
+): Promise<void> {
+  if (reservation.done || !context.runId) return;
+  reservation.done = true;
+  try {
+    const deps = paidSpendDeps();
+    let status: string | null = null;
+    try {
+      status = (await deps.db.run.findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } }))?.status ?? null;
+    } catch {
+      status = null;
+    }
+    const outcome: SpendOutcome = status === "CANCELLED" ? "cancelled_in_flight" : base;
+    await recordSpendResult(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, outcome });
+    // no refund after a cancel: a correction row is only for a call that completed normally
+    const actual = base === "completed" && outcome === "completed" ? reportedCostUsd(output) : null;
+    if (actual !== null) {
+      await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
+    }
+  } catch (err) {
+    // the shared safe reducer (no rejected values in the log); only the run id, no tenant, input or amount
+    logger.error({ errInfo: errorForLog(err), runId: context.runId }, "Could not settle the paid call's spend record");
+  }
+}
+
+/**
  * Execute a tool call with governance checks.
  */
+/**
+ * The per-minute call limit of a tool as an error text, or null while there is room (or no limit). One definition for the
+ * executor's own check and for R's pre-check (the replay checks BEFORE it spends a grant, so a full limit defers the call
+ * instead of consuming the human's approval; BRA-227 PR-2b-1).
+ */
+export async function toolRateLimitError(toolName: string, rateLimit: number | undefined, companyId: string): Promise<string | null> {
+  if (!rateLimit) return null;
+  const oneMinuteAgo = new Date(Date.now() - 60_000);
+  const recentCalls = await prisma.toolCall.count({
+    where: {
+      toolName,
+      runStep: { run: { pipeline: { companyId } } },
+      createdAt: { gte: oneMinuteAgo },
+      // approval-pending requests are logged but never executed: they are not "calls" for the limit (see approval-pause.ts);
+      // the one shared counter covers executeTool AND the replay's pre-check (#374 Codex executor.ts:584, #383 Ş3)
+      // Only with EXACT_ACTION_APPROVAL on: with it off (live) the count stays exactly as it was (md.21)
+      ...(isExactActionApprovalEnabled() ? NOT_APPROVAL_PENDING_CALL : {}),
+    },
+  });
+  return recentCalls >= rateLimit ? `Rate limit exceeded: ${recentCalls}/${rateLimit} calls/min for "${toolName}"` : null;
+}
+
 export async function executeTool(
   toolName: string,
   input: unknown,
@@ -294,6 +450,31 @@ export async function executeTool(
      * exactly like a static tool's.
      */
     extraTools?: Map<string, ToolDefinition>;
+    /**
+     * BRA-111: the call comes from a hierarchical-runner loop (see AgentGovContext.hierarchical).
+     * Such a call is deferred while the run is WAITING_APPROVAL and, with EXACT_ACTION_APPROVAL
+     * off, an approval-needing tool is refused instead of opening an approval nobody can resume.
+     */
+    hierarchical?: "manager" | "worker";
+    /**
+     * BRA-227 PR-2b-1 (R, EXACT_ACTION_APPROVAL on only): the EXECUTOR replays a call a human already APPROVED (the
+     * approval's own recorded input). The gate may only SPEND an existing grant here: when none can be spent (expired, used,
+     * changed) the call fails with a clear text and NO new approval is opened (a replay must never ask the human again behind
+     * their back). Absent everywhere else.
+     */
+    replayApproved?: boolean;
+    /**
+     * BRA-227 PR-3 (EXACT_ACTION_APPROVAL on only): the loop's budget share. A paid tool (meta.estimateCostUsd) runs only
+     * with it: absent = refused before the approval is spent (fail-closed). Built by the agent loop from AgentGovContext.spendBudget.
+     */
+    spend?: PaidSpend;
+    /**
+     * BRA-227 PR-4a: set to `true` ONLY by the sequential executor (its loop and its replay of an approved call). A paid tool runs
+     * only with `spend` AND `sequential === true` AND not hierarchical: `spend` alone is not trusted (a future caller could build one).
+     */
+    sequential?: true;
+    /** PR-4a (A4): the replay spends the grant of THIS approval (by id), never "the oldest eligible one". Replay only. */
+    replayApprovalId?: string;
   },
 ): Promise<ToolExecResult> {
   const start = Date.now();
@@ -310,6 +491,47 @@ export async function executeTool(
       durationMs: Date.now() - start,
       error: `Tool "${toolName}" not found in registry`,
     };
+  }
+
+  // BRA-111 / BRA-214(a): a paid outside call (meta.paidExternalCall) is refused in EVERY loop, whatever the flags:
+  // hierarchical (live v0.2.7 refused these for workers) and, since BRA-214(a), SEQUENTIAL too. The governed path would
+  // otherwise run them without approval, budget or rate limit, and an approval cannot carry them yet: a sequential step
+  // that is waiting for approval is written COMPLETED and skipped on resume (BRA-226), so an approved paid call would
+  // never run. One rule, one place; BRA-214(b) (approval grant + budget share + rate limit) lifts it per tool.
+  // Read from the tool's own meta.
+  if (meta?.paidExternalCall) {
+    return {
+      output: null,
+      status: "FAILED",
+      durationMs: Date.now() - start,
+      error: context.hierarchical
+        ? `Tool "${toolName}" is not available in hierarchical runs`
+        : `Tool "${toolName}" is not available yet: paid outside calls need an approval grant that is not enabled`,
+    };
+  }
+
+  // BRA-111 P1: a hierarchical loop whose run is already waiting for a decision starts nothing
+  // new (calls queued behind the gated one, a second worker racing the first). The error text
+  // is deliberately NOT the approval-pause text: this call did not open an approval.
+  if (context.hierarchical && context.runId) {
+    // Tenant-scoped (rule #10): the run must belong to the acting tenant's pipeline/company.
+    // Fail-closed, like the runner's strict pre-delegation read: a read that fails starts nothing (the model is told
+    // the call was deferred and may retry); starting a tool on an unreadable status could repeat a side effect.
+    const runStatus = await prisma.run
+      .findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } })
+      .then((r) => r?.status ?? null)
+      .catch(() => "UNREADABLE" as const);
+    if (runStatus === "WAITING_APPROVAL" || runStatus === "UNREADABLE") {
+      return {
+        output: null,
+        status: "FAILED",
+        durationMs: Date.now() - start,
+        error:
+          runStatus === "UNREADABLE"
+            ? `Deferred: the run status could not be read; "${toolName}" was not started`
+            : `Deferred: the run is waiting for an approval; "${toolName}" was not started`,
+      };
+    }
   }
 
   // B-06: outbound-contact tools (outreach enrollment, voice dialing) are
@@ -348,10 +570,11 @@ export async function executeTool(
     };
   }
   if (disabledFeature) {
+    let refusalRowId: string | undefined;
     if (disabledFeature === "deploy_merge" && context.runStepId) {
       // Refusal row for audit; no input/output (never log args or tokens).
       try {
-        await prisma.toolCall.create({
+        const row = await prisma.toolCall.create({
           data: {
             runStepId: context.runStepId,
             toolName,
@@ -362,6 +585,7 @@ export async function executeTool(
             error: "DEPLOY_MERGE_TOOLS_DISABLED",
           },
         });
+        refusalRowId = row?.id;
       } catch (logErr) {
         logger.warn({ toolName }, "Could not record refused deploy/merge tool call");
       }
@@ -372,6 +596,7 @@ export async function executeTool(
       status: "FAILED",
       durationMs: Date.now() - start,
       error: `${disabled.code}: ${disabled.message}`,
+      ...(refusalRowId ? { toolCallId: refusalRowId } : {}),
     };
   }
 
@@ -440,6 +665,8 @@ export async function executeTool(
         error: `Tool "${toolName}" requires a run context`,
       };
     }
+    const refusedInput = refuseApprovalInHierarchical(context, toolName, start);
+    if (refusedInput) return refusedInput;
     const question =
       typeof (scopedInput as any)?.question === "string"
         ? (scopedInput as any).question
@@ -513,6 +740,8 @@ export async function executeTool(
         error: `Tool "${toolName}" requires a run context`,
       };
     }
+    const refusedControl = refuseApprovalInHierarchical(context, toolName, start);
+    if (refusedControl) return refusedControl;
     const ci = (scopedInput ?? {}) as Record<string, unknown>;
     const connectionId = typeof ci.connectionId === "string" ? ci.connectionId : "";
     const action = typeof ci.action === "string" ? ci.action.toUpperCase() : "";
@@ -602,7 +831,25 @@ export async function executeTool(
   //   AUTONOMOUS → never pause for routine tools (only money + risk-stops gate)
   // BALANCED is the safe default when no autonomy is threaded (bare calls).
   const autonomy: AgentAutonomyLevel = context.autonomy ?? "BALANCED";
-  if (requiresApprovalForAutonomy(meta, autonomy)) {
+  // A replay of an APPROVED call always passes this gate: the agent's autonomy may have changed since the call paused
+  // (SUPERVISED -> AUTONOMOUS), but the grant (tenant + run + hash, expiry, single use) is spent regardless (Codex #383 P2).
+  // set once the limit was checked ahead of the grant spend (flag ON approval path): the check below is then not repeated
+  let rateLimitChecked = false;
+  // BRA-227 PR-3: a PAID tool (declares meta.estimateCostUsd) under EXACT_ACTION_APPROVAL always takes the grant path below, with
+  // budget share, spend record and run-time gates. The `typeof` test comes first: a tool without an estimate (every tool today)
+  // never reads the flag here, and with the flag off none of the paid code runs (P1).
+  const paidTool = typeof meta?.estimateCostUsd === "function" && isExactActionApprovalEnabled();
+  let paidReservation: { spendId: string; estimateMicros: number; done: boolean } | null = null;
+  // PR-4a: set when the reservation transaction committed (grant spent + spend row written); charged into the loop right after
+  let paidReserved: { spendId: string; estimateMicros: number } | null = null;
+  if (requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved || paidTool) {
+    const refusedGate = refuseApprovalInHierarchical(context, toolName, start);
+    if (refusedGate) return refusedGate;
+    if (paidTool && context.hierarchical) {
+      // with the flag on refuseApprovalInHierarchical lets gated calls through; paid calls in hierarchical runs stay refused
+      // (BRA-111 workers/managers: a separate ticket)
+      return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" is not available in hierarchical runs` };
+    }
     if (!context.runId) {
       logger.error({ toolName }, "Approval required but no runId in context — blocking");
       return {
@@ -620,10 +867,23 @@ export async function executeTool(
     // "budgetUsd" for the historical ad_spend contract).
     const costField = (meta as any)?.costField ?? "budgetUsd";
     const rawAmount = (scopedInput as any)?.[costField];
-    const amountUsd =
+    let amountUsd =
       typeof rawAmount === "number" && Number.isFinite(rawAmount) && rawAmount >= 0
         ? rawAmount
         : null;
+    // PR-3: for a paid tool the amount IS the tool's own estimate (shown on the card, bound into the action hash). An unusable
+    // estimate leaves null here; the gates below refuse it.
+    let paidEstimateMicros: number | null = null;
+    if (paidTool) {
+      try {
+        const rawEstimate = meta!.estimateCostUsd!(scopedInput);
+        // an estimate is an upper bound: it always rounds UP to whole micro-dollars (a positive sub-micro estimate is never free)
+        paidEstimateMicros = estimateUsdToMicros(rawEstimate);
+      } catch {
+        paidEstimateMicros = null;
+      }
+      if (paidEstimateMicros !== null) amountUsd = paidEstimateMicros / 1_000_000;
+    }
 
     // Honest description: money approvals say "spend"; autonomy-driven pauses on
     // non-money tools say "action" so the operator isn't misled into reading a
@@ -642,6 +902,62 @@ export async function executeTool(
     let exactStamp: ApprovalStamp | undefined;
     let grantConsumed = false;
     if (isExactActionApprovalEnabled()) {
+      // BRA-227 PR-3 run-time gates (paid tools only), immediately before the grant is spent and before any card: (i) the run is
+      // exactly RUNNING, (ii) estimate <= remaining budget, (iii) fewer than MAX_PAID_CALLS_PER_RUN paid calls so far. All
+      // fail-closed; a refusal spends no grant and opens no card (a call that cannot be afforded is never shown to the human).
+      if (paidTool) {
+        if (!context.spend) {
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" has no budget share in this context; the action was not run`, paidRefused: true, paidRefusedPermanent: true };
+        }
+        // PR-4a (A5): `spend` alone is not enough. Only the sequential executor (its loop and its replay) marks `sequential: true`.
+        if (context.sequential !== true) {
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" is not available in this context (paid calls run only in a sequential pipeline step); the action was not run`, paidRefused: true, paidRefusedPermanent: true };
+        }
+        // PR-4a (A6): the same action (tenant, run, whole-input digest) already has a PENDING card → no second card, that one is
+        // returned and the run pauses on it. An unusable estimate skips this (the gates below refuse it); a replay never asks.
+        if (paidEstimateMicros !== null && !context.replayApproved) {
+          let existing: { id: string } | null;
+          try {
+            const digest = computeActionHash({ tenantId: context.tenantId, runId: context.runId, type: "SPEND", toolName, input: scopedInput, amountUsd });
+            existing = await prisma.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId, digest), select: { id: true } });
+          } catch (err) {
+            // un-hashable input, or the lookup failed: never run it unbound; no card, no run
+            logger.error({ toolName, err }, "Paid call: the pending-card lookup failed — blocking");
+            return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" input cannot be bound to an approval` };
+          }
+          if (existing) return { output: null, status: "PENDING_APPROVAL", durationMs: Date.now() - start, approvalId: existing.id };
+        }
+        const gates = await checkPaidCallGates(paidSpendDeps(), {
+          tenantId: context.tenantId,
+          runId: context.runId,
+          estimateMicros: paidEstimateMicros,
+          spend: context.spend,
+        });
+        if (!gates.ok) {
+          logger.warn({ toolName, runId: context.runId, gate: gates.gate }, "Paid call refused by a run-time gate");
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true };
+        }
+      }
+      // md.18 (13): the per-minute limit is checked BEFORE the human's approval is spent. A full limit, a race for the last slot
+      // and an unreadable check all end here with the grant intact: the call is not run and the same approval can still run it
+      // once there is room (the model's "call it again" and the replay's DEFERRED both rely on this order). Flag OFF: unchanged.
+      try {
+        const limited = await toolRateLimitError(toolName, meta?.rateLimit, context.companyId);
+        if (limited) {
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: limited, rateLimited: true };
+        }
+      } catch (err) {
+        logger.error({ toolName, err }, "Rate limit check failed before spending an approval — not running");
+        return {
+          output: null,
+          status: "FAILED",
+          durationMs: Date.now() - start,
+          error: `Rate limit for "${toolName}" could not be checked; the action was not run and its approval is unspent`,
+          rateLimited: true,
+        };
+      }
+      rateLimitChecked = true;
+      let inputBound = false;
       try {
         const action: ExactAction = {
           tenantId: context.tenantId,
@@ -652,26 +968,75 @@ export async function executeTool(
           amountUsd,
         };
         const actionHash = computeActionHash(action);
-        const grant = await consumeGrant(prisma, { tenantId: context.tenantId, runId: context.runId, actionHash });
-        if (grant.ok) {
-          grantConsumed = true;
-          await prisma.activityLog.create({
-            data: {
+        inputBound = true;
+        const expectedGrant = { tenantId: context.tenantId, runId: context.runId, actionHash };
+        if (paidTool && context.spend && paidEstimateMicros !== null) {
+          // PR-4a (A1-A4): a paid call spends its grant INSIDE the reservation transaction (locks, record, minute counter, grant
+          // CAS on the database clock, spend row). Without a candidate grant there is nothing to open a transaction for.
+          const candidate = await hasGrantCandidate(prisma, expectedGrant, context.replayApprovalId);
+          if (candidate) {
+            const reserved = await reserveAndConsume(paidSpendDeps(), {
               tenantId: context.tenantId,
-              actor: "system",
-              action: "approval.consumed",
-              resource: "approval",
-              resourceId: grant.approvalId,
-              details: { toolName, runId: context.runId, amountUsd } as any,
-            },
-          });
-          logger.info({ toolName, approvalId: grant.approvalId }, "Exact-action grant consumed — tool may run");
+              runId: context.runId,
+              ...(context.runStepId ? { runStepId: context.runStepId } : {}),
+              toolName,
+              estimateMicros: paidEstimateMicros,
+              spend: context.spend,
+              expected: expectedGrant,
+              ...(context.replayApprovalId !== undefined ? { grantApprovalId: context.replayApprovalId } : {}),
+              minuteLimit: resolvePaidMinuteLimit(PAID_CALLS_PER_MINUTE, toolName),
+            });
+            if (reserved.ok) {
+              grantConsumed = true;
+              paidReserved = { spendId: reserved.spendId, estimateMicros: paidEstimateMicros };
+              // the approval.consumed audit row was written inside the reservation transaction, next to the grant spend
+              logger.info({ toolName, approvalId: reserved.approvalId }, "Exact-action grant consumed with the spend row — tool may run");
+            } else if (reserved.kind === "refused") {
+              // refused inside the transaction: nothing written, the grant is intact. Temporary ("not run"), never "ran and failed".
+              logger.warn({ toolName, runId: context.runId, gate: reserved.gate }, "Paid call refused inside the reservation transaction");
+              return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reserved.error}`, paidRefused: true };
+            } else {
+              // the grant cannot be spent (used, expired, outside the use window, changed): model path asks again, replay is refused below
+              logger.warn({ toolName, runId: context.runId, reason: reserved.reason }, "Paid call: the grant could not be spent");
+              exactStamp = buildApprovalStamp(action);
+            }
+          } else {
+            exactStamp = buildApprovalStamp(action);
+          }
         } else {
-          exactStamp = buildApprovalStamp(action);
+          const grant = await consumeGrant(prisma, expectedGrant, new Date(), { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) });
+          if (grant.ok) {
+            grantConsumed = true;
+            await prisma.activityLog.create({
+              data: {
+                tenantId: context.tenantId,
+                actor: "system",
+                action: "approval.consumed",
+                resource: "approval",
+                resourceId: grant.approvalId,
+                details: { toolName, runId: context.runId, amountUsd } as any,
+              },
+            });
+            logger.info({ toolName, approvalId: grant.approvalId }, "Exact-action grant consumed — tool may run");
+          } else {
+            exactStamp = buildApprovalStamp(action);
+          }
         }
       } catch (err) {
+        if (inputBound && paidTool && context.spend && paidEstimateMicros !== null) {
+          // R3: the input WAS bound; this is a database error (grant probe, reservation set-up). Nothing was run and nothing was spent:
+          // a TEMPORARY refusal ("not run"), so the approval record never says "ran and failed" and the same approval can still run.
+          logger.error({ toolName, err }, "Paid call: database error before the reservation — not run");
+          return {
+            output: null,
+            status: "FAILED",
+            durationMs: Date.now() - start,
+            error: `Tool "${toolName}": the approval could not be checked right now; the action was not run`,
+            paidRefused: true,
+          };
+        }
         // Un-hashable input (BigInt, non-finite number, …): never run it unbound.
-        logger.error({ toolName, err: (err as Error).message }, "Exact-action binding failed — blocking");
+        logger.error({ toolName, err }, "Exact-action binding failed — blocking");
         return {
           output: null,
           status: "FAILED",
@@ -681,12 +1046,33 @@ export async function executeTool(
       }
     }
 
+    // BRA-227 PR-3: the spend row is written BEFORE the handler (no unrecorded spend: an unwritable record means the handler is not
+    // called), under the run lock that re-checks budget and call cap against every loop of the run; only then is the share charged
+    // (one synchronous check+add; it also lands in the BRA-210 ledger, so a handler that throws or a loop that dies keeps it).
+    // The grant is already spent here: a refusal now burns the approval (same as a crash after consumption, design §10 item 6).
+    if (paidReserved && context.spend) {
+      // the reservation transaction just authorised this call against the recorded rows; the in-memory check can be stricter after a
+      // correction row lowered an earlier call, so a refusal there must not strand a spent grant and a counted row: commit unchecked
+      const usd = paidReserved.estimateMicros / 1_000_000;
+      if (!context.spend.charge(usd).ok) context.spend.commit(usd);
+      paidReservation = { spendId: paidReserved.spendId, estimateMicros: paidReserved.estimateMicros, done: false };
+    }
+
+    if (!grantConsumed && context.replayApproved) {
+      return {
+        output: null,
+        status: "FAILED",
+        durationMs: Date.now() - start,
+        error: `Approval is no longer valid for "${toolName}" (expired, already used or changed); the action was not run`,
+        replayRefused: true,
+      };
+    }
+
     if (!grantConsumed) {
-      const approval = await prisma.approval.create({
-        data: {
+      const cardData = {
           runId: context.runId,
           tenantId: context.tenantId, // SEC-BRA-05 (exactStamp below writes the same value)
-          type: "SPEND",
+          type: "SPEND" as const,
           description,
           amountUsd: amountUsd as any,
           // BRA-UX-API-01c: riskLevel registry meta'sından; para harcayan çağrı geri alınamaz (geri alma yolu yok),
@@ -697,13 +1083,31 @@ export async function executeTool(
             costField,
             moneyTouching: money,
             autonomy,
+            // BRA-111 P2: lets the hierarchical runner find the decisions of ITS delegation on resume.
+            ...(context.hierarchical && context.runStepId ? { runStepId: context.runStepId } : {}),
             riskLevel: meta?.riskLevel,
             ...(money ? { reversible: false } : {}),
           } as any,
-          status: "PENDING",
+          status: "PENDING" as const,
           ...(exactStamp ?? {}),
-        },
-      });
+        };
+      let approval: { id: string };
+      if (paidTool && exactStamp) {
+        // PR-4a (A6): under a lock keyed by the action digest, an existing PENDING card for the same action is returned instead of a
+        // second one (five parallel identical calls of one turn open ONE card). The loser of the race returns at once: the creator
+        // alone moves the run to WAITING_APPROVAL, logs and notifies.
+        const made = await tenantTx(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('paid-card'), hashtext(${exactStamp.actionHash}))`;
+          const again = await tx.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId as string, exactStamp.actionHash), select: { id: true } });
+          if (again) return { id: again.id, created: false as const };
+          const row = await tx.approval.create({ data: { ...cardData, tenantId: context.tenantId } });
+          return { id: row.id, created: true as const };
+        });
+        if (!made.created) return { output: null, status: "PENDING_APPROVAL", durationMs: Date.now() - start, approvalId: made.id };
+        approval = { id: made.id };
+      } else {
+        approval = await prisma.approval.create({ data: { ...cardData, tenantId: context.tenantId } });
+      }
 
       // Drive the run into WAITING_APPROVAL so the next step-group iteration
       // in the runner sees a non-RUNNING status and exits cleanly. Without
@@ -744,51 +1148,62 @@ export async function executeTool(
   }
 
   // --- Rate limit check ---
-  if (meta?.rateLimit) {
-    const oneMinuteAgo = new Date(Date.now() - 60_000);
-    const recentCalls = await prisma.toolCall.count({
-      where: {
-        toolName,
-        runStep: { run: { pipeline: { companyId: context.companyId } } },
-        createdAt: { gte: oneMinuteAgo },
-      },
-    });
-    if (recentCalls >= meta.rateLimit) {
-      return {
-        output: null,
-        status: "FAILED",
-        durationMs: Date.now() - start,
-        error: `Rate limit exceeded: ${recentCalls}/${meta.rateLimit} calls/min for "${toolName}"`,
-      };
-    }
+  // (a spent grant was already checked against the limit before it was spent: re-checking now could burn it, md.18 (13))
+  const rateLimited = rateLimitChecked ? null : await toolRateLimitError(toolName, meta?.rateLimit, context.companyId);
+  if (rateLimited) {
+    return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rateLimited };
   }
 
   // --- Execute with tenant-scoped input ---
   try {
-    const output = await tool.handler(scopedInput);
+    const output = await runWithToolCallContext(
+      { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId },
+      () => tool.handler(scopedInput),
+    );
+    // BRA-227 PR-3: the outcome row goes in before anything else can throw (the tool_calls write below)
+    // PR-4a (A8): a paid handler reports failure / uncertainty by RETURNING {status:"FAILED"|"UNKNOWN"}: the record says so and the
+    // call is NOT "completed" (an approval's execution record then says FAILED, never RAN). The estimate stays counted either way.
+    const paidBase = paidReservation ? paidHandlerOutcome(output) : "completed";
+    if (paidReservation) await settlePaidSpend(context, paidReservation, paidBase, output);
     const durationMs = Date.now() - start;
+    const paidError =
+      paidBase === "completed"
+        ? undefined
+        : paidBase === "failed"
+          ? String((output as { error?: unknown }).error || "the provider reported a failure")
+          : `the outcome of the paid call is unknown (${String((output as { error?: unknown }).error || "no answer in time")}); it may have run. Do not repeat it without asking the user`;
 
     // Log tool call
+    let toolCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
           input: scopedInput as any,
           output: output as any,
-          status: "COMPLETED",
+          status: paidBase === "completed" ? "COMPLETED" : "FAILED",
           durationMs,
+          ...(paidError ? { error: paidError } : {}),
         },
       });
+      toolCallId = row?.id;
     }
 
-    return { output, status: "COMPLETED", durationMs };
+    if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(toolCallId ? { toolCallId } : {}) };
+    return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
+    // a timeout leaves the provider side undecided ("unknown"); any other throw is "failed". The estimate stays recorded either way.
+    if (paidReservation) {
+      const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+      await settlePaidSpend(context, paidReservation, timedOut ? "unknown" : "failed");
+    }
 
+    let failedCallId: string | undefined;
     if (context.runStepId) {
-      await prisma.toolCall.create({
+      const row = await prisma.toolCall.create({
         data: {
           runStepId: context.runStepId,
           toolName,
@@ -799,9 +1214,10 @@ export async function executeTool(
           error,
         },
       });
+      failedCallId = row?.id;
     }
 
     logger.error({ toolName, error }, "Tool execution failed");
-    return { output: null, status: "FAILED", durationMs, error };
+    return { output: null, status: "FAILED", durationMs, error, ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   }
 }

@@ -47,10 +47,8 @@ async function requireSsoEnabledPlan(tenantId: string): Promise<void> {
   });
   const plan = await getEffectivePlan(tenantId, tenant?.plan);
   if (!tenant || !SSO_PLANS.has(plan)) {
-    throw new AppError(
-      402,
-      "Enterprise SSO is a Business or Enterprise feature. Visit /pricing to upgrade.",
-    );
+    // No pointer to the app: Business / Enterprise are not sold in the iOS app (BRA-255).
+    throw new AppError(402, "Enterprise SSO is not available on current plans.");
   }
 }
 
