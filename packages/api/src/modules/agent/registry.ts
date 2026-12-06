@@ -53,6 +53,9 @@ export interface ToolMeta {
    * company's own key (image / video / voice generation, deep web research) but is not money-gated, budgeted or
    * rate-limited. A hierarchical (manager / worker) loop REFUSES it, as live (v0.2.7) did, until BRA-213 / BRA-214
    * govern it. Refused in every loop (hierarchical since BRA-111, sequential since BRA-214(a)) until BRA-214(b).
+   * BRA-227 PR-4b: the refusal lifts ONLY in a sequential, governed step with EXACT_ACTION_APPROVAL on, an `estimateCostUsd` and a budget
+   * share (tool-executor.ts, `paidRefusalLifted`); then the approval grant, budget, minute limit and run-time gates of the PR-4a core
+   * govern the call. Hierarchical loops, the ungoverned paths and flag-off runs keep the refusal text for text.
    */
   paidExternalCall?: boolean;
   /**
