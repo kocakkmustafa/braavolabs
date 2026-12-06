@@ -42,6 +42,18 @@ const VOICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /** web_research_deep: the session cap is soft (a round can overshoot it), so the estimate is the clamped cap times this (BRA-340). */
 export const RESEARCH_ESTIMATE_MULTIPLIER = 1.5;
 
+/**
+ * r2 (R2): the ONE estimate of a paid call (card amount, action digest, reserve) is whole cents, rounded UP: a multiple of 10 000
+ * micro-dollars, at least 0.01 USD. The card column keeps two decimals, so a finer number would show the human LESS than it reserves.
+ * Never rounds down. Integer arithmetic only (no float division).
+ */
+export const PAID_ESTIMATE_STEP_MICROS = 10_000;
+export function roundPaidEstimateMicros(micros: number): number {
+  const rest = micros % PAID_ESTIMATE_STEP_MICROS;
+  const up = rest === 0 ? micros : micros - rest + PAID_ESTIMATE_STEP_MICROS;
+  return Math.max(PAID_ESTIMATE_STEP_MICROS, up);
+}
+
 // ── provider call timeouts (ms) ──
 export const IMAGE_TIMEOUT_MS = 90_000;
 export const VIDEO_TIMEOUT_MS = 30_000;
@@ -141,6 +153,11 @@ export async function callProvider(url: string, init: RequestInit, timeoutMs: nu
   }
   if (!response.ok) {
     try { await response.body?.cancel(); } catch { /* the body is not needed */ }
+    // r2 (R3): HTTP 500+ and 408 leave the provider side undecided (a gateway or timeout answer: the work may have been done and charged)
+    // -> UNKNOWN; every other error (4xx, 429 included) is a refusal -> FAILED. Neither class is ever retried here.
+    if (response.status >= 500 || response.status === 408) {
+      return { ok: false, failure: { status: "UNKNOWN", error: `the provider may have done the work (HTTP ${response.status})`, httpStatus: response.status } };
+    }
     return { ok: false, failure: { status: "FAILED", error: `the provider refused the request (HTTP ${response.status})`, httpStatus: response.status } };
   }
   return { ok: true, response };

@@ -38,6 +38,7 @@ import {
   type SpendDeps,
   type SpendOutcome,
 } from "../approval/paid-spend";
+import { roundPaidEstimateMicros } from "./paid-tools";
 import {
   buildApprovalStamp,
   computeActionHash,
@@ -358,9 +359,10 @@ export function ungovernedPaidRefusal(meta: { paidExternalCall?: boolean; estima
  * BRA-227 PR-4a (A8): what a paid handler's RETURNED value says about the call. The handlers return `{ status: "FAILED" }` /
  * `{ status: "UNKNOWN" }` instead of throwing; anything else is a normal result. Applies only to a paid call (a reservation exists).
  */
-function paidHandlerOutcome(output: unknown): Exclude<SpendOutcome, "cancelled_in_flight"> {
+export function paidHandlerOutcome(output: unknown): Exclude<SpendOutcome, "cancelled_in_flight"> {
   const status = output && typeof output === "object" && !Array.isArray(output) ? (output as { status?: unknown }).status : undefined;
-  if (status === "FAILED") return "failed";
+  // r2 (R5): an integration that vanished between the gate and the handler: nothing ran, so it is a failure, never "completed"
+  if (status === "FAILED" || status === "MISSING_INTEGRATION") return "failed";
   if (status === "UNKNOWN") return "unknown";
   return "completed";
 }
@@ -525,6 +527,8 @@ export async function executeTool(
       error: context.hierarchical
         ? `Tool "${toolName}" is not available in hierarchical runs`
         : `Tool "${toolName}" is not available yet: paid outside calls need an approval grant that is not enabled`,
+      // r2 (R4): an approved call replayed after the flag closed was refused BEFORE its grant was spent: "not run (temporary)", never "ran and failed"
+      ...(context.replayApproved ? { paidRefused: true as const } : {}),
     };
   }
 
@@ -901,6 +905,8 @@ export async function executeTool(
         paidEstimateMicros = estimateUsdToMicros(rawEstimate);
         // PR-4b: an estimate of ZERO is unusable too (a paid call is never free of cost): refused like a throw / NaN / negative
         if (paidEstimateMicros !== null && paidEstimateMicros <= 0) paidEstimateMicros = null;
+        // r2 (R2): ONE number for card, action digest and reserve: whole cents, rounded UP (never below the raw estimate)
+        else if (paidEstimateMicros !== null) paidEstimateMicros = roundPaidEstimateMicros(paidEstimateMicros);
       } catch {
         paidEstimateMicros = null;
       }
