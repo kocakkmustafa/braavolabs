@@ -73,6 +73,13 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
   beforeAll(async () => {
     db = makeClient();
     await db.$connect();
+    ({ executeTool: executeToolRaw } = await import("../../modules/agent/tool-executor"));
+    ({ runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls"));
+    ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
+  });
+  // BRA-334: spend rows can no longer be deleted while their tenant exists, so every test gets
+  // its own tenant (with the three integrations) and the cleanup drops the tenant.
+  async function seedFresh() {
     seed = await seedTenant(db, "pr4b");
     const { encryptForTenant } = await import("../../lib/encryption");
     for (const provider of ["OPENAI", "RUNWAY", "ELEVENLABS"] as const) {
@@ -80,15 +87,12 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     }
     const { runWithTenant } = await import("../../lib/tenant-context");
     inTenant = (fn) => runWithTenant(seed.tenantId, fn);
-    ({ executeTool: executeToolRaw } = await import("../../modules/agent/tool-executor"));
-    ({ runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls"));
-    ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
-  });
+  }
   afterAll(async () => {
-    await dropTenants(db, [seed.tenantId]);
     await db.$disconnect();
   });
   beforeEach(async () => {
+    await seedFresh();
     process.env.EXACT_ACTION_APPROVAL = "true";
     TIERS.paid = true;
     searchConfigured.ok = true;
@@ -99,8 +103,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     startResearch.mockReset();
     startResearch.mockImplementation(async (a: unknown) => { fetchCalls.push({ url: "research", body: a }); return { sessionId: "sess-1" }; });
     await db.entitlementEvent.deleteMany({ where: { tenantId: seed.tenantId } });
-    // every test starts with an empty per-minute counter (the spend rows of earlier tests would fill it)
-    await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: { in: ["tool.spend", "tool.spend.result", "tool.spend.adjust"] } } });
+    // every test starts with an empty per-minute counter: it has its own fresh tenant
     await db.integration.updateMany({ where: { companyId: seed.companyId }, data: { status: "ACTIVE" } });
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: { body: string }) => {
       fetchCalls.push({ url, body: JSON.parse(init.body) });
@@ -110,9 +113,10 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       return new Response(JSON.stringify({ id: "task-1", data: [{ url: "https://img.example.invalid/x.png" }] }), { status: 200, headers: { "content-type": "audio/mpeg" } });
     }));
   });
-  afterEach(() => {
+  afterEach(async () => {
     delete process.env.EXACT_ACTION_APPROVAL;
     vi.unstubAllGlobals();
+    await dropTenants(db, [seed.tenantId]);
   });
 
   const spendOf = (limitUsd = 5) => createPaidSpend({ limitMicros: Math.round(limitUsd * 1e6), seedMicros: 0, loopLlmMicros: () => 0, onCharge: () => {} });
@@ -254,7 +258,6 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
           expect(full.error).toMatch(/Rate limit exceeded/);
           expect(await cardCount(r2.runId)).toBe(0);
         } finally {
-          await db.activityLog.deleteMany({ where: { tenantId: { in: [seed.tenantId] }, action: "tool.spend", resourceId: { startsWith: "other-" } } }).catch(() => undefined);
           await dropTenants(db, [other.tenantId]);
         }
       });
@@ -267,7 +270,6 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       expect(fetchCalls).toHaveLength(0);
       expect(out.outcomes[0].state).not.toBe("FAILED");
       expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).consumedAt).toBeNull();
-      await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: "tool.spend", resourceId: { startsWith: "other-" } } });
     });
   });
 
