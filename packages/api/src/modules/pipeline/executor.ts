@@ -35,7 +35,7 @@ import {
   type PausedApprovalView,
 } from "./approval-resume";
 import { runApprovedPausedCalls } from "./approved-calls";
-import { writeStepCostFloor } from "./step-cost";
+import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 
 /**
  * E3/T6 takeover plan (§2.5): a CLAIMED handoff for THIS run+stepIndex means the
@@ -495,8 +495,18 @@ export async function executeStep(
   // loop's own totals (no double counting). A figure that is not a finite number > 0 is ignored: a total never goes down.
   let liveUsd = 0;
   const onPaid = (deltaUsd: number) => {
-    if (typeof deltaUsd === "number" && Number.isFinite(deltaUsd) && deltaUsd > 0) liveUsd += deltaUsd;
+    if (typeof deltaUsd === "number" && Number.isFinite(deltaUsd) && deltaUsd > 0) {
+      liveUsd += deltaUsd;
+      // BRA-335 PR-2: record what this step has paid so far on its row now (raise-only; never awaited here: the turn does not wait)
+      costTail?.schedule();
+    }
   };
+  let costTail: ReturnType<typeof createStepCostTail> | undefined;
+  // BRA-335 PR-2 r2 (V1): the row figure an approval park, a re-park or a superseded close writes: the exit's own figure (earlier legs + the
+  // replayed paid call + the cost the INTERRUPT carries, which is the last loop's only) but never BELOW the live base. A CASCADE step whose
+  // cheap attempt paid before the strong attempt parked would otherwise pull the row down and lose the cheap attempt. What the exit RETURNS
+  // to the runner is unchanged. Without a cheap attempt the live base equals the exit's figure (L4), so nothing moves.
+  const exitRowCost = (carriedByInterrupt: number) => Math.max(priorCostUsd + replayUsd() + carriedByInterrupt, priorCostUsd + replayUsd() + liveUsd);
 
   // Create run step record (or continue the paused one: same row, same checkpoint)
   const runStep = resumed
@@ -515,6 +525,11 @@ export async function executeStep(
           startedAt: new Date(),
         },
       });
+
+  // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far
+  // r3 W1: the ownership key is what THIS worker's claim wrote (`resumed.claimedAt`), never a re-read of the row: a hand-over between the
+  // claim and the re-read would otherwise make this worker adopt the NEW owner's key. A newly created row: the startedAt it was created with.
+  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt: (resumed ? resumed.claimedAt : runStep.startedAt) ?? null });
 
   await publishRunEvent(runId, {
     type: "STEP_STARTED",
@@ -659,6 +674,8 @@ export async function executeStep(
       },
     });
     const result = modeRun.result;
+    // BRA-335 PR-2: every exit first drains the live cost writes (bounded), so none starts after the step ended
+    await costTail?.finish();
 
     // Extract reasoning from agent response (MANDATORY)
     const reasoning = extractReasoning(result);
@@ -771,6 +788,7 @@ export async function executeStep(
       memoryKey: stepDef.writeMemoryKey,
     };
   } catch (err) {
+    await costTail?.finish(); // BRA-335 PR-2: drain first on every exit below (park, re-park, cut, failure); never throws
     // E3/T2 (§2.3a-2): turn-boundary interrupt is NOT a failure. The step
     // goes back to PENDING — no error, `transcript` deliberately untouched
     // (it carries the checkpoint the takeover resumes from; planResume only
@@ -804,7 +822,7 @@ export async function executeStep(
               reasoning: "Superseded: the approval was decided before this worker parked the step; a newer row of this step took over.",
               error: "superseded by a resumed row of the same step",
               completedAt: new Date(),
-              costUsd: priorCostUsd + replayUsd() + safeCost(err.costSoFarUsd),
+              costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
             },
           });
         } catch (updateErr) {
@@ -822,7 +840,7 @@ export async function executeStep(
             startedAt: null,
             completedAt: null,
             output: buildApprovalPauseMarker(err.approvalIds) as unknown as Prisma.InputJsonValue,
-            costUsd: priorCostUsd + replayUsd() + safeCost(err.costSoFarUsd),
+            costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
           },
         });
       } catch (updateErr) {
@@ -864,7 +882,7 @@ export async function executeStep(
               startedAt: null,
               completedAt: null,
               output: buildApprovalPauseMarker(resumed!.approvalIds) as unknown as Prisma.InputJsonValue,
-              costUsd: priorCostUsd + replayUsd() + safeCost(err.costSoFarUsd),
+              costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
             },
           });
           if (parked.count !== 1) {
