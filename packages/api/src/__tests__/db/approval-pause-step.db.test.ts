@@ -884,6 +884,28 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect(await db.approval.count({ where: { runId } })).toBe(1);
   });
 
+  it("BRA-335 K7, after a TAKEOVER the step then FAILS: the dead worker's earlier legs (0.4) are NOT lost: the row and the reported cost carry them plus this leg's paid 0.1", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const { buildResumeClaimMarker } = await import("../../modules/pipeline/approval-resume");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const runId = await seedRun(db, seed, "RUNNING");
+    const ap = await mkApproval(runId, "PENDING");
+    await pauseFirstLeg(runId, ap.id, 0.4);
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    const [row] = await stepRows(runId);
+    await db.runStep.update({ where: { id: row.id, ...tenantRun(runId) }, data: { status: "RUNNING", startedAt: new Date(), output: buildResumeClaimMarker(new Date(), "job-1#0", [ap.id], 0) as never } });
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      (p.govContext as unknown as { onPaid?: (d: number) => void }).onPaid?.(0.1);
+      throw new Error("provider chain exhausted after the takeover");
+    });
+    const failed = await runWithTenant(seed.tenantId, () => executeStep(runId, STEP, 0, {}, new Map(), { workerId: "job-1#1", recoveryGeneration: 1 }));
+    expect(failed.status).toBe("FAILED");
+    expect(failed.costUsd).toBeCloseTo(0.5, 9); // carried 0.4 + live 0.1 (the runner's seed skipped the RUNNING row)
+    const rows = await stepRows(runId);
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0].costUsd)).toBeCloseTo(0.5, 6);
+  });
+
   it("unreadable checkpoint (default-deny): the step runs FRESH on a NEW row, the old paused row is closed FAILED with the reason, nothing runs silently", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");
