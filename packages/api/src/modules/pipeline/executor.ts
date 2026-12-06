@@ -502,6 +502,11 @@ export async function executeStep(
     }
   };
   let costTail: ReturnType<typeof createStepCostTail> | undefined;
+  // BRA-335 PR-2 r2 (V1): the row figure an approval park, a re-park or a superseded close writes: the exit's own figure (earlier legs + the
+  // replayed paid call + the cost the INTERRUPT carries, which is the last loop's only) but never BELOW the live base. A CASCADE step whose
+  // cheap attempt paid before the strong attempt parked would otherwise pull the row down and lose the cheap attempt. What the exit RETURNS
+  // to the runner is unchanged. Without a cheap attempt the live base equals the exit's figure (L4), so nothing moves.
+  const exitRowCost = (carriedByInterrupt: number) => Math.max(priorCostUsd + replayUsd() + carriedByInterrupt, priorCostUsd + replayUsd() + liveUsd);
 
   // Create run step record (or continue the paused one: same row, same checkpoint)
   const runStep = resumed
@@ -522,7 +527,7 @@ export async function executeStep(
       });
 
   // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far
-  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt: runStep.startedAt });
+  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt: runStep.startedAt ?? null });
 
   await publishRunEvent(runId, {
     type: "STEP_STARTED",
@@ -815,7 +820,7 @@ export async function executeStep(
               reasoning: "Superseded: the approval was decided before this worker parked the step; a newer row of this step took over.",
               error: "superseded by a resumed row of the same step",
               completedAt: new Date(),
-              costUsd: priorCostUsd + replayUsd() + safeCost(err.costSoFarUsd),
+              costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
             },
           });
         } catch (updateErr) {
@@ -833,7 +838,7 @@ export async function executeStep(
             startedAt: null,
             completedAt: null,
             output: buildApprovalPauseMarker(err.approvalIds) as unknown as Prisma.InputJsonValue,
-            costUsd: priorCostUsd + replayUsd() + safeCost(err.costSoFarUsd),
+            costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
           },
         });
       } catch (updateErr) {
@@ -875,7 +880,7 @@ export async function executeStep(
               startedAt: null,
               completedAt: null,
               output: buildApprovalPauseMarker(resumed!.approvalIds) as unknown as Prisma.InputJsonValue,
-              costUsd: priorCostUsd + replayUsd() + safeCost(err.costSoFarUsd),
+              costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
             },
           });
           if (parked.count !== 1) {

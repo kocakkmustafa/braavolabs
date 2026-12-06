@@ -24,7 +24,9 @@ export async function writeStepCostFloor(runStepId: string, tenantId: string, us
     });
   } catch (err) {
     // BRA-335 PR-2: id and amount only; the error's text (it can carry query values) is never logged
-    logger.warn({ runStepId, usd, errName: err instanceof Error ? err.name : typeof err }, "step cost floor write failed (non-fatal)");
+    // r2 V4: plus the error CODE when it is a short fixed code (e.g. Prisma P2024); never the message
+    const code = (err as { code?: unknown } | null)?.code;
+    logger.warn({ runStepId, usd, errName: err instanceof Error ? err.name : typeof err, ...(typeof code === "string" && /^[A-Za-z0-9_]{1,24}$/.test(code) ? { errCode: code } : {}) }, "step cost floor write failed (non-fatal)");
   }
 }
 
@@ -73,7 +75,8 @@ export function createStepCostTail(o: { runStepId: string; tenantId: string; flo
   };
   return {
     schedule: () => {
-      if (closed) return;
+      // r2 V3: ownership unknown (`null`): no live write at all (`undefined` = not given: only the unit tests of the tail itself)
+      if (closed || o.claimStartedAt === null) return;
       dirty = true;
       if (!pump) pump = run().finally(() => { pump = null; });
     },
