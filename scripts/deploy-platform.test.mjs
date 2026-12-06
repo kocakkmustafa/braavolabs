@@ -450,6 +450,7 @@ case "$*" in
     identity_value "$value" FAKE_COMPOSE_NETWORK; exit 0 ;;
   *'config --images'*)
     [ "${'${FAKE_COMPOSE_IMAGES_HANG:-0}'}" = 1 ] && exec /bin/sleep 15
+    [ "${'${FAKE_COMPOSE_IMAGES_DELAY:-0}'}" != 0 ] && /bin/sleep "$FAKE_COMPOSE_IMAGES_DELAY"
     if [ "${'${FAKE_COMPOSE_IMAGES+x}'}" = x ]; then printf '%b' "$FAKE_COMPOSE_IMAGES"; exit "${'${FAKE_COMPOSE_IMAGES_EXIT:-0}'}"; fi
     # like the real compose: the backup-profile services (and their images) are listed only with --profile backup
     case " $* " in
@@ -467,6 +468,11 @@ case "$*" in
     fi
     exit 0 ;;
   *'image inspect'*sidecar*)
+    [ "${'${FAKE_INSPECT_DELAY:-0}'}" != 0 ] && /bin/sleep "$FAKE_INSPECT_DELAY"
+    case "${'${FAKE_INSPECT_HANG:-}'}" in
+      first) [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ] || exec /bin/sleep 15 ;;
+      after) [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ] && exec /bin/sleep 15 ;;
+    esac
     # present only when already on the host (FAKE_SIDECAR_PRESENT=1) or pulled during this run
     if [ "${'${FAKE_SIDECAR_PRESENT:-0}'}" = 1 ] || [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ]; then printf '%s\\n' "$container"; exit 0; fi
     exit 1 ;;
@@ -851,6 +857,42 @@ test("D1: default limits are 60 s for the list and 300 s per pull", () => withHa
 test("D1: a missing or unusable timeout command is a stop (67), never a pass", () => withHarness((h) => {
   const result = runRemote(h, { FAKE_TIMEOUT_MISSING: "1" });
   assertStoppedBeforeAnything(h, result);
+}));
+// BRA-178 r3: every image inspection is bounded by min(remaining budget, PREPULL_INSPECT_TIMEOUT); the total deadline is checked before every return.
+const inspectCalls = (result, image) => result.calls.split("\n").filter((line) => line === `docker image inspect -- ${image}`).length;
+test("D5: a hanging first inspection is cut at its limit, counted as absent, and the pull is tried", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_INSPECT_TIMEOUT: "1", FAKE_INSPECT_HANG: "first" });
+  assert.ok(Date.now() - t0 < 8000, "a hanging inspection must be cut");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, new RegExp(`timeout -k 10 1 docker image inspect -- ${reEscape(SIDECAR)}`));
+  assert.ok(result.calls.includes(`docker pull -- ${SIDECAR}`), "pull attempted after the cut inspection");
+}));
+test("D5: a hanging inspection after the pull stops the release (67) without cutover or migration", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_INSPECT_TIMEOUT: "1", FAKE_INSPECT_HANG: "after" });
+  assert.ok(Date.now() - t0 < 8000, "a hanging inspection must be cut");
+  assertStoppedBeforeAnything(h, result);
+  assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
+}));
+test("D5: an inspection that outlives the total limit is a stop (67) even though the image is present", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1", FAKE_INSPECT_DELAY: "2", PREPULL_LIST_TIMEOUT: "60", PREPULL_PULL_TIMEOUT: "300", PREPULL_TOTAL_TIMEOUT: "1" });
+  assertStoppedBeforeAnything(h, result);
+}));
+test("D5: with every image present and fast, behaviour and call list are as before", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes("docker pull -- ")).length, 0);
+  assert.equal(inspectCalls(result, API), 1);
+  assert.equal(inspectCalls(result, UI), 1);
+  assert.equal(inspectCalls(result, SIDECAR), 1);
+  assert.match(result.calls, new RegExp(`timeout -k 10 30 docker image inspect -- ${reEscape(SIDECAR)}`));
+}));
+test("D5: no budget left after the image list means no inspection at all (67)", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_COMPOSE_IMAGES_DELAY: "2", PREPULL_LIST_TIMEOUT: "60", PREPULL_PULL_TIMEOUT: "300", PREPULL_TOTAL_TIMEOUT: "1" });
+  assertStoppedBeforeAnything(h, result);
+  assert.equal(inspectCalls(result, API) + inspectCalls(result, UI) + inspectCalls(result, SIDECAR), 0);
+  assert.doesNotMatch(result.calls, /docker pull -- /);
 }));
 test("D2: on the resume path the pre-pull is skipped (no image-list read, no side-image call)", () => withHarness((h) => {
   const result = resumeCandidate(h);
