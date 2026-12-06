@@ -238,39 +238,64 @@ name: Ops Read-Only Server Probe
 #                   reverify_ticks_nonzero_processed    rounds with processed > 0, bucket 0 | 1 | 2-5 | 6-12 | 13-30 | 31+ | unknown
 #                   reverify_ticks_with_write_keys      rounds in the window carrying un-prefixed closed/updated/recovered (same buckets;
 #                                                       0 is expected in shadow)
+#                 An UNKNOWN total does not make the readout incomplete: reverify_readout_complete stays yes (the total is printed as unknown).
 #                 The reverify_last_* lines and the reading rule are unchanged. The runner allowlist, the duplicate-name and
 #                 foreign-name rules cover the new names too.
 #   predeploy-preflight BRA-349. Dry run of the pre-deploy database backup step (scripts/deploy-platform.sh predeploy_backup),
-#                 BEFORE the first real deploy. It runs the SAME dump command (same container, user, pg_dump options and the
+#                 BEFORE the first real deploy. It runs the dump command of that step (same container, user, pg_dump options and the
 #                 same `timeout -k 10 660` / `timeout 600` limits) against the ACTIVE release's compose file, without the digest
 #                 override, pipes it through gzip and COUNTS the bytes: nothing is written on the server (no file, no directory).
-#                 LOAD: one full read of the live database, the same load as the nightly backup. Never run it while the nightly
-#                 backup runs (the mode itself refuses: busy => no dump) and never during a deploy. One probe runs at a time
-#                 (concurrency group below); the job limit is 15 minutes because the dump itself may take up to 10.
-#                 Printed names (only these; no path, name, error text or exact number; the name of a missing tool is never printed):
+#                 LOAD: one full read of the live database; the reading load is the same as the nightly backup's. MEMORY is not:
+#                 the dump tool runs INSIDE the postgres container and counts against ITS memory limit (the nightly backup runs its
+#                 own pg_dump in its own container). One probe runs at a time (concurrency group below); the job limit is 15 minutes
+#                 because the dump itself may take up to 10.
+#                 THREE GATES are read before the dump, in this order; unless all three are clear NO dump is started (the other
+#                 lines are skipped, complete=no, ready=no, the job is red). Each gate is read-only; unreadable or uncertain never
+#                 counts as clear.
+#                   1. predeploy_backup_loop_busy: the process list of the nightly backup container ("docker top -eo pid,comm"; docker
+#                      refuses a list without pid). "no" needs a PID COMMAND header, columns mapped by it and at least one process row;
+#                      an exact pg_dump (or a path ending in /pg_dump) is yes; any other shape (empty, no header, odd row) is unknown.
+#                   2. predeploy_deploy_busy: is the release script running on the host (a process "bash -s -- --remote ..." in the
+#                      process list; the lock file is never touched, a momentary lock could make a real deploy fail).
+#                   3. predeploy_pg_mem_room: anon (memory.stat; page cache is NOT counted) of the postgres container against its
+#                      memory.max: anon >= 70% of the limit is low; no limit (max) or an unreadable value is unknown. Skipped when
+#                      gate 1 or 2 is not clear.
+#                 RACE: there is a race between a gate and the start of the dump: the nightly backup or a deploy could still start. Therefore: no
+#                 probe is started during a deploy and no deploy is started during a run (a human rule; the mode cannot enforce it).
+#                 Printed names (only these; no path, name, error text, process name or exact number; the name of a missing tool is never printed):
 #                   predeploy_probe_dump_rc        0 | 124 | 137 | other | skipped   (exit code of the dump pipeline's first command)
 #                   predeploy_probe_gzip_rc        0 | other | skipped
-#                   predeploy_probe_gz_size        lt1k | 1k-1m | 1-50m | 50-500m | 500m+ | unknown | skipped   (lt1k = the deploy step would refuse it: 1024-byte rule)
-#                   predeploy_probe_seconds        0-30 | 30-120 | 120-300 | 300-540 | 540+ | unknown | skipped   (closeness to the 600 s limit)
-#                   predeploy_probe_pg_oom_delta   0 | 1+ | unknown | skipped   (change of the postgres container's cgroup OOM counter, field oom_kill, same source as mem-peaks)
-#                   predeploy_dir_state            absent | dir_root_0700 | symlink | other | skipped
+#                   predeploy_probe_gz_size        lt1k | 1k-1m | 1-50m | 50-500m | 500m+ | unknown | skipped   (lt1k = 1024 bytes or less: the deploy step wants MORE than 1024)
+#                   predeploy_probe_seconds        0-30 | 30-120 | 120-300 | 300-540 | 540+ | unknown | skipped   (closeness to the 600 s limit; an unreadable clock is unknown)
+#                   predeploy_probe_pg_oom_delta   0 | 1+ | unknown | skipped   (change of the postgres container's cgroup OOM counter, field oom_kill, same source as mem-peaks; a counter that went down is unknown)
+#                   predeploy_dir_state            absent | dir_root_0700 | symlink | other | skipped   (looked at as root with sudo -n; other = a directory with another owner or
+#                                                  mode, a plain file, or an app root even root cannot see: the cases are not told apart; other means NOT ready)
 #                   predeploy_fs_free              lt1g | 1-5g | 5-20g | 20g+ | unknown | skipped
-#                   predeploy_fs_enough            yes | no | unknown | skipped   (free space >= 3 x measured gzip size + 1 GiB)
-#                   predeploy_tools                ok | missing | skipped   (timeout, sha256sum, flock, gzip, install)
+#                   predeploy_fs_enough            yes | no | unknown | skipped   (free space >= 3 x measured gzip size + 1 GiB: NOT the deploy step's rule but a stricter estimate;
+#                                                  the room for the image pull the deploy does first is not measured)
+#                   predeploy_tools                ok | missing | skipped   (timeout, sha256sum, flock, gzip, install; looked up as root with sudo -n sh, which is how the deploy runs)
 #                   predeploy_docker_dashdash      ok | fail | unknown | skipped   (does "docker image inspect --" accept the image id of the running
-#                                                  API container, the "--" form the release script will use; output discarded, id and image name
-#                                                  never printed; unknown = no single API container or no usable id)
-#                   predeploy_backup_loop_busy     yes | no | unknown   (a pg_dump process in the nightly backup container; yes or unknown: no dump, red)
-#                   predeploy_preflight_complete   yes | no   (written by the runner only)
-#                 complete=yes needs every line to be known (no unknown, skipped, REJECTED, missing, duplicate or foreign name),
-#                 dump_rc=0, gzip_rc=0 and a gzip size of at least 1 KiB; otherwise no and the job ends red. Findings that do not
-#                 make the readout incomplete (fs_enough=no, tools=missing, docker_dashdash=fail, dir_state symlink or other, oom delta 1+) are printed
-#                 and the job stays green: read them. NOT measured: the write half of the step (creating the directory as root,
-#                 the .part file, mv, sha256 of the stored file, retention), the new release's own compose file, load during a
-#                 real deploy, a signal or SSH loss during the dump.
+#                                                  API container: the form merged with #307 (38a90b11); output discarded, id and image name
+#                                                  never printed; unknown = no single API container or no usable id; an image pull is not tried)
+#                   predeploy_backup_loop_busy     yes | no | unknown   (gate 1)
+#                   predeploy_pg_mem_room          ok | low | unknown | skipped   (gate 3)
+#                   predeploy_deploy_busy          yes | no | unknown   (gate 2)
+#                   predeploy_preflight_complete   yes | no   (written by the runner only; LAST BUT ONE)
+#                   predeploy_ready                yes | no   (written by the runner only; LAST line)
+#                 TWO VERDICT LINES, two different questions. complete = "is the reading valid": every line known (no unknown, skipped,
+#                 REJECTED, missing, duplicate or foreign name), dump_rc=0, gzip_rc=0, a gzip size above 1024 bytes, memory room ok and
+#                 no deploy or nightly backup running. Findings such as fs_enough=no do not make a
+#                 readout incomplete (they are printed, and ready says what they mean). ready = "would the
+#                 backup step of a deploy pass on what was measured": yes ONLY when complete=yes AND dir_state is absent or dir_root_0700
+#                 AND tools=ok AND fs_enough=yes AND pg_oom_delta=0 AND seconds is not 540+ AND docker_dashdash=ok. ready=no makes the job red.
+#                 A green job means: the backup step passes on THIS measurement. It does not mean the deploy is ready.
+#                 NOT measured: the write half of the step (creating the directory as root, the .part file, mv, sha256 of the stored
+#                 file, retention), the new release's own compose file, the image pull, load during a real deploy, a signal or SSH
+#                 loss during the dump, a deploy or nightly backup that starts after its gate was read.
 #   backup-health also prints backup_container_health = healthy | unhealthy | starting | none | unknown (docker's health state of
-#                 the backup container; none = no health check defined, expected today; unknown = no single container, inspect
-#                 failed or any other word). All other lines are unchanged. (BRA-355)
+#                 the backup container; #324 (df1e6392) added the health check: none is expected only until that release is
+#                 deployed, afterwards healthy or starting; unknown = no single container, inspect failed or any other word).
+#                 All other lines are unchanged. (BRA-355)
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -1168,29 +1193,87 @@ jobs:
           app_root=/opt/braavolabs
           CG=/sys/fs/cgroup
           pick() { sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i "(^|[-_])$1([-_][0-9]+)?\$"; }
-          # Read-only: does this docker accept the "--" form the release script is going to use (BRA-349)?
+          # Read-only: does this docker accept the "--" form (merged with #307) the release script uses (BRA-349)?
           dash_ok() {
             sudo -n docker image inspect -- "$1" >/dev/null 2>&1
           }
-          # Is the nightly backup dumping right now? Read from the process list of the backup container (no exec). Not
-          # exactly one backup container, no answer, or a pg_dump process: NO dump is started.
+          # GATE 1: is the nightly backup dumping right now? Read from the process list of the backup container (no exec). `busy=no` needs a
+          # real answer: a PID COMMAND header, columns mapped by that header and at least one process row. Any other shape (no header, no
+          # row, an odd row without a pg_dump, a refused or failed docker top) is unknown, never no. comm is matched exactly (pg_dump or a
+          # path ending in /pg_dump); CR and trailing blanks are dropped first.
           bk="$(pick backup)"; bk_n="$(printf '%s\n' "$bk" | grep -c . || true)"
           busy=unknown
           if test "$bk_n" -eq 1; then
-            if top="$(timeout 20 sudo -n docker top "$bk" -eo comm 2>/dev/null)"; then
-              if printf '%s\n' "$top" | grep -q -x 'pg_dump'; then busy=yes; else busy=no; fi
+            if top="$(timeout 20 sudo -n docker top "$bk" -eo pid,comm 2>/dev/null)"; then
+              verdict="$(printf '%s\n' "$top" | tr -d '\r' | awk '
+                NF == 0 { next }
+                hdr == 0 {
+                  hdr = 1
+                  if (NF == 2 && (($1 == "PID" && $2 == "COMMAND") || ($1 == "COMMAND" && $2 == "PID"))) { pc = ($1 == "PID") ? 1 : 2; cc = 3 - pc } else { bad = 1 }
+                  next
+                }
+                bad { next }
+                {
+                  rows++
+                  if (NF != 2 || $pc !~ /^[0-9]+$/) { odd = 1; next }
+                  n = split($cc, seg, "/")
+                  if (seg[n] == "pg_dump") found = 1
+                }
+                END { if (bad || rows == 0 || (odd && !found)) print "unknown"; else if (found) print "yes"; else print "no" }' 2>/dev/null)"
+              case "$verdict" in yes) busy=yes ;; no) busy=no ;; *) busy=unknown ;; esac
             fi
           fi
-          if test "$busy" != no; then
+          # GATE 2: is a deploy running? Read from the process list only (the lock file is never touched: taking the lock even for a moment could make a
+          # real deploy fail). The release script runs on this host as `sudo bash -s -- --remote <sha> ...` (scripts/deploy-platform.sh, run_remote_release;
+          # started by .github/workflows/deploy.yml). A process list that cannot be read or is empty is unknown. The bracket keeps grep from matching itself.
+          dep=unknown
+          if pl="$(timeout 20 sudo -n ps -ww -eo args= 2>/dev/null)"; then
+            if test -n "$(printf '%s' "$pl" | tr -d ' \r\n\t')"; then
+              if printf '%s\n' "$pl" | grep -q -E '[b]ash -s -- --remote'; then dep=yes; else dep=no; fi
+            fi
+          fi
+          # GATE 3: memory room of the postgres container (the dump tool runs INSIDE it, counted against its limit). Read only when gates 1 and 2 pass.
+          # anon from memory.stat (page cache is not counted) against memory.max: anon >= 70% of the limit is low; no limit (max) or an unreadable
+          # value is unknown. Also finds the cgroup used for the OOM counter below.
+          room=skipped
+          cgd=""
+          if test "$busy" = no && test "$dep" = no; then
+            room=unknown
+            pg="$(pick postgres)"; pg_n="$(printf '%s\n' "$pg" | grep -c . || true)"
+            if test "$pg_n" -eq 1; then
+              id="$(sudo -n docker inspect -f '{{.Id}}' "$pg" 2>/dev/null)"
+              case "$id" in ""|*[!0-9a-f]*) id="" ;; esac
+              if test "${#id}" -eq 64; then
+                for c in "$CG/system.slice/docker-$id.scope" "$CG/docker/$id"; do
+                  if test -d "$c"; then cgd="$c"; break; fi
+                done
+              fi
+            fi
+            if test -n "$cgd"; then
+              mmax="$(head -n 1 "$cgd/memory.max" 2>/dev/null)"
+              manon="$(awk '$1 == "anon" {print $2}' "$cgd/memory.stat" 2>/dev/null | head -n 1)"
+              case "$mmax" in ""|*[!0-9]*|0[0-9]*) ;; *)
+                case "$manon" in ""|*[!0-9]*|0[0-9]*) ;; *)
+                  if test "${#mmax}" -le 15 && test "${#manon}" -le 15 && test "$mmax" -gt 0; then
+                    if test $(( manon * 100 )) -ge $(( mmax * 70 )); then room=low; else room=ok; fi
+                  fi ;;
+                esac ;;
+              esac
+            fi
+          fi
+          if test "$busy" != no || test "$dep" != no || test "$room" != ok; then
             echo "predeploy_probe_dump_rc=skipped"; echo "predeploy_probe_gzip_rc=skipped"; echo "predeploy_probe_gz_size=skipped"
             echo "predeploy_probe_seconds=skipped"; echo "predeploy_probe_pg_oom_delta=skipped"; echo "predeploy_dir_state=skipped"
             echo "predeploy_fs_free=skipped"; echo "predeploy_fs_enough=skipped"; echo "predeploy_tools=skipped"
             echo "predeploy_docker_dashdash=skipped"
             echo "predeploy_backup_loop_busy=$busy"
+            echo "predeploy_pg_mem_room=$room"
+            echo "predeploy_deploy_busy=$dep"
             exit 0
           fi
-          tools=ok
-          for t in timeout sha256sum flock gzip install; do command -v "$t" >/dev/null 2>&1 || tools=missing; done
+          # The tools the deploy step needs, looked up as root (the deploy runs as root; root's PATH decides). A failing sudo reads as missing.
+          tools=missing
+          if sudo -n sh -c 'for t in timeout sha256sum flock gzip install; do command -v "$t" >/dev/null 2>&1 || exit 1; done' >/dev/null 2>&1; then tools=ok; fi
           # BRA-349: docker image inspect -- <image id of the running API container>. Output discarded; neither the id nor the
           # image name is ever printed. No single API container or no usable id: unknown.
           api="$(pick api)"; api_n="$(printf '%s\n' "$api" | grep -c . || true)"
@@ -1203,14 +1286,16 @@ jobs:
               if dash_ok "$img"; then dash=ok; else dash=fail; fi
             fi
           fi
-          # The backup directory as the deploy step sees it. Only looked at (test, stat); a symlink is never followed.
+          # The backup directory as the deploy step sees it (as root: sudo -n test / stat). Only looked at; a symlink is never followed.
+          # other = a directory with another owner or mode, a plain file, or an app root even root cannot look at (the two are not told apart).
           dir="$app_root/predeploy-backups"
-          if test -L "$dir"; then dstate=symlink
-          elif ! test -e "$dir"; then dstate=absent
-          elif test -d "$dir" && test "$(stat -c '%U %a' "$dir" 2>/dev/null)" = "root 700"; then dstate=dir_root_0700
+          if ! sudo -n test -d "$app_root" 2>/dev/null; then dstate=other
+          elif sudo -n test -L "$dir" 2>/dev/null; then dstate=symlink
+          elif ! sudo -n test -e "$dir" 2>/dev/null; then dstate=absent
+          elif sudo -n test -d "$dir" 2>/dev/null && test "$(sudo -n stat -c '%U %a' "$dir" 2>/dev/null)" = "root 700"; then dstate=dir_root_0700
           else dstate=other; fi
-          fsp="$app_root"; if test -d "$dir" && ! test -L "$dir"; then fsp="$dir"; fi
-          free="$(df -Pk "$fsp" 2>/dev/null | awk 'NR == 2 {print $4}')"
+          fsp="$app_root"; if sudo -n test -d "$dir" 2>/dev/null && ! sudo -n test -L "$dir" 2>/dev/null; then fsp="$dir"; fi
+          free="$(sudo -n df -Pk "$fsp" 2>/dev/null | awk 'NR == 2 {print $4}')"
           ffree=unknown
           case "$free" in ""|*[!0-9]*) free="" ;; *)
             if test "${#free}" -le 15; then
@@ -1221,25 +1306,14 @@ jobs:
             else free=""; fi ;;
           esac
           # Kernel OOM counter of the postgres container (cgroup v2, same source as mem-peaks), before and after the dump.
-          pg="$(pick postgres)"; pg_n="$(printf '%s\n' "$pg" | grep -c . || true)"
-          cgd=""
-          if test "$pg_n" -eq 1; then
-            id="$(sudo -n docker inspect -f '{{.Id}}' "$pg" 2>/dev/null)"
-            case "$id" in ""|*[!0-9a-f]*) id="" ;; esac
-            if test "${#id}" -eq 64; then
-              for c in "$CG/system.slice/docker-$id.scope" "$CG/docker/$id"; do
-                if test -d "$c"; then cgd="$c"; break; fi
-              done
-            fi
-          fi
           oomc() { awk '$1 == "oom_kill" {print $2}' "$cgd/memory.events" 2>/dev/null | head -n 1; }
           oom_b=""; if test -n "$cgd"; then oom_b="$(oomc)"; fi
           case "$oom_b" in ""|*[!0-9]*) oom_b="" ;; esac
           # The dump: the deploy step's command (same user, pg_dump options and limits), compose file of the ACTIVE release, no
           # digest override. gzip -c | wc -c counts the compressed bytes; nothing is stored.
-          t0="$(date +%s)"
+          t0="$(date +%s 2>/dev/null)"
           res="$(set +e; timeout -k 10 660 sudo -n docker compose -p env --env-file "$app_root/app/.env" -f "$app_root/app/ENV/compose.prod.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod </dev/null 2>/dev/null | gzip -c 2>/dev/null | wc -c; echo "rcs=${PIPESTATUS[0]}_${PIPESTATUS[1]}")"
-          t1="$(date +%s)"
+          t1="$(date +%s 2>/dev/null)"
           oom_a=""; if test -n "$cgd"; then oom_a="$(oomc)"; fi
           case "$oom_a" in ""|*[!0-9]*) oom_a="" ;; esac
           size="$(printf '%s\n' "$res" | head -n 1 | tr -d ' ')"
@@ -1251,7 +1325,7 @@ jobs:
           if test "$d_out" = 0 && test "$g_out" = 0; then
             case "$size" in ""|*[!0-9]*) ;; *)
               if test "${#size}" -le 15; then
-                if test "$size" -lt 1024; then gz=lt1k
+                if test "$size" -le 1024; then gz=lt1k
                 elif test "$size" -lt 1048576; then gz=1k-1m
                 elif test "$size" -lt 52428800; then gz=1-50m
                 elif test "$size" -lt 524288000; then gz=50-500m
@@ -1263,19 +1337,25 @@ jobs:
             esac
           fi
           secs=unknown
-          case "$t0$t1" in ""|*[!0-9]*) ;; *)
-            el=$(( t1 - t0 ))
-            if test "$el" -ge 0; then
-              if test "$el" -lt 30; then secs=0-30
-              elif test "$el" -lt 120; then secs=30-120
-              elif test "$el" -lt 300; then secs=120-300
-              elif test "$el" -lt 540; then secs=300-540
-              else secs=540+; fi
-            fi ;;
+          case "$t0" in ""|*[!0-9]*|0[0-9]*) ;; *)
+            case "$t1" in ""|*[!0-9]*|0[0-9]*) ;; *)
+              if test "${#t0}" -le 15 && test "${#t1}" -le 15; then
+                el=$(( t1 - t0 ))
+                if test "$el" -ge 0; then
+                  if test "$el" -lt 30; then secs=0-30
+                  elif test "$el" -lt 120; then secs=30-120
+                  elif test "$el" -lt 300; then secs=120-300
+                  elif test "$el" -lt 540; then secs=300-540
+                  else secs=540+; fi
+                fi
+              fi ;;
+            esac ;;
           esac
+          # A counter that went DOWN (the container restarted, the counter reset) is unknown, not 0.
           pgd=unknown
           if test -n "$oom_b" && test -n "$oom_a" && test "${#oom_a}" -le 15 && test "${#oom_b}" -le 15; then
-            if test "$oom_a" -gt "$oom_b"; then pgd=1+; else pgd=0; fi
+            if test "$oom_a" -gt "$oom_b"; then pgd=1+
+            elif test "$oom_a" -eq "$oom_b"; then pgd=0; fi
           fi
           echo "predeploy_probe_dump_rc=$d_out"
           echo "predeploy_probe_gzip_rc=$g_out"
@@ -1288,6 +1368,8 @@ jobs:
           echo "predeploy_tools=$tools"
           echo "predeploy_docker_dashdash=$dash"
           echo "predeploy_backup_loop_busy=$busy"
+          echo "predeploy_pg_mem_room=$room"
+          echo "predeploy_deploy_busy=$dep"
           REMOTE_PREDEPLOY
             pf_bad=0
             : > "$probe_out"
@@ -1319,13 +1401,29 @@ jobs:
             pf_check predeploy_tools '(ok|missing|skipped)' '(ok|missing)'
             pf_check predeploy_docker_dashdash '(ok|fail|unknown|skipped)' '(ok|fail)'
             pf_check predeploy_backup_loop_busy '(yes|no|unknown)' 'no'
+            pf_check predeploy_pg_mem_room '(ok|low|unknown|skipped)' 'ok'
+            pf_check predeploy_deploy_busy '(yes|no|unknown)' 'no'
             # Only allowlisted predeploy_* names may arrive; any other name is counted, never printed.
-            pf_allowed=" predeploy_probe_dump_rc predeploy_probe_gzip_rc predeploy_probe_gz_size predeploy_probe_seconds predeploy_probe_pg_oom_delta predeploy_dir_state predeploy_fs_free predeploy_fs_enough predeploy_tools predeploy_docker_dashdash predeploy_backup_loop_busy"
+            pf_allowed=" predeploy_probe_dump_rc predeploy_probe_gzip_rc predeploy_probe_gz_size predeploy_probe_seconds predeploy_probe_pg_oom_delta predeploy_dir_state predeploy_fs_free predeploy_fs_enough predeploy_tools predeploy_docker_dashdash predeploy_backup_loop_busy predeploy_pg_mem_room predeploy_deploy_busy"
             while IFS= read -r pf_name; do
               case "$pf_allowed " in *" $pf_name "*) ;; *) printf 'predeploy_unexpected_label=REJECTED\n' >> "$probe_out"; pf_bad=1; break ;; esac
             done < <(grep -E '^predeploy_' "$raw_out" | sed 's/=.*//' || true)
             if test "$pf_bad" -eq 0; then echo "predeploy_preflight_complete=yes" >> "$probe_out"; else echo "predeploy_preflight_complete=no" >> "$probe_out"; fi
-            probe_rc="$pf_bad"
+            # predeploy_ready (last line): yes ONLY when the reading is complete AND everything the backup step needs was measured fine.
+            # Read back from the filtered output, so only fixed words take part. ready=no is red.
+            pf_val() { grep -E "^${1}=" "$probe_out" | head -1 | sed 's/^[^=]*=//' || true; }
+            pf_ready=no
+            if test "$pf_bad" -eq 0; then
+              pf_ds="$(pf_val predeploy_dir_state)"
+              if { test "$pf_ds" = absent || test "$pf_ds" = dir_root_0700; } \
+                && test "$(pf_val predeploy_tools)" = ok \
+                && test "$(pf_val predeploy_fs_enough)" = yes \
+                && test "$(pf_val predeploy_probe_pg_oom_delta)" = 0 \
+                && test "$(pf_val predeploy_probe_seconds)" != "540+" \
+                && test "$(pf_val predeploy_docker_dashdash)" = ok; then pf_ready=yes; fi
+            fi
+            echo "predeploy_ready=$pf_ready" >> "$probe_out"
+            if test "$pf_ready" = yes; then probe_rc=0; else probe_rc=1; fi
             cat "$probe_out"
           else
             # backup-health: raw output goes ONLY to a private temp file; the public

@@ -2790,7 +2790,8 @@ test("BRA-349 A13: predeploy_docker_dashdash: ok when `docker image inspect -- <
   // docker refusing the `--` form (or the image) is a finding: printed, the readout itself stays complete
   const fail = pfFull({ imageRc: 1 });
   assert.equal(pfVal(fail.remote.out, "predeploy_docker_dashdash"), "fail");
-  assert.equal(fail.status, 0, fail.out);
+  assert.notEqual(fail.status, 0, fail.out); // a finding: complete, but ready=no and red (T2)
+  assert.match(fail.out, /^predeploy_ready=no$/m);
   assert.match(fail.out, /^predeploy_docker_dashdash=fail$/m);
   assert.match(fail.out, /^predeploy_preflight_complete=yes$/m);
   // no (single) api container, or no usable image id: unknown, not complete, red; docker image inspect is not even called without an id
@@ -2982,11 +2983,11 @@ test("BRA-349 r2 T4: a running deploy script (sudo bash -s -- --remote ...) bloc
   }
   // no flock (the lock is never taken, not even for a moment) and nothing is read from the lock file
   const ok = pfRun({});
-  assert.ok(!ok.all.some((l) => /flock/.test(l)), "flock is never run");
+  assert.ok(!ok.all.some((l) => /^(flock|sudo -n flock)( |$)/.test(l)), "flock is never run");
   assert.doesNotMatch(pfRemote().split("\n").filter((l) => !l.trim().startsWith("#")).join("\n"), /deploy\.lock|flock -|exec 9>/);
   // hostile process arguments never reach the output
   const hostile = pfFull({ ps: `${PS_NORMAL}${deploy}victim@example.com 123456789012345678\n` });
-  assert.ok(!hostile.out.includes("victim") && !hostile.remote.out.includes("victim") && !hostile.combined.includes("0123456789abcdef"));
+  assert.ok(!hostile.out.includes("victim") && !hostile.remote.out.includes("victim") && !hostile.remote.combined.includes("0123456789abcdef"));
   for (const l of hostile.out.split("\n").filter(Boolean)) assert.match(l, /^predeploy_[a-z_0-9]+=[0-9a-z+_-]+$/, l);
   // the header keeps the race and the rule
   const header = workflow.split("\non:")[0];
@@ -3056,7 +3057,7 @@ test("BRA-349 r2 T6c: the remote script only ever calls the read-only set; any w
     assert.equal(r.after, r.before);
   }
   const base = pfRemote();
-  const mutate = (extra) => base.replace('tools=ok\n', `tools=ok\n${extra}\n`);
+  const mutate = (extra) => base.replace('dir="$app_root/predeploy-backups"\n', `${extra}\ndir="$app_root/predeploy-backups"\n`);
   const bad = [
     'install -d -m 0700 "$app_root/predeploy-backups"',
     'sudo -n install -d -m 0700 "$app_root/predeploy-backups"',
@@ -3070,7 +3071,7 @@ test("BRA-349 r2 T6c: the remote script only ever calls the read-only set; any w
     'sudo -n docker rm x',
     'sudo -n docker exec x true',
     'sudo -n docker restart x',
-    'sudo -n docker compose -p env exec -T postgres true && sudo -n docker compose -p env restart postgres',
+    'sudo -n docker compose -p env restart postgres >/dev/null',
   ];
   for (const extra of bad) {
     const m = mutate(extra);
