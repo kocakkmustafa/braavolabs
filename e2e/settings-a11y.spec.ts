@@ -32,6 +32,7 @@ async function stub(page: Page, plan = "INDIVIDUAL") {
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const path = new URL(req.url()).pathname.replace(/^\/api\/v1/, "");
     const json = (data: unknown) => route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(data) });
+    if (path === "/growth/referral") return json({ code: "BRAAVO-E2E", stats: { totalReferred: 3, converted: 1, rewardsApplied: 1 }, referrals: [] });
     if (path === "/users/me") return json({ id: "u1", email: "e2e@example.invalid", name: "E2E", tenant: { id: "t1", name: "E2E Workspace", slug: "e2e", plan }, createdAt: "2025-03-04T10:00:00.000Z" });
     if (path === "/auth/me") return json({ id: "u1", email: "e2e@example.invalid", name: "E2E", tenantId: "t1" });
     if (path === "/billing/usage") return json({ plan, period: { start: new Date().toISOString(), end: new Date(Date.now() + 864e5).toISOString() }, meters: [], live: { runs: 0, toolCalls: 0 } });
@@ -76,7 +77,7 @@ for (const loc of LOCALES) {
       await expect(buttons).toHaveCount(SECTION_COUNT);
       for (let i = 0; i < SECTION_COUNT; i++) {
         await buttons.nth(i).click();
-        await expect(page.getByTestId("settings-nav").locator('[aria-current="page"]')).toHaveCount(1);
+        await expect(page.getByTestId("settings-nav").locator('[aria-current="page"]'), `after item ${i}`).toHaveCount(1);
         await expect(buttons.nth(i)).toHaveAttribute("aria-current", "page");
       }
     });

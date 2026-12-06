@@ -534,9 +534,10 @@ function SettingsContent() {
         </div>
         <button
           onClick={() => { void api.signOut(); router.replace("/login"); }}
-          className="bv-btn bv-btn-sm bv-btn-danger flex items-center gap-1.5"
+          data-testid="settings-sign-out"
+          className="bv-btn bv-btn-sm bv-btn-danger flex items-center gap-1.5 max-sm:min-h-[44px]! max-sm:min-w-[44px]"
         >
-          <span className="material-symbols-outlined" style={{ fontSize: 15 }}>logout</span>
+          <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 15 }}>logout</span>
           {t("app.settings.signOut")}
         </button>
       </header>
@@ -557,11 +558,12 @@ function SettingsContent() {
         <div className="grid gap-7 grid-cols-1 sm:grid-cols-[200px_minmax(0,1fr)]" style={{ alignItems: "start" }}>
 
           {/* Sticky subnav (BRA-273: on a phone it stacks above the panel instead of pushing the panel off-screen) */}
-          <nav className="flex flex-col gap-0.5 sm:sticky sm:top-[80px]">
+          <nav data-testid="settings-nav" className="flex flex-col gap-0.5 sm:sticky sm:top-[80px]">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}
                 onClick={() => selectSection(item.id)}
+                aria-current={active === item.id ? "page" : undefined}
                 className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all text-left"
                 style={{
                   color: active === item.id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)",
@@ -569,13 +571,14 @@ function SettingsContent() {
                   borderInlineStart: `2px solid ${active === item.id ? "var(--color-primary)" : "transparent"}`,
                 }}
               >
-                <span className="material-symbols-outlined" style={{ fontSize: 16, opacity: active === item.id ? 1 : 0.6 }}>{item.icon}</span>
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16, opacity: active === item.id ? 1 : 0.6 }}>{item.icon}</span>
                 {t(`app.settings.${item.labelKey}`)}
               </button>
             ))}
             {/* Danger zone */}
             <button
               onClick={() => selectSection("danger")}
+              aria-current={active === "danger" ? "page" : undefined}
               className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all text-left mt-2"
               style={{
                 color: active === "danger" ? "var(--color-error)" : "var(--color-on-surface-variant)",
@@ -583,7 +586,7 @@ function SettingsContent() {
                 borderInlineStart: `2px solid ${active === "danger" ? "var(--color-error)" : "transparent"}`,
               }}
             >
-              <span className="material-symbols-outlined" style={{ fontSize: 16, color: "var(--color-error)", opacity: active === "danger" ? 1 : 0.6 }}>warning</span>{uiText("m2255caa19025")}</button>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16, color: "var(--color-error)", opacity: active === "danger" ? 1 : 0.6 }}>warning</span>{uiText("m2255caa19025")}</button>
           </nav>
 
           {/* Section panels */}
@@ -1130,7 +1133,8 @@ function SettingsContent() {
                           onClick={handleTestAiConfig}
                           disabled={aiTesting || !canTest}
                           title={canTest ? "" :uiText("m6f1791e21588")}
-                          className="bv-btn bv-btn-ghost disabled:opacity-40"
+                          data-testid="ai-test-connection"
+                          className="bv-btn bv-btn-ghost disabled:opacity-50"
                         >
                           {aiTesting ? t("app.settings.aiTesting") : t("app.settings.testConnection")}
                         </button>
