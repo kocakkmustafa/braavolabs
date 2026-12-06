@@ -257,11 +257,14 @@ name: Ops Read-Only Server Probe
 #                   predeploy_fs_free              lt1g | 1-5g | 5-20g | 20g+ | unknown | skipped
 #                   predeploy_fs_enough            yes | no | unknown | skipped   (free space >= 3 x measured gzip size + 1 GiB)
 #                   predeploy_tools                ok | missing | skipped   (timeout, sha256sum, flock, gzip, install)
+#                   predeploy_docker_dashdash      ok | fail | unknown | skipped   (does "docker image inspect --" accept the image id of the running
+#                                                  API container, the "--" form the release script will use; output discarded, id and image name
+#                                                  never printed; unknown = no single API container or no usable id)
 #                   predeploy_backup_loop_busy     yes | no | unknown   (a pg_dump process in the nightly backup container; yes or unknown: no dump, red)
 #                   predeploy_preflight_complete   yes | no   (written by the runner only)
 #                 complete=yes needs every line to be known (no unknown, skipped, REJECTED, missing, duplicate or foreign name),
 #                 dump_rc=0, gzip_rc=0 and a gzip size of at least 1 KiB; otherwise no and the job ends red. Findings that do not
-#                 make the readout incomplete (fs_enough=no, tools=missing, dir_state symlink or other, oom delta 1+) are printed
+#                 make the readout incomplete (fs_enough=no, tools=missing, docker_dashdash=fail, dir_state symlink or other, oom delta 1+) are printed
 #                 and the job stays green: read them. NOT measured: the write half of the step (creating the directory as root,
 #                 the .part file, mv, sha256 of the stored file, retention), the new release's own compose file, load during a
 #                 real deploy, a signal or SSH loss during the dump.
@@ -1165,6 +1168,10 @@ jobs:
           app_root=/opt/braavolabs
           CG=/sys/fs/cgroup
           pick() { sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i "(^|[-_])$1([-_][0-9]+)?\$"; }
+          # Read-only: does this docker accept the "--" form the release script is going to use (BRA-349)?
+          dash_ok() {
+            sudo -n docker image inspect -- "$1" >/dev/null 2>&1
+          }
           # Is the nightly backup dumping right now? Read from the process list of the backup container (no exec). Not
           # exactly one backup container, no answer, or a pg_dump process: NO dump is started.
           bk="$(pick backup)"; bk_n="$(printf '%s\n' "$bk" | grep -c . || true)"
@@ -1178,11 +1185,24 @@ jobs:
             echo "predeploy_probe_dump_rc=skipped"; echo "predeploy_probe_gzip_rc=skipped"; echo "predeploy_probe_gz_size=skipped"
             echo "predeploy_probe_seconds=skipped"; echo "predeploy_probe_pg_oom_delta=skipped"; echo "predeploy_dir_state=skipped"
             echo "predeploy_fs_free=skipped"; echo "predeploy_fs_enough=skipped"; echo "predeploy_tools=skipped"
+            echo "predeploy_docker_dashdash=skipped"
             echo "predeploy_backup_loop_busy=$busy"
             exit 0
           fi
           tools=ok
           for t in timeout sha256sum flock gzip install; do command -v "$t" >/dev/null 2>&1 || tools=missing; done
+          # BRA-349: docker image inspect -- <image id of the running API container>. Output discarded; neither the id nor the
+          # image name is ever printed. No single API container or no usable id: unknown.
+          api="$(pick api)"; api_n="$(printf '%s\n' "$api" | grep -c . || true)"
+          dash=unknown
+          if test "$api_n" -eq 1; then
+            img="$(sudo -n docker inspect -f '{{.Image}}' "$api" 2>/dev/null)"
+            hex="${img#sha256:}"
+            case "$hex" in ""|*[!0-9a-f]*) hex="" ;; esac
+            if test "${#hex}" -eq 64; then
+              if dash_ok "$img"; then dash=ok; else dash=fail; fi
+            fi
+          fi
           # The backup directory as the deploy step sees it. Only looked at (test, stat); a symlink is never followed.
           dir="$app_root/predeploy-backups"
           if test -L "$dir"; then dstate=symlink
@@ -1266,6 +1286,7 @@ jobs:
           echo "predeploy_fs_free=$ffree"
           echo "predeploy_fs_enough=$enough"
           echo "predeploy_tools=$tools"
+          echo "predeploy_docker_dashdash=$dash"
           echo "predeploy_backup_loop_busy=$busy"
           REMOTE_PREDEPLOY
             pf_bad=0
@@ -1296,9 +1317,10 @@ jobs:
             pf_check predeploy_fs_free '(lt1g|1-5g|5-20g|20g\+|unknown|skipped)' '(lt1g|1-5g|5-20g|20g\+)'
             pf_check predeploy_fs_enough '(yes|no|unknown|skipped)' '(yes|no)'
             pf_check predeploy_tools '(ok|missing|skipped)' '(ok|missing)'
+            pf_check predeploy_docker_dashdash '(ok|fail|unknown|skipped)' '(ok|fail)'
             pf_check predeploy_backup_loop_busy '(yes|no|unknown)' 'no'
             # Only allowlisted predeploy_* names may arrive; any other name is counted, never printed.
-            pf_allowed=" predeploy_probe_dump_rc predeploy_probe_gzip_rc predeploy_probe_gz_size predeploy_probe_seconds predeploy_probe_pg_oom_delta predeploy_dir_state predeploy_fs_free predeploy_fs_enough predeploy_tools predeploy_backup_loop_busy"
+            pf_allowed=" predeploy_probe_dump_rc predeploy_probe_gzip_rc predeploy_probe_gz_size predeploy_probe_seconds predeploy_probe_pg_oom_delta predeploy_dir_state predeploy_fs_free predeploy_fs_enough predeploy_tools predeploy_docker_dashdash predeploy_backup_loop_busy"
             while IFS= read -r pf_name; do
               case "$pf_allowed " in *" $pf_name "*) ;; *) printf 'predeploy_unexpected_label=REJECTED\n' >> "$probe_out"; pf_bad=1; break ;; esac
             done < <(grep -E '^predeploy_' "$raw_out" | sed 's/=.*//' || true)
