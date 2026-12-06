@@ -3,6 +3,11 @@ import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
 import { getToolCallContext } from "../../lib/tool-call-context";
+import {
+  IMAGE_DEFAULT_SIZE, IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, VIDEO_TIMEOUT_MS,
+  callProvider, estimateImageUsd, estimateResearchUsd, estimateSpeechUsd, estimateVideoUsd,
+  normalizeImageInput, normalizeResearchInput, normalizeSpeechInput, normalizeVideoInput, readProviderJson,
+} from "./paid-tools";
 
 export interface ToolMeta {
   requiresApproval: boolean;
@@ -57,6 +62,11 @@ export interface ToolMeta {
    * or a result that is not a finite non-negative number refuses the call. No tool sets it yet (PR-4 wires the four paid tools).
    */
   estimateCostUsd?: (input: unknown) => number;
+  /**
+   * BRA-227 PR-4b: who pays a paid call, written on its spend row: "tenant" = the company's own provider key, "platform" = the platform's
+   * key (web_research_deep's search key). A paid tool that sets neither keeps the PR-4a label "platform"; any other value refuses.
+   */
+  paidBy?: "tenant" | "platform";
 }
 
 export type AgentAutonomyLevel = "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
@@ -1323,11 +1333,13 @@ registerTool({
     },
     required: ["prompt", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true },
+  // PR-4b: estimateCostUsd + moneyTouching + paidBy. paidExternalCall stays (the plan tier, the ungoverned paths and the B3 refusal read it).
+  // description and inputSchema are unchanged (the model sees the same tool as before).
+  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateImageUsd },
   handler: async (input) => {
-    const { prompt, style, size, companyId } = input as {
-      prompt: string; style?: string; size?: string; companyId: string;
-    };
+    const { companyId } = input as { companyId: string };
+    // the SAME normaliser the estimate prices: what is sent is what was priced (an unknown / missing size is sent as the default)
+    const n = normalizeImageInput(input);
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "OPENAI");
     if (!creds) {
@@ -1335,36 +1347,25 @@ registerTool({
         status: "MISSING_INTEGRATION",
         provider: "OPENAI",
         message: "OpenAI integration not configured. Please add your OpenAI API key in Settings > Integrations.",
-        draft: { prompt, style, size, note: "Image will be generated once OpenAI is connected" },
+        draft: { prompt: n.prompt, style: n.style, size: n.size ?? undefined, note: "Image will be generated once OpenAI is connected" },
       };
     }
-    // Real OpenAI DALL-E call
-    try {
-      const response = await fetch("https://api.openai.com/v1/images/generations", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${creds.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: "dall-e-3",
-          prompt: style ? `${prompt}. Style: ${style}` : prompt,
-          size: size || "1024x1024",
-          n: 1,
-        }),
-      });
-      const data = await response.json() as any;
-      if (data.error) {
-        return { status: "FAILED", error: data.error.message };
-      }
-      return {
-        status: "COMPLETED",
-        imageUrl: data.data?.[0]?.url,
-        revisedPrompt: data.data?.[0]?.revised_prompt,
-      };
-    } catch (err) {
-      return { status: "FAILED", error: err instanceof Error ? err.message : String(err) };
-    }
+    // Real OpenAI DALL-E call (PR-4b: timeout; HTTP refusal = FAILED, timeout / dropped connection / unreadable answer = UNKNOWN; no provider text returned)
+    const call = await callProvider("https://api.openai.com/v1/images/generations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${creds.apiKey}` },
+      body: JSON.stringify({
+        model: "dall-e-3",
+        prompt: n.style ? `${n.prompt}. Style: ${n.style}` : n.prompt,
+        size: n.size ?? IMAGE_DEFAULT_SIZE,
+        n: 1,
+      }),
+    }, IMAGE_TIMEOUT_MS);
+    if (!call.ok) return call.failure;
+    const body = await readProviderJson(call.response);
+    if (!body.ok) return body.failure;
+    const first = (body.data.data as Array<{ url?: unknown; revised_prompt?: unknown }> | undefined)?.[0];
+    return { status: "COMPLETED", imageUrl: first?.url, revisedPrompt: first?.revised_prompt };
   },
 });
 
@@ -1381,11 +1382,11 @@ registerTool({
     },
     required: ["prompt", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true },
+  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateVideoUsd },
   handler: async (input) => {
-    const { prompt, duration, imageUrl, companyId } = input as {
-      prompt: string; duration?: number; imageUrl?: string; companyId: string;
-    };
+    const { companyId } = input as { companyId: string };
+    // the SAME normaliser the estimate prices: the duration is clamped to 4-16 s (fractions round up; none = 5) before it is sent
+    const n = normalizeVideoInput(input);
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "RUNWAY");
     if (!creds) {
@@ -1393,37 +1394,23 @@ registerTool({
         status: "MISSING_INTEGRATION",
         provider: "RUNWAY",
         message: "Runway ML integration not configured. Please add your Runway API key in Settings > Integrations.",
-        draft: { prompt, duration, imageUrl, note: "Video will be generated once Runway is connected" },
+        draft: { prompt: n.prompt, duration: n.durationSec, imageUrl: n.imageUrl, note: "Video will be generated once Runway is connected" },
       };
     }
-    // Real Runway API call would go here
-    try {
-      const response = await fetch("https://api.dev.runwayml.com/v1/image_to_video", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${creds.apiKey}`,
-          "X-Runway-Version": "2024-11-06",
-        },
-        body: JSON.stringify({
-          model: "gen3a_turbo",
-          promptText: prompt,
-          duration: duration || 5,
-          ...(imageUrl ? { promptImage: imageUrl } : {}),
-        }),
-      });
-      const data = await response.json() as any;
-      if (data.error) {
-        return { status: "FAILED", error: data.error };
-      }
-      return {
-        status: "COMPLETED",
-        taskId: data.id,
-        message: "Video generation started. Poll for completion.",
-      };
-    } catch (err) {
-      return { status: "FAILED", error: err instanceof Error ? err.message : String(err) };
-    }
+    const call = await callProvider("https://api.dev.runwayml.com/v1/image_to_video", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${creds.apiKey}`, "X-Runway-Version": "2024-11-06" },
+      body: JSON.stringify({
+        model: "gen3a_turbo",
+        promptText: n.prompt,
+        duration: n.durationSec,
+        ...(n.imageUrl ? { promptImage: n.imageUrl } : {}),
+      }),
+    }, VIDEO_TIMEOUT_MS);
+    if (!call.ok) return call.failure;
+    const body = await readProviderJson(call.response);
+    if (!body.ok) return body.failure;
+    return { status: "COMPLETED", taskId: body.data.id, message: "Video generation started. Poll for completion." };
   },
 });
 
@@ -1439,11 +1426,11 @@ registerTool({
     },
     required: ["text", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true },
+  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateSpeechUsd },
   handler: async (input) => {
-    const { text, voiceId, companyId } = input as {
-      text: string; voiceId?: string; companyId: string;
-    };
+    const { companyId } = input as { companyId: string };
+    // the SAME normaliser the estimate prices: text up to 5000 characters, a plain voice id (it goes into the request path)
+    const n = normalizeSpeechInput(input);
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "ELEVENLABS");
     if (!creds) {
@@ -1451,35 +1438,21 @@ registerTool({
         status: "MISSING_INTEGRATION",
         provider: "ELEVENLABS",
         message: "ElevenLabs integration not configured. Please add your ElevenLabs API key in Settings > Integrations.",
-        draft: { text, voiceId, note: "Audio will be generated once ElevenLabs is connected" },
+        draft: { text: n.text, voiceId: n.voiceId, note: "Audio will be generated once ElevenLabs is connected" },
       };
     }
-    try {
-      const voice = voiceId || "21m00Tcm4TlvDq8ikWAM"; // Default: Rachel
-      const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "xi-api-key": creds.apiKey,
-        },
-        body: JSON.stringify({
-          text,
-          model_id: "eleven_monolingual_v1",
-        }),
-      });
-      if (!response.ok) {
-        const err = await response.text();
-        return { status: "FAILED", error: err };
-      }
-      return {
-        status: "COMPLETED",
-        message: "Audio generated successfully",
-        contentType: response.headers.get("content-type"),
-        size: response.headers.get("content-length"),
-      };
-    } catch (err) {
-      return { status: "FAILED", error: err instanceof Error ? err.message : String(err) };
-    }
+    const call = await callProvider(`https://api.elevenlabs.io/v1/text-to-speech/${n.voiceId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "xi-api-key": creds.apiKey },
+      body: JSON.stringify({ text: n.text, model_id: "eleven_monolingual_v1" }),
+    }, SPEECH_TIMEOUT_MS);
+    if (!call.ok) return call.failure;
+    return {
+      status: "COMPLETED",
+      message: "Audio generated successfully",
+      contentType: call.response.headers.get("content-type"),
+      size: call.response.headers.get("content-length"),
+    };
   },
 });
 
@@ -1714,15 +1687,15 @@ registerTool({
     },
     required: ["companyId", "query"],
   },
-  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true },
+  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true, moneyTouching: true, paidBy: "platform", estimateCostUsd: estimateResearchUsd },
   handler: async (input) => {
-    const { companyId, query, maxRounds, maxSources, maxCostUsd } = input as {
+    const { companyId, maxRounds, maxSources } = input as {
       companyId: string;
-      query: string;
       maxRounds?: number;
       maxSources?: number;
-      maxCostUsd?: number;
     };
+    // PR-4b: the cap the estimate priced (clamped 0.10-10, none = default) comes from the shared normaliser
+    const { query, maxCostUsd } = normalizeResearchInput(input);
     const { startResearch, assertSearchProviderConfigured } = await import("../research/research.service");
     const { clampResearchLimits } = await import("../research/research-limits");
     const company = await prisma.company.findUnique({ where: { id: companyId } });

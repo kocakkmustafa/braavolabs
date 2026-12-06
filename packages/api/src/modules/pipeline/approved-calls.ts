@@ -161,8 +161,8 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     // model sees is still the TRUE state, but it carries `replayableApprovalId` (teyit r4 B-1): the loop seeds its checkpoint from
     // these messages, so a step cut and re-parked afterwards must still FIND the approved call on the next resume
     // (`pausedToolMessageIndex` recognises the marker); otherwise "not in the checkpoint" and the approved action would be lost.
-    const finish = async (state: ReplayState, error: string | undefined, output: unknown, idx: number, toolCallId?: string, transient = false) => {
-      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}) };
+    const finish = async (state: ReplayState, error: string | undefined, output: unknown, idx: number, toolCallId?: string, transient = false, mayHaveRun = false) => {
+      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}), ...(mayHaveRun ? { mayHaveRun: true as const } : {}) };
       if (idx >= 0) {
         const content = toolMessageContent(outcome, output);
         messages[idx] = { ...messages[idx], content: transient ? JSON.stringify({ ...(JSON.parse(content) as Record<string, unknown>), replayableApprovalId: approvalId }) : content };
@@ -252,7 +252,10 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
           ...(args.spend ? { spend: args.spend } : {}),
           sequential: true as const,
         });
-        if (res.replayRefused) await finish("NOT_RUN", "the approval can no longer be used (expired, already used or changed)", undefined, idx);
+        // PR-4b (D-5): a paid call that was SENT but whose outcome is unknown (timeout, dropped connection): the approval was spent and the estimate
+        // counts; reported "result unknown, do not repeat" (never "ran and failed", never "not run"); this approval never runs again
+        if (res.outcomeUnknown) await finish("NOT_RUN", res.error ?? "the outcome of the paid call is unknown", undefined, idx, res.toolCallId, false, true);
+        else if (res.replayRefused) await finish("NOT_RUN", "the approval can no longer be used (expired, already used or changed)", undefined, idx);
         else if (res.paidRefused) await finish("NOT_RUN", res.error ?? "the paid call was refused", undefined, idx, undefined, !res.paidRefusedPermanent); // permanent (no budget share): final, no replayable marker (r3 M3) // refused BEFORE the grant was spent: not run, approval intact (r2 N3)
         else if (res.rateLimited) await finish("DEFERRED", res.error ?? "rate limit", undefined, idx, undefined, true); // refused BEFORE the grant was spent (md.18 (13))
         else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx, res.toolCallId);

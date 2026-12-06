@@ -29,10 +29,26 @@ export const PAID_GATE_ORDER = ["run_state", "budget", "call_cap", "rate_limit"]
 export type PaidGate = (typeof PAID_GATE_ORDER)[number];
 
 /**
- * Per-minute call limits of paid tools by tool name (per tenant, window 60 s: `reserveAndConsume`). Deliberately EMPTY for the real
- * tools until PR-4b wires them. A paid tool with no entry here has an UNKNOWN limit, which refuses (never "unlimited").
+ * Per-minute call limits of paid tools by tool name (per tenant, window 60 s: `reserveAndConsume`). PR-4b: the four real tools
+ * (image 5 · video 2 · speech 10 · research 3; the mapping is an assumption, see the PR). A paid tool with no entry here has an
+ * UNKNOWN limit, which refuses (never "unlimited").
  */
-export const PAID_CALLS_PER_MINUTE: Readonly<Record<string, number>> = Object.freeze({});
+export const PAID_CALLS_PER_MINUTE: Readonly<Record<string, number>> = Object.freeze({
+  generate_image: 5,
+  generate_video: 2,
+  text_to_speech: 10,
+  web_research_deep: 3,
+});
+
+/** Who pays a paid call (written on its spend row). */
+export type PaidBy = "tenant" | "platform";
+
+/** The payer of a paid tool from its meta: absent = "platform" (the PR-4a label); a value that is neither refuses (null). */
+export function resolvePaidBy(meta: { paidBy?: unknown } | undefined): PaidBy | null {
+  const v = meta?.paidBy;
+  if (v === undefined) return "platform";
+  return v === "tenant" || v === "platform" ? v : null;
+}
 
 /** The limit of `toolName` in `map`: a positive whole number, or null (no entry / unusable value = unknown = the caller refuses). */
 export function resolvePaidMinuteLimit(map: Readonly<Record<string, number>>, toolName: string): number | null {
@@ -427,6 +443,8 @@ export interface ReserveArgs {
   approvalId: string;
   estimateMicros: number;
   spend: PaidSpend;
+  /** PR-4b: who pays; default "platform" (the PR-3 label). */
+  paidBy?: PaidBy;
 }
 
 /**
@@ -471,7 +489,7 @@ export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ o
             approvalId: a.approvalId,
             estimatedUsd: microsToUsd(a.estimateMicros),
             estimatedMicros: a.estimateMicros,
-            paidBy: "platform",
+            paidBy: a.paidBy ?? "platform",
           },
         },
       });
@@ -498,6 +516,8 @@ export interface ReserveConsumeArgs {
   grantApprovalId?: string;
   /** Per-minute limit of this tool from PAID_CALLS_PER_MINUTE (`resolvePaidMinuteLimit`); null = unknown = refuse (A2). */
   minuteLimit: number | null;
+  /** PR-4b: who pays (from the tool's meta, `resolvePaidBy`); written on the spend row. */
+  paidBy: PaidBy;
 }
 
 export type ReserveConsumeResult =
@@ -589,7 +609,7 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
             approvalId: grant.approvalId,
             estimatedUsd: microsToUsd(a.estimateMicros),
             estimatedMicros: a.estimateMicros,
-            paidBy: "platform",
+            paidBy: a.paidBy ?? "platform",
           },
         },
       });
@@ -652,5 +672,24 @@ export async function recordSpendAdjust(
     return true;
   } catch {
     return false;
+  }
+}
+
+
+/**
+ * PR-4b (D-2): the per-minute limit as a PRE-GATE, read BEFORE a card is opened or a grant is looked at: a full minute (or a limit / count that
+ * cannot be read) ends the call with a temporary refusal and no card. NOT authoritative: the exact check stays in `reserveAndConsume`, under
+ * the tenant+tool lock. Same count as there (this tenant's `tool.spend` rows of this tool in the last 60 s, database clock). Returns the
+ * refusal text, or null while there is room.
+ */
+export async function paidMinutePreGate(deps: SpendDeps, a: { tenantId: string; toolName: string; minuteLimit: number | null }): Promise<string | null> {
+  if (a.minuteLimit === null) return "the per-minute limit of this paid tool is not known; the action was not run";
+  try {
+    const rows = await deps.tx(async (tx) => (await tx.$queryRaw`SELECT count(*)::int AS recent FROM activity_log al WHERE al.tenant_id = ${a.tenantId} AND al.action = 'tool.spend' AND al.details->>'toolName' = ${a.toolName} AND al.created_at >= (clock_timestamp() AT TIME ZONE 'UTC') - interval '60 seconds'`) as Array<{ recent: unknown }>, { isolationLevel: "ReadCommitted" });
+    const recent = rows[0]?.recent;
+    if (typeof recent !== "number" || !Number.isSafeInteger(recent) || recent < 0) return "the per-minute count of this paid tool could not be read; the action was not run";
+    return recent >= a.minuteLimit ? `Rate limit exceeded: ${recent}/${a.minuteLimit} paid calls/min for "${a.toolName}"` : null;
+  } catch {
+    return "the per-minute count of this paid tool could not be read; the action was not run";
   }
 }

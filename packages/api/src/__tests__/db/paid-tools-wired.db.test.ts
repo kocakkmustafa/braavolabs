@@ -30,7 +30,7 @@ vi.mock("../../modules/agent/tool-policy-config", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../modules/agent/tool-policy-config")>();
   // the REAL table has paid:false everywhere (a founder decision); these tests need it open, a few of them use the real one
   const tiers = new Proxy(actual.TOOL_TIERS_BY_PLAN as object, {
-    get: (t, k) => (TIERS.paid && typeof (t as Record<string, unknown>)[k as string] === "object" ? { ...((t as Record<string, object>)[k as string]), paid: true } : (t as Record<string, unknown>)[k as string]),
+    get: (t, k) => (TIERS.paid && (k === "INDIVIDUAL" || k === "TEAM") ? { ...((t as Record<string, object>)[k as string]), paid: true } : (t as Record<string, unknown>)[k as string]),
   });
   return { ...actual, TOOL_TIERS_BY_PLAN: tiers };
 });
@@ -56,15 +56,17 @@ const PROVIDER: Record<string, string> = { generate_image: "OPENAI", generate_vi
 d("BRA-227 PR-4b: the four paid tools, end to end", () => {
   let db: PrismaClient;
   let seed: Seed;
-  let executeTool: typeof import("../../modules/agent/tool-executor").executeTool;
+  let executeToolRaw: typeof import("../../modules/agent/tool-executor").executeTool;
+  const executeTool = ((...a: Parameters<typeof executeToolRaw>) => inTenant(() => executeToolRaw(...a))) as typeof executeToolRaw;
   let runApprovedPausedCalls: typeof import("../../modules/pipeline/approved-calls").runApprovedPausedCalls;
   let createPaidSpend: typeof import("../../modules/approval/paid-spend").createPaidSpend;
+  let inTenant: <T>(fn: () => Promise<T>) => Promise<T>;
   let fetchCalls: Array<{ url: string; body: unknown }>;
   let fetchMode: { kind: "ok" } | { kind: "http"; code: number } | { kind: "timeout" } | { kind: "network" };
   const inputOf = (n: Name): Record<string, unknown> => ({
     generate_image: { companyId: "", prompt: "a cat", size: "1024x1024" },
     generate_video: { companyId: "", prompt: "a cat", duration: 6 },
-    text_to_speech: { companyId: "", text: "hello there" },
+    text_to_speech: { companyId: "", text: "hello there, this is a test sentence. ".repeat(4) },
     web_research_deep: { companyId: "", query: "what is new in the market", maxCostUsd: 2 },
   })[n]!;
 
@@ -76,7 +78,9 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     for (const provider of ["OPENAI", "RUNWAY", "ELEVENLABS"] as const) {
       await db.integration.create({ data: { companyId: seed.companyId, provider, status: "ACTIVE", credentials: encryptForTenant(JSON.stringify({ apiKey: KEY }), seed.tenantId) } });
     }
-    ({ executeTool } = await import("../../modules/agent/tool-executor"));
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    inTenant = (fn) => runWithTenant(seed.tenantId, fn);
+    ({ executeTool: executeToolRaw } = await import("../../modules/agent/tool-executor"));
     ({ runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls"));
     ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
   });
@@ -95,6 +99,8 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     startResearch.mockReset();
     startResearch.mockImplementation(async (a: unknown) => { fetchCalls.push({ url: "research", body: a }); return { sessionId: "sess-1" }; });
     await db.entitlementEvent.deleteMany({ where: { tenantId: seed.tenantId } });
+    // every test starts with an empty per-minute counter (the spend rows of earlier tests would fill it)
+    await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: { in: ["tool.spend", "tool.spend.result", "tool.spend.adjust"] } } });
     await db.integration.updateMany({ where: { companyId: seed.companyId }, data: { status: "ACTIVE" } });
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: { body: string }) => {
       fetchCalls.push({ url, body: JSON.parse(init.body) });
@@ -107,7 +113,6 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
   afterEach(() => {
     delete process.env.EXACT_ACTION_APPROVAL;
     vi.unstubAllGlobals();
-    vi.restoreAllMocks();
   });
 
   const spendOf = (limitUsd = 5) => createPaidSpend({ limitMicros: Math.round(limitUsd * 1e6), seedMicros: 0, loopLlmMicros: () => 0, onCharge: () => {} });
@@ -124,12 +129,12 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
   };
   const replay = (r: { runId: string; stepId: string }, approvalId: string, name: Name, over: Record<string, unknown> = {}) =>
-    runApprovedPausedCalls({
+    inTenant(() => runApprovedPausedCalls({
       runId: r.runId, runStepId: r.stepId, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "AUTONOMOUS",
       allowedToolNames: [name], spend: spendOf(), approvalIds: [approvalId],
       messages: [{ role: "user", content: "go" }, { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(approvalId) }) }] as never,
       ...over,
-    } as never);
+    } as never));
   const cardCount = (runId: string) => db.approval.count({ where: { runId, tenantId: seed.tenantId } });
   const rowsOf = (runId: string, action: string) => db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: runId, action } });
   /** card -> approve; returns the approval id */
@@ -371,6 +376,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
         { db: single as never, tx: (fn: (tx: never) => Promise<unknown>) => single.$transaction((tx) => fn(tx as never), { isolationLevel: "ReadCommitted" }) as never },
         { tenantId: seed.tenantId, runId: r.runId, toolName: "generate_image", estimateMicros: 80_000, spend: spendOf(), expected: { tenantId: seed.tenantId, runId: r.runId, actionHash }, minuteLimit: 5, paidBy: "tenant" } as never,
       );
+      expect(JSON.stringify(res)).toBeTruthy();
       expect(res).toMatchObject({ ok: false, kind: "grant" }); // no grant exists: a "grant" refusal, but the transaction DID run (and set the limit)
       const [after] = await single.$queryRaw<Array<{ lock_timeout: string }>>`SHOW lock_timeout`;
       expect(after.lock_timeout).toBe(before.lock_timeout);
@@ -383,13 +389,14 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
   it("D-8 logs: no provider marker, key or request header reaches the logger on a provider failure", async () => {
     const { logger } = await import("../../lib/logger");
     const seen: string[] = [];
-    for (const lvl of ["debug", "info", "warn", "error"] as const) vi.spyOn(logger, lvl).mockImplementation(((...a: unknown[]) => { seen.push(JSON.stringify(a)); }) as never);
+    const spies = (["debug", "info", "warn", "error"] as const).map((lvl) => vi.spyOn(logger, lvl).mockImplementation(((...a: unknown[]) => { seen.push(JSON.stringify(a)); }) as never));
     for (const kind of [{ kind: "http", code: 500 }, { kind: "timeout" }] as const) {
       fetchMode = kind;
       const r = await newRun();
       const approvalId = await cardAndApprove("text_to_speech", r);
       await replay(r, approvalId, "text_to_speech");
     }
+    for (const sp of spies) sp.mockRestore();
     const all = seen.join("\n");
     expect(all).not.toContain(MARK);
     expect(all).not.toContain(KEY);

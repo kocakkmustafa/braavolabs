@@ -20,6 +20,7 @@ import { notifyTenantUsers } from "../../services/push";
 import { publishRunEvent } from "../../lib/runEvents";
 import { runWithToolCallContext } from "../../lib/tool-call-context";
 import { NOT_APPROVAL_PENDING_CALL } from "./approval-pause";
+import { checkPaidRuntimeGates } from "./paid-runtime-gates";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError, type ToolCallGateOpts } from "../../lib/outbound-gates";
 import {
   checkPaidCallGates,
@@ -29,7 +30,10 @@ import {
   reserveAndConsume,
   estimateUsdToMicros,
   PAID_CALLS_PER_MINUTE,
+  paidMinutePreGate,
+  resolvePaidBy,
   resolvePaidMinuteLimit,
+  type PaidBy,
   type PaidSpend,
   type SpendDeps,
   type SpendOutcome,
@@ -64,6 +68,11 @@ export interface ToolExecResult {
   paidRefused?: true;
   /** r3 M3: the refusal cannot change by waiting (no budget share in this context): the replay records it as final, not retryable. */
   paidRefusedPermanent?: true;
+  /**
+   * PR-4b (D-5): a PAID call that was sent but whose outcome is not known (timeout, dropped connection, unreadable answer). The provider may
+   * have charged; the replay reports it "result unknown, do not repeat" (never "ran and failed", never "not run"); the estimate stays counted.
+   */
+  outcomeUnknown?: true;
   /**
    * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
    * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
@@ -499,7 +508,16 @@ export async function executeTool(
   // that is waiting for approval is written COMPLETED and skipped on resume (BRA-226), so an approved paid call would
   // never run. One rule, one place; BRA-214(b) (approval grant + budget share + rate limit) lifts it per tool.
   // Read from the tool's own meta.
-  if (meta?.paidExternalCall) {
+  // PR-4b (B3, condition 27): the refusal lifts ONLY when all five hold: the tool declares an estimate · the exact-action flag is on · not a
+  // hierarchical loop · the sequential executor marked the context · a budget share exists. The `typeof` test comes first (the pattern of
+  // `paidTool` below). Any other case keeps the refusal below, text for text.
+  const paidRefusalLifted =
+    typeof meta?.estimateCostUsd === "function" &&
+    isExactActionApprovalEnabled() &&
+    !context.hierarchical &&
+    context.sequential === true &&
+    !!context.spend;
+  if (meta?.paidExternalCall && !paidRefusalLifted) {
     return {
       output: null,
       status: "FAILED",
@@ -842,6 +860,8 @@ export async function executeTool(
   let paidReservation: { spendId: string; estimateMicros: number; done: boolean } | null = null;
   // PR-4a: set when the reservation transaction committed (grant spent + spend row written); charged into the loop right after
   let paidReserved: { spendId: string; estimateMicros: number } | null = null;
+  // PR-4b (B6): who pays, from the tool's meta (set inside the paid branch before the reservation)
+  let paidByValue: PaidBy = "platform";
   if (requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved || paidTool) {
     const refusedGate = refuseApprovalInHierarchical(context, toolName, start);
     if (refusedGate) return refusedGate;
@@ -879,6 +899,8 @@ export async function executeTool(
         const rawEstimate = meta!.estimateCostUsd!(scopedInput);
         // an estimate is an upper bound: it always rounds UP to whole micro-dollars (a positive sub-micro estimate is never free)
         paidEstimateMicros = estimateUsdToMicros(rawEstimate);
+        // PR-4b: an estimate of ZERO is unusable too (a paid call is never free of cost): refused like a throw / NaN / negative
+        if (paidEstimateMicros !== null && paidEstimateMicros <= 0) paidEstimateMicros = null;
       } catch {
         paidEstimateMicros = null;
       }
@@ -916,16 +938,38 @@ export async function executeTool(
         // PR-4a (A6): the same action (tenant, run, whole-input digest) already has a PENDING card → no second card, that one is
         // returned and the run pauses on it. An unusable estimate skips this (the gates below refuse it); a replay never asks.
         if (paidEstimateMicros !== null && !context.replayApproved) {
-          let existing: { id: string } | null;
+          let digest: string;
           try {
-            const digest = computeActionHash({ tenantId: context.tenantId, runId: context.runId, type: "SPEND", toolName, input: scopedInput, amountUsd });
-            existing = await prisma.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId, digest), select: { id: true } });
+            digest = computeActionHash({ tenantId: context.tenantId, runId: context.runId, type: "SPEND", toolName, input: scopedInput, amountUsd });
           } catch (err) {
-            // un-hashable input, or the lookup failed: never run it unbound; no card, no run
-            logger.error({ toolName, err }, "Paid call: the pending-card lookup failed — blocking");
+            // un-hashable input: never run it unbound; no card, no run
+            logger.error({ toolName, err }, "Paid call: the input cannot be hashed — blocking");
             return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" input cannot be bound to an approval` };
           }
+          let existing: { id: string } | null;
+          try {
+            existing = await prisma.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId, digest), select: { id: true } });
+          } catch (err) {
+            // PR-4b (B7): a database error is not an input problem: temporary refusal ("not run"), the same call can be made again
+            logger.error({ toolName, err: errorForLog(err) }, "Paid call: the pending-card lookup failed — not run");
+            return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": the approval could not be checked right now; the action was not run`, paidRefused: true };
+          }
           if (existing) return { output: null, status: "PENDING_APPROVAL", durationMs: Date.now() - start, approvalId: existing.id };
+        }
+        // PR-4b (B6): who pays comes from the tool's own meta; an unknown value refuses for good (it cannot change by waiting)
+        const payer = resolvePaidBy(meta);
+        if (payer === null) {
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" does not say who pays for it; the action was not run`, paidRefused: true, paidRefusedPermanent: true };
+        }
+        paidByValue = payer;
+        // PR-4b (B5): plan tier, sandbox subscription, provider key. Before any card AND before an approved call is replayed (a plan that
+        // dropped after the approval must not run it). Temporary refusal: no card, no grant spent. The four real tools only (paidExternalCall).
+        if (meta?.paidExternalCall) {
+          const rt = await checkPaidRuntimeGates(toolName, { tenantId: context.tenantId, companyId: context.companyId });
+          if (!rt.ok) {
+            logger.warn({ toolName, runId: context.runId, gate: rt.gate }, "Paid call refused by a run-time gate");
+            return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rt.error, paidRefused: true };
+          }
         }
         const gates = await checkPaidCallGates(paidSpendDeps(), {
           tenantId: context.tenantId,
@@ -936,6 +980,12 @@ export async function executeTool(
         if (!gates.ok) {
           logger.warn({ toolName, runId: context.runId, gate: gates.gate }, "Paid call refused by a run-time gate");
           return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true };
+        }
+        // PR-4b (D-2): a full or unknown per-minute limit opens no card (the exact check stays in the reservation transaction)
+        // (the four real tools only: they carry paidExternalCall; the exact check for every paid tool stays inside the reservation)
+        const minuteFull = meta?.paidExternalCall ? await paidMinutePreGate(paidSpendDeps(), { tenantId: context.tenantId, toolName, minuteLimit: resolvePaidMinuteLimit(PAID_CALLS_PER_MINUTE, toolName) }) : null;
+        if (minuteFull) {
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${minuteFull}`, paidRefused: true };
         }
       }
       // md.18 (13): the per-minute limit is checked BEFORE the human's approval is spent. A full limit, a race for the last slot
@@ -985,6 +1035,7 @@ export async function executeTool(
               expected: expectedGrant,
               ...(context.replayApprovalId !== undefined ? { grantApprovalId: context.replayApprovalId } : {}),
               minuteLimit: resolvePaidMinuteLimit(PAID_CALLS_PER_MINUTE, toolName),
+              paidBy: paidByValue,
             });
             if (reserved.ok) {
               grantConsumed = true;
@@ -1190,7 +1241,7 @@ export async function executeTool(
       toolCallId = row?.id;
     }
 
-    if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(toolCallId ? { toolCallId } : {}) };
+    if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(paidBase === "unknown" ? { outcomeUnknown: true as const } : {}), ...(toolCallId ? { toolCallId } : {}) };
     return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
@@ -1218,6 +1269,7 @@ export async function executeTool(
     }
 
     logger.error({ toolName, error }, "Tool execution failed");
-    return { output: null, status: "FAILED", durationMs, error, ...(failedCallId ? { toolCallId: failedCallId } : {}) };
+    const timedOutPaid = paidReservation !== null && err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+    return { output: null, status: "FAILED", durationMs, error, ...(timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   }
 }
