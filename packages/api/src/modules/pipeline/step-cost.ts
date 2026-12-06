@@ -8,12 +8,15 @@
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 
-export async function writeStepCostFloor(runStepId: string, tenantId: string, usd: number): Promise<void> {
+export async function writeStepCostFloor(runStepId: string, tenantId: string, usd: number, claim?: { startedAt: Date }): Promise<void> {
   if (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0) return;
   try {
     await prisma.runStep.updateMany({
       where: {
         id: runStepId,
+        // BRA-335 PR-2: a live write (a step still running) goes only while the row is still THIS worker's claim: RUNNING with the
+        // startedAt this call holds. A row another worker took over, parked or finished is never written by a late figure of this one.
+        ...(claim ? { status: "RUNNING" as const, startedAt: claim.startedAt } : {}),
         run: { pipeline: { company: { tenantId } } },
         OR: [{ costUsd: null }, { costUsd: { lt: usd } }],
       },
@@ -39,7 +42,7 @@ export const STEP_COST_DRAIN = { maxMs: 3000 };
  * STEP_COST_DRAIN) for the one in flight, so no write of this step starts after the step ended.
  * Crash window: between the provider's answer and the arrival of the write at most ONE paid turn can be missing from the row.
  */
-export function createStepCostTail(o: { runStepId: string; tenantId: string; floorUsd: () => number }): {
+export function createStepCostTail(o: { runStepId: string; tenantId: string; floorUsd: () => number; claimStartedAt?: Date | null }): {
   schedule: () => void;
   drain: () => Promise<void>;
   finish: () => Promise<void>;
@@ -51,7 +54,7 @@ export function createStepCostTail(o: { runStepId: string; tenantId: string; flo
     while (dirty) {
       dirty = false;
       try {
-        await writeStepCostFloor(o.runStepId, o.tenantId, o.floorUsd());
+        await writeStepCostFloor(o.runStepId, o.tenantId, o.floorUsd(), o.claimStartedAt ? { startedAt: o.claimStartedAt } : undefined);
       } catch {
         /* writeStepCostFloor never throws; a throwing floorUsd must not stop the step either */
       }

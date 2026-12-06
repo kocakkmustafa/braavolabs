@@ -522,7 +522,7 @@ export async function executeStep(
       });
 
   // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far
-  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd });
+  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt: runStep.startedAt });
 
   await publishRunEvent(runId, {
     type: "STEP_STARTED",

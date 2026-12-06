@@ -338,6 +338,25 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     });
   });
 
+  // ── (9) a row that is no longer this worker's claim ──
+  it("(9) the row was taken over meanwhile (startedAt changed): a later paid turn writes nothing to it", async () => {
+    const runId = await newRun();
+    let before = 0;
+    let after = 0;
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      p.govContext.onPaid?.(0.1);
+      before = await waitFor(() => costOnRow(runId), 0.1);
+      await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { startedAt: new Date(0) } });
+      p.govContext.onPaid?.(0.2);
+      await sleep(150);
+      after = await costOnRow(runId);
+      return okResult({ totalCostUsd: 0.3 });
+    });
+    await step(runId);
+    expect(before).toBeCloseTo(0.1, 6);
+    expect(after).toBeCloseTo(0.1, 6);
+  });
+
   // ── (7) another tenant ──
   it("(7) a floor write carrying ANOTHER tenant's id never touches the step", async () => {
     const { createStepCostTail } = await import("../../modules/pipeline/step-cost");

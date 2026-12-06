@@ -155,8 +155,8 @@ d("B8: a replayed paid amount is never lost when the resumed leg is cut without 
     const runId = await parkedAndApproved();
     const [parked] = await rowsOf(runId);
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
-      reportPaid(p, 0.05);
       await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { startedAt: new Date(0) } }); // another worker took the row over
+      reportPaid(p, 0.05); // BRA-335 PR-2: paid after the claim was lost: the live write is skipped (the row is no longer this worker's claim)
       throw new HandoffInterrupt(runId, "PAUSED", null, 0.1);
     });
     const cut = await step(runId);
