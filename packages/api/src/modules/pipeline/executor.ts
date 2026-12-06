@@ -35,7 +35,7 @@ import {
   type PausedApprovalView,
 } from "./approval-resume";
 import { runApprovedPausedCalls } from "./approved-calls";
-import { writeStepCostFloor } from "./step-cost";
+import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 
 /**
  * E3/T6 takeover plan (§2.5): a CLAIMED handoff for THIS run+stepIndex means the
@@ -495,8 +495,13 @@ export async function executeStep(
   // loop's own totals (no double counting). A figure that is not a finite number > 0 is ignored: a total never goes down.
   let liveUsd = 0;
   const onPaid = (deltaUsd: number) => {
-    if (typeof deltaUsd === "number" && Number.isFinite(deltaUsd) && deltaUsd > 0) liveUsd += deltaUsd;
+    if (typeof deltaUsd === "number" && Number.isFinite(deltaUsd) && deltaUsd > 0) {
+      liveUsd += deltaUsd;
+      // BRA-335 PR-2: record what this step has paid so far on its row now (raise-only; never awaited here: the turn does not wait)
+      costTail?.schedule();
+    }
   };
+  let costTail: ReturnType<typeof createStepCostTail> | undefined;
 
   // Create run step record (or continue the paused one: same row, same checkpoint)
   const runStep = resumed
@@ -515,6 +520,9 @@ export async function executeStep(
           startedAt: new Date(),
         },
       });
+
+  // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far
+  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd });
 
   await publishRunEvent(runId, {
     type: "STEP_STARTED",
@@ -659,6 +667,8 @@ export async function executeStep(
       },
     });
     const result = modeRun.result;
+    // BRA-335 PR-2: every exit first drains the live cost writes (bounded), so none starts after the step ended
+    await costTail?.finish();
 
     // Extract reasoning from agent response (MANDATORY)
     const reasoning = extractReasoning(result);
@@ -771,6 +781,7 @@ export async function executeStep(
       memoryKey: stepDef.writeMemoryKey,
     };
   } catch (err) {
+    await costTail?.finish(); // BRA-335 PR-2: drain first on every exit below (park, re-park, cut, failure); never throws
     // E3/T2 (§2.3a-2): turn-boundary interrupt is NOT a failure. The step
     // goes back to PENDING — no error, `transcript` deliberately untouched
     // (it carries the checkpoint the takeover resumes from; planResume only

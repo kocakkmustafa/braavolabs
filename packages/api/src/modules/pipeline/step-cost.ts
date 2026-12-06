@@ -20,6 +20,64 @@ export async function writeStepCostFloor(runStepId: string, tenantId: string, us
       data: { costUsd: usd },
     });
   } catch (err) {
-    logger.warn({ runStepId, err }, "step cost floor write failed (non-fatal)");
+    // BRA-335 PR-2: id and amount only; the error's text (it can carry query values) is never logged
+    logger.warn({ runStepId, usd, errName: err instanceof Error ? err.name : typeof err }, "step cost floor write failed (non-fatal)");
   }
+}
+
+/**
+ * BRA-335 PR-2: how long a step's exit waits for its pending cost write before it goes on (the step's result never changes; a database
+ * that does not answer must not hold a step forever). A mutable object only so a test can shorten it.
+ */
+export const STEP_COST_DRAIN = { maxMs: 3000 };
+
+/**
+ * BRA-335 PR-2: the live cost of ONE running step. `schedule()` is called after every paid turn; it never waits: the writes of a step run
+ * one at a time (a write in flight + at most one more pending, and the pending one reads the figure when it starts, so it carries every
+ * turn paid meanwhile). A write failure is swallowed by `writeStepCostFloor` (the next write carries the whole floor, it is cumulative).
+ * `finish()` is called on EVERY exit of the step before the exit's own last write: it stops new writes and waits (bounded by
+ * STEP_COST_DRAIN) for the one in flight, so no write of this step starts after the step ended.
+ * Crash window: between the provider's answer and the arrival of the write at most ONE paid turn can be missing from the row.
+ */
+export function createStepCostTail(o: { runStepId: string; tenantId: string; floorUsd: () => number }): {
+  schedule: () => void;
+  drain: () => Promise<void>;
+  finish: () => Promise<void>;
+} {
+  let pump: Promise<void> | null = null;
+  let dirty = false;
+  let closed = false;
+  const run = async () => {
+    while (dirty) {
+      dirty = false;
+      try {
+        await writeStepCostFloor(o.runStepId, o.tenantId, o.floorUsd());
+      } catch {
+        /* writeStepCostFloor never throws; a throwing floorUsd must not stop the step either */
+      }
+    }
+  };
+  const drain = async () => {
+    const p = pump;
+    if (!p) return;
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = await Promise.race([
+      p.then(() => false),
+      new Promise<boolean>((res) => { timer = setTimeout(() => res(true), STEP_COST_DRAIN.maxMs); timer.unref?.(); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (timedOut) logger.warn({ runStepId: o.runStepId, maxMs: STEP_COST_DRAIN.maxMs }, "step cost write did not finish in time at the step's exit (not waited for; the step's result is unchanged)");
+  };
+  return {
+    schedule: () => {
+      if (closed) return;
+      dirty = true;
+      if (!pump) pump = run().finally(() => { pump = null; });
+    },
+    drain,
+    finish: async () => {
+      closed = true;
+      await drain();
+    },
+  };
 }
