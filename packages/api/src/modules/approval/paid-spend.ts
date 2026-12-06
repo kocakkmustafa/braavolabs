@@ -437,9 +437,6 @@ export interface ReserveArgs {
 export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ ok: true; spendId: string } | { ok: false; gate: PaidGate | "record"; error: string }> {
   try {
     const result = await deps.tx(async (tx) => {
-      // FIRST statement: a lock wait is bounded (SET LOCAL semantics: set_config(..., is_local = true)). On expiry the statement fails, the
-      // transaction rolls back (nothing written, the grant stays) and the catch below answers "not run" (temporary). Never "ran", never permanent.
-      await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${PAID_LOCK_TIMEOUT_MS}ms`}, true)`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.runId}))`;
       // r2 N2: the run is re-read HERE, under the lock and with a row lock (FOR SHARE: a cancel or pause that is writing waits for
       // this transaction or is seen by it), so a cancel that landed after the gate read still stops the call. Exactly RUNNING or
