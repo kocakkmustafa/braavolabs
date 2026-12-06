@@ -2036,11 +2036,18 @@ test("(d) a foreign log line with e-mail, long numbers or ids never reaches the 
   assert.doesNotMatch(r.stderr + r.remote.stderr, /victim|Jane|SG\./);
   // runner filter, fed raw output that carries foreign lines next to good ones: only the allowlisted labels with valid values pass
   const good = rvRemoteRun({ log: tickLine({}) }).out;
-  const f = rvFilter(`${good}victim@example.com\nreverify_evil=1\nuser_email=victim@example.com\n123456789012345678\nreverify_last_note=Jane Doe\n`);
+  // foreign lines that do not look like a reverify label are dropped without a trace; the job stays green
+  const f = rvFilter(`${good}victim@example.com\nuser_email=victim@example.com\n123456789012345678\n`);
   assert.equal(f.status, 0, f.stderr);
   for (const s of secrets) assert.ok(!f.out.includes(s), `filter leaked: ${s}`);
-  assert.doesNotMatch(f.out, /evil|user_email|note/);
+  assert.doesNotMatch(f.out, /user_email/);
   for (const l of f.out.split("\n").filter(Boolean)) assert.match(l, /^reverify_[a-zA-Z_0-9]+=[0-9a-z+-]+$/, l);
+  // BRA-345 r2: an unexpected reverify_* name is not printed, is REJECTED under a fixed label and the job is red
+  const g = rvFilter(`${good}reverify_evil=1\nreverify_last_note=Jane Doe\n`);
+  assert.notEqual(g.status, 0);
+  for (const s of secrets) assert.ok(!g.out.includes(s), `filter leaked: ${s}`);
+  assert.doesNotMatch(g.out, /evil|note/);
+  for (const l of g.out.split("\n").filter(Boolean)) assert.match(l, /^reverify_[a-zA-Z_0-9]+=[0-9a-zA-Z+-]+$/, l);
 });
 
 test("(e) a label value outside the fixed set prints <name>=REJECTED, never the value, and the job ends red", () => {
@@ -2130,4 +2137,99 @@ test("reverify-readout does not change the summary or artifact rules: one summar
   assert.equal((workflow.match(/>> "\$GITHUB_STEP_SUMMARY"/g) || []).length, 1);
   assert.doesNotMatch(workflow, /upload-artifact/);
   assert.match(workflow, /exit "\$\{probe_rc:-0\}"/);
+});
+
+// ---- BRA-345 r2 (mini round): strengthening of the tests (V1) and stricter runner filter (V2) ----
+test("r2 V1a: last_mode needs the closing quote; unquoted or look-alike values never read as shadow", () => {
+  const unquoted = rvFull({ log: tickLine({}).replace('"mode":"shadow"', '"mode":shadow') });
+  assert.match(unquoted.out, /^reverify_last_mode=unknown$/m);
+  assert.match(unquoted.out, /^reverify_ticks_mode_shadow=0$/m);
+  for (const mode of ["shadow2", "shadowy"]) {
+    const r = rvFull({ log: tickLine({ mode }) });
+    assert.match(r.out, /^reverify_last_mode=unknown$/m, mode);
+    assert.doesNotMatch(r.out, /^reverify_last_mode=shadow$/m, mode);
+  }
+  // an escaped mode string inside another field's value (as pino writes it) is never read as the mode
+  const inner = tickLine({ mode: "write", prefixed: false }).replace('"errors":"0"', '"errors":"a\\",\\"mode\\":\\"shadow\\""');
+  const r = rvFull({ log: inner });
+  assert.match(r.out, /^reverify_last_mode=write$/m);
+  assert.match(r.out, /^reverify_ticks_mode_shadow=0$/m);
+});
+
+test("r2 V1b: with two initialized lines in the window the LAST one is read", () => {
+  const a = rvFull({ log: initLine(false, false, 700) + tickLine({}) + initLine(true, true, 100) });
+  assert.match(a.out, /^reverify_init_dry_run=true$/m);
+  assert.match(a.out, /^reverify_init_shadow=true$/m);
+  const b = rvFull({ log: initLine(true, true, 700) + tickLine({}) + initLine(false, false, 100) });
+  assert.match(b.out, /^reverify_init_dry_run=false$/m);
+  assert.match(b.out, /^reverify_init_shadow=false$/m);
+});
+
+test("r2 V1c: the shadow counter needs the closing quote too: a look-alike mode counts as other, never shadow", () => {
+  const r = rvFull({ log: tickLine({ mode: "shadow2" }) + tickLine({ mode: "shadowy" }) + tickLine({}).replace('"mode":"shadow"', '"mode":shadow') });
+  assert.match(r.out, /^reverify_ticks_26h=2-5$/m);
+  assert.match(r.out, /^reverify_ticks_mode_shadow=0$/m);
+  assert.match(r.out, /^reverify_ticks_mode_other=2-5$/m);
+});
+
+const rvGood = () => rvRemoteRun({ log: tickLine({}) }).out;
+const redOut = (f) => {
+  assert.notEqual(f.status, 0, f.out);
+  assert.match(f.out, /^reverify_readout_complete=no$/m);
+  assert.doesNotMatch(f.out, /complete=yes/);
+};
+
+test("r2 V2a: a label that arrives twice is REJECTED, the readout is not complete, the job is red", () => {
+  const good = rvGood();
+  for (const dup of ["reverify_last_mode=write", "reverify_last_mode=shadow", "reverify_ticks_26h=31+", "reverify_last_would_closed=1-4"]) {
+    const name = dup.split("=")[0];
+    const f = rvFilter(`${good}${dup}\n`);
+    redOut(f);
+    assert.match(f.out, new RegExp(`^${name}=REJECTED$`, "m"), dup);
+    assert.equal((f.out.match(new RegExp(`^${name}=`, "gm")) || []).length, 1, `${dup}: printed once`);
+  }
+  const mid = good.split("\n").flatMap((l) => (l.startsWith("reverify_last_mode=") ? [l, "reverify_last_mode=write"] : [l])).join("\n");
+  const f = rvFilter(mid);
+  redOut(f);
+  assert.match(f.out, /^reverify_last_mode=REJECTED$/m);
+  assert.doesNotMatch(f.out, /^reverify_last_mode=(shadow|write)$/m);
+});
+
+test("r2 V2b: a reverify_* name outside the allowlist prints reverify_unexpected_label=REJECTED (no name), not complete, red", () => {
+  const good = rvGood();
+  for (const bad of ["reverify_evil=1", "reverify_last_modex=shadow", "reverify_secret_email=victim@example.com", "reverify_last_would_closedx=0", "reverify_readout_complete=yes", "reverify_last_note=Jane Doe"]) {
+    const [bn, bv] = bad.split("=");
+    const f = rvFilter(`${good}${bad}\n`);
+    redOut(f);
+    assert.match(f.out, /^reverify_unexpected_label=REJECTED$/m, bad);
+    assert.ok(!f.out.includes(bn) && !f.out.includes(bv), `${bad}: neither name nor value printed`);
+    for (const l of f.out.split("\n").filter(Boolean)) assert.match(l, /^reverify_[a-zA-Z_0-9]+=[0-9a-zA-Z+-]+$/, l);
+  }
+  const ok = rvFilter(`${good}users_total=12345\nfoo=bar\n`);
+  assert.equal(ok.status, 0, ok.out);
+  assert.match(ok.out, /^reverify_readout_complete=yes$/m);
+  assert.doesNotMatch(ok.out, /users_total|foo/);
+});
+
+test("r2 V2c: reverify_remote_status twice is not complete and red, whatever the values", () => {
+  const good = rvGood();
+  for (const extra of ["reverify_remote_status=ok", "reverify_remote_status=truncated", "reverify_remote_status=ambiguous"]) {
+    redOut(rvFilter(`${good}${extra}\n`));
+    redOut(rvFilter(`${extra}\n${good}`));
+  }
+});
+
+test("r2 V2d: the stricter rules change nothing for realistic remote output (3 inputs)", () => {
+  const logs = [
+    initLine(true, true) + tickLine({ minutes: 300 }) + tickLine({ minutes: 20 }),
+    tickLine({ minutes: 50, mode: "write", prefixed: false, fields: { closed: "5-19", updated: "1-4", recovered: "1-4" } }),
+    "nothing relevant\n",
+  ];
+  for (const log of logs) {
+    const remote = rvRemoteRun({ log }).out;
+    const names = remote.split("\n").filter((l) => l && !l.startsWith("reverify_remote_status="));
+    const f = rvFilter(remote);
+    assert.equal(f.status, 0, f.out);
+    assert.deepEqual(f.out.split("\n").filter(Boolean), [...names, "reverify_readout_complete=yes"]);
+  }
 });
