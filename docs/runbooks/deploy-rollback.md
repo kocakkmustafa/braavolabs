@@ -244,6 +244,8 @@ columns/tables, so rolling back the application leaves harmless extra schema.
 
 To go back to the state before a bad migration, restore the release's oldest
 pre-migration dump: `backup-restore.md` section 4, step 1 ("pre-migration dump").
+A later release's deploy can delete that dump, so if a bad migration is suspected,
+copy it out of the retention folder at once.
 
 Down SQL is for staging/local rehearsal, or a founder-approved planned
 production change with a fresh database backup. Dropping a column destroys data

@@ -29,8 +29,12 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
   deploy`; if it cannot be taken or verified the deploy stops with exit 73 and
   nothing is migrated. Every fresh run takes a NEW dump (an earlier dump is never
   reused, whatever its age); the newest three are kept, plus the OLDEST verified
-  dump of the same release, which is never deleted (at most four files remain); a
-  free-space check (at least 1 GiB and 3x the newest dump) runs first. The one
+  dump of the release being deployed right now (normally at most four files remain;
+  if the server clock has gone backwards it can be five, which only costs disk space,
+  no data is lost). That protection holds only for the release being deployed: a
+  later release's deploy can delete that dump (at the latest after three fresh
+  deploys; if the release has several dumps, already on the next release's first
+  deploy). See section 4, step 1, if a migration is suspected. A free-space check (at least 1 GiB and 3x the newest dump) runs first. The one
   exception is the resume path (the release is already cut over): it takes no dump.
   The log prints only whole MiB, a sha256 and `first_of_release=yes|no`. Not yet tried against the live
   server: see the read-only checks listed in the PR before the first live deploy.
@@ -101,11 +105,27 @@ default privileges expect.
    migration that corrupted data:
    1. *Where and who:* `/opt/braavolabs/predeploy-backups` on the server's own file
       system (mode 0700, owner root). It is NOT in the Docker volume, so pipe it in
-      from the server: `gunzip -c <file> | docker exec -i aicos-postgres psql ...`
-      (as in step 3, run against the new database).
+      from the server. Run this ONLY AFTER the empty target database has been created
+      (step 2), with the same flags as step 3 (single transaction, stop at the first
+      error), against the NEW database; here the new database is called
+      `aicos_restore` (use the name you created in step 2):
+
+          gunzip -c <file> | docker exec -i aicos-postgres psql -X -v ON_ERROR_STOP=1 -1 -U aicos -d aicos_restore
+
+      A full live database must NEVER be piped into: "Dolu bir canlı veritabanına
+      ASLA borulanmaz; tek işlem ve ilk hatada dur bayrakları düşürülmez." (`-1` and
+      `ON_ERROR_STOP=1` are never dropped, and the target is never `aicos_prod` on
+      the live container.) Do not copy step 3's command with its `aicos_prod` target
+      for this option.
    2. *Which file:* the name is `predeploy-<release sha>-<UTC stamp>.sql.gz`. To return
       to the state before the migration, take the OLDEST dump of the release that was
-      migrated (the script never deletes it). Newer dumps of the same release may
+      migrated. The script protects it only while that release is the one being
+      deployed; later releases can remove it. Example: release X was deployed three
+      times (X1, X2, X3); then release Y is deployed once (Y1). Kept: Y1, X3, X2;
+      X1 is deleted. So if a bad migration is suspected, copy that dump AT ONCE,
+      without waiting, to a place on the server OUTSIDE the retention folder (done
+      by whoever performs the manual steps of this runbook; this adds no new
+      authority) and compare it with the deploy log's `sha256=`. Newer dumps of the same release may
       contain a half-applied migration, but they carry newer writes. Compare the
       deploy log's `sha256=` with `sha256sum <file>` and run `gzip -t <file>`.
    3. *Format:* same as the nightly dump (`--no-owner --no-acl`, plain SQL), so steps

@@ -827,7 +827,8 @@ run_candidate_migration() {
 # Fresh path: a NEW dump is ALWAYS taken (never reused, whatever the age of an
 # earlier one) after a free-space check. Retention keeps the newest three plus
 # the OLDEST verified dump of this release, the true "pre-migration" one (later
-# dumps of the same release may contain a half-applied migration).
+# dumps of the same release may contain a half-applied migration) A later
+# release's deploy can delete it (protection covers only the release being deployed).
 
 # Prints "<stamp> <name>" for each exact-pattern plain file ($1 = commit filter,
 # $2 = max age in minutes; both optional). Needs $dir.
@@ -870,7 +871,8 @@ find_verified_backup() {
 
 # Keep the newest three exact-pattern backups, plus ($1 = the dump taken in this
 # run) and the OLDEST verified dump of this release (a corrupt oldest one is not
-# protected; the next verified one is). At most four files remain. Drops
+# protected; the next verified one is). Normally at most four files remain; if the
+# server clock went backwards, five (disk space only, no data loss). Drops
 # exact-pattern .part leftovers older than a day. Never blocks.
 backup_retention() {
   local protect="${1:-}" oldest='' list line path kept=0 file base

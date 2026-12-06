@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, lstatSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -1283,6 +1283,33 @@ test("S5: retention and .part cleanup only touch exact-pattern plain files", () 
   assert.equal(kept.length, 3);
   assert.ok(!names.includes(valid[0]) && !names.includes(valid[1]));
   assert.ok(names.includes(valid[3]) && names.includes(valid[2]));
+}));
+
+test("S5b: an exact-pattern NAMED symbolic link is never a retention candidate (it and its target stay)", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const target = join(h.state, "symlink-target.bin");
+  writeFileSync(target, "target");
+  const link = backupName(HEX_A, "20200101T000000Z");
+  symlinkSync(target, join(dir, link));
+  const valid = ["20260101T000001Z", "20260101T000002Z", "20260101T000003Z", "20260101T000004Z"].map((st) => backupName(HEX_A, st));
+  valid.forEach((name, i) => { writeFileSync(join(dir, name), "old"); setAge(join(dir, name), 400 - i); });
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(readdirSync(dir).includes(link), "the named symbolic link must stay");
+  assert.ok(lstatSync(join(dir, link)).isSymbolicLink());
+  assert.ok(existsSync(target), "its target must stay");
+  assert.ok(!readdirSync(dir).includes(valid[0]), "plain files beyond the newest three are still removed");
+}));
+
+test("S5c: the dump taken in this run survives three future-stamped dumps of another release (clock skew)", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const mine = releaseDumps(dir, ["20250101T000001Z"]);
+  const future = otherDumps(dir, ["20990101T000001Z", "20990101T000002Z", "20990101T000003Z"]);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const fresh = newDumps(dir, [...mine, ...future]);
+  assert.equal(fresh.length, 1, "this run's dump must not be deleted");
+  assert.deepEqual(readdirSync(dir).sort(), [mine[0], ...future, fresh[0]].sort());
 }));
 
 test("S8 (M5): a dump that is large enough but exits 1 is rejected with 73 reason=dump", () => withHarness((h) => {
