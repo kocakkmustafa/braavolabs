@@ -116,8 +116,16 @@ export function buildSpendBudget(
  */
 export async function loadSpendBudget(
   db: SpendReader & { runStep: { findMany(args: any): PromiseLike<Array<{ costUsd: unknown }>> } }, // eslint-disable-line @typescript-eslint/no-explicit-any
-  a: { tenantId: string; runId: string; run: { budgetUsd: unknown; jobBudget: unknown; costUsd: unknown }; priorCostUsd: number },
+  a: {
+    tenantId: string;
+    runId: string;
+    run: { budgetUsd: unknown; jobBudget: unknown; costUsd: unknown };
+    priorCostUsd: number;
+    /** r4 P2: the paused leg's stored cost was negative / not a number (`priorCostUnreadable`, taken BEFORE `safeCost` turns it into 0) */
+    priorCostUnreadable?: boolean;
+  },
 ): Promise<{ limitMicros: number | null; seedMicros: number }> {
+  if (a.priorCostUnreadable) return { limitMicros: null, seedMicros: 0 };
   try {
     const steps = await db.runStep.findMany({
       where: { runId: a.runId, status: "COMPLETED", run: { pipeline: { company: { tenantId: a.tenantId } } } },
@@ -125,7 +133,9 @@ export async function loadSpendBudget(
     });
     let completed = 0;
     for (const s of steps) {
-      const v = s.costUsd === null || s.costUsd === undefined ? 0 : decimalToNumber(s.costUsd);
+      // r4 P2: a COMPLETED step always carries a cost (executor.ts writes `priorCostUsd + totalCostUsd` on completion), so NULL is
+      // not a legitimate state here: unreadable → limit unknown (RET), never 0
+      const v = s.costUsd === null || s.costUsd === undefined ? NaN : decimalToNumber(s.costUsd);
       if (!Number.isFinite(v) || v < 0) return { limitMicros: null, seedMicros: 0 };
       completed += v;
     }
@@ -135,11 +145,27 @@ export async function loadSpendBudget(
   }
 }
 
+/**
+ * r4 P2: a paused leg's stored cost is legitimately NULL (the park writes a cost only when it is > 0 = 0 so far); a negative,
+ * non-finite or non-numeric value is unreadable. `safeCost` (shared with the other users) turns both into 0; the paid-call budget
+ * must not, so the executor asks this BEFORE `safeCost` and hands the answer to `loadSpendBudget`.
+ */
+export function priorCostUnreadable(raw: unknown): boolean {
+  if (raw === null || raw === undefined) return false;
+  const n = decimalToNumber(raw);
+  return !Number.isFinite(n) || n < 0;
+}
+
 export type ChargeResult = { ok: true } | { ok: false; reason: "over_budget" | "invalid_amount" };
 
 /** The loop's view of the money (AgentGovContext.spend). */
 export interface PaidSpend {
-  /** limit − (earlier steps' seed + this loop's LLM cost + this loop's own paid charges), in USD; 0 when no limit is known. */
+  /**
+   * limit − (earlier steps' seed + this loop's LLM cost + this loop's own paid charges), in USD; 0 when no limit is known.
+   * r4 P3: before the first record read (`noteRecorded`) this is OPTIMISTIC: paid spend of other loops / earlier attempts is not in
+   * it yet. NO decision uses it (the gate and the lock re-check rest on the record read under the run lock; production has no
+   * caller). Do not give it to a model or use it for a decision without a record read first.
+   */
   remainingUsd(): number;
   /** Check AND add in one synchronous block: five parallel calls of one turn can never add up past the remainder. */
   charge(usd: number): ChargeResult;

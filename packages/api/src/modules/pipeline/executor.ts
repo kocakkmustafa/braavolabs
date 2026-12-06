@@ -20,7 +20,7 @@ import type { ToolDefinition } from "../agent/registry";
 import { requireStepApproval } from "./step-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
-import { loadSpendBudget } from "../approval/paid-spend";
+import { loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
 import {
   buildApprovalPauseMarker,
   buildApprovalResumeGuidance,
@@ -141,6 +141,8 @@ type PausedStepClaim =
       approvalViews: PausedApprovalView[];
       approvalIds: string[];
       priorCostUsd: number;
+      /** BRA-227 PR-3 r4 P2: the stored paused-leg cost was negative / not a number (`safeCost` made it 0; the paid-call budget treats it as unknown) */
+      priorCostUnreadable: boolean;
       /** the `startedAt` this claim wrote: the CAS key of the re-park write (teyit r4 B-5), so only the CURRENT claimant parks the row again */
       claimedAt: Date;
       /**
@@ -295,6 +297,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     approvalViews,
     approvalIds: marker.approvalIds,
     priorCostUsd: safeCost(row.costUsd),
+    priorCostUnreadable: priorCostUnreadable(row.costUsd),
     claimedAt,
     takenOver: takenOver !== null,
   };
@@ -592,6 +595,7 @@ export async function executeStep(
           runId: run.id,
           run: { budgetUsd: run.budgetUsd, jobBudget: (run as { jobBudget?: unknown }).jobBudget, costUsd: (run as { costUsd?: unknown }).costUsd },
           priorCostUsd,
+          priorCostUnreadable: resumed?.priorCostUnreadable ?? false,
         })
       : undefined;
     const modeRun = await runStepWithModelMode({
