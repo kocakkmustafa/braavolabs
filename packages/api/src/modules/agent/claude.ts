@@ -38,6 +38,7 @@ import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
+import { createPaidSpend, type PaidSpend } from "../approval/paid-spend";
 
 /**
  * Governance context threaded from pipeline executor → agent loop → tool execution.
@@ -80,6 +81,15 @@ export interface AgentGovContext {
    * Ignored for hierarchical loops (they have their own gate handling).
    */
   stopOnApproval?: boolean;
+  /**
+   * BRA-227 PR-3: set by the sequential executor ONLY while EXACT_ACTION_APPROVAL is ON. The money the loop may spend on PAID
+   * tool calls: `limitMicros` = min(run budget, job budget) in micro-dollars (null = undefined/unreadable: every paid call is
+   * refused), `seedMicros` = earlier steps' cost + this step's paused leg. The loop turns it into `spend`. Absent = flag off:
+   * the loop does not build anything and the tool path is exactly the historical one.
+   */
+  spendBudget?: { limitMicros: number | null; seedMicros: number };
+  /** Built by the loop from `spendBudget`; carried into executeTool. Never set by callers. */
+  spend?: PaidSpend;
 }
 
 const isLocalMode = env.LLM_PROVIDER === "local";
@@ -1100,6 +1110,27 @@ async function runProviderAgentLoopInner(
   const turns: AgentTurnResult[] = [];
   let totalCost = 0;
 
+  // BRA-227 PR-3 (EXACT_ACTION_APPROVAL on only: the executor sets spendBudget only then): the loop's share of the budget for PAID
+  // tool calls. A charge lands in the BRA-210 ledger and in the running total at once (before the handler runs), so a handler that
+  // throws or a loop that dies later in the turn still carries it (withCostSoFar), and the step cost, run total, later steps' seed
+  // and the budget stop all see it through the same path as LLM cost.
+  let paidMicros = 0;
+  const toolGov: AgentGovContext | undefined = govContext?.spendBudget
+    ? {
+        ...govContext,
+        spend: createPaidSpend({
+          limitMicros: govContext.spendBudget.limitMicros,
+          seedMicros: govContext.spendBudget.seedMicros,
+          loopLlmMicros: () => Math.max(0, Math.round(ledger.usd * 1_000_000) - paidMicros),
+          onCharge: (micros) => {
+            paidMicros += micros;
+            ledger.usd += micros / 1_000_000;
+            totalCost += micros / 1_000_000;
+          },
+        }),
+      }
+    : govContext;
+
   // E3/T2: base-prompt fingerprint — travels in every checkpoint (§2.1).
   const systemPromptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 16);
   const buildCheckpoint = (): TranscriptCheckpoint =>
@@ -1245,7 +1276,7 @@ async function runProviderAgentLoopInner(
     }
     const toolCallResults = await executeToolCalls(
       requestedCalls,
-      govContext,
+      toolGov,
       extraTools,
       { allowedNames: new Set(effectiveToolNames), tenantId: toolTenant },
     );

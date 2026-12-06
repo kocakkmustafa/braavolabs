@@ -662,6 +662,7 @@
       "ended": "Terminé le",
       "viaSource": "· via {source}",
       "planUnavailable": "Votre offre ne peut pas être affichée pour le moment.",
+      "portalUnavailable": "Le portail de facturation est indisponible pour le moment. Veuillez réessayer plus tard.",
       "manageBilling": "Gérer la Facturation",
       "meterRuns": "Exécutions Ce Mois",
       "meterToolCalls": "Appels d'Outils",

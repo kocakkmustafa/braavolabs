@@ -229,8 +229,8 @@ test("a duplicated name in the container environment is never guessed: match lin
   assertShape(runEntries(["SENTRY_DSN=a", "SENTRY_DSN=b"]));
 });
 
-// BRA-310: which of six fixed names are written in the host .env file: var|yok only, never a value.
-const HOST_NAMES = ["APPLE_BUNDLE_ID", "APPLE_ASN_ACCEPTED_ENVIRONMENTS", "IAP_DELIVERY_RELIABILITY_ENABLED", "IAP_REVERIFY_ENABLED", "IAP_REVERIFY_DRY_RUN", "EXACT_ACTION_APPROVAL"];
+// BRA-310: which of seven fixed names are written in the host .env file: var|yok only, never a value.
+const HOST_NAMES = ["APPLE_BUNDLE_ID", "APPLE_ASN_ACCEPTED_ENVIRONMENTS", "IAP_DELIVERY_RELIABILITY_ENABLED", "IAP_REVERIFY_ENABLED", "IAP_REVERIFY_DRY_RUN", "IAP_REVERIFY_SHADOW", "EXACT_ACTION_APPROVAL"];
 function hostEnvBlock() {
   const m = workflow.match(/( {10}host_env=\/opt\/braavolabs\/app\/\.env\n[\s\S]*?\n {10}fi\n)/);
   assert.ok(m, "host .env block present in env-inventory mode");
@@ -256,7 +256,7 @@ const hostShape = (out) => {
   lines.forEach((l, i) => assert.equal(l.replace(/=(var|yok)$/, "=X"), `host_env:${HOST_NAMES[i]}=X`, `unsafe line: ${l}`));
 };
 
-test("host .env presence check: the six fixed names, var|yok only", () => {
+test("host .env presence check: the seven fixed names, var|yok only", () => {
   assert.deepEqual(hostEnvBlock().match(/split\("([^"]+)"/)[1].split(" "), HOST_NAMES, "the list is fixed in the script");
   const out = runHost([
     "APPLE_BUNDLE_ID=com.attacker.secretish.app", "export IAP_REVERIFY_ENABLED=true", "  EXACT_ACTION_APPROVAL=\"yes\"\r",
@@ -271,6 +271,37 @@ test("host .env presence check: the six fixed names, var|yok only", () => {
   assert.match(out, /^host_env:IAP_REVERIFY_DRY_RUN=yok$/m); // commented out
   assert.match(out, /^host_env:IAP_DELIVERY_RELIABILITY_ENABLED=yok$/m); // a name with no "=" is not a setting
   for (const bad of ["attacker", "secretish", "do-not-leak", "true", "yes", "JWT_SECRET"]) assert.ok(!out.includes(bad), `leaked: ${bad}`);
+});
+
+// BRA-297b (shadow precondition): IAP_REVERIFY_SHADOW is the seventh host name and sits in the container allowlist.
+test("host .env presence check: IAP_REVERIFY_SHADOW is var only for the exact written name, never a value", () => {
+  const states = (out) => Object.fromEntries(out.split("\n").filter(Boolean).map((l) => l.replace(/^host_env:/, "").split("=")));
+  assert.ok(HOST_NAMES.includes("IAP_REVERIFY_SHADOW"));
+  assert.equal(states(runHost("IAP_REVERIFY_SHADOW=true\n")).IAP_REVERIFY_SHADOW, "var");
+  assert.equal(states(runHost("export IAP_REVERIFY_SHADOW =false\n")).IAP_REVERIFY_SHADOW, "var");
+  for (const look of ["IAP_REVERIFY_SHADOW_2=x", "XIAP_REVERIFY_SHADOW=x", "iap_reverify_shadow=x", "# IAP_REVERIFY_SHADOW=true", "IAP_REVERIFY_SHADOW", "IAP_REVERIFY_SHADOW_=x"]) {
+    assert.equal(states(runHost(look + "\nJWT_SECRET=do-not-leak\n")).IAP_REVERIFY_SHADOW, "yok", look);
+  }
+  const out = runHost("IAP_REVERIFY_SHADOW=sh4d0w-value-must-not-leak\n");
+  hostShape(out);
+  assert.ok(!out.includes("sh4d0w") && !out.includes("must-not-leak"), "value leaked");
+  assert.equal(runHost("IAP_REVERIFY_SHADOW=a\n"), runHost("IAP_REVERIFY_SHADOW=" + "b".repeat(300) + "\n")); // no length, no character
+});
+
+test("env-inventory: IAP_REVERIFY_SHADOW is allowlisted and prints only the fixed word set, look-alike names never match, no value leaks", () => {
+  assert.ok(allowlist().includes("IAP_REVERIFY_SHADOW"));
+  const word = (v) => run(`IAP_REVERIFY_SHADOW=${v}\n`).split("\n").find((l) => l.startsWith("IAP_REVERIFY_SHADOW="));
+  assert.equal(word("true"), "IAP_REVERIFY_SHADOW=true");
+  assert.equal(word("false"), "IAP_REVERIFY_SHADOW=false");
+  assert.equal(word("yes-secretish"), "IAP_REVERIFY_SHADOW=other");
+  assert.equal(word(""), "IAP_REVERIFY_SHADOW=other");
+  assert.equal(run("OFFLINE_MODE=true\n").split("\n").find((l) => l.startsWith("IAP_REVERIFY_SHADOW=")), "IAP_REVERIFY_SHADOW=unset");
+  const odd = run(["IAP_REVERIFY_SHADOW_2=true", "XIAP_REVERIFY_SHADOW=true", "iap_reverify_shadow=true", "IAP_REVERIFY_SHADOW =true", "IAP_REVERIFY_SHADOW"].join("\n") + "\n");
+  assertShape(odd);
+  assert.match(odd, /^IAP_REVERIFY_SHADOW=unset$/m);
+  const leak = run("IAP_REVERIFY_SHADOW=secretish-value\n");
+  assertShape(leak);
+  assert.ok(!leak.includes("secretish"), "value leaked");
 });
 
 // BRA-310 review (teyit2-407): forms that compose accepts must not read as a false "yok".
@@ -300,14 +331,14 @@ test("host .env presence check: documented limit, a NAME= line inside a multi-li
   assert.match(workflow, /INSIDE a multi-line quoted value/);
 });
 
-test("host .env presence check: a directory, a missing target or a file that cannot be read says unreadable, never six yok", () => {
+test("host .env presence check: a directory, a missing target or a file that cannot be read says unreadable, never seven yok", () => {
   assert.equal(runHost(null, (file) => mkdirSync(file)), "host_env: unreadable\n");
   assert.equal(runHost(null), "host_env: unreadable\n");
   assert.equal(runHost(null, (file, dir) => { mkdirSync(join(dir, "t")); symlinkSync(join(dir, "t"), file); }), "host_env: unreadable\n");
   if (process.getuid && process.getuid() !== 0) {
     assert.equal(runHost(null, (file) => { writeFileSync(file, "APPLE_BUNDLE_ID=x\n"); chmodSync(file, 0o000); }), "host_env: unreadable\n");
   }
-  // a normal file with only unrelated lines is six real "yok", not unreadable
+  // a normal file with only unrelated lines is seven real "yok", not unreadable
   hostShape(runHost("JWT_SECRET=x\n"));
   assert.doesNotMatch(runHost("JWT_SECRET=x\n"), /unreadable/);
 });
@@ -1796,4 +1827,17 @@ test("deploy and ops-readonly-probe workflows pin every action to a 40-hex commi
       assert.match(ref, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # \S+$/, `${name}.yml unpinned action: ${ref}`);
     }
   }
+});
+
+test("dependabot.yml: weekly single-group github-actions updates only, no automerge/labels/assignees (BRA-325)", () => {
+  const text = readFileSync(join(ROOT, ".github/dependabot.yml"), "utf8");
+  const ecosystems = [...text.matchAll(/package-ecosystem:\s*"?([\w-]+)"?/g)].map((m) => m[1]);
+  assert.deepEqual(ecosystems, ["github-actions"]);
+  assert.match(text, /^version:\s*2\b/m);
+  assert.match(text, /^\s+directory:\s*"\/"/m);
+  assert.match(text, /interval:\s*"weekly"/);
+  assert.match(text, /day:\s*"monday"/);
+  assert.match(text, /open-pull-requests-limit:\s*1\b/);
+  assert.match(text, /^\s+groups:\s*\n\s+[\w-]+:\s*\n\s+patterns:\s*\n\s+- "\*"/m);
+  assert.doesNotMatch(text, /^\s*(labels|assignees|reviewers|automerge)\b/m);
 });
