@@ -34,6 +34,31 @@ const compose = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), "../../../../../../../ENV/compose.prod.yaml"),
   "utf8",
 );
+// Loads the REAL config/env.ts (bypassing the mock above) with exactly the given IAP_REVERIFY_* values in process.env.
+const readRealEnv = async (vars: Record<string, string | undefined>) => {
+  const saved: Record<string, string | undefined> = {};
+  // placeholders only so the parser accepts the required fields (no real value is read or written)
+  const required = {
+    DATABASE_URL: "postgresql://test-placeholder",
+    JWT_SECRET: "test-placeholder-test-placeholder-0000",
+    ENCRYPTION_KEY: "test-placeholder-test-placeholder-0000",
+  };
+  for (const [k, v] of Object.entries({ ...required, ...vars })) {
+    saved[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    vi.resetModules();
+    const mod = await vi.importActual<typeof import("../../../../config/env")>("../../../../config/env");
+    return mod.env;
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+};
 const composeDefault = (name: string): string | undefined =>
   new RegExp(`^\\s+${name}: \\$\\{${name}:-([^}]*)\\}\\s*$`, "m").exec(compose)?.[1];
 
@@ -50,12 +75,44 @@ describe("BRA-297b — production compose defaults of the re-verification sweepe
   });
 
   it("these three values run the sweeper in mode 'shadow' with writing closed", async () => {
-    // same parsing as config/env.ts: ENABLED and SHADOW are true only for "true"; DRY_RUN is closed unless exactly "false"
-    const enabled = composeDefault("IAP_REVERIFY_ENABLED") === "true";
-    const shadow = composeDefault("IAP_REVERIFY_SHADOW") === "true";
-    const dryRun = composeDefault("IAP_REVERIFY_DRY_RUN") !== "false";
-    const r = await sweepIapReverify({ enabled, dryRun, shadow, configured: false });
+    // the flags are read by the REAL config/env.ts parser (no copied parsing), fed with the compose defaults
+    const real = await readRealEnv({
+      IAP_REVERIFY_ENABLED: composeDefault("IAP_REVERIFY_ENABLED"),
+      IAP_REVERIFY_SHADOW: composeDefault("IAP_REVERIFY_SHADOW"),
+      IAP_REVERIFY_DRY_RUN: composeDefault("IAP_REVERIFY_DRY_RUN"),
+    });
+    const r = await sweepIapReverify({
+      enabled: real.IAP_REVERIFY_ENABLED,
+      dryRun: real.IAP_REVERIFY_DRY_RUN,
+      shadow: real.IAP_REVERIFY_SHADOW,
+      configured: false,
+    });
     expect(r.mode).toBe("shadow");
     expect(r.dryRun).toBe(true);
+  });
+});
+
+// The single write lock is IAP_REVERIFY_DRY_RUN. Rule: ONLY the exact string "false" opens write mode; every other value
+// (unset, empty, any case/space variant, 0/1/yes/no, typos) stays a dry run. Fed to the real config/env.ts parser.
+describe("BRA-297b — IAP_REVERIFY_DRY_RUN parsing (real config/env.ts reader, table)", () => {
+  const cases: Array<[string, string | undefined, boolean]> = [
+    ["undefined", undefined, true],
+    ["empty string", "", true],
+    ["true", "true", true],
+    ["TRUE", "TRUE", true],
+    [" true ", " true ", true],
+    ["1", "1", true],
+    ["0", "0", true],
+    ["yes", "yes", true],
+    ["no", "no", true],
+    ["False", "False", true],
+    ["FALSE", "FALSE", true],
+    ["false + trailing space", "false ", true],
+    ["leading space + false", " false", true],
+    ["exact false", "false", false],
+  ];
+  it.each(cases)("DRY_RUN=%s → dry run %s", async (_label, raw, expectedDryRun) => {
+    const real = await readRealEnv({ IAP_REVERIFY_DRY_RUN: raw });
+    expect(real.IAP_REVERIFY_DRY_RUN).toBe(expectedDryRun);
   });
 });
