@@ -178,8 +178,9 @@ services:
       # readback are accepted; the host .env can then enable it explicitly.
       IAP_DELIVERY_RELIABILITY_ENABLED: ${IAP_DELIVERY_RELIABILITY_ENABLED:-false}
       IAP_DELIVERY_MAX_ATTEMPTS: ${IAP_DELIVERY_MAX_ATTEMPTS:-5}
-      # BRA-297a Apple re-verification sweeper: off by default, and while on it stays
-      # in dry-run (counts only) until DRY_RUN is explicitly set to false.
+      # BRA-297a Apple re-verification sweeper: on by default in SHADOW mode (reads Apple,
+      # decides, logs bucketed counts; writes no right and no row) and it stays there until
+      # DRY_RUN is explicitly set to false (write mode needs its own approval).
       IAP_REVERIFY_ENABLED: ${IAP_REVERIFY_ENABLED:-true}
       IAP_REVERIFY_DRY_RUN: ${IAP_REVERIFY_DRY_RUN:-true}
       IAP_REVERIFY_SHADOW: ${IAP_REVERIFY_SHADOW:-true}
