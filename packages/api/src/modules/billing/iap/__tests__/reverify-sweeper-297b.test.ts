@@ -335,6 +335,18 @@ describe("BRA-297b K1/K2 — recovery group d_recovery", () => {
     expect(r.held).toBe(0);
   });
 
+  it("V2: production row + answer WITHOUT an environment, or from sandbox → recovery_held, nothing written (never 'recover')", async () => {
+    for (const answerEnv of [undefined, "sandbox"]) {
+      vi.clearAllMocks();
+      only(REC, [closedRow({ storeEnvironment: "production" })]);
+      verifyMock.mockResolvedValueOnce(renewed({ storeEnvironment: answerEnv }));
+      const r = await run();
+      expect(r.recoveryHeld, String(answerEnv)).toBe(1);
+      expect(r.recovered, String(answerEnv)).toBe(0);
+      nothingWritten();
+    }
+  });
+
   it("A2: a recovery decision 'hold' lands in recovery_held, never in held or unchanged (environment-mismatched 'expired' answer)", async () => {
     only(REC, [closedRow({ storeEnvironment: "production" })]);
     verifyMock.mockResolvedValueOnce(apple({ status: "expired", expiresAt: new Date(NOW - 3 * DAY), storeEnvironment: "sandbox" }));
@@ -498,6 +510,28 @@ describe("BRA-297b K3 — reverify event id", () => {
       expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
       expect(prismaMock.mobileSubscription.updateMany).not.toHaveBeenCalled();
       expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
+    });
+
+    it("V4: a fresher latest event with the SAME id or the SAME state is no race: 'existing', the row is still mirrored", async () => {
+      const future = new Date(Date.now() + 60_000);
+      // (i) same state, fresher stamp
+      prismaMock.entitlementEvent.findFirst
+        .mockResolvedValueOnce({ id: "evt-off" })
+        .mockResolvedValueOnce({ ...offState, id: "evt-same-state", sourceEventId: "verify:xyz", sourceTimestamp: future });
+      const a = await go();
+      expect(a.updated).toBe(1);
+      expect(a.skippedChanged).toBe(0);
+      expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
+      expect(prismaMock.mobileSubscription.updateMany).toHaveBeenCalledTimes(1);
+      // (ii) the plain event itself is the latest one, fresher stamp
+      vi.clearAllMocks();
+      prismaMock.entitlementEvent.findFirst
+        .mockResolvedValueOnce({ id: "evt-off" })
+        .mockResolvedValueOnce({ ...onState, id: "evt-off", sourceTimestamp: future });
+      const b = await go();
+      expect(b.updated).toBe(1);
+      expect(b.skippedChanged).toBe(0);
+      expect(prismaMock.mobileSubscription.updateMany).toHaveBeenCalledTimes(1);
     });
 
     it("A3: a normal write (plain id new, or re-delivery) still mirrors the row", async () => {

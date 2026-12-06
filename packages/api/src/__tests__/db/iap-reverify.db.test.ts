@@ -604,11 +604,13 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     expect(row.autoRenew).toBe(true); // row and ledger agree: both still "on"
   });
 
+  // NOTE: this case exercises the fresh tenant-scoped read BEFORE the compare-and-set, not the CAS's own autoRenew term
+  // (that one is pinned in reverify-sweeper-297b.test.ts, "R5": the mocked updateMany sees where.autoRenew).
   it("A4/R5: a row whose autoRenew flipped while Apple was being read is not overwritten (skippedChanged)", async () => {
     await reset();
     const s = await seedSub("r5", { endsInMs: H });
     answers.set(s.otx, async () => {
-      await db.mobileSubscription.update({ where: { id: s.rowId }, data: { autoRenew: false } }); // the user's own flip
+      await db.mobileSubscription.updateMany({ where: { id: s.rowId, tenantId: s.tenantId }, data: { autoRenew: false } }); // the user's own flip
       return { status: "active", expiresAt: s.expiresAt, autoRenew: true, storeEnvironment: "production" };
     });
     const before = (await eventTypes(s.tenantId)).length;

@@ -27,8 +27,10 @@
  * Count/shadow only count (own buckets: candidates, recovered, recovery_held). A "sandbox" row is never selected; an unknown
  * environment (NULL) counts as real. Environment rule (A1): whatever the row's own environment, an answer whose signed
  * environment is not "production" (other, test, sandbox, unrecognised, missing) never reopens a closed row.
- * Races (R4, R5, A3): an event another writer put into the ledger WHILE Apple was read (not older than ours) is never stacked
- * under: no event AND no row write, the row is left as "changed" and the next tick reads Apple again. The row mirror's
+ * Races (R4, R5, A3): only when our event id is ALREADY in the ledger (a repeated state), an event of a different state that
+ * another writer put there WHILE Apple was read (not older than ours) is never stacked under: no event AND no row write, the
+ * row is left as "changed" and the next tick reads Apple again (a latest event stamped in the future keeps the row "changed"
+ * until that time; the entitlement is then what it was before this rule). A new id is written as before. The row mirror's
  * compare-and-set carries status, end AND autoRenew, so a flip between our read and write is not overwritten.
  *
  * Rights are closed ONLY on an explicit, SIGNED Apple answer (`decideReverify`):
