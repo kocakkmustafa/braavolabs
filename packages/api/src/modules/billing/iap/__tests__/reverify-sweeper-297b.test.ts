@@ -270,6 +270,21 @@ describe("BRA-297b K1/K2 — recovery group d_recovery", () => {
     expect(logged).not.toMatch(/"recovered"/);
   });
 
+  it("the shadow flag does not stop writing; the only lock is the dry run (ENABLED=true, SHADOW=true, DRY_RUN=false writes)", async () => {
+    // documented behaviour (reverify-sweeper.ts mode line): DRY_RUN=false decides, SHADOW is ignored then
+    envMock.IAP_REVERIFY_ENABLED = true;
+    envMock.IAP_REVERIFY_SHADOW = true;
+    envMock.IAP_REVERIFY_DRY_RUN = false;
+    only(REC, [closedRow()]);
+    verifyMock.mockResolvedValueOnce(renewed());
+    const r = await run();
+    expect(r.mode).toBe("write");
+    expect(r.dryRun).toBe(false);
+    expect(r.recovered).toBe(1);
+    expect(ledgerMock.recordEntitlementEvent).toHaveBeenCalledTimes(1);
+    expect(prismaMock.mobileSubscription.updateMany).toHaveBeenCalledTimes(1);
+  });
+
   it("R1: production row + Apple 'active' answered from another environment (other, sandbox) → recovery_held, no ledger event, row as is", async () => {
     for (const env of ["other", "sandbox"]) {
       vi.clearAllMocks();
