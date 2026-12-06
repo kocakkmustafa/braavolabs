@@ -662,6 +662,7 @@
       "ended": "انتهى في",
       "viaSource": "· عبر {source}",
       "planUnavailable": "تعذّر عرض خطتك حاليًا.",
+      "portalUnavailable": "بوابة الفوترة غير متاحة حاليًا. يرجى المحاولة مرة أخرى لاحقًا.",
       "manageBilling": "إدارة الفوترة",
       "meterRuns": "التشغيلات هذا الشهر",
       "meterToolCalls": "استدعاءات الأدوات",

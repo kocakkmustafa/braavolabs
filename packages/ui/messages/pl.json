@@ -662,6 +662,7 @@
       "ended": "Zakończono",
       "viaSource": "· przez {source}",
       "planUnavailable": "Nie można teraz wyświetlić Twojego planu.",
+      "portalUnavailable": "Portal rozliczeń jest obecnie niedostępny. Spróbuj ponownie później.",
       "manageBilling": "Zarządzaj rozliczeniami",
       "meterRuns": "Wykonania w tym miesiącu",
       "meterToolCalls": "Wywołania narzędzi",

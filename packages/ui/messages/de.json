@@ -662,6 +662,7 @@
       "ended": "Beendet am",
       "viaSource": "· über {source}",
       "planUnavailable": "Ihr Tarif kann gerade nicht angezeigt werden.",
+      "portalUnavailable": "Das Abrechnungsportal ist derzeit nicht verfügbar. Bitte versuche es später erneut.",
       "manageBilling": "Abrechnung verwalten",
       "meterRuns": "Runs diesen Monat",
       "meterToolCalls": "Tool-Aufrufe",
