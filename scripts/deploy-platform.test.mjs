@@ -894,6 +894,16 @@ test("D5: no budget left after the image list means no inspection at all (67)", 
   assert.equal(inspectCalls(result, API) + inspectCalls(result, UI) + inspectCalls(result, SIDECAR), 0);
   assert.doesNotMatch(result.calls, /docker pull -- /);
 }));
+// BRA-346 Y4: a limit of 0 must stop the release (67), never run unbounded (GNU `timeout 0` means "no limit").
+// The fake timeout (no FAKE_TIMEOUT_REAL) runs the command with no limit, as `timeout 0` would.
+for (const name of ["PREPULL_LIST_TIMEOUT", "PREPULL_PULL_TIMEOUT", "PREPULL_TOTAL_TIMEOUT", "PREPULL_INSPECT_TIMEOUT"]) {
+  test(`Y4: ${name}=0 stops the release before anything is changed (67), it never runs without a limit`, () => withHarness((h) => {
+    const result = runRemote(h, { [name]: "0" });
+    assertStoppedBeforeAnything(h, result);
+    assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
+    assert.equal(result.calls.split("\n").filter((line) => line.includes("docker pull -- ")).length, 0, "no pull is started");
+  }));
+}
 test("D2: on the resume path the pre-pull is skipped (no image-list read, no side-image call)", () => withHarness((h) => {
   const result = resumeCandidate(h);
   assert.equal(result.status, 0, result.stderr);
