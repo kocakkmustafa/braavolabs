@@ -74,6 +74,7 @@ export default function BillingPage() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
+  const portalBusy = useRef(false);
 
   useEffect(() => {
     if (!hydrated || !token) return;
@@ -126,15 +127,16 @@ export default function BillingPage() {
 
   // BRA-326: go to the portal only for an absolute https address; otherwise stay here and say so.
   async function handlePortal() {
-    if (portalLoading) return;
+    if (portalBusy.current) return;
+    portalBusy.current = true;
     setPortalLoading(true);
     setErrorMsg(null);
-    await openBillingPortal({
+    const navigated = await openBillingPortal({
       request: () => api.billingPortal(token!),
       navigate: (url) => { window.location.href = url; },
       fail: (err) => setErrorMsg(describeFailure(err, t("app.billing.portalUnavailable"))),
     });
-    setPortalLoading(false);
+    if (!navigated) { portalBusy.current = false; setPortalLoading(false); }
   }
 
   return (

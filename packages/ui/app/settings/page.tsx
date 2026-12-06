@@ -196,6 +196,7 @@ function SettingsContent() {
   const [redeemResult, setRedeemResult] = useState<string | null>(null);
   const [billingError, setBillingError] = useState<string | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
+  const portalBusy = useRef(false);
   const [saved, setSaved] = useState(false);
   const [notifs, setNotifs] = useState({
     runCompleted: true, spendApproval: true, pipelineErrors: true,
@@ -380,16 +381,17 @@ function SettingsContent() {
 
   // BRA-326: go to the portal only for an absolute https address; otherwise stay here and say so.
   async function handleManageBilling() {
-    if (portalLoading) return;
+    if (portalBusy.current) return;
+    portalBusy.current = true;
     setPortalLoading(true);
     setBillingError(null);
-    await openBillingPortal({
+    const navigated = await openBillingPortal({
       request: () => api.billingPortal(token!),
       navigate: (url) => { window.location.href = url; },
       fail: (err) => setBillingError(describeFailure(err, t("app.billing.portalUnavailable"))),
       active: current,
     });
-    if (current()) setPortalLoading(false);
+    if (!navigated) { portalBusy.current = false; if (current()) setPortalLoading(false); }
   }
 
   async function handleSaveProfile() {

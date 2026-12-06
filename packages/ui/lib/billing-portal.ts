@@ -32,16 +32,18 @@ interface OpenBillingPortalOptions {
   active?: () => boolean;
 }
 
-export async function openBillingPortal({ request, navigate, fail, active = () => true }: OpenBillingPortalOptions): Promise<void> {
+/** Resolves true only when it navigated (the caller keeps the button disabled while the page unloads). */
+export async function openBillingPortal({ request, navigate, fail, active = () => true }: OpenBillingPortalOptions): Promise<boolean> {
   let response: unknown;
   try {
     response = await request();
   } catch (error) {
     if (active()) fail(error);
-    return;
+    return false;
   }
-  if (!active()) return;
+  if (!active()) return false;
   const target = billingPortalTarget(response);
-  if (target === null) { fail(new BillingPortalUnavailableError()); return; }
+  if (target === null) { fail(new BillingPortalUnavailableError()); return false; }
   navigate(target);
+  return true;
 }

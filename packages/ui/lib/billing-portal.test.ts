@@ -53,6 +53,11 @@ describe("openBillingPortal (BRA-326)", () => {
     expect(navigate).toHaveBeenCalledWith(GO);
     expect(fail).not.toHaveBeenCalled();
   });
+  it("resolves true only when it navigated", async () => {
+    expect(await openBillingPortal({ request: async () => ({ url: GO }), navigate: () => {}, fail: () => {} })).toBe(true);
+    expect(await openBillingPortal({ request: async () => ({}), navigate: () => {}, fail: () => {} })).toBe(false);
+    expect(await openBillingPortal({ request: async () => { throw new Error("x"); }, navigate: () => {}, fail: () => {} })).toBe(false);
+  });
   it.each([[{}], [{ url: "" }], [undefined], [{ url: "/settings/undefined" }]])("a bad response %j does not navigate and reports once", async (response) => {
     const navigate = vi.fn(), fail = vi.fn();
     await openBillingPortal({ request: async () => response, navigate, fail });
