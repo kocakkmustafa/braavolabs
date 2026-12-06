@@ -59,6 +59,8 @@ export interface ToolExecResult {
    * it did not run and the approval is intact. The replay reports it NOT_RUN (transient), never "ran and failed".
    */
   paidRefused?: true;
+  /** r3 M3: the refusal cannot change by waiting (no budget share in this context): the replay records it as final, not retryable. */
+  paidRefusedPermanent?: true;
   /**
    * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
    * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
@@ -867,7 +869,7 @@ export async function executeTool(
       // fail-closed; a refusal spends no grant and opens no card (a call that cannot be afforded is never shown to the human).
       if (paidTool) {
         if (!context.spend) {
-          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" has no budget share in this context; the action was not run`, paidRefused: true };
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" has no budget share in this context; the action was not run`, paidRefused: true, paidRefusedPermanent: true };
         }
         const gates = await checkPaidCallGates(paidSpendDeps(), {
           tenantId: context.tenantId,

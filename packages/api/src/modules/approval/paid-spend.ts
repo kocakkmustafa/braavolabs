@@ -89,26 +89,25 @@ function decimalToNumber(v: unknown): number {
 }
 
 /**
- * What the sequential executor hands the loop (AgentGovContext.spendBudget): the limit and the NON-paid seed. Every cost is
- * counted ONCE: the seed is the larger of what the runner stored on the run (`run.costUsd`, which already holds the paused
- * leg) and what the rows say (completed steps + this step's paused leg), minus the paid spend already in the record at that
- * moment (paid spend is counted from the record rows only, see `remainingBudgetMicros`). Sources that disagree: the larger
- * wins, so the remainder is never larger than the truth. Anything unreadable makes the limit unknown (every paid call refuses).
+ * What the sequential executor hands the loop (AgentGovContext.spendBudget): the limit and the seed. Seed = the larger of what
+ * the runner stored on the run (`run.costUsd`, which already holds the paused leg) and what the rows say (completed steps +
+ * this step's paused leg), so the paused leg is counted once. Recorded paid spend is counted ON TOP (`remainingBudgetMicros`),
+ * never subtracted from the seed: nothing proves a recorded paid amount sits inside the seed (a failed attempt, a crashed leg
+ * or a parallel sibling is in the record only), so a paid amount that IS in the seed counts twice. That is the deliberate safe
+ * side (a call may be refused needlessly, never over-spent). The exact fix needs a per-step paid amount column (migration):
+ * PR-4 / BRA-334. Anything unreadable makes the limit unknown (every paid call refuses).
  */
 export function buildSpendBudget(
   run: { budgetUsd: unknown; jobBudget: unknown; costUsd: unknown },
   priorCostUsd: number,
   completedCostUsd: number,
-  recordedPaidMicros: number,
 ): { limitMicros: number | null; seedMicros: number } {
   const stored = usdToMicros(run.costUsd === null || run.costUsd === undefined ? 0 : decimalToNumber(run.costUsd));
   const prior = usdToMicros(priorCostUsd);
   const completed = usdToMicros(completedCostUsd);
   const { limitMicros } = resolveSpendLimit(run.budgetUsd, run.jobBudget);
-  if (stored === null || prior === null || completed === null || !Number.isSafeInteger(recordedPaidMicros) || recordedPaidMicros < 0) {
-    return { limitMicros: null, seedMicros: 0 };
-  }
-  return { limitMicros, seedMicros: Math.max(0, Math.max(stored, completed + prior) - recordedPaidMicros) };
+  if (stored === null || prior === null || completed === null) return { limitMicros: null, seedMicros: 0 };
+  return { limitMicros, seedMicros: Math.max(stored, completed + prior) };
 }
 
 /**
@@ -130,8 +129,7 @@ export async function loadSpendBudget(
       if (!Number.isFinite(v) || v < 0) return { limitMicros: null, seedMicros: 0 };
       completed += v;
     }
-    const recorded = await readRecorded(db, a.tenantId, a.runId);
-    return buildSpendBudget(a.run, a.priorCostUsd, completed, recorded.micros);
+    return buildSpendBudget(a.run, a.priorCostUsd, completed);
   } catch {
     return { limitMicros: null, seedMicros: 0 };
   }
@@ -150,6 +148,14 @@ export interface PaidSpend {
    * (a correction row can make the recorded total lower than this loop's own charges, so the in-memory check may be stricter).
    */
   commit(usd: number): void;
+  /** Own spend rows written so far (take it BEFORE a record read and hand it to `noteRecorded`). */
+  ownWrittenMicros(): number;
+  noteWritten(micros: number): void;
+  /**
+   * The record was read: `recordedMicros` is every paid row of the run (own rows included). remainingUsd() and charge() then also
+   * subtract what other loops spent, so neither can show or allow more than the safe remainder as of this read.
+   */
+  noteRecorded(recordedMicros: number, ownWrittenBeforeRead?: number): void;
   /** seed + loop LLM cost (what is committed WITHOUT this loop's paid charges), micro-dollars. */
   committedMicros(): number;
   /** The limit in micro-dollars, null = unknown. */
@@ -168,9 +174,19 @@ export interface PaidSpendOptions {
 
 export function createPaidSpend(o: PaidSpendOptions): PaidSpend {
   let charged = 0;
+  let others = 0; // paid spend of OTHER loops of the run as of the last record read (own rows taken out, over-estimated on purpose)
+  let ownWritten = 0; // this loop's own spend rows written so far
   const committed = () => o.seedMicros + o.loopLlmMicros();
-  const remainingMicros = () => (o.limitMicros === null ? 0 : o.limitMicros - committed() - charged);
+  const remainingMicros = () => (o.limitMicros === null ? 0 : o.limitMicros - committed() - charged - others);
   return {
+    ownWrittenMicros: () => ownWritten,
+    noteWritten(micros) {
+      ownWritten += micros;
+    },
+    noteRecorded(recordedMicros, ownWrittenBeforeRead = 0) {
+      // the record includes at least the own rows that existed before the read started; whatever else is in it counts as others'
+      others = Math.max(0, recordedMicros - ownWrittenBeforeRead);
+    },
     remainingUsd: () => microsToUsd(Math.max(0, remainingMicros())),
     charge(usd) {
       const m = usdToMicros(usd);
@@ -332,7 +348,9 @@ export async function checkPaidCallGates(
   let recorded = { micros: 0, count: 0 };
   if (runStatus === "RUNNING") {
     try {
+      const ownBefore = a.spend.ownWrittenMicros();
       recorded = await readRecorded(deps.db, a.tenantId, a.runId);
+      a.spend.noteRecorded(recorded.micros, ownBefore);
     } catch {
       return { ok: false, gate: "budget", error: "the spend record of this run could not be read; the action was not run" };
     }
@@ -366,7 +384,7 @@ export interface ReserveArgs {
  */
 export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ ok: true; spendId: string } | { ok: false; gate: PaidGate | "record"; error: string }> {
   try {
-    return await deps.tx(async (tx) => {
+    const result = await deps.tx(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.runId}))`;
       // r2 N2: the run is re-read HERE, under the lock and with a row lock (FOR SHARE: a cancel or pause that is writing waits for
       // this transaction or is seen by it), so a cancel that landed after the gate read still stops the call. Exactly RUNNING or
@@ -375,7 +393,9 @@ export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ o
       if (stateRows[0]?.status !== "RUNNING") {
         return { ok: false as const, gate: "run_state" as const, error: "the run is not running; the paid call was not started" };
       }
+      const ownBefore = a.spend.ownWrittenMicros();
       const recorded = await readRecorded(tx, a.tenantId, a.runId);
+      a.spend.noteRecorded(recorded.micros, ownBefore);
       const verdict = evaluateBudgetAndCap({
         estimateMicros: a.estimateMicros,
         limitMicros: a.spend.limitMicros(),
@@ -406,6 +426,8 @@ export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ o
       return { ok: true as const, spendId: row.id };
       // the lock + re-read design needs READ COMMITTED: a snapshot taken before the lock would hide a row committed while waiting
     }, { isolationLevel: "ReadCommitted" });
+    if (result.ok) a.spend.noteWritten(a.estimateMicros); // only once the row is committed
+    return result;
   } catch {
     return { ok: false, gate: "record", error: "the spend could not be recorded; the action was not run" };
   }

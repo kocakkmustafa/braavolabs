@@ -188,15 +188,18 @@ describe("r3 M2: remainingUsd() never shows more than the safe remainder (own ch
     expect(s.remainingUsd()).toBe(0.9);
     s.noteRecorded(300_000); // sibling loops' rows are in the record
     expect(s.remainingUsd()).toBe(0.6);
-    expect(s.charge(0.5).ok).toBe(false); // charge uses the same figure
+    expect(s.charge(0.600001).ok).toBe(false); // charge uses the same figure
     expect(s.charge(0.6).ok).toBe(true);
     expect(s.remainingUsd()).toBe(0);
   });
-  it("own charges larger than the record (a correction row lowered it) still count: never larger than before", () => {
+  it("own rows that existed before the read are taken out of 'others'; anything else in the record counts as others' (safe side)", () => {
     const s = createPaidSpend({ limitMicros: 1_000_000, seedMicros: 0, loopLlmMicros: () => 0, onCharge: () => {} });
     s.charge(0.5);
-    s.noteRecorded(100_000);
-    expect(s.remainingUsd()).toBe(0.5);
+    s.noteWritten(500_000);
+    s.noteRecorded(600_000, 500_000); // 0.5 own + 0.1 of a sibling
+    expect(s.remainingUsd()).toBe(0.4);
+    s.noteRecorded(600_000, 0); // own row not yet known to have been written: counted again, never less
+    expect(s.remainingUsd()).toBe(-0 + 0); // 1 − 0.5 − 0.6 floored at 0
   });
 });
 
