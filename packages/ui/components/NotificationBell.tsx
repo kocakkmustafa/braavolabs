@@ -35,7 +35,7 @@ function UnifiedNotificationBell() {
   function dismiss() { setOpen(false); button.current?.focus(); }
   if (!token) return null;
   return (
-    <div style={{ position: "fixed", top: 16, insetInlineEnd: 20, zIndex: 100 }} onKeyDown={event => { if (event.key === "Escape" && open) { event.stopPropagation(); dismiss(); } }}>
+    <div style={{ position: "fixed", top: 16, insetInlineEnd: "var(--bv-bell-inset)", zIndex: 100 }} onKeyDown={event => { if (event.key === "Escape" && open) { event.stopPropagation(); dismiss(); } }}>
       <UnifiedBellView state={waiting?.state ?? { status: "loading" }} t={all} locale={locale} open={open} panelId={panelId} titleId={titleId}
         onToggle={() => setOpen(value => !value)} onDismiss={dismiss} onRetry={waiting?.refresh ?? (() => {})} buttonRef={button} closeRef={closeButton} title={title("title")} />
     </div>
@@ -134,7 +134,7 @@ function LegacyNotificationBell() {
   if (!token) return null;
 
   return (
-    <div style={{ position: "fixed", top: 16, insetInlineEnd: 20, zIndex: 100 }} onKeyDown={event => { if (event.key === "Escape" && open) { event.stopPropagation(); dismiss(); } }}>
+    <div style={{ position: "fixed", top: 16, insetInlineEnd: "var(--bv-bell-inset)", zIndex: 100 }} onKeyDown={event => { if (event.key === "Escape" && open) { event.stopPropagation(); dismiss(); } }}>
       <button ref={button} type="button" onClick={() => setOpen(value => !value)}
         aria-label={t("title")} aria-expanded={open} aria-controls={open ? panelId : undefined}
         style={{ width: 44, height: 44, borderRadius: 10, background: "var(--color-surface)", border: "1px solid var(--color-outline)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--color-on-surface)", position: "relative" }}>
