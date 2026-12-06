@@ -17,6 +17,11 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenan
 bindEnvToTestDb();
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolvedValue(undefined) }));
+// PR-4a: the real per-minute map is empty and an unmapped paid tool is refused; this file's fake paid tool gets a limit that never bites
+vi.mock("../../modules/approval/paid-spend", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../modules/approval/paid-spend")>()),
+  PAID_CALLS_PER_MINUTE: { paid_db_x: 1000 },
+}));
 
 const d = hasTestDb ? describe : describe.skip;
 
@@ -88,7 +93,7 @@ d("paid-call budget share on a real database", () => {
     runWithTenant(seed.tenantId, () =>
       executeTool(tool.name, input, {
         runId, runStepId, companyId: seed.companyId, tenantId: seed.tenantId, autonomy: "AUTONOMOUS",
-        extraTools: new Map([[tool.name, tool as never]]), spend,
+        extraTools: new Map([[tool.name, tool as never]]), spend, sequential: true, // PR-4a (A5)
       }),
     );
   const spendRows = (t = seed.tenantId, r = runId) => db.activityLog.findMany({ where: { tenantId: t, resourceId: r, action: "tool.spend" } });

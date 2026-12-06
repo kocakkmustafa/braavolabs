@@ -3,7 +3,7 @@ import type { MessageParam } from "@anthropic-ai/sdk/resources/messages";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 import { getTool, type ToolDefinition } from "./registry";
-import { executeTool, guardUngovernedTenantScope, withActingTenant, type ToolExecResult } from "./tool-executor";
+import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant, type ToolExecResult } from "./tool-executor";
 import { runLocalAgentLoop } from "./claude-local";
 import { approvalIdFromPauseError, approvalPauseText } from "./approval-pause";
 import { assertReasoningEffortSupported, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
@@ -90,6 +90,11 @@ export interface AgentGovContext {
   spendBudget?: { limitMicros: number | null; seedMicros: number };
   /** Built by the loop from `spendBudget`; carried into executeTool. Never set by callers. */
   spend?: PaidSpend;
+  /**
+   * BRA-227 PR-4a: set to `true` ONLY by the sequential executor while EXACT_ACTION_APPROVAL is ON (with `spendBudget`). A paid tool
+   * runs only when this is `true` AND `spend` exists AND the loop is not hierarchical (`executeTool` checks all three).
+   */
+  sequential?: true;
 }
 
 const isLocalMode = env.LLM_PROVIDER === "local";
@@ -427,6 +432,12 @@ async function executeToolCalls(
         durationMs: Date.now() - start,
         error: scopeError,
       };
+    }
+
+    // BRA-227 PR-4a (A9): after the scope refusal, an explicit one: a paid tool does not run on the ungoverned path
+    const paidError = ungovernedPaidRefusal(registeredTool.meta, call.name);
+    if (paidError) {
+      return { id: call.id, name: call.name, input, output: null, durationMs: Date.now() - start, error: paidError };
     }
 
     try {
