@@ -3,9 +3,10 @@
  * rate limiting, tenant isolation, and audit logging.
  */
 
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { transitionRun } from "../run/transition";
 import { logger } from "../../lib/logger";
+import { errorForLog } from "../../lib/error-log";
 import {
   getTool,
   getToolMeta,
@@ -20,6 +21,17 @@ import { publishRunEvent } from "../../lib/runEvents";
 import { runWithToolCallContext } from "../../lib/tool-call-context";
 import { NOT_APPROVAL_PENDING_CALL } from "./approval-pause";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError, type ToolCallGateOpts } from "../../lib/outbound-gates";
+import {
+  checkPaidCallGates,
+  recordSpendAdjust,
+  recordSpendResult,
+  reportedCostUsd,
+  reserveSpend,
+  estimateUsdToMicros,
+  type PaidSpend,
+  type SpendDeps,
+  type SpendOutcome,
+} from "../approval/paid-spend";
 import {
   buildApprovalStamp,
   computeActionHash,
@@ -42,6 +54,13 @@ export interface ToolExecResult {
    * nothing ran and the grant is intact. The replay reports it DEFERRED ("call it again"), never "ran and failed".
    */
   rateLimited?: true;
+  /**
+   * BRA-227 PR-3 r2 N3: a PAID call refused BEFORE its grant was spent (run state, budget, cap, no budget share, unusable estimate):
+   * it did not run and the approval is intact. The replay reports it NOT_RUN (transient), never "ran and failed".
+   */
+  paidRefused?: true;
+  /** r3 M3: the refusal cannot change by waiting (no budget share in this context): the replay records it as final, not retryable. */
+  paidRefusedPermanent?: true;
   /**
    * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
    * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
@@ -312,6 +331,46 @@ function refuseApprovalInHierarchical(
   };
 }
 
+/** BRA-227 PR-3: the database slices the paid-call code needs (the RLS-bound client and its multi-statement unit). */
+function paidSpendDeps(): SpendDeps {
+  return { db: prisma as unknown as SpendDeps["db"], tx: tenantTx as unknown as SpendDeps["tx"] };
+}
+
+/**
+ * BRA-227 PR-3: close a paid call's record once the handler returned or threw. Append-only, best effort (the reserve row written
+ * before the call already carries the money, and the charge is in the loop ledger): one result row, `cancelled_in_flight` when
+ * the run was cancelled meanwhile (the spend is NOT handed back), and a min(actual, estimate) correction row only when the
+ * handler reported a real cost. Never throws: a settle problem must not turn a finished call into a failed one.
+ */
+async function settlePaidSpend(
+  context: { runId?: string; tenantId: string },
+  reservation: { spendId: string; estimateMicros: number; done: boolean },
+  base: Exclude<SpendOutcome, "cancelled_in_flight">,
+  output?: unknown,
+): Promise<void> {
+  if (reservation.done || !context.runId) return;
+  reservation.done = true;
+  try {
+    const deps = paidSpendDeps();
+    let status: string | null = null;
+    try {
+      status = (await deps.db.run.findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } }))?.status ?? null;
+    } catch {
+      status = null;
+    }
+    const outcome: SpendOutcome = status === "CANCELLED" ? "cancelled_in_flight" : base;
+    await recordSpendResult(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, outcome });
+    // no refund after a cancel: a correction row is only for a call that completed normally
+    const actual = base === "completed" && outcome === "completed" ? reportedCostUsd(output) : null;
+    if (actual !== null) {
+      await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
+    }
+  } catch (err) {
+    // the shared safe reducer (no rejected values in the log); only the run id, no tenant, input or amount
+    logger.error({ errInfo: errorForLog(err), runId: context.runId }, "Could not settle the paid call's spend record");
+  }
+}
+
 /**
  * Execute a tool call with governance checks.
  */
@@ -374,6 +433,11 @@ export async function executeTool(
      * their back). Absent everywhere else.
      */
     replayApproved?: boolean;
+    /**
+     * BRA-227 PR-3 (EXACT_ACTION_APPROVAL on only): the loop's budget share. A paid tool (meta.estimateCostUsd) runs only
+     * with it: absent = refused before the approval is spent (fail-closed). Built by the agent loop from AgentGovContext.spendBudget.
+     */
+    spend?: PaidSpend;
   },
 ): Promise<ToolExecResult> {
   const start = Date.now();
@@ -734,9 +798,19 @@ export async function executeTool(
   // (SUPERVISED -> AUTONOMOUS), but the grant (tenant + run + hash, expiry, single use) is spent regardless (Codex #383 P2).
   // set once the limit was checked ahead of the grant spend (flag ON approval path): the check below is then not repeated
   let rateLimitChecked = false;
-  if (requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved) {
+  // BRA-227 PR-3: a PAID tool (declares meta.estimateCostUsd) under EXACT_ACTION_APPROVAL always takes the grant path below, with
+  // budget share, spend record and run-time gates. The `typeof` test comes first: a tool without an estimate (every tool today)
+  // never reads the flag here, and with the flag off none of the paid code runs (P1).
+  const paidTool = typeof meta?.estimateCostUsd === "function" && isExactActionApprovalEnabled();
+  let paidReservation: { spendId: string; estimateMicros: number; done: boolean } | null = null;
+  if (requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved || paidTool) {
     const refusedGate = refuseApprovalInHierarchical(context, toolName, start);
     if (refusedGate) return refusedGate;
+    if (paidTool && context.hierarchical) {
+      // with the flag on refuseApprovalInHierarchical lets gated calls through; paid calls in hierarchical runs stay refused
+      // (BRA-111 workers/managers: a separate ticket)
+      return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" is not available in hierarchical runs` };
+    }
     if (!context.runId) {
       logger.error({ toolName }, "Approval required but no runId in context — blocking");
       return {
@@ -754,10 +828,23 @@ export async function executeTool(
     // "budgetUsd" for the historical ad_spend contract).
     const costField = (meta as any)?.costField ?? "budgetUsd";
     const rawAmount = (scopedInput as any)?.[costField];
-    const amountUsd =
+    let amountUsd =
       typeof rawAmount === "number" && Number.isFinite(rawAmount) && rawAmount >= 0
         ? rawAmount
         : null;
+    // PR-3: for a paid tool the amount IS the tool's own estimate (shown on the card, bound into the action hash). An unusable
+    // estimate leaves null here; the gates below refuse it.
+    let paidEstimateMicros: number | null = null;
+    if (paidTool) {
+      try {
+        const rawEstimate = meta!.estimateCostUsd!(scopedInput);
+        // an estimate is an upper bound: it always rounds UP to whole micro-dollars (a positive sub-micro estimate is never free)
+        paidEstimateMicros = estimateUsdToMicros(rawEstimate);
+      } catch {
+        paidEstimateMicros = null;
+      }
+      if (paidEstimateMicros !== null) amountUsd = paidEstimateMicros / 1_000_000;
+    }
 
     // Honest description: money approvals say "spend"; autonomy-driven pauses on
     // non-money tools say "action" so the operator isn't misled into reading a
@@ -775,7 +862,26 @@ export async function executeTool(
     // hashes differently, so an old approval cannot authorise it.
     let exactStamp: ApprovalStamp | undefined;
     let grantConsumed = false;
+    let consumedApprovalId: string | undefined;
     if (isExactActionApprovalEnabled()) {
+      // BRA-227 PR-3 run-time gates (paid tools only), immediately before the grant is spent and before any card: (i) the run is
+      // exactly RUNNING, (ii) estimate <= remaining budget, (iii) fewer than MAX_PAID_CALLS_PER_RUN paid calls so far. All
+      // fail-closed; a refusal spends no grant and opens no card (a call that cannot be afforded is never shown to the human).
+      if (paidTool) {
+        if (!context.spend) {
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" has no budget share in this context; the action was not run`, paidRefused: true, paidRefusedPermanent: true };
+        }
+        const gates = await checkPaidCallGates(paidSpendDeps(), {
+          tenantId: context.tenantId,
+          runId: context.runId,
+          estimateMicros: paidEstimateMicros,
+          spend: context.spend,
+        });
+        if (!gates.ok) {
+          logger.warn({ toolName, runId: context.runId, gate: gates.gate }, "Paid call refused by a run-time gate");
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true };
+        }
+      }
       // md.18 (13): the per-minute limit is checked BEFORE the human's approval is spent. A full limit, a race for the last slot
       // and an unreadable check all end here with the grant intact: the call is not run and the same approval can still run it
       // once there is room (the model's "call it again" and the replay's DEFERRED both rely on this order). Flag OFF: unchanged.
@@ -808,6 +914,7 @@ export async function executeTool(
         const grant = await consumeGrant(prisma, { tenantId: context.tenantId, runId: context.runId, actionHash });
         if (grant.ok) {
           grantConsumed = true;
+          consumedApprovalId = grant.approvalId;
           await prisma.activityLog.create({
             data: {
               tenantId: context.tenantId,
@@ -832,6 +939,31 @@ export async function executeTool(
           error: `Tool "${toolName}" input cannot be bound to an approval`,
         };
       }
+    }
+
+    // BRA-227 PR-3: the spend row is written BEFORE the handler (no unrecorded spend: an unwritable record means the handler is not
+    // called), under the run lock that re-checks budget and call cap against every loop of the run; only then is the share charged
+    // (one synchronous check+add; it also lands in the BRA-210 ledger, so a handler that throws or a loop that dies keeps it).
+    // The grant is already spent here: a refusal now burns the approval (same as a crash after consumption, design §10 item 6).
+    if (paidTool && grantConsumed && context.spend && paidEstimateMicros !== null) {
+      const reserved = await reserveSpend(paidSpendDeps(), {
+        tenantId: context.tenantId,
+        runId: context.runId,
+        ...(context.runStepId ? { runStepId: context.runStepId } : {}),
+        toolName,
+        approvalId: consumedApprovalId ?? "",
+        estimateMicros: paidEstimateMicros,
+        spend: context.spend,
+      });
+      if (!reserved.ok) {
+        logger.warn({ toolName, runId: context.runId, gate: reserved.gate }, "Paid call refused while recording its spend");
+        return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reserved.error}` };
+      }
+      // the run lock just authorised this call against the recorded rows; the in-memory check can be stricter after a correction
+      // row lowered an earlier call, so a refusal there must not strand a spent grant and a counted row: commit unchecked
+      const usd = paidEstimateMicros / 1_000_000;
+      if (!context.spend.charge(usd).ok) context.spend.commit(usd);
+      paidReservation = { spendId: reserved.spendId, estimateMicros: paidEstimateMicros, done: false };
     }
 
     if (!grantConsumed && context.replayApproved) {
@@ -921,6 +1053,8 @@ export async function executeTool(
       { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId },
       () => tool.handler(scopedInput),
     );
+    // BRA-227 PR-3: the outcome row goes in before anything else can throw (the tool_calls write below)
+    if (paidReservation) await settlePaidSpend(context, paidReservation, "completed", output);
     const durationMs = Date.now() - start;
 
     // Log tool call
@@ -943,6 +1077,11 @@ export async function executeTool(
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
+    // a timeout leaves the provider side undecided ("unknown"); any other throw is "failed". The estimate stays recorded either way.
+    if (paidReservation) {
+      const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+      await settlePaidSpend(context, paidReservation, timedOut ? "unknown" : "failed");
+    }
 
     let failedCallId: string | undefined;
     if (context.runStepId) {

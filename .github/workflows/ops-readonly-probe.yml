@@ -18,8 +18,8 @@ name: Ops Read-Only Server Probe
 #                 character; a value that reads "true" or "false" is still just "set".)
 #                 (BRA-310: also apple_bundle_id_matches_expected = true | false |
 #                 unavailable, compared on the server with the public bundle id of the app;
-#                 and, for six fixed names APPLE_BUNDLE_ID, APPLE_ASN_ACCEPTED_ENVIRONMENTS,
-#                 IAP_DELIVERY_RELIABILITY_ENABLED, IAP_REVERIFY_ENABLED, IAP_REVERIFY_DRY_RUN,
+#                 and, for seven fixed names APPLE_BUNDLE_ID, APPLE_ASN_ACCEPTED_ENVIRONMENTS,
+#                 IAP_DELIVERY_RELIABILITY_ENABLED, IAP_REVERIFY_ENABLED, IAP_REVERIFY_DRY_RUN, IAP_REVERIFY_SHADOW,
 #                 EXACT_ACTION_APPROVAL, whether the HOST .env file (the one compose reads)
 #                 contains the name: "host_env:NAME=var|yok", or "host_env: unreadable".
 #                 No value of that file is printed, measured or compared.)
@@ -283,16 +283,16 @@ jobs:
             # else leaves the server; docker stderr is discarded.
             ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_ENV' | tee "$probe_out"
           set +x; set -u
-          # BRA-310: which of six fixed names are WRITTEN in the host .env file (the file compose reads). Only
+          # BRA-310: which of seven fixed names are WRITTEN in the host .env file (the file compose reads). Only
           # var|yok per name; no value is captured into a variable, printed, measured or compared. If the file
           # cannot be read by this user the line says so and nothing else.
           # Limits (the word "var" means "a line starts with NAME="): a line INSIDE a multi-line quoted value
           # that happens to start with NAME= counts as var. "yok" means "no such line"; a UTF-8 BOM on the
           # first line and blanks around the name (export  NAME =) are tolerated as compose tolerates them.
-          # A target that is not a readable regular file, or an awk that fails, gives "unreadable", never six yok.
+          # A target that is not a readable regular file, or an awk that fails, gives "unreadable", never seven yok.
           host_env=/opt/braavolabs/app/.env
           if test -f "$host_env" && test -r "$host_env" && host_lines="$(LC_ALL=C awk 'BEGIN {
-                n = split("APPLE_BUNDLE_ID APPLE_ASN_ACCEPTED_ENVIRONMENTS IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_ENABLED IAP_REVERIFY_DRY_RUN EXACT_ACTION_APPROVAL", order, " ")
+                n = split("APPLE_BUNDLE_ID APPLE_ASN_ACCEPTED_ENVIRONMENTS IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_ENABLED IAP_REVERIFY_DRY_RUN IAP_REVERIFY_SHADOW EXACT_ACTION_APPROVAL", order, " ")
                 for (i = 1; i <= n; i++) want[order[i]] = 1
                 bom = sprintf("%c%c%c", 239, 187, 191)
               }
