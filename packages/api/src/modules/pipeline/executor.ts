@@ -20,6 +20,7 @@ import type { ToolDefinition } from "../agent/registry";
 import { requireStepApproval } from "./step-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
+import { loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
 import {
   buildApprovalPauseMarker,
   buildApprovalResumeGuidance,
@@ -140,6 +141,8 @@ type PausedStepClaim =
       approvalViews: PausedApprovalView[];
       approvalIds: string[];
       priorCostUsd: number;
+      /** BRA-227 PR-3 r4 P2: the stored paused-leg cost was negative / not a number (`safeCost` made it 0; the paid-call budget treats it as unknown) */
+      priorCostUnreadable: boolean;
       /** the `startedAt` this claim wrote: the CAS key of the re-park write (teyit r4 B-5), so only the CURRENT claimant parks the row again */
       claimedAt: Date;
       /**
@@ -294,6 +297,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     approvalViews,
     approvalIds: marker.approvalIds,
     priorCostUsd: safeCost(row.costUsd),
+    priorCostUnreadable: priorCostUnreadable(row.costUsd),
     claimedAt,
     takenOver: takenOver !== null,
   };
@@ -584,6 +588,16 @@ export async function executeStep(
     // up "from where the leaving provider stopped". Everything else — govContext,
     // tools, budget — is identical, so tool governance still applies to the
     // takeover leg.
+    // BRA-227 PR-3 (flag ON only): the paid-call budget share of this loop, every cost counted once (r2 N1); any read failure = no limit
+    const spendBudget = exactOn
+      ? await loadSpendBudget(prisma as never, {
+          tenantId: stepTenantId,
+          runId: run.id,
+          run: { budgetUsd: run.budgetUsd, jobBudget: (run as { jobBudget?: unknown }).jobBudget, costUsd: (run as { costUsd?: unknown }).costUsd },
+          priorCostUsd,
+          priorCostUnreadable: resumed?.priorCostUnreadable ?? false,
+        })
+      : undefined;
     const modeRun = await runStepWithModelMode({
       agent,
       companyConfig: run.pipeline.company.config,
@@ -617,6 +631,8 @@ export async function executeStep(
           autonomy: agent.autonomy,
           // BRA-227 PR-1: flag ON only (absent otherwise = the historical loop)
           ...(exactOn ? { stopOnApproval: true } : {}),
+          // BRA-227 PR-3: flag ON only. The paid-call budget share: min(run, job) budget and the seed (earlier steps + this step's paused leg).
+          ...(spendBudget ? { spendBudget } : {}),
         },
       },
     });

@@ -50,6 +50,13 @@ export interface ToolMeta {
    * govern it. Refused in every loop (hierarchical since BRA-111, sequential since BRA-214(a)) until BRA-214(b).
    */
   paidExternalCall?: boolean;
+  /**
+   * BRA-227 PR-3: a PAID tool declares a deterministic UPPER BOUND of what one call costs, in USD, from its input. Only with
+   * EXACT_ACTION_APPROVAL on does the executor act on it: the estimate becomes the approval's amount (and so part of the action
+   * hash), is checked against the remaining budget before the grant is spent, and is recorded before the handler runs. A throw
+   * or a result that is not a finite non-negative number refuses the call. No tool sets it yet (PR-4 wires the four paid tools).
+   */
+  estimateCostUsd?: (input: unknown) => number;
 }
 
 export type AgentAutonomyLevel = "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
