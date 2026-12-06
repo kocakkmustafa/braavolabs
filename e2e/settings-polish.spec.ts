@@ -15,7 +15,7 @@ const isApi = (url: URL) => url.pathname.startsWith("/api/v1/") && (url.hostname
 type Me = { createdAt?: string | null };
 const SECTIONS = ["profile", "notifications", "billing", "ai_provider", "integrations", "governance", "api", "webhooks", "referral"];
 
-async function stub(page: Page, me: Me = { createdAt: "2025-03-04T10:00:00.000Z" }) {
+async function stub(page: Page, me: Me = { createdAt: "2025-03-04T10:00:00.000Z" }, billingPlan = "INDIVIDUAL") {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
   await page.addInitScript(() => {
     try {
@@ -33,9 +33,20 @@ async function stub(page: Page, me: Me = { createdAt: "2025-03-04T10:00:00.000Z"
     if (path === "/growth/referral") return json({ code: "BRAAVO-E2E", stats: { totalReferred: 3, converted: 1, rewardsApplied: 1 }, referrals: [] });
     if (path === "/users/me") return json({ id: "u1", email: "e2e@example.invalid", name: "E2E", tenant: { id: "t1", name: "E2E Workspace", slug: "e2e", plan: "INDIVIDUAL" }, ...me });
     if (path === "/auth/me") return json({ id: "u1", email: "e2e@example.invalid", name: "E2E", tenantId: "t1" });
-    if (path === "/billing/usage") return json({ plan: "INDIVIDUAL", period: { start: new Date().toISOString(), end: new Date(Date.now() + 864e5).toISOString() }, meters: [], live: { runs: 0, toolCalls: 0 } });
+    if (path === "/billing/usage") return json({ plan: billingPlan, period: { start: new Date().toISOString(), end: new Date(Date.now() + 864e5).toISOString() }, meters: [], live: { runs: 0, toolCalls: 0 } });
     return json(req.method() === "GET" ? [] : {});
   });
+}
+
+const NAV_NAMES: Record<string, string> = {
+  profile: "Profile", notifications: "Notifications", billing: "Plan & Usage", ai_provider: "AI Provider", integrations: "Integrations",
+  governance: "Governance", api: "API & Auth", webhooks: "Webhooks", referral: "Referral",
+};
+/** A Settings menu item, by role and name (the page's other `nav` and the bell share some names, so scope to the menu that holds "Danger zone"). */
+function settingsNav(page: Page, id: string) {
+  // The accessible name starts with the icon's ligature text ("personProfile"), so match the visible name at its end.
+  const name = NAV_NAMES[id].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page.locator("nav", { hasText: "Danger zone" }).getByRole("button", { name: new RegExp(`${name}$`) });
 }
 
 async function open(page: Page, tab: string) {
@@ -155,7 +166,7 @@ test.describe("phone 390 only", () => {
     await stub(page);
     await open(page, "profile");
     for (const id of SECTIONS.slice(1)) {
-      await page.locator("nav button").nth(SECTIONS.indexOf(id)).tap();
+      await settingsNav(page, id).tap();
       await settle(page);
       await expect.soft.poll(() => page.evaluate(() => {
         const a = document.activeElement as HTMLElement | null;
@@ -163,7 +174,7 @@ test.describe("phone 390 only", () => {
       }), `${id}: focus lands on a heading inside the panel`).toMatchObject({ tag: "H2", inPanel: true });
     }
     // Keyboard activation: the ring must be drawn (programmatic focus after a key press matches :focus-visible).
-    await page.locator("nav button").nth(2).focus();
+    await settingsNav(page, "billing").focus();
     await page.keyboard.press("Enter");
     await settle(page);
     const ring = await page.evaluate(() => {
@@ -246,3 +257,29 @@ for (const width of [660, 700]) {
     });
   });
 }
+
+test.describe("r3 locked provider, 660px", () => {
+  test.use({ viewport: { width: 660, height: 900 } });
+  test("2 'Plan required' on a locked provider is never cut, even next to the longest name", async ({ page }, testInfo) => {
+    await stub(page, undefined, "FREE"); // a plan without local providers locks Ollama / LM Studio / Custom
+    await open(page, "ai_provider");
+    const locked = page.getByTestId("settings-panel").locator("button[aria-pressed][disabled]");
+    expect.soft(await locked.count(), "locked providers").toBeGreaterThan(0);
+    const r = await locked.evaluateAll((els) => els.map((b) => {
+      const tag = b.querySelector('[data-testid="provider-plan-required"]');
+      if (!tag) return { name: b.textContent, missing: true };
+      const bb = b.getBoundingClientRect(), tb = tag.getBoundingClientRect();
+      const pad = parseFloat(getComputedStyle(b).paddingRight);
+      let clipped = tag.scrollWidth > tag.clientWidth + 1;
+      for (let a: Element | null = tag.parentElement; a && a !== b.parentElement; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        if (cs.overflow !== "visible" && (a.scrollHeight > a.clientHeight + 1 || a.scrollWidth > a.clientWidth + 1)) clipped = true; // line-clamp hides what does not fit
+      }
+      return { name: b.textContent, missing: false, clipped, outside: tb.right > bb.right - pad + 1 || tb.bottom > bb.bottom };
+    }));
+    expect.soft(r.filter((x) => x.missing || x.clipped || x.outside), JSON.stringify(r)).toEqual([]);
+    expect.soft(await locked.filter({ hasText: "Custom OpenAI-compatible provider" }).count(), "the longest name is among the locked ones").toBe(1);
+    await expectNoSidewaysScroll(page, "ai_provider locked 660");
+    await shot(page, testInfo, "2-660-kilitli");
+  });
+});

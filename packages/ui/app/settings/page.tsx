@@ -934,9 +934,10 @@ function SettingsContent() {
                             aria-pressed={aiProvider === id}
                           >
                             <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: info.color }} />
-                            <span className="min-w-0 line-clamp-2 break-words text-xs font-semibold" style={{ color: aiProvider === id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)" }}>
-                              {info.label}
-                              {locked && <span className="ml-1 text-primary"> · {t("app.settings.planRequired")}</span>}
+                            <span className="min-w-0 text-xs font-semibold" style={{ color: aiProvider === id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)" }}>
+                              <span className="line-clamp-2 break-words">{info.label}</span>
+                              {/* BRA-324 r3: the plan note sits outside the two-line clamp, so it is never cut */}
+                              {locked && <span className="block break-words text-primary" data-testid="provider-plan-required">{t("app.settings.planRequired")}</span>}
                             </span>
                           </button>
                         );
