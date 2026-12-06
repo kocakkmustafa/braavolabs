@@ -95,6 +95,28 @@ export interface AgentGovContext {
    * runs only when this is `true` AND `spend` exists AND the loop is not hierarchical (`executeTool` checks all three).
    */
   sequential?: true;
+  /**
+   * BRA-335 PR-1: notification only. The loop calls this with the amount (USD) of every PAID LLM turn (right after the provider
+   * answered, before that turn's tools run) and of every paid tool charge. The sequential executor adds them up so a step that
+   * FAILS or is CUT still reports what it already paid. A callback that throws never breaks the loop (see `notifyPaidDelta`).
+   */
+  onPaid?: (deltaUsd: number) => void;
+}
+
+/**
+ * BRA-335 PR-1 (M1): report one paid amount to `govContext.onPaid`. A delta that is not a finite number >= 0 counts as 0 (and a
+ * warning is logged): a bad figure must never REDUCE a total. A callback that throws is swallowed and logged: the loop goes on.
+ */
+export function notifyPaidDelta(cb: ((deltaUsd: number) => void) | undefined, delta: unknown, ctx: { runStepId?: string } = {}): void {
+  if (typeof cb !== "function") return;
+  let d = 0;
+  if (typeof delta === "number" && Number.isFinite(delta) && delta >= 0) d = delta;
+  else logger.warn({ runStepId: ctx.runStepId }, "onPaid: the paid amount is not a finite number >= 0; counted as 0");
+  try {
+    cb(d);
+  } catch (err) {
+    logger.warn({ runStepId: ctx.runStepId, err }, "onPaid callback threw (ignored; the loop goes on)");
+  }
 }
 
 const isLocalMode = env.LLM_PROVIDER === "local";
@@ -1137,6 +1159,7 @@ async function runProviderAgentLoopInner(
             paidMicros += micros;
             ledger.usd += micros / 1_000_000;
             totalCost += micros / 1_000_000;
+            notifyPaidDelta(govContext.onPaid, micros / 1_000_000, { runStepId: govContext.runStepId });
           },
         }),
       }
@@ -1280,6 +1303,8 @@ async function runProviderAgentLoopInner(
     // BRA-210: this turn is PAID the moment the provider answered. Record it before anything below can throw
     // (tool executor DB writes, forbidden-tools check): a loop that dies later in the turn still carries it.
     ledger.usd = totalCost + costUsd;
+    // BRA-335 PR-1: tell the executor now (before the tools run), so a step that fails or is cut later still reports this turn
+    notifyPaidDelta(govContext?.onPaid, costUsd, { runStepId: govContext?.runStepId });
 
     const requestedCalls = result.toolCalls ?? [];
     if (toolsForbidden && requestedCalls.length > 0) {
