@@ -824,9 +824,10 @@ run_candidate_migration() {
 # Argument "resume" (release already cut over; its migration was applied by the
 # earlier run): NO new dump is taken and a backup problem can never fail the
 # deploy or roll back. A verified backup of this release is reported if present.
-# Fresh path: a verified backup of this release younger than 24 h is reused (a
-# retried failed migration must not store a half-migrated database as the
-# "pre-migration" backup); otherwise a new one is taken after a free-space check.
+# Fresh path: a NEW dump is ALWAYS taken (never reused, whatever the age of an
+# earlier one) after a free-space check. Retention keeps the newest three plus
+# the OLDEST verified dump of this release, the true "pre-migration" one (later
+# dumps of the same release may contain a half-applied migration).
 
 # Prints "<stamp> <name>" for each exact-pattern plain file ($1 = commit filter,
 # $2 = max age in minutes; both optional). Needs $dir.
@@ -845,10 +846,13 @@ backup_candidates() {
 }
 
 # Sets reuse_size / reuse_digest / reuse_path from the newest verified backup of
-# this release ($1 = max age in minutes, empty = any age).
+# this release ($1 = max age in minutes, empty = any age; $2 = "oldest" picks the
+# oldest verified one instead of the newest).
 find_verified_backup() {
-  local list line path size digest
-  list="$(backup_candidates "$release_commit" "${1:-}" | sort -r || :)"
+  local list line path size digest order=-r
+  test "${2:-}" != oldest || order=''
+  # shellcheck disable=SC2086
+  list="$(backup_candidates "$release_commit" "${1:-}" | sort $order || :)"
   test -n "$list" || return 1
   while IFS= read -r line; do
     path="$dir/${line#* }"
@@ -864,10 +868,13 @@ find_verified_backup() {
   return 1
 }
 
-# Keep the newest three exact-pattern backups ($1 = file that must survive this
-# run) and drop exact-pattern .part leftovers older than a day. Never blocks.
+# Keep the newest three exact-pattern backups, plus ($1 = the dump taken in this
+# run) and the OLDEST verified dump of this release (a corrupt oldest one is not
+# protected; the next verified one is). At most four files remain. Drops
+# exact-pattern .part leftovers older than a day. Never blocks.
 backup_retention() {
-  local protect="${1:-}" list line path kept=0 file base
+  local protect="${1:-}" oldest='' list line path kept=0 file base
+  if find_verified_backup '' oldest; then oldest="$reuse_path"; fi
   list="$(backup_candidates | sort -r || :)"
   if test -n "$list"; then
     while IFS= read -r line; do
@@ -875,6 +882,7 @@ backup_retention() {
       test "$kept" -gt 3 || continue
       path="$dir/${line#* }"
       test "$path" != "$protect" || continue
+      test -z "$oldest" || test "$path" != "$oldest" || continue
       rm -f -- "$path" 2>/dev/null || :
     done <<< "$list"
   fi
@@ -888,7 +896,7 @@ backup_retention() {
 
 predeploy_backup() {
   local mode="${1:-new}" dir="$app_root/predeploy-backups" stamp final part size digest prev_umask
-  local reuse_size='' reuse_digest='' reuse_path='' newest newest_size free_kib need_kib reason rcs=()
+  local reuse_size='' reuse_digest='' reuse_path='' first_of_release=yes newest newest_size free_kib need_kib reason rcs=()
   prev_umask="$(umask)"
   umask 077
   if test "$mode" = resume; then
@@ -903,12 +911,9 @@ predeploy_backup() {
   if test -L "$dir" || ! install -d -m 0700 "$dir" 2>/dev/null; then
     umask "$prev_umask"; printf 'predeploy backup: failed reason=dir\n'; return 1
   fi
-  if find_verified_backup 1440; then
-    printf 'predeploy backup: size_mib=%s sha256=%s reused=yes\n' "$((reuse_size / 1048576))" "$reuse_digest"
-    backup_retention "$reuse_path"
-    umask "$prev_umask"
-    return 0
-  fi
+  # Fresh path never reuses: note only whether this release already has a
+  # verified backup (decided before the new dump exists).
+  if find_verified_backup ''; then first_of_release=no; fi
   # Free-space check (backup directory's file system): at least 1 GiB and three
   # times the newest existing backup; otherwise no dump is attempted.
   newest_size=0
@@ -959,7 +964,7 @@ predeploy_backup() {
     rm -f -- "$final" 2>/dev/null || :
     umask "$prev_umask"; printf 'predeploy backup: failed reason=digest\n'; return 1
   fi
-  printf 'predeploy backup: size_mib=%s sha256=%s\n' "$((size / 1048576))" "$digest"
+  printf 'predeploy backup: size_mib=%s sha256=%s first_of_release=%s\n' "$((size / 1048576))" "$digest" "$first_of_release"
   backup_retention "$final"
   umask "$prev_umask"
   return 0

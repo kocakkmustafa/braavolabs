@@ -242,6 +242,9 @@ migrations and `migrate deploy` only moves forward. Additive changes are
 backward compatible for *reading*: the previous image does not read the new
 columns/tables, so rolling back the application leaves harmless extra schema.
 
+To go back to the state before a bad migration, restore the release's oldest
+pre-migration dump: `backup-restore.md` section 4, step 1 ("pre-migration dump").
+
 Down SQL is for staging/local rehearsal, or a founder-approved planned
 production change with a fresh database backup. Dropping a column destroys data
 written since the migration (measured in section 9).

@@ -27,10 +27,12 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
   script takes a `pg_dump` into `/opt/braavolabs/predeploy-backups` (mode 0700, same
   server and disk as the database, never copied off-site) before `prisma migrate
   deploy`; if it cannot be taken or verified the deploy stops with exit 73 and
-  nothing is migrated. A verified dump of the same release younger than 24 h is
-  reused instead of a new one; the newest three are kept; a free-space check
-  (at least 1 GiB and 3x the newest dump) runs first. The resume path takes no
-  dump. The log prints only whole MiB and a sha256. Not yet tried against the live
+  nothing is migrated. Every fresh run takes a NEW dump (an earlier dump is never
+  reused, whatever its age); the newest three are kept, plus the OLDEST verified
+  dump of the same release, which is never deleted (at most four files remain); a
+  free-space check (at least 1 GiB and 3x the newest dump) runs first. The one
+  exception is the resume path (the release is already cut over): it takes no dump.
+  The log prints only whole MiB, a sha256 and `first_of_release=yes|no`. Not yet tried against the live
   server: see the read-only checks listed in the PR before the first live deploy.
 - **RTO (time to be back):** detection + decision + restore + app restart. Only the
   restore step is measured below.
@@ -94,6 +96,23 @@ default privileges expect.
 
 1. Pick the dump: newest `aicos_prod_<timestamp>.sql.gz` in the backup volume, or the
    S3 object with the same name. Check it: `gzip -t <file>`.
+
+   **Option: pre-migration dump (BRA-123)**, to go back to the state just before a
+   migration that corrupted data:
+   1. *Where and who:* `/opt/braavolabs/predeploy-backups` on the server's own file
+      system (mode 0700, owner root). It is NOT in the Docker volume, so pipe it in
+      from the server: `gunzip -c <file> | docker exec -i aicos-postgres psql ...`
+      (as in step 3, run against the new database).
+   2. *Which file:* the name is `predeploy-<release sha>-<UTC stamp>.sql.gz`. To return
+      to the state before the migration, take the OLDEST dump of the release that was
+      migrated (the script never deletes it). Newer dumps of the same release may
+      contain a half-applied migration, but they carry newer writes. Compare the
+      deploy log's `sha256=` with `sha256sum <file>` and run `gzip -t <file>`.
+   3. *Format:* same as the nightly dump (`--no-owner --no-acl`, plain SQL), so steps
+      2-8 apply unchanged. The dump is from BEFORE the migration, so in step 6 run
+      the PREVIOUS release's API and UI images.
+   4. *What is lost:* every write after the dump's stamp. Compare that stamp with the
+      newest nightly dump and take the one that loses less.
 2. Create the target on a NEW PostgreSQL 16 server with pgvector available
    (`pgvector/pgvector:pg16`) and name it `aicos_prod` (the migration job and the
    backup service connect to that name). On the same server as a live `aicos_prod`
