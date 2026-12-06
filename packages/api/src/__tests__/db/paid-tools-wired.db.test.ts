@@ -66,7 +66,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
   const inputOf = (n: Name): Record<string, unknown> => ({
     generate_image: { companyId: "", prompt: "a cat", size: "1024x1024" },
     generate_video: { companyId: "", prompt: "a cat", duration: 6 },
-    text_to_speech: { companyId: "", text: "hello there, this is a test sentence. ".repeat(4) },
+    text_to_speech: { companyId: "", text: "hello there" },
     web_research_deep: { companyId: "", query: "what is new in the market", maxCostUsd: 2 },
   })[n]!;
 
@@ -190,7 +190,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       const out = await replay(r, approvalId, "generate_image");
       return { r, approvalId, out };
     };
-    for (const code of [400, 500]) {
+    for (const code of [400, 404, 429]) { // r2 R3: 500+ and 408 are UNKNOWN now (own tests below)
       it(`HTTP ${code}: spend result failed, approval says it RAN and FAILED, the estimate stays counted (no adjust row), no provider text in any record`, async () => {
         const { r, approvalId, out } = await run3({ kind: "http", code })();
         expect(out.outcomes[0].state).toBe("FAILED");
@@ -350,7 +350,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     for (const n of NAMES) {
       it(`${n}: an estimate above the remaining budget -> no card; 10 recorded paid calls on the run -> no card`, async () => {
         const r = await newRun();
-        const poor = await executeTool(n, withCompany(n), ctxOf(r, { spend: spendOf(0.01) }));
+        const poor = await executeTool(n, withCompany(n), ctxOf(r, { spend: spendOf(0.005) })); // r2 R2: the estimate is whole cents (min 0.01), so "poor" is below one cent
         expect(poor.paidRefused).toBe(true);
         expect(await cardCount(r.runId)).toBe(0);
         for (let i = 0; i < 10; i++) await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: r.runId, createdAt: new Date(Date.now() - 3_600_000), details: { toolName: "other_tool", estimatedMicros: 1 } as never } });
@@ -401,5 +401,85 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     expect(all).not.toContain(MARK);
     expect(all).not.toContain(KEY);
     expect(all).not.toMatch(/xi-api-key|Authorization/i);
+  });
+
+  describe("r2 (R1-R4, R6/m12)", () => {
+    const approvalOf = (id: string) => db.approval.findUniqueOrThrow({ where: { id, tenantId: seed.tenantId } });
+    const actionsOf = async (approvalId: string) => (await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resource: "approval", resourceId: approvalId } })).map((x) => x.action);
+
+    for (const kind of ["timeout", "network"] as const) {
+      it(`R1 ${kind}: the approval records UNKNOWN / approval.run_outcome_unknown (never NOT_RUN / run_skipped); a second replay keeps it, runs nothing, adds no replayable marker (m12)`, async () => {
+        fetchMode = { kind };
+        const r = await newRun();
+        const approvalId = await cardAndApprove("generate_image", r);
+        const out = await replay(r, approvalId, "generate_image");
+        expect(out.outcomes[0].state).toBe("UNKNOWN");
+        expect((await approvalOf(approvalId)).metadata).toMatchObject({ execution: { state: "UNKNOWN" } });
+        const actions = await actionsOf(approvalId);
+        expect(actions).toContain("approval.run_outcome_unknown");
+        expect(actions).not.toContain("approval.run_skipped");
+        expect(JSON.stringify(out.messages)).not.toContain("replayableApprovalId");
+        fetchMode = { kind: "ok" };
+        const again = await replay(r, approvalId, "generate_image");
+        expect(fetchCalls).toHaveLength(1);
+        expect(again.outcomes[0].state).not.toBe("RAN");
+        expect(JSON.stringify(again.messages)).not.toContain("replayableApprovalId");
+        expect((await approvalOf(approvalId)).metadata).toMatchObject({ execution: { state: "UNKNOWN" } });
+      });
+    }
+
+    const R3: Array<[number, "FAILED" | "UNKNOWN"]> = [[400, "FAILED"], [401, "FAILED"], [403, "FAILED"], [404, "FAILED"], [408, "UNKNOWN"], [429, "FAILED"], [500, "UNKNOWN"], [502, "UNKNOWN"], [503, "UNKNOWN"], [504, "UNKNOWN"]];
+    for (const [code, want] of R3) {
+      it(`R3 HTTP ${code} -> ${want}: spend result ${want.toLowerCase()}, approval ${want}, estimate counted (no adjust row), one provider call even after a second replay`, async () => {
+        fetchMode = { kind: "http", code };
+        const r = await newRun();
+        const approvalId = await cardAndApprove("generate_image", r);
+        const out = await replay(r, approvalId, "generate_image");
+        expect(out.outcomes[0].state).toBe(want);
+        expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe(want.toLowerCase());
+        expect(await rowsOf(r.runId, "tool.spend.adjust")).toHaveLength(0);
+        expect(await rowsOf(r.runId, "tool.spend")).toHaveLength(1);
+        expect((await approvalOf(approvalId)).metadata).toMatchObject({ execution: { state: want } });
+        expect(JSON.stringify([out, await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: { in: [r.runId, approvalId] } } })])).not.toContain(MARK);
+        fetchMode = { kind: "ok" };
+        await replay(r, approvalId, "generate_image");
+        expect(fetchCalls).toHaveLength(1);
+      });
+    }
+
+    for (const [chars, cents] of [[11, 0.01], [34, 0.02], [100, 0.03], [149, 0.05], [5000, 1.5]] as const) {
+      it(`R2 ${chars} characters of speech: the card, the action digest and the reserve all carry ${cents} USD (rounded UP to a cent)`, async () => {
+        const r = await newRun();
+        const input = { companyId: seed.companyId, text: chars === 11 ? "hello there" : "x".repeat(chars) };
+        const first = await executeTool("text_to_speech", input, ctxOf(r, { spend: spendOf(10) }));
+        expect(first.status, first.error).toBe("PENDING_APPROVAL");
+        const card = await approvalOf(first.approvalId!);
+        expect(Number(card.amountUsd)).toBeCloseTo(cents, 9);
+        await approve(first.approvalId!, r.runId);
+        const out = await replay(r, first.approvalId!, "text_to_speech", { spend: spendOf(10) });
+        expect(out.outcomes[0].state).toBe("RAN"); // the digest the grant was bound to matches the replayed amount
+        const reserve = (await rowsOf(r.runId, "tool.spend"))[0].details as Record<string, unknown>;
+        expect(Number(reserve.estimatedMicros)).toBe(Math.round(cents * 1_000_000));
+        expect(Number(reserve.estimatedMicros)).toBeGreaterThanOrEqual(chars * 0.0003 * 1_000_000 - 1e-6);
+      });
+    }
+
+    it("R4 the flag closes AFTER the approval: the refusal text is today's, the approval says NOT_RUN (not 'ran and failed'), the grant is not spent, and it runs once when the flag is back", async () => {
+      const r = await newRun();
+      const approvalId = await cardAndApprove("generate_image", r);
+      delete process.env.EXACT_ACTION_APPROVAL;
+      const out = await replay(r, approvalId, "generate_image");
+      expect(fetchCalls).toHaveLength(0);
+      expect(out.outcomes[0].state).toBe("NOT_RUN");
+      expect(JSON.stringify(out.messages)).toContain("is not available yet: paid outside calls need an approval grant that is not enabled");
+      expect(JSON.stringify(out.messages)).not.toContain("run by the platform and failed");
+      const row = await approvalOf(approvalId);
+      expect(row.consumedAt).toBeNull();
+      expect(row.metadata).not.toMatchObject({ execution: { state: "FAILED" } });
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      const later = await replay(r, approvalId, "generate_image");
+      expect(later.outcomes[0].state).toBe("RAN");
+      expect(fetchCalls).toHaveLength(1);
+    });
   });
 });

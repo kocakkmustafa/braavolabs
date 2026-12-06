@@ -241,7 +241,7 @@ describe("B2 handler hardening: a timeout signal, three outcome classes, no prov
       await runHandler(name, input);
       expect(seen[0]).toBeInstanceOf(AbortSignal);
     });
-    for (const code of [400, 500]) {
+    for (const code of [400, 429]) { // r2 R3: 500+ and 408 are UNKNOWN now (paid-tools-r2.test.ts)
       it(`${name}: HTTP ${code} -> status FAILED with the status code and a fixed class; the provider body (marker) is nowhere in the result`, async () => {
         vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { message: MARK } }) + MARK, { status: code })));
         const out = await runHandler(name, input);

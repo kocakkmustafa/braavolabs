@@ -1,0 +1,98 @@
+/**
+ * BRA-227 PR-4b r2 (R1, unit): a paid call whose outcome is UNKNOWN is recorded on the approval as UNKNOWN (approval.run_outcome_unknown),
+ * never as NOT_RUN / approval.run_skipped; the race rules; the resume note never tells the model to call again.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({
+  existingExecution: undefined as unknown,
+  updateMany: vi.fn(),
+  activityCreate: vi.fn(),
+  execResult: {} as Record<string, unknown>,
+}));
+const APPROVAL_ID = "apr-1";
+
+vi.mock("../../../lib/db", () => ({
+  prisma: {
+    approval: {
+      findMany: async () => [{ id: APPROVAL_ID, status: "APPROVED", type: "SPEND", consumedAt: null, metadata: { toolName: "generate_image", input: { companyId: "c", prompt: "p" } } }],
+      findFirst: async () => ({ metadata: { toolName: "generate_image", ...(h.existingExecution ? { execution: h.existingExecution } : {}) } }),
+      updateMany: (...a: unknown[]) => h.updateMany(...a),
+    },
+    run: { findFirst: async () => ({ status: "RUNNING" }) },
+    runStep: { findFirst: async () => ({ transcript: {} }), updateMany: async () => ({ count: 1 }) },
+    activityLog: { create: (...a: unknown[]) => h.activityCreate(...a) },
+  },
+}));
+vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("../../agent/tool-executor", () => ({
+  executeTool: async () => h.execResult,
+  toolRateLimitError: async () => null,
+}));
+
+import { runApprovedPausedCalls } from "../approved-calls";
+import { buildApprovalResumeGuidance } from "../approval-resume";
+import { approvalPauseText } from "../../agent/approval-pause";
+
+const run = () =>
+  runApprovedPausedCalls({
+    runId: "run-1", runStepId: "step-1", tenantId: "tenant-a", companyId: "company-a", allowedToolNames: ["generate_image"], approvalIds: [APPROVAL_ID],
+    messages: [{ role: "user", content: "go" }, { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(APPROVAL_ID) }) }] as never,
+  });
+const UNKNOWN_RES = { output: {}, status: "FAILED", durationMs: 1, error: "the provider did not answer in time", outcomeUnknown: true, toolCallId: "tc-1" };
+const recordedState = () => (h.updateMany.mock.calls[0]?.[0] as { data: { metadata: { execution: { state: string } } } } | undefined)?.data.metadata.execution.state;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  h.existingExecution = undefined;
+  h.execResult = { ...UNKNOWN_RES };
+});
+
+describe("R1 an UNKNOWN paid outcome is recorded as UNKNOWN", () => {
+  it("approval metadata.execution.state = UNKNOWN; log action approval.run_outcome_unknown (not approval.run_skipped)", async () => {
+    const out = await run();
+    expect(out.outcomes[0].state).toBe("UNKNOWN");
+    expect(out.outcomes[0].mayHaveRun).toBe(true);
+    expect(recordedState()).toBe("UNKNOWN");
+    const actions = h.activityCreate.mock.calls.map((c) => (c[0] as { data: { action: string } }).data.action);
+    expect(actions).toEqual(["approval.run_outcome_unknown"]);
+    expect((h.activityCreate.mock.calls[0][0] as { data: { details: { state: string } } }).data.details.state).toBe("UNKNOWN");
+  });
+  it("the text the model gets is byte for byte what it was, and carries no replayable marker", async () => {
+    const out = await run();
+    const tool = out.messages.find((m) => m.role === "tool")!;
+    expect(tool.content).toBe(JSON.stringify({ error: "The approved action may have run (its approval was already used), but its result was not recorded; the outcome is unknown. Do not repeat it without asking the user." }));
+    expect(tool.content).not.toContain("replayableApprovalId");
+  });
+  it("race: UNKNOWN never overwrites a recorded RAN or FAILED", async () => {
+    for (const s of ["RAN", "FAILED"]) {
+      h.updateMany.mockClear(); h.activityCreate.mockClear();
+      h.existingExecution = { state: s, at: new Date().toISOString() };
+      await run();
+      expect(h.updateMany, s).not.toHaveBeenCalled();
+      expect(h.activityCreate, s).not.toHaveBeenCalled();
+    }
+  });
+  it("race: NOT_RUN never overwrites a recorded UNKNOWN", async () => {
+    h.existingExecution = { state: "UNKNOWN", at: new Date().toISOString() };
+    h.execResult = { output: null, status: "FAILED", durationMs: 1, error: "refused", paidRefused: true };
+    await run();
+    expect(h.updateMany).not.toHaveBeenCalled();
+  });
+  it("a plain NOT_RUN on a clean approval is still recorded NOT_RUN / approval.run_skipped (unchanged)", async () => {
+    h.execResult = { output: null, status: "FAILED", durationMs: 1, error: "refused", paidRefused: true };
+    await run();
+    expect(recordedState()).toBe("NOT_RUN");
+    expect((h.activityCreate.mock.calls[0][0] as { data: { action: string } }).data.action).toBe("approval.run_skipped");
+  });
+});
+
+describe("R1 reader: the resume note for an UNKNOWN approval never says to call again", () => {
+  it("UNKNOWN -> 'MAY HAVE RUN ... outcome is unknown ... Do NOT call it again'", () => {
+    const text = buildApprovalResumeGuidance([{ id: APPROVAL_ID, status: "APPROVED", type: "SPEND", toolName: "generate_image", execution: { state: "UNKNOWN" as never, mayHaveRun: true } }]);
+    expect(text).toMatch(/MAY HAVE RUN/);
+    expect(text).toMatch(/outcome is unknown/);
+    expect(text).toMatch(/Do NOT call it again/);
+    expect(text).not.toMatch(/Call it again with exactly the same input/);
+  });
+});
