@@ -116,7 +116,7 @@ function row(patch: Partial<GrantRow> = {}): GrantRow {
 
 describe("evaluateGrant (fail-closed)", () => {
   it("accepts a fully bound, approved, unexpired, unconsumed grant", () => {
-    expect(evaluateGrant(row(), expected, NOW)).toEqual({ ok: true });
+    expect(evaluateGrant(row(), expected, NOW, { useWindow: true })).toEqual({ ok: true });
   });
   it.each([
     ["legacy row without nonce", { nonce: null }, "not_exact_action"],
@@ -133,7 +133,7 @@ describe("evaluateGrant (fail-closed)", () => {
     ["expired at the boundary", { expiresAt: NOW }, "expired"],
     ["expired in the past", { expiresAt: new Date(NOW.getTime() - 1) }, "expired"],
   ] as const)("%s → %s", (_n, patch, reason) => {
-    expect(evaluateGrant(row(patch as Partial<GrantRow>), expected, NOW)).toEqual({ ok: false, reason });
+    expect(evaluateGrant(row(patch as Partial<GrantRow>), expected, NOW, { useWindow: true })).toEqual({ ok: false, reason });
   });
 });
 
@@ -146,7 +146,7 @@ function fakeClient(rows: Array<GrantRow & { id: string }>, claimCount = 1) {
 describe("consumeGrant", () => {
   it("scopes the read by tenant + run + hash + APPROVED + unconsumed, then claims with a scalar CAS", async () => {
     const { client, findMany, updateMany } = fakeClient([{ id: "ap-1", ...row() }]);
-    const res = await consumeGrant(client, expected, NOW);
+    const res = await consumeGrant(client, expected, NOW, { useWindow: true });
     expect(res).toEqual({ ok: true, approvalId: "ap-1" });
     expect(findMany.mock.calls[0][0].where).toEqual({
       runId: "run-1",
@@ -165,7 +165,7 @@ describe("consumeGrant", () => {
 
   it("lost CAS (count 0) → not consumed, side effect must not run", async () => {
     const { client } = fakeClient([{ id: "ap-1", ...row() }], 0);
-    expect(await consumeGrant(client, expected, NOW)).toEqual({ ok: false, reason: "already_consumed" });
+    expect(await consumeGrant(client, expected, NOW, { useWindow: true })).toEqual({ ok: false, reason: "already_consumed" });
   });
 
   it("two grants, first lost the race → the second one is tried", async () => {
@@ -174,13 +174,13 @@ describe("consumeGrant", () => {
       { id: "ap-2", ...row({ nonce: "n-2" }) },
     ]);
     const updateMany = vi.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
-    const res = await consumeGrant({ approval: { findMany, updateMany } }, expected, NOW);
+    const res = await consumeGrant({ approval: { findMany, updateMany } }, expected, NOW, { useWindow: true });
     expect(res).toEqual({ ok: true, approvalId: "ap-2" });
   });
 
   it("no candidate → no_grant, nothing written", async () => {
     const { client, updateMany } = fakeClient([]);
-    expect(await consumeGrant(client, expected, NOW)).toEqual({ ok: false, reason: "no_grant" });
+    expect(await consumeGrant(client, expected, NOW, { useWindow: true })).toEqual({ ok: false, reason: "no_grant" });
     expect(updateMany).not.toHaveBeenCalled();
   });
 
@@ -190,7 +190,7 @@ describe("consumeGrant", () => {
       { id: "ap-2", ...row({ actionHash: "v1:other" }) },
       { id: "ap-3", ...row({ nonce: null }) },
     ]);
-    const res = await consumeGrant(client, expected, NOW);
+    const res = await consumeGrant(client, expected, NOW, { useWindow: true });
     expect(res.ok).toBe(false);
     expect(updateMany).not.toHaveBeenCalled();
   });
