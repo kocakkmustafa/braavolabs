@@ -2680,6 +2680,23 @@ test("BRA-349 A12: filter rules: a missing label, a duplicated label, a foreign 
   assert.equal(ok.status, 0, ok.out);
 });
 
+test("BRA-349 A12b: the runner filter alone decides red vs green per value: failures and unknowns are red, findings are green", () => {
+  const good = pfRun({}).out;
+  const set = (label, v) => good.split("\n").map((l) => (l.startsWith(`${label}=`) ? `${label}=${v}` : l)).join("\n");
+  const red = [["predeploy_probe_dump_rc", "other"], ["predeploy_probe_dump_rc", "124"], ["predeploy_probe_dump_rc", "137"], ["predeploy_probe_dump_rc", "skipped"], ["predeploy_probe_gzip_rc", "other"], ["predeploy_probe_gz_size", "lt1k"], ["predeploy_probe_gz_size", "unknown"], ["predeploy_probe_seconds", "unknown"], ["predeploy_probe_pg_oom_delta", "unknown"], ["predeploy_dir_state", "skipped"], ["predeploy_fs_free", "unknown"], ["predeploy_fs_enough", "unknown"], ["predeploy_tools", "skipped"], ["predeploy_docker_dashdash", "unknown"], ["predeploy_backup_loop_busy", "yes"], ["predeploy_backup_loop_busy", "unknown"]];
+  for (const [l, v] of red) {
+    const f = pfFilter(set(l, v));
+    redOut2(f);
+    assert.match(f.out, new RegExp(`^${l}=${v.replace("+", "\\+")}$`, "m"), `${l}=${v}`); // a valid word is printed as it is
+  }
+  const green = [["predeploy_probe_pg_oom_delta", "1+"], ["predeploy_dir_state", "symlink"], ["predeploy_dir_state", "other"], ["predeploy_dir_state", "absent"], ["predeploy_fs_enough", "no"], ["predeploy_tools", "missing"], ["predeploy_docker_dashdash", "fail"], ["predeploy_probe_seconds", "540+"], ["predeploy_probe_gz_size", "500m+"]];
+  for (const [l, v] of green) {
+    const f = pfFilter(set(l, v));
+    assert.equal(f.status, 0, `${l}=${v}: ${f.out}`);
+    assert.match(f.out, /^predeploy_preflight_complete=yes$/m);
+  }
+});
+
 test("BRA-349 A13: predeploy_docker_dashdash: ok when `docker image inspect -- <running api image id>` succeeds, fail when it does not, unknown without a container or id; the id is never printed", () => {
   const id = `sha256:${"c".repeat(64)}`;
   const ok = pfFull({});
