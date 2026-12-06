@@ -307,6 +307,7 @@ function makeHarness() {
   primitive(h, "gzip", `
 if [ "${'${FAIL_PRIMITIVE:-}'}" = gzip-test ] && [ "${'${1:-}'}" = -t ]; then echo "gzip: ${'${2:-}'}: not in gzip format" >&2; exit 1; fi
 real=/usr/bin/gzip; [ -x "$real" ] || real=/bin/gzip
+[ "${'${FAIL_PRIMITIVE:-}'}" = gzip-pipe ] && [ "$#" -eq 0 ] && exit 1
 exec "$real" "$@"`);
   primitive(h, "flock",`[ "${'${FAIL_PRIMITIVE:-}'}" = flock ] && exit 1; exit 0`);
   // Readiness uses the real bounded loop with injectable command primitives;
@@ -323,10 +324,12 @@ exec /bin/df "$@"`);
 exit 0`);
   primitive(h, "sha256sum", `
 if [ "${'${1:-}'}" = -c ]; then shift; exec /usr/bin/shasum -a 256 -c "$@"; fi
+[ "${'${FAIL_PRIMITIVE:-}'}" = digest ] && case "$*" in *predeploy-*.sql.gz) exit 1 ;; esac
 exec /usr/bin/shasum -a 256 "$@"`);
   for (const [tool, real] of [["cp", "/bin/cp"], ["mv", "/bin/mv"], ["rm", "/bin/rm"]]) {
     primitive(h, tool, `
 [ -n "${'${FAIL_WRITE_PHASE:-}'}" ] && [ "${'${FAIL_WRITE_PHASE:-}'}" = "${'${DEPLOY_WRITE_PHASE:-}'}" ] && exit 1
+if [ "${tool}" = mv ] && [ "${'${FAIL_PRIMITIVE:-}'}" = move ]; then case "$*" in *.sql.gz.part.*) exit 1 ;; esac; fi
 ${real} "$@"
 if [ "${tool}" = cp ] && [ -n "${'${FAKE_STAGE_MUTATION_MODE:-}'}" ]; then
   target=''; for arg in "$@"; do target="$arg"; done
@@ -478,6 +481,7 @@ case "$*" in
     case "${'${FAIL_PRIMITIVE:-}'}" in
       pg_dump) printf 'partial'; exit 1 ;;
       pg_dump-timeout) printf 'partial'; exit 124 ;;
+      pg_dump-killed) printf 'partial'; exit 137 ;;
       pg_dump-tiny) printf 'x'; exit 0 ;;
       pg_dump-late) head -c 8192 /dev/urandom | base64; exit 1 ;;
       pg_dump-stderr) printf 'pg_dump: error: /opt/braavolabs/predeploy-backups/leak.sql.gz postgresql://u:p@h/db\\n' >&2; exit 1 ;;
@@ -976,7 +980,7 @@ test("predeploy backup runs before migration and logs only size and sha256", () 
   assert.equal(statSync(join(dir, files[0])).mode & 0o777, 0o600);
   const size = statSync(join(dir, files[0])).size;
   const line = result.stdout.split("\n").find((l) => l.startsWith("predeploy backup:"));
-  assert.equal(line, `predeploy backup: size_mib=${Math.floor(size / 1048576)} sha256=${sha256File(join(dir, files[0]))}`);
+  assert.equal(line, `predeploy backup: size_mib=${Math.floor(size / 1048576)} sha256=${sha256File(join(dir, files[0]))} first_of_release=yes`);
   assert.doesNotMatch(result.stdout, /size_bytes/);
   assert.equal(result.stdout.includes(files[0]), false);
   assert.equal(result.stdout.includes(dir), false);
@@ -1040,15 +1044,18 @@ test("resume path reuses the release's verified fresh-path backup instead of dum
   assert.match(result.calls, /run --rm --no-deps api/);
 }));
 
-test("S2: fresh path reuses this release's verified backup younger than 24 h (no new dump)", () => withHarness((h) => {
+test("T1: fresh path takes a NEW dump even when this release has a verified 1 h old backup", () => withHarness((h) => {
   const dir = backupDir(h);
   const existing = join(dir, backupName(RELEASE, "20260101T000000Z"));
   writeFileSync(existing, gzipSync(randomBytes(4096)));
-  setAge(existing, 2);
+  setAge(existing, 1);
   const result = runRemote(h);
   assert.equal(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.calls, /pg_dump --no-owner/);
-  assert.match(result.stdout, /^predeploy backup: size_mib=0 sha256=[0-9a-f]{64} reused=yes$/m);
+  assert.match(result.calls, /pg_dump --no-owner/);
+  assert.doesNotMatch(result.stdout, /reused=/);
+  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64} first_of_release=no$/m);
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith("predeploy-")).length, 2);
+  assert.ok(existsSync(existing));
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
 }));
 
@@ -1064,21 +1071,64 @@ test("S2: a backup older than 24 h is not reused; a new one is taken", () => wit
   assert.equal(readdirSync(dir).filter((n) => n.startsWith("predeploy-")).length, 2);
 }));
 
-test("S2: retention never deletes the backup reused in this run", () => withHarness((h) => {
+const releaseDumps = (dir, stamps, { corruptFirst = false } = {}) => stamps.map((st, i) => {
+  const name = backupName(RELEASE, st);
+  writeFileSync(join(dir, name), corruptFirst && i === 0 ? randomBytes(4096) : gzipSync(randomBytes(4096)));
+  return name;
+});
+const otherDumps = (dir, stamps) => stamps.map((st) => {
+  const name = backupName(HEX_A, st);
+  writeFileSync(join(dir, name), gzipSync(randomBytes(4096)));
+  return name;
+});
+const newDumps = (dir, before) => readdirSync(dir).filter((n) => /^predeploy-[0-9a-f]{40}-\d{8}T\d{6}Z\.sql\.gz$/.test(n) && !before.includes(n));
+
+test("T2: retention keeps the newest three plus this release's oldest verified dump (exact list)", () => withHarness((h) => {
   const dir = backupDir(h);
-  const reused = join(dir, backupName(RELEASE, "20250101T000000Z"));
-  writeFileSync(reused, gzipSync(randomBytes(4096)));
-  setAge(reused, 2);
-  for (const st of ["20260101T000001Z", "20260101T000002Z", "20260101T000003Z"]) {
-    writeFileSync(join(dir, backupName(HEX_A, st)), "x");
-  }
+  const mine = releaseDumps(dir, ["20250101T000001Z", "20250101T000002Z", "20250101T000003Z", "20250101T000004Z"]);
+  const other = otherDumps(dir, ["20260101T000001Z", "20260101T000002Z"]);
   const result = runRemote(h);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /reused=yes/);
-  assert.ok(existsSync(reused));
+  const fresh = newDumps(dir, [...mine, ...other]);
+  assert.equal(fresh.length, 1);
+  assert.deepEqual(readdirSync(dir).sort(), [mine[0], other[0], other[1], fresh[0]].sort());
+  assert.match(result.stdout, /first_of_release=no$/m);
 }));
 
-test("S7: the compose exec call is wrapped in an outer timeout -k 10 660; 124 and 137 mean reason=timeout", () => withHarness((h) => {
+test("T2: a corrupt oldest dump is not protected; the next verified one is", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const mine = releaseDumps(dir, ["20250101T000001Z", "20250101T000002Z", "20250101T000003Z", "20250101T000004Z"], { corruptFirst: true });
+  const other = otherDumps(dir, ["20260101T000001Z", "20260101T000002Z"]);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const fresh = newDumps(dir, [...mine, ...other]);
+  assert.deepEqual(readdirSync(dir).sort(), [mine[1], other[0], other[1], fresh[0]].sort());
+}));
+
+test("T2: the dump taken in this run is never deleted and four files is the worst case", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const mine = releaseDumps(dir, ["20250101T000001Z", "20250101T000002Z"]);
+  const other = otherDumps(dir, ["20260101T000001Z", "20260101T000002Z", "20260101T000003Z"]);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const fresh = newDumps(dir, [...mine, ...other]);
+  assert.equal(fresh.length, 1);
+  const left = readdirSync(dir).filter((n) => n.startsWith("predeploy-"));
+  assert.equal(left.length, 4);
+  assert.ok(left.includes(fresh[0]) && left.includes(mine[0]));
+}));
+
+test("T3: first_of_release=yes when this release has no verified backup (other release / corrupt / tiny do not count)", () => withHarness((h) => {
+  const dir = backupDir(h);
+  otherDumps(dir, ["20260101T000001Z"]);
+  writeFileSync(join(dir, backupName(RELEASE, "20260101T000002Z")), randomBytes(4096));
+  writeFileSync(join(dir, backupName(RELEASE, "20260101T000003Z")), gzipSync("tiny"));
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64} first_of_release=yes$/m);
+}));
+
+test("S7: the compose exec call is wrapped in an outer timeout -k 10 660 (call text only)", () => withHarness((h) => {
   const ok = runRemote(h);
   assert.match(ok.calls, /^timeout -k 10 660 docker compose .* exec -T postgres timeout 600 pg_dump /m);
 }));
@@ -1091,6 +1141,33 @@ test("dump timeout (timeout 600 exits 124) stops deploy with 73 before migration
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
   assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
   assert.match(result.stdout, /^predeploy backup: failed reason=timeout$/m);
+}));
+
+test("T5: exit 137 from the dump pipeline is reported as reason=timeout (exit code really tested)", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump-killed" });
+  assert.equal(result.status, 73);
+  assert.match(result.stdout, /^predeploy backup: failed reason=timeout$/m);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+}));
+
+for (const [primitiveName, reason] of [["move", "move"], ["digest", "digest"], ["gzip-pipe", "gzip"]]) {
+  test(`T5: failing ${primitiveName} step reports reason=${reason}, exits 73 and leaves no file`, () => withHarness((h) => {
+    const result = runRemote(h, { FAIL_PRIMITIVE: primitiveName });
+    assert.equal(result.status, 73);
+    assert.deepEqual(result.stdout.split("\n").filter((l) => l.startsWith("predeploy backup:")),
+      [`predeploy backup: failed reason=${reason}`]);
+    assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+    assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+  }));
+}
+
+test("T5: df that returns no number stops with 73 reason=disk and takes no dump", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_DF_KIB: "garbage" });
+  assert.equal(result.status, 73);
+  assert.match(result.stdout, /^predeploy backup: failed reason=disk$/m);
+  assert.doesNotMatch(result.calls, /pg_dump/);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
 }));
 
 test("unwritable backup target stops deploy with 73 before migration", () => withHarness((h) => {
@@ -1121,7 +1198,7 @@ test("backup is taken on every deploy that reaches the migration step (no pendin
   // do: a dump is taken before every migration invocation, even a no-op one.
   const result = runRemote(h);
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64}$/m);
+  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64} first_of_release=yes$/m);
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
 }));
 
