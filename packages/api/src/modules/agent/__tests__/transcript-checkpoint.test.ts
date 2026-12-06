@@ -612,7 +612,7 @@ describe("executor — COMPLETED hygiene and HandoffInterrupt handling", () => {
 
     expect(res.status).toBe("INTERRUPTED");
     // BRA-335 PR-1: the paid turn that ran before the cut is reported (this used to pin the bug: 0 although a turn had been paid)
-    expect(res.costUsd).toBeGreaterThan(0);
+    expect(res.costUsd).toBeCloseTo(0.00000985, 12); // exactly the one paid turn (real pricing of the scripted completion)
     expect(res.toolCallIds).toEqual([]);
 
     // Last write: PENDING reset — error/timestamps cleared, and crucially

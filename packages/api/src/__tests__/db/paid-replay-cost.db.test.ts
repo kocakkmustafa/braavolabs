@@ -137,6 +137,37 @@ d("B8: a replayed paid amount is never lost when the resumed leg is cut without 
     expect(Number(after.costUsd)).toBeCloseTo(Number(parked.costUsd), 9); // the cost on the row is untouched
   });
 
+  // BRA-335 PR-1 (r2): the loop REPORTS its paid amounts (onPaid) in these two exits; the figures must stay exactly what they were.
+  const reportPaid = (p: LoopParams, usd: number) => (p.govContext as { onPaid?: (d: number) => void }).onPaid?.(usd);
+
+  it("BRA-335 re-park with onPaid CALLED: the leg cost and the row total are the same figures as without it (the notification is not added on top)", async () => {
+    const runId = await parkedAndApproved();
+    loopMock.mockImplementationOnce(async (p: LoopParams) => { reportPaid(p, 0.1); throw new HandoffInterrupt(runId, "PAUSED", null, 0.1); });
+    const cut = await step(runId);
+    expect(cut.status).toBe("INTERRUPTED");
+    expect(cut.costUsd).toBeCloseTo(0.1 + PAID_USD, 9); // costSoFar + replayed paid call, exactly as the control below
+    const [row] = await rowsOf(runId);
+    expect(row.status).toBe("PENDING");
+    expect(Number(row.costUsd)).toBeCloseTo(0.4 + 0.1 + PAID_USD, 6);
+  });
+
+  it("BRA-335 claim lost with onPaid CALLED: the row is NOT written (no cost either); the amount travels in the returned leg cost only", async () => {
+    const runId = await parkedAndApproved();
+    const [parked] = await rowsOf(runId);
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      reportPaid(p, 0.05);
+      await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { startedAt: new Date(0) } }); // another worker took the row over
+      throw new HandoffInterrupt(runId, "PAUSED", null, 0.1);
+    });
+    const cut = await step(runId);
+    expect(cut.status).toBe("INTERRUPTED");
+    expect(cut.costUsd).toBeGreaterThanOrEqual(PAID_USD + 0.05 - 1e-9);
+    const [after] = await rowsOf(runId);
+    expect(after.id).toBe(parked.id);
+    expect(after.status).toBe("RUNNING");
+    expect(Number(after.costUsd)).toBeCloseTo(Number(parked.costUsd), 9); // untouched: the cost write belongs to the not-re-parked branch only
+  });
+
   it("control (normal re-park): the replayed amount is on the row and in the leg cost, as before", async () => {
     const runId = await parkedAndApproved();
     loopMock.mockImplementationOnce(async () => { throw new HandoffInterrupt(runId, "PAUSED", null, 0.1); });
