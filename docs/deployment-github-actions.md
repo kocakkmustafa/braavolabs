@@ -238,3 +238,12 @@ recorded failing phase and redact diagnostics. If rollback is not verified,
 treat production state as unknown and escalate. Do not blindly rerun, remove
 the deploy lock, rebuild on the host, overwrite release records, or report
 success from process status alone.
+
+## 7. Action version updates
+
+`.github/dependabot.yml` enables GitHub's own Dependabot version updates for the
+`github-actions` ecosystem only: once a week (Monday), all action updates in one
+grouped pull request, at most one open at a time, no auto-merge, labels or
+assignees. Dependabot keeps the full-commit-SHA pin and rewrites the version
+comment, so the pinned-SHA tests keep applying to these pull requests. Review
+and merge them like any other change; they are never merged automatically.
