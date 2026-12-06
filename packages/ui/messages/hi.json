@@ -662,6 +662,7 @@
       "ended": "समाप्त:",
       "viaSource": "· {source} के माध्यम से",
       "planUnavailable": "आपका प्लान अभी नहीं दिखाया जा सकता।",
+      "portalUnavailable": "बिलिंग पोर्टल अभी उपलब्ध नहीं है। कृपया बाद में पुनः प्रयास करें।",
       "manageBilling": "बिलिंग प्रबंधित करें",
       "meterRuns": "इस महीने के रन",
       "meterToolCalls": "टूल कॉल",

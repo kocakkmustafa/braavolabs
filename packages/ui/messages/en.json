@@ -662,6 +662,7 @@
       "ended": "Ended",
       "viaSource": "· via {source}",
       "planUnavailable": "Your plan can't be shown right now.",
+      "portalUnavailable": "Billing portal is unavailable right now. Please try again later.",
       "manageBilling": "Manage Billing",
       "meterRuns": "Runs This Month",
       "meterToolCalls": "Tool Calls",

@@ -662,6 +662,7 @@
       "ended": "Sona erdi:",
       "viaSource": "· {source} üzerinden",
       "planUnavailable": "Planınız şu anda gösterilemiyor.",
+      "portalUnavailable": "Faturalandırma portalı şu anda kullanılamıyor. Lütfen daha sonra tekrar deneyin.",
       "manageBilling": "Faturalamayı Yönet",
       "meterRuns": "Bu Ayki Çalıştırmalar",
       "meterToolCalls": "Tool Çağrıları",
