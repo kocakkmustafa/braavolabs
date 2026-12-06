@@ -126,7 +126,7 @@ function reply(scenario: string, opts: Record<string, string>, toolResult: strin
         ].join("\n"),
       };
 
-    // BRA-P0-10b: the deep-research tool. No search provider is configured in E2E, so it cannot reach the web.
+    // BRA-P0-10b / BRA-213: the deep-research tool. No search provider is configured in E2E, so the tool call fails fast.
     case "research-deep":
       if (toolResult === null) {
         return {
@@ -136,7 +136,7 @@ function reply(scenario: string, opts: Record<string, string>, toolResult: strin
           }],
         };
       }
-      return { content: "## Reasoning\nResearch session handed off.\n\nE2E-RESEARCH-STARTED" };
+      return { content: "## Reasoning\nThe research tool failed (no search provider); answering without it.\n\nE2E-RESEARCH-TOOL-FAILED" };
 
     // BRA-P0-10b: code fix that tries to open a PR. The deploy/merge gate (03c) refuses it while the flag is off.
     case "code-fix-pr":

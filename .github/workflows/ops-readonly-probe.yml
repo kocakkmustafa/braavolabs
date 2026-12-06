@@ -9,6 +9,20 @@ name: Ops Read-Only Server Probe
 #                 only, for a fixed allowlist of flag names, the raw state:
 #                   flags (boolean-like):       true | false | other | unset
 #                   URL/DSN/KEY/BUCKET names:   set | empty | unset
+#                 (BRA-222/BRA-213: the search/embedding provider keys VOYAGE_API_KEY,
+#                 TAVILY_API_KEY, SERPER_API_KEY, BRAVE_API_KEY use the same set|empty|unset
+#                 shape; the value is never printed.)
+#                 (BRA-285: the five Apple store credentials APPLE_ISSUER_ID, APPLE_KEY_ID,
+#                 APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_SHARED_SECRET also print ONLY
+#                 set | empty | unset. Never the value, its length, a digest or a first/last
+#                 character; a value that reads "true" or "false" is still just "set".)
+#                 (BRA-310: also apple_bundle_id_matches_expected = true | false |
+#                 unavailable, compared on the server with the public bundle id of the app;
+#                 and, for seven fixed names APPLE_BUNDLE_ID, APPLE_ASN_ACCEPTED_ENVIRONMENTS,
+#                 IAP_DELIVERY_RELIABILITY_ENABLED, IAP_REVERIFY_ENABLED, IAP_REVERIFY_DRY_RUN, IAP_REVERIFY_SHADOW,
+#                 EXACT_ACTION_APPROVAL, whether the HOST .env file (the one compose reads)
+#                 contains the name: "host_env:NAME=var|yok", or "host_env: unreadable".
+#                 No value of that file is printed, measured or compared.)
 #                 No container name, DB user, host, other variable name or value
 #                 ever reaches the log. docker stderr is discarded. If more than
 #                 one container matches the API name it prints
@@ -28,6 +42,18 @@ name: Ops Read-Only Server Probe
 #                 name, table list, migration name or connection string leaves
 #                 the server; the migration list is written to a private temp
 #                 file and never printed. NULL counts can be affected by FORCE RLS.
+#                 Table counts (total, owned, RLS enabled/forced) EXCLUDE Prisma's
+#                 _prisma_migrations ledger; prisma_ledger_present=true|false reports it.
+#                 BRA-165 adds: api_db_target_matches_probe_db and
+#                 migrate_db_target_matches_probe_db (true|false|unavailable: the API's
+#                 DATABASE_URL / MIGRATE_DATABASE_URL point at the local postgres service
+#                 and database aicos_prod, i.e. what this probe reads; host and database
+#                 names are compared on the server and never printed), migration_rows_*
+#                 counters (total, finished, rolled_back, unfinished, distinct_names),
+#                 migration_rows_skipped_bad_name / _bad_checksum (rows the runner could
+#                 not parse; counted, never dropped silently) and
+#                 migration_repo_not_applied_name (repo migration directories without a
+#                 matching row; names come ONLY from the public repo's directory list).
 #   backup-health BRA-162. Is the production backup healthy TODAY? Reads the backup
 #                 container (one read-only exec: ls/stat/gzip -t, time-limited and
 #                 low priority, nothing written) and a few host/docker numbers.
@@ -38,11 +64,137 @@ name: Ops Read-Only Server Probe
 #                 lines, age (hours) of the last successful off-site upload from the
 #                 log timestamp (none | unset when no bucket), plus database size (MB), free disk (MB), available memory
 #                 (MB), postgres container memory limit (MB, 0 = none),
-#                 memory_embeddings row count, and OOM / start event counts of the
+#                 memory_embeddings_nonempty (yes|no, no row count), and OOM / start event counts of the
 #                 postgres and api containers over the last 24 hours (docker event
 #                 history; approximate). No file name, path, URL, bucket or container
 #                 name, and no log text ever reaches the public log; raw output goes
 #                 to a private temp file and a fixed-label filter prints the result.
+#                 BRA-166 adds (same rules): oldest_dump_age_hours, dumps_eligible_for_removal
+#                 (dumps outside the newest BACKUP_KEEP_MIN AND older than the retention
+#                 days; nothing is removed), offsite_prefix set|unset, offsite_region (a
+#                 region-shaped value such as eu-central-1, else "other"), and, when the
+#                 container has the aws tool and list permission, offsite_remote_objects
+#                 (count) and offsite_remote_newest_age_hours from ONE read-only
+#                 list-objects-v2 call; otherwise "unavailable". No write or delete call
+#                 exists; object lock / versioning are not queried. Also (BRA-007)
+#                 tenants_nonempty, users_nonempty, runs_nonempty, approvals_nonempty =
+#                 yes|no|unavailable, from `select exists(select 1 ...)` in the existing
+#                 read-only psql; NO row count is ever printed (business information).
+#                 paid_plan_company_present = yes|no|unavailable: is there at least one company
+#                 whose tenant plan is NOT in the free/unset set {FREE, MANUAL_REVIEW}? (FREE is
+#                 the free plan, MANUAL_REVIEW the default of tenants.plan, i.e. no plan; so
+#                 Individual, Team, Creator, Pro, Business and Enterprise count as paid.)
+#                 One exists() query, no count, no name, no id. It means "a paid plan RECORD
+#                 exists", not revenue: company status and subscription state are not checked.
+#                 Note: in plans.ts BUSINESS and ENTERPRISE still carry the zero-run
+#                 manual-review limits.
+#                 agents_with_elevated_tool_present = yes|no|unavailable: does any agent list
+#                 one of the elevated tools (registry.ts meta paidExternalCall: true, or money
+#                 touching by the runtime rule isMoneyTouching: moneyTouching ?? requiresApproval)
+#                 in agents.tools? One exists() with the jsonb ?|
+#                 operator over a fixed name list (a test ties the list to registry.ts;
+#                 BRA-217 tool-policy will become the source). No count, no agent or tool name.
+#   mem-peaks     BRA-183. Memory PEAKS per service from the host's cgroup v2 files (no shell inside a container,
+#                 no stats). Fixed role labels postgres|api|redis|ui|backup:
+#                 <role>_mem_current_mib, _mem_peak_mib (cgroup memory.peak, kernel
+#                 >= 5.19; else unavailable), _mem_limit_mib (0 = none), _oom_kill_count,
+#                 _swap_current_mib, _started_hours_ago (peaks are since container start;
+#                 a deploy resets them), plus host_mem_available_mib, host_swap_used_mib,
+#                 host_psi_mem_some|full_avg60, host_oom_kill_since_boot and cgroup_mode.
+#                 Whole numbers (PSI: a decimal) or unavailable; no container name, id or
+#                 path is ever printed. Event counters such as docker "start" events are
+#                 NOT used (unreliable).
+#                 BRA-208 adds disk/image numbers to the same mode: images_count,
+#                 images_total_mb, build_cache_mb (docker's own display units, decimal, so
+#                 approximate), dangling_images_count, root_and_docker_root_same_fs
+#                 (true|false|unavailable), free_root_mb, free_docker_root_mb. docker system
+#                 df / info / images only READ; nothing is pruned or removed; no image name,
+#                 tag, digest or path is printed.
+#                 BRA-249 adds docker_storage_driver: one fixed word from docker info
+#                 (overlay2 | overlayfs | containerd-snapshotter | other | unavailable); the
+#                 raw driver text is never printed.
+#   census       BRA-244 (v0.2.9 label prerequisite). Fixed-label BUCKETS only, twelve separate read-only psql calls. Every value
+#                 is one of five buckets, converted on the server (no exact count ever reaches the runner): 0 | 1-4 | 5-19 |
+#                 20-99 | 100+ (0 is its own bucket: the question is "is there any"), or unavailable. Nothing from this
+#                 mode is written to the job summary (the run log only). No e-mail, domain, name, id, slug, URL or tool name is ever printed. census_utc_date is the
+#                 UTC day of the read; month 0 is the current UTC month. Labels:
+#                   users_total, users_created_month_0 .. users_created_month_11, users_created_older_than_12_months
+#                                            users by users.created_at month (UTC); the 13 buckets add up to users_total.
+#                                            users_created_older_than_12_months is the "older than 11 months" bucket: everything
+#                                            created before the start of month 11 (the label name is kept as ordered)
+#                   users_email_example_invalid | _yulalab_com | _apple_private_relay | _other
+#                                            e-mail domain class by the part after the last @, lowercased: exactly
+#                                            example.invalid, yulalab.com, privaterelay.appleid.com, everything else
+#                   users_active_7d / _30d   users with ANY activity_log row as actor (login writes auth.login) or a device
+#                                            last_seen_at in the window. A lower bound: a silent token refresh writes nothing.
+#                   tenants_total, tenants_with_run
+#                                            tenants with at least one run (tenant > company > pipeline > run)
+#                   tenants_with_store_subscription, users_in_tenants_with_store_subscription
+#                                            mobile_subscriptions is per TENANT (no user column): tenants with at least one
+#                                            record, and the users of those tenants (a record of any status counts)
+#                   external_connections_total, external_connections_http
+#                                            automation connections (BRA-093) and those whose base_url starts with http://
+#                   approvals_total, approvals_created_last_30d, approvals_approved
+#                                            approval rows (all), rows created in the last 30 days (UTC), rows with status APPROVED
+#                   approvals_pending_expired_total | _run_waiting | _run_other, runs_waiting_approval_total
+#                                            approvals still PENDING whose expires_at is in the past (UTC; no expiry = never
+#                                            expired), split by the status of the run they belong to (WAITING_APPROVAL or any
+#                                            other status), and all runs whose status is WAITING_APPROVAL
+#                   mobile_subscriptions_total, _status_active | _in_grace_period | _expired | _revoked | _paused | _other
+#                                            store subscription RECORDS (not tenants) and their status (_other = any other text);
+#                   mobile_subscriptions_auto_renew, _updated_30d, _verified_30d
+#                                            records with auto_renew set, updated_at / last_verified_at in the last 30 days (UTC);
+#                   mobile_subscriptions_plan_tier_paid
+#                                            records whose plan_tier is not FREE or MANUAL_REVIEW (empty text counts as not paid);
+#                   tenants_with_store_subscription_plan_paid
+#                                            tenants with at least one record whose tenants.plan is not FREE or MANUAL_REVIEW.
+#                   tenants_with_stripe_customer_id | _stripe_subscription_id | _stripe_record
+#                                            tenants whose stripe_customer_id / stripe_subscription_id is non-blank text, and tenants
+#                                            with either (a tenant with both counts once). The identifiers are never printed.
+#                                            These labels read no environment (Production / Sandbox, Google test purchase): a test
+#                                            purchase cannot be told from a real one by them. Only reverify_candidates_closed_real_env_60d
+#                                            (below) reads mobile_subscriptions.store_environment (BRA-253).
+#                   mobile_subscriptions_active_past_expiry (BRA-285)
+#                                            records whose status is the text 'active' while expires_at (UTC) is already in the past
+#                                            (the stored status is stale: nothing re-verifies it);
+#                   tenants_with_store_subscription_only_yulalab_users | _only_yulalab_or_relay_users (BRA-285)
+#                                            tenants with at least one store record AND at least one user, where EVERY user's e-mail
+#                                            domain (the last @, lower case, same rule as users_email_*) is yulalab.com, or is
+#                                            yulalab.com / privaterelay.appleid.com. A relay address can also be a real "Sign in
+#                                            with Apple" user, so it is a separate label;
+#                   reverify_candidates_expiring_soon | _lapsed_recent | _lapsed_old | _stale_unverified | _in_grace | _closed_real_env_60d (BRA-314)
+#                                            the candidate groups of the BRA-297a re-verification sweeper, counted WITHOUT opening any flag
+#                                            (Apple records only). The sweeper's four categories: expiring_soon (a_expiring) = status 'active'
+#                                            or 'in_grace_period' and the end within the next 2 hours; lapsed_recent (a_lapsed_recent) = same
+#                                            states and the end passed within the last 24 hours; lapsed_old (a_lapsed_old) = same states and the
+#                                            end passed MORE than 24 hours ago; stale_unverified (c_stale) = status 'active', the end more than
+#                                            2 hours ahead and last_verified_at older than 7 days. in_grace = status 'in_grace_period', no
+#                                            time window: the upper bound of the grace candidates (a grace record ending more than 2 hours
+#                                            ahead is in no sweeper group). closed_real_env_60d = status 'expired', environment not
+#                                            'sandbox' (null, empty and 'other' count as real) and the end already passed, within the last
+#                                            60 days (the stored data cannot tell a billing-retry close from a plain expiry, so this is the
+#                                            upper bound of the "billing retry closed" group; NOT a sweeper candidate). It alone reads
+#                                            store_environment (own group SQLC12): without that column only it is unavailable, and
+#                                            unavailable never means "no candidates";
+#                   tenants_paid_plan_without_entitlement_events (BRA-285)
+#                                            tenants whose tenants.plan is not FREE or MANUAL_REVIEW and that have no
+#                                            entitlement_events row: getEffectivePlan then trusts tenants.plan with no expiry check.
+#                                            These four are their own read-only call (SQLC10), so a failure hides only them.
+#                   templates_published_total | _unregistered_tool | _connector_tool | templates_unpublished_unregistered_tool |
+#                   agent_versions_total | _unregistered_tool | _connector_tool
+#                                            #355: stored tool lists the BRA-217 tool policy (agent/tool-policy.ts) would refuse.
+#                                            Published = PUBLIC and approved (the catalog). "Unregistered" = what
+#                                            guardAgentTools/evaluateAgentTools refuses as shape or unknown for a list
+#                                            written with previous = []: a list that is not an array (an absent key counts
+#                                            as empty; a JSON null counts as empty in a template, a.tools ?? [], but is refused
+#                                            in an agent version: rollback guards snapshot.tools unless it is undefined), more than MAX_TOOLS_PER_AGENT (200) entries, an entry that is not a
+#                                            string, a name outside [a-z0-9_]{1,64} (or an mcp_ name outside the connector
+#                                            pattern), or a well-formed name that is not registered (registry.ts names + the
+#                                            lazy `delegate`; the name list in the SQL is tied to the code by a test). Role and
+#                                            plan refusals (elevated/paid tiers) are NOT counted. _connector_tool = lists with
+#                                            at least one mcp_* name (valid only for a tenant owning that connector, so it
+#                                            cannot be judged here). Templates are read from snapshot.agents[].tools, agent
+#                                            versions from snapshot.tools; each count is of templates / versions, never names.
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -58,6 +210,8 @@ on:
           - env-inventory
           - rls-readout
           - backup-health
+          - mem-peaks
+          - census
 
 concurrency:
   group: ops-readonly-probe
@@ -76,7 +230,7 @@ jobs:
     steps:
       - name: Checkout (rls-readout only, for migration checksums)
         if: inputs.mode == 'rls-readout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Measure (mode from input)
@@ -97,7 +251,7 @@ jobs:
           raw_out="$RUNNER_TEMP/probe-raw.txt"
           trap 'rm -f -- "$identity_file" "$known_hosts_file" "$probe_out" "$raw_out"' EXIT
           trap 'exit 66' HUP INT TERM
-          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory || "$PROBE_MODE" == rls-readout || "$PROBE_MODE" == backup-health ]]
+          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory || "$PROBE_MODE" == rls-readout || "$PROBE_MODE" == backup-health || "$PROBE_MODE" == mem-peaks || "$PROBE_MODE" == census ]]
           printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
           printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
           chmod 0600 "$identity_file" "$known_hosts_file"
@@ -129,28 +283,72 @@ jobs:
             # else leaves the server; docker stderr is discarded.
             ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_ENV' | tee "$probe_out"
           set +x; set -u
+          # BRA-310: which of seven fixed names are WRITTEN in the host .env file (the file compose reads). Only
+          # var|yok per name; no value is captured into a variable, printed, measured or compared. If the file
+          # cannot be read by this user the line says so and nothing else.
+          # Limits (the word "var" means "a line starts with NAME="): a line INSIDE a multi-line quoted value
+          # that happens to start with NAME= counts as var. "yok" means "no such line"; a UTF-8 BOM on the
+          # first line and blanks around the name (export  NAME =) are tolerated as compose tolerates them.
+          # A target that is not a readable regular file, or an awk that fails, gives "unreadable", never seven yok.
+          host_env=/opt/braavolabs/app/.env
+          if test -f "$host_env" && test -r "$host_env" && host_lines="$(LC_ALL=C awk 'BEGIN {
+                n = split("APPLE_BUNDLE_ID APPLE_ASN_ACCEPTED_ENVIRONMENTS IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_ENABLED IAP_REVERIFY_DRY_RUN IAP_REVERIFY_SHADOW EXACT_ACTION_APPROVAL", order, " ")
+                for (i = 1; i <= n; i++) want[order[i]] = 1
+                bom = sprintf("%c%c%c", 239, 187, 191)
+              }
+              {
+                if (NR == 1 && substr($0, 1, 3) == bom) $0 = substr($0, 4)
+                sub(/\r$/, "")
+                sub(/^[ \t]*(export[ \t]+)?/, "")
+                eq = index($0, "=")
+                if (eq < 2) next
+                key = substr($0, 1, eq - 1)
+                sub(/[ \t]+$/, "", key)
+                if (key in want) seen[key] = 1
+              }
+              END {
+                for (i = 1; i <= n; i++) print "host_env:" order[i] "=" ((order[i] in seen) ? "var" : "yok")
+              }' "$host_env" 2>/dev/null)"; then
+            printf '%s\n' "$host_lines"
+          else
+            echo "host_env: unreadable"
+          fi
           names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$')"
           count="$(printf '%s\n' "$names" | grep -c . || true)"
           if test "$count" -gt 1; then echo "api container: ambiguous"; exit 0; fi
           if test "$count" -lt 1; then echo "api container: not found"; exit 0; fi
-          sudo -n docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$names" 2>/dev/null | awk '
+          # One JSON string per Config.Env entry (BRA-310, Codex P2): a value holding a newline or a carriage
+          # return stays inside its own record, so it can neither split into a fake entry nor be trimmed into a match.
+          sudo -n docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$names" 2>/dev/null | LC_ALL=C awk '
             BEGIN {
-              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET", order, " ")
+              expected = "com.braavolabs.mobile"
+              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_ENABLED IAP_REVERIFY_DRY_RUN IAP_REVERIFY_SHADOW GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET VOYAGE_API_KEY TAVILY_API_KEY SERPER_API_KEY BRAVE_API_KEY APPLE_ISSUER_ID APPLE_KEY_ID APPLE_PRIVATE_KEY APPLE_BUNDLE_ID APPLE_SHARED_SECRET", order, " ")
               for (i = 1; i <= n; i++) allow[order[i]] = 1
             }
             {
-              sub(/\r$/, "")
+              # each record is one JSON string: "NAME=value" with newline, CR and quotes still escaped
+              if (substr($0, 1, 1) != "\"" || substr($0, length($0), 1) != "\"" || length($0) < 3) next
+              $0 = substr($0, 2, length($0) - 2)
               eq = index($0, "=")
               if (eq < 2) next
               name = substr($0, 1, eq - 1)
               if (!(name in allow)) next
               v = substr($0, eq + 1)
-              if (name ~ /_(URL|DSN|KEY|BUCKET)$/) seen[name] = (v == "" ? "empty" : "set")
+              # BRA-310: the Apple bundle id is compared on the server with the public expected id; only the
+              # boolean leaves. Exact equality on the still-escaped JSON value: a stray space, a carriage return or a
+              # newline stays in the value as an escape and makes it false, which is the point.
+              # BRA-310 r3: a name that appears twice has no single value, so nothing is guessed (see END).
+              if (name in cnt) dup[name] = 1
+              cnt[name] = 1
+              if (name == "APPLE_BUNDLE_ID") { has_bundle = 1; bundle_ok = (v == expected) }
+              if (name ~ /_(URL|DSN|KEY|BUCKET|ID|SECRET)$/) seen[name] = (v == "" ? "empty" : "set")
               else seen[name] = (v == "true" ? "true" : (v == "false" ? "false" : "other"))
+              if ((name in dup) && name !~ /_(URL|DSN|KEY|BUCKET|ID|SECRET)$/) seen[name] = "other"
             }
             END {
               if (NR == 0) { print "env: no data"; exit }
               for (i = 1; i <= n; i++) print order[i] "=" ((order[i] in seen) ? seen[order[i]] : "unset")
+              print "apple_bundle_id_matches_expected=" ((has_bundle && !("APPLE_BUNDLE_ID" in dup)) ? (bundle_ok ? "true" : "false") : "unavailable")
             }'
           REMOTE_ENV
           elif [[ "$PROBE_MODE" == rls-readout ]]; then
@@ -176,17 +374,42 @@ jobs:
                 if (!match(v, /^[a-z][a-z0-9+.-]*:\/\/[A-Za-z0-9._-]+(:[^@\/?#]*)?@/)) return ""
                 u = substr(v, RSTART, RLENGTH); sub(/^[^:]*:\/\//, "", u); sub(/[:@].*$/, "", u); return u
               }
+              # true only if host is the local postgres service/container AND the database
+              # is aicos_prod (what the probe reads); host/db names are never printed.
+              function dbtarget(v,   r, auth, h, d, p) {
+                r = v
+                if (!sub(/^[a-z][a-z0-9+.-]*:\/\//, "", r)) return ""
+                auth = r; sub(/[\/?#].*$/, "", auth)
+                # Ambiguous shapes (no userinfo, raw / ? # in the password) are never "false": unavailable.
+                if (auth !~ /@/) return ""
+                sub(/^.*@/, "", auth)
+                if (auth !~ /^[A-Za-z0-9.-]+(:[0-9]+)?$/) return ""
+                h = auth; sub(/:.*$/, "", h)
+                # Effective port: omitted means 5432. The psql of this probe runs inside the
+                # postgres container on its default port, so any other port is a different target.
+                # (No apostrophe in a comment here: this awk program sits inside single quotes.)
+                p = 5432; if (auth ~ /:/) { p = auth; sub(/^[^:]*:/, "", p); p = p + 0 }
+                d = r; if (!sub(/^[^\/]*\//, "", d)) return ""
+                sub(/[?#].*$/, "", d)
+                if (h == "" || d == "") return ""
+                return (h ~ /^(postgres|aicos-postgres)$/ && d == "aicos_prod" && p == 5432) ? "true" : "false"
+              }
               {
                 sub(/\r$/, ""); eq = index($0, "="); if (eq < 2) next
                 name = substr($0, 1, eq - 1); v = substr($0, eq + 1)
-                if (name == "DATABASE_URL") { has_db = 1; db_user = dbuser(v) }
+                if (name == "DATABASE_URL") { has_db = 1; db_user = dbuser(v); db_tgt = dbtarget(v) }
+                if (name == "MIGRATE_DATABASE_URL") { mig_tgt = dbtarget(v) }
               }
               END {
                 if (NR == 0 || !has_db || db_user == "") print "api_db_user_matches_probe_role=unavailable"
                 else print "api_db_user_matches_probe_role=" (db_user == probe ? "true" : "false")
+                print "api_db_target_matches_probe_db=" (db_tgt == "" ? "unavailable" : db_tgt)
+                print "migrate_db_target_matches_probe_db=" (mig_tgt == "" ? "unavailable" : mig_tgt)
               }' 2>/dev/null
           else
             echo "api_db_user_matches_probe_role=unavailable"
+            echo "api_db_target_matches_probe_db=unavailable"
+            echo "migrate_db_target_matches_probe_db=unavailable"
           fi
           sudo -n docker exec -i \
             -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000 -c idle_in_transaction_session_timeout=5000' \
@@ -198,34 +421,68 @@ jobs:
           select 'app_role_login=' || coalesce(bool_or(rolcanlogin), false)::text from pg_roles where rolname = 'aicos_app';
           select 'app_role_superuser=' || coalesce(bool_or(rolsuper), false)::text from pg_roles where rolname = 'aicos_app';
           select 'app_role_bypassrls=' || coalesce(bool_or(rolbypassrls), false)::text from pg_roles where rolname = 'aicos_app';
-          select 'tables_total=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r';
-          select 'tables_owned_by_connection_role=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and pg_get_userbyid(c.relowner) = current_user;
-          select 'tables_rls_enabled=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity;
-          select 'tables_rls_forced=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relforcerowsecurity;
+          select 'prisma_ledger_present=' || (count(*) > 0)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname = '_prisma_migrations';
+          select 'tables_total=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations';
+          select 'tables_owned_by_connection_role=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations' and pg_get_userbyid(c.relowner) = current_user;
+          select 'tables_rls_enabled=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations' and c.relrowsecurity;
+          select 'tables_rls_forced=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations' and c.relforcerowsecurity;
           select 'runs_null_tenant=' || count(*) from public.runs where tenant_id is null;
           select 'approvals_null_tenant=' || count(*) from public.approvals where tenant_id is null;
+          select 'migration_rows_total=' || count(*) from public._prisma_migrations;
+          select 'migration_rows_finished=' || count(*) from public._prisma_migrations where finished_at is not null;
+          select 'migration_rows_rolled_back=' || count(*) from public._prisma_migrations where rolled_back_at is not null;
+          select 'migration_rows_unfinished=' || count(*) from public._prisma_migrations where finished_at is null;
+          select 'migration_rows_distinct_names=' || count(distinct migration_name) from public._prisma_migrations;
           select 'MIG|' || migration_name || '|' || checksum from public._prisma_migrations where finished_at is not null and rolled_back_at is null;
+          select 'RB|' || migration_name from public._prisma_migrations where finished_at is null or rolled_back_at is not null;
+          select 'RBEND';
+          select 'stripe_webhook_events_table_present=' || case when to_regclass('public.stripe_webhook_events') is not null then 'yes' else 'no' end;
+          select 'stripe_webhook_events_indexes_present=' || case when to_regclass('public.stripe_webhook_events_type_idx') is not null and to_regclass('public.stripe_webhook_events_created_at_idx') is not null then 'yes' else 'no' end;
+          select 'template_rating_counter_consistent=' || case when exists (select 1 from public.company_templates t where t.rating_count <> (select count(*) from public.template_ratings r where r.template_id = t.id) or abs(t.rating_avg - coalesce((select avg(r.rating) from public.template_ratings r where r.template_id = t.id), 0)) >= 1e-6) then 'no' else 'yes' end;
           commit;
           SQL
+          # A failing statement (for example a table that is not there yet) stops psql, but the
+          # labels already printed must still reach the filter: unprinted labels become unavailable.
+          true
           REMOTE_RLS
-            labels="api_db_user_matches_probe_role probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant"
+            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names prisma_ledger_present probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant stripe_webhook_events_table_present stripe_webhook_events_indexes_present template_rating_counter_consistent"
             : > "$probe_out"
             if grep -E -q '^postgres container: (ambiguous|not found)$' "$raw_out"; then
               grep -E '^postgres container: (ambiguous|not found)$' "$raw_out" >> "$probe_out"
             else
               for label in $labels; do
                 case "$label" in
-                  api_db_user_matches_probe_role) value_re='(true|false|unavailable)' ;;
+                  api_db_user_matches_probe_role|api_db_target_matches_probe_db|migrate_db_target_matches_probe_db) value_re='(true|false|unavailable)' ;;
+                  stripe_webhook_events_table_present|stripe_webhook_events_indexes_present|template_rating_counter_consistent) value_re='(yes|no|unavailable)' ;;
                   *) value_re='(true|false|[0-9]+)' ;;
                 esac
                 line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
                 if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
               done
-              mig_ok=0; mig_bad=0; mig_missing=0
+              # A migration name leaves this script ONLY as the name of a directory of the public repo
+              # (never the database value): any other name prints as "other". At most five per label.
+              emit_repo_names() {
+                en_label="$1"; en_count=0
+                while IFS= read -r en_name; do
+                  # Keep reading after five (no break): an early exit would close the pipe while the
+                  # writer is still sending and pipefail would turn that SIGPIPE into a failed step.
+                  if test "$en_count" -lt 5; then
+                    if [[ "$en_name" =~ ^[0-9A-Za-z_]+$ ]] && test -d "packages/db/prisma/migrations/$en_name"; then echo "$en_label=$en_name"; else echo "$en_label=other"; fi
+                  fi
+                  en_count=$((en_count + 1))
+                done
+                if test "$en_count" -eq 0; then echo "$en_label=none"; fi
+              }
+              mig_ok=0; mig_bad=0; mig_missing=0; skip_name=0; skip_sum=0
+              mig_seen=" "
+              bad_sum_names=""
               while IFS='|' read -r _ mig_name mig_sum; do
-                [[ "$mig_name" =~ ^[0-9A-Za-z_]+$ && "$mig_sum" =~ ^[0-9a-f]{64}$ ]] || continue
+                # Rows that fail the shape checks are COUNTED (never silently dropped).
+                if ! [[ "$mig_name" =~ ^[0-9A-Za-z_]+$ ]]; then skip_name=$((skip_name + 1)); continue; fi
+                if ! [[ "$mig_sum" =~ ^[0-9a-f]{64}$ ]]; then skip_sum=$((skip_sum + 1)); bad_sum_names="$bad_sum_names$mig_name"$'\n'; continue; fi
                 mig_file="packages/db/prisma/migrations/$mig_name/migration.sql"
                 if test -f "$mig_file"; then
+                  mig_seen="$mig_seen$mig_name "
                   mig_actual="$(sha256sum "$mig_file" 2>/dev/null | cut -d' ' -f1 || true)"
                   if test "$mig_actual" = "$mig_sum"; then mig_ok=$((mig_ok + 1)); else mig_bad=$((mig_bad + 1)); fi
                 else
@@ -241,6 +498,9 @@ jobs:
                   echo "migration_checksum_mismatch=unavailable"
                   echo "migration_applied_not_in_repo=unavailable"
                   echo "migration_repo_not_applied=unavailable"
+                  echo "migration_rows_skipped_bad_name=$skip_name"
+                  echo "migration_rows_skipped_bad_checksum=$skip_sum"
+                  echo "migration_repo_not_applied_name=unavailable"
                 } >> "$probe_out"
               else
                 not_applied=$((repo_total - mig_ok - mig_bad))
@@ -250,9 +510,395 @@ jobs:
                   echo "migration_checksum_mismatch=$mig_bad"
                   echo "migration_applied_not_in_repo=$mig_missing"
                   echo "migration_repo_not_applied=$not_applied"
+                  echo "migration_rows_skipped_bad_name=$skip_name"
+                  echo "migration_rows_skipped_bad_checksum=$skip_sum"
                 } >> "$probe_out"
+                # Names of repo migrations without a matching row. They come ONLY from the
+                # public repo's directory list (never from the database); at most five.
+                shown=0
+                while IFS= read -r repo_dir; do
+                  repo_name="${repo_dir##*/}"
+                  [[ "$repo_name" =~ ^[0-9A-Za-z_]+$ ]] || repo_name=other
+                  case "$mig_seen" in *" $repo_name "*) already=1 ;; *) already=0 ;; esac
+                  if test "$already" -eq 0 && test "$shown" -lt 5; then
+                    echo "migration_repo_not_applied_name=$repo_name" >> "$probe_out"; shown=$((shown + 1))
+                  fi
+                done < <(find packages/db/prisma/migrations -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
+                if test "$shown" -eq 0; then echo "migration_repo_not_applied_name=none" >> "$probe_out"; fi
+              fi
+              # Rows whose checksum is not 64 lowercase hex, and rows rolled back or unfinished: which
+              # repo migration they are (names only from the repo list, never the checksum or any value).
+              if grep -q '^migration_rows_total=[0-9]' "$probe_out"; then
+                printf '%s' "$bad_sum_names" | emit_repo_names migration_rows_bad_checksum_name >> "$probe_out"
+              else
+                echo "migration_rows_bad_checksum_name=unavailable" >> "$probe_out"
+              fi
+              if grep -q '^migration_rows_total=[0-9]' "$probe_out" && grep -q '^RBEND$' "$raw_out"; then
+                { grep -E '^RB\|' "$raw_out" || true; } | cut -d'|' -f2 | emit_repo_names migration_rows_rolled_back_name >> "$probe_out"
+              else
+                echo "migration_rows_rolled_back_name=unavailable" >> "$probe_out"
               fi
             fi
+            cat "$probe_out"
+          elif [[ "$PROBE_MODE" == census ]]; then
+            # census (BRA-244): fixed-label COUNTS of the user base, approvals and the stored tool lists, for the v0.2.9
+            # label prerequisite. Read only: twelve separate psql calls (READ ONLY transaction, UTC, 20 s statement
+            # limit), each group on its own so a timeout in one keeps the rest. Raw output goes ONLY to a private
+            # temp file; a fixed-label filter prints the result. Every value is a bucket (0, 1-4, 5-19, 20-99, 100+):
+            # the SQL converts it on the server and the filter below accepts nothing else, so no exact count can reach the log.
+            # No e-mail, domain, name, id, slug or URL is ever selected for output (only counted).
+            ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_CENSUS' > "$raw_out"
+          set +x; set -u
+          pick() { sudo -n docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E -i "(^|[-_])$1([-_][0-9]+)?\$"; }
+          echo "census_utc_date=$(date -u +%F)"
+          pg="$(pick postgres)"; pg_n="$(printf '%s\n' "$pg" | grep -c . || true)"
+          if [ "$pg_n" -eq 1 ]; then
+            # One psql call per group: a timeout or error in one group cannot hide the others. Every call is a READ ONLY
+            # transaction (session default read-only too), UTC, 20 s statement limit. Every printed value goes through the
+            # same bucket conversion: 0 | 1-4 | 5-19 | 20-99 | 100+.
+            pgq() { timeout -k 10 90 sudo -n docker exec -i -e PGOPTIONS='-c TimeZone=UTC -c default_transaction_read_only=on -c statement_timeout=20000 -c idle_in_transaction_session_timeout=20000' "$pg" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>/dev/null; }
+            # (1) users by registration month (month_0 = current UTC month) and (2) e-mail domain class
+            pgq <<'SQLC1'
+          begin read only;
+          with u as (
+            select created_at as c, lower(coalesce(substring(email from '@([^@]*)$'), '')) as d from public.users
+          ), m as (
+            select date_trunc('month', now() at time zone 'utc') as m0
+          )
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'users_total' as k, count(*) as n from u
+            union all
+            select 'users_created_month_' || g.i, (select count(*) from u, m where u.c >= m.m0 - make_interval(months => g.i) and (g.i = 0 or u.c < m.m0 - make_interval(months => g.i - 1)))
+              from generate_series(0, 11) as g(i)
+            union all select 'users_created_older_than_12_months', count(*) from u, m where u.c < m.m0 - interval '11 months'
+            union all select 'users_email_example_invalid', count(*) from u where d = 'example.invalid'
+            union all select 'users_email_yulalab_com', count(*) from u where d = 'yulalab.com'
+            union all select 'users_email_apple_private_relay', count(*) from u where d = 'privaterelay.appleid.com'
+            union all select 'users_email_other', count(*) from u where d not in ('example.invalid', 'yulalab.com', 'privaterelay.appleid.com')
+          ) as r;
+          commit;
+          SQLC1
+            # (3) users with a login or any activity in the last 7 / 30 days: activity_log actor (login writes auth.login) or a device last seen.
+            # A lower bound: a silent token refresh writes nothing.
+            pgq <<'SQLC2'
+          begin read only;
+          with w as (
+            select now() at time zone 'utc' as t
+          ), seen as (
+            -- the 30 day window is read ONCE per table and reduced to the latest time per id (no per-user probe of the big
+            -- activity_log); the two windows then count from this short list: one row per id with its latest time.
+            select id, max(ts) as ts from (
+              select a.actor as id, max(a.created_at) as ts from public.activity_log a, w where a.created_at >= w.t - interval '30 days' group by a.actor
+              union all
+              select v.user_id, max(v.last_seen_at) from public.devices v, w where v.last_seen_at >= w.t - interval '30 days' group by v.user_id
+            ) x group by id
+          )
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'users_active_7d' as k, count(*) as n from public.users u join seen s on s.id = u.id, w where s.ts >= w.t - interval '7 days'
+            union all select 'users_active_30d', count(*) from public.users u join seen s on s.id = u.id
+          ) as r;
+          commit;
+          SQLC2
+            # (4) tenants with at least one run, (5) store-subscription records (the table is per tenant: users are counted through their tenant)
+            pgq <<'SQLC3'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'tenants_total' as k, count(*) as n from public.tenants
+            union all select 'tenants_with_run', count(*) from public.tenants t
+              where exists (select 1 from public.companies c join public.pipelines p on p.company_id = c.id join public.runs r on r.pipeline_id = p.id where c.tenant_id = t.id)
+            union all select 'tenants_with_store_subscription', count(distinct s.tenant_id) from public.mobile_subscriptions s
+            union all select 'users_in_tenants_with_store_subscription', count(*) from public.users u where u.tenant_id in (select s.tenant_id from public.mobile_subscriptions s)
+          ) as r;
+          commit;
+          SQLC3
+            # (6) automation connections (BRA-093) registered with plain http://
+            pgq <<'SQLC4'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'external_connections_total' as k, count(*) as n from public.external_connections
+            union all select 'external_connections_http', count(*) from public.external_connections where lower(btrim(base_url)) like 'http://%'
+          ) as r;
+          commit;
+          SQLC4
+            # (7) #355 tool lists, read after the BRA-217 tool policy (agent/tool-policy.ts), see the header of this file
+            pgq <<'SQLC5'
+          begin read only;
+          with reg as (select array['ad_spend', 'analyze_trends', 'ask_user', 'compare_performance', 'consolidate_memories', 'content_generate', 'content_generate_image_prompt', 'create_draft', 'create_pull_request', 'crm_create_contact', 'crm_create_deal', 'crm_search_contacts', 'crm_update_contact', 'crm_update_deal_stage', 'delegate', 'email_send', 'email_send_sequence', 'external_control', 'fetch_metrics', 'generate_brand_voice', 'generate_content_strategy', 'generate_icp', 'generate_image', 'generate_outreach_pitch', 'generate_post', 'generate_report', 'generate_video', 'get_github_branch_status', 'get_github_pr_status', 'knowledge_base_search', 'make_outbound_call', 'proposal_generate', 'recall_memory', 'schedule_content', 'social_create_post', 'social_get_analytics', 'store_memory', 'text_to_speech', 'web_research_deep', 'web_search']::text[] as n),
+          src as (
+            select 'tpl' as s, t.id::text as k, (t.visibility::text = 'PUBLIC' and t.is_approved) as pub, a -> 'tools' as x
+            from public.company_templates t
+            cross join lateral jsonb_array_elements(case when jsonb_typeof(t.snapshot -> 'agents') = 'array' then t.snapshot -> 'agents' else '[]'::jsonb end) a
+            union all
+            select 'ver', v.id::text, false, v.snapshot -> 'tools' from public.agent_versions v
+          ),
+          cls as (
+            select s, k, pub,
+              case when x is null then false
+                   when jsonb_typeof(x) = 'null' then s = 'ver'
+                   when jsonb_typeof(x) <> 'array' then true
+                   when jsonb_array_length(x) > 200 then true
+                   else exists (select 1 from jsonb_array_elements(x) e, reg where jsonb_typeof(e) <> 'string'
+                     or ((e #>> '{}') ~ '^mcp_' and (e #>> '{}') !~ '^mcp_[A-Za-z0-9_.-]{1,143}$')
+                     or ((e #>> '{}') !~ '^mcp_' and ((e #>> '{}') !~ '^[a-z0-9_]{1,64}$' or not ((e #>> '{}') = any (reg.n))))) end as bad,
+              case when jsonb_typeof(x) = 'array' then exists (select 1 from jsonb_array_elements(x) e where jsonb_typeof(e) = 'string' and (e #>> '{}') ~ '^mcp_[A-Za-z0-9_.-]{1,143}$') else false end as conn
+            from src
+          ),
+          agg as (
+            select (select count(*) from public.company_templates where visibility::text = 'PUBLIC' and is_approved) as tp_total,
+              count(distinct k) filter (where s = 'tpl' and pub and bad) as tp_bad,
+              count(distinct k) filter (where s = 'tpl' and pub and conn) as tp_conn,
+              count(distinct k) filter (where s = 'tpl' and not pub and bad) as tu_bad,
+              (select count(*) from public.agent_versions) as av_total,
+              count(distinct k) filter (where s = 'ver' and bad) as av_bad,
+              count(distinct k) filter (where s = 'ver' and conn) as av_conn
+            from cls
+          )
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from agg, lateral (values
+            ('templates_published_total', tp_total),
+            ('templates_published_unregistered_tool', tp_bad),
+            ('templates_published_connector_tool', tp_conn),
+            ('templates_unpublished_unregistered_tool', tu_bad),
+            ('agent_versions_total', av_total),
+            ('agent_versions_unregistered_tool', av_bad),
+            ('agent_versions_connector_tool', av_conn)) as v(k, n);
+          commit;
+          SQLC5
+            # (8) approval rows (Orchestration add-on): all rows, rows created in the last 30 days (UTC), rows with status APPROVED
+            pgq <<'SQLC6'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'approvals_total' as k, count(*) as n from public.approvals
+            union all select 'approvals_created_last_30d', count(*) from public.approvals where created_at >= (now() at time zone 'utc') - interval '30 days'
+            union all select 'approvals_approved', count(*) from public.approvals where status::text = 'APPROVED'
+          ) as r;
+          commit;
+          SQLC6
+            # (9) expired approvals still PENDING (expires_at in the past, UTC), split by the status of the run they belong to, and runs waiting for approval
+            pgq <<'SQLC7'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'approvals_pending_expired_total' as k, count(*) as n from public.approvals a where a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc')
+            union all select 'approvals_pending_expired_run_waiting', count(*) from public.approvals a join public.runs x on x.id = a.run_id where a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc') and x.status::text = 'WAITING_APPROVAL'
+            union all select 'approvals_pending_expired_run_other', count(*) from public.approvals a join public.runs x on x.id = a.run_id where a.status::text = 'PENDING' and a.expires_at < (now() at time zone 'utc') and x.status::text <> 'WAITING_APPROVAL'
+            union all select 'runs_waiting_approval_total', count(*) from public.runs x where x.status::text = 'WAITING_APPROVAL'
+          ) as r;
+          commit;
+          SQLC7
+            # (10) store subscription records (BRA-252). These labels read no environment: a test purchase cannot be told from a real one here.
+            # (mobile_subscriptions.store_environment exists since BRA-253 / migration v0.2.10; only reverify_candidates_closed_real_env_60d, SQLC12, reads it.)
+            pgq <<'SQLC8'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'mobile_subscriptions_total' as k, count(*) as n from public.mobile_subscriptions
+            union all select 'mobile_subscriptions_status_active', count(*) from public.mobile_subscriptions where status = 'active'
+            union all select 'mobile_subscriptions_status_in_grace_period', count(*) from public.mobile_subscriptions where status = 'in_grace_period'
+            union all select 'mobile_subscriptions_status_expired', count(*) from public.mobile_subscriptions where status = 'expired'
+            union all select 'mobile_subscriptions_status_revoked', count(*) from public.mobile_subscriptions where status = 'revoked'
+            union all select 'mobile_subscriptions_status_paused', count(*) from public.mobile_subscriptions where status = 'paused'
+            union all select 'mobile_subscriptions_status_other', count(*) from public.mobile_subscriptions where status not in ('active', 'in_grace_period', 'expired', 'revoked', 'paused')
+            union all select 'mobile_subscriptions_auto_renew', count(*) from public.mobile_subscriptions where auto_renew
+            union all select 'mobile_subscriptions_updated_30d', count(*) from public.mobile_subscriptions where updated_at >= (now() at time zone 'utc') - interval '30 days'
+            union all select 'mobile_subscriptions_verified_30d', count(*) from public.mobile_subscriptions where last_verified_at >= (now() at time zone 'utc') - interval '30 days'
+            union all select 'mobile_subscriptions_plan_tier_paid', count(*) from public.mobile_subscriptions where upper(btrim(plan_tier)) not in ('', 'FREE', 'MANUAL_REVIEW')
+            union all select 'tenants_with_store_subscription_plan_paid', count(*) from public.tenants t where t.plan::text not in ('FREE', 'MANUAL_REVIEW') and exists (select 1 from public.mobile_subscriptions s where s.tenant_id = t.id)
+          ) as r;
+          commit;
+          SQLC8
+            # (11) tenants that have a Stripe record (Orchestration decision 7a, 2026-12-03): a tenant counts when tenants.stripe_customer_id /
+            # tenants.stripe_subscription_id holds non-blank text. Only counts of tenants are read, never the identifiers themselves.
+            pgq <<'SQLC9'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'tenants_with_stripe_customer_id' as k, count(*) as n from public.tenants where nullif(btrim(stripe_customer_id), '') is not null
+            union all select 'tenants_with_stripe_subscription_id', count(*) from public.tenants where nullif(btrim(stripe_subscription_id), '') is not null
+            union all select 'tenants_with_stripe_record', count(*) from public.tenants where nullif(btrim(stripe_customer_id), '') is not null or nullif(btrim(stripe_subscription_id), '') is not null
+          ) as r;
+          commit;
+          SQLC9
+            # (12) store subscription audit (BRA-285, Orchestration decision 26): is the stored 'active' status stale, who are the subscribed tenants' users,
+            # and which paid tenants have no ledger row (getEffectivePlan then trusts tenants.plan with no expiry check). Counts of records and of tenants only;
+            # no address, domain, id or plan text is selected. The e-mail domain is the text after the LAST @, lower case (the rule of users_email_*).
+            pgq <<'SQLC10'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'mobile_subscriptions_active_past_expiry' as k, count(*) as n from public.mobile_subscriptions where status = 'active' and expires_at < (now() at time zone 'utc')
+            union all select 'tenants_with_store_subscription_only_yulalab_users', count(*) from public.tenants t
+              where exists (select 1 from public.mobile_subscriptions s where s.tenant_id = t.id)
+                and exists (select 1 from public.users u where u.tenant_id = t.id)
+                and not exists (select 1 from public.users u where u.tenant_id = t.id and lower(coalesce(substring(u.email from '@([^@]*)$'), '')) <> 'yulalab.com')
+            union all select 'tenants_with_store_subscription_only_yulalab_or_relay_users', count(*) from public.tenants t
+              where exists (select 1 from public.mobile_subscriptions s where s.tenant_id = t.id)
+                and exists (select 1 from public.users u where u.tenant_id = t.id)
+                and not exists (select 1 from public.users u where u.tenant_id = t.id and lower(coalesce(substring(u.email from '@([^@]*)$'), '')) not in ('yulalab.com', 'privaterelay.appleid.com'))
+            union all select 'tenants_paid_plan_without_entitlement_events', count(*) from public.tenants t
+              where t.plan::text not in ('FREE', 'MANUAL_REVIEW')
+                and not exists (select 1 from public.entitlement_events e where e.tenant_id = t.id)
+          ) as r;
+          commit;
+          SQLC10
+            # BRA-314: the four candidate categories of the BRA-297a sweeper (a_expiring, a_lapsed_recent, a_lapsed_old, c_stale) plus the grace
+            # upper bound. No store_environment column is read here, so these labels do not depend on the BRA-253 migration.
+            pgq <<'SQLC11'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'reverify_candidates_expiring_soon' as k, count(*) as n from public.mobile_subscriptions
+              where provider = 'apple' and status in ('active', 'in_grace_period') and expires_at >= (now() at time zone 'utc') and expires_at <= (now() at time zone 'utc') + interval '2 hours'
+            union all select 'reverify_candidates_lapsed_recent', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status in ('active', 'in_grace_period') and expires_at < (now() at time zone 'utc') and expires_at >= (now() at time zone 'utc') - interval '24 hours'
+            union all select 'reverify_candidates_lapsed_old', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status in ('active', 'in_grace_period') and expires_at < (now() at time zone 'utc') - interval '24 hours'
+            union all select 'reverify_candidates_stale_unverified', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status = 'active' and expires_at > (now() at time zone 'utc') + interval '2 hours' and last_verified_at < (now() at time zone 'utc') - interval '7 days'
+            union all select 'reverify_candidates_in_grace', count(*) from public.mobile_subscriptions
+              where provider = 'apple' and status = 'in_grace_period'
+          ) as r;
+          commit;
+          SQLC11
+            # BRA-314: alone in its group, because it is the only one that reads store_environment (BRA-253, migration v0.2.10): without that
+            # column only this label becomes unavailable and the five above are still counted.
+            pgq <<'SQLC12'
+          begin read only;
+          select k || '=' || case when n = 0 then '0' when n < 5 then '1-4' when n < 20 then '5-19' when n < 100 then '20-99' else '100+' end
+          from (
+            select 'reverify_candidates_closed_real_env_60d' as k, count(*) as n from public.mobile_subscriptions
+              where provider = 'apple' and status = 'expired' and coalesce(store_environment, '') <> 'sandbox' and expires_at <= (now() at time zone 'utc') and expires_at >= (now() at time zone 'utc') - interval '60 days'
+          ) as r;
+          commit;
+          SQLC12
+          fi
+          true
+          REMOTE_CENSUS
+            labels="census_utc_date users_total users_created_month_0 users_created_month_1 users_created_month_2 users_created_month_3 users_created_month_4 users_created_month_5 users_created_month_6 users_created_month_7 users_created_month_8 users_created_month_9 users_created_month_10 users_created_month_11 users_created_older_than_12_months users_email_example_invalid users_email_yulalab_com users_email_apple_private_relay users_email_other users_active_7d users_active_30d tenants_total tenants_with_run tenants_with_store_subscription users_in_tenants_with_store_subscription external_connections_total external_connections_http templates_published_total templates_published_unregistered_tool templates_published_connector_tool templates_unpublished_unregistered_tool agent_versions_total agent_versions_unregistered_tool agent_versions_connector_tool approvals_total approvals_created_last_30d approvals_approved approvals_pending_expired_total approvals_pending_expired_run_waiting approvals_pending_expired_run_other runs_waiting_approval_total mobile_subscriptions_total mobile_subscriptions_status_active mobile_subscriptions_status_in_grace_period mobile_subscriptions_status_expired mobile_subscriptions_status_revoked mobile_subscriptions_status_paused mobile_subscriptions_status_other mobile_subscriptions_auto_renew mobile_subscriptions_updated_30d mobile_subscriptions_verified_30d mobile_subscriptions_plan_tier_paid tenants_with_store_subscription_plan_paid mobile_subscriptions_active_past_expiry tenants_with_store_subscription_only_yulalab_users tenants_with_store_subscription_only_yulalab_or_relay_users tenants_paid_plan_without_entitlement_events tenants_with_stripe_customer_id tenants_with_stripe_subscription_id tenants_with_stripe_record reverify_candidates_expiring_soon reverify_candidates_lapsed_recent reverify_candidates_lapsed_old reverify_candidates_stale_unverified reverify_candidates_in_grace reverify_candidates_closed_real_env_60d"
+            : > "$probe_out"
+            for label in $labels; do
+              case "$label" in
+                census_utc_date) value_re='([0-9]{4}-[0-9]{2}-[0-9]{2})' ;;
+                *) value_re='(0|1-4|5-19|20-99|100\+|unavailable)' ;;
+              esac
+              line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
+              if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
+            done
+            cat "$probe_out"
+          elif [[ "$PROBE_MODE" == mem-peaks ]]; then
+            # mem-peaks (BRA-183): per-service memory peaks from the host's cgroup v2
+            # files. Fixed command list: docker ps / docker inspect (container id and
+            # start time only), cat, awk, free, date. No shell inside a container, no stats, no write.
+            # Roles are fixed labels (postgres|api|redis|ui|backup); container names, ids
+            # and cgroup paths stay on the server. Raw output goes ONLY to a private temp
+            # file; a fixed-label filter prints the result. Peaks are "since the container
+            # started", so each deploy or restart resets them (see *_started_hours_ago).
+            ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_MEMPEAKS' > "$raw_out"
+          set +x; set -u
+          CG=/sys/fs/cgroup
+          num() { case "$1" in ""|*[!0-9]*) echo unavailable ;; *) if [ "${#1}" -le 15 ]; then echo "$1"; else echo unavailable; fi ;; esac; }
+          mib() { case "$1" in ""|*[!0-9]*) echo unavailable ;; *) if [ "${#1}" -le 15 ]; then echo $(( 10#$1 / 1048576 )); else echo unavailable; fi ;; esac; }
+          pick() { sudo -n docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E -i "(^|[-_])$1([-_][0-9]+)?\$"; }
+          now_s="$(date +%s)"
+          if [ -f "$CG/cgroup.controllers" ]; then echo "cgroup_mode=v2"; else echo "cgroup_mode=other"; fi
+          for role in postgres api redis ui backup; do
+            names="$(pick "$role")"; n="$(printf '%s\n' "$names" | grep -c . || true)"
+            d=""; st=""
+            if [ "$n" -eq 1 ]; then
+              id="$(sudo -n docker inspect -f '{{.Id}}' "$names" 2>/dev/null)"
+              case "$id" in ""|*[!0-9a-f]*) id="" ;; esac
+              if [ "${#id}" -eq 64 ]; then
+                for c in "$CG/system.slice/docker-$id.scope" "$CG/docker/$id"; do
+                  if [ -d "$c" ]; then d="$c"; break; fi
+                done
+              fi
+              st="$(sudo -n docker inspect -f '{{.State.StartedAt}}' "$names" 2>/dev/null)"
+            fi
+            if [ -n "$d" ]; then
+              mx="$(cat "$d/memory.max" 2>/dev/null)"; if [ "$mx" = max ]; then mx=0; fi
+              echo "${role}_mem_current_mib=$(mib "$(cat "$d/memory.current" 2>/dev/null)")"
+              echo "${role}_mem_peak_mib=$(mib "$(cat "$d/memory.peak" 2>/dev/null)")"
+              echo "${role}_mem_limit_mib=$(mib "$mx")"
+              echo "${role}_oom_kill_count=$(num "$(awk '$1 == "oom_kill" {print $2}' "$d/memory.events" 2>/dev/null | head -n 1)")"
+              echo "${role}_swap_current_mib=$(mib "$(cat "$d/memory.swap.current" 2>/dev/null)")"
+              case "$st" in *[!0-9TZ:.-]*) st="" ;; esac
+              if printf '%s' "$st" | grep -E -q '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$'; then
+                st_s="$(date -d "$st" +%s 2>/dev/null || true)"
+                case "$st_s" in ""|*[!0-9]*) echo "${role}_started_hours_ago=unavailable" ;; *) echo "${role}_started_hours_ago=$(( (now_s - st_s) / 3600 ))" ;; esac
+              else
+                echo "${role}_started_hours_ago=unavailable"
+              fi
+            fi
+          done
+          echo "host_mem_available_mib=$(num "$(free -m 2>/dev/null | awk '/^Mem:/ {print $7}')")"
+          echo "host_swap_used_mib=$(num "$(free -m 2>/dev/null | awk '/^Swap:/ {print $3}')")"
+          for kind in some full; do
+            v="$(awk -v k="$kind" '$1 == k { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { sub(/^avg60=/, "", $i); print $i } }' /proc/pressure/memory 2>/dev/null | head -n 1)"
+            if ! printf '%s' "$v" | grep -E -q '^[0-9]{1,6}\.[0-9]{1,3}$'; then v=unavailable; fi
+            echo "host_psi_mem_${kind}_avg60=$v"
+          done
+          echo "host_oom_kill_since_boot=$(num "$(awk '$1 == "oom_kill" {print $2}' /proc/vmstat 2>/dev/null | head -n 1)")"
+          # BRA-208: image and disk numbers. Read-only: docker system df / info / images only
+          # read; nothing is pruned or removed. Image names, tags, digests and the docker
+          # root path are never printed (the path only feeds stat and df on the server).
+          # Sizes come from docker's own display units (kB/MB/GB, decimal), so MB values are approximate.
+          # same_fs compares st_dev of / and of the docker root (stat -L follows a symlink without
+          # entering the directory: a trailing "/." needs search permission inside the docker root,
+          # which the SSH user lacks, and made the first live run print unavailable).
+          # On btrfs-style subvolumes the device numbers can differ although space is shared: read
+          # free_root_mb and free_docker_root_mb together with it. docker system df also sizes
+          # containers and volumes, so it can be slow on a big volume (30 s limit; then unavailable).
+          sizemb() { awk -v s="$1" 'BEGIN { if (length(s) !~ /^([1-9]|1[0-9]|20)$/ || s !~ /^[0-9]+(\.[0-9]+)?(B|kB|MB|GB|TB)$/) { print "unavailable"; exit } u = s; sub(/^[0-9.]+/, "", u); f = (u == "B") ? 0.000001 : (u == "kB") ? 0.001 : (u == "MB") ? 1 : (u == "GB") ? 1000 : 1000000; print int((s + 0) * f) }'; }
+          sdf="$(timeout 30 sudo -n docker system df --format '{{.Type}}|{{.TotalCount}}|{{.Size}}' 2>/dev/null)"
+          il="$(printf '%s\n' "$sdf" | grep '^Images|' | head -n 1)"; ic="${il#Images|}"; ic="${ic%%|*}"
+          echo "images_count=$(num "$ic")"
+          echo "images_total_mb=$(sizemb "${il##*|}")"
+          bl="$(printf '%s\n' "$sdf" | grep '^Build Cache|' | head -n 1)"
+          echo "build_cache_mb=$(sizemb "${bl##*|}")"
+          dq="$(timeout 30 sudo -n docker images -f dangling=true -q 2>/dev/null)"; drc=$?
+          if [ "$drc" -eq 0 ]; then echo "dangling_images_count=$(num "$(printf '%s\n' "$dq" | grep -c . || true)")"; else echo "dangling_images_count=unavailable"; fi
+          droot="$(timeout 20 sudo -n docker info --format '{{.DockerRootDir}}' 2>/dev/null)"
+          case "$droot" in *[!A-Za-z0-9._/-]*) droot="" ;; /*) ;; *) droot="" ;; esac
+          if [ "${#droot}" -gt 200 ]; then droot=""; fi
+          r_dev="$(stat -c %d / 2>/dev/null)"; d_dev=""; if [ -n "$droot" ]; then d_dev="$(stat -L -c %d "$droot" 2>/dev/null)"; fi
+          case "$r_dev$d_dev" in ""|*[!0-9]*) echo "root_and_docker_root_same_fs=unavailable" ;; *) if [ -z "$r_dev" ] || [ -z "$d_dev" ]; then echo "root_and_docker_root_same_fs=unavailable"; elif [ "$r_dev" = "$d_dev" ]; then echo "root_and_docker_root_same_fs=true"; else echo "root_and_docker_root_same_fs=false"; fi ;; esac
+          echo "free_root_mb=$(num "$(df -Pm / 2>/dev/null | awk 'NR == 2 {print $4}')")"
+          if [ -n "$droot" ]; then echo "free_docker_root_mb=$(num "$(df -Pm "$droot" 2>/dev/null | awk 'NR == 2 {print $4}')")"; else echo "free_docker_root_mb=unavailable"; fi
+          # BRA-249: docker storage driver as ONE fixed word (overlay2, overlayfs, containerd-snapshotter, other, unavailable).
+          # One read-only docker info call; its raw text is only tested, never printed. The containerd image store reports its
+          # snapshotter in the driver status, so that marker wins over the driver name.
+          dinfo="$(timeout 20 sudo -n docker info --format '{{.Driver}}|{{json .DriverStatus}}' 2>/dev/null)"; dirc=$?
+          drv="${dinfo%%|*}"
+          if [ "$dirc" -ne 0 ] || [ -z "$dinfo" ] || [ "${dinfo#*|}" = "$dinfo" ]; then
+            echo "docker_storage_driver=unavailable"
+          elif printf '%s' "$dinfo" | grep -F -q 'io.containerd.snapshotter.v1'; then
+            echo "docker_storage_driver=containerd-snapshotter"
+          else
+            case "$drv" in overlay2|overlayfs) echo "docker_storage_driver=$drv" ;; *) echo "docker_storage_driver=other" ;; esac
+          fi
+          REMOTE_MEMPEAKS
+            labels="cgroup_mode"
+            for role in postgres api redis ui backup; do
+              labels="$labels ${role}_mem_current_mib ${role}_mem_peak_mib ${role}_mem_limit_mib ${role}_oom_kill_count ${role}_swap_current_mib ${role}_started_hours_ago"
+            done
+            labels="$labels host_mem_available_mib host_swap_used_mib host_psi_mem_some_avg60 host_psi_mem_full_avg60 host_oom_kill_since_boot images_count images_total_mb dangling_images_count build_cache_mb root_and_docker_root_same_fs free_root_mb free_docker_root_mb docker_storage_driver"
+            : > "$probe_out"
+            for label in $labels; do
+              case "$label" in
+                cgroup_mode) value_re='(v2|other)' ;;
+                root_and_docker_root_same_fs) value_re='(true|false|unavailable)' ;;
+                docker_storage_driver) value_re='(overlay2|overlayfs|containerd-snapshotter|other|unavailable)' ;;
+                host_psi_mem_*) value_re='([0-9]+\.[0-9]+|unavailable)' ;;
+                *) value_re='([0-9]+|unavailable)' ;;
+              esac
+              line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
+              if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
+            done
             cat "$probe_out"
           else
             # backup-health: raw output goes ONLY to a private temp file; the public
@@ -269,7 +915,7 @@ jobs:
             if test "$(sudo -n docker inspect -f '{{.State.Running}}' "$bk" 2>/dev/null)" = true; then
               echo "backup_container_state=running"
               # One read-only exec: ls / stat / gzip -t (time-limited, low priority). Nothing is written.
-              bk_out="$(timeout 90 sudo -n docker exec "$bk" sh -c '
+              bk_out="$(timeout 150 sudo -n docker exec "$bk" sh -c '
                 IO=""; if command -v ionice >/dev/null 2>&1; then IO="ionice -c3"; fi
                 now=$(date +%s)
                 echo "local_dumps=$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | wc -l | tr -d " ")"
@@ -283,8 +929,58 @@ jobs:
                   timeout 60 nice -n 19 $IO gzip -t "$newest" >/dev/null 2>&1; rc=$?
                   case "$rc" in 0) echo "newest_dump_gzip_valid=yes" ;; 124|125|126|127|137|143) echo "newest_dump_gzip_valid=unavailable" ;; *) echo "newest_dump_gzip_valid=no" ;; esac
                 fi
+                # BRA-166: age of the OLDEST local dump and how many dumps the retention
+                # rule would remove now: outside the newest KEEP files (reverse name sort,
+                # as the backup loop does) AND older than DAYS (same find -mtime test).
+                # Settings fall back to 7 / 14 exactly like the backup loop. Nothing is removed.
+                oldest=$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort | head -n 1)
+                if [ -n "$oldest" ]; then
+                  omt=$(stat -c %Y "$oldest" 2>/dev/null)
+                  case "$omt" in ""|*[!0-9]*) ;; *) echo "oldest_dump_age_hours=$(( (now - omt) / 3600 ))" ;; esac
+                  KEEP=${BACKUP_KEEP_MIN:-7}; case "$KEEP" in ""|*[!0-9]*|0) KEEP=7 ;; esac
+                  DAYS=${BACKUP_RETENTION_DAYS:-14}; case "$DAYS" in ""|*[!0-9]*) DAYS=14 ;; esac
+                  elig=$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | while read -r f; do if [ -n "$(find "$f" -mtime +"$DAYS" 2>/dev/null)" ]; then echo x; fi; done | wc -l | tr -d " ")
+                  echo "dumps_eligible_for_removal=$elig"
+                fi
                 if [ -z "${BACKUP_S3_BUCKET+x}" ]; then echo "offsite_bucket=unset"; elif [ -z "$BACKUP_S3_BUCKET" ]; then echo "offsite_bucket=empty"; else echo "offsite_bucket=set"; fi
                 if [ -z "${AWS_ACCESS_KEY_ID+x}" ]; then echo "offsite_key=unset"; elif [ -z "$AWS_ACCESS_KEY_ID" ]; then echo "offsite_key=empty"; else echo "offsite_key=set"; fi
+                # BRA-166 (read-only, fixed labels). Prefix: only set|unset, never the value.
+                # Region: printed ONLY if it is a single line of [a-z0-9-] that looks like
+                # eu-central-1; anything else is "other".
+                if [ -n "$BACKUP_S3_PREFIX" ]; then echo "offsite_prefix=set"; else echo "offsite_prefix=unset"; fi
+                REG="$AWS_DEFAULT_REGION"
+                if [ -z "$REG" ]; then echo "offsite_region=unset"
+                else
+                  case "$REG" in
+                    *[!a-z0-9-]*) echo "offsite_region=other" ;;
+                    *) if printf "%s" "$REG" | grep -E -q "^[a-z]{2}(-[a-z]+)+-[0-9]$"; then echo "offsite_region=$REG"; else echo "offsite_region=other"; fi ;;
+                  esac
+                fi
+                # Remote dump objects: count + age of the newest, from ONE read-only listing
+                # (s3api list-objects-v2, same credentials and key prefix the upload uses).
+                # Only a count and an epoch leave awk; no key, bucket or URL is ever printed.
+                # No listing permission / no aws / timeout / bad output => unavailable.
+                if [ -n "$BACKUP_S3_BUCKET" ] && [ -n "$AWS_ACCESS_KEY_ID" ]; then
+                  rn="unavailable"; ra="unavailable"
+                  if command -v aws >/dev/null 2>&1; then
+                    objs=$(timeout 30 aws s3api list-objects-v2 --bucket "$BACKUP_S3_BUCKET" --prefix "${BACKUP_S3_PREFIX}aicos_prod_" --query "Contents[].LastModified" --output text 2>/dev/null); lrc=$?
+                    if [ "$lrc" -eq 0 ]; then
+                      res=$(printf "%s\n" "$objs" | tr -s "\t " "\n\n" | awk -v now="$now" "BEGIN { n = 0; mx = 0; while ((getline line) > 0) { if (line !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) continue; y = substr(line,1,4) + 0; m = substr(line,6,2) + 0; d = substr(line,9,2) + 0; h = substr(line,12,2) + 0; mi = substr(line,15,2) + 0; s = substr(line,18,2) + 0; if (y < 1971 || m < 1 || m > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 60) continue; if (m <= 2) y = y - 1; era = int(y / 400); yoe = y - era * 400; mp = (m > 2) ? m - 3 : m + 9; doy = int((153 * mp + 2) / 5) + d - 1; doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy; e = (era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + s; off = substr(line,20); if (off ~ /^\.[0-9]+/) { match(off, /^\.[0-9]+/); off = substr(off, RLENGTH + 1) }; if (off ~ /^[+-][0-9][0-9]:[0-9][0-9]$/) { o = substr(off,2,2) * 3600 + substr(off,5,2) * 60; if (off ~ /^-/) e = e + o; else e = e - o }; n++; if (e > mx) mx = e }; print n, mx }" 2>/dev/null)
+                      set -- $res
+                      case "$1" in ""|*[!0-9]*) ;; *)
+                        if [ "$1" -eq 0 ]; then
+                          # "0 objects" only when the CLI said so (None); other output is not a count.
+                          if [ "$objs" = "None" ]; then rn=0; ra="none"; fi
+                        else
+                          case "$2" in ""|*[!0-9]*) ;; *) rn="$1"; ra=$(( (now - $2) / 3600 )) ;; esac
+                        fi ;;
+                      esac
+                    fi
+                  fi
+                  echo "offsite_remote_objects=$rn"; echo "offsite_remote_newest_age_hours=$ra"
+                else
+                  echo "offsite_remote_objects=unset"; echo "offsite_remote_newest_age_hours=unset"
+                fi
               ' 2>/dev/null)"
               printf '%s\n' "$bk_out"
             else
@@ -327,7 +1023,13 @@ jobs:
               "$pg" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>/dev/null <<'SQLB'
           begin read only;
           select 'db_size_mb=' || (pg_database_size(current_database()) / 1048576)::bigint;
-          select 'memory_embeddings_rows=' || count(*) from public.memory_embeddings;
+          select 'memory_embeddings_nonempty=' || case when exists (select 1 from public.memory_embeddings) then 'yes' else 'no' end;
+          select 'tenants_nonempty=' || case when exists (select 1 from public.tenants) then 'yes' else 'no' end;
+          select 'users_nonempty=' || case when exists (select 1 from public.users) then 'yes' else 'no' end;
+          select 'runs_nonempty=' || case when exists (select 1 from public.runs) then 'yes' else 'no' end;
+          select 'approvals_nonempty=' || case when exists (select 1 from public.approvals) then 'yes' else 'no' end;
+          select 'paid_plan_company_present=' || case when exists (select 1 from public.companies c join public.tenants t on t.id = c.tenant_id where t.plan::text not in ('FREE', 'MANUAL_REVIEW')) then 'yes' else 'no' end;
+          select 'agents_with_elevated_tool_present=' || case when exists (select 1 from public.agents a where a.tools ?| array['ad_spend', 'create_pull_request', 'external_control', 'generate_image', 'generate_video', 'make_outbound_call', 'text_to_speech', 'web_research_deep']) then 'yes' else 'no' end;
           commit;
           SQLB
           fi
@@ -336,15 +1038,20 @@ jobs:
             echo "api_starts_24h=$(ev "$api" start)"
           fi
           REMOTE_BACKUP
-            labels="backup_container_state local_dumps newest_dump_age_hours newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_rows postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
+            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_nonempty tenants_nonempty users_nonempty runs_nonempty approvals_nonempty paid_plan_company_present agents_with_elevated_tool_present postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 backup_container_state) value_re='(running|not_running|not_found|ambiguous)' ;;
                 newest_dump_non_empty) value_re='(yes|no)' ;;
+                tenants_nonempty|users_nonempty|runs_nonempty|approvals_nonempty|memory_embeddings_nonempty) value_re='(yes|no)' ;;
+                paid_plan_company_present|agents_with_elevated_tool_present) value_re='(yes|no|unavailable)' ;;
                 newest_dump_gzip_valid) value_re='(yes|no|unavailable)' ;;
                 offsite_bucket|offsite_key) value_re='(set|empty|unset)' ;;
-                offsite_last_upload_age_hours) value_re='(-?[0-9]+|none|unset|unavailable)' ;;
+                offsite_last_upload_age_hours|offsite_remote_newest_age_hours) value_re='(-?[0-9]+|none|unset|unavailable)' ;;
+                offsite_remote_objects) value_re='([0-9]+|unset|unavailable)' ;;
+                offsite_prefix) value_re='(set|unset)' ;;
+                offsite_region) value_re='([a-z]{2}(-[a-z]+)+-[0-9]|other|unset)' ;;
                 *) value_re='(-?[0-9]+|unavailable)' ;;
               esac
               line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
@@ -352,9 +1059,12 @@ jobs:
             done
             cat "$probe_out"
           fi
-          {
-            echo "### Read-only probe (mode: $PROBE_MODE)"
-            echo '```'
-            cat "$probe_out"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          # census (BRA-244): the buckets go to the run log only, never to the job summary (Orchestration order).
+          if [[ "$PROBE_MODE" != census ]]; then
+            {
+              echo "### Read-only probe (mode: $PROBE_MODE)"
+              echo '```'
+              cat "$probe_out"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -3,6 +3,7 @@ import { PLAN_LIMITS } from "@ai-company-os/core";
 import { env } from "../../config/env";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { planLimitHint } from "../../lib/subscription-copy";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 
 /**
@@ -48,7 +49,7 @@ export async function assertAgentCapacity(
   if (adding > 0 && count + adding > limit) {
     throw new AppError(
       402,
-      `Agent limit reached for ${plan} plan (${limit}). Upgrade to add more.`,
+      `Agent limit reached for ${plan} plan (${limit}).${planLimitHint(limit)}`,
       { plan, limit, current: count, ...(adding > 1 ? { adding } : {}) },
       AGENT_LIMIT_CODE,
     );

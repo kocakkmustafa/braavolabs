@@ -1,0 +1,145 @@
+name: Ops Image Retire (production host)
+
+# BRA-208 (d). Frees disk on the production host by removing OLD release images of the api and ui repositories
+# (everything except: the image of any container, the api/ui digests of previous-good and of the live release's
+# journal, and the digests of the N newest releases' journals). BRA-208 (c) (ops-image-prune.yml) handles dangling
+# images and build cache; this one touches only images that carry an api/ui reference. Two modes: `plan` removes
+# NOTHING and prints counts; `apply` removes only what the same computation lists. The script is piped over SSH and
+# only fixed `label: value` lines come back (counts, MB, yes/no). This workflow's log and job summary are PUBLIC:
+# no image name, tag, digest, id or path is ever printed (the output is filtered a second time on the runner).
+# `image size sum mb` is the sum of docker's reported image sizes of the candidates: NOT a guarantee either way,
+# the space really freed can be smaller (shared layers kept by protected images) or larger (image-store blobs and
+# snapshots are not in the size; first live run: planned about 11769 MB, freed about 32283 MB). Read the
+# real gain from `free disk mb` and `free disk mb after`.
+#
+# RUN ONLY WITH Braavolabs Orchestration's approval FOR THE EXACT COMMIT, SEPARATELY for each mode: the
+# dispatcher types that commit's SHA into `approved_sha`; a run on any other commit stops before touching the
+# server (NOT RUN). `keep_releases` (2..6) is the number of newest releases kept, part of the approval. `apply`
+# additionally needs `approved_count` = the "old images to remove" number of the plan that Orchestration approved;
+# if the host's own number differs, nothing is removed.
+#
+# What the remote script does and refuses to do: scripts/image-retire-remote.sh. Its tests:
+# scripts/image-retire.test.mjs. No other write, restart or deploy command exists in this file.
+# Secrets are never printed (set +x; the key only lives in a 0600 temp file that is removed).
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Full 40-character commit SHA that Orchestration approved for this run
+        required: true
+        type: string
+      mode:
+        description: plan = remove nothing, print counts (use first); apply = remove the listed old release images
+        required: true
+        default: plan
+        type: choice
+        options:
+          - plan
+          - apply
+      keep_releases:
+        description: How many of the newest releases to keep, 2 to 6 (part of the approval; the plan and the apply must use the same number)
+        required: true
+        default: "2"
+        type: string
+      approved_count:
+        description: apply only - the "old images to remove" count of the approved plan (leave empty for plan)
+        required: false
+        default: ""
+        type: string
+      approved_set:
+        description: apply only - the "candidate set id" (12 hex) of the approved plan; names the exact set, not just its size (leave empty for plan)
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: ops-image-retire
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  retire:
+    name: Image retire
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The commit that was dispatched, named explicitly (the next step also checks HEAD against approved_sha).
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retire (script is piped over SSH; output filtered)
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          RETIRE_MODE: ${{ inputs.mode }}
+          KEEP_RELEASES: ${{ inputs.keep_releases }}
+          APPROVED_COUNT: ${{ inputs.approved_count }}
+          APPROVED_SET: ${{ inputs.approved_set }}
+          DEPLOY_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          DEPLOY_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          LIGHTSAIL_KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          # The approval names an exact commit. Anything else stops here, before any secret is used.
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RETIRE_MODE" =~ ^(plan|apply)$ ]]
+          [[ "$KEEP_RELEASES" =~ ^[2-6]$ ]] || { echo "keep_releases must be 2 to 6: NOT RUN"; exit 64; }
+          if [[ "$RETIRE_MODE" == apply ]]; then
+            [[ "$APPROVED_COUNT" =~ ^(0|[1-9][0-9]{0,3})$ ]] || { echo "apply needs approved_count: NOT RUN"; exit 64; }
+            [[ "$APPROVED_SET" =~ ^[0-9a-f]{12}$ ]] || { echo "apply needs approved_set: NOT RUN"; exit 64; }
+            remote_args="apply $KEEP_RELEASES $APPROVED_COUNT $APPROVED_SET"
+          else
+            [[ -z "$APPROVED_COUNT" && -z "$APPROVED_SET" ]] || { echo "plan takes no approved_count or approved_set: NOT RUN"; exit 64; }
+            remote_args="plan $KEEP_RELEASES"
+          fi
+          [[ "$GITHUB_SHA" == "$APPROVED_SHA" ]] || { echo "approved_sha does not match this commit: NOT RUN"; exit 64; }
+          [[ "$(git rev-parse HEAD)" == "$APPROVED_SHA" ]] || { echo "checked-out commit is not the approved one: NOT RUN"; exit 64; }
+          identity_file="$RUNNER_TEMP/retire-identity"
+          known_hosts_file="$RUNNER_TEMP/retire-known-hosts"
+          raw_out="$RUNNER_TEMP/retire-raw.txt"
+          retire_out="$RUNNER_TEMP/retire.txt"
+          trap 'rm -f -- "$identity_file" "$known_hosts_file" "$raw_out" "$retire_out"' EXIT
+          trap 'exit 66' HUP INT TERM
+          printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
+          printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 0600 "$identity_file" "$known_hosts_file"
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
+          [[ "$DEPLOY_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]
+          ssh_args=(-p 22 -i "$identity_file" -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts_file"
+            -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            -o GlobalKnownHostsFile=/dev/null -o ForwardAgent=no -o ControlPath=none)
+          echo "script sha256: $(sha256sum scripts/image-retire-remote.sh | cut -d' ' -f1)"
+          # The script is the checked-out file, sent on stdin; the only arguments are the validated mode, keep
+          # count and approved count. A non-zero remote exit (10 NOT RUN, 20 FAIL) is reported after the filter.
+          set +e
+          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 60 1500 bash -s -- '"$remote_args" < scripts/image-retire-remote.sh > "$raw_out" 2>/dev/null
+          remote_rc=$?
+          set -e
+          # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's
+          # emit() can write; a test keeps the two lists equal) and whose value is one short plain token
+          # reach the public log. Everything else is dropped.
+          grep -E '^(result|run mode|releases kept|not run reason|containers total|containers running|protected images|protected refs present|protected refs absent|images other repos|app image rows|app rows digest only|app rows with tag|app images total|app images protected|old images multi ref skipped|old images to remove|image size sum mb|candidate set id|free disk mb|approved count|old images removed|free disk mb after|protected images intact|running containers unchanged): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$retire_out" || true
+          {
+            echo "### Image retire, mode $RETIRE_MODE, keep $KEEP_RELEASES (remote exit $remote_rc)"
+            echo '```'
+            cat "$retire_out"
+            echo '```'
+            echo 'image size sum mb: not a guarantee, the space really freed can be smaller or larger; compare free disk mb with free disk mb after.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$retire_out"
+          [[ "$remote_rc" == 0 ]] || { echo "remote exit code: $remote_rc"; exit 1; }
+          if [[ "$RETIRE_MODE" == apply ]]; then
+            grep -Eqx 'result: APPLY-PASS' "$retire_out"
+          else
+            grep -Eqx 'result: PLAN-PASS' "$retire_out"
+          fi

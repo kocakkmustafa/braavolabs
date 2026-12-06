@@ -109,6 +109,7 @@ function row(patch: Partial<GrantRow> = {}): GrantRow {
     actionHash: expected.actionHash,
     expiresAt: new Date(NOW.getTime() + 60_000),
     consumedAt: null,
+    decidedAt: new Date(NOW.getTime() - 60_000), // PR-4a (A3): every grant now needs a decision time inside the 30-minute use window
     ...patch,
   };
 }

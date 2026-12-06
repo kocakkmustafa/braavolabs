@@ -18,8 +18,24 @@ import {
   sumStepTokens,
 } from "../run/job-budget";
 
-/** Name of the run-step row the hierarchical runner writes for its manager (pipeline/hierarchical.ts recordManagerDispatch). */
-export const MANAGER_DISPATCH_STEP_NAME = "manager:dispatch";
+import { isManagerDispatchRow, MANAGER_DISPATCH_STEP_NAME } from "../pipeline/reserved-step-names";
+
+export { MANAGER_DISPATCH_STEP_NAME };
+
+/**
+ * BRA-111 / BRA-111b: the hierarchical runner's `manager:dispatch` bookkeeping row is not a step of work: counting it would
+ * feed the loop stop's FAILED chain and the job budget's step counter. It is recognised STRUCTURALLY (a HIERARCHICAL pipeline's
+ * manager row: stepIndex 0, agentId = pipeline.managerAgentId), never by name alone: in a sequential run a step name is user
+ * free text, and a name-based filter let a step called `manager:dispatch` escape the loop stop and the step/token limits.
+ */
+function dropManagerDispatchRows<
+  R extends {
+    steps: Array<{ name: string; stepIndex: number; agentId: string | null }>;
+    pipeline: { pipelineType: string; managerAgentId: string | null };
+  },
+>(run: R) {
+  return { ...run, steps: run.steps.filter((s) => !isManagerDispatchRow(s, run.pipeline)) };
+}
 
 export interface GovernanceCheckResult {
   allowed: boolean;
@@ -36,17 +52,17 @@ export async function runGovernanceChecks(
   currentCost: number,
   config: GovernanceConfig = DEFAULT_GOVERNANCE_CONFIG,
 ): Promise<GovernanceCheckResult> {
-  const run = await prisma.run.findUnique({
+  const found = await prisma.run.findUnique({
     where: { id: runId },
     include: {
-      // BRA-111: the hierarchical runner's `manager:dispatch` bookkeeping row is not a step of work: counting it would feed
-      // the loop stop's FAILED chain and the job budget's step counter. Sequential runs have no such row (no-op there).
-      steps: { where: { name: { not: MANAGER_DISPATCH_STEP_NAME } }, orderBy: { stepIndex: "desc" } },
+      // No name filter here (BRA-111b): the manager row is dropped structurally below.
+      steps: { orderBy: { stepIndex: "desc" } },
       pipeline: { include: { company: true } },
     },
   });
 
-  if (!run) return { allowed: false, stopType: "hard_stop", reason: "Run not found" };
+  if (!found) return { allowed: false, stopType: "hard_stop", reason: "Run not found" };
+  const run = dropManagerDispatchRows(found);
 
   const tenantId = run.pipeline.company.tenantId;
   const companyId = run.pipeline.company.id;
@@ -130,16 +146,16 @@ export async function runJobBudgetCheck(
   config: GovernanceConfig = DEFAULT_GOVERNANCE_CONFIG,
   opts: { finalCheck?: boolean } = {},
 ): Promise<GovernanceCheckResult> {
-  const run = await prisma.run.findUnique({
+  const found = await prisma.run.findUnique({
     where: { id: runId },
     include: {
-      // BRA-111: the hierarchical runner's `manager:dispatch` bookkeeping row is not a step of work: counting it would feed
-      // the loop stop's FAILED chain and the job budget's step counter. Sequential runs have no such row (no-op there).
-      steps: { where: { name: { not: MANAGER_DISPATCH_STEP_NAME } }, orderBy: { stepIndex: "desc" } },
+      // No name filter here (BRA-111b): the manager row is dropped structurally below.
+      steps: { orderBy: { stepIndex: "desc" } },
       pipeline: { include: { company: true } },
     },
   });
-  if (!run) return { allowed: false, stopType: "hard_stop", reason: "Run not found" };
+  if (!found) return { allowed: false, stopType: "hard_stop", reason: "Run not found" };
+  const run = dropManagerDispatchRows(found);
 
   const tenantId = run.pipeline.company.tenantId;
   const result = checkJobBudget({ run, currentCost, config, tenantId, companyId: run.pipeline.company.id, finalCheck: opts.finalCheck });

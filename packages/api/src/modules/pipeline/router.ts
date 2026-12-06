@@ -23,6 +23,8 @@ import { getTenantAIConfig, chatCompletion, type AIProviderType, type ChatMessag
 // estimate below (a read-only provider/model lookup that never dials the LLM).
 import { resolveTenantCompletionLink, commitTrialCompletion, refundTrialCompletion } from "../../services/provider-chain";
 import { estimatePipelineCostUsd } from "../../lib/modelPricing";
+import { assertNoReservedStepNames } from "./reserved-step-names";
+import { planLimitHint } from "../../lib/subscription-copy";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
 const naturalLanguageBuilderLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "rl:pipeline:nl" });
@@ -160,7 +162,7 @@ Rules:
           companyId,
           provider: link.config.provider,
           model: link.config.model,
-          err: (err as Error).message,
+          err,
         },
         "Pipeline NL builder provider call failed",
       );
@@ -209,6 +211,9 @@ Rules:
     if (!pipelineConfig.steps || pipelineConfig.steps.length === 0) {
       throw new AppError(422, "No steps were generated. Please provide a more detailed description.");
     }
+
+    // BRA-111b: step names the hierarchical runner uses for its own rows are not allowed in user/AI-written steps.
+    assertNoReservedStepNames(pipelineConfig.steps);
 
     // Use provided name if given
     if (name) pipelineConfig.name = name;
@@ -370,6 +375,7 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
 pipelineRouter.post("/", async (req, res, next) => {
   try {
     const data = createSchema.parse(req.body);
+    assertNoReservedStepNames(data.steps); // BRA-111b
     // Verify company belongs to tenant
     const company = await prisma.company.findFirst({
       where: { id: data.companyId, tenantId: req.auth!.tenantId },
@@ -459,7 +465,7 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
     if (!claim.claimed) {
       throw new AppError(
         429,
-        `Monthly run limit reached (${claim.value}/${claim.limit}). Upgrade your plan for more runs.`,
+        `Monthly run limit reached (${claim.value}/${claim.limit}).${planLimitHint(claim.limit)}`,
       );
     }
 
@@ -582,6 +588,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     }
 
     const patchData = updatePipelineSchema.parse(req.body);
+    assertNoReservedStepNames(patchData.steps); // BRA-111b
 
     // D4 — revision history. When the patch changes `steps`, snapshot the
     // PREVIOUS steps into activity_log so the edit is reversible. No new table:
@@ -732,6 +739,8 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
         : {};
     const snapshot = Array.isArray(details.previousSteps) ? details.previousSteps : null;
     if (!snapshot) throw new AppError(422, "This revision has no step snapshot to restore");
+    // BRA-111b: an older snapshot may predate the reserved-name rule; restoring must not bring such a name back.
+    assertNoReservedStepNames(snapshot);
 
     // Snapshot the CURRENT steps as a new revision so the restore is reversible,
     // then apply the chosen snapshot — both in one transaction.
@@ -846,7 +855,13 @@ pipelineRouter.delete("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
 
-    await prisma.pipeline.delete({ where: { id: pipeline.id } });
+    // LOCK ORDER (BRA-227 PR-1b(b), -4): decide and /stop take approval -> run. The delete cascades pipeline -> run ->
+    // approval, so a decide holding its approval row while it locks the run used to deadlock against it (40P01, 500).
+    // The pipeline's approval rows are locked FIRST (id order), then the delete cascades; result and data are unchanged.
+    await tenantTx(async (tx) => {
+      await tx.$queryRaw`SELECT a.id FROM approvals a JOIN runs r ON r.id = a.run_id WHERE r.pipeline_id = ${pipeline.id} ORDER BY a.id FOR UPDATE OF a`;
+      await tx.pipeline.delete({ where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId } } });
+    });
 
     // E4 — tear down the BullMQ schedule so a deleted pipeline's scheduler
     // doesn't keep firing ticks that create runs against a now-invalid FK

@@ -23,22 +23,28 @@ describe("actual public async pages with all fourteen message catalogs", () => {
     const pricing = renderToStaticMarkup(await PricingPage());
     expect(home).toContain(t("homeTitle"));
     expect(pricing).toContain(t("pricingTitle"));
-    // Every priced card is a preview paragraph; it must not become a checkout.
-    expect(pricing.match(/aria-label=/g)).toHaveLength(3);
+    // BRA-006: one "subscribe in the app" box, no Team plan, no preview/unavailable wording, no web checkout.
+    expect(pricing).toContain(t("appSubscribeTitle"));
+    expect(pricing).toContain(t("appSubscribeCta"));
+    expect(pricing).toContain(t("appSubscribeSignedIn"));
+    expect(home).toContain(t("appSubscribeTitle"));
+    expect(pricing.split(t("appSubscribeTitle"))).toHaveLength(2);
+    expect(pricing).toContain(`<a href="https://apps.apple.com/app/id6771440905" rel="noopener"`);
     expect(pricing).not.toMatch(/<button|checkout|api\.stripe/i);
-    expect(pricing).toContain(t("unavailable"));
+    expect(pricing).not.toContain("$39");
+    expect(pricing).not.toMatch(/Team\b/);
+    expect(pricing).not.toMatch(/[\u2068]?39(?![\d])/);
     expect(home).toContain(t("inferenceFunding"));
     expect(pricing).toContain(t("inferenceFunding"));
     expect(home).not.toContain("publicPreview.");
     expect(pricing).not.toContain("publicPreview.");
-    // Each price card is one isolated run in the document direction, so the
-    // label and localized period keep their reading order (incl. Arabic).
-    const dir = locale === "ar" ? "rtl" : "ltr";
-    expect(home.match(new RegExp(`<bdi dir="${dir}">`, "g"))).toHaveLength(2);
-    expect(pricing.match(new RegExp(`<bdi dir="${dir}">`, "g"))).toHaveLength(2);
+    // The single price is rendered from the core plan table inside the box, once per page.
+    expect(pricing).toMatch(/19[.,]99/);
+    expect(pricing.match(/19[.,]99/g)).toHaveLength(1);
     expect((await homeMetadata()).description).toBe(t("homeIntro"));
-    // Page metadata replaces the layout's: it keeps the planned-pricing maturity line.
+    // Page metadata replaces the layout's: it states the subscription channel.
     const seo = createTranslator({ locale, messages: messages(locale), namespace: "seo" });
     expect((await pricingMetadata()).description).toBe(seo("m907e61f93ecc"));
+    expect((await pricingMetadata()).description).not.toMatch(/\$39|Team/);
   });
 });

@@ -15,6 +15,7 @@ import { AppError } from "../../middleware/error";
 import { createPushSession, renewPushSession } from "../../lib/pushOwnership";
 import { isPushSessionId } from "../../lib/pushCleanup";
 import { logger } from "../../lib/logger";
+import { applySignupReferral } from "./referral-signup";
 import type { AuthPayload } from "../../middleware/auth";
 
 function getGoogleClient(): OAuth2Client {
@@ -422,47 +423,16 @@ export async function register(data: {
   // Handle referral
   if (data.ref) {
     try {
-      const referral = await prisma.referral.findUnique({
-        where: { referralCode: data.ref },
+      const now = new Date();
+      // UTC anchored — must match metering.ts so referral credit lands
+      // in the same monthly bucket the referred tenant's runs do.
+      await applySignupReferral({
+        code: data.ref,
+        newTenantId: result.tenant.id,
+        periodStart: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
+        periodEnd: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)),
+        logSignup: true,
       });
-      if (referral && referral.status === "PENDING") {
-        const now = new Date();
-        // UTC anchored — must match metering.ts so referral credit lands
-        // in the same monthly bucket the referred tenant's runs do.
-        const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-        const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
-
-        await prisma.referral.update({
-          where: { id: referral.id },
-          data: {
-            referredTenantId: result.tenant.id,
-            status: "CONVERTED",
-            convertedAt: new Date(),
-            rewardType: "extra_runs",
-            rewardApplied: true,
-          },
-        });
-
-        // Bonus runs for both
-        for (const tid of [referral.referrerTenantId, result.tenant.id]) {
-          await prisma.usageMeter.upsert({
-            where: { tenantId_metric_periodStart: { tenantId: tid, metric: "bonus_runs", periodStart } },
-            update: { value: { increment: 5 } },
-            create: { tenantId: tid, metric: "bonus_runs", value: 5, periodStart, periodEnd },
-          });
-        }
-
-        await prisma.activityLog.create({
-          data: {
-            tenantId: referral.referrerTenantId,
-            actor: "system",
-            action: "referral.signup",
-            resource: "referral",
-            resourceId: referral.id,
-            details: { referredTenantId: result.tenant.id },
-          },
-        });
-      }
     } catch {
       // Don't fail registration over referral errors
     }
@@ -816,33 +786,14 @@ export async function googleCallback(
     // Handle referral for new sign-ups
     if (ref) {
       try {
-        const referral = await prisma.referral.findUnique({
-          where: { referralCode: ref },
+        const now = new Date();
+        await applySignupReferral({
+          code: ref,
+          newTenantId: user!.tenantId,
+          periodStart: new Date(now.getFullYear(), now.getMonth(), 1),
+          periodEnd: new Date(now.getFullYear(), now.getMonth() + 1, 1),
+          logSignup: false,
         });
-        if (referral && referral.status === "PENDING") {
-          const now = new Date();
-          const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
-          const periodEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-
-          await prisma.referral.update({
-            where: { id: referral.id },
-            data: {
-              referredTenantId: user!.tenantId,
-              status: "CONVERTED",
-              convertedAt: new Date(),
-              rewardType: "extra_runs",
-              rewardApplied: true,
-            },
-          });
-
-          for (const tid of [referral.referrerTenantId, user!.tenantId]) {
-            await prisma.usageMeter.upsert({
-              where: { tenantId_metric_periodStart: { tenantId: tid, metric: "bonus_runs", periodStart } },
-              update: { value: { increment: 5 } },
-              create: { tenantId: tid, metric: "bonus_runs", value: 5, periodStart, periodEnd },
-            });
-          }
-        }
       } catch {
         // Don't fail over referral errors
       }
@@ -907,7 +858,7 @@ export async function requestPasswordReset(email: string, locale?: string): Prom
   void sendPasswordResetEmail({ to: email, resetUrl, locale }).catch(async (err) => {
     const { logger } = await import("../../lib/logger");
     logger.error(
-      { email: email.replace(/(?<=.{2}).+(?=@)/, "***"), error: err instanceof Error ? err.message : String(err) },
+      { email: email.replace(/(?<=.{2}).+(?=@)/, "***"), error: err },
       "Failed to send password reset email — token written to DB but email not delivered",
     );
   });

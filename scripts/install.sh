@@ -5,17 +5,42 @@ set -euo pipefail
 # Braavolabs — Self-Hosted Install Script
 # ──────────────────────────────────────────────────────────
 #
-# Usage:
-#   curl -sSL https://raw.githubusercontent.com/<repo>/main/scripts/install.sh | bash
+# Usage (pin BOTH the script and the checkout to one release tag; BRA-184):
+#   curl -sSL https://raw.githubusercontent.com/<repo>/<tag>/scripts/install.sh \
+#     | BRAAVOLABS_VERSION=<tag> bash
 #   OR
-#   ./scripts/install.sh
+#   BRAAVOLABS_VERSION=<tag> ./scripts/install.sh
+#
+# <tag> is a release tag such as v1.2.3 (a branch name such as "main" is
+# refused: an unpinned install would run whatever was pushed last).
+#
+# Environment:
+#   BRAAVOLABS_VERSION       release tag to install or update to (required for
+#                            fresh installs AND for updating a git checkout;
+#                            an existing non-git copy is used as it is). It is
+#                            also written to .env as IMAGE_TAG so the api/ui
+#                            images match the checkout.
+#   BRAAVOLABS_INSTALL_DIR   target directory (default: $HOME/braavolabs)
+#   BRAAVOLABS_REPO          git URL to clone (default: the public repo)
 #
 # Prerequisites:
 #   - Docker + Docker Compose v2
 #   - Git
 # ──────────────────────────────────────────────────────────
 
+# Everything this installer creates (the .env with generated secrets above all)
+# is private to the current user from the first byte, never world-readable.
+umask 077
+
 INSTALL_DIR="${BRAAVOLABS_INSTALL_DIR:-$HOME/braavolabs}"
+REPO_URL="${BRAAVOLABS_REPO:-https://github.com/kocakkmustafa/braavolabs.git}"
+VERSION="${BRAAVOLABS_VERSION:-}"
+PINNED=0   # 1 once the checkout is at the release tag (image tag follows it)
+
+if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Error: BRAAVOLABS_VERSION must be a release tag like v1.2.3 (got: $VERSION)."
+  exit 1
+fi
 
 echo "╔═══════════════════════════════════════════════╗"
 echo "║        Braavolabs — Self-Hosted Setup         ║"
@@ -41,16 +66,62 @@ echo "     Docker: $(docker --version | head -1)"
 echo "     Compose: $($COMPOSE_CMD version | head -1)"
 echo ""
 
-# Clone or update
-if [ -d "$INSTALL_DIR" ]; then
-  echo "2/5  Updating existing installation..."
+require_version() {
+  if [ -z "$VERSION" ]; then
+    echo "Error: set BRAAVOLABS_VERSION to the release tag to install (for example v1.2.3)."
+    echo "       An unpinned install is refused on purpose."
+    exit 1
+  fi
+}
+
+# Clone or update, always at the pinned release tag
+if [ -d "$INSTALL_DIR/.git" ]; then
+  require_version
+  echo "2/5  Updating existing installation to $VERSION..."
   cd "$INSTALL_DIR"
-  git pull --ff-only 2>/dev/null || echo "     (skipped git pull — not a git repo)"
+  # Real git failures (network, local changes, unknown tag) stop the install.
+  git fetch --quiet origin "refs/tags/$VERSION:refs/tags/$VERSION"
+  git checkout --quiet "refs/tags/$VERSION"
+  PINNED=1
+elif [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
+  # A directory somebody populated without git: use its files as they are.
+  if [ ! -f "$INSTALL_DIR/compose.yaml" ] && [ ! -f "$INSTALL_DIR/ENV/compose.yaml" ]; then
+    echo "Error: $INSTALL_DIR is not empty and holds no Braavolabs files."
+    exit 1
+  fi
+  echo "2/5  Using existing non-git directory as is (version not enforced)"
+  cd "$INSTALL_DIR"
 else
-  echo "2/5  Creating installation directory..."
-  mkdir -p "$INSTALL_DIR"
+  require_version
+  echo "2/5  Installing $VERSION into $INSTALL_DIR..."
+  # No `git clone --branch`: that also accepts a BRANCH named like the tag (BRA-184
+  # review). Fetch the explicit refs/tags/ ref so only a real release tag installs.
+  git init --quiet -- "$INSTALL_DIR"
   cd "$INSTALL_DIR"
+  git remote add -- origin "$REPO_URL"
+  git fetch --quiet --depth 1 origin "refs/tags/$VERSION:refs/tags/$VERSION"
+  git checkout --quiet "refs/tags/$VERSION"
+  PINNED=1
 fi
+
+# The application images follow the pinned release too: deploy.yml publishes
+# ghcr.io/.../{api,ui}:<tag>, and ENV/compose.prod.yaml selects ${IMAGE_TAG:-latest}.
+# Without this line a pinned checkout would still run whatever image was pushed last.
+set_image_tag() {
+  # grep exits 1 when nothing is left to copy (an empty .env: fine) but 2 when it
+  # cannot READ the file. Then .env must stay exactly as it is: replacing it with a
+  # file that holds only IMAGE_TAG would destroy the generated secrets.
+  local rc=0
+  grep -a -v '^IMAGE_TAG=' .env > .env.new || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    rm -f .env.new
+    echo "Error: could not read .env to set IMAGE_TAG; .env was left unchanged." >&2
+    exit 1
+  fi
+  printf 'IMAGE_TAG=%s\n' "$VERSION" >> .env.new
+  chmod 600 .env.new
+  mv .env.new .env
+}
 
 # Generate .env if not exists
 if [ ! -f ".env" ]; then
@@ -69,6 +140,10 @@ if [ ! -f ".env" ]; then
   # pipeline exports. Independent secret so it can be rotated without
   # invalidating user sessions.
   LICENSE_JWT_SECRET=$(openssl rand -hex 32 2>/dev/null || head -c 64 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 64)
+
+  # Create the file private BEFORE any secret is written into it.
+  : > .env
+  chmod 600 .env
 
   cat > .env <<ENVEOF
 # Braavolabs — Self-Hosted Environment
@@ -130,6 +205,11 @@ ENVEOF
   echo "     IMPORTANT: Add your ANTHROPIC_API_KEY to .env for AI agents to work"
 else
   echo "3/5  Using existing .env configuration"
+  # An .env written by an older installer may be group/world readable.
+  chmod 600 .env
+fi
+if [ "$PINNED" = 1 ]; then
+  set_image_tag
 fi
 
 # Copy compose files if needed
