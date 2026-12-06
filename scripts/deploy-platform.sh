@@ -115,6 +115,59 @@ verify_pulled_ref() {
   test "$(printf '%s\n' "$refs" | grep -Fxc -- "$expected")" = 1
 }
 
+# Every image the cutover and the backup profile will start must be on the host
+# BEFORE the cutover: a pull failure after `up -d` would trigger a rollback of a
+# healthy release. Images already present (digest-pinned api/ui, pinned sidecars)
+# are left alone; a mutable tag that exists locally is not re-pulled, so a deploy
+# never silently changes a running side service. Needs the override written first.
+# Time limits (seconds, variables so tests can shorten them): image list 60, each
+# pull 300, each inspection 30 (all capped by the remaining budget), whole step 900,
+# checked before every return: an inspection that ends after the budget is a stop. A limit hit, or no usable `timeout`, returns 1 (the caller
+# exits 67 before any migration or cutover); a limit is never read as success. After
+# a timed-out pull the image is still inspected and must be present.
+prepull_inspect() {
+  # 0 present · 1 absent, failed or timed out (never read as present) · 2 no budget left (inspect not called)
+  local image="$1" deadline="$2" inspect_limit="$3" remaining limit
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 2
+  limit="$inspect_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+  timeout -k 10 "$limit" docker image inspect -- "$image" >/dev/null 2>&1 || return 1
+}
+
+prepull_missing_images() {
+  local images image list_limit pull_limit total_limit inspect_limit deadline remaining limit rc=0 irc
+  list_limit="${PREPULL_LIST_TIMEOUT:-60}"; pull_limit="${PREPULL_PULL_TIMEOUT:-300}"
+  total_limit="${PREPULL_TOTAL_TIMEOUT:-900}"; inspect_limit="${PREPULL_INSPECT_TIMEOUT:-30}"
+  for limit in "$list_limit" "$pull_limit" "$total_limit" "$inspect_limit"; do
+    case "$limit" in ""|*[!0-9]*|0) return 1 ;; esac
+  done
+  command -v timeout >/dev/null 2>&1 || return 1
+  deadline=$((SECONDS + total_limit))
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  limit="$list_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+  images="$(timeout -k 10 "$limit" docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+    -f "$compose_file" -f "$override_file" --profile backup config --images)" || return 1
+  test -n "$(printf '%s\n' "$images" | sed '/^[[:space:]]*$/d')" || return 1
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  while IFS= read -r image; do
+    test -n "$image" || continue
+    irc=0; prepull_inspect "$image" "$deadline" "$inspect_limit" || irc=$?
+    case "$irc" in
+      0) remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1; continue ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+    remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+    limit="$pull_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+    rc=0
+    timeout -k 10 "$limit" docker pull -- "$image" >/dev/null || rc=$?
+    case "$rc" in 0|124|137) ;; *) return 1 ;; esac
+    prepull_inspect "$image" "$deadline" "$inspect_limit" || return 1
+    remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  done <<EOF
+$images
+EOF
+}
+
 write_override() {
   local api="$1" ui="$2" destination="$3" source
   source="${destination}.source.$$"
@@ -827,7 +880,7 @@ run_candidate_migration() {
 # Fresh path: a NEW dump is ALWAYS taken (never reused, whatever the age of an
 # earlier one) after a free-space check. Retention keeps the newest three plus
 # the OLDEST verified dump of this release, the true "pre-migration" one (later
-# dumps of the same release may contain a half-applied migration) A later
+# dumps of the same release may contain a half-applied migration). A later
 # release's deploy can delete it (protection covers only the release being deployed).
 
 # Prints "<stamp> <name>" for each exact-pattern plain file ($1 = commit filter,
@@ -1073,6 +1126,11 @@ remote_main() {
 
   verify_pulled_ref "$api_ref" && verify_pulled_ref "$ui_ref" || exit "$EXIT_IMAGE"
   write_override "$api_ref" "$ui_ref" "$override_file" || exit "$EXIT_JOURNAL"
+  # Resume path: the candidate is already cut over and running; a pull failure or
+  # abort must not roll back a healthy candidate, so nothing is pre-pulled here.
+  if test "$resume_candidate" = 0; then
+    prepull_missing_images || exit "$EXIT_IMAGE"
+  fi
   migration_is_eligible "$staged_root" "$staged_root/migration-delta.sha256" || {
     migration_result=manual-review-required
     journal_transition MIGRATE_CANDIDATE rejected || exit "$EXIT_JOURNAL"
