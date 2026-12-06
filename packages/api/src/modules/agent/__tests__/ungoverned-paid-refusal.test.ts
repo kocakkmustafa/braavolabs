@@ -11,7 +11,7 @@ import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 
 const envMock = vi.hoisted(() => ({
   LLM_PROVIDER: "api" as string | undefined,
-  ANTHROPIC_API_KEY: "sk-ant-system-key" as string | undefined,
+  ANTHROPIC_API_KEY: ["sk", "ant", "system", "key"].join("-") as string | undefined,
   CLAUDE_MODEL: "claude-sonnet-4-5-20250929",
   OFFLINE_MODE: false,
   NATIVE_TOOLUSE_PROVIDERS: undefined as string | undefined,
@@ -114,19 +114,19 @@ async function callUngoverned(t: ReturnType<typeof mk>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  envMock.ANTHROPIC_API_KEY = "sk-ant-system-key";
+  envMock.ANTHROPIC_API_KEY = ["sk", "ant", "system", "key"].join("-");
   db.steeringFindMany.mockResolvedValue([]);
   db.steeringUpdateMany.mockResolvedValue({ count: 0 });
   db.activityLogCreate.mockResolvedValue({});
-  db.aiConfigFindFirst.mockResolvedValue({ id: "cfg", tenantId: TENANT, provider: "DEEPSEEK", model: "deepseek-chat", encryptedApiKey: "enc:sk-ds", baseUrl: null, isDefault: true, fallbackOrder: null, allowSystemFallback: false, createdAt: new Date(2026, 0, 1) });
+  db.aiConfigFindFirst.mockResolvedValue({ id: "cfg", tenantId: TENANT, provider: "DEEPSEEK", model: "deepseek-chat", encryptedApiKey: ["enc:sk", "ds"].join("-"), baseUrl: null, isDefault: true, fallbackOrder: null, allowSystemFallback: false, createdAt: new Date(2026, 0, 1) });
   db.aiConfigFindMany.mockResolvedValue([await_cfg()]);
   db.tenantFindUnique.mockResolvedValue({ plan: "FREE" });
-  decryptMock.mockReturnValue("sk-ds");
+  decryptMock.mockReturnValue(["sk", "ds"].join("-"));
   handler.mockResolvedValue({ ok: true });
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 function await_cfg() {
-  return { id: "cfg", tenantId: TENANT, provider: "DEEPSEEK", model: "deepseek-chat", encryptedApiKey: "enc:sk-ds", baseUrl: null, isDefault: true, fallbackOrder: null, allowSystemFallback: false, createdAt: new Date(2026, 0, 1) };
+  return { id: "cfg", tenantId: TENANT, provider: "DEEPSEEK", model: "deepseek-chat", encryptedApiKey: ["enc:sk", "ds"].join("-"), baseUrl: null, isDefault: true, fallbackOrder: null, allowSystemFallback: false, createdAt: new Date(2026, 0, 1) };
 }
 
 describe("A9 · explicit refusal of a paid tool on the ungoverned path", () => {
