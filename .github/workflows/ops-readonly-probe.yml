@@ -1022,14 +1022,16 @@ jobs:
             rv_bad=0
             : > "$probe_out"
             rv_line() {
-              local l
+              local l n
+              n="$(grep -c -E "^${1}=" "$raw_out" || true)"
+              if test "$n" -gt 1; then printf '%s=REJECTED\n' "$1" >> "$probe_out"; rv_bad=1; return 0; fi
               l="$(grep -E "^${1}=" "$raw_out" | head -1 || true)"
               if test -z "$l"; then return 1; fi
               if printf '%s\n' "$l" | grep -E -q "^${1}=${2}\$"; then printf '%s\n' "$l" >> "$probe_out"; else printf '%s=REJECTED\n' "$1" >> "$probe_out"; rv_bad=1; fi
               return 0
             }
             bucket_re='(0|1-4|5-19|20-99|100\+|unknown)'
-            if test "$(grep -E '^reverify_remote_status=' "$raw_out" | head -1 || true)" = "reverify_remote_status=ok"; then
+            if test "$(grep -c -E '^reverify_remote_status=' "$raw_out" || true)" -eq 1 && test "$(grep -E '^reverify_remote_status=' "$raw_out" | head -1 || true)" = "reverify_remote_status=ok"; then
               labels="reverify_ticks_26h reverify_ticks_mode_shadow reverify_ticks_mode_other reverify_ticks_aborted reverify_init_dry_run reverify_init_shadow reverify_last_mode reverify_last_aborted reverify_last_age reverify_last_a_lapsed_recent reverify_last_a_expiring reverify_last_a_lapsed_old reverify_last_c_stale reverify_last_d_recovery reverify_last_processed fam:closed fam:updated reverify_last_held fam:recovered reverify_last_recovery_held reverify_last_providerErrors reverify_last_notFound reverify_last_productMismatch reverify_last_errors reverify_last_write_keys"
               for label in $labels; do
                 case "$label" in
@@ -1049,6 +1051,17 @@ jobs:
                 esac
                 if ! rv_line "$label" "$value_re"; then printf '%s=REJECTED\n' "$label" >> "$probe_out"; rv_bad=1; fi
               done
+              # Only allowlisted reverify_* names may arrive; any other name is counted, never printed.
+              rv_allowed=" reverify_remote_status"
+              for label in $labels; do
+                case "$label" in
+                  fam:*) rv_allowed="$rv_allowed reverify_last_${label#fam:} reverify_last_would_${label#fam:}" ;;
+                  *) rv_allowed="$rv_allowed $label" ;;
+                esac
+              done
+              while IFS= read -r rv_name; do
+                case "$rv_allowed " in *" $rv_name "*) ;; *) printf 'reverify_unexpected_label=REJECTED\n' >> "$probe_out"; rv_bad=1; break ;; esac
+              done < <(grep -E '^reverify_' "$raw_out" | sed 's/=.*//' || true)
             else
               rv_bad=1
             fi

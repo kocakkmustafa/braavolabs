@@ -2202,7 +2202,9 @@ test("r2 V2b: a reverify_* name outside the allowlist prints reverify_unexpected
     const f = rvFilter(`${good}${bad}\n`);
     redOut(f);
     assert.match(f.out, /^reverify_unexpected_label=REJECTED$/m, bad);
-    assert.ok(!f.out.includes(bn) && !f.out.includes(bv), `${bad}: neither name nor value printed`);
+    // the name is never printed (the filter's own readout_complete line is the one name that legitimately appears), nor an e-mail / personal value
+    if (bn !== "reverify_readout_complete") assert.ok(!f.out.includes(bn), `${bad}: name not printed`);
+    if (bv.length > 3 && bv !== "shadow") assert.ok(!f.out.includes(bv), `${bad}: value not printed`);
     for (const l of f.out.split("\n").filter(Boolean)) assert.match(l, /^reverify_[a-zA-Z_0-9]+=[0-9a-zA-Z+-]+$/, l);
   }
   const ok = rvFilter(`${good}users_total=12345\nfoo=bar\n`);
