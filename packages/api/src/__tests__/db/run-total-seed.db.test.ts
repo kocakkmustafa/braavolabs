@@ -56,6 +56,8 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
   const cleanups: Array<() => void> = [];
   // one spy on runStep.findMany for the whole file (like the updateMany spy of the PR-2 tests): counts calls, runs a one-shot hook before the claim lookup
   let claimHook: { hook: () => Promise<void>; stepIndex?: number } | null = null;
+  // R7: how many times the claim lookup of a step index ran (the pass polls it while it waits for a row that another worker holds)
+  const claimLookups: Record<number, number> = {};
   let findManyCalls = 0;
 
   const setSteps = (names: Array<{ name: string; order: number }>) =>
@@ -113,6 +115,8 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
       findManyCalls++;
       const h2 = claimHook;
       const inList = args?.where?.status?.in;
+      const idx = args?.where?.stepIndex;
+      if (typeof idx === "number" && Array.isArray(inList) && inList.includes("RUNNING") && inList.includes("PENDING") && args.orderBy) claimLookups[idx] = (claimLookups[idx] ?? 0) + 1;
       if (h2 && Array.isArray(inList) && inList.includes("RUNNING") && inList.includes("PENDING") && args.orderBy && (h2.stepIndex === undefined || args.where?.stepIndex === h2.stepIndex)) {
         claimHook = null;
         return h2.hook().then(() => realFindMany(args));
@@ -135,7 +139,7 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
     PARK_WAIT.maxMs = 8000; PARK_WAIT.pollMs = 25; PARK_WAIT.runningWindowMs = 60_000;
     await setSteps([{ name: "work", order: 0 }]);
   });
-  afterEach(() => { while (cleanups.length) cleanups.pop()!(); delete process.env.EXACT_ACTION_APPROVAL; delete process.env.JOB_STATE_DUAL_WRITE; claimHook = null; });
+  afterEach(() => { while (cleanups.length) cleanups.pop()!(); delete process.env.EXACT_ACTION_APPROVAL; delete process.env.JOB_STATE_DUAL_WRITE; claimHook = null; for (const k of Object.keys(claimLookups)) delete claimLookups[Number(k)]; });
 
   // ───────────── [NEW] (1) a: pause at a turn boundary → resume ─────────────
   it("[NEW] (1) a: pause → resume: the run total is >= leg 1 + leg 2 (equal here), and the cost-anomaly stop fires on the REAL total (budget 1, threshold 20% unchanged)", async () => {
@@ -379,15 +383,20 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
     const bRow = bAtStart === null ? null : await addRow(runId, { stepIndex: 1, name: "B", status: "RUNNING", cost: bAtStart });
     return { runId, bRow };
   }
-  /** The other worker's finish arrives 300 ms AFTER this job's lookup of B started waiting (scheduled from the claim hook: no dependence on how fast the pass starts). */
+  /** The other worker's finish is written once this pass has SEEN B running and polled for it again (a condition, not a fixed delay; scheduled from the claim hook: no dependence on how fast the pass starts). */
   const finishB = (runId: string, bRowId: string | null, final: number, createdAtClaim = false) => {
     beforeClaim(async () => {
       let id = bRowId;
       if (createdAtClaim) id = (await addRow(runId, { stepIndex: 1, name: "B", status: "RUNNING", cost: 0.02 })).id;
-      const t = setTimeout(() => {
-        void db.runStep.update({ where: { id: id! }, data: { status: "COMPLETED", costUsd: final, completedAt: new Date(), output: { v: "b" } as never } }).catch(() => undefined);
-      }, 300);
-      cleanups.push(() => clearTimeout(t));
+      let stop = false;
+      cleanups.push(() => { stop = true; });
+      const seen = claimLookups[1] ?? 0; // includes the lookup that is running this hook
+      void (async () => {
+        const t0 = Date.now();
+        while (!stop && (claimLookups[1] ?? 0) <= seen && Date.now() - t0 < 15_000) await sleep(10);
+        if (stop) return;
+        await db.runStep.update({ where: { id: id! }, data: { status: "COMPLETED", costUsd: final, completedAt: new Date(), output: { v: "b" } as never } }).catch(() => undefined);
+      })();
     }, 1);
   };
   const resumeALoop = () => loopMock.mockImplementation(async (p: LoopParams) => {
@@ -423,5 +432,99 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
     await pass(runId);
     const run = await runRow(runId);
     expect(Number(run.costUsd)).toBeGreaterThanOrEqual(0.5 - 1e-6);
+  }, 30_000);
+  // ───────────── R7: (2) b with a recorded total of 0 (the rows alone must carry the start) ─────────────
+  it("[KEEP] (2) b0: same as (2) but the run's recorded total is 0 when the retry starts: the FAILED row alone gives the start: total = 0.4 + 0.1", async () => {
+    const runId = await newRun();
+    loopMock.mockImplementationOnce(async (p: LoopParams) => { p.govContext.onPaid?.(0.4); throw new Error("provider chain exhausted"); });
+    await pass(runId);
+    await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "RUNNING", error: null, completedAt: null, costUsd: 0 } });
+    loopMock.mockImplementationOnce(async () => ok(0.1));
+    await pass(runId);
+    expect(Number((await runRow(runId)).costUsd)).toBeCloseTo(0.5, 6);
+  });
+
+  // ───────────── R1: the known limit (today's behaviour is pinned; PR-4 closes it) ─────────────
+  it("[KEEP] bilinen sınır: PR-4'te kapanır: recorded total 0.9 holds spend no row shows (rows 0.1), a crashed row holds 0.2 that the recorded total never saw, redelivery pays 0.1: the total is 1.0 (the real spend is 1.2: min(X, L) = 0.2 short)", async () => {
+    const runId = await newRun({ cost: 0.9 });
+    await addRow(runId, { stepIndex: 5, name: "old", status: "FAILED", cost: 0.1 });
+    await addRow(runId, { stepIndex: 0, name: "work", status: "RUNNING", cost: 0.2 }); // the crashed worker's live base (no resume marker: a new row is opened)
+    loopMock.mockImplementationOnce(async () => ok(0.1));
+    await pass(runId);
+    expect(Number((await runRow(runId)).costUsd)).toBeCloseTo(1.0, 6); // pinned as it is today; the real figure is 1.2
+  });
+
+  // ───────────── R3 (unit level; an end-to-end race cannot be built without a test hook in production code: a step row COMPLETED at the start is never handed back by the claim lookup, executor.ts:231-243) ─────────────
+  it("[NEW] R3 (unit level): readRunCostSeed puts a COMPLETED row into `counted`, and netOfCounted then adds 0 for that row's finished amount", async () => {
+    const runId = await newRun();
+    const done = await addRow(runId, { stepIndex: 3, name: "done", status: "COMPLETED", cost: 0.15, output: { v: 1 } });
+    const pend = await addRow(runId, { stepIndex: 4, name: "pend", status: "PENDING", cost: 0.2 });
+    const mod = (await import("../../modules/pipeline/step-cost")) as unknown as {
+      readRunCostSeed: (runId: string, tenantId: string) => Promise<{ totalUsd: number; counted: Map<string, number> }>;
+      netOfCounted: (leg: number, portion: unknown, counted: unknown) => number;
+    };
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const r = await runWithoutTenant("test", () => mod.readRunCostSeed(runId, seed.tenantId));
+    expect(r.totalUsd).toBeCloseTo(0.35, 6);
+    expect(r.counted.get(done.id)).toBeCloseTo(0.15, 6);
+    expect(r.counted.get(pend.id)).toBeCloseTo(0.2, 6);
+    expect(mod.netOfCounted(0.15, 0.15, r.counted.get(done.id))).toBeCloseTo(0, 9);
+  });
+
+  // ───────────── R2: every exit of a taken-over row keeps `priorPortionUsd` (a deleted field double counts the carried amount) ─────────────
+  it("[KEEP] R2 d2 (executor, cut and re-parked): taken over (0.4), cut at a turn boundary after paying 0.1, re-parked: total = 0.5", async () => {
+    const { runId } = await deadClaimedRow(0.4);
+    loopMock.mockImplementationOnce(async (p: LoopParams) => { p.govContext.onPaid?.(0.1); throw new HandoffInterrupt(runId, "PAUSED", null, 0.1); });
+    await pass(runId, { id: "job-1", attemptsMade: 1 });
+    const run = await runRow(runId);
+    expect(Number(run.costUsd)).toBeCloseTo(0.5, 6);
+    expect(await rowSum(runId)).toBeCloseTo(0.5, 6);
+  });
+
+  it("[KEEP] R2 d3 (executor, parked again for a new approval): taken over (0.4), pays 0.1, parks for a second approval: total = 0.5", async () => {
+    const { runId } = await deadClaimedRow(0.4);
+    const ap2 = await mkApproval(runId, "PENDING");
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      p.govContext.onPaid?.(0.1);
+      await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES, 0.1) as never } });
+      throw new ApprovalPauseInterrupt(runId, [ap2.id], 0.1);
+    });
+    await pass(runId, { id: "job-1", attemptsMade: 1 });
+    expect(Number((await runRow(runId)).costUsd)).toBeCloseTo(0.5, 6);
+  });
+
+  it("[KEEP] R2 d4 (executor, superseded park): taken over (0.4); a newer row of the step exists when the worker parks (0.1): the old row is closed as superseded; total = 0.5", async () => {
+    const { runId } = await deadClaimedRow(0.4);
+    const ap2 = await mkApproval(runId, "PENDING");
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      p.govContext.onPaid?.(0.1);
+      await addRow(runId, { stepIndex: 0, name: "work", status: "FAILED", cost: null }); // a newer row of the same step
+      throw new ApprovalPauseInterrupt(runId, [ap2.id], 0.1);
+    });
+    await pass(runId, { id: "job-1", attemptsMade: 1 });
+    const rows = await rowsOf(runId);
+    expect(rows.some((r) => String(r.error ?? "").includes("superseded"))).toBe(true);
+    expect(Number((await runRow(runId)).costUsd)).toBeCloseTo(0.5, 6);
+  });
+
+  it("[KEEP] R2 d5 (runner, parallel group, ordinary branch): A of group {A, B} is taken over (0.4) and completes after paying 0.1, B pays 0.05: total = 0.55", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    process.env.JOB_STATE_DUAL_WRITE = "true";
+    await setSteps([{ name: "A", order: 0 }, { name: "B", order: 0 }]);
+    const runId = await newRun({ state: "RUNNING" });
+    const ap = await mkApproval(runId, "PENDING");
+    const { executeStep } = await import("../../modules/pipeline/executor");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    loopMock.mockImplementationOnce(park(runId, ap.id, 0.4));
+    await runWithTenant(seed.tenantId, () => executeStep(runId, { name: "A", agentRole: "worker", order: 0 }, 0, {}));
+    await approve(ap.id);
+    const [row] = await rowsOf(runId);
+    await db.runStep.update({ where: { id: row.id }, data: { status: "RUNNING", startedAt: new Date(), output: buildResumeClaimMarker(new Date(), "job-1#0", [ap.id], 0) as never } });
+    loopMock.mockImplementation(async (p: LoopParams) => (p.resumeMessages ? ok(0.1) : ok(0.05)));
+    await pass(runId, { id: "job-1", attemptsMade: 1 });
+    const run = await runRow(runId);
+    expect(run.status).toBe("COMPLETED");
+    expect(Number(run.costUsd)).toBeCloseTo(0.55, 6);
+    expect(await rowSum(runId)).toBeCloseTo(0.55, 6);
   }, 30_000);
 });

@@ -27,3 +27,31 @@ describe("netOfCounted", () => {
   it("an unreadable portion takes nothing out", () => { expect(netOfCounted(0.5, Number.NaN, 0.4, vi.fn())).toBeCloseTo(0.5, 9); });
   it("never more than the leg itself (portion larger than the leg)", () => { expect(netOfCounted(0.3, 0.9, 0.9)).toBeCloseTo(0, 9); });
 });
+
+describe("netOfCounted: what is added is never negative (R5)", () => {
+  it("portion 0 and a finite negative leg: 0, not the negative amount", () => { expect(netOfCounted(-0.5, 0, 0)).toBe(0); });
+  it("portion absent and a negative leg: 0", () => { expect(netOfCounted(-0.5, undefined, undefined)).toBe(0); });
+  it("NaN leg: 0", () => { expect(netOfCounted(Number.NaN, 0.2, 0.1)).toBe(0); expect(netOfCounted(Number.NaN, 0, 0)).toBe(0); });
+  it("a negative leg with a readable portion: 0", () => { expect(netOfCounted(-0.2, 0.1, 0.1)).toBe(0); });
+  it("an ordinary amount is unchanged", () => { expect(netOfCounted(0.25, 0, 0)).toBeCloseTo(0.25, 9); });
+});
+
+describe("startOfPassUsd: the one number a pass (and the retry gate) starts from (R4)", () => {
+  const load = async () => (await import("../step-cost")) as unknown as { startOfPassUsd: (recorded: unknown, rowsUsd: number) => number };
+  it("max(recorded total, sum of the rows)", async () => {
+    const { startOfPassUsd } = await load();
+    expect(startOfPassUsd(0.1, 0.5)).toBeCloseTo(0.5, 9);
+    expect(startOfPassUsd(0.9, 0.3)).toBeCloseTo(0.9, 9);
+  });
+  it("an unreadable recorded total (null, NaN, negative, text) counts as 0", async () => {
+    const { startOfPassUsd } = await load();
+    expect(startOfPassUsd(null, 0.3)).toBeCloseTo(0.3, 9);
+    expect(startOfPassUsd(Number.NaN, 0.3)).toBeCloseTo(0.3, 9);
+    expect(startOfPassUsd(-1, 0.3)).toBeCloseTo(0.3, 9);
+    expect(startOfPassUsd("x", 0)).toBe(0);
+  });
+  it("a Decimal-like recorded total is read through Number()", async () => {
+    const { startOfPassUsd } = await load();
+    expect(startOfPassUsd({ toString: () => "0.7" }, 0.2)).toBeCloseTo(0.7, 9);
+  });
+});
