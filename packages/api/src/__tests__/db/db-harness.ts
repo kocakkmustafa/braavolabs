@@ -3,8 +3,10 @@
  *
  * These tests run ONLY when TEST_DATABASE_URL points at a THROWAWAY database
  * that already has every migration applied (`prisma migrate deploy`, NOT
- * `db push`: the RLS policies live in the migrations). Without the variable
- * each `*.db.test.ts` skips itself, so a laptop `pnpm test` needs no database.
+ * `db push`: the RLS policies live in the migrations). `pnpm test` does NOT run
+ * these files (its script excludes `*.db.test.ts`, so a laptop needs no database);
+ * `pnpm test:db` is required to run them. Without the variable a local `test:db`
+ * skips each file; under CI=true / REQUIRE_DB_TESTS=1 it FAILS instead (see below).
  *
  * HOW TO RUN LOCALLY (throwaway database only, never a real environment):
  *
@@ -40,7 +42,7 @@ export const hasTestDb = Boolean(TEST_DB_URL);
  * YENI-4: in CI a missing test database (or Redis) must FAIL, never skip. vitest exits 0 when every DB suite skips, so a deleted env var
  * would turn the whole real-Postgres group into a green no-op. `CI=true` is set by GitHub Actions; `REQUIRE_DB_TESTS=1` is the explicit
  * switch of the DB gate steps. A laptop (neither set) keeps skipping. This module is imported by every `*.db.test.ts`, so the throw fails each
- * of those files at collection time. (The default `test` script excludes `*.db.test.ts`; they run only through `test:db`.)
+ * of those files at collection time. `pnpm test` does NOT run the DB tests (its script excludes `*.db.test.ts`); `pnpm test:db` is required to run them.
  */
 export const dbTestsRequired = process.env.CI === "true" || process.env.REQUIRE_DB_TESTS === "1";
 if (dbTestsRequired && !TEST_DB_URL) {
