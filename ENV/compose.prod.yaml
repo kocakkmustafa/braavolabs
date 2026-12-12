@@ -191,6 +191,16 @@ services:
       # is applied to the production database and the Google readback is
       # accepted; the host .env can then enable it explicitly.
       GOOGLE_PURCHASE_LINEAGE_ENABLED: ${GOOGLE_PURCHASE_LINEAGE_ENABLED:-false}
+      # Server feature flags. Each is read at call time and only the literal
+      # "true" turns it on; every one stays OFF until the host .env sets it.
+      # (The API runs its queue workers in-process; there is no separate worker service.)
+      EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
+      STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
+      AUTH_COOKIE_MODE: ${AUTH_COOKIE_MODE:-false}
+      JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
+      RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
+      # Secret pass-through only (value lives in the host .env); empty = probe key off.
+      HEALTH_PROBE_KEY: ${HEALTH_PROBE_KEY:-}
       # Outbound legal configuration (founder-approved 2026-11-23; non-secret).
       # Literal values on purpose: the unsubscribe text carries the {url}
       # placeholder, which a ${VAR:-default} form would cut at the first "}".
@@ -296,6 +306,18 @@ services:
       NEXT_PUBLIC_SENTRY_DSN: ${UI_SENTRY_DSN:-${NEXT_PUBLIC_SENTRY_DSN:-}}
       SENTRY_RELEASE: ${SENTRY_RELEASE:-v1.0.0}
       SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.05}
+      # UX flags read on the Next.js server at request time (lib/ux-*/flag.ts,
+      # force-dynamic pages). A Docker build ARG does not reach this runtime
+      # layer, so they must be injected here. Accepts 1/true; default OFF.
+      NEXT_PUBLIC_UX_INTENT: ${NEXT_PUBLIC_UX_INTENT:-0}
+      NEXT_PUBLIC_UX_JOBS: ${NEXT_PUBLIC_UX_JOBS:-0}
+      NEXT_PUBLIC_UX_WORKSPACE: ${NEXT_PUBLIC_UX_WORKSPACE:-0}
+      NEXT_PUBLIC_UX_APPROVALS: ${NEXT_PUBLIC_UX_APPROVALS:-0}
+      NEXT_PUBLIC_UX_MODELS: ${NEXT_PUBLIC_UX_MODELS:-0}
+      NEXT_PUBLIC_UX_COMPANY: ${NEXT_PUBLIC_UX_COMPANY:-0}
+      NEXT_PUBLIC_UX_AGENTS: ${NEXT_PUBLIC_UX_AGENTS:-0}
+      NEXT_PUBLIC_UX_CODE: ${NEXT_PUBLIC_UX_CODE:-0}
+      NEXT_PUBLIC_UX_INBOX: ${NEXT_PUBLIC_UX_INBOX:-0}
     depends_on:
       api:
         condition: service_healthy
