@@ -405,6 +405,8 @@ d("R: the executor runs an approved paused call (module)", () => {
   });
 });
 
+// BRA-550: hook budget (vitest default 10 s) - the dynamic imports of the runner/queue/router modules and the worker drain run for much longer than that on a loaded machine
+const HOOK_MS = 120_000;
 dRedis("R: end to end — the model does NOTHING after the approval, the approved action still runs once", () => {
   let db: PrismaClient;
   let seed: Seed;
@@ -438,12 +440,12 @@ dRedis("R: end to end — the model does NOTHING after the approval, the approve
     const { approvalRouter } = await import("../../modules/approval/router");
     decide = getHandler(approvalRouter as Router, "post", "/:id/decide");
     runner.initPipelineRunner();
-  });
+  }, HOOK_MS);
   afterAll(async () => {
     await closeWorkers?.().catch(() => undefined);
     await dropTenants(db, [seed.tenantId]);
     await db.$disconnect();
-  });
+  }, HOOK_MS);
   beforeEach(() => {
     connectorTools.list = [tool];
     stepsRun = [];

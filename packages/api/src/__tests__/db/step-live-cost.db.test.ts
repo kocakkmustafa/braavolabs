@@ -190,21 +190,23 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
       const isFloor = Boolean(args?.where?.OR) && typeof args?.data?.costUsd === "number";
       if (!isFloor) return real(args as never);
       floorWrites.push(args.data!.costUsd as number);
-      return sleep(500).then(() => real(args as never));
+      return turnsEnded.then(() => sleep(500)).then(() => real(args as never));
     }) as never);
     const runId = await newRun();
-    let turnsMs = 0;
+    let endTurns!: () => void;
+    const turnsEnded = new Promise<void>((r) => { endTurns = r; }); // a write starts its 500 ms only after the five turns are over
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
-      const t0 = performance.now();
       for (let i = 0; i < 5; i++) await p.govContext.onPaid?.(0.1); // awaiting what onPaid returns: a blocking onPaid would show here
-      turnsMs = performance.now() - t0;
+      // BRA-550: ORDER evidence instead of a wall-clock bound (a loaded runner stretches any millisecond limit). No write can finish before
+      // the turns are over (each waits for `turnsEnded`), so a turn that waited for its write would never get here and the test would fail.
+      endTurns();
       return okResult({ totalCostUsd: 0.5 });
     });
     const t0 = Date.now();
     const r = await step(runId);
     const stepMs = Date.now() - t0;
     expect(r.status).toBe("COMPLETED");
-    expect(turnsMs).toBeLessThan(200);
+    expect(floorWrites.length).toBeGreaterThanOrEqual(1); // the writes were started while the turns ran, and the turns did not wait for them
     expect(stepMs).toBeLessThan(STEP_COST_DRAIN.maxMs + 1500);
     const atExit = await costOnRow(runId);
     expect(atExit).toBeCloseTo(0.5, 6);

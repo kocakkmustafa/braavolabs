@@ -57,6 +57,8 @@ async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, what:
   }
 }
 
+// BRA-550: hook budget (vitest default 10 s) - the dynamic imports of the runner/queue/router modules and the worker drain run for much longer than that on a loaded machine
+const HOOK_MS = 120_000;
 d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characterisation)", () => {
   let db: PrismaClient;
   let seed: Seed;
@@ -99,12 +101,12 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
     const { approvalRouter } = await import("../../modules/approval/router");
     decide = getHandler(approvalRouter as Router, "post", "/:id/decide");
     runner.initPipelineRunner();
-  });
+  }, HOOK_MS);
   afterAll(async () => {
     await closeWorkers?.().catch(() => undefined);
     await dropTenants(db, [seed.tenantId]);
     await db.$disconnect();
-  });
+  }, HOOK_MS);
   beforeEach(() => {
     stepsRun = [];
     paidHandler.mockClear();
