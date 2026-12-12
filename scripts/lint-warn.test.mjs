@@ -36,3 +36,15 @@ test("thresholds, when set, turn findings red", () => {
   assert.ok(evaluate(l, f, { FORMAT_MAX_FILES: "6" }).problems.length === 1);
   assert.deepEqual(evaluate(l, f, { LINT_MAX_ERRORS: "5", FORMAT_MAX_FILES: "7" }).problems, []);
 });
+
+test("0 files scanned on the format side is a problem", () => {
+  const r = evaluate(parseSummary(out({})), parseSummary(out({ unchanged: 0 })));
+  assert.ok(r.problems.length > 0);
+  assert.ok(r.problems.some((p) => p.includes("biome format") && p.includes("0 files scanned")));
+});
+
+test("null format summary is a problem", () => {
+  const r = evaluate(parseSummary(out({})), null);
+  assert.ok(r.problems.length > 0);
+  assert.ok(r.problems.some((p) => p.includes("biome format") && p.includes("no JSON summary")));
+});
