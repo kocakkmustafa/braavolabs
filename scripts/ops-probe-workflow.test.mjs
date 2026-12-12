@@ -13,6 +13,36 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const workflow = readFileSync(join(ROOT, ".github/workflows/ops-readonly-probe.yml"), "utf8");
 const envTs = readFileSync(join(ROOT, "packages/api/src/config/env.ts"), "utf8");
 
+// BRA-554: one shared list of forbidden write forms, applied to the whole workflow and to every remote body.
+// Comment lines are ignored; each entry is [name, regex]. `docker compose` is not listed here: it is pinned
+// separately (exactly one pre-deploy backup exec).
+const DOCKER_WRITE_VERBS = "restart|stop|start|kill|rm|rmi|prune|update|create|run|exec|pause|unpause|rename|cp|commit|load|import|pull|push|tag|build|connect|disconnect|save|attach|wait";
+const WRITE_FORMS = [
+  // plain `docker exec` is pinned separately (exactly four read-only uses), so it is not in this list; `docker container exec` is.
+  ["docker <verb>", new RegExp(String.raw`\bdocker\s+(?:${DOCKER_WRITE_VERBS.replace("|exec|", "|")})\b`)],
+  ["docker container|image|volume|network|system|builder|buildx|plugin|swarm|node|service|stack <verb>", new RegExp(String.raw`\bdocker\s+(?:container|image|volume|network|system|builder|buildx|plugin|swarm|node|service|stack|secret|config|context|manifest|trust)\s+(?:${DOCKER_WRITE_VERBS}|ls\s+--?\S*\s*--rm)\b`)],
+  ["docker update", /\bdocker\s+(?:container\s+)?update\b/],
+  ["service <name> <verb>", /\bservice\s+[\w@.-]+\s+(?:restart|stop|start|reload|force-reload|try-restart|condrestart)\b/],
+  ["/etc/init.d/<name>", /\/etc\/init\.d\/[\w.-]+/],
+  ["systemctl write verb", /\bsystemctl\s+(?:--?\S+\s+)*(?:restart|stop|start|reload|kill|enable|disable|mask|unmask|reboot|poweroff|halt|isolate|daemon-reload)\b/],
+  ["kill", /(?<![\w.-])kill(?![\w.-])/],
+  ["pkill", /\bpkill\b/],
+  ["killall", /\bkillall\b/],
+  ["reboot/shutdown/halt/poweroff", /(?<![\w.-])(?:reboot|shutdown|halt|poweroff)(?![\w.-])/],
+];
+const stripComments = (text) => text.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+const writeForms = (text) => {
+  const code = stripComments(text);
+  return WRITE_FORMS.filter(([, re]) => re.test(code)).map(([name]) => name);
+};
+const assertNoWriteForms = (text, label) => assert.deepEqual(writeForms(text), [], `${label}: forbidden write form`);
+// Every remote body (`bash -s` heredoc) of the workflow, by tag.
+const remoteBodies = () => {
+  const out = [];
+  for (const m of workflow.matchAll(/<<'(REMOTE(?:_[A-Z]+)?)'[^\n]*\n([\s\S]*?)\n\s+\1\n/g)) out.push([m[1], m[2]]);
+  return out;
+};
+
 // The env-inventory filter runs on the server; extract the exact awk program
 // from the workflow so the test exercises what ships.
 function envAwk() {
@@ -393,8 +423,62 @@ test("workflow header describes the real behaviour (memory prints container name
   assert.doesNotMatch(header, /on\/off/);
 });
 
+// BRA-554: the forbidden-forms check is proven on mutated text, so the workflow file itself stays untouched.
+const NEW_BAD_FORMS = [
+  "sudo -n docker container restart x",
+  "sudo -n docker image rm x",
+  "sudo -n docker volume rm x",
+  "sudo -n docker network rm x",
+  "sudo -n docker system prune -f",
+  "sudo -n docker update --memory 1g x",
+  "service nginx restart",
+  "sudo -n service nginx stop",
+  "/etc/init.d/nginx restart",
+  "sudo -n docker restart x",
+  "sudo -n docker kill x",
+  "pkill -f node",
+  "killall node",
+  "kill",
+  "kill 1234",
+  "sudo -n docker container stop x",
+  "sudo -n docker container exec x true",
+  "docker container create x",
+];
+test("BRA-554 forbidden write forms: every remote body and the whole workflow are clean today, and each new write form injected into each of them is caught", () => {
+  const bodies = remoteBodies();
+  assert.ok(bodies.length >= 8, `found ${bodies.length} remote bodies`);
+  assertNoWriteForms(workflow, "whole workflow");
+  for (const [tag, body] of bodies) {
+    assertNoWriteForms(body, tag);
+    for (const bad of NEW_BAD_FORMS) {
+      assert.notDeepEqual(writeForms(`${body}\n${bad}`), [], `${tag}: not caught as a new line: ${bad}`);
+      assert.notDeepEqual(writeForms(`${body}\n  echo x; ${bad}`), [], `${tag}: not caught after ;: ${bad}`);
+      assert.notDeepEqual(writeForms(`${body}\n  x && ${bad} >/dev/null 2>&1`), [], `${tag}: not caught after &&: ${bad}`);
+    }
+  }
+  for (const bad of NEW_BAD_FORMS) assert.notDeepEqual(writeForms(`${workflow}\n${bad}`), [], `workflow: ${bad}`);
+  // comment lines are ignored
+  assert.deepEqual(writeForms("# docker container restart x\n# kill"), []);
+});
+
+test("BRA-554 the two proven breakages are caught: docker container restart in the memory body, service nginx restart in the backup-health body", () => {
+  const mem = memBlock();
+  const memBad = mem.replace("\n", "\n  sudo -n docker container restart x\n");
+  assert.notEqual(memBad, mem);
+  assert.notDeepEqual(writeForms(memBad), []);
+  const bk = backupBlock();
+  const bkBad = bk.replace("\n", "\n  service nginx restart\n");
+  assert.notEqual(bkBad, bk);
+  assert.notDeepEqual(writeForms(bkBad), []);
+  // the workflow text with the breakage injected fails the whole-workflow check too
+  assert.notDeepEqual(writeForms(workflow.replace(mem, memBad)), []);
+  assert.notDeepEqual(writeForms(workflow.replace(bk, bkBad)), []);
+  assert.deepEqual(writeForms(workflow), []);
+});
+
 test("probe workflow stays read-only: no write/restart/deploy commands, set +x, main only, dispatch only", () => {
   assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|pull|prune)|reboot|shutdown|rm -rf|kill /);
+  assertNoWriteForms(workflow, "whole workflow");
   // BRA-349: `docker compose` appears exactly once, as the pre-deploy backup command run by predeploy-preflight (exec of pg_dump, output counted, never stored)
   assert.equal((workflow.match(/docker compose/g) ?? []).length, 1);
   assert.match(workflow, /docker compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null 2>\/dev\/null \| gzip -c 2>\/dev\/null \| wc -c/);
@@ -777,6 +861,7 @@ test("backup-health is a dispatch option and a validated mode", () => {
 test("backup-health remote script is read-only: no write/delete/restart/dump, only fixed-label echoes", () => {
   const b = backupBlock();
   assert.doesNotMatch(b, /\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|pg_restore|kill|reboot)\b|docker (restart|stop|start|kill|rm|run|pull|prune|compose)|printenv|\.Config\.Env/);
+  assertNoWriteForms(b, "backup-health body");
   // BRA-166: the aws tool may appear ONLY as the capability probe and ONE read-only listing call.
   const code = b.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
   // split on ; && || | and $( so a second aws command on the same line is counted separately
@@ -1270,6 +1355,7 @@ test("mem-peaks remote script: fixed read-only command list; no exec, stats, wri
   // anchored: nothing may follow the fixed arguments except the stderr discard (a pipe to grep is cut off first)
   for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps -a --format '\{\{\.Names\}\}'|inspect -f '\{\{\.Id\}\}' "\$names"|inspect -f '\{\{\.State\.StartedAt\}\}' "\$names"|system df --format '\{\{\.Type\}\}\|\{\{\.TotalCount\}\}\|\{\{\.Size\}\}'|info --format '\{\{\.DockerRootDir\}\}'|info --format '\{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}'|images -f dangling=true -q)( 2>\/dev\/null)?$/, c);
   assert.doesNotMatch(code, /docker (exec|stats|events|image\b|rmi|builder|buildx|network|volume|container|system prune|run|rm|stop|start|restart|kill|pull|prune|compose|cp|update)|\b(rm|mv|cp|tee|dd|touch|mkdir|pg_dump|kill|reboot|ssh|curl|wget|nc)\b|printenv|\.Config\.Env|_starts_24h|api_starts/);
+  assertNoWriteForms(code, "mem-peaks body");
   // no output redirection except to /dev/null
   assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll(">/dev/null", ""), />/);
   // sudo is only ever used for docker
@@ -1939,6 +2025,7 @@ test("reverify-readout remote script is read-only: docker ps and docker logs onl
   assert.ok(dockerCalls.length >= 2);
   for (const c of dockerCalls) assert.match(c.split(" | ")[0].trim(), /^docker (ps --format '\{\{\.Names\}\}'|logs --since 26h --tail 200000 "\$names" 2>&1)( 2>\/dev\/null)?$/, c);
   assert.doesNotMatch(code, /docker (exec|stats|events|inspect|image\b|rm|stop|start|restart|kill|pull|prune|compose|cp|update|run)|\b(rm|mv|cp|tee|dd|touch|mkdir|mktemp|kill|reboot|ssh|curl|wget|nc|psql|redis-cli)\b|printenv|set -x/);
+  assertNoWriteForms(code, "reverify-readout body");
   assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll("2>&1", ""), />/);
   for (const m of code.matchAll(/sudo -n (\S+)/g)) assert.equal(m[1], "docker");
   assert.match(code, /timeout 60 sudo -n docker logs/);
@@ -2564,6 +2651,7 @@ test("BRA-349 A1: the backup command is the deploy script's, run only after the 
   for (const c of calls) assert.match(c, /^docker (ps --format '\{\{\.Names\}\}'|inspect -f '\{\{\.(Id|Image)\}\}' "\$\w+"|image inspect -- "\$\w+"( >\/dev\/null 2>&1)?|top "\$bk" -eo pid,comm|compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null)( 2>\/dev\/null)?$/, c);
   assert.doesNotMatch(code, /docker (exec|stats|events|logs|restart|stop|start|kill|rm|run|pull|prune|cp|update|image(?! inspect -- ))|\b(rm|mv|cp|tee|dd|touch|mkdir|mktemp|kill|reboot|ssh|curl|wget|nc|psql|redis-cli|chmod|chown)\b|printenv|set -x/);
   assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll("2>&1", "").replaceAll("</dev/null", "").replaceAll(">/dev/null", "").replaceAll(">&2", ""), />/);
+  assertNoWriteForms(code, "predeploy-preflight body");
   for (const m of code.matchAll(/sudo -n (\S+)/g)) assert.ok(["docker", "test", "stat", "sh", "ps", "df"].includes(m[1]), `sudo -n ${m[1]}`);
   assert.match(code, /timeout -k 10 660 sudo -n docker compose/);
   assert.ok(code.indexOf("docker top") < code.indexOf("docker compose"), "the busy check comes before the dump");
@@ -2856,6 +2944,7 @@ test("BRA-349 r2 T1b: `no` needs a real answer: header, mapped columns and at le
     ["empty output", "", "unknown"],
     ["blank lines only", "\n\n", "unknown"],
     ["no header (rows only)", "sh\nsleep\n", "unknown"],
+    ["no header (pid and command rows only, 1 sh / 7 sleep)", "1 sh\n7 sleep\n", "unknown"],
     ["the old, refused shape (COMMAND header only)", "COMMAND\nsh\nsleep\n", "unknown"],
     ["header only, no process row", "PID                 COMMAND\n", "unknown"],
     ["unexpected extra column", "PID COMMAND ARGS\n1 sh -c x\n", "unknown"],
