@@ -21,6 +21,18 @@ vi.mock("../../modules/agent/claude", async (importOriginal) => {
 });
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../modules/run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
+// BRA-243: observe what the executor hands the approved-call replay (the real replay still runs)
+const replaySpy = vi.hoisted(() => vi.fn());
+vi.mock("../../modules/pipeline/approved-calls", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/pipeline/approved-calls")>();
+  return {
+    ...actual,
+    runApprovedPausedCalls: (...a: Parameters<typeof actual.runApprovedPausedCalls>) => {
+      replaySpy(...a);
+      return actual.runApprovedPausedCalls(...a);
+    },
+  };
+});
 const connectorTools = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock("../../modules/marketplace/dynamic-tools", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../modules/marketplace/dynamic-tools")>();
@@ -48,7 +60,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     db = makeClient();
     await db.$connect();
     seed = await seedTenant(db, "pausestep");
-    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: ["paid_q", "paid_q_limited"], autonomy: "AUTONOMOUS" } });
     ({ executeStep } = await import("../../modules/pipeline/executor"));
     ({ ApprovalPauseInterrupt } = await import("../../modules/agent/claude"));
   });
@@ -711,6 +723,23 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       expect(guidanceOf(p3)).toMatch(/ALREADY RUN/);
       expect(guidanceOf(p3)).not.toMatch(/could NOT run/);
       expect(await stepRows(runId)).toHaveLength(1);
+    });
+
+    it("BRA-243: the replay and the resumed loop get ONLY the connector tools the agent lists (an unlisted installed tool is in neither)", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      replaySpy.mockClear();
+      const runId = await seedRun(db, seed, "RUNNING");
+      const approvalId = await realFirstLeg(runId);
+      await approve(approvalId);
+      // the tenant has installed one more connector tool that the agent does not list
+      connectorTools.list = [paidTool, { ...paidTool, name: "mcp_unlisted_delete_all" }];
+      loopMock.mockResolvedValueOnce(DONE);
+      await step(runId);
+      expect(replaySpy).toHaveBeenCalledTimes(1);
+      const replayKeys = [...(replaySpy.mock.calls[0][0].extraTools as Map<string, unknown>).keys()];
+      expect(replayKeys).toEqual([paidTool.name]);
+      const resumedLoop = loopMock.mock.calls.at(-1)![0] as { extraTools?: Map<string, unknown> };
+      expect([...(resumedLoop.extraTools?.keys() ?? [])]).toEqual([paidTool.name]);
     });
 
     it("the recorded outcome FAILED is reported as failed (not as not-run) and the action is not run again", async () => {

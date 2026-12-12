@@ -429,7 +429,7 @@ dRedis("R: end to end — the model does NOTHING after the approval, the approve
     seed = await seedTenant(db, "r2be");
     userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
-    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: ["paid_x"], autonomy: "AUTONOMOUS" } });
     await db.pipeline.update({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: [{ name: "buy", agentRole: "buyer", order: 0 }, { name: "report", agentRole: "buyer", order: 1 }] as never } });
     ({ executeTool: executeToolFn } = await import("../../modules/agent/tool-executor"));
     const runner = await import("../../modules/pipeline/runner");

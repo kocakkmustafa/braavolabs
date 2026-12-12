@@ -62,7 +62,7 @@ d("B8: a replayed paid amount is never lost when the resumed leg is cut without 
     db = makeClient();
     await db.$connect();
     seed = await seedTenant(db, "b8");
-    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: ["paid_b8"], autonomy: "AUTONOMOUS" } });
     ({ executeStep } = await import("../../modules/pipeline/executor"));
     ({ ApprovalPauseInterrupt, HandoffInterrupt } = await import("../../modules/agent/claude"));
     ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
