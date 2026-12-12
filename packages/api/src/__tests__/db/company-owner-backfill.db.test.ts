@@ -1,7 +1,9 @@
 /**
  * BRA-P2-07 — 20261116400000_company_owner_backfill SQL'i GERÇEK Postgres'te.
  * TEST_DATABASE_URL yoksa kendini atlar (db-harness.ts); yapısal assert'ler DB'siz her zaman koşar.
- * Not: SQL tüm tenantları tarar; test yalnız kendi tenantlarının satırlarını doğrular.
+ * Not: SQL tüm tenantları tarar. BRA-535: vitest db dosyalarını paralel koşar; SQL'i olduğu gibi çalıştırmak başka dosyaların
+ * (eşzamanlı oluşturulan/silinen) tenant, şirket ve kullanıcılarına dokunur: onlara OWNER üyeliği yazar ya da silinen satıra FK/kilit
+ * çakışması yaşar. Bu yüzden testte SQL, YALNIZ bu dosyanın tenantlarına daraltılarak koşar (ürün SQL'i değişmez; tek ek: `c.tenant_id = ANY($1)`).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { readFileSync } from "node:fs";
@@ -19,6 +21,8 @@ describe("owner backfill SQL (yapısal)", () => {
   it("yalnız INSERT; DROP/ALTER/DELETE yok", () => {
     const code = SQL.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
     expect(code).toMatch(/INSERT INTO "company_members"/);
+    // the DB tests below narrow the statement by replacing this exact clause: if the migration text moves, they must not run unscoped
+    expect(SQL).toContain('WHERE NOT EXISTS (\n  SELECT 1 FROM "company_members" m WHERE m."company_id" = c."id"');
     expect(code).not.toMatch(/\b(DROP|ALTER|DELETE|TRUNCATE)\b/i);
   });
   it("MEMBER çakışmasını OWNER'a yükseltir, OWNER'lı şirketi dışlar, adayı OWNER>ADMIN/en eski seçer", () => {
@@ -53,7 +57,10 @@ d("owner backfill SQL (real Postgres)", () => {
     await db.company.create({ data: { id, tenantId, name: `C-${id.slice(0, 6)}`, slug: `c-${id.slice(0, 8)}`, status: "ACTIVE" } });
     return id;
   }
-  const run = () => db.$executeRawUnsafe(SQL);
+  // Same statement, plus one predicate on the outer `companies` row: only this file's own tenants are visible to it.
+  const SCOPE_FROM = 'WHERE NOT EXISTS (\n  SELECT 1 FROM "company_members" m WHERE m."company_id" = c."id"';
+  const SCOPED_SQL = SQL.replace(SCOPE_FROM, `WHERE c."tenant_id" = ANY($1::text[]) AND NOT EXISTS (\n  SELECT 1 FROM "company_members" m WHERE m."company_id" = c."id"`);
+  const run = () => db.$executeRawUnsafe(SCOPED_SQL, tenants);
   const members = (companyId: string) => db.companyMember.findMany({ where: { companyId }, orderBy: { createdAt: "asc" } });
 
   it("OWNER'sız şirkete tenant'ın OWNER>ADMIN, en eski adayı OWNER olur; başka tenant'a sızmaz", async () => {
