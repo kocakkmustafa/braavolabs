@@ -17,6 +17,8 @@ const st = vi.hoisted(() => ({
   inTx: 0,
   netInTx: 0,
   lines: [] as string[],
+  ledgerCalls: [] as number[],
+  failTombstone: false,
 }));
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
@@ -30,7 +32,7 @@ vi.mock("../../lib/db", () => {
   return {
     prisma: {
       user: { findUnique: vi.fn(async ({ where }: any) => st.users.some((u) => u.id === where.id)
-        ? { role: "OWNER", appleId: null, tenant: { plan: "FREE", stripeSubscriptionId: null } } : null) },
+        ? { email: "a@example.invalid", role: "OWNER", appleId: null, tenant: { plan: "FREE", stripeSubscriptionId: null } } : null) },
     },
     tenantTx: async (fn: any) => {
       const locks: string[] = [];
@@ -39,6 +41,7 @@ vi.mock("../../lib/db", () => {
         $queryRaw: vi.fn(async (strings: TemplateStringsArray, ...vals: any[]) => {
           const q = strings.join("?");
           if (/FROM tenants WHERE id = \?\s+FOR UPDATE/.test(q)) { await acquire(vals[0]); locks.push(vals[0]); return [{ id: vals[0] }]; }
+          if (/FROM users WHERE id = \?\s+AND tenant_id = \?/.test(q)) return st.users.some((u) => u.id === vals[0]) ? [{ id: vals[0] }] : [];
           return [{ id: vals[0] }];
         }),
         user: {
@@ -66,7 +69,10 @@ vi.mock("./apple-revocation", async (orig) => ({
   ...(await orig<typeof import("./apple-revocation")>()),
   revokeAppleAccess: vi.fn(async () => { st.netInTx += st.inTx; return "NOT_APPLICABLE"; }),
 }));
-vi.mock("./erasure-tombstones", () => ({ recordErasureTombstones: vi.fn(async () => []) }));
+vi.mock("./erasure-tombstones", () => ({
+  recordErasureTombstones: vi.fn(async () => { if (st.failTombstone) throw new Error("tombstone failed"); return [{ kind: "user", hash: "h", erasedAt: new Date(), expiresAt: new Date() }]; }),
+  appendErasureLedger: vi.fn(async () => { st.ledgerCalls.push(st.inTx); }),
+}));
 
 const { userRouter } = await import("./user.router");
 
@@ -81,7 +87,7 @@ async function del(userId: string, tenantId = "t1") {
 beforeEach(() => {
   st.users = [{ id: "a", tenantId: "t1" }, { id: "b", tenantId: "t1" }];
   st.tenants = new Set(["t1"]);
-  st.audits = []; st.lines = []; st.held.clear(); st.lockWaiters.clear(); st.inTx = 0; st.netInTx = 0;
+  st.audits = []; st.lines = []; st.held.clear(); st.lockWaiters.clear(); st.inTx = 0; st.netInTx = 0; st.ledgerCalls = []; st.failTombstone = false;
 });
 
 describe("DELETE /users/me concurrency + privacy", () => {
@@ -112,5 +118,25 @@ describe("DELETE /users/me concurrency + privacy", () => {
     expect(JSON.stringify(st.audits)).not.toMatch(shape);
     expect(st.lines.length).toBeGreaterThan(0);
     expect(st.lines.join("")).not.toMatch(shape);
+  });
+
+  it("ledger file is appended after commit (outside the transaction), once per deletion", async () => {
+    await del("a");
+    expect(st.ledgerCalls).toEqual([0]);
+  });
+
+  it("a rolled-back deletion leaves no ledger entry", async () => {
+    st.failTombstone = true;
+    const { err } = await del("a");
+    expect(err).toBeDefined();
+    expect(st.ledgerCalls).toEqual([]);
+    expect(st.users.map((u) => u.id)).toContain("a");
+  });
+
+  it("double click: the second request for an already erased user gets 404, not 500", async () => {
+    const first = await del("a");
+    expect(first.err).toBeUndefined();
+    const second = await del("a");
+    expect(second.err).toMatchObject({ statusCode: 404 });
   });
 });

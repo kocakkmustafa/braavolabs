@@ -13,6 +13,7 @@ import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import pinoHttp from "pino-http";
+import { httpLogRedact } from "./lib/http-log-redact";
 import { env } from "./config/env";
 import { createCorsOptions } from "./lib/cors";
 import { logger } from "./lib/logger";
@@ -138,66 +139,7 @@ app.use(pinoHttp({
   // errors and 4xx responses, so an unsanitized log stream would leak
   // both auth material and personal data into Loki/Cloudwatch (a GDPR/
   // KVKK problem on its own, even before the auth-leak risk).
-  redact: {
-    paths: [
-      // Headers — both names + array-indexed access for the proxy paths
-      // pino-http sometimes uses.
-      "req.headers.authorization",
-      "req.headers.cookie",
-      "req.headers['x-api-key']",
-      "req.headers['x-health-probe-key']",
-      "req.headers['stripe-signature']",
-      "req.headers['x-webhook-signature']",
-      "res.headers['set-cookie']",
-      // Direct secret-carrying body fields.
-      "req.body.password",
-      "req.body.passwordHash",
-      "req.body.token",
-      "req.body.refreshToken",
-      "req.body.accessToken",
-      "req.body.apiKey",
-      "req.body.encryptedApiKey",
-      "req.body.receipt",
-      // Wildcard-style globs catch *any* nested field whose key encodes
-      // a secret — pino's redact accepts the `*` glob inside paths. The
-      // earlier hand-rolled allowlist (req.body.user.email, contact.email
-      // …) drifted out of sync every time a new endpoint added a sub-
-      // object; the wildcards stay correct as the surface grows.
-      "req.body.*.password",
-      "req.body.*.passwordHash",
-      "req.body.*.token",
-      "req.body.*.refreshToken",
-      "req.body.*.apiKey",
-      "req.body.*.encryptedApiKey",
-      "req.body.*.receipt",
-      "req.body.*.email",
-      "req.body.*.name",
-      "req.body.*.phone",
-      // BRA-P2-02e: worktree plan requests carry patch CONTENT and a work dir path (ADR-0008 "gozetim yok").
-      "req.body.patches",
-      "req.body.root",
-      "req.body.subPath",
-      // Credentials JSON blobs from integration save / settings save.
-      "req.body.credentials",
-      "req.body.credentials.*",
-      "req.body.config",
-      "req.body.config.*",
-      // PII at the top level.
-      "req.body.email",
-      "req.body.name",
-      "req.body.phone",
-      // Query strings can carry secrets (one-time tokens, OAuth state /
-      // exchange codes, reset tokens). Redact wholesale rather than
-      // allowlist — easier to keep tight as routes grow.
-      "req.query.token",
-      "req.query.code",
-      "req.query.state",
-      "req.query.refreshToken",
-      "req.query.accessToken",
-      "req.query.apiKey",
-    ],
-    censor: "[REDACTED]",
-  },
+  redact: httpLogRedact,
 }));
 
 // Webhook routers MUST be mounted BEFORE the global JSON parser. They sign

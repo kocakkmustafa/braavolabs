@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { Writable } from "node:stream";
 import pino from "pino";
+import http from "node:http";
+import { z } from "zod";
+import { errorForLog } from "../error-log";
 import { logOptions, maskEmails } from "../logger";
 
 const EMAIL_SHAPE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/;
@@ -47,5 +50,55 @@ describe("logger redaction (YENI-20)", () => {
   it("maskEmails leaves non-email text alone", () => {
     expect(maskEmails("no at sign, user@host")).toBe("no at sign, user@host");
     expect(maskEmails("a@b.co")).toBe("[email]");
+  });
+
+  it("leaves class instances alone: a real ServerResponse keeps statusCode via pino's res serializer", () => {
+    const lines: string[] = [];
+    const stream = new Writable({ write(chunk, _e, cb) { lines.push(chunk.toString()); cb(); } });
+    const log = pino({ ...logOptions, level: "debug", serializers: { ...logOptions.serializers, res: pino.stdSerializers.res } }, stream);
+    const res = new http.ServerResponse(new http.IncomingMessage(null as never));
+    res.statusCode = 418;
+    Object.defineProperty(res, "headersSent", { value: true }); // pino's res serializer reports statusCode once headers are sent
+    log.info({ res }, "done");
+    expect(JSON.parse(lines[0]).res.statusCode).toBe(418);
+  });
+
+  it("keeps a Date as an ISO string", () => {
+    const { log, lines } = capture();
+    const d = new Date("2026-01-02T03:04:05.000Z");
+    log.info({ expiresAt: d, nested: { at: d } }, "d");
+    const o = JSON.parse(lines[0]);
+    expect(o.expiresAt).toBe("2026-01-02T03:04:05.000Z");
+    expect(o.nested.at).toBe("2026-01-02T03:04:05.000Z");
+  });
+
+  it("does not stall on a 200 KB string without an at-sign (and leaves oversized strings unscanned)", () => {
+    const big = "a".repeat(200 * 1024);
+    const t0 = performance.now();
+    expect(maskEmails(big)).toBe(big);
+    expect(maskEmails("x@example.invalid " + "a".repeat(70 * 1024))).toContain("x@example.invalid"); // above the scan cap
+    expect(performance.now() - t0).toBeLessThan(50);
+  });
+
+  it("keeps the Zod and Prisma reductions and masks an e-mail inside err.message", () => {
+    const { log, lines } = capture();
+    const zerr = z.object({ n: z.number() }).safeParse({ n: "needle-value" }).error!;
+    log.error({ err: zerr }, "zod");
+    const zo = JSON.parse(lines[0]);
+    expect(JSON.stringify(zo)).not.toContain("needle-value");
+    expect(JSON.stringify(zo.err)).toBe(JSON.stringify(errorForLog(zerr)));
+
+    class PrismaClientKnownRequestError extends Error {
+      code = "P2002"; meta = { target: ["email"] }; clientVersion = "t";
+      constructor(m: string) { super(m); this.name = "PrismaClientKnownRequestError"; }
+    }
+    log.error({ err: new PrismaClientKnownRequestError("Unique failed\n  data: { v: 1 }") }, "prisma");
+    const po = JSON.parse(lines[1]);
+    expect(po.err).toMatchObject({ type: "PrismaClientKnownRequestError", code: "P2002", meta: { target: ["email"] } });
+    expect(JSON.stringify(po)).not.toContain("data: { v: 1 }");
+
+    log.error({ err: new Error("cannot reach someone@example.invalid") }, "plain");
+    expect(lines[2]).not.toMatch(EMAIL_SHAPE);
+    expect(JSON.parse(lines[2]).err.message).toBe("cannot reach [email]");
   });
 });

@@ -23,6 +23,8 @@ vi.mock("../../lib/db", () => {
   const tx = {
     $queryRaw: vi.fn(async (strings: TemplateStringsArray, ...vals: any[]) => {
       const q = strings.join("?");
+      if (/FROM tenants[\s\S]*FOR UPDATE/.test(q)) return [{ id: vals[0] }];
+      if (/FROM users WHERE id = \?\s+AND tenant_id = \?\s*$/.test(q)) return [{ id: vals[0] }];
       if (/FROM users[\s\S]*FOR UPDATE/.test(q)) { st.order.push(`lock-user:${vals[0]}`); return [{ id: vals[0] }]; }
       if (/FROM companies[\s\S]*FOR UPDATE/.test(q)) { st.order.push(`lock-company:${vals[0]}`); return [{ id: vals[0] }]; }
       if (/FROM users[\s\S]*FOR SHARE SKIP LOCKED/.test(q)) {
@@ -74,7 +76,10 @@ vi.mock("./apple-revocation", async (orig) => ({
   ...(await orig<typeof import("./apple-revocation")>()),
   revokeAppleAccess: vi.fn().mockResolvedValue("NOT_APPLICABLE"),
 }));
-vi.mock("./erasure-tombstones", () => ({ recordErasureTombstones: (...a: unknown[]) => tombstoneMock(...a) }));
+vi.mock("./erasure-tombstones", () => ({
+  recordErasureTombstones: (...a: unknown[]) => tombstoneMock(...a),
+  appendErasureLedger: vi.fn(async () => undefined),
+}));
 
 const { userRouter } = await import("./user.router");
 

@@ -7,7 +7,7 @@ import { errorForLog } from "./error-log";
  * error to its type/code/field names, so a validation or database failure can
  * never write the rejected value into the log (M-35, BRA-205). See error-log.ts.
  */
-const serializeError = (e: unknown) => errorForLog(e);
+const serializeError = (e: unknown) => scrub(errorForLog(e), 6);
 
 export const logSerializers: pino.LoggerOptions["serializers"] = {
   err: serializeError,
@@ -20,14 +20,30 @@ const MASK = "[email]";
 
 /** Replace e-mail shaped substrings. Applied to messages and string values (YENI-20). */
 export function maskEmails(value: string): string {
+  // Cheap guards first: no "@" means nothing to mask; a huge string is left
+  // untouched rather than scanned, so a large payload can never stall the logger.
+  if (value.length > MAX_SCAN_CHARS || !value.includes("@")) return value;
   return value.replace(EMAIL_RE, MASK);
 }
 
+const MAX_SCAN_CHARS = 64 * 1024;
+
+function isPlain(v: object): boolean {
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Walk plain objects and arrays only. Everything else (Date, Map, Error,
+ * http.ServerResponse and other class instances) is returned as-is so its own
+ * serializer/toJSON still runs; copying it into a plain object would drop its
+ * prototype getters (e.g. `res.statusCode`).
+ */
 function scrub(value: unknown, depth: number): unknown {
   if (typeof value === "string") return maskEmails(value);
   if (depth <= 0 || value === null || typeof value !== "object") return value;
-  if (value instanceof Error) return value;
   if (Array.isArray(value)) return value.map((v) => scrub(v, depth - 1));
+  if (!isPlain(value)) return value;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = scrub(v, depth - 1);
   return out;
