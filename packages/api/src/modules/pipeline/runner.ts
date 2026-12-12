@@ -401,7 +401,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
     }
 
     // Check governance rules before each order group
-    const governance = await checkGovernance(runId, totalCost);
+    const governance = await checkGovernance(runId, tenantId, totalCost);
     if (!governance.allowed) {
       governanceStopCounter.add(1, { reason: governance.reason ?? "unknown" });
       logger.warn({ runId, reason: governance.reason }, "Governance stop triggered");
@@ -672,7 +672,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // strictly (only an overshoot stops it; reaching the limit while finishing is a success), like the
   // hierarchical runner. Inert for a run with no jobBudget.
   if (!failed) {
-    const finalBudget = await checkGovernance(runId, totalCost, { finalJobBudget: true });
+    const finalBudget = await checkGovernance(runId, tenantId, totalCost, { finalJobBudget: true });
     if (!finalBudget.allowed) {
       failed = true;
       failureReason = finalBudget.reason ?? "Job budget exceeded";

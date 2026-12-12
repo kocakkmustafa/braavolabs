@@ -20,7 +20,7 @@ vi.mock("../../lib/db", () => ({
   prisma: {
     tenantConnector: { findFirst, update: spendUpdate, updateMany: async () => ({ count: 1 }) },
     toolCall: { count: toolCallCount, create: vi.fn().mockResolvedValue({}), findMany: vi.fn().mockResolvedValue([]) },
-    run: { findUnique: runFindUnique },
+    run: { findFirst: runFindUnique },
     activityLog: { create: activityCreate, findFirst: vi.fn().mockResolvedValue(null) },
   },
 }));
@@ -119,24 +119,24 @@ describe("governance run-level stops", () => {
 
   it("cost above 20% of the run budget → stopped, and the stop is audited", async () => {
     runFindUnique.mockResolvedValue(runRow());
-    const res = await runGovernanceChecks("run-1", 2.5);
+    const res = await runGovernanceChecks("run-1", "tenant-1", 2.5);
     expect(res).toMatchObject({ allowed: false, stopType: "cost_anomaly_stop" });
     expect(activityCreate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ tenantId: "tenant-1", action: "governance.cost_anomaly_stop" }) }));
   });
 
   it("cost at/below the threshold passes (control)", async () => {
     runFindUnique.mockResolvedValue(runRow());
-    expect((await runGovernanceChecks("run-1", 2)).allowed).toBe(true);
+    expect((await runGovernanceChecks("run-1", "tenant-1", 2)).allowed).toBe(true);
   });
 
   it("a run that cannot be loaded fails closed (hard_stop), never 'allowed'", async () => {
     runFindUnique.mockResolvedValue(null);
-    expect(await runGovernanceChecks("ghost", 0)).toMatchObject({ allowed: false, stopType: "hard_stop" });
+    expect(await runGovernanceChecks("ghost", "tenant-1", 0)).toMatchObject({ allowed: false, stopType: "hard_stop" });
   });
 
   it("an exhausted job budget stops the run before any org-wide check runs", async () => {
     runFindUnique.mockResolvedValue(runRow({ jobBudget: { maxUsd: 1 } }));
-    const res = await runGovernanceChecks("run-1", 1);
+    const res = await runGovernanceChecks("run-1", "tenant-1", 1);
     expect(res).toMatchObject({ allowed: false, stopType: "hard_stop", details: { jobBudget: "exhausted" } });
   });
 });

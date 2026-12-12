@@ -14,7 +14,7 @@ const runFindUnique = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
-    run: { findUnique: (...a: unknown[]) => runFindUnique(...a) },
+    run: { findFirst: (...a: unknown[]) => runFindUnique(...a) },
     activityLog: { create: vi.fn().mockResolvedValue({}), findFirst: vi.fn().mockResolvedValue(null) },
     toolCall: { findMany: vi.fn().mockResolvedValue([]) },
   },
@@ -67,8 +67,8 @@ const serve = (r: ReturnType<typeof row>) =>
   });
 
 const entryPoints = [
-  ["runGovernanceChecks", () => runGovernanceChecks("run-1", 0)],
-  ["runJobBudgetCheck", () => runJobBudgetCheck("run-1", 0)],
+  ["runGovernanceChecks", () => runGovernanceChecks("run-1", "tenant-1", 0)],
+  ["runJobBudgetCheck", () => runJobBudgetCheck("run-1", "tenant-1", 0)],
 ] as const;
 
 describe("query shape", () => {
@@ -89,14 +89,14 @@ describe("hierarchical run: the manager dispatch row is not a step of work", () 
     runFindUnique.mockResolvedValue(
       row([managerRow("FAILED"), delegate(1, "FAILED"), delegate(2, "FAILED"), delegate(3, "FAILED"), delegate(4, "FAILED")], HIER),
     );
-    expect(await runGovernanceChecks("run-1", 0)).toEqual({ allowed: true });
+    expect(await runGovernanceChecks("run-1", "tenant-1", 0)).toEqual({ allowed: true });
   });
 
   it("loop stop still fires on five real consecutive FAILED delegations", async () => {
     runFindUnique.mockResolvedValue(
       row([managerRow("COMPLETED"), ...[1, 2, 3, 4, 5].map((i) => delegate(i, "FAILED"))], HIER),
     );
-    expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
+    expect(await runGovernanceChecks("run-1", "tenant-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
   });
 
   it("retry: several manager rows (one per attempt, all stepIndex 0) are all dropped", async () => {
@@ -107,7 +107,7 @@ describe("hierarchical run: the manager dispatch row is not a step of work", () 
         HIER,
       ),
     );
-    expect(await runGovernanceChecks("run-1", 0)).toEqual({ allowed: true });
+    expect(await runGovernanceChecks("run-1", "tenant-1", 0)).toEqual({ allowed: true });
   });
 
   it.each(entryPoints)("%s: step limit does not count the manager row", async (_n, call) => {
@@ -141,13 +141,13 @@ describe("hierarchical run: the manager dispatch row is not a step of work", () 
     runFindUnique.mockResolvedValue(
       row([managerRow("FAILED", { agentId: "someone-else" }), ...[1, 2, 3, 4].map((i) => delegate(i, "FAILED"))], HIER),
     );
-    expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
+    expect(await runGovernanceChecks("run-1", "tenant-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
 
     // Same name and agent, but stepIndex 5 (not the dispatch slot).
     runFindUnique.mockResolvedValue(
       row([managerRow("FAILED", { stepIndex: 5 }), ...[1, 2, 3, 4].map((i) => delegate(i, "FAILED"))], HIER),
     );
-    expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
+    expect(await runGovernanceChecks("run-1", "tenant-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
   });
 
   it("a HIERARCHICAL pipeline without a manager agent never matches (no null === null hole)", async () => {
@@ -157,7 +157,7 @@ describe("hierarchical run: the manager dispatch row is not a step of work", () 
         { pipelineType: "HIERARCHICAL", managerAgentId: null },
       ),
     );
-    expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
+    expect(await runGovernanceChecks("run-1", "tenant-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
   });
 });
 
@@ -169,14 +169,14 @@ describe("sequential run: a step NAMED manager:dispatch is an ordinary step (BRA
     serve(
       row([named(0, "FAILED"), seq(1, "FAILED"), seq(2, "FAILED"), seq(3, "FAILED"), seq(4, "FAILED")], SEQ),
     );
-    expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
+    expect(await runGovernanceChecks("run-1", "tenant-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
   });
 
   it("loop stop counts it in the middle of the chain too", async () => {
     serve(
       row([seq(0, "FAILED"), seq(1, "FAILED"), named(2, "FAILED"), seq(3, "FAILED"), seq(4, "FAILED")], SEQ),
     );
-    expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
+    expect(await runGovernanceChecks("run-1", "tenant-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
   });
 
   it("a stepIndex-0 sequential step named manager:dispatch with the pipeline's managerAgentId set is still counted", async () => {
@@ -187,7 +187,7 @@ describe("sequential run: a step NAMED manager:dispatch is an ordinary step (BRA
         { pipelineType: "SEQUENTIAL", managerAgentId: "mgr-1" },
       ),
     );
-    expect(await runGovernanceChecks("run-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
+    expect(await runGovernanceChecks("run-1", "tenant-1", 0)).toMatchObject({ allowed: false, stopType: "loop_stop" });
   });
 
   it.each(entryPoints)("%s: step limit counts it", async (_n, call) => {

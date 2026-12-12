@@ -1148,6 +1148,7 @@ async function logToolCalls(
  */
 export async function checkGovernance(
   runId: string,
+  tenantId: string,
   currentCost: number,
   opts: { finalJobBudget?: boolean } = {},
 ): Promise<{ allowed: boolean; reason?: string }> {
@@ -1155,11 +1156,11 @@ export async function checkGovernance(
   // end-of-run job-budget check (only an OVERSHOOT of the budget stops), same as the hierarchical runner's.
   if (opts.finalJobBudget) {
     const { runJobBudgetCheck } = await import("../governance/engine");
-    const verdict = await runJobBudgetCheck(runId, currentCost, undefined, { finalCheck: true });
+    const verdict = await runJobBudgetCheck(runId, tenantId, currentCost, undefined, { finalCheck: true });
     return { allowed: verdict.allowed, reason: verdict.reason };
   }
   const { runGovernanceChecks } = await import("../governance/engine");
-  const result = await runGovernanceChecks(runId, currentCost);
+  const result = await runGovernanceChecks(runId, tenantId, currentCost);
   return {
     allowed: result.allowed,
     reason: result.reason,
