@@ -389,9 +389,13 @@ export async function consumeCallback(params: {
     }
   }
 
+  if (typeof decoded.sub !== "string" || !decoded.sub) {
+    throw new AppError(401, "OIDC token has no subject");
+  }
+
   return {
     email,
-    sub: String(decoded.sub ?? ""),
+    sub: decoded.sub,
     name: typeof decoded.name === "string" ? decoded.name : undefined,
     picture: typeof decoded.picture === "string" ? decoded.picture : undefined,
     hostedDomain: typeof decoded.hd === "string" ? decoded.hd : undefined,
