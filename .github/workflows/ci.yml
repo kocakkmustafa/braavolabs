@@ -359,7 +359,13 @@ jobs:
           JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"
           ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"
           NODE_ENV: "test"
-        run: pnpm --filter @ai-company-os/api test:db
+        run: pnpm --filter @ai-company-os/api test:db --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/db-tests-owner.json"
+      # YENI-4: vitest exits 0 when every DB file skips. This prints the DB test count and fails on 0 passed / any failed / an empty file.
+      # app-role.db.test.ts is skipped here by design (no restricted runtime role yet); the step below runs it.
+      - name: DB test count gate (owner run)
+        env:
+          DB_TEST_ALLOW_SKIPPED_FILES: app-role.db.test.ts
+        run: node scripts/require-db-test-count.mjs "$RUNNER_TEMP/db-tests-owner.json"
 
       # BRA-174: the restricted runtime role `aicos_app` on the SAME PostgreSQL 16 image as
       # production (pgvector/pgvector:pg16). Everything above ran as the schema owner, which is
@@ -403,7 +409,9 @@ jobs:
           JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"  # gitleaks:allow
           ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"  # gitleaks:allow
           NODE_ENV: "test"
-        run: pnpm --filter @ai-company-os/api test:db
+        run: pnpm --filter @ai-company-os/api test:db --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/db-tests-app-role.json"
+      - name: DB test count gate (aicos_app run)
+        run: node scripts/require-db-test-count.mjs "$RUNNER_TEMP/db-tests-app-role.json"
       - name: Cross-tenant isolation matrix as the restricted runtime role aicos_app
         env:
           XTENANT_SEED_DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
@@ -558,10 +566,20 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+      # YENI-5: the relay contract fixture (run-status vectors live inside it: constants.runStatuses) must match its pinned digest,
+      # and the relay SURFACES line must be exactly desktop+cli in both platform copies. cli/desktop run the same two checks.
+      - name: Contract vector digest
+        run: |
+          set -euo pipefail
+          (cd packages/braavo-core/vectors && sha256sum -c relay-contract.json.sha256)
+          want='export const SURFACES = ["desktop", "cli"] as const;'
+          for f in packages/api/src/modules/relay/protocol.ts packages/braavo-core/src/relay-protocol.ts; do
+            grep -qxF "$want" "$f" || { echo "::error file=$f::SURFACES line is not exactly: $want"; exit 1; }
+          done
       # These hermetic root suites are not found by pnpm's workspace test task.
       # No install, service, network credential or optional/continue-on-error path.
       - name: Release contract regressions
-        run: node --test scripts/require-green-ci.test.mjs scripts/public-claims.test.mjs scripts/deploy-platform.test.mjs scripts/backup-service.test.mjs scripts/restore-drill.test.mjs scripts/bounded-evidence.test.mjs scripts/install.test.mjs scripts/image-prune.test.mjs scripts/image-retire.test.mjs scripts/app-role-setup.test.mjs scripts/backup-healthcheck.test.mjs scripts/osv-gate.test.mjs
+        run: node --test scripts/require-green-ci.test.mjs scripts/public-claims.test.mjs scripts/deploy-platform.test.mjs scripts/backup-service.test.mjs scripts/restore-drill.test.mjs scripts/bounded-evidence.test.mjs scripts/install.test.mjs scripts/image-prune.test.mjs scripts/image-retire.test.mjs scripts/app-role-setup.test.mjs scripts/backup-healthcheck.test.mjs scripts/require-db-test-count.test.mjs scripts/osv-gate.test.mjs
       # BRA-007: real PostgreSQL (throw-away initdb cluster from the runner's preinstalled server
       # binaries; no service container, no network, no secret). A skip is a failure here.
       # BRA-244: scripts/probe-census-realpg.test.mjs runs the probe's `census` mode (as shipped, with docker/sudo shims) on fixture rows.
