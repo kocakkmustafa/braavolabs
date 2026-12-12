@@ -49,11 +49,13 @@ export interface GovernanceCheckResult {
  */
 export async function runGovernanceChecks(
   runId: string,
+  callerTenantId: string,
   currentCost: number,
   config: GovernanceConfig = DEFAULT_GOVERNANCE_CONFIG,
 ): Promise<GovernanceCheckResult> {
-  const found = await prisma.run.findUnique({
-    where: { id: runId },
+  // BRA-212: the read is bound to the caller's tenant. A run of another tenant is indistinguishable from a missing one.
+  const found = await prisma.run.findFirst({
+    where: { id: runId, pipeline: { company: { tenantId: callerTenantId } } },
     include: {
       // No name filter here (BRA-111b): the manager row is dropped structurally below.
       steps: { orderBy: { stepIndex: "desc" } },
@@ -142,12 +144,14 @@ async function reportGovernanceStop(
  */
 export async function runJobBudgetCheck(
   runId: string,
+  callerTenantId: string,
   currentCost: number,
   config: GovernanceConfig = DEFAULT_GOVERNANCE_CONFIG,
   opts: { finalCheck?: boolean } = {},
 ): Promise<GovernanceCheckResult> {
-  const found = await prisma.run.findUnique({
-    where: { id: runId },
+  // BRA-212: the read is bound to the caller's tenant. A run of another tenant is indistinguishable from a missing one.
+  const found = await prisma.run.findFirst({
+    where: { id: runId, pipeline: { company: { tenantId: callerTenantId } } },
     include: {
       // No name filter here (BRA-111b): the manager row is dropped structurally below.
       steps: { orderBy: { stepIndex: "desc" } },

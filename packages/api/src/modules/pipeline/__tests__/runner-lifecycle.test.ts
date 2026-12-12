@@ -332,14 +332,14 @@ describe("graph runner — flag ON", () => {
 });
 
 describe("final job-budget check after the last order group (BRA-155)", () => {
-  const finalCalls = () => h.checkGovernance.mock.calls.filter((c) => (c[2] as { finalJobBudget?: boolean } | undefined)?.finalJobBudget === true);
+  const finalCalls = () => h.checkGovernance.mock.calls.filter((c) => (c[3] as { finalJobBudget?: boolean } | undefined)?.finalJobBudget === true);
 
   for (const flag of ["false", "true"]) {
     it(`last step overshoots the job budget → run FAILED with the reason, not COMPLETED (flag ${flag})`, async () => {
       process.env.JOB_STATE_DUAL_WRITE = flag;
       setRow({ status: "PENDING", state: "READY", jobBudget: { maxUsd: 0.005 } });
       // the pre-group check passes (nothing was spent yet); the strict end-of-run check sees the overshoot
-      h.checkGovernance.mockImplementation(async (_id: string, _cost: number, opts?: { finalJobBudget?: boolean }) =>
+      h.checkGovernance.mockImplementation(async (_id: string, _tenant: string, _cost: number, opts?: { finalJobBudget?: boolean }) =>
         opts?.finalJobBudget ? { allowed: false, reason: "Job budget exceeded: usd" } : { allowed: true });
       await run();
       expect(h.row.status).toBe("FAILED");
@@ -350,7 +350,8 @@ describe("final job-budget check after the last order group (BRA-155)", () => {
       expect(h.events).not.toContain("RUN_COMPLETED");
       // the final check got the run's TOTAL cost (the one step's 0.01)
       expect(finalCalls()).toHaveLength(1);
-      expect(finalCalls()[0][1]).toBeCloseTo(0.01, 6);
+      expect(finalCalls()[0][1]).toBe("t1"); // BRA-212: the run's own tenant is passed
+      expect(finalCalls()[0][2]).toBeCloseTo(0.01, 6);
     });
 
     it(`within budget (or no budget) → COMPLETED as before; the final check still ran once (flag ${flag})`, async () => {

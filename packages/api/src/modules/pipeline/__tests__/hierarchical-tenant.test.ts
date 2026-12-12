@@ -23,7 +23,8 @@ const prismaMock = vi.hoisted(() => ({
   activityLog: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
   toolCall: { findMany: vi.fn().mockResolvedValue([]) },
 }));
-vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
+// BRA-212: the governance engine reads the run via a tenant-scoped findFirst (include.steps); route it to the findUnique fake these tests already drive.
+vi.mock("../../../lib/db", () => ({ prisma: { ...prismaMock, run: { ...prismaMock.run, findFirst: (a: any) => (a?.include?.steps ? prismaMock.run.findUnique(a) : prismaMock.run.findFirst(a)) } } }));
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 
 vi.mock("../hierarchical", () => ({

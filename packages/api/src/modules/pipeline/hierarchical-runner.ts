@@ -247,7 +247,7 @@ function ensureDelegateToolRegistered(): void {
         // BRA-111: the full governance engine (job budget + the five risk stops), same call
         // and same audit/push as the sequential runner's per-group check.
         const { runGovernanceChecks } = await import("../governance/engine");
-        const verdict = await runGovernanceChecks(ctx.runId, ctx.totalCost.value);
+        const verdict = await runGovernanceChecks(ctx.runId, ctx.tenantId, ctx.totalCost.value);
         if (verdict.allowed) return null;
         ctx.budgetStop.reason ??= verdict.reason ?? "Governance stop";
         return ctx.budgetStop.reason;
@@ -651,7 +651,7 @@ export async function processHierarchicalRun(opts: {
   // end), so re-check the FINAL total strictly: a real overshoot also fails the run.
   if (ctx.budgetStop.reason === null) {
     const { runJobBudgetCheck } = await import("../governance/engine");
-    const finalBudget = await runJobBudgetCheck(runId, ctx.totalCost.value, undefined, { finalCheck: true });
+    const finalBudget = await runJobBudgetCheck(runId, tenantId, ctx.totalCost.value, undefined, { finalCheck: true });
     if (!finalBudget.allowed) ctx.budgetStop.reason = finalBudget.reason ?? "Job budget exceeded";
   }
   if (ctx.budgetStop.reason !== null) {
