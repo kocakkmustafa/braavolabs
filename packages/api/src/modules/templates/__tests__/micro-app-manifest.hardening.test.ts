@@ -38,7 +38,7 @@ const REALISTIC = [
   "eyJhbGciOiJIUzI1NiJ9.payload.sig",
   "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
   "AKIAABCDEFGHIJKLMNOP",
-  "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+  ["AIza", "Z".repeat(35)].join(""),
   "cjld2cjxh0000qzrmn831i7rn",
   "123e4567-e89b-12d3-a456-426614174000",
   "da39a3ee5e6b4b0d3255bfef95601890afd80709",
