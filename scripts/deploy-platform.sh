@@ -83,6 +83,14 @@ readonly REVIEWED_V023_TENANT_REPOS_SHA256='4145fa65e39c02954a9e88d463cbfa8e35a3
 readonly REVIEWED_V023_SKILL_REGISTRY_PATH='packages/db/prisma/migrations/20261118300000_skill_registry/migration.sql'
 readonly REVIEWED_V023_SKILL_REGISTRY_SHA256='f7d435c27d89a1bd41da8b889ca2305e58a01fb1ca8c15bf0ff06cab67f94cf2'
 readonly REVIEWED_V023_MIGRATION_TREE_SHA256='a5f250afa342bf153deeaf965010a8d410b52ee6910a631d7d7ba3a591dadf21'
+# Tenants delete policy (BRA-359). RLS statements (ENABLE ROW LEVEL SECURITY, CREATE POLICY) are never
+# admitted by the generic rule below, which stays strict. This one file is admitted only as exactly itself
+# (a single Add, pinned sha256), against the pinned live release v0.2.11 and the exact reviewed 69-file
+# candidate migration tree. Any other delta, release or byte yields exit 68. Any change needs a new review.
+readonly REVIEWED_TENANTS_POLICY_PREVIOUS_RELEASE='2f79a920eff70eef74f43bf5cf3592e4e4234ad8'
+readonly REVIEWED_TENANTS_POLICY_PATH='packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql'
+readonly REVIEWED_TENANTS_POLICY_SHA256='8ead94593df5ce8990a599b808de4b1c806a752eda735ae6955771d96213e114'
+readonly REVIEWED_TENANTS_POLICY_MIGRATION_TREE_SHA256='6a936503517506f4b0cc14330874cb33aaf163a3d81138a9645e3eb6a30c3d94'
 
 die() { local code="$1"; shift; printf 'deploy-platform: %s\n' "$*" >&2; exit "$code"; }
 require_value() { test -n "${!1:-}" || die "$EXIT_INPUT" "missing required input: $1"; }
@@ -547,6 +555,37 @@ reviewed_job_ux_delta() {
   test "$tree_hash" = "$REVIEWED_JOBUX_MIGRATION_TREE_SHA256"
 }
 
+reviewed_tenants_policy_delta() {
+  local staged="$1" delta_manifest="$2" path tree_hash
+  local discovery="$staged/migration-delta.name-status" meta="$staged/migration-delta.meta"
+  local reviewed_previous="${delta_previous_release:-${PREVIOUS_RELEASE_COMMIT:-}}"
+  local reviewed_candidate="${release_commit:-${RELEASE_COMMIT:-}}"
+  local reviewed_api="${api_ref:-${API_IMAGE_REF:-}}" reviewed_ui="${ui_ref:-${UI_IMAGE_REF:-}}"
+  test "$reviewed_previous" = "$REVIEWED_TENANTS_POLICY_PREVIOUS_RELEASE" || return 1
+  [[ "$reviewed_candidate" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ "$reviewed_api" =~ ^ghcr[.]io/kocakkmustafa/braavolabs/api@sha256:[0-9a-f]{64}$ ]] || return 1
+  [[ "$reviewed_ui" =~ ^ghcr[.]io/kocakkmustafa/braavolabs/ui@sha256:[0-9a-f]{64}$ ]] || return 1
+  for path in "$delta_manifest" "$discovery" "$meta" "$staged/$REVIEWED_TENANTS_POLICY_PATH"; do
+    test -f "$path" && test ! -L "$path" || return 1
+  done
+  for path in packages packages/db packages/db/prisma packages/db/prisma/migrations; do
+    test -d "$staged/$path" && test ! -L "$staged/$path" || return 1
+  done
+  test -z "$(find "$staged/packages/db/prisma/migrations" -type l -print -quit)" || return 1
+  # Exactly the one reviewed file, byte for byte, as an Add.
+  cmp -s "$delta_manifest" <(printf '%s  %s\n' "$REVIEWED_TENANTS_POLICY_SHA256" "$REVIEWED_TENANTS_POLICY_PATH") || return 1
+  cmp -s "$discovery" <(printf 'A\t%s\n' "$REVIEWED_TENANTS_POLICY_PATH") || return 1
+  test "$(sha256sum "$staged/$REVIEWED_TENANTS_POLICY_PATH" | awk '{print $1}')" = "$REVIEWED_TENANTS_POLICY_SHA256" || return 1
+  cmp -s "$meta" <(printf 'previousRelease=%s\ncandidateRelease=%s\napi=%s\nui=%s\ndiscoverySha256=%s\ndeltaSha256=%s\n' \
+    "$reviewed_previous" "$reviewed_candidate" "$reviewed_api" "$reviewed_ui" \
+    "$(sha256sum "$discovery" | awk '{print $1}')" \
+    "$(sha256sum "$delta_manifest" | awk '{print $1}')") || return 1
+  tree_hash="$(cd "$staged" &&
+    find packages/db/prisma/migrations -type f -name migration.sql -print0 |
+      LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')" || return 1
+  test "$tree_hash" = "$REVIEWED_TENANTS_POLICY_MIGRATION_TREE_SHA256"
+}
+
 reviewed_connector_delta() {
   local staged="$1" delta_manifest="$2" path tree_hash
   local discovery="$staged/migration-delta.name-status" meta="$staged/migration-delta.meta"
@@ -681,6 +720,13 @@ migration_is_eligible() {
        -e "$REVIEWED_V023_SANDBOX_ESCAPE_PATH" -e "$REVIEWED_V023_TENANT_REPOS_PATH" \
        -e "$REVIEWED_V023_SKILL_REGISTRY_PATH" "$staged/migration-delta.name-status"; then
     reviewed_v023_delta "$staged" "$delta_manifest"
+    return "$?"
+  fi
+  # The tenants delete-policy migration is admitted only as exactly itself; if its path
+  # shows up, nothing else (reviewed or generic) may apply.
+  if grep -Fq -e "$REVIEWED_TENANTS_POLICY_PATH" "$delta_manifest" ||
+     grep -Fq -e "$REVIEWED_TENANTS_POLICY_PATH" "$staged/migration-delta.name-status"; then
+    reviewed_tenants_policy_delta "$staged" "$delta_manifest"
     return "$?"
   fi
   # The connector scope/audience migration is admitted only as exactly itself; if

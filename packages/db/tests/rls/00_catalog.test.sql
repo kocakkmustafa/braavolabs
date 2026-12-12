@@ -4,12 +4,12 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(8);
+SELECT plan(9);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
 -- Tables deliberately WITHOUT a tenant policy: global catalogs, system-only
--- ledgers, the tenants table itself, referrals (looked up across tenants by
+-- ledgers, referrals (looked up across tenants by
 -- design) and email_suppressions (policy still to come).
 SELECT is(
   (SELECT array_agg(c.relname::text ORDER BY c.relname) FROM pg_class c
@@ -18,7 +18,7 @@ SELECT is(
   ARRAY['bench_runs', 'bench_suites', 'company_templates', 'connectors', 'email_suppressions',
         'erasure_tombstones', 'iap_webhook_deliveries', 'push_token_fences', 'referrals',
         'skill_packages', 'skill_publishers', 'skill_reports', 'skill_revocations',
-        'skill_versions', 'stripe_webhook_events', 'tenants'],
+        'skill_versions', 'stripe_webhook_events'],
   'the set of tables without RLS is exactly the documented list');
 
 -- Anything that carries a tenant or company reference is under RLS, except the
@@ -32,29 +32,39 @@ SELECT is(
   ARRAY['email_suppressions'],
   'only email_suppressions has a tenant_id column without RLS');
 
--- Exactly one policy per RLS table: tenant_rls, all commands, all roles.
+-- Exactly one policy per RLS table: tenant_rls, all commands, all roles. `tenants` is the one documented
+-- exception (BRA-359): it has its own per-command policies, pinned by the last test below.
 SELECT is((SELECT count(*)::int FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
-             AND c.relkind = 'r' AND c.relrowsecurity
+             AND c.relkind = 'r' AND c.relrowsecurity AND c.relname <> 'tenants'
              AND (SELECT count(*) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname) <> 1),
           0, 'every RLS table has exactly one policy');
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public'
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename <> 'tenants'
              AND (policyname <> 'tenant_rls' OR cmd <> 'ALL' OR roles <> ARRAY['public']::name[])),
           0, 'every policy is tenant_rls FOR ALL TO PUBLIC');
 
 -- Every policy compares against current_tenant_id().
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public'
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename <> 'tenants'
              AND (qual IS NULL OR qual NOT LIKE '%current_tenant_id()%')),
           0, 'every policy has a USING expression keyed on current_tenant_id()');
 
 -- An explicit WITH CHECK exists only where it was written on purpose, and it is
 -- keyed on the tenant as well (elsewhere WITH CHECK defaults to USING).
 SELECT is((SELECT array_agg(tablename::text ORDER BY tablename) FROM pg_policies
-            WHERE schemaname = 'public' AND with_check IS NOT NULL),
+            WHERE schemaname = 'public' AND tablename <> 'tenants' AND with_check IS NOT NULL),
           ARRAY['google_purchase_aliases', 'push_sessions'],
           'only the two documented tables carry an explicit WITH CHECK');
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public'
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename <> 'tenants'
              AND with_check IS NOT NULL AND with_check NOT LIKE '%current_tenant_id()%'),
           0, 'an explicit WITH CHECK is keyed on current_tenant_id()');
+
+-- tenants (BRA-359): RLS on (not forced), open SELECT/INSERT/UPDATE, DELETE only for the bound tenant's own row.
+SELECT is((SELECT (SELECT relrowsecurity::text || relforcerowsecurity::text FROM pg_class
+                    WHERE oid = 'public.tenants'::regclass) || ';'
+                  || string_agg(cmd || ':' || coalesce(qual, '-') || ':' || coalesce(with_check, '-'), ',' ORDER BY cmd)
+             FROM pg_policies WHERE schemaname = 'public' AND tablename = 'tenants'),
+          'truefalse;DELETE:((current_tenant_id() IS NOT NULL) AND (id = current_tenant_id())):-,'
+          || 'INSERT:-:true,SELECT:true:-,UPDATE:true:true',
+          'tenants has RLS (not forced) with open SELECT/INSERT/UPDATE and an own-row-only DELETE');
 
 SELECT * FROM finish();
 ROLLBACK;

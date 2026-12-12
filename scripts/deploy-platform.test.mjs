@@ -2749,6 +2749,87 @@ for (const [name, mutate] of [
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
 }));
 
+// Tenants delete policy (BRA-359). RLS statements never pass the generic rule; this one file is admitted only as
+// exactly itself, against the pinned live release v0.2.11, with the exact reviewed candidate migration tree
+// (the migration tree of this checkout, so adding any later migration needs a new review of the pinned digest).
+const TENANTS_POLICY_PATH = "packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql";
+const TENANTS_POLICY_PREVIOUS = "2f79a920eff70eef74f43bf5cf3592e4e4234ad8";
+const TENANTS_POLICY_EXTRA = "packages/db/prisma/migrations/20991231000000_extra/migration.sql";
+function sealTenantsPolicyDelta(input, { previous = TENANTS_POLICY_PREVIOUS, candidate = RELEASE, api = API, ui = UI } = {}) {
+  writeFileSync(join(input, "migration-delta.meta"), [
+    `previousRelease=${previous}`, `candidateRelease=${candidate}`, `api=${api}`, `ui=${ui}`,
+    `discoverySha256=${sha256File(join(input, "migration-delta.name-status"))}`,
+    `deltaSha256=${sha256File(join(input, "migration-delta.sha256"))}`, "",
+  ].join("\n"));
+}
+function writeTenantsPolicyDelta(input, paths = [TENANTS_POLICY_PATH], options = {}) {
+  writeFileSync(join(input, "migration-delta.name-status"), paths.map((path) => `A\t${path}\n`).join(""));
+  writeFileSync(join(input, "migration-delta.sha256"), paths.map((path) => `${sha256File(join(input, path))}  ${path}\n`).join(""));
+  sealTenantsPolicyDelta(input, options);
+}
+function buildTenantsPolicyInput(h) {
+  const input = join(h.root, "tenants-policy-input");
+  mkdirSync(join(input, "packages/db/prisma"), { recursive: true });
+  cpSync(join(ROOT, "packages/db/prisma/migrations"), join(input, "packages/db/prisma/migrations"), { recursive: true });
+  writeTenantsPolicyDelta(input);
+  return input;
+}
+function runTenantsPolicyGuard(h, input, { previous = TENANTS_POLICY_PREVIOUS, ...overrides } = {}) {
+  const source = readFileSync(SCRIPT, "utf8");
+  const entrypoint = source.lastIndexOf('\nif test "${1:-}" = --remote;');
+  assert.ok(entrypoint > 0, "isolate definitions without invoking a deployment entrypoint");
+  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n` +
+    'migration_is_eligible "$TP_INPUT" "$TP_INPUT/migration-delta.sha256" || exit "$EXIT_MIGRATION"'], {
+    cwd: ROOT, encoding: "utf8", timeout: 20_000,
+    env: remoteEnvironment(h, { PREVIOUS_RELEASE_COMMIT: previous, TP_INPUT: input, RELEASE_COMMIT: RELEASE, API_IMAGE_REF: API, UI_IMAGE_REF: UI, ...overrides }),
+  });
+  assertNoExternalNetwork(h);
+  return result;
+}
+
+test("tenants policy SQL is the reviewed bytes the deploy script pins", () => {
+  assert.ok(readFileSync(SCRIPT, "utf8").includes(`${sha256File(join(ROOT, TENANTS_POLICY_PATH))}'`));
+  assert.ok(readFileSync(join(ROOT, TENANTS_POLICY_PATH), "utf8").includes("CREATE POLICY"));
+});
+test("tenants policy: an unpinned RLS migration (CREATE POLICY) is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  const unpinned = "packages/db/prisma/migrations/20991231000000_other_policy/migration.sql";
+  mkdirSync(dirname(join(input, unpinned)));
+  writeFileSync(join(input, unpinned), "ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;\nCREATE POLICY p ON tenants FOR DELETE USING (true);\n");
+  writeTenantsPolicyDelta(input, [unpinned]);
+  const result = runTenantsPolicyGuard(h, input);
+  assert.equal(result.status, 68, result.stderr);
+}));
+test("tenants policy: the pinned migration with the right previous release and tree passes", () => withHarness((h) => {
+  const result = runTenantsPolicyGuard(h, buildTenantsPolicyInput(h));
+  assert.equal(result.status, 0, result.stderr);
+}));
+test("tenants policy: a single changed byte in the SQL is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  writeFileSync(join(input, TENANTS_POLICY_PATH), readFileSync(join(input, TENANTS_POLICY_PATH), "utf8") + "\n");
+  writeTenantsPolicyDelta(input);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+test("tenants policy: a different previous release is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  const other = "3".repeat(40);
+  sealTenantsPolicyDelta(input, { previous: other });
+  assert.equal(runTenantsPolicyGuard(h, input, { previous: other }).status, 68);
+}));
+test("tenants policy: a second migration in the delta is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  mkdirSync(dirname(join(input, TENANTS_POLICY_EXTRA)));
+  writeFileSync(join(input, TENANTS_POLICY_EXTRA), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
+  writeTenantsPolicyDelta(input, [TENANTS_POLICY_PATH, TENANTS_POLICY_EXTRA]);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+test("tenants policy: an extra unmanifested migration in the tree is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  mkdirSync(dirname(join(input, TENANTS_POLICY_EXTRA)));
+  writeFileSync(join(input, TENANTS_POLICY_EXTRA), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+
 // v0.2.3 ten-migration package (live v0.2.1 ca36025 -> candidate 92473e8). Only
 // these exact ten files, against the pinned live release and the exact 65-file tree.
 const V023_CANDIDATE = "92473e8e7769292f57846ed5df62a90ed945cf1f";
