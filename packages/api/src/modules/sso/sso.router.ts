@@ -34,6 +34,7 @@ import {
 } from "./sso.service";
 import { stashOAuthExchange, issueTokenPair } from "../auth/auth.service";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
+import { setSsoStateCookie, consumeSsoStateCookie } from "./sso-state-cookie";
 
 // ─── /sso/oidc — owner-only config CRUD ──────────────────────
 
@@ -139,7 +140,8 @@ ssoAuthRouter.get("/:tenantSlug", systemScope("route:sso-login"), initRateLimit,
       res.status(402).json({ error: "SSO is not available on this workspace's plan" });
       return;
     }
-    const { url } = await buildAuthUrl(tenant.id, { redirectAfter: undefined });
+    const { url, state } = await buildAuthUrl(tenant.id, { redirectAfter: undefined });
+    setSsoStateCookie(res, state);
     res.redirect(url);
   } catch (err) { next(err); }
 });
@@ -166,45 +168,64 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
       throw new AppError(400, "SSO callback missing code or state");
     }
 
+    // Login-CSRF defence: the state must come back in the same browser that
+    // started the flow. Checked (and the cookie cleared) before the
+    // single-use server state is redeemed.
+    if (!consumeSsoStateCookie(req, res, state)) {
+      throw new AppError(400, "SSO state does not match this browser session");
+    }
+
     const profile = await consumeCallback({ code, state });
+    if (!profile.sub) throw new AppError(401, "OIDC token has no subject");
 
     // A subscription may expire during the IdP round trip. Recheck before
     // linking/creating a user or issuing a fresh session for this tenant.
     await requireSsoEnabledPlan(profile.tenantId);
 
     // Find-or-create user. Tenant is already bound by the connection
-    // — we never let an SSO login wander into a different tenant. Two
-    // lookup keys: (tenantId, oidcSubject) is the strongest; email
-    // is a fallback for users who originally signed up with email/
-    // password and are now linking SSO.
+    // (one issuer per tenant, so (tenant, sub) identifies (iss, sub)).
+    // The IdP `sub` is the only stable key: once an account is bound to a
+    // subject it is matched by that subject alone. Email is used solely to
+    // find a not-yet-linked account for the FIRST binding; an account already
+    // bound to a different subject is never taken over via a matching email.
     let user = await prisma.user.findFirst({
       where: { tenantId: profile.tenantId, oidcSubject: profile.sub },
     });
     if (!user) {
-      user = await prisma.user.findFirst({
+      const byEmail = await prisma.user.findFirst({
         where: { tenantId: profile.tenantId, email: profile.email },
       });
-    }
-    if (!user) {
-      // First-time SSO sign-in → provision a MEMBER user in the
-      // connection's tenant. Role bump happens via the regular
-      // settings → team UI; SSO never grants OWNER on its own.
-      user = await prisma.user.create({
-        data: {
-          tenantId: profile.tenantId,
-          email: profile.email,
-          name: profile.name ?? null,
-          avatarUrl: profile.picture ?? null,
-          oidcSubject: profile.sub,
-          role: "MEMBER",
-        },
-      });
-    } else if (!user.oidcSubject) {
-      // Existing user — link the SSO subject.
-      user = await prisma.user.update({
-        where: { id: user.id },
-        data: { oidcSubject: profile.sub, avatarUrl: profile.picture ?? user.avatarUrl },
-      });
+      if (byEmail?.oidcSubject && byEmail.oidcSubject !== profile.sub) {
+        logger.warn(
+          { tenantId: profile.tenantId, userId: byEmail.id },
+          "SSO login rejected: email matches an account bound to a different subject",
+        );
+        throw new AppError(403, "This account is linked to a different SSO identity");
+      }
+      if (byEmail) {
+        // First binding: record the subject atomically (only if still unbound).
+        const linked = await prisma.user.updateMany({
+          where: { id: byEmail.id, oidcSubject: null },
+          data: { oidcSubject: profile.sub, avatarUrl: profile.picture ?? byEmail.avatarUrl },
+        });
+        if (linked.count !== 1) {
+          throw new AppError(403, "This account is linked to a different SSO identity");
+        }
+        user = { ...byEmail, oidcSubject: profile.sub };
+      } else {
+        // First-time SSO sign-in → provision a MEMBER user in the
+        // connection's tenant. SSO never grants OWNER on its own.
+        user = await prisma.user.create({
+          data: {
+            tenantId: profile.tenantId,
+            email: profile.email,
+            name: profile.name ?? null,
+            avatarUrl: profile.picture ?? null,
+            oidcSubject: profile.sub,
+            role: "MEMBER",
+          },
+        });
+      }
     }
 
     await prisma.activityLog.create({
