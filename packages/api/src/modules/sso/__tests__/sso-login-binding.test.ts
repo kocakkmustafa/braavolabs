@@ -58,6 +58,18 @@ describe("SSO state is bound to the initiating browser", () => {
       const { error } = await call("/:tenantSlug/callback", cookie);
       expect(error).toMatchObject({ statusCode: 400 }); expect(sso.consume).not.toHaveBeenCalled(); expect(sso.tokens).not.toHaveBeenCalled();
     });
+  it("rejects a callback when the state cookie appears twice (planted duplicate)", async () => {
+    const { error } = await call("/:tenantSlug/callback", "bv_sso_state=evil; bv_sso_state=state-A");
+    expect(error).toMatchObject({ statusCode: 400 }); expect(sso.consume).not.toHaveBeenCalled();
+  });
+  it("redirects an IdP error to the login page without touching state, users or tokens", async () => {
+    const res = { statusCode: 200, redirect: vi.fn(), cookie: vi.fn(), clearCookie: vi.fn() };
+    let error: unknown;
+    await handler("/:tenantSlug/callback")({ headers: {}, params: { tenantSlug: "acme" }, query: { error: "access_denied" } }, res, (e: unknown) => { error = e; });
+    expect(error).toBeUndefined();
+    expect(res.redirect).toHaveBeenCalledWith(expect.stringContaining("sso_error=access_denied"));
+    expect(sso.consume).not.toHaveBeenCalled(); expect(db.findUser).not.toHaveBeenCalled(); expect(sso.tokens).not.toHaveBeenCalled();
+  });
   it("accepts the matching cookie and clears it (single use)", async () => {
     db.findUser.mockResolvedValueOnce(bound);
     const { res, error } = await call("/:tenantSlug/callback", "a=b; bv_sso_state=state-A");
@@ -70,6 +82,20 @@ describe("SSO state is bound to the initiating browser", () => {
 
 describe("SSO account mapping is by IdP subject", () => {
   const ok = "bv_sso_state=state-A";
+  it("scopes both lookups and the first-binding write to the connection's tenant", async () => {
+    sso.consume.mockResolvedValue({ tenantId: "t1", sub: "sub-new", email: "victim@example.invalid" });
+    db.findUser.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...bound, oidcSubject: null });
+    await call("/:tenantSlug/callback", ok);
+    expect(db.findUser).toHaveBeenNthCalledWith(1, { where: { tenantId: "t1", oidcSubject: "sub-new" } });
+    expect(db.findUser).toHaveBeenNthCalledWith(2, { where: { tenantId: "t1", email: "victim@example.invalid" } });
+    expect(db.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "u1", tenantId: "t1", oidcSubject: null } }));
+  });
+  it("rejects an empty sub with 401 and performs no lookup or binding", async () => {
+    sso.consume.mockResolvedValue({ tenantId: "t1", sub: "", email: "victim@example.invalid" });
+    const { error } = await call("/:tenantSlug/callback", ok);
+    expect(error).toMatchObject({ statusCode: 401 });
+    expect(db.findUser).not.toHaveBeenCalled(); expect(db.updateMany).not.toHaveBeenCalled(); expect(db.createUser).not.toHaveBeenCalled(); expect(sso.tokens).not.toHaveBeenCalled();
+  });
   it("rejects a different sub whose email matches an already-bound account", async () => {
     sso.consume.mockResolvedValue({ tenantId: "t1", sub: "sub-attacker", email: "victim@example.invalid" });
     db.findUser.mockResolvedValueOnce(null).mockResolvedValueOnce(bound);
@@ -83,7 +109,7 @@ describe("SSO account mapping is by IdP subject", () => {
     db.findUser.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...bound, oidcSubject: null });
     const { error } = await call("/:tenantSlug/callback", ok);
     expect(error).toBeUndefined();
-    expect(db.updateMany).toHaveBeenCalledWith({ where: { id: "u1", oidcSubject: null }, data: expect.objectContaining({ oidcSubject: "sub-new" }) });
+    expect(db.updateMany).toHaveBeenCalledWith({ where: { id: "u1", tenantId: "t1", oidcSubject: null }, data: expect.objectContaining({ oidcSubject: "sub-new" }) });
     expect(sso.tokens).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1" }));
   });
   it("rejects when the first-binding write loses a race", async () => {

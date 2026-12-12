@@ -205,7 +205,7 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
       if (byEmail) {
         // First binding: record the subject atomically (only if still unbound).
         const linked = await prisma.user.updateMany({
-          where: { id: byEmail.id, oidcSubject: null },
+          where: { id: byEmail.id, tenantId: profile.tenantId, oidcSubject: null },
           data: { oidcSubject: profile.sub, avatarUrl: profile.picture ?? byEmail.avatarUrl },
         });
         if (linked.count !== 1) {

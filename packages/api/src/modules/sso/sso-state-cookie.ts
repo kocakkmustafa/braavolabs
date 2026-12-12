@@ -28,21 +28,29 @@ export function setSsoStateCookie(res: Response, state: string): void {
   });
 }
 
+/**
+ * Returns the cookie value, or null when absent, malformed, or present more
+ * than once under this name (a sibling-subdomain could plant a second copy;
+ * an ambiguous jar is refused rather than guessed).
+ */
 function readCookie(req: Request, name: string): string | null {
   const header = req.headers.cookie;
   if (!header) return null;
+  let found: string | null = null;
+  let count = 0;
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq === -1) continue;
     if (part.slice(0, eq).trim() === name) {
+      count++;
       try {
-        return decodeURIComponent(part.slice(eq + 1).trim());
+        found = decodeURIComponent(part.slice(eq + 1).trim());
       } catch {
-        return null;
+        found = null;
       }
     }
   }
-  return null;
+  return count === 1 ? found : null;
 }
 
 /**
