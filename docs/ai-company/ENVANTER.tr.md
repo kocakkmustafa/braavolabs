@@ -13,7 +13,7 @@ Hazırlanış: 2026-10-31, salt-okunur. Hiçbir repoda checkout/commit/pull/inst
 | cli (`braavolabs-cli`) | `ekip1/license-yula-lab` @ `0fd8f4a` (24 Eki) | `0fd8f4a` | **`0fd8f4a`** (eş) | package.json 0.2.0; npm'de yayınlı son: 0.1.1 (VENTURE.md 25 Eyl) |
 | mobile (`braavolabs-mobile`) | `consolidation/mobile-5384bde6` @ `75ca72c` (27 Eki) | `b62a1bb` (23 Eyl, eski) | **PR #32 head `262654b`** (30 Eki) | 262654b = 75ca72c + 2 commit (`f14c62b` decode-uri-component, `262654b` "Send email" build flag arkasında, B-06). Yerel, origin/main'den 27 commit ileride |
 
-Ayrıca okundu: `ventures/braavolabs/VENTURE.md` (son giriş 2026-10-20), `workspace/HANDOFF-2026-10-27.tr.md` (guncelleme 2026-10-28).
+Ayrıca okundu: depo dışı yönetim belgeleri (venture notu, 2026-10-20; devir notu, 2026-10-28).
 
 Sırlar — yalnız yol (içerik okunmadı): `platform/.env`, `platform/.env.example`, `mobile/.env.example`, `mobile/android/app/debug.keystore`. Handoff'a göre `GITHUB_MOBILE_CLIENT_SECRET` host `.env`'inde.
 

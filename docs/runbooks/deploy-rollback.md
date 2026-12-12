@@ -18,7 +18,7 @@ Status of this document (2026-12-01 revision of the 2026-11-14 original):
   measured or planned then and are marked as such.
 - **Local rehearsal done** (throw-away Postgres, section 9) and the script's
   migration classifier was run in isolation (section 5). Evidence files are in
-  `scratch/2026-11-14-qa-bra-02/` (not committed): `prova.sh`, `rehearse.sh`,
+  a local, uncommitted scratch folder (not committed): `prova.sh`, `rehearse.sh`,
   `seed.sql`, `down-*.sql`, `connector-loss.sql`, `classify.sh`.
 - **Staging rehearsal NOT done.** Steps are in section 10; the founder approves
   running them. Nothing here was run against production or real staging, and the
@@ -309,7 +309,7 @@ tree now holds 66 `migration.sql` files.
 The classifier (`migration_is_eligible`, then at ~478-545, now 612-700) was run in isolation, local
 only, with a harness that sources the script's functions without executing it
 and rebuilds the staged inputs exactly as `stage_release_inputs` does (no server,
-no deploy). Harness: `scratch/2026-11-14-qa-bra-02/classify.sh`.
+no deploy). Harness: `classify.sh` in the local, uncommitted rehearsal folder.
 
 | Case (previous -> candidate) | Delta | Result | Exit |
 |---|---|---|---|
@@ -457,7 +457,7 @@ unix socket, port 55432, scratch dir only). Docker CLI present, not used.
 `psql -f migration.sql` in lexical order (same SQL `migrate deploy` runs, but
 without `_prisma_migrations` bookkeeping or the deploy script). Dataset: 20,000
 `runs`, 5,000 `approvals`, 50 `pipelines`, 1 tenant, 1 company. Evidence:
-`scratch/2026-11-14-qa-bra-02/{prova.sh,rehearse.sh,seed.sql,down-*.sql,connector-loss.sql}`
+`{prova.sh,rehearse.sh,seed.sql,down-*.sql,connector-loss.sql}`
 and the console output of those scripts (not committed).
 
 | Step | Result | Time |

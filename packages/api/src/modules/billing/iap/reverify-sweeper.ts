@@ -8,7 +8,7 @@
  * only changes when the app itself calls /verify. A lapsed subscription whose end event never arrives would
  * keep its plan for ever (the grace path is not clock-gated). This sweeper asks Apple's Server API again for
  * the rows that are about to end, or ended without being closed, and writes the DIFFERENCE into the existing
- * entitlement ledger. Design note: scratch/2026-12-05-braavolabs-veri-7/bra297-yeniden-dogrulama-tasarim.md §0.
+ * entitlement ledger. Design note: local maintainer notes (outside this repository).
  *
  * Candidates (Apple rows only, processed in this order, newest lapse first; BRA-297b adds the last one):
  *   a_lapsed_recent  active/grace, ended ≤ 24 h ago and still open        → hourly per row

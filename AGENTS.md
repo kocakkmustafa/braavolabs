@@ -21,5 +21,5 @@ Bu dosya Codex ve diğer kod ajanları içindir. Kısa tutulur; ayrıntı `CLAUD
 ## Dokunulmaz
 - Prod deploy: `v*` etiketi ya da elle workflow_dispatch — yalnız kurucu onayıyla; etiket itme ve deploy tetikleme yok.
 - Prisma göçleri (`packages/db`) ve RLS politikaları — yalnız açık talimatla.
-- Sır dosyaları (`.env*`, anahtarlar, `~/.secrets`); fiyat/abonelik kimlikleri.
-- Burun Farkı ve Iron Bank.
+- Sır dosyaları (`.env*`, anahtarlar, ev dizinindeki sır klasörleri); fiyat/abonelik kimlikleri.
+- Bu depo dışındaki diğer şirket depoları.

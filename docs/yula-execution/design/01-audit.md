@@ -183,7 +183,7 @@ Kaynak: `git archive origin/main`; satır numaraları bu arşivdendir (ipucu dos
 
 ## 10. Ekran görüntüleri
 
-Görüntüler repo dışında tutulur (ikili dosya; depoya konmaz): `scratch/2026-11-09-bra-ux-01/screens/` (YULAlab-AI kökü), dizin `INDEX.md` (dosya · yüzey · sayfa · görünüm · veri türü · ne gösteriyor · gözlenen sorun). Toplam 40 PNG: web 38, CLI 2.
+Görüntüler repo dışında tutulur (ikili dosya; depoya konmaz): bakım ekibinin yerel notlarında (depo dışı), dizin `INDEX.md` (dosya · yüzey · sayfa · görünüm · veri türü · ne gösteriyor · gözlenen sorun). Toplam 40 PNG: web 38, CLI 2.
 
 - **Web (38 PNG):** Kaynak `wt-bra-ux-01` `packages/ui`, `next dev` :3100, Chrome headless. Herkese açık sayfalar GERÇEK (API'siz): `/`, `/pricing`, `/login`, `/register`, `/features`; her biri masaüstü 1440×900 ve mobil 390×844, koyu ve açık (20 PNG). Girişli sayfalar SAHTE API yanıtlarıyla çizildi (Playwright route-interception; gerçek veri yok; dosya adı `-mock`): `/dashboard`, `/approvals` (dolu, boş, API hatası), `/runs` (dolu, boş), `/companies`, `/settings` (18 PNG).
 - **CLI (2 PNG):** `braavo --help` ve `setup`/`skills`/`ask` (gerçek çıktı, ağsız komutlar, boş yapılandırma). Kaynak `cli` `origin/main` `ed3692e` (v1.1.0), scratch kopyasında derlendi; `FORCE_COLOR=1` ile bile ANSI renk üretmedi, düz metin terminal çerçevesine dökülmüştür.
