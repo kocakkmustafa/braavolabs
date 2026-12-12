@@ -65,8 +65,8 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     return v;
   };
   // BRA-535: wait on the CONDITION (the row reached at least `min`), never on a fixed sleep: how long a write takes depends on the
-  // runner's load. Returns the value read last; the caller still asserts it, so a write that never arrives still fails the test.
-  const waitAtLeast = async (read: () => Promise<number>, min: number, ms = 5000) => {
+  // runner's load (cap 2000 ms, same as `waitFor`, so the default 5 s test timeout is never what fails). Returns the value read last; the caller still asserts it, so a write that never arrives still fails the test.
+  const waitAtLeast = async (read: () => Promise<number>, min: number, ms = 2000) => {
     const t0 = Date.now();
     let v = await read();
     while (v < min - 1e-6 && Date.now() - t0 < ms) { await sleep(20); v = await read(); }

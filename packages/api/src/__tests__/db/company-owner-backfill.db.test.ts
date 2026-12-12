@@ -60,6 +60,8 @@ d("owner backfill SQL (real Postgres)", () => {
   // Same statement, plus one predicate on the outer `companies` row: only this file's own tenants are visible to it.
   const SCOPE_FROM = 'WHERE NOT EXISTS (\n  SELECT 1 FROM "company_members" m WHERE m."company_id" = c."id"';
   const SCOPED_SQL = SQL.replace(SCOPE_FROM, `WHERE c."tenant_id" = ANY($1::text[]) AND NOT EXISTS (\n  SELECT 1 FROM "company_members" m WHERE m."company_id" = c."id"`);
+  // fail closed: if the anchor is gone the statement would run unscoped against every tenant
+  if (SCOPED_SQL === SQL) throw new Error("BRA-535: migration anchor not found; refusing to run the backfill unscoped");
   const run = () => db.$executeRawUnsafe(SCOPED_SQL, tenants);
   const members = (companyId: string) => db.companyMember.findMany({ where: { companyId }, orderBy: { createdAt: "asc" } });
 
