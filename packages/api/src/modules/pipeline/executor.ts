@@ -333,6 +333,12 @@ export interface StepExecutionResult {
    * `costUsd` are the finished row's. The runner either restores it (this job carries the run) or stands down (the finisher does).
    */
   lateCompleted?: boolean;
+  /**
+   * BRA-335 PR-3: how much of `costUsd` is the step row's EARLIER amount (not paid by this call): a taken-over row's carried amount
+   * (`carriedCostUsd`), or the finished amount of the row another worker completed (`lateCompleted`). Absent/0 everywhere else. `costUsd`
+   * itself is unchanged; the runner takes out the part its pass start already counted (`netOfCounted`) so that part is never added twice.
+   */
+  priorPortionUsd?: number;
 }
 
 /**
@@ -477,6 +483,7 @@ export async function executeStep(
         costUsd: claim.costUsd,
         toolCallIds: [],
         lateCompleted: true,
+        priorPortionUsd: claim.costUsd,
         ...(stepDef.writeMemoryKey ? { memoryKey: stepDef.writeMemoryKey } : {}),
       };
     }
@@ -784,6 +791,7 @@ export async function executeStep(
       reasoning: reasoning || "No explicit reasoning provided.",
       output: result.finalContent,
       costUsd: result.totalCostUsd + replayUsd() + carriedCostUsd,
+      priorPortionUsd: carriedCostUsd,
       toolCallIds,
       memoryKey: stepDef.writeMemoryKey,
     };
@@ -828,7 +836,7 @@ export async function executeStep(
         } catch (updateErr) {
           logger.warn({ runId, runStepId: runStep.id, err: updateErr }, "approval-pause superseded write failed (non-fatal)");
         }
-        return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd, toolCallIds: [] };
+        return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd, priorPortionUsd: carriedCostUsd, toolCallIds: [] };
       }
       try {
         await prisma.runStep.update({
@@ -856,6 +864,7 @@ export async function executeStep(
         output: null,
         // this leg only: the runner adds it to the run cost now and seeds the row's total on the next pass
         costUsd: safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd,
+        priorPortionUsd: carriedCostUsd,
         toolCallIds: [],
       };
     }
@@ -925,6 +934,7 @@ export async function executeStep(
         // the step is not re-parked (an open handoff ledger, or the row is no longer this worker's claim) it travels in this returned leg cost.
         // The row of a lost claim is never written here. Counting it twice later is accepted (safe side); losing it is not.
         costUsd: repark ? safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd : replayUsd() + liveUsd + carriedCostUsd,
+        priorPortionUsd: carriedCostUsd,
         toolCallIds: [],
       };
     }
@@ -991,6 +1001,7 @@ export async function executeStep(
       // BRA-335 PR-1: what was paid before the failure is part of the run total in the same pass; a taken-over row's earlier legs are
       // carried too (the runner's seed skipped that RUNNING row)
       costUsd: replayUsd() + liveUsd + carriedCostUsd,
+      priorPortionUsd: carriedCostUsd,
       toolCallIds: [],
     };
   }

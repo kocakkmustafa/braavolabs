@@ -24,6 +24,7 @@ import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./tr
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
+import { readRunCostSeed, startOfPassUsd } from "../pipeline/step-cost";
 import { toJobReceiptDto } from "./receipt";
 import { assignRunOwner, approveRunDelivery } from "./delivery";
 import { buildCodeSummary, buildReceiptSummaries, CODE_SUMMARY_TOOL_NAMES, MAX_SUMMARY_CALLS } from "./code-summary";
@@ -549,7 +550,10 @@ runRouter.post("/:id/retry", async (req, res, next) => {
       throw retryCodes(409, "approval_pending", "Run has an undecided approval; decide it via /approvals/:id/decide");
     }
 
-    const budget = evaluateRetryBudget({ jobBudget: run.jobBudget, retryCount: run.retryCount, costUsd: run.costUsd, steps: run.steps });
+    // BRA-335 PR-3 (R4): the gate measures the figure the runner will start from (rows of the run summed + the recorded total), not the
+    // recorded total alone: a retry accepted here must not fall at the first group with "job budget exhausted" and use up an attempt.
+    const startUsd = startOfPassUsd(run.costUsd, (await readRunCostSeed(run.id, tenantId)).totalUsd);
+    const budget = evaluateRetryBudget({ jobBudget: run.jobBudget, retryCount: run.retryCount, costUsd: startUsd, steps: run.steps });
     if (!budget.allowed) throw retryCodes(409, "retry_budget_exhausted", { reason: budget.reason, stopped: budget.stopped });
 
     const limit = retryLimit(run.jobBudget);

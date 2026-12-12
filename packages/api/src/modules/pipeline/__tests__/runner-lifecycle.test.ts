@@ -73,7 +73,7 @@ vi.mock("../../../lib/db", () => {
   return {
     prisma: {
       run,
-      runStep: { findMany: vi.fn(async () => []) },
+      runStep: { findMany: vi.fn(async () => []), aggregate: vi.fn(async () => ({ _sum: { costUsd: null } })) },
       activityLog: { create: vi.fn(async (a: any) => h.activity.push(a.data.action)) },
     },
   };

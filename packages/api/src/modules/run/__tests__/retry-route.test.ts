@@ -14,6 +14,7 @@ const store = vi.hoisted(() => ({
   tenant: "tenant-1",
   pipelineType: "SEQUENTIAL",
   steps: [] as any[],
+  stepRows: [] as Array<{ id: string; status: string; costUsd: number | null }>,
   beforeWrite: null as null | (() => void),
   beforeAcct: null as null | (() => void),
   writes: [] as Array<{ where: Record<string, any>; data: Record<string, any> }>,
@@ -71,6 +72,11 @@ vi.mock("../../../lib/db", () => {
         }),
       },
       approval: { findFirst: (...a: unknown[]) => approvalFindFirst(...a) },
+      // BRA-335 PR-3 R4: the retry gate reads the same start-of-pass figure as the runner (rows of the run summed + the recorded total)
+      runStep: {
+        findMany: async () => [],
+        aggregate: async () => ({ _sum: { costUsd: store.stepRows.reduce((a, r) => a + Number(r.costUsd ?? 0), 0) } }),
+      },
     },
     tenantTx: async (fn: (tx: unknown) => unknown) => {
       store.undo.length = 0;
@@ -127,6 +133,7 @@ beforeEach(() => {
   store.tenant = "tenant-1";
   store.pipelineType = "SEQUENTIAL";
   store.steps = [];
+  store.stepRows = [];
   store.beforeWrite = null;
   store.beforeAcct = null;
   store.writes.length = 0;
@@ -194,6 +201,25 @@ describe("POST /runs/:id/retry", () => {
     setRun("FAILED", "FAILED", { jobBudget: { maxRetries: "x" } });
     expect((await invoke(retry)).nextErr?.message).toBe("retry_budget_exhausted"); // malformed: fail-closed
     expect(enqueueRunMock).not.toHaveBeenCalled();
+  });
+
+  it("R4: rows hold more than the recorded total (0.1) and together exceed the usd budget (1): rejected up front with retry_budget_exhausted, retry count untouched, no enqueue", async () => {
+    setRun("FAILED", "FAILED", { jobBudget: { maxUsd: 1 }, costUsd: 0.1, retryCount: 0 });
+    store.stepRows = [{ id: "s1", status: "FAILED", costUsd: 0.6 }, { id: "s2", status: "FAILED", costUsd: 0.5 }];
+    const { nextErr } = await invoke(retry);
+    expect(nextErr?.message).toBe("retry_budget_exhausted");
+    expect(store.row.retryCount).toBe(0);
+    expect(store.writes).toHaveLength(0);
+    expect(enqueueRunMock).not.toHaveBeenCalled();
+  });
+
+  it("R4: rows hold more than the recorded total but the sum stays under the budget: accepted as before (one enqueue, retryCount 1)", async () => {
+    setRun("FAILED", "FAILED", { jobBudget: { maxUsd: 1 }, costUsd: 0.1, retryCount: 0 });
+    store.stepRows = [{ id: "s1", status: "FAILED", costUsd: 0.3 }, { id: "s2", status: "FAILED", costUsd: 0.2 }];
+    const { nextErr, res } = await invoke(retry);
+    expect(nextErr).toBeUndefined();
+    expect(res.body).toMatchObject({ retryCount: 1 });
+    expect(enqueueRunMock).toHaveBeenCalledTimes(1);
   });
 
   it("duplicate request after the first won → 409 already_retrying, single enqueue", async () => {
