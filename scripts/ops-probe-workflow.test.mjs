@@ -14,25 +14,42 @@ const workflow = readFileSync(join(ROOT, ".github/workflows/ops-readonly-probe.y
 const envTs = readFileSync(join(ROOT, "packages/api/src/config/env.ts"), "utf8");
 
 // BRA-554: one shared list of forbidden write forms, applied to the whole workflow and to every remote body.
-// Comment lines are ignored; each entry is [name, regex]. `docker compose` is not listed here: it is pinned
-// separately (exactly one pre-deploy backup exec).
+// Comment lines are ignored, then backslash line continuations are joined; each entry is [name, regex].
+// `docker compose` is not listed here: it is pinned separately (exactly one pre-deploy backup exec).
+// Known limits of this text-based check (it reads text, it does not run or parse shell): command substitution,
+// `eval`, and a quoted or escaped command name are not seen. A variable used as a command name is forbidden
+// outright (the two `$var` entries at the end), so the common indirection is covered.
 const DOCKER_WRITE_VERBS = "restart|stop|start|kill|rm|rmi|prune|update|create|run|exec|pause|unpause|rename|cp|commit|load|import|pull|push|tag|build|connect|disconnect|save|attach|wait";
+const DOCKER_SUB_VERBS = `${DOCKER_WRITE_VERBS}|install|enable|disable|upgrade|set|scale|rollback|deploy|init|join|leave|use`;
+// docker global options (`--context x`, `-H unix:///..`, `--log-level error`) may sit before the verb
+const DOCKER = String.raw`\bdocker(?:\s+-{1,2}[\w-]+(?:=\S+)?(?:\s+[^\s-]\S*)?)*\s+`;
 const WRITE_FORMS = [
   // plain `docker exec` is pinned separately (exactly four read-only uses), so it is not in this list; `docker container exec` is.
-  ["docker <verb>", new RegExp(String.raw`\bdocker\s+(?:${DOCKER_WRITE_VERBS.replace("|exec|", "|")})\b`)],
-  ["docker container|image|volume|network|system|builder|buildx|plugin|swarm|node|service|stack <verb>", new RegExp(String.raw`\bdocker\s+(?:container|image|volume|network|system|builder|buildx|plugin|swarm|node|service|stack|secret|config|context|manifest|trust)\s+(?:${DOCKER_WRITE_VERBS}|ls\s+--?\S*\s*--rm)\b`)],
-  ["docker update", /\bdocker\s+(?:container\s+)?update\b/],
-  ["service <name> <verb>", /\bservice\s+[\w@.-]+\s+(?:restart|stop|start|reload|force-reload|try-restart|condrestart)\b/],
-  ["/etc/init.d/<name>", /\/etc\/init\.d\/[\w.-]+/],
+  ["docker <verb>", new RegExp(`${DOCKER}(?:${DOCKER_WRITE_VERBS.replace("|exec|", "|")})\\b`)],
+  ["docker container|image|volume|network|system|builder|buildx|plugin|swarm|node|service|stack <verb>", new RegExp(`${DOCKER}(?:container|image|volume|network|system|builder|buildx|plugin|swarm|node|service|stack|secret|config|context|manifest|trust)\\s+(?:${DOCKER_SUB_VERBS}|ls\\s+--?\\S*\\s*--rm)\\b`)],
+  ["docker update", new RegExp(`${DOCKER}(?:container\\s+)?update\\b`)],
+  ["docker-compose", /\bdocker-compose\b/],
+  ["service <name> <verb>", /\bservice\s+\S+\s+(?:restart|stop|start|reload|force-reload|try-restart|condrestart)\b/],
+  ["/etc/init.d/<name>", /\/etc\/init\.d\/\S+/],
+  ["invoke-rc.d", /\binvoke-rc\.d\b/],
+  ["rc-service", /\brc-service\b/],
   ["systemctl write verb", /\bsystemctl\s+(?:--?\S+\s+)*(?:restart|stop|start|reload|kill|enable|disable|mask|unmask|reboot|poweroff|halt|isolate|daemon-reload)\b/],
+  ["systemd-run", /\bsystemd-run\b/],
+  ["nginx -s", /\bnginx\s+(?:-\S+\s+)*-s\s*(?:reload|stop|quit|reopen)\b/],
+  ["fuser -k", /\bfuser\s+(?:-\S+\s+)*-[a-zA-Z]*k/],
+  ["telinit", /\btelinit\b/],
+  ["init 0|6", /(?<![\w.-])init\s+[06]\b/],
   ["kill", /(?<![\w.-])kill(?![\w.-])/],
   ["pkill", /\bpkill\b/],
   ["killall", /\bkillall\b/],
   ["reboot/shutdown/halt/poweroff", /(?<![\w.-])(?:reboot|shutdown|halt|poweroff)(?![\w.-])/],
+  // a variable used as the command (`$d restart`) or a command name stored in a variable (`d=docker`)
+  ["$var <write verb>", /\$\{?\w+\}?\s+(?:restart|stop|start|kill|rm|rmi|prune|update|down|up)\b/],
+  ["var=<command name>", /(?<=\w)=\s*["']?(?:docker|systemctl|service|kill|pkill|killall)\b/],
 ];
 const stripComments = (text) => text.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
 const writeForms = (text) => {
-  const code = stripComments(text);
+  const code = stripComments(text).replace(/\\\n\s*/g, " ");
   return WRITE_FORMS.filter(([, re]) => re.test(code)).map(([name]) => name);
 };
 const assertNoWriteForms = (text, label) => assert.deepEqual(writeForms(text), [], `${label}: forbidden write form`);
@@ -443,10 +460,35 @@ const NEW_BAD_FORMS = [
   "sudo -n docker container stop x",
   "sudo -n docker container exec x true",
   "docker container create x",
+  'service "$p" restart',
+  "sudo -n /etc/init.d/$p stop",
+  "docker --context x restart y",
+  "docker -H unix:///var/run/docker.sock rm x",
+  "docker --log-level error container stop x",
+  "$d restart x",
+  "${d} stop x",
+  "d=docker",
+  'c="systemctl"',
+  "docker plugin install x",
+  "docker service scale x=3",
+  "docker stack deploy x",
+  "docker swarm init",
+  "docker swarm leave",
+  "docker context use x",
+  "docker-compose up -d",
+  "nginx -s reload",
+  "sudo nginx -s stop",
+  "invoke-rc.d nginx restart",
+  "rc-service nginx restart",
+  "fuser -k 80/tcp",
+  "systemd-run --unit x true",
+  "telinit 6",
+  "init 0",
+  "docker  \\\n  restart x",
 ];
 test("BRA-554 forbidden write forms: every remote body and the whole workflow are clean today, and each new write form injected into each of them is caught", () => {
   const bodies = remoteBodies();
-  assert.ok(bodies.length >= 8, `found ${bodies.length} remote bodies`);
+  assert.deepEqual(bodies.map(([tag]) => tag), ["REMOTE", "REMOTE_ENV", "REMOTE_RLS", "REMOTE_CENSUS", "REMOTE_MEMPEAKS", "REMOTE_REVERIFY", "REMOTE_PREDEPLOY", "REMOTE_BACKUP"]);
   assertNoWriteForms(workflow, "whole workflow");
   for (const [tag, body] of bodies) {
     assertNoWriteForms(body, tag);
@@ -480,11 +522,11 @@ test("probe workflow stays read-only: no write/restart/deploy commands, set +x, 
   assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|pull|prune)|reboot|shutdown|rm -rf|kill /);
   assertNoWriteForms(workflow, "whole workflow");
   // BRA-349: `docker compose` appears exactly once, as the pre-deploy backup command run by predeploy-preflight (exec of pg_dump, output counted, never stored)
-  assert.equal((workflow.match(/docker compose/g) ?? []).length, 1);
+  assert.equal((workflow.match(/docker[\s-]+compose/g) ?? []).length, 1);
   assert.match(workflow, /docker compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null 2>\/dev\/null \| gzip -c 2>\/dev\/null \| wc -c/);
   // docker exec appears exactly four times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t) and its read-only psql,
   // and BRA-244 census (one read-only psql entry point, pgq, used by its six groups).
-  assert.equal((workflow.match(/docker exec/g) ?? []).length, 4);
+  assert.equal((workflow.match(/docker\s+exec/g) ?? []).length, 4);
   assert.match(workflow, /docker exec -i \\\n\s+-e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000[^']*' \\\n\s+"\$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null <<'SQL'/);
   // BRA-547: the only systemctl call is the read-only `is-active --quiet` on a fixed name.
   // Exactly one `systemctl` token in the whole file, and that line is anchored at both ends, so a second command chained on the
