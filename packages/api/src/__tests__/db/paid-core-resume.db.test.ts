@@ -71,6 +71,8 @@ const tool = {
   handler: (...a: unknown[]) => { order.push("handler"); return paidHandler(...a); },
 };
 
+// BRA-550: hook budget (vitest default 10 s) - the dynamic imports of the runner/queue/router modules and the worker drain run for much longer than that on a loaded machine
+const HOOK_MS = 120_000;
 dRedis("A5: the replayed paid call has a budget share, and its amount is in the step cost and the loop budget", () => {
   let db: PrismaClient;
   let seed: Seed;
@@ -107,12 +109,12 @@ dRedis("A5: the replayed paid call has a budget share, and its amount is in the 
     const { approvalRouter } = await import("../../modules/approval/router");
     decide = getHandler(approvalRouter as Router, "post", "/:id/decide");
     runner.initPipelineRunner();
-  });
+  }, HOOK_MS);
   afterAll(async () => {
     await closeWorkers?.().catch(() => undefined);
     await dropTenants(db, [seed.tenantId]);
     await db.$disconnect();
-  });
+  }, HOOK_MS);
   beforeEach(() => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     connectorTools.list = [tool];

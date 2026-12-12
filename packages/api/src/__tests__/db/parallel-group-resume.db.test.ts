@@ -69,6 +69,8 @@ const paidTool = {
 };
 const ok = { finalContent: "done", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 };
 
+// BRA-550: hook budget (vitest default 10 s) - the dynamic imports of the runner/queue/router modules and the worker drain run for much longer than that on a loaded machine
+const HOOK_MS = 120_000;
 dRedis("runner level: a run with an approval-parked step always has exactly one live job (teyit #391 r2)", () => {
   let db: PrismaClient;
   let seed: Seed;
@@ -103,12 +105,12 @@ dRedis("runner level: a run with an approval-parked step always has exactly one 
     // production runs several worker processes/replicas: the original worker and the decision's job are live at the same time
     process.env.RUN_WORKER_CONCURRENCY = "4";
     runner.initPipelineRunner();
-  });
+  }, HOOK_MS);
   afterAll(async () => {
     await closeWorkers?.().catch(() => undefined);
     await dropTenants(db, [seed.tenantId]);
     await db.$disconnect();
-  });
+  }, HOOK_MS);
   beforeEach(() => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     connectorTools.list = [paidTool];
