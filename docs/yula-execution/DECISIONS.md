@@ -6,7 +6,7 @@ Biçim: her karar değişmez numara alır; durum `Proposed → Accepted → Supe
 
 ## ADR-0001 — Job yaşam döngüsü ve geri uyumlu `RunStatus` projeksiyonu
 
-- **Durum:** Proposed (BRA-P0-02, 2026-11-08). Bağımsız denetçi (reviewer alt ajanı) sonucu `docs/yula-execution/STATUS.md`'de.
+- **Durum:** Proposed (BRA-P0-02, 2026-11-08). Bağımsız denetçi (reviewer alt ajanı) sonucu kaldırılan `STATUS.md`dedir (geçmişte duruyor).
 - **Bilet:** `BRA-P0-02` (bkz. `BRA-P0-02.md`). Bağımlı biletler: `BRA-P0-05`, `-08`, `-03`, `-04`.
 
 ### Bağlam (kodda doğrulanmış)
