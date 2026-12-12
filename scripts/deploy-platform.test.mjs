@@ -18,6 +18,7 @@ const AUTHORITATIVE_PREVIOUS_RELEASE = "fd2b3c3ad7795f20a1cf93d3506c72cbf3a5424b
 const REAL_MIGRATION_CANDIDATE = "1a8e966c8739d05a917d90941c19ce18398f714e";
 const API = "ghcr.io/kocakkmustafa/braavolabs/api@sha256:" + "a".repeat(64);
 const UI = "ghcr.io/kocakkmustafa/braavolabs/ui@sha256:" + "b".repeat(64);
+const SIDECAR = "ghcr.io/example/sidecar:1@sha256:" + "e".repeat(64);
 const PREVIOUS_API = "ghcr.io/kocakkmustafa/braavolabs/api@sha256:" + "c".repeat(64);
 const PREVIOUS_UI = "ghcr.io/kocakkmustafa/braavolabs/ui@sha256:" + "d".repeat(64);
 const KEY_A = "AAAAC3NzaC1lZDI1NTE5AAAAIEtleUFTeXN0aGV0aWNLZXlB"; // gitleaks:allow — synthetic public key fixture
@@ -103,6 +104,7 @@ function remoteEnvironment(h, overrides = {}) {
     UI_IMAGE_REF: UI,
     PREVIOUS_API_REF: PREVIOUS_API,
     PREVIOUS_UI_REF: PREVIOUS_UI,
+    FAKE_SIDECAR_IMAGE: SIDECAR,
     HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", NO_PROXY: "*", no_proxy: "*",
     ...overrides,
   };
@@ -313,7 +315,18 @@ exec "$real" "$@"`);
   // Readiness uses the real bounded loop with injectable command primitives;
   // only explicit signal-test pauses sleep in wall-clock time.
   primitive(h, "sleep", `[ "$1" = 30 ] && exec /bin/sleep "$@"; exit 0`);
-  primitive(h, "timeout", `case "$1" in --signal=KILL) shift 2 ;; -k) shift 3 ;; *) exit 98 ;; esac; exec "$@"`);
+  // FAKE_TIMEOUT_MISSING=1: the command is not usable (127). FAKE_TIMEOUT_REAL=1: the duration is enforced (124 on expiry).
+  primitive(h, "timeout", `case "$1" in --signal=KILL) d="$2"; shift 2 ;; -k) d="$3"; shift 3 ;; *) exit 98 ;; esac
+[ "${'${FAKE_TIMEOUT_MISSING:-0}'}" = 1 ] && exit 127
+if [ "${'${FAKE_TIMEOUT_REAL:-0}'}" = 1 ]; then
+  "$@" & pid=$!
+  ( /bin/sleep "$d"; kill -9 $pid ) >/dev/null 2>&1 & watcher=$!
+  wait $pid 2>/dev/null; rc=$?
+  kill $watcher >/dev/null 2>&1
+  [ "$rc" = 137 ] && exit 124
+  exit $rc
+fi
+exec "$@"`);
   primitive(h, "date", `case "$*" in *%Y%m%dT%H%M%SZ*) exec /bin/date "$@" ;; esac; printf '%s\\n' 2026-08-29T00:00:00Z`);
   primitive(h, "df", `
 if [ -n "${'${FAKE_DF_KIB:-}'}" ]; then printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfake 9999999 1 %s 1%% /\\n' "$FAKE_DF_KIB"; exit 0; fi
@@ -435,7 +448,34 @@ case "$*" in
   *'NetworkSettings.Networks'*)
     value=present; [ "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" = network-mismatch ] && value=''
     identity_value "$value" FAKE_COMPOSE_NETWORK; exit 0 ;;
-  *'pull '*) [ "${'${PAUSE_AT:-}'}" = pull ] && sleep 30; [ "${'${FAIL_PRIMITIVE:-}'}" = pull ] && exit 1; exit 0 ;;
+  *'config --images'*)
+    [ "${'${FAKE_COMPOSE_IMAGES_HANG:-0}'}" = 1 ] && exec /bin/sleep 15
+    [ "${'${FAKE_COMPOSE_IMAGES_DELAY:-0}'}" != 0 ] && /bin/sleep "$FAKE_COMPOSE_IMAGES_DELAY"
+    if [ "${'${FAKE_COMPOSE_IMAGES+x}'}" = x ]; then printf '%b' "$FAKE_COMPOSE_IMAGES"; exit "${'${FAKE_COMPOSE_IMAGES_EXIT:-0}'}"; fi
+    # like the real compose: the backup-profile services (and their images) are listed only with --profile backup
+    case " $* " in
+      *' --profile backup '*) printf '%s\\n%s\\n%s\\n' "$API_IMAGE_REF" "$UI_IMAGE_REF" "$FAKE_SIDECAR_IMAGE" ;;
+      *) printf '%s\\n%s\\n' "$API_IMAGE_REF" "$UI_IMAGE_REF" ;;
+    esac
+    exit 0 ;;
+  *'pull '*)
+    [ "${'${PAUSE_AT:-}'}" = pull ] && sleep 30
+    [ "${'${FAIL_PRIMITIVE:-}'}" = pull ] && exit 1
+    if [ "$container" = "$FAKE_SIDECAR_IMAGE" ]; then
+      [ "${'${FAKE_PREPULL_HANG:-0}'}" = 1 ] && exec /bin/sleep 15
+      [ "${'${FAIL_PRIMITIVE:-}'}" = prepull ] && exit 1
+      [ "${'${FAKE_SIDECAR_PULL_LEAVES_ABSENT:-0}'}" = 1 ] || printf '%s\\n' "$container" >> "$FAKE_STATE_ROOT/pulled-sidecar"
+    fi
+    exit 0 ;;
+  *'image inspect'*sidecar*)
+    [ "${'${FAKE_INSPECT_DELAY:-0}'}" != 0 ] && /bin/sleep "$FAKE_INSPECT_DELAY"
+    case "${'${FAKE_INSPECT_HANG:-}'}" in
+      first) [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ] || exec /bin/sleep 15 ;;
+      after) [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ] && exec /bin/sleep 15 ;;
+    esac
+    # present only when already on the host (FAKE_SIDECAR_PRESENT=1) or pulled during this run
+    if [ "${'${FAKE_SIDECAR_PRESENT:-0}'}" = 1 ] || [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ]; then printf '%s\\n' "$container"; exit 0; fi
+    exit 1 ;;
   *'image inspect'*"$API_IMAGE_REF"*) printf '%s\\n' "$API_IMAGE_REF"; exit 0 ;;
   *'image inspect'*"$UI_IMAGE_REF"*) printf '%s\\n' "$UI_IMAGE_REF"; exit 0 ;;
   *'image inspect'*"$PREVIOUS_API_REF"*) [ "${'${PREVIOUS_IMAGES_MISSING:-0}'}" = 1 ] && exit 1; printf '%s\\n' "$PREVIOUS_API_REF"; exit 0 ;;
@@ -720,6 +760,185 @@ test("cutover persists candidate digests and success journal", () => withHarness
   assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), UI);
   assert.equal(readCurrentRecord(h).result, "success");
   assertNoExternalNetwork(h);
+}));
+
+test("a missing side-service image is pulled BEFORE migration and cutover", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.calls.split("\n");
+  const pull = lines.findIndex((line) => line.includes(`docker pull -- ${SIDECAR}`));
+  const migrate = lines.findIndex((line) => line.includes("run --rm --no-deps api"));
+  const cutover = lines.findIndex((line) => line.includes("up -d --no-deps api ui"));
+  assert.ok(pull >= 0, "sidecar image was pulled");
+  assert.ok(migrate > pull && cutover > pull, "pull precedes migration and cutover");
+  assert.equal(readFileSync(join(h.state, "pulled-sidecar"), "utf8").trim(), SIDECAR);
+}));
+
+test("the image list is read with the backup profile and api/ui are not pulled a second time", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /docker compose .*--profile backup config --images/);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull ${API}`)).length, 1);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull ${UI}`)).length, 1);
+}));
+
+test("images already on the host are inspected and not pulled again", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, new RegExp(`docker image inspect -- ${SIDECAR.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull -- ${SIDECAR}`)).length, 0);
+}));
+
+test("a pull that succeeds but leaves the image absent still stops the release (67)", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PULL_LEAVES_ABSENT: "1" });
+  assert.equal(result.status, 67, result.stderr);
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+}));
+
+test("a failed side-image pull stops the release before migration and cutover (67)", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "prepull" });
+  assert.equal(result.status, 67, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
+}));
+
+test("an unreadable or empty compose image list stops the release before migration and cutover (67)", async () => {
+  for (const env of [{ FAKE_COMPOSE_IMAGES: "" }, { FAKE_COMPOSE_IMAGES: "\n \n" }, { FAKE_COMPOSE_IMAGES: "x\n", FAKE_COMPOSE_IMAGES_EXIT: "1" }]) {
+    await withHarness((h) => {
+      const result = runRemote(h, env);
+      assert.equal(result.status, 67, JSON.stringify(env) + result.stderr);
+      assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+      assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+    });
+  }
+});
+
+// BRA-178 r2: time limits, resume path, behaviour of a failed pre-pull, `--` before image names.
+const reEscape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const PREPULL_LIMITS = { FAKE_TIMEOUT_REAL: "1", PREPULL_LIST_TIMEOUT: "60", PREPULL_PULL_TIMEOUT: "1", PREPULL_TOTAL_TIMEOUT: "900" };
+function assertStoppedBeforeAnything(h, result, status = 67) {
+  assert.equal(result.status, status, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}
+test("D1: a hanging pull is cut at its limit, inspected anyway, and stops the release (67)", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, FAKE_PREPULL_HANG: "1" });
+  assert.ok(Date.now() - t0 < 8000, "the hanging pull must not run to its natural end");
+  assertStoppedBeforeAnything(h, result);
+  const lines = result.calls.split("\n");
+  assert.match(result.calls, new RegExp(`timeout -k 10 1 docker pull -- ${reEscape(SIDECAR)}`));
+  const pull = lines.findIndex((line) => line.includes(`docker pull -- ${SIDECAR}`));
+  const after = lines.findIndex((line, i) => i > pull && line.includes(`docker image inspect -- ${SIDECAR}`));
+  assert.ok(pull >= 0 && after > pull, "image inspect still runs after the timed-out pull");
+}));
+test("D1: the whole step is bounded by the total limit even when each pull limit is larger (67)", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_PULL_TIMEOUT: "30", PREPULL_TOTAL_TIMEOUT: "1", FAKE_PREPULL_HANG: "1" });
+  assert.ok(Date.now() - t0 < 8000, "total limit applies");
+  assertStoppedBeforeAnything(h, result);
+}));
+test("D1: a hanging image-list command is cut at its limit (67)", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_LIST_TIMEOUT: "1", FAKE_COMPOSE_IMAGES_HANG: "1" });
+  assert.ok(Date.now() - t0 < 8000, "list limit applies");
+  assertStoppedBeforeAnything(h, result);
+}));
+test("D1: default limits are 60 s for the list and 300 s per pull", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /timeout -k 10 60 docker compose .*config --images/);
+  assert.match(result.calls, new RegExp(`timeout -k 10 300 docker pull -- ${reEscape(SIDECAR)}`));
+}));
+test("D1: a missing or unusable timeout command is a stop (67), never a pass", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_TIMEOUT_MISSING: "1" });
+  assertStoppedBeforeAnything(h, result);
+}));
+// BRA-178 r3: every image inspection is bounded by min(remaining budget, PREPULL_INSPECT_TIMEOUT); the total deadline is checked before every return.
+const inspectCalls = (result, image) => result.calls.split("\n").filter((line) => line === `docker image inspect -- ${image}`).length;
+test("D5: a hanging first inspection is cut at its limit, counted as absent, and the pull is tried", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_INSPECT_TIMEOUT: "1", FAKE_INSPECT_HANG: "first" });
+  assert.ok(Date.now() - t0 < 8000, "a hanging inspection must be cut");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, new RegExp(`timeout -k 10 1 docker image inspect -- ${reEscape(SIDECAR)}`));
+  assert.ok(result.calls.includes(`docker pull -- ${SIDECAR}`), "pull attempted after the cut inspection");
+}));
+test("D5: a hanging inspection after the pull stops the release (67) without cutover or migration", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_INSPECT_TIMEOUT: "1", FAKE_INSPECT_HANG: "after" });
+  assert.ok(Date.now() - t0 < 8000, "a hanging inspection must be cut");
+  assertStoppedBeforeAnything(h, result);
+  assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
+}));
+test("D5: an inspection that outlives the total limit is a stop (67) even though the image is present", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1", FAKE_INSPECT_DELAY: "2", PREPULL_LIST_TIMEOUT: "60", PREPULL_PULL_TIMEOUT: "300", PREPULL_TOTAL_TIMEOUT: "1" });
+  assertStoppedBeforeAnything(h, result);
+}));
+test("D5: with every image present and fast, behaviour and call list are as before", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes("docker pull -- ")).length, 0);
+  assert.equal(inspectCalls(result, API), 1);
+  assert.equal(inspectCalls(result, UI), 1);
+  assert.equal(inspectCalls(result, SIDECAR), 1);
+  assert.match(result.calls, new RegExp(`timeout -k 10 30 docker image inspect -- ${reEscape(SIDECAR)}`));
+}));
+test("D5: no budget left after the image list means no inspection at all (67)", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_COMPOSE_IMAGES_DELAY: "2", PREPULL_LIST_TIMEOUT: "60", PREPULL_PULL_TIMEOUT: "300", PREPULL_TOTAL_TIMEOUT: "1" });
+  assertStoppedBeforeAnything(h, result);
+  assert.equal(inspectCalls(result, API) + inspectCalls(result, UI) + inspectCalls(result, SIDECAR), 0);
+  assert.doesNotMatch(result.calls, /docker pull -- /);
+}));
+// BRA-346 Y4: a limit of 0 must stop the release (67), never run unbounded (GNU `timeout 0` means "no limit").
+// The fake timeout (no FAKE_TIMEOUT_REAL) runs the command with no limit, as `timeout 0` would.
+for (const name of ["PREPULL_LIST_TIMEOUT", "PREPULL_PULL_TIMEOUT", "PREPULL_TOTAL_TIMEOUT", "PREPULL_INSPECT_TIMEOUT"]) {
+  test(`Y4: ${name}=0 stops the release before anything is changed (67), it never runs without a limit`, () => withHarness((h) => {
+    const result = runRemote(h, { [name]: "0" });
+    assertStoppedBeforeAnything(h, result);
+    assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
+    assert.equal(result.calls.split("\n").filter((line) => line.includes("docker pull -- ")).length, 0, "no pull is started");
+  }));
+}
+test("D2: on the resume path the pre-pull is skipped (no image-list read, no side-image call)", () => withHarness((h) => {
+  const result = resumeCandidate(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.calls, /config --images/);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(SIDECAR)).length, 0);
+}));
+test("D2: a failing pre-pull cannot roll back a healthy resumed candidate", () => withHarness((h) => {
+  const result = resumeCandidate(h, { FAIL_PRIMITIVE: "prepull" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), API);
+}));
+test("D2: on the normal path the pre-pull does run", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.match(result.calls, /config --images/);
+  assert.ok(result.calls.includes(`docker pull -- ${SIDECAR}`));
+}));
+test("D3: a failed pre-pull touches nothing: no backup, migration, journal step, rollback or live-container command", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "prepull" });
+  assertStoppedBeforeAnything(h, result);
+  assert.doesNotMatch(result.calls, /pg_dump/);
+  assert.doesNotMatch(result.calls, /run --rm --no-deps api/);
+  assert.deepEqual(readTransitions(h), []);
+  for (const line of result.calls.split("\n")) {
+    assert.doesNotMatch(line, /^docker compose .*\s(up|stop|rm|down|restart|kill|start|create)\s/, line);
+    assert.doesNotMatch(line, /^docker (stop|rm|kill|restart|start|rename|update)\s/, line);
+  }
+  assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
+}));
+test("D4: docker pull and docker image inspect take `--` before every image name", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.calls.split("\n");
+  assert.ok(lines.some((line) => line === `docker image inspect -- ${API}`), "api inspected with --");
+  assert.ok(lines.some((line) => line === `docker image inspect -- ${UI}`), "ui inspected with --");
+  for (const line of lines.filter((l) => l.includes(SIDECAR))) assert.match(line, /^(timeout .* )?docker (pull|image inspect) -- /, line);
 }));
 
 for (const [name, container, env] of [

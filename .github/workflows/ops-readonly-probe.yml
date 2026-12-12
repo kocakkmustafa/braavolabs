@@ -12,6 +12,9 @@ name: Ops Read-Only Server Probe
 #                 (BRA-222/BRA-213: the search/embedding provider keys VOYAGE_API_KEY,
 #                 TAVILY_API_KEY, SERPER_API_KEY, BRAVE_API_KEY use the same set|empty|unset
 #                 shape; the value is never printed.)
+#                 (BRA-547: HEALTH_PROBE_KEY prints set|empty|unset the same way; one more line,
+#                 proxy=yok|nginx|caddy|traefik|birden-fazla|bilinmiyor, reports which reverse
+#                 proxy runs (docker image names / three fixed systemd units); no config is read.)
 #                 (BRA-285: the five Apple store credentials APPLE_ISSUER_ID, APPLE_KEY_ID,
 #                 APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_SHARED_SECRET also print ONLY
 #                 set | empty | unset. Never the value, its length, a digest or a first/last
@@ -37,7 +40,8 @@ name: Ops Read-Only Server Probe
 #                 role superuser / bypassrls, app role exists / can login /
 #                 superuser / bypassrls, public table counts (total, owned by the connection
 #                 role, RLS enabled, RLS forced), NULL tenant counts for runs and
-#                 approvals, and migration checksum match / mismatch counts
+#                 approvals AS BUCKETS ONLY (0 | 1-4 | 5-19 | 20-99 | 100+, BRA-547),
+#                 migrations_vs_expected=esit|eksik|fazla|bilinmiyor, and migration checksum match / mismatch counts
 #                 (computed on the runner against the checked-out repo). No role
 #                 name, table list, migration name or connection string leaves
 #                 the server; the migration list is written to a private temp
@@ -416,6 +420,38 @@ jobs:
           else
             echo "host_env: unreadable"
           fi
+          # BRA-547 proxy begin
+          # Which reverse proxy runs on the host. Fixed read-only commands: the image names of running containers
+          # and the is-active state of three fixed service names. No configuration file is read. Only one of
+          # six fixed words leaves the server; an image name, a unit name or any other text never does.
+          proxy_found=""; proxy_err=0
+          if proxy_images="$(sudo -n docker ps --format '{{.Image}}' 2>/dev/null)"; then
+            for p in nginx caddy traefik; do
+              if printf '%s\n' "$proxy_images" | grep -q -i -F -- "$p"; then
+                case " $proxy_found " in *" $p "*) ;; *) proxy_found="$proxy_found $p" ;; esac
+              fi
+            done
+          else
+            proxy_err=1
+          fi
+          for p in nginx caddy traefik; do
+            systemctl is-active --quiet "$p" 2>/dev/null; proxy_rc=$?
+            if test "$proxy_rc" -eq 0; then
+              case " $proxy_found " in *" $p "*) ;; *) proxy_found="$proxy_found $p" ;; esac
+            elif test "$proxy_rc" -ne 3; then
+              proxy_err=1
+            fi
+          done
+          set -- $proxy_found
+          if test "$proxy_err" -ne 0; then proxy=bilinmiyor
+          elif test "$#" -eq 0; then proxy=yok
+          elif test "$#" -gt 1; then proxy=birden-fazla
+          else proxy="$1"; fi
+          case "$proxy" in
+            nginx|caddy|traefik|yok|bilinmiyor|birden-fazla) printf 'proxy=%s\n' "$proxy" ;;
+            *) printf 'proxy=bilinmiyor\n' ;;
+          esac
+          # BRA-547 proxy end
           names="$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i '(^|[-_])api([-_][0-9]+)?$')"
           count="$(printf '%s\n' "$names" | grep -c . || true)"
           if test "$count" -gt 1; then echo "api container: ambiguous"; exit 0; fi
@@ -425,7 +461,7 @@ jobs:
           sudo -n docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$names" 2>/dev/null | LC_ALL=C awk '
             BEGIN {
               expected = "com.braavolabs.mobile"
-              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_ENABLED IAP_REVERIFY_DRY_RUN IAP_REVERIFY_SHADOW GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET VOYAGE_API_KEY TAVILY_API_KEY SERPER_API_KEY BRAVE_API_KEY APPLE_ISSUER_ID APPLE_KEY_ID APPLE_PRIVATE_KEY APPLE_BUNDLE_ID APPLE_SHARED_SECRET", order, " ")
+              n = split("EXACT_ACTION_APPROVAL STEP_APPROVAL_GATE JOB_STATE_DUAL_WRITE AUTH_COOKIE_MODE TENANT_CONTEXT_FAIL_CLOSED BYPASS_BILLING OFFLINE_MODE TENANT_REPOS_ENABLED AGENT_QUOTA_ENABLED WORKTREE_PLAN_ENABLED IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_ENABLED IAP_REVERIFY_DRY_RUN IAP_REVERIFY_SHADOW GOOGLE_PURCHASE_LINEAGE_ENABLED OUTBOUND_EMAIL_ENABLED OUTREACH_SEQUENCES_ENABLED VOICE_AGENT_ENABLED DEPLOY_MERGE_TOOLS_ENABLED RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL SENTRY_DSN SENDGRID_API_KEY BACKUP_S3_BUCKET VOYAGE_API_KEY TAVILY_API_KEY SERPER_API_KEY BRAVE_API_KEY APPLE_ISSUER_ID APPLE_KEY_ID APPLE_PRIVATE_KEY APPLE_BUNDLE_ID APPLE_SHARED_SECRET HEALTH_PROBE_KEY", order, " ")
               for (i = 1; i <= n; i++) allow[order[i]] = 1
             }
             {
@@ -529,8 +565,8 @@ jobs:
           select 'tables_owned_by_connection_role=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations' and pg_get_userbyid(c.relowner) = current_user;
           select 'tables_rls_enabled=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations' and c.relrowsecurity;
           select 'tables_rls_forced=' || count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relname <> '_prisma_migrations' and c.relforcerowsecurity;
-          select 'runs_null_tenant=' || count(*) from public.runs where tenant_id is null;
-          select 'approvals_null_tenant=' || count(*) from public.approvals where tenant_id is null;
+          select 'runs_null_tenant=' || case when count(*) = 0 then '0' when count(*) < 5 then '1-4' when count(*) < 20 then '5-19' when count(*) < 100 then '20-99' else '100+' end from public.runs where tenant_id is null;
+          select 'approvals_null_tenant=' || case when count(*) = 0 then '0' when count(*) < 5 then '1-4' when count(*) < 20 then '5-19' when count(*) < 100 then '20-99' else '100+' end from public.approvals where tenant_id is null;
           select 'migration_rows_total=' || count(*) from public._prisma_migrations;
           select 'migration_rows_finished=' || count(*) from public._prisma_migrations where finished_at is not null;
           select 'migration_rows_rolled_back=' || count(*) from public._prisma_migrations where rolled_back_at is not null;
@@ -557,6 +593,7 @@ jobs:
                 case "$label" in
                   api_db_user_matches_probe_role|api_db_target_matches_probe_db|migrate_db_target_matches_probe_db) value_re='(true|false|unavailable)' ;;
                   stripe_webhook_events_table_present|stripe_webhook_events_indexes_present|template_rating_counter_consistent) value_re='(yes|no|unavailable)' ;;
+                  runs_null_tenant|approvals_null_tenant) value_re='(0|1-4|5-19|20-99|100\+|unavailable)' ;;
                   *) value_re='(true|false|[0-9]+)' ;;
                 esac
                 line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
@@ -641,6 +678,13 @@ jobs:
               else
                 echo "migration_rows_rolled_back_name=unavailable" >> "$probe_out"
               fi
+              # BRA-547: repo directory count against the finished rows the server reported (the raw counts are
+              # already printed above); only one fixed word is added.
+              mig_fin="$(sed -n 's/^migration_rows_finished=\([0-9][0-9]*\)$/\1/p' "$probe_out" | head -1)"
+              if test -z "$mig_fin" || ! [[ "$repo_total" =~ ^[0-9]+$ ]] || test "$repo_total" -eq 0; then echo "migrations_vs_expected=bilinmiyor" >> "$probe_out"
+              elif test "$mig_fin" -eq "$repo_total"; then echo "migrations_vs_expected=esit" >> "$probe_out"
+              elif test "$mig_fin" -lt "$repo_total"; then echo "migrations_vs_expected=eksik" >> "$probe_out"
+              else echo "migrations_vs_expected=fazla" >> "$probe_out"; fi
             fi
             cat "$probe_out"
           elif [[ "$PROBE_MODE" == census ]]; then

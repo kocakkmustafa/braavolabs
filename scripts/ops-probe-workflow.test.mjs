@@ -48,7 +48,7 @@ const allowlist = () => {
   assert.ok(m, "allowlist present");
   return m[1].split(" ");
 };
-const SECRET_SHAPED = ["APPLE_ISSUER_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY", "APPLE_BUNDLE_ID", "APPLE_SHARED_SECRET", "RUNTIME_DATABASE_URL", "SENTRY_DSN", "SENDGRID_API_KEY", "BACKUP_S3_BUCKET", "VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY"];
+const SECRET_SHAPED = ["APPLE_ISSUER_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY", "APPLE_BUNDLE_ID", "APPLE_SHARED_SECRET", "RUNTIME_DATABASE_URL", "SENTRY_DSN", "SENDGRID_API_KEY", "BACKUP_S3_BUCKET", "VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY", "HEALTH_PROBE_KEY"];
 const PROVIDER_KEYS = ["VOYAGE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "BRAVE_API_KEY"];
 // Flags read straight from process.env (not in env.ts) per source.
 const PROCESS_ENV_FLAGS = ["EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "JOB_STATE_DUAL_WRITE"];
@@ -394,7 +394,7 @@ test("workflow header describes the real behaviour (memory prints container name
 });
 
 test("probe workflow stays read-only: no write/restart/deploy commands, set +x, main only, dispatch only", () => {
-  assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|pull|prune)|systemctl|reboot|shutdown|rm -rf|kill /);
+  assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|pull|prune)|reboot|shutdown|rm -rf|kill /);
   // BRA-349: `docker compose` appears exactly once, as the pre-deploy backup command run by predeploy-preflight (exec of pg_dump, output counted, never stored)
   assert.equal((workflow.match(/docker compose/g) ?? []).length, 1);
   assert.match(workflow, /docker compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null 2>\/dev\/null \| gzip -c 2>\/dev\/null \| wc -c/);
@@ -402,6 +402,12 @@ test("probe workflow stays read-only: no write/restart/deploy commands, set +x, 
   // and BRA-244 census (one read-only psql entry point, pgq, used by its six groups).
   assert.equal((workflow.match(/docker exec/g) ?? []).length, 4);
   assert.match(workflow, /docker exec -i \\\n\s+-e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000[^']*' \\\n\s+"\$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null <<'SQL'/);
+  // BRA-547: the only systemctl call is the read-only `is-active --quiet` on a fixed name.
+  // Exactly one `systemctl` token in the whole file, and that line is anchored at both ends, so a second command chained on the
+  // same line (`; systemctl restart "$p"`, `&& systemctl stop x`) fails this test.
+  assert.equal((workflow.match(/systemctl/g) ?? []).length, 1, "exactly one systemctl call");
+  assert.match(workflow, /^\s*systemctl is-active --quiet "\$p" 2>\/dev\/null; proxy_rc=\$\?$/m);
+  assert.match(workflow, /^\s*for p in nginx caddy traefik; do$/m);
   assert.doesNotMatch(workflow, /printenv/);
   assert.match(workflow, /set \+x/);
   assert.match(workflow, /github\.ref == 'refs\/heads\/main'/);
@@ -462,13 +468,13 @@ test("rls-readout public output is bound to fixed labels; hostile raw lines and 
   const raw = [
     "probe_role_superuser=false", "probe_role_bypassrls=secret_role_name", "app_role_exists=true", "app_role_login=true",
     "tables_total=67", "tables_owned_by_connection_role=67", "tables_rls_enabled=60", "tables_rls_forced=0",
-    "runs_null_tenant=3", "approvals_null_tenant=0", "postgres://u:pw@host/db", "rolname=aicos_app",
+    "runs_null_tenant=1-4", "approvals_null_tenant=0", "postgres://u:pw@host/db", "rolname=aicos_app",
     `MIG|a_one|${sha("A")}`, `MIG|b_two|${"0".repeat(64)}`, `MIG|zzz_gone|${sha("Z")}`,
     `MIG|../../etc/passwd|${sha("P")}`, "MIG|c d|nothex", "garbage line",
   ].join("\n") + "\n";
   const out = runRlsFilter(raw, { a_one: "A", b_two: "B", c_three: "C" });
   const lines = out.split("\n").filter(Boolean);
-  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|unavailable|c_three)$/, `unsafe line: ${l}`);
+  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|1-4|5-19|20-99|100\+|unavailable|c_three|esit|eksik|fazla|bilinmiyor)$/, `unsafe line: ${l}`);
   assert.equal(lines.find((l) => l.startsWith("migration_repo_not_applied_name=")), "migration_repo_not_applied_name=c_three");
   assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_name=")), "migration_rows_skipped_bad_name=2");
   assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_checksum=")), "migration_rows_skipped_bad_checksum=0");
@@ -3187,4 +3193,98 @@ test("BRA-349/355 C2: the runner filter passes only the five words for backup_co
   const lines = runBackupFilter("local_dumps=3\n").split("\n").filter(Boolean);
   assert.equal(lines.at(-1).split("=")[0], "backup_container_health");
   assert.equal(lines.length, BH_LABELS.length);
+});
+
+
+
+// ---- BRA-547 ----
+test("BRA-547: env-inventory allowlist carries HEALTH_PROBE_KEY and prints it only as set|empty|unset", () => {
+  assert.ok(allowlist().includes("HEALTH_PROBE_KEY"));
+  const out = run(["HEALTH_PROBE_KEY=placeholder-health-value", "OFFLINE_MODE=true"].join("\n") + "\n");
+  assertShape(out);
+  assert.match(out, /^HEALTH_PROBE_KEY=set$/m);
+  assert.ok(!out.includes("placeholder-health-value"));
+  assert.match(run("HEALTH_PROBE_KEY=\nOFFLINE_MODE=true\n"), /^HEALTH_PROBE_KEY=empty$/m);
+  assert.match(run("OFFLINE_MODE=true\n"), /^HEALTH_PROBE_KEY=unset$/m);
+});
+
+test("BRA-547: rls-readout null-tenant counts leave the server as a bucket in SQL, never a raw number", () => {
+  const sql = rlsSql();
+  for (const label of ["runs_null_tenant", "approvals_null_tenant"]) {
+    const l = sql.find((x) => x.startsWith(`select '${label}=`));
+    assert.ok(l, label);
+    assert.match(l, /case when count\(\*\) = 0 then '0' when count\(\*\) < 5 then '1-4' when count\(\*\) < 20 then '5-19' when count\(\*\) < 100 then '20-99' else '100\+' end/);
+    assert.doesNotMatch(l, /\|\| count\(\*\) from/);
+  }
+});
+
+test("BRA-547: runner filter accepts only the five buckets for the null-tenant labels; a raw number prints unavailable", () => {
+  for (const label of ["runs_null_tenant", "approvals_null_tenant"]) {
+    for (const ok of ["0", "1-4", "5-19", "20-99", "100+"]) assert.equal(lineOf(runRlsFilter(`${label}=${ok}\n`, {}), label)[0], `${label}=${ok}`);
+    for (const bad of ["7", "3", "100", "1000", "true", "false", "21-30", "1-5", "0 ", "00", "100++", "-1"]) {
+      assert.equal(lineOf(runRlsFilter(`${label}=${bad}\n`, {}), label)[0], `${label}=unavailable`, `${label}=${JSON.stringify(bad)}`);
+    }
+    assert.equal(lineOf(runRlsFilter("", {}), label)[0], `${label}=unavailable`);
+  }
+  // other numeric labels are unchanged
+  assert.match(runRlsFilter("tables_total=67\n", {}), /^tables_total=67$/m);
+});
+
+test("BRA-547: migrations_vs_expected compares the repo directory count with the server finished rows", () => {
+  const mig = { a_one: "A", b_two: "B", c_three: "C" };
+  const rows = (n) => `migration_rows_finished=${n}\nMIG|a_one|${sha("A")}\n`;
+  assert.deepEqual(lineOf(runRlsFilter(rows(3), mig), "migrations_vs_expected"), ["migrations_vs_expected=esit"]);
+  assert.deepEqual(lineOf(runRlsFilter(rows(2), mig), "migrations_vs_expected"), ["migrations_vs_expected=eksik"]);
+  assert.deepEqual(lineOf(runRlsFilter(rows(4), mig), "migrations_vs_expected"), ["migrations_vs_expected=fazla"]);
+  assert.deepEqual(lineOf(runRlsFilter(`MIG|a_one|${sha("A")}\n`, mig), "migrations_vs_expected"), ["migrations_vs_expected=bilinmiyor"]);
+  assert.deepEqual(lineOf(runRlsFilter("migration_rows_finished=abc\n", mig), "migrations_vs_expected"), ["migrations_vs_expected=bilinmiyor"]);
+  assert.deepEqual(lineOf(runRlsFilter("migration_rows_finished=3\n", {}), "migrations_vs_expected"), ["migrations_vs_expected=bilinmiyor"]);
+  // the raw counts stay where they were
+  assert.match(runRlsFilter(rows(3), mig), /^migration_rows_finished=3$/m);
+});
+
+// The proxy probe runs on the server; the test runs the shipped snippet with stubbed sudo/systemctl.
+function runProxy({ images = "", dockerRc = 0, active = [], systemctlRc = null }) {
+  const m = workflow.match(/( {10}# BRA-547 proxy begin[\s\S]*?)\n {10}# BRA-547 proxy end/);
+  assert.ok(m, "proxy snippet present");
+  const dir = mkdtempSync(join(tmpdir(), "proxy-probe-"));
+  try {
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin/sudo"), '#!/bin/bash\nif [ "$STUB_DOCKER_RC" != 0 ]; then exit "$STUB_DOCKER_RC"; fi\nprintf "%s" "$STUB_IMAGES"\n');
+    writeFileSync(join(dir, "bin/systemctl"), '#!/bin/bash\nif [ -n "$STUB_SYSTEMCTL_RC" ]; then exit "$STUB_SYSTEMCTL_RC"; fi\n[ "$1" = is-active ] || exit 99\nfor a in $STUB_ACTIVE; do [ "$a" = "${@: -1}" ] && exit 0; done\nexit 3\n');
+    chmodSync(join(dir, "bin/sudo"), 0o755);
+    chmodSync(join(dir, "bin/systemctl"), 0o755);
+    const r = spawnSync("bash", ["-c", `set +x; set -u\n${m[1]}`], {
+      encoding: "utf8",
+      env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin`, STUB_IMAGES: images, STUB_DOCKER_RC: String(dockerRc), STUB_ACTIVE: active.join(" "), STUB_SYSTEMCTL_RC: systemctlRc === null ? "" : String(systemctlRc) },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("BRA-547: proxy line is one fixed word for every branch", () => {
+  assert.equal(runProxy({ images: "postgres:16\napi:1\n" }), "proxy=yok\n");
+  assert.equal(runProxy({ images: "nginx:1.25\napi:1\n" }), "proxy=nginx\n");
+  assert.equal(runProxy({ images: "docker.io/library/caddy:2\n" }), "proxy=caddy\n");
+  assert.equal(runProxy({ images: "traefik:v3.1\n" }), "proxy=traefik\n");
+  assert.equal(runProxy({ active: ["nginx"] }), "proxy=nginx\n");
+  assert.equal(runProxy({ active: ["caddy"] }), "proxy=caddy\n");
+  assert.equal(runProxy({ active: ["traefik"] }), "proxy=traefik\n");
+  assert.equal(runProxy({ images: "nginx:1\n", active: ["nginx"] }), "proxy=nginx\n");
+  assert.equal(runProxy({ images: "nginx:1\n", active: ["caddy"] }), "proxy=birden-fazla\n");
+  assert.equal(runProxy({ images: "caddy:2\ntraefik:3\n" }), "proxy=birden-fazla\n");
+  assert.equal(runProxy({ dockerRc: 1 }), "proxy=bilinmiyor\n");
+  assert.equal(runProxy({ systemctlRc: 127 }), "proxy=bilinmiyor\n");
+  assert.equal(runProxy({ systemctlRc: 1 }), "proxy=bilinmiyor\n");
+});
+
+test("BRA-547: proxy line never carries an image name or other text; the snippet reads no config file", () => {
+  const out = runProxy({ images: "registry.example/secret-team/nginx-private:9.9\nsecret-token\n" });
+  assert.equal(out, "proxy=nginx\n");
+  const snippet = workflow.match(/ {10}# BRA-547 proxy begin[\s\S]*?# BRA-547 proxy end/)[0];
+  assert.doesNotMatch(snippet, /\/etc\/|\bcat\b|\.conf|docker (inspect|exec|logs)/);
+  assert.match(snippet, /docker ps --format '\{\{\.Image\}\}' 2>\/dev\/null/);
 });

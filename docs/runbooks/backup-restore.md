@@ -36,6 +36,10 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
   deploys; if the release has several dumps, already on the next release's first
   deploy). See section 4, step 1, if a migration is suspected. A free-space check (at least 1 GiB and 3x the newest dump) runs first. The one
   exception is the resume path (the release is already cut over): it takes no dump.
+  Known limit: the dump itself is time-limited (600 s in the container, 660 s outside),
+  but the checks after it (`gzip -t`, the size check, the sha256) are NOT; on a very
+  large dump they can take long and the deploy waits for them while holding the deploy
+  lock. A time limit would be a behaviour change and is a separate piece of work.
   The log prints only whole MiB, a sha256 and `first_of_release=yes|no`. Not yet tried against the live
   server: see the read-only checks listed in the PR before the first live deploy.
 - **RTO (time to be back):** detection + decision + restore + app restart. Only the
@@ -108,15 +112,24 @@ default privileges expect.
       from the server. Run this ONLY AFTER the empty target database has been created
       (step 2), with the same flags as step 3 (single transaction, stop at the first
       error), against the NEW database; here the new database is called
-      `aicos_restore` (use the name you created in step 2):
+      `aicos_restore` (use the name you created in step 2). The command below
+      runs in the LIVE container `aicos-postgres`, so on the same server as the live
+      database the name you created in step 2 MUST be different from the live
+      database name `aicos_prod`:
 
           gunzip -c <file> | docker exec -i aicos-postgres psql -X -v ON_ERROR_STOP=1 -1 -U aicos -d aicos_restore
 
-      A full live database must NEVER be piped into: "Dolu bir canlı veritabanına
-      ASLA borulanmaz; tek işlem ve ilk hatada dur bayrakları düşürülmez." (`-1` and
-      `ON_ERROR_STOP=1` are never dropped, and the target is never `aicos_prod` on
-      the live container.) Do not copy step 3's command with its `aicos_prod` target
-      for this option.
+      A full live database must NEVER be piped into, and the single-transaction and
+      stop-at-first-error flags are never dropped (`-1` and `ON_ERROR_STOP=1` stay, and
+      the target is never `aicos_prod` on the live container). Do not copy step 3's
+      command with its `aicos_prod` target for this option. If `aicos_prod` were
+      written after `-d` above anyway, the run is expected to stop at the first
+      statement that already exists (for example `CREATE TABLE`) and roll back as a
+      whole, because of `-1` and `ON_ERROR_STOP=1`; this is read from the flags and was
+      not tried, so do not rely on it. On a NEW server, first copy the dump there (for
+      example `scp <file> <user>@<new-server>:<path>`, placeholders only; no address,
+      user name or secret belongs in this document), then run the step 3 command on
+      that server against its new `aicos_prod`.
    2. *Which file:* the name is `predeploy-<release sha>-<UTC stamp>.sql.gz`. To return
       to the state before the migration, take the OLDEST dump of the release that was
       migrated. The script protects it only while that release is the one being
@@ -138,12 +151,39 @@ default privileges expect.
    backup service connect to that name). On the same server as a live `aicos_prod`
    use another name and follow step 8 for every connection string. The dump
    runs `CREATE EXTENSION vector`, which the image superuser may do.
-3. Restore in one transaction, stop at the first error:
+3. Restore in one transaction, stop at the first error. Target: the NEW PostgreSQL
+   server of step 2, run as the owner role `aicos` (the connection of the `psql` on that
+   server, not the live container), into the NEW empty database `aicos_prod` there. It
+   is a test (restore) target, never the live database. This command is for a NEW server
+   only: on the same server as a live `aicos_prod` do not run it as written; use the
+   `docker exec` form of the pre-migration option in step 1 with the other name from step 2:
    `gunzip -c <file> | psql -X -v ON_ERROR_STOP=1 -1 aicos_prod`
-4. `ANALYZE` the new database.
+4. `ANALYZE` the new database. Target: the restored database of step 3 on the server
+   where you restored it, connected as the owner role `aicos` (the new server's
+   `aicos_prod`, or on the same server as a live database the other name from step 2;
+   never the live database).
 5. Re-issue the runtime role's grants and default privileges. Run as the owner role
    `aicos` (the same role that ran step 3; the script refuses to run when a public
    table belongs to someone else, and it must never run as the runtime role):
+   Target of both commands in this step, written here because the commands carry no
+   `-h` or `-U`: the server is `<new-server>` (the server where you restored in step 3),
+   the user is the owner role `aicos`, the database is `<database>`, the restored (test)
+   database: the NEW server's `aicos_prod`, or on the same server as a live database the
+   other name from step 2. `psql` connects where your shell's `PGHOST`, `PGUSER` and
+   `PGDATABASE` (or the default socket) point, so check them first. `<database>` can
+   never be the live database's name (`aicos_prod`) on the same server as the live one.
+   The path `packages/db/scripts/...` is a path in a checkout of this repository on the
+   machine running `psql`, not a path inside a container.
+
+   **WARNING, same server as the live database:** the setup script sets role attributes
+   on the cluster-wide role `aicos_app` (`ALTER ROLE aicos_app NOSUPERUSER NOBYPASSRLS
+   NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT`, plus `ALTER ROLE ... LOGIN` is never
+   run by it), and roles belong to the whole server, so running this step there also
+   changes the role the live application may be using. The attributes are the values
+   the role should already have, so no effect is expected, but that was not verified.
+   On the same server as a live database do not run this step without a separate
+   approval of the Orchestration session (the production restore drill leaves it out for
+   the same reason, section 6); a restore on a NEW server is not affected.
    `psql -X -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql <database>`
    (BRA-174; idempotent, carries no secret). It creates `aicos_app` as `NOLOGIN` if the
    server does not have it (roles are not in the dump), then `CONNECT`, `USAGE` on the
@@ -152,7 +192,7 @@ default privileges expect.
    <database>` with `packages/db/scripts/app-role-verify.expected-nologin.txt`
    (`app_role_login=true` instead of `false` when the role can log in; the `tables_*`
    and `current_user_is_superuser` lines are not part of the comparison). On a NEW
-   server the role has no login and no password: enabling it (`\password aicos_app`,
+   server (same target `<database>` as above) the role has no login and no password: enabling it (`\password aicos_app`,
    `ALTER ROLE aicos_app LOGIN`) is a secret and stays with the founder; the dump
    never contains it and must not. Until the BRA-174 files are on `main` (the two scripts
    are in #302, the expected-output file only in #308) the script is not there; use the

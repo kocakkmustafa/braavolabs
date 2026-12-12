@@ -18,7 +18,7 @@ Status of this document (2026-12-01 revision of the 2026-11-14 original):
   measured or planned then and are marked as such.
 - **Local rehearsal done** (throw-away Postgres, section 9) and the script's
   migration classifier was run in isolation (section 5). Evidence files are in
-  `scratch/2026-11-14-qa-bra-02/` (not committed): `prova.sh`, `rehearse.sh`,
+  a local, uncommitted scratch folder (not committed): `prova.sh`, `rehearse.sh`,
   `seed.sql`, `down-*.sql`, `connector-loss.sql`, `classify.sh`.
 - **Staging rehearsal NOT done.** Steps are in section 10; the founder approves
   running them. Nothing here was run against production or real staging, and the
@@ -86,7 +86,7 @@ new code is *not* revoked for the old code (section 4, `connector_scope_audience
 | 64 | input | Missing/invalid input (e.g. previous commit not 40-hex) | Fix the variable/secret; rerun. No server change. |
 | 65 | host | Static check of the provided `known_hosts` file against `LIGHTSAIL_HOST_KEY_SHA256` failed (`validate_host_identity`, script 1000-1033: format, key type, fingerprint set). It does **not** detect a changed live host key | Stop. Do not bypass; fix the secrets after verifying the key out of band. |
 | 66 | remote | SSH/remote failure, local cleanup failure, a **changed live host key** (strict host key checking makes ssh return 255, reported as `remote preflight failed`), **or the remote compose-identity check failed** (e.g. after a manual rollback, section 3c). The `--resolve-previous` step also exits 66 on SSH preflight, a failed read of the server record, or an unreadable record (`previous-good read failed`, `invalid previous-good release`, `invalid previous-good previousRelease`; script 1144-1154) before anything else runs; so does the main local step (1119-1124) | Read the local log; for the remote cause read the journal and `docker inspect` labels. The remote 66 is silent and does **not** roll the app back. |
-| 67 | image | Image pull/identity verification failed, or this exact release is already recorded as `COMMIT_RELEASE success` | Check GHCR digest; use a new commit/tag for a re-release. A pre-#282 workflow re-run of an older release also ends here when the staged inputs hash differs from the existing release directory (script 858-859). |
+| 67 | image | Image pull/identity verification failed (this includes the pre-cutover pull of any missing stack image, e.g. a new side-service image: `prepull_missing_images`, BRA-178; nothing was migrated or cut over), or this exact release is already recorded as `COMMIT_RELEASE success` | Check GHCR digest; use a new commit/tag for a re-release. A pre-#282 workflow re-run of an older release also ends here when the staged inputs hash differs from the existing release directory (script 858-859). |
 | 68 | migration | Drift (including the four `--resolve-previous` messages: `server commit unknown`, `variable is not an ancestor of server release`, `server release is not an ancestor of candidate`, `server release has no v[0-9]* tag`; script 1160-1163), delta not additive / not reviewed, commit unavailable, **or** `prisma migrate deploy` failed | Section 6. |
 | 69 | cutover | `compose up` failed; app rolled back | Read journal; fix cause. |
 | 70 | health rolled back | Candidate unhealthy; app rolled back | Read candidate container logs; fix forward. |
@@ -309,7 +309,7 @@ tree now holds 66 `migration.sql` files.
 The classifier (`migration_is_eligible`, then at ~478-545, now 612-700) was run in isolation, local
 only, with a harness that sources the script's functions without executing it
 and rebuilds the staged inputs exactly as `stage_release_inputs` does (no server,
-no deploy). Harness: `scratch/2026-11-14-qa-bra-02/classify.sh`.
+no deploy). Harness: `classify.sh` in the local, uncommitted rehearsal folder.
 
 | Case (previous -> candidate) | Delta | Result | Exit |
 |---|---|---|---|
@@ -457,7 +457,7 @@ unix socket, port 55432, scratch dir only). Docker CLI present, not used.
 `psql -f migration.sql` in lexical order (same SQL `migrate deploy` runs, but
 without `_prisma_migrations` bookkeeping or the deploy script). Dataset: 20,000
 `runs`, 5,000 `approvals`, 50 `pipelines`, 1 tenant, 1 company. Evidence:
-`scratch/2026-11-14-qa-bra-02/{prova.sh,rehearse.sh,seed.sql,down-*.sql,connector-loss.sql}`
+`{prova.sh,rehearse.sh,seed.sql,down-*.sql,connector-loss.sql}`
 and the console output of those scripts (not committed).
 
 | Step | Result | Time |
