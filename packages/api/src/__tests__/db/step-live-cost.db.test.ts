@@ -64,6 +64,14 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     while (Math.abs(v - want) > 1e-6 && Date.now() - t0 < ms) { await sleep(20); v = await read(); }
     return v;
   };
+  // BRA-535: wait on the CONDITION (the row reached at least `min`), never on a fixed sleep: how long a write takes depends on the
+  // runner's load (cap 2000 ms, same as `waitFor`, so the default 5 s test timeout is never what fails). Returns the value read last; the caller still asserts it, so a write that never arrives still fails the test.
+  const waitAtLeast = async (read: () => Promise<number>, min: number, ms = 2000) => {
+    const t0 = Date.now();
+    let v = await read();
+    while (v < min - 1e-6 && Date.now() - t0 < ms) { await sleep(20); v = await read(); }
+    return v;
+  };
 
   // the floor-shaped writes (those with an OR on cost) seen by the spy, with an optional behaviour
   const floorWrites: number[] = [];
@@ -115,7 +123,7 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     let settled = 0;
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
       for (let i = 0; i < 3; i++) { await p.govContext.onPaid?.(0.1); await sleep(30); }
-      atFourth = await costOnRow(runId); // the step is still running
+      atFourth = await waitAtLeast(() => costOnRow(runId), 0.2); // the step is still running; BRA-535: wait for the writes, not a fixed 30 ms
       settled = await waitFor(() => costOnRow(runId), 0.3, 2000);
       await p.govContext.onPaid?.(0.1);
       return okResult({ totalCostUsd: 0.4 });
