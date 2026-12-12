@@ -4,9 +4,9 @@
  *
  * No real DB / network. An in-memory fake evaluates the Prisma `where` shapes the engine emits
  * (equality, null, in, gte/lte/lt, OR, the `company: { tenantId }` relation) against two tenants'
- * data and mutates rows on updateMany, so a wrong-tenant write is visible in the data. This
- * package's own plain client is replaced by a proxy that throws: any step that bypasses the
- * runner fails the test. The embedding provider is a stubbed fetch that records how many
+ * data and mutates rows on updateMany, so a wrong-tenant write is visible in the data. The
+ * package has no client of its own (YENI-15): every step must go through the supplied runner.
+ * The embedding provider is a stubbed fetch that records how many
  * transactions are open when it is called.
  *
  * Tenants: A owns co-A1 + co-A2, B owns co-B. Every B row is the twin of an A row that WOULD be

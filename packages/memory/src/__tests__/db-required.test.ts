@@ -3,7 +3,8 @@
  * function takes the caller's tenant-bound handle (`db: MemoryDb`, or a
  * `TenantTxRunner` for the consolidation engine) as a REQUIRED argument, so a
  * call without one is a compile error (checked by `tsc`, i.e. `pnpm build`).
- * The `@ts-expect-error` lines fail the build if the argument ever becomes
+ * Every call supplies all other arguments, so `db` / the runner is the ONLY missing
+ * one. The `@ts-expect-error` lines fail the build if the argument ever becomes
  * optional again (an unused directive is an error).
  */
 import { describe, it, expect } from "vitest";
@@ -29,11 +30,11 @@ function typeChecks() {
   // @ts-expect-error db is required
   storeProceduralMemory(input);
   // @ts-expect-error db is required
-  recallEpisodicMemory("t", "c", "q");
+  recallEpisodicMemory("t", "c", "q", 5);
   // @ts-expect-error db is required
-  recallSemanticMemory("t", "c", "q");
+  recallSemanticMemory("t", "c", "q", 5);
   // @ts-expect-error db is required
-  recallProceduralMemory("t", "c", "q");
+  recallProceduralMemory("t", "c", "q", 5);
   // @ts-expect-error db is required
   searchMemory(input);
   // @ts-expect-error db is required
@@ -41,13 +42,13 @@ function typeChecks() {
   // @ts-expect-error db is required
   addEdge(input);
   // @ts-expect-error db is required
-  removeEdge("t", "e");
+  removeEdge("t", "from", "to", "supports");
   // @ts-expect-error db is required
-  getRelatedMemories("t", "m");
+  getRelatedMemories("t", "m", undefined, "both");
   // @ts-expect-error db is required
   findContradictions("t", "m");
   // @ts-expect-error db is required
-  getSubgraph("t", "m");
+  getSubgraph("t", "m", 2);
   // @ts-expect-error db is required
   embedMemoryItem("t", "m");
   // @ts-expect-error db is required
