@@ -21,12 +21,30 @@ if [ "$status" -eq 0 ]; then exit 0; fi
 if [ "$status" -ne 1 ]; then exit "$status"; fi
 if [ "${OSV_BLOCKING:-}" != "true" ]; then exit 0; fi
 if [ ! -s "${prefix}.json" ]; then echo "osv-gate: no JSON result, cannot grade findings" >&2; exit 1; fi
-blocking=$(jq --argjson t "$threshold" '[.results[].packages[]? | .package as $p | .groups[]? | select((.max_severity | tonumber? // 0) >= $t) | {package: $p.name, version: $p.version, ids: .ids, cvss: .max_severity}]' "${prefix}.json")
-count=$(echo "$blocking" | jq 'length')
-if [ "$count" -gt 0 ]; then
-  echo "osv-gate: ${count} High/Critical finding(s) (CVSS >= ${threshold}) block this build:" >&2
-  echo "$blocking" | jq -r '.[] | "  \(.package)@\(.version) \(.ids | join(",")) CVSS \(.cvss)"' >&2
+# Fail closed: a finding blocks unless it is scored AND scored below the threshold. Blocking = CVSS >= threshold, OR no usable
+# number in max_severity, OR advisory severity HIGH/CRITICAL (database_specific.severity), OR a malware advisory (MAL-*).
+graded=$(jq --argjson t "$threshold" '
+  [ .results[]? | .packages[]? | .package as $p | (.vulnerabilities // []) as $vs
+    | .groups[]? | . as $g
+    | ([$vs[] | select(.id as $i | ($g.ids // []) | index($i))]) as $mine
+    | (try ($g.max_severity | tonumber) catch null) as $score
+    | { package: $p.name, version: $p.version, ids: ($g.ids // []), cvss: ($g.max_severity // "n/a"),
+        why: ( [ (if $score == null then "unscored" else empty end),
+                 (if $score != null and $score >= $t then "cvss" else empty end),
+                 (if ([$mine[] | (.database_specific.severity // "") | ascii_upcase] | any(. == "HIGH" or . == "CRITICAL")) then "advisory-severity" else empty end),
+                 (if ((($g.ids // []) + ($g.aliases // [])) | any(startswith("MAL-"))) then "malware" else empty end) ] ) } ]' "${prefix}.json") \
+  || { echo "osv-gate: cannot parse ${prefix}.json" >&2; exit 1; }
+total=$(echo "$graded" | jq 'length')
+if [ "$total" -eq 0 ]; then
+  echo "osv-gate: osv-scanner exited 1 (findings) but no finding group could be parsed; failing closed (schema change?)" >&2
   exit 1
 fi
-echo "osv-gate: no High/Critical findings (CVSS >= ${threshold}); Medium/Low are reported only."
+blocking=$(echo "$graded" | jq '[.[] | select(.why | length > 0)]')
+count=$(echo "$blocking" | jq 'length')
+if [ "$count" -gt 0 ]; then
+  echo "osv-gate: ${count} blocking finding(s) (High/Critical, unscored or malware) of ${total}:" >&2
+  echo "$blocking" | jq -r '.[] | "  \(.package)@\(.version) \(.ids | join(",")) CVSS \(.cvss) [\(.why | join(","))]"' >&2
+  exit 1
+fi
+echo "osv-gate: no blocking findings (CVSS < ${threshold}, scored, no malware); Medium/Low are reported only."
 exit 0
