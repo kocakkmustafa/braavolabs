@@ -25,7 +25,7 @@
       "kill"
     ],
     "runStatuses": [
-      "PENDING",
+      "QENDING",
       "RUNNING",
       "PAUSED",
       "WAITING_APPROVAL",
