@@ -626,6 +626,9 @@ jobs:
       # step above. The node:test summary in the log ("tests N / pass N") shows they ran.
       - name: Ops probe contract + CI suite coverage
         run: node --test scripts/ops-probe-workflow.test.mjs scripts/ci-test-coverage.test.mjs
+      # BRA-548: every uses: in workflows/composite actions is a 40-hex SHA + version comment.
+      - name: Action pin gate
+        run: node --test scripts/check-action-pins.test.mjs && node scripts/check-action-pins.mjs
       - name: Brand motion regressions
         run: node --experimental-strip-types --test packages/ui/lib/brandMotion.test.mjs
 
