@@ -57,6 +57,11 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      # BRA-141: Biome lint + format check in WARNING MODE (counts in the job summary, never red on findings;
+      # red only if Biome cannot run). Tighten with LINT_MAX_ERRORS / FORMAT_MAX_FILES once the backlog shrinks.
+      - name: Biome lint and format (warning mode)
+        run: node scripts/lint-warn.mjs
+
   test:
     name: Test
     runs-on: ubuntu-latest
