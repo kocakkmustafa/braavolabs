@@ -17,29 +17,39 @@ export const logSerializers: pino.LoggerOptions["serializers"] = {
 
 const MASK = "[email]";
 const LOCAL_CHAR = /[A-Za-z0-9._%+-]/;
-const DOMAIN_CHAR = /[A-Za-z0-9.-]/;
-const DOMAIN_RE = /^[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z0-9-]{2,24}$/;
+// Sticky: matched at index 0 of a bounded slice after "@"; takes the longest valid
+// address prefix, so trailing text (".thanks", "-<uuid>", "...") never un-masks it.
+const DOMAIN_RE = /[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z0-9-]{2,24}/y;
+const MAX_DOMAIN_CHARS = 254;
+const MAX_SCAN_CHARS = 64 * 1024;
+const TRUNCATED = "…[truncated]";
 
 /**
  * Replace e-mail shaped substrings. Applied to messages and string values (YENI-20).
  *
  * Anchored on each "@" and expanding a bounded distance (local part 64, domain
- * 253 chars) instead of one global regex: a regex retried from every start
+ * slice 254 chars) instead of one global regex: a regex retried from every start
  * position over a long run of address characters is quadratic, this is linear
- * in the input length. Strings above the scan cap, or without "@", are returned as-is.
+ * in the input length. Text beyond the scan cap is never written in the clear:
+ * the first 64 KB is masked, the rest is dropped and a marker appended.
  */
 export function maskEmails(value: string): string {
-  if (value.length > MAX_SCAN_CHARS || !value.includes("@")) return value;
+  if (value.length > MAX_SCAN_CHARS) return maskEmails(value.slice(0, MAX_SCAN_CHARS)) + TRUNCATED;
+  if (!value.includes("@")) return value;
   let out = "";
   let last = 0;
   let at = value.indexOf("@");
   while (at !== -1) {
     let start = at;
     while (start > last && at - start < 64 && LOCAL_CHAR.test(value[start - 1])) start--;
-    let end = at + 1;
-    while (end < value.length && end - at <= 253 && DOMAIN_CHAR.test(value[end])) end++;
-    while (end > at + 1 && /[.-]/.test(value[end - 1])) end--; // trailing punctuation is not part of the address
-    if (start < at && DOMAIN_RE.test(value.slice(at + 1, end))) {
+    let len = 0;
+    if (start < at) {
+      DOMAIN_RE.lastIndex = 0;
+      const m = DOMAIN_RE.exec(value.slice(at + 1, at + 1 + MAX_DOMAIN_CHARS));
+      if (m) len = m[0].length;
+    }
+    if (len > 0) {
+      const end = at + 1 + len;
       out += value.slice(last, start) + MASK;
       last = end;
       at = value.indexOf("@", end);
@@ -49,9 +59,6 @@ export function maskEmails(value: string): string {
   }
   return out + value.slice(last);
 }
-
-const MAX_SCAN_CHARS = 64 * 1024;
-
 function isPlain(v: object): boolean {
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;

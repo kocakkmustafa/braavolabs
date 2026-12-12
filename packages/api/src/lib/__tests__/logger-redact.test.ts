@@ -72,11 +72,40 @@ describe("logger redaction (YENI-20)", () => {
     expect(o.nested.at).toBe("2026-01-02T03:04:05.000Z");
   });
 
-  it("does not stall on a 200 KB string without an at-sign (and leaves oversized strings unscanned)", () => {
+  it("does not stall on a 200 KB string without an at-sign (and truncates oversized strings)", () => {
     const big = "a".repeat(200 * 1024);
     const t0 = performance.now();
-    expect(maskEmails(big)).toBe(big);
-    expect(maskEmails("x@example.invalid " + "a".repeat(70 * 1024))).toContain("x@example.invalid"); // above the scan cap
+    expect(maskEmails(big)).toBe("a".repeat(64 * 1024) + "…[truncated]"); // never written in the clear
+    const over = maskEmails("x@example.invalid " + "a".repeat(70 * 1024)); // above the scan cap: head masked, tail dropped
+    expect(over.startsWith("[email] ")).toBe(true);
+    expect(over.endsWith("…[truncated]")).toBe(true);
+    expect(over.length).toBeLessThan(65 * 1024);
+    expect(performance.now() - t0).toBeLessThan(50);
+  });
+
+  it("masks the longest valid address prefix when trailing text follows", () => {
+    const inputs = [
+      "user@example.com-0f8e7a6b-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "user@example.com.0f8e7a6b1c2d4e5f8a9b0c1d2e3f4a5b",
+      "Contact user@example.com...thanks",
+      "user@example.com.A",
+      "user@" + "ab.".repeat(100) + "com", // domain run longer than 253 chars
+    ];
+    for (const input of inputs) {
+      const out = maskEmails(input);
+      expect(out).toContain("[email]");
+      expect(out).not.toContain("user@");
+    }
+    expect(maskEmails("user@example.com-0f8e7a6b-1c2d-4e5f-8a9b-0c1d2e3f4a5b")).not.toContain("example");
+    expect(maskEmails("user@example.com.0f8e7a6b1c2d4e5f8a9b0c1d2e3f4a5b")).not.toContain("example");
+    expect(maskEmails("Contact user@example.com...thanks")).toBe("Contact [email]...thanks");
+    expect(maskEmails("user@example.com.A")).toBe("[email].A");
+  });
+
+  it("over-masks a version-like token (accepted) and stays linear on many at-signs", () => {
+    expect(maskEmails("node@20.11.30")).toBe("[email]");
+    const t0 = performance.now();
+    maskEmails("a@".repeat(30000));
     expect(performance.now() - t0).toBeLessThan(50);
   });
 
