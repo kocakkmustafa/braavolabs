@@ -1,7 +1,6 @@
 import type { CreateMemoryInput } from "@ai-company-os/core";
 import type { Prisma } from "@prisma/client";
-import { prisma, assertTenantId, type MemoryDb, type TenantScoped } from "./db";
-import { embedMemoryItem } from "./embedding";
+import { assertTenantId, type MemoryDb, type TenantScoped } from "./db";
 import { logger } from "./logger";
 
 type StoreKind = "EPISODIC" | "SEMANTIC" | "PROCEDURAL";
@@ -12,21 +11,18 @@ type StoreKind = "EPISODIC" | "SEMANTIC" | "PROCEDURAL";
  * 1. The target company must belong to `tenantId` (company.findFirst on
  *    { id, tenantId }) — otherwise nothing is written and the call throws.
  * 2. The item is created as CANDIDATE (rule #5: never write APPROVED directly).
- * 3. Embedding:
- *    - no `db` supplied → fire-and-forget on the package's own client (legacy).
- *    - `db` supplied (caller's transaction) → NOT embedded here: the package
- *      never touches a caller transaction after returning, and an embedding run
- *      before the caller commits could not see the new row. The caller embeds
- *      after commit via `embedMemoryItem(tenantId, id, db?)`.
+ * 3. Not embedded here: the package never touches a caller transaction after
+ *    returning, and an embedding run before the caller commits could not see the
+ *    new row. The caller embeds after commit (embedMemoryItemOutsideTx).
  */
 export async function storeMemory(
   fn: string,
   kind: StoreKind,
   input: TenantScoped<CreateMemoryInput>,
-  db?: MemoryDb,
+  db: MemoryDb,
 ): Promise<string> {
   assertTenantId(fn, input.tenantId);
-  const client = db ?? prisma;
+  const client = db;
 
   const company = await client.company.findFirst({
     where: { id: input.companyId, tenantId: input.tenantId },
@@ -45,15 +41,6 @@ export async function storeMemory(
       confidence: input.confidence ?? 0.5,
     },
   });
-
-  if (!db) {
-    embedMemoryItem(input.tenantId, item.id).catch((err) =>
-      logger.error(
-        { memoryId: item.id, error: err.message },
-        `Failed to embed ${kind.toLowerCase()} memory`,
-      ),
-    );
-  }
 
   logger.info(
     { memoryId: item.id, tenantId: input.tenantId, companyId: input.companyId },
@@ -74,10 +61,10 @@ export async function recallMemory(
   query: string,
   limit: number,
   orderBy: Prisma.MemoryItemOrderByWithRelationInput[],
-  db?: MemoryDb,
+  db: MemoryDb,
 ) {
   assertTenantId(fn, tenantId);
-  const client = db ?? prisma;
+  const client = db;
 
   const items = await client.memoryItem.findMany({
     where: {

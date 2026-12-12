@@ -8,12 +8,12 @@ import { storeMemory, recallMemory } from "./store-common";
  * "What's the best outreach sequence for SaaS leads?"
  *
  * Tenant-scoped (BRA-198): `tenantId` is mandatory; the company must belong to
- * it. Optional trailing `db` = caller's tenantTx client (see ./db MemoryDb).
+ * it. Trailing `db` (required) = caller's tenantTx client (see ./db MemoryDb).
  */
 
 export async function storeProceduralMemory(
   input: TenantScoped<CreateMemoryInput>,
-  db?: MemoryDb,
+  db: MemoryDb,
 ): Promise<string> {
   return storeMemory("storeProceduralMemory", "PROCEDURAL", input, db);
 }
@@ -23,7 +23,7 @@ export async function recallProceduralMemory(
   companyId: string,
   query: string,
   limit = 5,
-  db?: MemoryDb,
+  db: MemoryDb,
 ): Promise<Array<{ id: string; content: string; confidence: number; status: string }>> {
   // Procedural memories: prioritize APPROVED over CANDIDATE
   const items = await recallMemory(

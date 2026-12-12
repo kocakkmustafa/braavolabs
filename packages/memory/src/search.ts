@@ -1,6 +1,6 @@
 import type { MemorySearchInput, MemorySearchResult } from "@ai-company-os/core";
 import { Prisma } from "@prisma/client";
-import { prisma, assertTenantId, type MemoryDb, type TenantScoped } from "./db";
+import { assertTenantId, type MemoryDb, type TenantScoped } from "./db";
 import { generateEmbedding, assertEmbeddingDim } from "./embedding";
 import { logger } from "./logger";
 
@@ -23,7 +23,7 @@ const ALLOWED_STATUSES = new Set(["CANDIDATE", "APPROVED", "DEPRECATED"]);
  */
 export async function searchMemory(
   input: TenantScoped<MemorySearchInput> & { queryEmbedding?: number[] },
-  db: MemoryDb = prisma,
+  db: MemoryDb,
 ): Promise<MemorySearchResult[]> {
   const { tenantId, companyId, query, type, status, limit = 10, minConfidence = 0 } = input;
 
@@ -115,7 +115,7 @@ export async function searchMemory(
  */
 export async function searchMemoryText(
   input: TenantScoped<MemorySearchInput>,
-  db: MemoryDb = prisma,
+  db: MemoryDb,
 ): Promise<MemorySearchResult[]> {
   const { tenantId, companyId, query, type, status, limit = 10 } = input;
 

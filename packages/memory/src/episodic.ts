@@ -7,12 +7,12 @@ import { storeMemory, recallMemory } from "./store-common";
  * "What happened during run X?" / "How did the last campaign perform?"
  *
  * Tenant-scoped (BRA-198): `tenantId` is mandatory; the company must belong to
- * it. Optional trailing `db` = caller's tenantTx client (see ./db MemoryDb).
+ * it. Trailing `db` (required) = caller's tenantTx client (see ./db MemoryDb).
  */
 
 export async function storeEpisodicMemory(
   input: TenantScoped<CreateMemoryInput>,
-  db?: MemoryDb,
+  db: MemoryDb,
 ): Promise<string> {
   return storeMemory("storeEpisodicMemory", "EPISODIC", input, db);
 }
@@ -22,7 +22,7 @@ export async function recallEpisodicMemory(
   companyId: string,
   query: string,
   limit = 5,
-  db?: MemoryDb,
+  db: MemoryDb,
 ): Promise<Array<{ id: string; content: string; confidence: number; source?: string; createdAt: Date }>> {
   // Text-based recall — semantic search via searchMemory for vector-based
   const items = await recallMemory(
