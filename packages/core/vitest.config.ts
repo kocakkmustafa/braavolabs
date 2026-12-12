@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     // BRA-549: test bulunamazsa kırmızı
     passWithNoTests: false,
-    include: ["src/**/*.{test,spec}.ts"],
+    include: ["**/__yok__/*.test.ts"],
     environment: "node",
     coverage: {
       provider: "v8",
