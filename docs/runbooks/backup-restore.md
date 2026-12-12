@@ -149,7 +149,7 @@ default privileges expect.
 2. Create the target on a NEW PostgreSQL 16 server with pgvector available
    (`pgvector/pgvector:pg16`) and name it `aicos_prod` (the migration job and the
    backup service connect to that name). On the same server as a live `aicos_prod`
-   use another name and follow step 8 for every connection string. The dump
+   use another name and follow step 9 for every connection string. The dump
    runs `CREATE EXTENSION vector`, which the image superuser may do.
 3. Restore in one transaction, stop at the first error. Target: the NEW PostgreSQL
    server of step 2, run as the owner role `aicos` (the connection of the `psql` on that
@@ -213,7 +213,14 @@ default privileges expect.
    (`runs`, `approvals`, `users`, `tenants`), and one tenant-scoped query through the
    API role (not the owner), so a missing grant shows up now and not in production
    (`42501 permission denied` here means step 5 was skipped or failed).
-8. Only then switch the application: `DATABASE_URL`, `RUNTIME_DATABASE_URL` (if set),
+8. Re-apply account erasures, before any traffic: `MIGRATE_DATABASE_URL` must point at the restored
+   database (schema-owner role; the restricted role cannot delete tenant rows across tenants), then run
+   `node packages/api/dist/scripts/reapply-erasures.js --ledger <erasure-ledger-file>` from `/app` in the
+   API image (the ledger is kept outside the database backups, `ERASURE_LEDGER_PATH`). If no ledger file
+   survives, run it without `--ledger`: only the tombstones inside the restored database are applied, so
+   erasures made after the backup point cannot be re-applied (note that in the restore record). It prints counts only. A non-zero exit means stop: do not open
+   traffic until it succeeds (it is idempotent, so it can be run again).
+9. Only then switch the application: `DATABASE_URL`, `RUNTIME_DATABASE_URL` (if set),
    `MIGRATE_DATABASE_URL` and the backup service's `PGDATABASE` all have to point at
    the new database; restart the API. Keep the old database untouched until the new
    one has served traffic.
