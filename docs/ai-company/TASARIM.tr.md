@@ -1,7 +1,7 @@
 # AI şirketi — yerel öncelikli mimari ve veri modeli (tasarım taslağı)
 
 Durum: **taslak, kodsuz** (Faz 0.1). Tarih: 2026-10-31. Dal: `design/ai-company-local`.
-Dayanak: rakip analizi `scratch/2026-10-31-rakip-analizi/braavolabs/RAPOR.tr.md` ve plan `PLAN-ONERISI.tr.md` (YULAlab çalışma alanı, repo dışı).
+Dayanak: rakip analizi bakım ekibinin yerel rakip analizi raporu ve plan `PLAN-ONERISI.tr.md` (repo dışı).
 Bu belge yetki üretmez. Ad, hazır ajan listesi, varsayılan modeller, fiyat ve "laptop kapalıyken" bulut seçeneği kurucu kararıdır (§12).
 
 ---
@@ -412,7 +412,7 @@ Yüzey paralelliği (kurucu kararı 2026-11-01): desktop ve mobil CLI ile aynı 
 
 ## 14. Ad ve ilk hazır ajan seti (karar, K1–K2)
 
-Ayrıntı ve çakışma taraması: `scratch/2026-10-31-rakip-analizi/braavolabs/ONERI-AD-VE-AJANLAR.tr.md`. Kurucu tanımı (K7): hazır ajan, belirli alanda tanımlı görevleri olan ajan şablonudur.
+Ayrıntı ve çakışma taraması: bakım ekibinin yerel ad ve ajan öneri notu (repo dışı). Kurucu tanımı (K7): hazır ajan, belirli alanda tanımlı görevleri olan ajan şablonudur.
 
 - **Ad (K1, karar 2026-11-01):** bölümün adı **"Şirket / Company"**. TR arayüzde "Şirket", EN arayüzde "Company"; diğer dillerde o dilin "şirket" kelimesi kullanılır (çeviri önerisi: Empresa, Unternehmen, Entreprise, 会社, شركة, Azienda, Perusahaan, 회사, Firma, कंपनी, 公司). Ad yalnız arayüz kataloğunda durur; ajan tanımları, sistem promptları ve kod adları (`company`) adı içermez. Böylece ad değişirse şablon değişmez. Tanımlayıcı ad olduğundan marka taraması gerekmez.
 - **İlk set (K2, karar 2026-11-01): önerilen 7 ajan aynen.**

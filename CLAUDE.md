@@ -1,6 +1,6 @@
 # CLAUDE.md — Braavolabs
 
-Ortak şirket/ürün/servis/durum bağlamı için önce [YULAlab ortak girişini](../../../AGENTS.md) oku. Teknik yöntemi model seçer; bu dosya işlem yetkisi üretmez. Yerel ürün ve güvenlik bilgileri aşağıdadır.
+Ortak şirket/ürün/servis/durum bağlamı depo dışı yönetim belgelerindedir; gerekirse oradan oku. Teknik yöntemi model seçer; bu dosya işlem yetkisi üretmez. Yerel ürün ve güvenlik bilgileri aşağıdadır.
 
 Braavo/Braavolabs API ve yerel modelleri telefon, desktop ve CLI üzerinden orkestre eden AI çalışma platformunu hedefler. Mevcut company/pipeline modülleri bu kaynakta yer alır; eski "otonom şirket" anlatımı tüm güncel ürün hedefini tanımlamaz.
 

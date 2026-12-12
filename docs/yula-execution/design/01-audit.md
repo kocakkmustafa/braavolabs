@@ -7,7 +7,7 @@ Atıf biçimi: platform için `packages/...:satır`; diğer üç yüzey için `d
 
 | Yüzey | Depo / dal | Okunan SHA | Not |
 |---|---|---|---|
-| Platform (web+API) | `wt-bra-ux-01`, dal `docs/BRA-UX-01-design-audit` | `95872d1348daf4a20797a7a17eee84665c504e46` (= origin/main, #124 merge) | Kod bu SHA'dan okundu |
+| Platform (web+API) | geçici yerel kopya, dal `docs/BRA-UX-01-design-audit` | `95872d1348daf4a20797a7a17eee84665c504e46` (= origin/main, #124 merge) | Kod bu SHA'dan okundu |
 | Desktop | `desktop`, `git archive origin/main` | `ad6867a9fb3890c7b0a5e4e44c99dd032b19a710` | Yerel dal `release/1.1.0` = `927c927`, origin/main'in atasıdır (geride); main'de `package.json:version` ve `src-tauri/tauri.conf.json` 1.1.0 |
 | CLI | `cli`, `git archive origin/main` | `ed3692e0…` (`ed3692e462…`) | Yerel dal `feat/tasks-budget` `d0b3135`, main'in 35 commit gerisindedir ve `package.json:3` 0.2.0 der; origin/main'de sürüm 1.1.0 (`git show origin/main:package.json`). Çelişkinin nedeni bayat yerel dal; `release/1.1.0` (`ffbacdd`) main'in atasıdır |
 | Mobil | `mobile`, `git archive origin/main` ve `origin/release/1.1.1` | main `5e60a75`, release/1.1.1 `2a04e90` | main `app.json` 1.1.0; release/1.1.1 `app.json` ve `package.json` 1.1.1 |
@@ -183,10 +183,10 @@ Kaynak: `git archive origin/main`; satır numaraları bu arşivdendir (ipucu dos
 
 ## 10. Ekran görüntüleri
 
-Görüntüler repo dışında tutulur (ikili dosya; depoya konmaz): `scratch/2026-11-09-bra-ux-01/screens/` (YULAlab-AI kökü), dizin `INDEX.md` (dosya · yüzey · sayfa · görünüm · veri türü · ne gösteriyor · gözlenen sorun). Toplam 40 PNG: web 38, CLI 2.
+Görüntüler repo dışında tutulur (ikili dosya; depoya konmaz): bakım ekibinin yerel notlarında (depo dışı), dizin `INDEX.md` (dosya · yüzey · sayfa · görünüm · veri türü · ne gösteriyor · gözlenen sorun). Toplam 40 PNG: web 38, CLI 2.
 
-- **Web (38 PNG):** Kaynak `wt-bra-ux-01` `packages/ui`, `next dev` :3100, Chrome headless. Herkese açık sayfalar GERÇEK (API'siz): `/`, `/pricing`, `/login`, `/register`, `/features`; her biri masaüstü 1440×900 ve mobil 390×844, koyu ve açık (20 PNG). Girişli sayfalar SAHTE API yanıtlarıyla çizildi (Playwright route-interception; gerçek veri yok; dosya adı `-mock`): `/dashboard`, `/approvals` (dolu, boş, API hatası), `/runs` (dolu, boş), `/companies`, `/settings` (18 PNG).
-- **CLI (2 PNG):** `braavo --help` ve `setup`/`skills`/`ask` (gerçek çıktı, ağsız komutlar, boş yapılandırma). Kaynak `cli` `origin/main` `ed3692e` (v1.1.0), scratch kopyasında derlendi; `FORCE_COLOR=1` ile bile ANSI renk üretmedi, düz metin terminal çerçevesine dökülmüştür.
+- **Web (38 PNG):** Kaynak `packages/ui`, `next dev` :3100, Chrome headless. Herkese açık sayfalar GERÇEK (API'siz): `/`, `/pricing`, `/login`, `/register`, `/features`; her biri masaüstü 1440×900 ve mobil 390×844, koyu ve açık (20 PNG). Girişli sayfalar SAHTE API yanıtlarıyla çizildi (Playwright route-interception; gerçek veri yok; dosya adı `-mock`): `/dashboard`, `/approvals` (dolu, boş, API hatası), `/runs` (dolu, boş), `/companies`, `/settings` (18 PNG).
+- **CLI (2 PNG):** `braavo --help` ve `setup`/`skills`/`ask` (gerçek çıktı, ağsız komutlar, boş yapılandırma). Kaynak `cli` `origin/main` `ed3692e` (v1.1.0), geçici yerel kopyada derlendi; `FORCE_COLOR=1` ile bile ANSI renk üretmedi, düz metin terminal çerçevesine dökülmüştür.
 - **Desktop ve Mobil: ALINMADI.** Tauri derlemesi ve Expo web/simülatör derlemesi zaman kutusu nedeniyle denenmedi; bu iki yüzeyin envanteri yalnız koda dayanır (§2, §4). Sonraki bilette (UX-04 prototipi) denenebilir.
 - **Gözlemler (ayrıntı INDEX.md'de; çözüm önerisi değil, durum tespiti):** (1) [Çekim anı; #128 ile düzeltildi] `/approvals` API 500 döndüğünde "Her şey temiz!" boş durumu görünüyordu, hata mesajı ve yeniden deneme yok (`packages/ui/app/approvals/page.tsx:36` hatayı yutar, bkz. §1); (2) `/settings` masaüstünde bildirim zili "Çıkış" düğmesinin üstüne biniyor; (3) çerez bandı genel sayfalarda ilk ekranın bir bölümünü kapatıyor; (4) CLI `--help` 40+ komutu gruplamadan tek düz liste olarak veriyor.
 - **Sınır:** Girişli web ekranlarındaki "Bilinmeyen Çalışma Alanı", "—" yer tutucuları ve plan "FREE" gibi öğeler kısmen sahte veriden kaynaklanır; gerçek veriyle doğrulanmamıştır.
