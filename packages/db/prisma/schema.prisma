@@ -2257,7 +2257,7 @@ model ErasureTombstone {
 
 // ─── Community skill registry (2026-11-02) ─────────────────
 // Signed, immutable skill versions with automatic and human review and a public
-// revocation list. Design: scratch/2026-11-02-braavolabs-kurucu-kararlari/TASARIM-skill-pazari.tr.md
+// revocation list. Design: local maintainer notes (outside this repository).
 
 enum SkillTrust {
   OFFICIAL    // YULA Lab's own

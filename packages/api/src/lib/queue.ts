@@ -31,7 +31,7 @@ export const scheduleQueue = new Queue("pipeline-schedules", { connection });
 // was removed to avoid implying a BullMQ path that doesn't exist. Redis
 // key-prefixing was evaluated and intentionally NOT added: prod runs a
 // dedicated password-auth aicos-redis (compose.prod.yaml) and the only other
-// workspace project (Burun Farkı) is Vercel-hosted with no shared Redis, so
+// workspace project (a separate company project) is Vercel-hosted with no shared Redis, so
 // getJobSchedulers() cannot enumerate a foreign app's schedulers.
 
 /**
