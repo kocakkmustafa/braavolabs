@@ -44,29 +44,43 @@ export function tombstonesFor(subjects: ErasureSubject[], now: Date): Tombstone[
   });
 }
 
+async function insertTombstones(tx: { $executeRaw: (s: TemplateStringsArray, ...v: any[]) => Promise<unknown> }, tombstones: Tombstone[]) {
+  for (const t of tombstones) {
+    await tx.$executeRaw`INSERT INTO erasure_tombstones (subject_kind, subject_hash, erased_at, expires_at)
+      VALUES (${t.kind}, ${t.hash}, ${t.erasedAt}, ${t.expiresAt})
+      ON CONFLICT (subject_kind, subject_hash)
+      DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at)`;
+  }
+}
+
+/** Append tombstones to the external ledger (no-op without a path). */
+export async function appendErasureLedger(tombstones: Tombstone[], ledgerPath?: string): Promise<void> {
+  if (!ledgerPath || tombstones.length === 0) return;
+  const lines = tombstones.map((t) => JSON.stringify({ kind: t.kind, hash: t.hash,
+    erasedAt: t.erasedAt.toISOString(), expiresAt: t.expiresAt.toISOString() }) + "\n").join("");
+  await appendFile(ledgerPath, lines, { mode: 0o600 });
+}
+
 /**
- * Persist tombstones (idempotent) and append them to the external ledger when
- * configured. Call BEFORE deleting the rows: if the deletion then fails, the
- * tombstone only re-applies an erasure the account holder already requested.
+ * Persist tombstones (idempotent). Call BEFORE deleting the rows.
+ *
+ * - Without `tx` (previous behaviour): own transaction, then the ledger file
+ *   is appended when `ledgerPath` is set.
+ * - With `tx`: the row is written on the caller's transaction (one connection,
+ *   commits or rolls back with the deletion) and NO ledger file is written;
+ *   the caller appends it with `appendErasureLedger` after commit.
  */
 export async function recordErasureTombstones(
   subjects: ErasureSubject[],
-  options: { now?: Date; ledgerPath?: string } = {},
+  options: { now?: Date; ledgerPath?: string; tx?: any } = {},
 ): Promise<Tombstone[]> {
   const tombstones = tombstonesFor(subjects, options.now ?? new Date());
-  await tenantTx(async (tx) => {
-    for (const t of tombstones) {
-      await tx.$executeRaw`INSERT INTO erasure_tombstones (subject_kind, subject_hash, erased_at, expires_at)
-        VALUES (${t.kind}, ${t.hash}, ${t.erasedAt}, ${t.expiresAt})
-        ON CONFLICT (subject_kind, subject_hash)
-        DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at)`;
-    }
-  });
-  if (options.ledgerPath) {
-    const lines = tombstones.map((t) => JSON.stringify({ kind: t.kind, hash: t.hash,
-      erasedAt: t.erasedAt.toISOString(), expiresAt: t.expiresAt.toISOString() }) + "\n").join("");
-    await appendFile(options.ledgerPath, lines, { mode: 0o600 });
+  if (options.tx) {
+    await insertTombstones(options.tx, tombstones);
+    return tombstones;
   }
+  await tenantTx(async (tx) => { await insertTombstones(tx, tombstones); });
+  await appendErasureLedger(tombstones, options.ledgerPath);
   return tombstones;
 }
 

@@ -58,6 +58,18 @@ describe("erasure tombstones", () => {
     expect(parseLedger(text).map((t) => t.hash)).toEqual([subjectHash("user-a"), subjectHash("user-b")]);
   });
 
+  it("with a caller tx: writes the row on that tx, opens no transaction and writes no ledger file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-erasure-ledger-"));
+    const ledgerPath = join(dir, "erasure-ledger.jsonl");
+    const own: unknown[][] = [];
+    const tx = { $executeRaw: (_s: TemplateStringsArray, ...v: unknown[]) => { own.push(v); return Promise.resolve(1); } };
+    const out = await recordErasureTombstones([{ kind: "user", id: "user-a" }], { now, ledgerPath, tx });
+    expect(own).toHaveLength(1);
+    expect(calls).toHaveLength(0); // the module's own tenantTx was not used
+    expect(() => statSync(ledgerPath)).toThrow(); // ledger is appended by the caller after commit
+    expect(out).toHaveLength(1);
+  });
+
   it("rejects an empty subject id", async () => {
     await expect(runWithTenant("tenant-a", () => recordErasureTombstones([{ kind: "user", id: "" }], { now })))
       .rejects.toThrow("Erasure subject id is required");
