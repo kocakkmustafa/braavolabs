@@ -64,6 +64,10 @@ const ALLOWED: Record<string, Allowed> = {
     count: 1,
     reason: "`db` is injected (test seam): the caller passes tenantTxDb (agent/claude.ts), so this IS tenantTx (BRA-204 F3, fixed). The caller-side rule is pinned by the 'injected db' test below.",
   },
+  "modules/user/erasure-tombstones.ts:client.$transaction": {
+    count: 1,
+    reason: "Restore-time erasure re-application (YENI-43): a maintenance path that must delete tenant rows across tenants. `client` is the schema-owner connection the restore script opens from MIGRATE_DATABASE_URL (exempt from the tenants DELETE policy, BRA-359); tenantTx on the app role would match 0 rows. Only that script passes it; without a client the same code runs through tenantTx.",
+  },
   "modules/run/receipt.ts:client.$queryRaw": {
     count: 2,
     reason: "`client` is injected (test seam): callers jobs/router.ts, webhook/router.ts, pending-sweeper.ts pass the tenantTx tx, so the run_steps (RLS) read IS bound (BRA-204 F4 / BRA-219, fixed). The caller-side rule is pinned by the 'injected db' test below.",
