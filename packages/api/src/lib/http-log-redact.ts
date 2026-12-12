@@ -6,8 +6,9 @@ import { logRedactPaths } from "./logger";
  * general sensitive-key paths (email, password, tokens, authorization at any
  * of four depths) plus the request/response specific paths below.
  *
- * Defense-in-depth for credentials AND PII: pino-http logs request bodies on
- * errors and 4xx responses, so an unsanitized stream would leak both.
+ * Defense-in-depth for credentials AND PII. The standard req serializer does
+ * not write the body; the `req.body.*` paths are protective only (a custom
+ * serializer or customProps could add it), while header paths are live.
  */
 const httpSpecificPaths: string[] = [
       // Headers — both names + array-indexed access for the proxy paths

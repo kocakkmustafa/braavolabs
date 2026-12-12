@@ -98,7 +98,17 @@ describe("logger redaction (YENI-20)", () => {
     expect(JSON.stringify(po)).not.toContain("data: { v: 1 }");
 
     log.error({ err: new Error("cannot reach someone@example.invalid") }, "plain");
-    expect(lines[2]).not.toMatch(EMAIL_SHAPE);
+    expect(lines[2]).not.toContain("someone@example.invalid"); // stack frames may hold package@version paths, not addresses
     expect(JSON.parse(lines[2]).err.message).toBe("cannot reach [email]");
+  });
+
+  it("stays fast and correct on long address-character runs just under the scan cap", () => {
+    const t0 = performance.now();
+    const masked = maskEmails("a".repeat(65000) + "@x.io");
+    const none = maskEmails("a".repeat(60000) + "@");
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(masked).toContain("[email]");
+    expect(masked).not.toContain("@");
+    expect(none).toBe("a".repeat(60000) + "@");
   });
 });

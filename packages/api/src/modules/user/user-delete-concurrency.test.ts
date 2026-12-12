@@ -19,6 +19,7 @@ const st = vi.hoisted(() => ({
   lines: [] as string[],
   ledgerCalls: [] as number[],
   failTombstone: false,
+  ghost: false,
 }));
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
@@ -31,7 +32,7 @@ vi.mock("../../lib/db", () => {
   const release = (id: string) => { st.held.delete(id); st.lockWaiters.get(id)?.shift()?.(); };
   return {
     prisma: {
-      user: { findUnique: vi.fn(async ({ where }: any) => st.users.some((u) => u.id === where.id)
+      user: { findUnique: vi.fn(async ({ where }: any) => st.ghost || st.users.some((u) => u.id === where.id)
         ? { email: "a@example.invalid", role: "OWNER", appleId: null, tenant: { plan: "FREE", stripeSubscriptionId: null } } : null) },
     },
     tenantTx: async (fn: any) => {
@@ -87,7 +88,7 @@ async function del(userId: string, tenantId = "t1") {
 beforeEach(() => {
   st.users = [{ id: "a", tenantId: "t1" }, { id: "b", tenantId: "t1" }];
   st.tenants = new Set(["t1"]);
-  st.audits = []; st.lines = []; st.held.clear(); st.lockWaiters.clear(); st.inTx = 0; st.netInTx = 0; st.ledgerCalls = []; st.failTombstone = false;
+  st.audits = []; st.lines = []; st.held.clear(); st.lockWaiters.clear(); st.inTx = 0; st.netInTx = 0; st.ledgerCalls = []; st.failTombstone = false; st.ghost = false;
 });
 
 describe("DELETE /users/me concurrency + privacy", () => {
@@ -138,5 +139,15 @@ describe("DELETE /users/me concurrency + privacy", () => {
     expect(first.err).toBeUndefined();
     const second = await del("a");
     expect(second.err).toMatchObject({ statusCode: 404 });
+  });
+
+  it("tenant locked but the user row is gone (read-then-lock race): 404, nothing written", async () => {
+    st.ghost = true; // the pre-transaction read still sees the user
+    st.users = [{ id: "b", tenantId: "t1" }]; // "a" vanished before the lock
+    const { err } = await del("a");
+    expect(err).toMatchObject({ statusCode: 404 });
+    expect(st.tenants.has("t1")).toBe(true);
+    expect(st.audits).toEqual([]);
+    expect(st.ledgerCalls).toEqual([]);
   });
 });

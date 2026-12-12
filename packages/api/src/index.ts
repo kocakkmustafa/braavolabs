@@ -134,11 +134,10 @@ app.use(compression());
 app.use(pinoHttp({
   logger,
   // Redact sensitive fields from request/response logs (defense-in-depth).
-  // Covers credentials (auth headers, passwords, API keys, tokens) AND
-  // PII (email, name, phone) — pino-http logs full request bodies on
-  // errors and 4xx responses, so an unsanitized log stream would leak
-  // both auth material and personal data into Loki/Cloudwatch (a GDPR/
-  // KVKK problem on its own, even before the auth-leak risk).
+  // The standard pino-http req serializer does not write the request body, so
+  // the `req.body.*` paths are protective only: they matter if a custom
+  // serializer or customProps ever adds the body. Headers (authorization,
+  // cookies, signatures) are the live risk. See lib/http-log-redact.ts.
   redact: httpLogRedact,
 }));
 
