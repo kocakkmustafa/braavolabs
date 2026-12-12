@@ -4,7 +4,7 @@
  * injected in place of the remote one; the token endpoint is stubbed.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWK, type KeyLike } from "jose";
+import { SignJWT, createLocalJWKSet, customFetch, exportJWK, generateKeyPair, type JWK, type KeyLike } from "jose";
 
 const jwks = vi.hoisted(() => ({ current: null as unknown, factory: vi.fn() }));
 vi.mock("jose", async (importOriginal) => {
@@ -78,16 +78,23 @@ const goodClaims = { email: "Ann@Example.com", email_verified: true, nonce: NONC
 
 async function mint(
   claims: Record<string, unknown> = goodClaims,
-  o: { key?: KeyLike; iss?: string; aud?: string; exp?: string | number; kid?: string } = {},
+  o: {
+    key?: KeyLike;
+    iss?: string;
+    aud?: string | string[];
+    exp?: string | number | null;
+    sub?: string | null;
+    kid?: string;
+  } = {},
 ) {
-  return new SignJWT(claims)
+  const jwt = new SignJWT(claims)
     .setProtectedHeader({ alg: "RS256", kid: o.kid ?? "k1" })
     .setIssuer(o.iss ?? ISSUER)
     .setAudience(o.aud ?? CLIENT_ID)
-    .setSubject("user-1")
-    .setIssuedAt()
-    .setExpirationTime(o.exp ?? "5m")
-    .sign(o.key ?? signKey);
+    .setIssuedAt();
+  if (o.sub !== null) jwt.setSubject(o.sub ?? "user-1");
+  if (o.exp !== null) jwt.setExpirationTime(o.exp ?? "5m");
+  return jwt.sign(o.key ?? signKey);
 }
 
 function b64(obj: unknown) {
@@ -177,6 +184,52 @@ describe("id_token verification", () => {
 
   it("rejects an expired token", async () => {
     respondWith(await mint(goodClaims, { exp: Math.floor(Date.now() / 1000) - 3600 }));
+    await expect(run()).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it("rejects a validly signed token without exp", async () => {
+    respondWith(await mint(goodClaims, { exp: null }));
+    await expect(run()).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it("rejects a validly signed token without sub", async () => {
+    respondWith(await mint(goodClaims, { sub: null }));
+    await expect(run()).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it("rejects HS256 even when the key set holds a matching oct key (algorithm allowlist)", async () => {
+    const secret = new TextEncoder().encode("shared-secret-shared-secret-1234567");
+    const rsaSet = jwks.current;
+    jwks.current = createLocalJWKSet({
+      keys: [{ kty: "oct", kid: "oct1", alg: "HS256", k: Buffer.from(secret).toString("base64url") }],
+    });
+    try {
+      const t = await new SignJWT(goodClaims)
+        .setProtectedHeader({ alg: "HS256", kid: "oct1" })
+        .setIssuer(ISSUER)
+        .setAudience(CLIENT_ID)
+        .setSubject("u")
+        .setExpirationTime("5m")
+        .sign(secret);
+      respondWith(t);
+      await expect(run()).rejects.toMatchObject({ statusCode: 401 });
+    } finally {
+      jwks.current = rsaSet;
+    }
+  });
+
+  it("accepts a multi-audience token only when azp is the client id", async () => {
+    respondWith(await mint({ ...goodClaims, azp: CLIENT_ID }, { aud: [CLIENT_ID, "other"] }));
+    await expect(run()).resolves.toMatchObject({ email: "ann@example.com" });
+  });
+
+  it("rejects a multi-audience token with a missing azp", async () => {
+    respondWith(await mint(goodClaims, { aud: [CLIENT_ID, "other"] }));
+    await expect(run()).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it("rejects a multi-audience token with a foreign azp", async () => {
+    respondWith(await mint({ ...goodClaims, azp: "other" }, { aud: [CLIENT_ID, "other"] }));
     await expect(run()).rejects.toMatchObject({ statusCode: 401 });
   });
 
@@ -309,5 +362,76 @@ describe("connections without a stored jwks_uri", () => {
   it("does not re-run discovery when everything is stored and fresh", async () => {
     await getOidcConnection("tenant-1");
     expect(net.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("Microsoft Entra email verification (xms_edov)", () => {
+  const TID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+  const ENTRA = "https://login.microsoftonline.com/" + TID + "/v2.0";
+  const noVerified = { email: "ann@example.com", nonce: NONCE };
+
+  it("accepts an Entra token with xms_edov true and no email_verified", async () => {
+    db.find.mockResolvedValue(connection({ issuer: ENTRA }));
+    respondWith(await mint({ ...noVerified, xms_edov: true }, { iss: ENTRA }));
+    await expect(run()).resolves.toMatchObject({ email: "ann@example.com" });
+  });
+
+  for (const [name, extra] of [
+    ["missing", {}],
+    ["false", { xms_edov: false }],
+    ["a string", { xms_edov: "true" }],
+  ] as const) {
+    it("rejects an Entra token with xms_edov " + name, async () => {
+      db.find.mockResolvedValue(connection({ issuer: ENTRA }));
+      respondWith(await mint({ ...noVerified, ...extra }, { iss: ENTRA }));
+      await expect(run()).rejects.toMatchObject({ statusCode: 403 });
+    });
+  }
+
+  it("rejects xms_edov true from a non-Entra issuer", async () => {
+    respondWith(await mint({ ...noVerified, xms_edov: true }));
+    await expect(run()).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it("rejects xms_edov true when email_verified is explicitly false", async () => {
+    db.find.mockResolvedValue(connection({ issuer: ENTRA }));
+    respondWith(await mint({ ...noVerified, email_verified: false, xms_edov: true }, { iss: ENTRA }));
+    await expect(run()).rejects.toMatchObject({ statusCode: 403 });
+  });
+});
+
+describe("remote key set plumbing", () => {
+  it("routes key fetches through the SSRF-guarded fetch", async () => {
+    const uri = ISSUER + "/jwks-fetch-probe";
+    db.find.mockResolvedValue(connection({ jwksUri: uri }));
+    respondWith(await mint());
+    await run();
+    const call = jwks.factory.mock.calls.find((c) => String(c[0]) === uri)!;
+    const guarded = call[1][customFetch] as (u: string, i: RequestInit) => Promise<Response>;
+    net.fetch.mockClear();
+    net.fetch.mockImplementation(async () => new Response("{}", { status: 200 }));
+    await guarded(uri, { method: "GET" });
+    expect(net.fetch).toHaveBeenCalledTimes(1);
+    expect(net.fetch.mock.calls[0][0]).toBe(uri);
+    expect(net.fetch.mock.calls[0][2]).toMatchObject({ requireHttps: true });
+  });
+
+  it("bounds the key-set cache at 256 and drops the oldest first", async () => {
+    const uri = (i: number) => ISSUER + "/jwks-cap-" + i;
+    const built = (i: number) => jwks.factory.mock.calls.filter((c) => String(c[0]) === uri(i)).length;
+    for (let i = 0; i < 257; i++) {
+      db.find.mockResolvedValue(connection({ jwksUri: uri(i) }));
+      respondWith(await mint());
+      await run();
+    }
+    expect(built(0)).toBe(1);
+    db.find.mockResolvedValue(connection({ jwksUri: uri(256) }));
+    respondWith(await mint());
+    await run();
+    expect(built(256)).toBe(1); // newest still cached
+    db.find.mockResolvedValue(connection({ jwksUri: uri(0) }));
+    respondWith(await mint());
+    await run();
+    expect(built(0)).toBe(2); // oldest was evicted and rebuilt
   });
 });

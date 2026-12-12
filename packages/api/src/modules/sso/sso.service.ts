@@ -358,7 +358,15 @@ export async function consumeCallback(params: {
   // Only trust an address the IdP says it verified. A missing claim is treated
   // as unverified (fail closed): accepting it would let a tenant user claim any
   // address at the IdP, including one belonging to an existing account.
-  if (decoded.email_verified !== true) {
+  //
+  // Microsoft Entra does not emit `email_verified`. It offers the optional
+  // `xms_edov` claim (email domain owner verified) instead, which must be
+  // enabled on the app registration; we honour it only for an Entra issuer
+  // and only when it is boolean true. Anything else keeps the strict rejection.
+  const verified =
+    decoded.email_verified === true ||
+    (decoded.email_verified === undefined && isEntraIssuer(conn.issuer) && decoded.xms_edov === true);
+  if (!verified) {
     throw new AppError(403, "OIDC email is not verified by the identity provider");
   }
 
@@ -399,7 +407,14 @@ const CLOCK_TOLERANCE_SECONDS = 30;
 
 // One remote key set per jwks_uri, kept for the life of the process. jose
 // caches and rotates the keys inside the set (by `kid`).
+// Bounded: the oldest entry is dropped past the cap (Map keeps insertion order).
+const JWKS_CACHE_MAX = 256;
 const jwksSets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+
+const ENTRA_ISSUER_RE = /^https:\/\/login\.microsoftonline\.com\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/v2\.0$/i;
+function isEntraIssuer(issuer: string): boolean {
+  return ENTRA_ISSUER_RE.test(issuer);
+}
 
 function getJwks(jwksUri: string) {
   let set = jwksSets.get(jwksUri);
@@ -411,6 +426,10 @@ function getJwks(jwksUri: string) {
       [customFetch]: (url: string, init: RequestInit) =>
         safeExternalFetch(url, init, { requireHttps: true, maxResponseBytes: 1024 * 1024 }),
     });
+    if (jwksSets.size >= JWKS_CACHE_MAX) {
+      const oldest = jwksSets.keys().next().value;
+      if (oldest !== undefined) jwksSets.delete(oldest);
+    }
     jwksSets.set(jwksUri, set);
   }
   return set;
@@ -419,7 +438,7 @@ function getJwks(jwksUri: string) {
 async function verifyIdToken(
   idToken: string,
   opts: { issuer: string; clientId: string; jwksUri?: string | null; nonce?: string; tenantId: string },
-): Promise<JWTPayload & { email?: unknown; email_verified?: unknown; hd?: unknown; name?: unknown; picture?: unknown }> {
+): Promise<JWTPayload & { email?: unknown; email_verified?: unknown; hd?: unknown; azp?: unknown; xms_edov?: unknown; name?: unknown; picture?: unknown }> {
   // Fail closed: without a known key set there is nothing to verify against.
   if (!opts.jwksUri) {
     throw new AppError(500, "OIDC jwks_uri is not configured for this connection");
@@ -443,6 +462,10 @@ async function verifyIdToken(
       "OIDC id_token verification failed",
     );
     throw new AppError(401, "OIDC id_token verification failed");
+  }
+  // OIDC Core 3.1.3.7: with several audiences, `azp` must be present and be us.
+  if (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== opts.clientId) {
+    throw new AppError(401, "OIDC authorized party mismatch");
   }
   if (typeof payload.nonce !== "string" || payload.nonce !== opts.nonce) {
     throw new AppError(401, "OIDC nonce mismatch");
