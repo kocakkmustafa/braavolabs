@@ -394,7 +394,10 @@ test("workflow header describes the real behaviour (memory prints container name
 });
 
 test("probe workflow stays read-only: no write/restart/deploy commands, set +x, main only, dispatch only", () => {
-  assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|compose|pull|prune)|reboot|shutdown|rm -rf|kill /);
+  assert.doesNotMatch(workflow, /docker (restart|stop|start|kill|rm|run|pull|prune)|reboot|shutdown|rm -rf|kill /);
+  // BRA-349: `docker compose` appears exactly once, as the pre-deploy backup command run by predeploy-preflight (exec of pg_dump, output counted, never stored)
+  assert.equal((workflow.match(/docker compose/g) ?? []).length, 1);
+  assert.match(workflow, /docker compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null 2>\/dev\/null \| gzip -c 2>\/dev\/null \| wc -c/);
   // docker exec appears exactly four times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t) and its read-only psql,
   // and BRA-244 census (one read-only psql entry point, pgq, used by its six groups).
   assert.equal((workflow.match(/docker exec/g) ?? []).length, 4);
@@ -872,7 +875,7 @@ function runBackupFilter(raw) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_nonempty", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "paid_plan_company_present", "agents_with_elevated_tool_present", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h"];
+const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_nonempty", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "paid_plan_company_present", "agents_with_elevated_tool_present", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h", "backup_container_health"];
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
@@ -891,7 +894,7 @@ test("backup-health filter: always the fixed labels in order; anything else beco
   assert.match(runBackupFilter("offsite_last_upload_age_hours=unset\n"), /^offsite_last_upload_age_hours=unset$/m);
   assert.match(runBackupFilter("offsite_last_upload_age_hours=my-bucket\n"), /^offsite_last_upload_age_hours=unavailable$/m);
   assert.doesNotMatch(out, /some-bucket-name|trailing|scheme-like|evil/);
-  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z_]+_nonempty=(yes|no|unavailable)|(paid_plan_company_present|agents_with_elevated_tool_present)=(yes|no|unavailable)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
+  const re = /^(backup_container_state=(running|not_running|not_found|ambiguous)|newest_dump_non_empty=(yes|no|unavailable)|newest_dump_gzip_valid=(yes|no|unavailable)|offsite_(bucket|key)=(set|empty|unset|unavailable)|offsite_prefix=(set|unset|unavailable)|offsite_region=([a-z]{2}(-[a-z]+)+-[0-9]|other|unset|unavailable)|offsite_remote_objects=([0-9]+|unset|unavailable)|offsite_(last_upload|remote_newest)_age_hours=(none|unset)|[a-z_]+_nonempty=(yes|no|unavailable)|(paid_plan_company_present|agents_with_elevated_tool_present)=(yes|no|unavailable)|backup_container_health=(healthy|unhealthy|starting|none|unknown)|[a-z0-9_]+=(-?[0-9]+|unavailable))$/;
   for (const l of lines) assert.match(l, re);
   // memory_embeddings_nonempty passes only yes|no; a count (the old memory_embeddings_rows style) never reaches the log
   for (const v of ["yes", "no"]) assert.match(runBackupFilter(`memory_embeddings_nonempty=${v}\n`), new RegExp(`^memory_embeddings_nonempty=${v}$`, "m"));
@@ -1908,10 +1911,16 @@ function tickLine({ minutes = 10, mode = "shadow", aborted = false, msg = "IAP r
 const initLine = (dryRun, shadow, minutes = 600) => `{"level":30,"time":${Math.round(minAgo(minutes))},"pid":1,"hostname":"h","dryRun":${dryRun},"shadow":${shadow},"msg":"IAP reverify sweeper initialized"}\n`;
 const RV_LAST = ["a_lapsed_recent", "a_expiring", "a_lapsed_old", "c_stale", "d_recovery", "processed", "would_closed", "would_updated", "held", "would_recovered", "recovery_held", "providerErrors", "notFound", "productMismatch", "errors"];
 
+// BRA-355: the 26-hour totals, in the order the readout prints them (each fam field: shadow/count name first, then the write name)
+const RV_SUM_ORDER = ["a_lapsed_recent", "a_expiring", "a_lapsed_old", "c_stale", "d_recovery", "processed", "would_closed", "closed", "would_updated", "updated", "held", "would_recovered", "recovered", "recovery_held", "providerErrors", "notFound", "productMismatch", "errors"];
+// totals for the four default shadow rounds of test (a): lower bounds 1+1+1+1, 5*4, 20*4, 5+5+5+20, would_closed 1*4, all others 0
+const RV_SUM_A = { a_lapsed_recent: "1-4", a_lapsed_old: "20-99", c_stale: "20-99", processed: "20-99", would_closed: "1-4" };
+const RV_SUM_LINES_A = RV_SUM_ORDER.map((k) => `reverify_sum_min_${k}=${RV_SUM_A[k] ?? "0"}`);
+
 test("reverify-readout is a dispatch option and a validated mode; the existing six modes stay in place", () => {
   const modes = probeModes(workflow);
-  assert.deepEqual(modes, ["memory", "env-inventory", "rls-readout", "backup-health", "mem-peaks", "census", "reverify-readout"]);
-  assert.match(workflow, /"\$PROBE_MODE" == census \|\| "\$PROBE_MODE" == reverify-readout \]\]/);
+  assert.deepEqual(modes, ["memory", "env-inventory", "rls-readout", "backup-health", "mem-peaks", "census", "reverify-readout", "predeploy-preflight"]);
+  assert.match(workflow, /"\$PROBE_MODE" == census \|\| "\$PROBE_MODE" == reverify-readout \|\| "\$PROBE_MODE" == predeploy-preflight \]\]/);
   assert.match(workflow, /elif \[\[ "\$PROBE_MODE" == reverify-readout \]\]; then/);
   const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
   assert.match(dedented, /^REMOTE_REVERIFY$/m);
@@ -1974,6 +1983,10 @@ test("(a) a log with shadow ticks gives the expected fixed lines and nothing els
     "reverify_last_productMismatch=0",
     "reverify_last_errors=0",
     "reverify_last_write_keys=no",
+    // BRA-355: 26-hour totals follow the last_* lines (lower bounds of the tick buckets, summed)
+    "reverify_ticks_nonzero_processed=2-5",
+    "reverify_ticks_with_write_keys=0",
+    ...RV_SUM_LINES_A,
     "reverify_readout_complete=yes",
   ]);
   assert.match(r.remote.calls, /^ps --format \{\{\.Names\}\}$/m);
@@ -2003,7 +2016,7 @@ test("(c) a last tick in write mode with un-prefixed keys: last_mode=write, writ
   assert.match(r.out, /^reverify_last_closed=5-19$/m);
   assert.match(r.out, /^reverify_last_updated=1-4$/m);
   assert.match(r.out, /^reverify_last_recovered=1-4$/m);
-  assert.doesNotMatch(r.out, /would_/);
+  assert.doesNotMatch(r.out, /reverify_last_would_/); // BRA-355: the new reverify_sum_min_would_* lines legitimately carry the word
   assert.match(r.out, /^reverify_ticks_mode_shadow=1$/m);
   assert.match(r.out, /^reverify_ticks_mode_other=1$/m);
   // the shadow-only keys in a shadow line never give write_keys=yes
@@ -2241,6 +2254,948 @@ test("r2 V2d: the stricter rules change nothing for realistic remote output (3 i
     assert.deepEqual(f.out.split("\n").filter(Boolean), [...names, "reverify_readout_complete=yes"]);
   }
 });
+
+// ======================= BRA-355 (B): 26-hour totals in reverify-readout =======================
+const ZERO = { a_lapsed_recent: "0", a_expiring: "0", a_lapsed_old: "0", c_stale: "0", d_recovery: "0", processed: "0", held: "0", recovery_held: "0", providerErrors: "0", notFound: "0", productMismatch: "0", errors: "0", closed: "0", updated: "0", recovered: "0" };
+const sumOf = (out, k) => out.match(new RegExp(`^reverify_sum_min_${k}=(.*)$`, "m"))?.[1];
+const lineVal = (out, k) => out.match(new RegExp(`^${k}=(.*)$`, "m"))?.[1];
+
+test("BRA-355 B1: first round worked, the rest are 0: totals are bucket LOWER bounds summed, named reverify_sum_min_*, one line per field", () => {
+  const log = initLine(true, true) + tickLine({ minutes: 300, fields: { ...ZERO, processed: "20-99", closed: "5-19", a_lapsed_old: "5-19" } }) + [250, 200, 150, 100, 50].map((m) => tickLine({ minutes: m, fields: ZERO })).join("");
+  const r = rvFull({ log });
+  assert.equal(r.status, 0, r.stderr + r.out);
+  for (const k of RV_SUM_ORDER) assert.equal((r.out.match(new RegExp(`^reverify_sum_min_${k}=`, "gm")) || []).length, 1, k);
+  assert.equal(sumOf(r.out, "processed"), "20-99");
+  assert.equal(sumOf(r.out, "would_closed"), "5-19");
+  assert.equal(sumOf(r.out, "a_lapsed_old"), "5-19");
+  for (const k of RV_SUM_ORDER.filter((x) => !["processed", "would_closed", "a_lapsed_old"].includes(x))) assert.equal(sumOf(r.out, k), "0", k);
+  assert.equal(lineVal(r.out, "reverify_ticks_nonzero_processed"), "1");
+  assert.equal(lineVal(r.out, "reverify_ticks_with_write_keys"), "0");
+  // the last_* lines still describe the LAST round only
+  assert.equal(lineVal(r.out, "reverify_last_processed"), "0");
+  assert.equal(lineVal(r.out, "reverify_ticks_26h"), "6-12");
+});
+
+test("BRA-355 B1b: the sum is the bucket of the summed lower bounds (1-4 x25 = 25 -> 20-99; 20-99 x5 = 100 -> 100+; 5-19 x4 = 20 -> 20-99)", () => {
+  const many = (n, f) => Array.from({ length: n }, (_, i) => tickLine({ minutes: 30 + i, fields: { ...ZERO, ...f } })).join("");
+  assert.equal(sumOf(rvFull({ log: many(25, { a_lapsed_recent: "1-4" }) }).out, "a_lapsed_recent"), "20-99");
+  assert.equal(sumOf(rvFull({ log: many(5, { c_stale: "20-99" }) }).out, "c_stale"), "100+");
+  assert.equal(sumOf(rvFull({ log: many(4, { a_lapsed_old: "5-19" }) }).out, "a_lapsed_old"), "20-99");
+  assert.equal(sumOf(rvFull({ log: many(3, { a_lapsed_old: "5-19" }) }).out, "a_lapsed_old"), "5-19");
+  assert.equal(sumOf(rvFull({ log: many(4, { errors: "1-4" }) }).out, "errors"), "1-4");
+  assert.equal(sumOf(rvFull({ log: many(1, { errors: "100+" }) }).out, "errors"), "100+");
+  assert.equal(lineVal(rvFull({ log: many(3, { processed: "1-4" }) }).out, "reverify_ticks_nonzero_processed"), "2-5");
+});
+
+test("BRA-355 B2: a field that cannot be read in ONE round makes that total unknown (never 0); the other totals are still given", () => {
+  const good = (m) => tickLine({ minutes: m, fields: { ...ZERO, a_lapsed_recent: "1-4" } });
+  const bad = tickLine({ minutes: 50, fields: { ...ZERO, a_lapsed_recent: "1-4", processed: "lots", a_lapsed_old: "7" } });
+  const r = rvFull({ log: good(80) + bad + good(20) });
+  assert.equal(r.status, 0, r.out);
+  assert.equal(sumOf(r.out, "processed"), "unknown");
+  assert.equal(sumOf(r.out, "a_lapsed_old"), "unknown");
+  assert.equal(lineVal(r.out, "reverify_ticks_nonzero_processed"), "unknown");
+  assert.equal(sumOf(r.out, "a_lapsed_recent"), "1-4");
+  assert.equal(sumOf(r.out, "errors"), "0");
+  // a round that lacks both names of a closed/updated/recovered pair: both totals of the pair are unknown
+  const noClosed = tickLine({ minutes: 30, fields: ZERO }).replace('"would_closed":"0",', "");
+  const r2 = rvFull({ log: noClosed });
+  assert.equal(sumOf(r2.out, "would_closed"), "unknown");
+  assert.equal(sumOf(r2.out, "closed"), "unknown");
+  assert.equal(sumOf(r2.out, "would_updated"), "0");
+  // an un-prefixed key that is present but unreadable is not read as 0
+  const weird = tickLine({ minutes: 30, fields: ZERO }).replace('"would_closed":"0",', '"would_closed":"0","closed":"weird",');
+  assert.equal(sumOf(rvFull({ log: weird }).out, "closed"), "unknown");
+  assert.equal(lineVal(rvFull({ log: weird }).out, "reverify_ticks_with_write_keys"), "1");
+});
+
+test("BRA-355 B3: a write round with un-prefixed keys gives ticks_with_write_keys >= 1 and the un-prefixed totals; a shadow-only window gives 0", () => {
+  const log = tickLine({ minutes: 60, fields: ZERO }) + tickLine({ minutes: 20, mode: "write", prefixed: false, fields: { ...ZERO, closed: "5-19", updated: "1-4", recovered: "1-4" } });
+  const r = rvFull({ log });
+  assert.equal(r.status, 0, r.out);
+  assert.equal(lineVal(r.out, "reverify_ticks_with_write_keys"), "1");
+  assert.equal(sumOf(r.out, "closed"), "5-19");
+  assert.equal(sumOf(r.out, "updated"), "1-4");
+  assert.equal(sumOf(r.out, "recovered"), "1-4");
+  assert.equal(sumOf(r.out, "would_closed"), "0");
+  const shadowOnly = rvFull({ log: [90, 60, 30].map((m) => tickLine({ minutes: m })).join("") });
+  assert.equal(lineVal(shadowOnly.out, "reverify_ticks_with_write_keys"), "0");
+  assert.equal(lineVal(shadowOnly.out, "reverify_ticks_26h"), "2-5");
+  const three = rvFull({ log: Array.from({ length: 3 }, (_, i) => tickLine({ minutes: 20 + i, mode: "write", prefixed: false, fields: { ...ZERO, closed: "1-4" } })).join("") });
+  assert.equal(lineVal(three.out, "reverify_ticks_with_write_keys"), "2-5");
+});
+
+// BRA-355: the existing last_* / init / tick-count lines are exactly what the pre-BRA-355 readout printed (golden values taken from the code before this change)
+const RV_GOLDEN_PREFIX = /^(reverify_last_|reverify_init_|reverify_ticks_26h|reverify_ticks_mode_|reverify_ticks_aborted)/;
+const rvScenarios = () => [
+  ["shadow rounds + init", initLine(true, true) + tickLine({ minutes: 300 }) + tickLine({ minutes: 100, aborted: true }) + tickLine({ minutes: 20 })],
+  ["no rounds, init only", initLine(false, true)],
+  ["nothing", ""],
+  ["last round write, un-prefixed", tickLine({ minutes: 60 }) + tickLine({ minutes: 5, mode: "write", prefixed: false, fields: { closed: "100+", updated: "5-19", recovered: "20-99" } })],
+  ["write in the middle, last shadow", tickLine({ minutes: 90 }) + tickLine({ minutes: 60, mode: "write", prefixed: false }) + tickLine({ minutes: 30 })],
+  ["count rounds", initLine(true, false) + tickLine({ minutes: 200, mode: "count", msg: "IAP reverify count" }) + tickLine({ minutes: 100, mode: "count", msg: "IAP reverify count" })],
+  ["aborted last", tickLine({ minutes: 45, aborted: true })],
+  ["bucket value outside the set", tickLine({ minutes: 45, fields: { processed: "7", errors: "lots" } })],
+  ["iso time", tickLine({}).replace(/"time":\d+/, '"time":"2026-12-06T10:00:00Z"')],
+  ["old round", tickLine({ minutes: 600 })],
+  ["two inits", initLine(false, false, 700) + tickLine({}) + initLine(true, true, 100)],
+  ["unknown mode", tickLine({ mode: "weird" }) + tickLine({ minutes: 5, mode: "shadow2" })],
+  // 16 more inputs (28 in all, as the order asked); their golden lines come from the script as it stood on main
+  ["one shadow round, large buckets", tickLine({ minutes: 20, fields: { a_lapsed_old: "100+", processed: "100+", errors: "5-19" } })],
+  ["write rounds only", tickLine({ minutes: 80, mode: "write", prefixed: false, fields: { closed: "1-4" } }) + tickLine({ minutes: 40, mode: "write", prefixed: false, fields: { updated: "5-19" } })],
+  ["shadow then count", tickLine({ minutes: 200 }) + tickLine({ minutes: 20, mode: "count", msg: "IAP reverify count" })],
+  ["aborted in the middle", tickLine({ minutes: 120 }) + tickLine({ minutes: 60, aborted: true }) + tickLine({ minutes: 20 })],
+  ["init after the ticks", tickLine({ minutes: 200 }) + initLine(false, true, 30)],
+  ["a hundred shadow rounds", Array.from({ length: 100 }, (_, i) => tickLine({ minutes: 20 + i })).join("")],
+  ["twelve shadow rounds", Array.from({ length: 12 }, (_, i) => tickLine({ minutes: 20 + i })).join("")],
+  ["a non-JSON line between rounds", tickLine({ minutes: 100 }) + "not json at all\n" + tickLine({ minutes: 20 })],
+  ["a failed round line", tickLine({ minutes: 100 }) + '{"level":50,"time":1,"pid":1,"hostname":"h","msg":"IAP reverify tick failed"}\n'],
+  ["recovered and held set", tickLine({ minutes: 30, fields: { held: "5-19", recovered: "1-4", recovery_held: "1-4" } })],
+  ["provider errors", tickLine({ minutes: 30, fields: { providerErrors: "20-99", notFound: "5-19", productMismatch: "1-4" } })],
+  ["expiring only", tickLine({ minutes: 30, fields: { a_expiring: "100+", processed: "0" } })],
+  ["two inits, ticks between", initLine(true, false, 400) + tickLine({ minutes: 200 }) + initLine(true, true, 100) + tickLine({ minutes: 10 })],
+  ["count with write keys", tickLine({ minutes: 30, mode: "count", msg: "IAP reverify count", prefixed: false })],
+  ["bucket outside the set in the first of two", tickLine({ minutes: 100, fields: { c_stale: "9" } }) + tickLine({ minutes: 20 })],
+  ["a round older than 26 hours only", tickLine({ minutes: 26 * 60 + 120 })],
+];
+const RV_GOLDEN = {
+  "shadow rounds + init": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=2-5|reverify_ticks_mode_other=0|reverify_ticks_aborted=1|reverify_init_dry_run=true|reverify_init_shadow=true|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "no rounds, init only": "reverify_ticks_26h=0|reverify_ticks_mode_shadow=0|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=false|reverify_init_shadow=true|reverify_last_mode=unknown|reverify_last_aborted=unknown|reverify_last_age=none|reverify_last_a_lapsed_recent=unknown|reverify_last_a_expiring=unknown|reverify_last_a_lapsed_old=unknown|reverify_last_c_stale=unknown|reverify_last_d_recovery=unknown|reverify_last_processed=unknown|reverify_last_would_closed=unknown|reverify_last_would_updated=unknown|reverify_last_held=unknown|reverify_last_would_recovered=unknown|reverify_last_recovery_held=unknown|reverify_last_providerErrors=unknown|reverify_last_notFound=unknown|reverify_last_productMismatch=unknown|reverify_last_errors=unknown|reverify_last_write_keys=no",
+  "nothing": "reverify_ticks_26h=0|reverify_ticks_mode_shadow=0|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=unknown|reverify_last_aborted=unknown|reverify_last_age=none|reverify_last_a_lapsed_recent=unknown|reverify_last_a_expiring=unknown|reverify_last_a_lapsed_old=unknown|reverify_last_c_stale=unknown|reverify_last_d_recovery=unknown|reverify_last_processed=unknown|reverify_last_would_closed=unknown|reverify_last_would_updated=unknown|reverify_last_held=unknown|reverify_last_would_recovered=unknown|reverify_last_recovery_held=unknown|reverify_last_providerErrors=unknown|reverify_last_notFound=unknown|reverify_last_productMismatch=unknown|reverify_last_errors=unknown|reverify_last_write_keys=no",
+  "last round write, un-prefixed": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=1|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=write|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_closed=100+|reverify_last_updated=5-19|reverify_last_held=0|reverify_last_recovered=20-99|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=yes",
+  "write in the middle, last shadow": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=2-5|reverify_ticks_mode_other=1|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "count rounds": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=0|reverify_ticks_mode_other=2-5|reverify_ticks_aborted=0|reverify_init_dry_run=true|reverify_init_shadow=false|reverify_last_mode=count|reverify_last_aborted=false|reverify_last_age=90m-6h|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "aborted last": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=1|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=true|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "bucket value outside the set": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=unknown|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=unknown|reverify_last_write_keys=no",
+  "iso time": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=unknown|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "old round": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=6h+|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "two inits": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=true|reverify_init_shadow=true|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "unknown mode": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=0|reverify_ticks_mode_other=2-5|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=unknown|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "one shadow round, large buckets": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=100+|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=100+|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=5-19|reverify_last_write_keys=no",
+  "write rounds only": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=0|reverify_ticks_mode_other=2-5|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=write|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_closed=1-4|reverify_last_updated=5-19|reverify_last_held=0|reverify_last_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=yes",
+  "shadow then count": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=1|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=count|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "aborted in the middle": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=2-5|reverify_ticks_mode_other=0|reverify_ticks_aborted=1|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "init after the ticks": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=false|reverify_init_shadow=true|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=90m-6h|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "a hundred shadow rounds": "reverify_ticks_26h=31+|reverify_ticks_mode_shadow=31+|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=90m-6h|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "twelve shadow rounds": "reverify_ticks_26h=6-12|reverify_ticks_mode_shadow=6-12|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "a non-JSON line between rounds": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=2-5|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "a failed round line": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=90m-6h|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "recovered and held set": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=5-19|reverify_last_would_recovered=1-4|reverify_last_recovery_held=1-4|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "provider errors": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=20-99|reverify_last_notFound=5-19|reverify_last_productMismatch=1-4|reverify_last_errors=0|reverify_last_write_keys=no",
+  "expiring only": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=100+|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=0|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "two inits, ticks between": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=2-5|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=true|reverify_init_shadow=true|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "count with write keys": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=0|reverify_ticks_mode_other=1|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=count|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_closed=1-4|reverify_last_updated=0|reverify_last_held=0|reverify_last_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=yes",
+  "bucket outside the set in the first of two": "reverify_ticks_26h=2-5|reverify_ticks_mode_shadow=2-5|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=0-90m|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no",
+  "a round older than 26 hours only": "reverify_ticks_26h=1|reverify_ticks_mode_shadow=1|reverify_ticks_mode_other=0|reverify_ticks_aborted=0|reverify_init_dry_run=unknown|reverify_init_shadow=unknown|reverify_last_mode=shadow|reverify_last_aborted=false|reverify_last_age=6h+|reverify_last_a_lapsed_recent=1-4|reverify_last_a_expiring=0|reverify_last_a_lapsed_old=5-19|reverify_last_c_stale=20-99|reverify_last_d_recovery=0|reverify_last_processed=5-19|reverify_last_would_closed=1-4|reverify_last_would_updated=0|reverify_last_held=0|reverify_last_would_recovered=0|reverify_last_recovery_held=0|reverify_last_providerErrors=0|reverify_last_notFound=0|reverify_last_productMismatch=0|reverify_last_errors=0|reverify_last_write_keys=no"
+};
+test("BRA-355 B4: the existing readout lines are unchanged for 28 realistic inputs (goldens: the script as it stood on main)", () => {
+  assert.equal(rvScenarios().length, 28);
+  const got = Object.fromEntries(rvScenarios().map(([name, log]) => [name, rvFull({ log }).out.split("\n").filter((l) => RV_GOLDEN_PREFIX.test(l)).join("|")]));
+  assert.deepEqual(got, RV_GOLDEN);
+});
+
+test("BRA-355 B5: the runner filter covers the new names: bad value, missing, duplicate and foreign sum names are all red and never printed", () => {
+  const good = rvRemoteRun({ log: tickLine({}) }).out;
+  assert.match(good, /^reverify_sum_min_processed=/m);
+  const ok = rvFilter(good);
+  assert.equal(ok.status, 0, ok.out);
+  assert.match(ok.out, /^reverify_sum_min_processed=5-19$/m);
+  const set = (label, v) => good.split("\n").map((l) => (l.startsWith(`${label}=`) ? `${label}=${v}` : l)).join("\n");
+  for (const [label, bad] of [["reverify_sum_min_processed", "17"], ["reverify_sum_min_errors", "victim@example.com"], ["reverify_ticks_nonzero_processed", "7"], ["reverify_ticks_with_write_keys", "unknown"]]) {
+    const f = rvFilter(set(label, bad));
+    redOut(f);
+    assert.match(f.out, new RegExp(`^${label}=REJECTED$`, "m"), label);
+    assert.doesNotMatch(f.out, new RegExp(`^${label}=${bad}$`, "m"), `${label}: value not printed`);
+    // a unique bad value must appear NOWHERE in the output (not on another line either)
+    if (bad.includes("@")) assert.ok(!f.out.includes(bad), `${label}: unique bad value appears nowhere`);
+  }
+  redOut(rvFilter(good.split("\n").filter((l) => !l.startsWith("reverify_sum_min_held=")).join("\n")));
+  const dup = rvFilter(`${good}reverify_sum_min_held=100+\n`);
+  redOut(dup);
+  assert.match(dup.out, /^reverify_sum_min_held=REJECTED$/m);
+  const evil = rvFilter(`${good}reverify_sum_min_evil=1\n`);
+  redOut(evil);
+  assert.match(evil.out, /^reverify_unexpected_label=REJECTED$/m);
+  assert.doesNotMatch(evil.out, /evil/);
+  // unknown is a valid value for the nonzero-processed count and for every total
+  const unk = rvFilter(set("reverify_sum_min_processed", "unknown").split("\n").map((l) => (l.startsWith("reverify_ticks_nonzero_processed=") ? "reverify_ticks_nonzero_processed=unknown" : l)).join("\n"));
+  assert.equal(unk.status, 0, unk.out);
+  assert.match(unk.out, /^reverify_sum_min_processed=unknown$/m);
+});
+
+// ======================= BRA-355 header =======================
+test("BRA-355/349 header states the contracts of the new lines and the new mode", () => {
+  const header = workflow.split("\non:")[0];
+  for (const t of ["reverify_sum_min_", "reverify_ticks_nonzero_processed", "reverify_ticks_with_write_keys", "LOWER bound", "backup_container_health", "predeploy-preflight", "BRA-349", "predeploy_probe_dump_rc", "predeploy_probe_gz_size", "predeploy_probe_pg_oom_delta", "predeploy_backup_loop_busy", "predeploy_preflight_complete", "predeploy_docker_dashdash", "full read"]) assert.ok(header.includes(t), `header mentions ${t}`);
+  assert.doesNotMatch(header, /docker compose/);
+});
+
+// ======================= BRA-349 (A): predeploy-preflight =======================
+const realTool = (n) => {
+  const r = spawnSync("sh", ["-c", `command -v ${n}`], { encoding: "utf8" });
+  assert.equal(r.status, 0, `${n} not found on the test host`);
+  return r.stdout.trim();
+};
+const pfRemote = () => {
+  const m = workflow.match(/<<'REMOTE_PREDEPLOY' > "\$raw_out" \|\| true\n([\s\S]*?)\n\s+REMOTE_PREDEPLOY\n/);
+  assert.ok(m, "predeploy-preflight remote script present");
+  return m[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+};
+const pfFilterText = () => {
+  const m = workflow.match(/( {12}pf_bad=0[\s\S]*?)\n {12}cat "\$probe_out"/);
+  assert.ok(m, "predeploy-preflight runner filter present");
+  return m[1];
+};
+function pfFilter(raw) {
+  const dir = mkdtempSync(join(tmpdir(), "pf-filter-"));
+  try {
+    writeFileSync(join(dir, "raw.txt"), raw);
+    const r = spawnSync(realTool("bash"), ["-c", `set -euo pipefail\nraw_out=raw.txt\nprobe_out=out.txt\nprobe_rc=0\n${pfFilterText()}\ncat out.txt\nexit "$probe_rc"`], { cwd: dir, encoding: "utf8" });
+    return { out: r.stdout, status: r.status, stderr: r.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const PF_LABELS = ["predeploy_probe_dump_rc", "predeploy_probe_gzip_rc", "predeploy_probe_gz_size", "predeploy_probe_seconds", "predeploy_probe_pg_oom_delta", "predeploy_dir_state", "predeploy_fs_free", "predeploy_fs_enough", "predeploy_tools", "predeploy_docker_dashdash", "predeploy_backup_loop_busy", "predeploy_pg_mem_room", "predeploy_deploy_busy"];
+const PF_DUMP = randomBytes(2_000_000);
+const walkTree = (d) => {
+  const r = spawnSync("find", [d, "-print"], { encoding: "utf8" });
+  return r.stdout.split("\n").filter(Boolean).sort().join("\n");
+};
+// Fake `docker top` output in the REAL shape (docker 29, `-eo pid,comm`): a PID COMMAND header and one aligned row per process.
+const topReal = (...rows) => `PID                 COMMAND\n${rows.map(([pid, comm]) => `${String(pid).padEnd(20)}${comm}`).join("\n")}\n`;
+const TOP_SHELLS = topReal([1, "sh"], [7, "sleep"]);
+const PS_NORMAL = "/sbin/init\n/usr/sbin/sshd -D\nsshd: ubuntu@notty\nbash -s\ndockerd -H fd://\n";
+const PF_MARK = "LEAKMARK_7f3a9c"; // every fake binary writes this to stderr: it must never reach the combined output
+const PF_FAKE_WRITERS = ["ln", "mkdir", "touch", "rm", "mv", "cp", "tee", "chmod", "chown", "mktemp", "truncate", "dd"];
+const posixTool = (n) => (existsSync(`/usr/bin/${n}`) ? `/usr/bin/${n}` : `/bin/${n}`);
+// The remote script against fake sudo/timeout/docker/date/stat/df/ps, a private /opt/braavolabs and a private cgroup tree.
+function pfRun({ names = ["aicos-postgres", "aicos-backup", "aicos-api"], imageId = `sha256:${"c".repeat(64)}`, imageRc = 0, top = TOP_SHELLS, topRc = 0, dump = PF_DUMP, dumpRc = 0, dir = "dir", stat = "root 700", freeKiB = 50_000_000, stubs = ["sha256sum", "flock", "install"], oomBefore = 0, oomBump = 0, cgroup = true, events = true, memMax = "1073741824", memAnon = 100_000_000, memStat = null, sudoFailTest = false, ps = PS_NORMAL, psRc = 0, elapsed = 5, dateFirst = null, script = pfRemote() } = {}) {
+  const d = mkdtempSync(join(tmpdir(), "pf-remote-"));
+  try {
+    const root = join(d, "root");
+    const cg = join(d, "cg");
+    mkdirSync(join(root, "app", "ENV"), { recursive: true });
+    if (dir === "dir") mkdirSync(join(root, "predeploy-backups"));
+    if (dir === "symlink") { mkdirSync(join(d, "elsewhere")); symlinkSync(join(d, "elsewhere"), join(root, "predeploy-backups")); }
+    if (dir === "file") writeFileSync(join(root, "predeploy-backups"), "x");
+    const pgId = "a".repeat(64);
+    if (cgroup) {
+      const scope = join(cg, "system.slice", `docker-${pgId}.scope`);
+      mkdirSync(scope, { recursive: true });
+      if (events) writeFileSync(join(scope, "memory.events"), `low 0\nhigh 0\nmax 0\noom 0\noom_kill ${oomBefore}\n`);
+      writeFileSync(join(scope, "memory.max"), `${memMax}\n`);
+      writeFileSync(join(scope, "memory.stat"), memStat ?? `anon_thp 999999999999\nfile 5000000000\nanon ${memAnon}\nkernel 12\n`);
+    }
+    const bin = join(d, "bin");
+    mkdirSync(bin);
+    for (const t of ["awk", "grep", "head", "tr", "wc", "cat", "gzip", "sed", "sort", "tail", "cut"]) symlinkSync(realTool(t), join(bin, t));
+    symlinkSync(posixTool("test"), join(bin, "test"));
+    symlinkSync(posixTool("sh"), join(bin, "sh"));
+    writeFileSync(join(d, "names"), names.join("\n") + (names.length ? "\n" : ""));
+    writeFileSync(join(d, "top"), top);
+    writeFileSync(join(d, "ps"), ps);
+    writeFileSync(join(d, "dump"), dump);
+    writeFileSync(join(d, "stat"), stat + "\n");
+    writeFileSync(join(d, "free"), String(freeKiB));
+    const sh = (n, body) => writeFileSync(join(bin, n), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const rec = (n) => `echo "${n} $*" >> "${d}/all.log"`;
+    for (const s of [...stubs, ...PF_FAKE_WRITERS]) sh(s, `${rec(s)}\nexit 0`);
+    sh("sudo", `${rec("sudo")}\necho ${PF_MARK} >&2\nif [ "$1" = -n ]; then shift; fi\n${sudoFailTest ? 'if [ "$1" = test ]; then exit 1; fi\n' : ""}exec "$@"`);
+    sh("timeout", 'if [ "$1" = -k ]; then shift 2; fi\nshift\nexec "$@"');
+    const first = dateFirst === null ? `echo $((1800000000 + c * ${elapsed}))` : `if [ "$c" = 0 ]; then printf '%s\\n' "${dateFirst}"; else echo $((1800000000 + ${elapsed})); fi`;
+    sh("date", `${rec("date")}\necho ${PF_MARK} >&2\nif [ "$1" = +%s ]; then c=$(cat "${d}/dcount" 2>/dev/null || echo 0); ${first}; echo $((c + 1)) > "${d}/dcount"; else exec /bin/date "$@"; fi`);
+    sh("stat", `${rec("stat")}\necho ${PF_MARK} >&2\ncat "${d}/stat"`);
+    sh("df", `${rec("df")}\necho ${PF_MARK} >&2\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "fake 1 1 $(cat "${d}/free") 1% /"`);
+    sh("ps", `${rec("ps")}\necho ${PF_MARK} >&2\ncat "${d}/ps"; exit ${psRc}`);
+    // docker behaves like the real one for `top`: a -eo list without pid is refused (moby parsePSOutput: "Couldn't find PID field in ps output")
+    sh("docker", `echo "$*" >> "${d}/docker.log"; ${rec("docker")}
+echo ${PF_MARK} >&2
+case "$1" in
+  ps) cat "${d}/names" ;;
+  inspect) case "$*" in *'{{.Id}}'*) case "$4" in aicos-postgres) echo ${pgId} ;; *) echo ${"b".repeat(64)} ;; esac ;; *'{{.Image}}'*) printf '%s\\n' "${imageId}" ;; *) echo "unexpected inspect" >> "${d}/bad.log"; exit 1 ;; esac ;;
+  image) exit ${imageRc} ;;
+  top) if [ "$3" != -eo ]; then echo "unexpected top" >> "${d}/bad.log"; exit 1; fi
+       case ",$4," in *,pid,*) ;; *) echo "Error response from daemon: Couldn't find PID field in ps output" >&2; exit 1 ;; esac
+       cat "${d}/top"; exit ${topRc} ;;
+  compose) ${oomBump ? `printf 'low 0\\nhigh 0\\nmax 0\\noom 0\\noom_kill ${oomBefore + oomBump}\\n' > "${cg}/system.slice/docker-${pgId}.scope/memory.events"` : ":"}; cat "${d}/dump"; exit ${dumpRc} ;;
+  *) echo "unexpected docker call" >> "${d}/bad.log"; exit 1 ;;
+esac`);
+    const text = script.replace("app_root=/opt/braavolabs", `app_root=${root}`).replace("CG=/sys/fs/cgroup", `CG=${cg}`);
+    assert.ok(text.includes(`app_root=${root}`) && text.includes(`CG=${cg}`), "script has overridable app_root and CG assignments");
+    const snap = () => spawnSync("find", [d, "-print"], { encoding: "utf8" }).stdout.split("\n").filter((x) => x && !/\/(all\.log|docker\.log|dcount|bad\.log)$/.test(x)).sort().join("\n");
+    const before = walkTree(root);
+    const beforeAll = snap();
+    const r = spawnSync(realTool("bash"), ["-c", text], { cwd: d, env: { PATH: bin }, encoding: "utf8" });
+    const after = walkTree(root);
+    const rd = (f) => (existsSync(join(d, f)) ? readFileSync(join(d, f), "utf8") : "");
+    return {
+      out: r.stdout, stderr: r.stderr, status: r.status, root, before, after, text,
+      combined: r.stdout + r.stderr, treeChanged: snap() !== beforeAll,
+      calls: rd("docker.log"), all: rd("all.log").split("\n").filter(Boolean),
+      bad: existsSync(join(d, "bad.log")),
+    };
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+}
+const pfFull = (opts) => {
+  const remote = pfRun(opts);
+  return { ...pfFilter(remote.out), remote };
+};
+const pfVal = (out, k) => out.match(new RegExp(`^${k}=(.*)$`, "m"))?.[1];
+
+test("BRA-349 A0: predeploy-preflight is a dispatch option and a validated mode with its own remote script, concurrency and a job limit above the dump limit", () => {
+  assert.match(workflow, /^ {10}- predeploy-preflight\n/m);
+  assert.match(workflow, /elif \[\[ "\$PROBE_MODE" == predeploy-preflight \]\]; then/);
+  assert.match(workflow, /<<'REMOTE_PREDEPLOY' > "\$raw_out" \|\| true/);
+  assert.match(pfFilterText(), /pf_bad=0/);
+  const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  assert.match(dedented, /^REMOTE_PREDEPLOY$/m);
+  // only one probe runs at a time (the queue holds the next one); the dump may take 600 s inside + 660 s outside, so the job limit must be above that
+  assert.match(workflow, /concurrency:\n  group: ops-readonly-probe\n  cancel-in-progress: false/);
+  assert.match(workflow, /timeout-minutes: 15\n/);
+});
+
+test("BRA-349 A1: the backup command is the deploy script's, run only after the busy check; static: only ps, inspect, top and the one compose exec; no write, no file, no exec elsewhere", () => {
+  const code = pfRemote().split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  const calls = [...code.matchAll(/docker [^\n)|]*/g)].map((x) => x[0].trim());
+  assert.ok(calls.length >= 4, calls.join(" ; "));
+  for (const c of calls) assert.match(c, /^docker (ps --format '\{\{\.Names\}\}'|inspect -f '\{\{\.(Id|Image)\}\}' "\$\w+"|image inspect -- "\$\w+"( >\/dev\/null 2>&1)?|top "\$bk" -eo pid,comm|compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null)( 2>\/dev\/null)?$/, c);
+  assert.doesNotMatch(code, /docker (exec|stats|events|logs|restart|stop|start|kill|rm|run|pull|prune|cp|update|image(?! inspect -- ))|\b(rm|mv|cp|tee|dd|touch|mkdir|mktemp|kill|reboot|ssh|curl|wget|nc|psql|redis-cli|chmod|chown)\b|printenv|set -x/);
+  assert.doesNotMatch(code.replaceAll("2>/dev/null", "").replaceAll("2>&1", "").replaceAll("</dev/null", "").replaceAll(">/dev/null", "").replaceAll(">&2", ""), />/);
+  for (const m of code.matchAll(/sudo -n (\S+)/g)) assert.ok(["docker", "test", "stat", "sh", "ps", "df"].includes(m[1]), `sudo -n ${m[1]}`);
+  assert.match(code, /timeout -k 10 660 sudo -n docker compose/);
+  assert.ok(code.indexOf("docker top") < code.indexOf("docker compose"), "the busy check comes before the dump");
+  assert.match(code, /set \+x/);
+});
+
+test("BRA-349 A2: healthy run: thirteen fixed lines, exact command, nothing written, complete=yes, green", () => {
+  const r = pfFull({});
+  assert.equal(r.remote.status, 0, r.remote.stderr);
+  const lines = r.remote.out.split("\n").filter(Boolean);
+  assert.deepEqual(lines, [
+    "predeploy_probe_dump_rc=0", "predeploy_probe_gzip_rc=0", "predeploy_probe_gz_size=1-50m", "predeploy_probe_seconds=0-30", "predeploy_probe_pg_oom_delta=0",
+    "predeploy_dir_state=dir_root_0700", "predeploy_fs_free=20g+", "predeploy_fs_enough=yes", "predeploy_tools=ok", "predeploy_docker_dashdash=ok", "predeploy_backup_loop_busy=no",
+    "predeploy_pg_mem_room=ok", "predeploy_deploy_busy=no",
+  ]);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(r.out.split("\n").filter(Boolean), [...lines, "predeploy_preflight_complete=yes", "predeploy_ready=yes"]);
+  assert.equal(r.remote.bad, false);
+  const compose = r.remote.calls.split("\n").filter((l) => l.startsWith("compose "));
+  assert.equal(compose.length, 1);
+  assert.equal(compose[0], `compose -p env --env-file ${r.remote.root}/app/.env -f ${r.remote.root}/app/ENV/compose.prod.yaml exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod`);
+  assert.match(r.remote.calls, /^top aicos-backup -eo pid,comm$/m);
+  assert.equal(r.remote.after, r.remote.before, "no file or directory was created under the app root");
+  assert.ok(!r.remote.out.includes(r.remote.root));
+});
+
+test("BRA-349 A3: pg_dump failing (rc 1), timing out (124) or being killed (137): the code is a bucket, size and room are unknown, not complete, red", () => {
+  for (const [rc, want] of [[1, "other"], [124, "124"], [137, "137"], [2, "other"]]) {
+    const r = pfFull({ dumpRc: rc, dump: Buffer.from("partial\n") });
+    assert.equal(pfVal(r.remote.out, "predeploy_probe_dump_rc"), want, `rc ${rc}`);
+    assert.equal(pfVal(r.remote.out, "predeploy_probe_gz_size"), "unknown");
+    assert.equal(pfVal(r.remote.out, "predeploy_fs_enough"), "unknown");
+    assert.notEqual(r.status, 0, r.out);
+    assert.match(r.out, /^predeploy_preflight_complete=no$/m);
+    assert.doesNotMatch(r.out, /complete=yes/);
+  }
+});
+
+test("BRA-349 A4: a dump that gzips to under 1024 bytes is lt1k (the deploy step would refuse it): not complete, red", () => {
+  const r = pfFull({ dump: Buffer.from("x\n") });
+  assert.equal(pfVal(r.remote.out, "predeploy_probe_gz_size"), "lt1k");
+  assert.equal(pfVal(r.remote.out, "predeploy_probe_dump_rc"), "0");
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /^predeploy_preflight_complete=no$/m);
+});
+
+test("BRA-349 A5: the nightly backup is running (pg_dump in the backup container), or cannot be told: NO dump, every other line skipped, red", () => {
+  const busy = pfFull({ top: topReal([1, "sh"], [88, "pg_dump"], [89, "gzip"]) });
+  assert.equal(pfVal(busy.remote.out, "predeploy_backup_loop_busy"), "yes");
+  assert.equal(pfVal(busy.remote.out, "predeploy_deploy_busy"), "no");
+  for (const k of PF_LABELS.filter((x) => x !== "predeploy_backup_loop_busy" && x !== "predeploy_deploy_busy")) assert.equal(pfVal(busy.remote.out, k), "skipped", k);
+  assert.ok(!busy.remote.calls.includes("compose"), "no dump was started");
+  assert.notEqual(busy.status, 0);
+  assert.match(busy.out, /^predeploy_preflight_complete=no$/m);
+  assert.match(busy.out, /^predeploy_backup_loop_busy=yes$/m);
+  for (const opts of [{ topRc: 1 }, { names: ["aicos-postgres"] }, { names: ["aicos-postgres", "aicos-backup", "aicos-backup-2"] }]) {
+    const r = pfFull(opts);
+    assert.equal(pfVal(r.remote.out, "predeploy_backup_loop_busy"), "unknown", JSON.stringify(opts));
+    assert.equal(pfVal(r.remote.out, "predeploy_probe_dump_rc"), "skipped");
+    assert.ok(!r.remote.calls.includes("compose"), "unknown busy state: no dump");
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /^predeploy_preflight_complete=no$/m);
+  }
+});
+
+test("BRA-349 A6: the preflight directory is absent, dir_root_0700, symlink or other; a symlink is never followed", () => {
+  const state = (o) => pfVal(pfRun(o).out, "predeploy_dir_state");
+  assert.equal(state({ dir: "absent" }), "absent");
+  assert.equal(state({ dir: "dir", stat: "root 700" }), "dir_root_0700");
+  assert.equal(state({ dir: "dir", stat: "root 755" }), "other");
+  assert.equal(state({ dir: "dir", stat: "ubuntu 700" }), "other");
+  assert.equal(state({ dir: "symlink", stat: "root 700" }), "symlink");
+  assert.equal(state({ dir: "file", stat: "root 700" }), "other");
+  // a finding is a complete measurement that says "not ready": complete=yes, ready=no, red (T2)
+  const f = pfFull({ dir: "symlink" });
+  assert.notEqual(f.status, 0, f.out);
+  assert.match(f.out, /^predeploy_dir_state=symlink$/m);
+  assert.match(f.out, /^predeploy_preflight_complete=yes$/m);
+  assert.match(f.out, /^predeploy_ready=no$/m);
+});
+
+test("BRA-349 A7: a missing tool gives tools=missing and the tool's name is never printed", () => {
+  const r = pfFull({ stubs: ["sha256sum", "install"] });
+  assert.equal(pfVal(r.remote.out, "predeploy_tools"), "missing");
+  assert.ok(!/flock/.test(r.remote.out + r.out + r.remote.stderr));
+  for (const missing of ["sha256sum", "install"]) assert.equal(pfVal(pfRun({ stubs: ["sha256sum", "flock", "install"].filter((x) => x !== missing) }).out, "predeploy_tools"), "missing", missing);
+  assert.equal(pfVal(pfRun({}).out, "predeploy_tools"), "ok");
+});
+
+test("BRA-349 A8: free space buckets and the enough rule (>= 3 x measured gz size + 1 GB)", () => {
+  const free = (kib) => pfVal(pfRun({ freeKiB: kib, dump: Buffer.from("x\n") }).out, "predeploy_fs_free");
+  assert.equal(free(500000), "lt1g");
+  assert.equal(free(1048575), "lt1g");
+  assert.equal(free(1048576), "1-5g");
+  assert.equal(free(5242879), "1-5g");
+  assert.equal(free(5242880), "5-20g");
+  assert.equal(free(20971519), "5-20g");
+  assert.equal(free(20971520), "20g+");
+  assert.equal(pfVal(pfRun({ freeKiB: "n/a" }).out, "predeploy_fs_free"), "unknown");
+  assert.equal(pfVal(pfRun({ freeKiB: "n/a" }).out, "predeploy_fs_enough"), "unknown");
+  // the dump here gzips to about 2 MB: three times that is about 5.9 MiB on top of 1 GiB
+  assert.equal(pfVal(pfRun({ freeKiB: 1048576 + 5000 }).out, "predeploy_fs_enough"), "no");
+  assert.equal(pfVal(pfRun({ freeKiB: 1048576 + 7000 }).out, "predeploy_fs_enough"), "yes");
+  assert.equal(pfVal(pfRun({ freeKiB: 500000 }).out, "predeploy_fs_enough"), "no");
+  // low space is a finding: the measurement is still complete, but not ready and red
+  const low = pfFull({ freeKiB: 500000 });
+  assert.notEqual(low.status, 0, low.out);
+  assert.match(low.out, /^predeploy_fs_enough=no$/m);
+  assert.match(low.out, /^predeploy_preflight_complete=yes$/m);
+  assert.match(low.out, /^predeploy_ready=no$/m);
+});
+
+test("BRA-349 A9: seconds are bucketed against the 600 s limit", () => {
+  const sec = (e) => pfVal(pfRun({ elapsed: e }).out, "predeploy_probe_seconds");
+  assert.equal(sec(0), "0-30");
+  assert.equal(sec(29), "0-30");
+  assert.equal(sec(30), "30-120");
+  assert.equal(sec(119), "30-120");
+  assert.equal(sec(120), "120-300");
+  assert.equal(sec(299), "120-300");
+  assert.equal(sec(300), "300-540");
+  assert.equal(sec(539), "300-540");
+  assert.equal(sec(540), "540+");
+  assert.equal(sec(1200), "540+");
+});
+
+test("BRA-349 A10: the postgres kernel OOM counter: unchanged 0, raised 1+, unreadable unknown (not complete, red)", () => {
+  assert.equal(pfVal(pfRun({}).out, "predeploy_probe_pg_oom_delta"), "0");
+  assert.equal(pfVal(pfRun({ oomBefore: 3 }).out, "predeploy_probe_pg_oom_delta"), "0");
+  const up = pfFull({ oomBefore: 3, oomBump: 2 });
+  assert.equal(pfVal(up.remote.out, "predeploy_probe_pg_oom_delta"), "1+");
+  assert.notEqual(up.status, 0, up.out); // a raised counter is a finding: the readout is complete, but ready=no and red
+  assert.match(up.out, /^predeploy_probe_pg_oom_delta=1\+$/m);
+  assert.match(up.out, /^predeploy_preflight_complete=yes$/m);
+  assert.match(up.out, /^predeploy_ready=no$/m);
+  // the counter cannot be read before/after although the cgroup is there: unknown, not complete, red (the dump ran)
+  const none = pfFull({ events: false });
+  assert.equal(pfVal(none.remote.out, "predeploy_probe_pg_oom_delta"), "unknown");
+  assert.equal(pfVal(none.remote.out, "predeploy_probe_dump_rc"), "0");
+  assert.notEqual(none.status, 0);
+  assert.match(none.out, /^predeploy_preflight_complete=no$/m);
+  // no cgroup at all: the memory room is unknown, so no dump (T3)
+  const nocg = pfFull({ cgroup: false });
+  assert.equal(pfVal(nocg.remote.out, "predeploy_pg_mem_room"), "unknown");
+  assert.equal(pfVal(nocg.remote.out, "predeploy_probe_pg_oom_delta"), "skipped");
+  assert.ok(!nocg.remote.calls.includes("compose"));
+  assert.notEqual(nocg.status, 0);
+  assert.match(nocg.out, /^predeploy_preflight_complete=no$/m);
+});
+
+test("BRA-349 A11: hostile data never reaches the output: e-mails, paths and long numbers in the dump, in docker top and in the filter's raw input", () => {
+  const secrets = ["victim@example.com", "123456789012345678", "/opt/braavolabs/app/.env", "Jane Doe"];
+  const dump = Buffer.from(secrets.join(" ").concat("\n").repeat(5000));
+  const r = pfFull({ dump, top: `PID COMMAND\n1 sh\n${secrets.join(" ")}\n` });
+  for (const s of secrets) assert.ok(!r.out.includes(s) && !r.remote.out.includes(s) && !r.remote.stderr.includes(s), `leaked: ${s}`);
+  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, /^predeploy_[a-z_0-9]+=[0-9a-z+_-]+$/, l);
+  const good = pfRun({}).out;
+  const f = pfFilter(`${good}victim@example.com\nuser_email=victim@example.com\n123456789012345678\n/opt/braavolabs/app/.env\n`);
+  assert.equal(f.status, 0, f.out);
+  for (const s of secrets) assert.ok(!f.out.includes(s));
+  assert.doesNotMatch(f.out, /user_email/);
+  const setv = (label, v) => good.split("\n").map((l) => (l.startsWith(`${label}=`) ? `${label}=${v}` : l)).join("\n");
+  for (const [label, bad] of [["predeploy_probe_gz_size", "123456789"], ["predeploy_probe_dump_rc", "victim@example.com"], ["predeploy_dir_state", "/opt/braavolabs"], ["predeploy_fs_free", "20g+;rm"], ["predeploy_tools", "flock"], ["predeploy_backup_loop_busy", "maybe"]]) {
+    const x = pfFilter(setv(label, bad));
+    redOut2(x);
+    assert.match(x.out, new RegExp(`^${label}=REJECTED$`, "m"), label);
+    assert.ok(!x.out.includes(bad), `${label}: value not printed`);
+  }
+});
+
+function redOut2(f) {
+  assert.notEqual(f.status, 0, f.out);
+  assert.match(f.out, /^predeploy_preflight_complete=no$/m);
+  assert.doesNotMatch(f.out, /complete=yes/);
+}
+
+test("BRA-349 A12: filter rules: a missing label, a duplicated label, a foreign predeploy_* name, a faked complete line and an empty readout are all red", () => {
+  const good = pfRun({}).out;
+  for (const k of PF_LABELS) {
+    const f = pfFilter(good.split("\n").filter((l) => !l.startsWith(`${k}=`)).join("\n"));
+    redOut2(f);
+    assert.match(f.out, new RegExp(`^${k}=REJECTED$`, "m"), k);
+  }
+  const dup = pfFilter(`${good}predeploy_tools=missing\n`);
+  redOut2(dup);
+  assert.match(dup.out, /^predeploy_tools=REJECTED$/m);
+  assert.doesNotMatch(dup.out, /^predeploy_tools=(ok|missing)$/m);
+  for (const bad of ["predeploy_evil=1", "predeploy_probe_gz_sizex=1k-1m", "predeploy_preflight_complete=yes", "predeploy_ready=yes"]) {
+    const f = pfFilter(`${good}${bad}\n`);
+    redOut2(f);
+    assert.match(f.out, /^predeploy_unexpected_label=REJECTED$/m, bad);
+    assert.doesNotMatch(f.out, /evil|sizex/);
+  }
+  redOut2(pfFilter(""));
+  const ok = pfFilter(`${good}reverify_x=1\nusers_total=5\n`);
+  assert.equal(ok.status, 0, ok.out);
+});
+
+test("BRA-349 A12b: the runner filter alone decides red vs green per value: failures and unknowns are red, findings are green", () => {
+  const good = pfRun({}).out;
+  const set = (label, v) => good.split("\n").map((l) => (l.startsWith(`${label}=`) ? `${label}=${v}` : l)).join("\n");
+  const red = [["predeploy_probe_dump_rc", "other"], ["predeploy_probe_dump_rc", "124"], ["predeploy_probe_dump_rc", "137"], ["predeploy_probe_dump_rc", "skipped"], ["predeploy_probe_gzip_rc", "other"], ["predeploy_probe_gz_size", "lt1k"], ["predeploy_probe_gz_size", "unknown"], ["predeploy_probe_seconds", "unknown"], ["predeploy_probe_pg_oom_delta", "unknown"], ["predeploy_dir_state", "skipped"], ["predeploy_fs_free", "unknown"], ["predeploy_fs_enough", "unknown"], ["predeploy_tools", "skipped"], ["predeploy_docker_dashdash", "unknown"], ["predeploy_backup_loop_busy", "yes"], ["predeploy_backup_loop_busy", "unknown"], ["predeploy_pg_mem_room", "low"], ["predeploy_pg_mem_room", "unknown"], ["predeploy_pg_mem_room", "skipped"], ["predeploy_deploy_busy", "yes"], ["predeploy_deploy_busy", "unknown"]];
+  for (const [l, v] of red) {
+    const f = pfFilter(set(l, v));
+    redOut2(f);
+    assert.match(f.out, new RegExp(`^${l}=${v.replace("+", "\\+")}$`, "m"), `${l}=${v}`); // a valid word is printed as it is
+  }
+  const green = [["predeploy_probe_pg_oom_delta", "1+"], ["predeploy_dir_state", "symlink"], ["predeploy_dir_state", "other"], ["predeploy_dir_state", "absent"], ["predeploy_fs_enough", "no"], ["predeploy_tools", "missing"], ["predeploy_docker_dashdash", "fail"], ["predeploy_probe_seconds", "540+"], ["predeploy_probe_gz_size", "500m+"]];
+  for (const [l, v] of green) {
+    const f = pfFilter(set(l, v));
+    assert.match(f.out, /^predeploy_preflight_complete=yes$/m, `${l}=${v}`);
+    if (["predeploy_dir_state=absent", "predeploy_probe_gz_size=500m+"].includes(`${l}=${v}`)) {
+      assert.equal(f.status, 0, `${l}=${v}: ${f.out}`);
+      assert.match(f.out, /^predeploy_ready=yes$/m);
+    } else {
+      assert.notEqual(f.status, 0, `${l}=${v} is a finding: not ready, red`);
+      assert.match(f.out, /^predeploy_ready=no$/m, `${l}=${v}`);
+    }
+  }
+});
+
+test("BRA-349 A13: predeploy_docker_dashdash: ok when `docker image inspect -- <running api image id>` succeeds, fail when it does not, unknown without a container or id; the id is never printed", () => {
+  const id = `sha256:${"c".repeat(64)}`;
+  const ok = pfFull({});
+  assert.equal(pfVal(ok.remote.out, "predeploy_docker_dashdash"), "ok");
+  assert.match(ok.remote.calls, new RegExp(`^image inspect -- ${id}$`, "m"));
+  assert.equal(ok.remote.bad, false);
+  assert.equal(ok.status, 0, ok.out);
+  assert.match(ok.out, /^predeploy_docker_dashdash=ok$/m);
+  // docker refusing the `--` form (or the image) is a finding: printed, the readout itself stays complete
+  const fail = pfFull({ imageRc: 1 });
+  assert.equal(pfVal(fail.remote.out, "predeploy_docker_dashdash"), "fail");
+  assert.notEqual(fail.status, 0, fail.out); // a finding: complete, but ready=no and red (T2)
+  assert.match(fail.out, /^predeploy_ready=no$/m);
+  assert.match(fail.out, /^predeploy_docker_dashdash=fail$/m);
+  assert.match(fail.out, /^predeploy_preflight_complete=yes$/m);
+  // no (single) api container, or no usable image id: unknown, not complete, red; docker image inspect is not even called without an id
+  for (const opts of [{ names: ["aicos-postgres", "aicos-backup"] }, { names: ["aicos-postgres", "aicos-backup", "aicos-api", "aicos-api-2"] }, { imageId: "" }, { imageId: "not an id; rm" }, { imageId: "sha256:zz" }]) {
+    const r = pfFull(opts);
+    assert.equal(pfVal(r.remote.out, "predeploy_docker_dashdash"), "unknown", JSON.stringify(opts));
+    assert.ok(!r.remote.calls.includes("image inspect"), JSON.stringify(opts));
+    assert.notEqual(r.status, 0, r.out);
+    assert.match(r.out, /^predeploy_preflight_complete=no$/m);
+  }
+  // neither the id nor the image name reaches any output
+  for (const r of [ok, fail]) assert.ok(!r.out.includes("cccc") && !r.remote.out.includes("cccc") && !r.remote.stderr.includes("cccc"));
+  // the filter accepts only its three words (and skipped, when the nightly backup runs)
+  const good = pfRun({}).out;
+  for (const bad of ["yes", "OK", "ok; echo hi", "sha256:cccc"]) {
+    const f = pfFilter(good.split("\n").map((l) => (l.startsWith("predeploy_docker_dashdash=") ? `predeploy_docker_dashdash=${bad}` : l)).join("\n"));
+    redOut2(f);
+    assert.match(f.out, /^predeploy_docker_dashdash=REJECTED$/m, bad);
+    assert.doesNotMatch(f.out, /echo hi|cccc/);
+  }
+  assert.equal(pfVal(pfRun({ top: topReal([1, "sh"], [5, "pg_dump"]) }).out, "predeploy_docker_dashdash"), "skipped");
+});
+
+// ======================= PR #430 r2: T1-T6 =======================
+const PF_SKIP_ALL = ["predeploy_probe_dump_rc", "predeploy_probe_gzip_rc", "predeploy_probe_gz_size", "predeploy_probe_seconds", "predeploy_probe_pg_oom_delta", "predeploy_dir_state", "predeploy_fs_free", "predeploy_fs_enough", "predeploy_tools", "predeploy_docker_dashdash"];
+const noDump = (r, why) => {
+  assert.ok(!r.remote.calls.includes("compose"), `${why}: no dump was started`);
+  assert.equal(pfVal(r.remote.out, "predeploy_probe_dump_rc"), "skipped", why);
+  assert.notEqual(r.status, 0, why);
+  assert.match(r.out, /^predeploy_preflight_complete=no$/m, why);
+  assert.match(r.out, /^predeploy_ready=no$/m, why);
+};
+
+test("BRA-349 r2 T1: the nightly-backup check asks docker for `-eo pid,comm` (docker refuses a list without pid) and a healthy host is measured", () => {
+  const r = pfFull({});
+  assert.match(r.remote.calls, /^top aicos-backup -eo pid,comm$/m);
+  assert.doesNotMatch(r.remote.calls, /-eo comm$/m);
+  assert.equal(pfVal(r.remote.out, "predeploy_backup_loop_busy"), "no");
+  assert.equal(pfVal(r.remote.out, "predeploy_probe_dump_rc"), "0");
+  assert.equal(r.status, 0, r.out);
+  // the fake docker is as strict as the real one: the old form is an error, never output
+  assert.equal(r.remote.bad, false);
+});
+
+test("BRA-349 r2 T1b: `no` needs a real answer: header, mapped columns and at least one process row; every odd shape is unknown, never no", () => {
+  const rows = (...r) => topReal(...r);
+  const cases = [
+    ["only shell processes", rows([1, "sh"], [7, "sleep"]), "no"],
+    ["pg_dump", rows([1, "sh"], [9, "pg_dump"]), "yes"],
+    ["/usr/bin/pg_dump", rows([1, "sh"], [9, "/usr/bin/pg_dump"]), "yes"],
+    ["pg_dump with trailing blank and CR", "PID                 COMMAND\r\n1                   sh\r\n9                   pg_dump \r\n", "yes"],
+    ["shell with trailing blank and CR, no pg_dump", "PID                 COMMAND\r\n1                   sh \r\n7                   sleep\r\n", "no"],
+    ["columns mapped by the header (COMMAND first): pg_dump", "COMMAND PID\nsh 1\npg_dump 9\n", "yes"],
+    ["columns mapped by the header (COMMAND first): shell only", "COMMAND PID\nsh 1\nsleep 7\n", "no"],
+    ["look-alikes are not pg_dump", rows([1, "pg_dumpall"], [2, "xpg_dump"], [3, "pg_dump_x"], [4, "pg_restore"], [5, "/usr/bin/xpg_dump"]), "no"],
+    ["empty output", "", "unknown"],
+    ["blank lines only", "\n\n", "unknown"],
+    ["no header (rows only)", "sh\nsleep\n", "unknown"],
+    ["the old, refused shape (COMMAND header only)", "COMMAND\nsh\nsleep\n", "unknown"],
+    ["header only, no process row", "PID                 COMMAND\n", "unknown"],
+    ["unexpected extra column", "PID COMMAND ARGS\n1 sh -c x\n", "unknown"],
+    ["a non-numeric pid", "PID COMMAND\nabc sh\n", "unknown"],
+    ["a row with one field", "PID COMMAND\n1\n", "unknown"],
+    ["a command name with a blank", "PID COMMAND\n1 sh\n2 tmux: server\n", "unknown"],
+  ];
+  for (const [name, top, want] of cases) {
+    const r = pfFull({ top });
+    assert.equal(pfVal(r.remote.out, "predeploy_backup_loop_busy"), want, name);
+    if (want === "no") {
+      assert.ok(r.remote.calls.includes("compose"), `${name}: dump runs`);
+      assert.equal(r.status, 0, `${name}: ${r.out}`);
+    } else {
+      noDump(r, name);
+    }
+  }
+  // docker failing (even with plausible output on stdout) is unknown
+  const err = pfFull({ top: rows([1, "sh"]), topRc: 1 });
+  assert.equal(pfVal(err.remote.out, "predeploy_backup_loop_busy"), "unknown");
+  noDump(err, "docker top failed");
+});
+
+test("BRA-349 r2 T2: predeploy_ready is the runner's last line: yes only when the step would pass on everything measured; ready=no is red; complete keeps its meaning", () => {
+  const good = pfRun({}).out;
+  const set = (label, v) => good.split("\n").map((l) => (l.startsWith(`${label}=`) ? `${label}=${v}` : l)).join("\n");
+  const base = pfFilter(good);
+  assert.equal(base.status, 0, base.out);
+  assert.equal(base.out.split("\n").filter(Boolean).at(-1), "predeploy_ready=yes");
+  assert.equal(base.out.split("\n").filter(Boolean).at(-2), "predeploy_preflight_complete=yes");
+  assert.equal((base.out.match(/^predeploy_ready=/gm) || []).length, 1);
+  for (const v of ["absent", "dir_root_0700"]) {
+    const f = pfFilter(set("predeploy_dir_state", v));
+    assert.equal(f.status, 0, f.out);
+    assert.match(f.out, /^predeploy_ready=yes$/m, v);
+  }
+  // each blocker alone: the measurement is complete, but not ready and red
+  for (const [l, v] of [["predeploy_dir_state", "symlink"], ["predeploy_dir_state", "other"], ["predeploy_tools", "missing"], ["predeploy_fs_enough", "no"], ["predeploy_probe_pg_oom_delta", "1+"], ["predeploy_probe_seconds", "540+"], ["predeploy_docker_dashdash", "fail"]]) {
+    const f = pfFilter(set(l, v));
+    assert.notEqual(f.status, 0, `${l}=${v}: ${f.out}`);
+    assert.match(f.out, /^predeploy_preflight_complete=yes$/m, `${l}=${v}: complete keeps its meaning`);
+    assert.match(f.out, /^predeploy_ready=no$/m, `${l}=${v}`);
+    assert.equal(f.out.split("\n").filter(Boolean).at(-1), "predeploy_ready=no");
+  }
+  // incomplete: ready is no too
+  for (const [l, v] of [["predeploy_probe_gz_size", "unknown"], ["predeploy_probe_dump_rc", "other"], ["predeploy_pg_mem_room", "low"], ["predeploy_deploy_busy", "yes"]]) {
+    const f = pfFilter(set(l, v));
+    redOut2(f);
+    assert.match(f.out, /^predeploy_ready=no$/m, `${l}=${v}`);
+  }
+  assert.match(pfFilter("").out, /^predeploy_ready=no$/m);
+  // the remote side cannot write it
+  assert.doesNotMatch(pfRemote(), /predeploy_ready/);
+});
+
+test("BRA-349 r2 T3: the memory room of the postgres container is read BEFORE the dump: anon (not page cache) >= 70% of memory.max is low; no limit or unreadable is unknown; low/unknown: no dump, red", () => {
+  const room = (o) => pfFull(o);
+  const ok = room({ memMax: "1000000", memAnon: 699999 });
+  assert.equal(pfVal(ok.remote.out, "predeploy_pg_mem_room"), "ok");
+  assert.equal(ok.status, 0, ok.out);
+  assert.ok(ok.remote.calls.includes("compose"));
+  assert.match(ok.out, /^predeploy_pg_mem_room=ok$/m);
+  // page cache (the fixture's `file` is 5 GB) and anon_thp do not count
+  assert.equal(pfVal(room({}).remote.out, "predeploy_pg_mem_room"), "ok");
+  for (const [name, o] of [
+    ["exactly 70%", { memMax: "1000000", memAnon: 700000 }],
+    ["above 70%", { memMax: "1073741824", memAnon: 900_000_000 }],
+  ]) {
+    const r = room(o);
+    assert.equal(pfVal(r.remote.out, "predeploy_pg_mem_room"), "low", name);
+    noDump(r, name);
+    for (const k of PF_SKIP_ALL) assert.equal(pfVal(r.remote.out, k), "skipped", `${name}: ${k}`);
+    assert.equal(pfVal(r.remote.out, "predeploy_backup_loop_busy"), "no");
+    assert.equal(pfVal(r.remote.out, "predeploy_deploy_busy"), "no");
+    assert.match(r.out, /^predeploy_pg_mem_room=low$/m);
+  }
+  for (const [name, o] of [
+    ["no limit (max)", { memMax: "max" }],
+    ["empty memory.max", { memMax: "" }],
+    ["garbage memory.max", { memMax: "lots" }],
+    ["zero limit", { memMax: "0" }],
+    ["an enormous number", { memMax: "9".repeat(20) }],
+    ["no anon line", { memStat: "file 5000000000\nkernel 12\n" }],
+    ["garbage anon", { memStat: "anon many\n" }],
+    ["no cgroup", { cgroup: false }],
+    ["no postgres container", { names: ["aicos-backup", "aicos-api"] }],
+    ["two postgres containers", { names: ["aicos-postgres", "aicos-postgres-2", "aicos-backup", "aicos-api"] }],
+  ]) {
+    const r = room(o);
+    assert.equal(pfVal(r.remote.out, "predeploy_pg_mem_room"), "unknown", name);
+    noDump(r, name);
+    assert.match(r.out, /^predeploy_pg_mem_room=unknown$/m, name);
+    assert.ok(!/\d{6,}/.test(r.out), `${name}: no number is printed`);
+  }
+  // the room is only read when the other two gates pass; the gate order does not hide what was measured
+  const busy = room({ top: topReal([1, "sh"], [9, "pg_dump"]) });
+  assert.equal(pfVal(busy.remote.out, "predeploy_pg_mem_room"), "skipped");
+  assert.match(busy.out, /^predeploy_pg_mem_room=skipped$/m);
+  // the header no longer says the dump has the same load as the nightly backup
+  const header = workflow.split("\non:")[0];
+  assert.doesNotMatch(header, /the same load as the nightly backup/);
+  assert.match(header, /postgres container/);
+});
+
+test("BRA-349 r2 T4: a running deploy script (sudo bash -s -- --remote ...) blocks the dump; the check only reads the process list and never touches the lock file", () => {
+  const deploy = "sudo bash -s -- --remote 0123456789abcdef sha256:aaaa sha256:bbbb /opt/braavolabs /tmp/incoming\n";
+  const cases = [
+    ["sudo-wrapped deploy", `${PS_NORMAL}${deploy}`, "yes"],
+    ["deploy bash itself", `${PS_NORMAL}bash -s -- --remote 0123456789abcdef x y z w\n`, "yes"],
+    ["no deploy (the probe's own `bash -s` is not one)", PS_NORMAL, "no"],
+    ["look-alike: a lone --remote elsewhere", `${PS_NORMAL}rsync --remote-option x\nssh -s -- --remote host\n`, "no"],
+  ];
+  for (const [name, ps, want] of cases) {
+    const r = pfFull({ ps });
+    assert.equal(pfVal(r.remote.out, "predeploy_deploy_busy"), want, name);
+    assert.match(r.out, new RegExp(`^predeploy_deploy_busy=${want}$`, "m"), name);
+    if (want === "yes") {
+      noDump(r, name);
+      assert.equal(pfVal(r.remote.out, "predeploy_backup_loop_busy"), "no", name);
+      for (const k of PF_SKIP_ALL) assert.equal(pfVal(r.remote.out, k), "skipped", `${name}: ${k}`);
+    } else {
+      assert.equal(r.status, 0, `${name}: ${r.out}`);
+      assert.ok(r.remote.calls.includes("compose"), name);
+    }
+  }
+  // not readable or not a real list: unknown, no dump
+  for (const [name, o] of [["ps fails", { ps: PS_NORMAL, psRc: 1 }], ["ps prints nothing", { ps: "" }], ["ps prints blank lines", { ps: "\n\n" }]]) {
+    const r = pfFull(o);
+    assert.equal(pfVal(r.remote.out, "predeploy_deploy_busy"), "unknown", name);
+    noDump(r, name);
+  }
+  // no flock (the lock is never taken, not even for a moment) and nothing is read from the lock file
+  const ok = pfRun({});
+  assert.ok(!ok.all.some((l) => /^(flock|sudo -n flock)( |$)/.test(l)), "flock is never run");
+  assert.doesNotMatch(pfRemote().split("\n").filter((l) => !l.trim().startsWith("#")).join("\n"), /deploy\.lock|flock -|exec 9>/);
+  // hostile process arguments never reach the output
+  const hostile = pfFull({ ps: `${PS_NORMAL}${deploy}victim@example.com 123456789012345678\n` });
+  assert.ok(!hostile.out.includes("victim") && !hostile.remote.out.includes("victim") && !hostile.remote.combined.includes("0123456789abcdef"));
+  for (const l of hostile.out.split("\n").filter(Boolean)) assert.match(l, /^predeploy_[a-z_0-9]+=[0-9a-z+_-]+$/, l);
+  // the header keeps the race and the rule
+  const header = workflow.split("\non:")[0];
+  assert.match(header, /race/);
+  assert.match(header, /never started during a run|no deploy is started during a run/);
+});
+
+test("BRA-349 r2 T5: 1024 bytes is lt1k like the deploy step; tools and the directory are looked at as root; header states the differences", () => {
+  for (const [target, want] of [[1023, "lt1k"], [1024, "lt1k"], [1025, "1k-1m"]]) {
+    // random bytes do not compress: find a payload whose gzip is exactly `target` bytes
+    let buf = null;
+    for (let n = target - 30; n < target; n++) { const b = randomBytes(n); const g = spawnSync("gzip", ["-c"], { input: b }).stdout.length; if (g === target) { buf = b; break; } }
+    assert.ok(buf, `a payload that gzips to ${target} bytes`);
+    const r = pfFull({ dump: buf });
+    assert.equal(pfVal(r.remote.out, "predeploy_probe_gz_size"), want, String(target));
+  }
+  // tools: looked up as root (sudo -n sh -c 'command -v ...'), so root's PATH decides
+  const r = pfRun({});
+  assert.ok(r.all.some((l) => /^sudo -n sh -c /.test(l)), r.all.join("\n"));
+  assert.equal(pfVal(r.out, "predeploy_tools"), "ok");
+  assert.equal(pfVal(pfRun({ stubs: ["sha256sum", "install"] }).out, "predeploy_tools"), "missing");
+  // the directory is examined with sudo -n (test and stat), so a parent closed to the SSH user does not read as absent
+  assert.ok(r.all.some((l) => /^sudo -n test /.test(l)));
+  assert.ok(r.all.some((l) => /^sudo -n stat /.test(l)));
+  const absent = pfRun({ dir: "absent" });
+  assert.equal(pfVal(absent.out, "predeploy_dir_state"), "absent");
+  const closed = pfRun({ dir: "absent", sudoFailTest: true });
+  assert.equal(pfVal(closed.out, "predeploy_dir_state"), "other", "when even root's test fails, the state is not claimed absent");
+  const header = workflow.split("\non:")[0];
+  assert.match(header, /tools .*root|root.*tools/i);
+  assert.match(header, /other .*(not a directory|file).*(not .*ready|NOT ready)|other[\s\S]{0,200}NOT ready/i);
+  assert.match(header, /not the deploy step's rule|NOT the deploy step's rule|stricter estimate/);
+  assert.match(header, /image pull/i);
+  assert.match(header, /merged with #307|#307/);
+  assert.match(header, /unknown totals do not make the readout incomplete|unknown total/i);
+});
+
+test("BRA-349 r2 T6a/b: an unreadable start time is unknown (not 540+); an OOM counter that went down is unknown (not 0)", () => {
+  for (const bad of ["", "garbage", "-5", "18000000000000000000000", "12 34"]) {
+    const r = pfFull({ dateFirst: bad });
+    assert.equal(pfVal(r.remote.out, "predeploy_probe_seconds"), "unknown", JSON.stringify(bad));
+    assert.notEqual(r.status, 0, JSON.stringify(bad));
+    assert.match(r.out, /^predeploy_preflight_complete=no$/m, JSON.stringify(bad));
+    assert.match(r.out, /^predeploy_ready=no$/m);
+  }
+  const down = pfFull({ oomBefore: 5, oomBump: -2 });
+  assert.equal(pfVal(down.remote.out, "predeploy_probe_pg_oom_delta"), "unknown");
+  assert.notEqual(down.status, 0);
+  assert.match(down.out, /^predeploy_preflight_complete=no$/m);
+  assert.equal(pfVal(pfRun({ oomBefore: 5 }).out, "predeploy_probe_pg_oom_delta"), "0");
+});
+
+// Every call a fake binary saw must be in the read-only set.
+const pfViolations = (r) => r.all.filter((l) => {
+  if (/^sudo -n (docker|test|stat|sh|ps|df)( |$)/.test(l)) return false;
+  if (/^docker (ps|top|inspect|image inspect)( |$)/.test(l)) return false;
+  if (/^docker compose .* exec /.test(l)) return false;
+  if (/^(date|df|stat|ps) /.test(l) || /^(date|df|stat|ps)$/.test(l)) return false;
+  return true;
+});
+
+test("BRA-349 r2 T6c: the remote script only ever calls the read-only set; any write-capable call is caught (and the check itself is proven on mutated scripts)", () => {
+  for (const o of [{}, { dir: "absent" }, { dir: "symlink" }, { top: topReal([1, "sh"], [9, "pg_dump"]) }, { ps: `${PS_NORMAL}sudo bash -s -- --remote a b c d e\n` }, { memMax: "max" }]) {
+    const r = pfRun(o);
+    assert.deepEqual(pfViolations(r), [], JSON.stringify(o));
+    assert.equal(r.treeChanged, false, `${JSON.stringify(o)}: nothing was created anywhere in the sandbox`);
+    assert.equal(r.after, r.before);
+  }
+  const base = pfRemote();
+  const mutate = (extra) => base.replace('dir="$app_root/predeploy-backups"\n', `${extra}\ndir="$app_root/predeploy-backups"\n`);
+  const bad = [
+    'install -d -m 0700 "$app_root/predeploy-backups"',
+    'sudo -n install -d -m 0700 "$app_root/predeploy-backups"',
+    'ln -s /dev/null "$app_root/x"',
+    'mkdir "$app_root/x"',
+    'touch "$app_root/x"',
+    'rm -f "$app_root/x"',
+    'mv "$app_root/a" "$app_root/b"',
+    'cp "$app_root/a" "$app_root/b"',
+    'echo hi | tee "$app_root/x"',
+    'sudo -n docker rm x',
+    'sudo -n docker exec x true',
+    'sudo -n docker restart x',
+    'sudo -n docker compose -p env restart postgres >/dev/null',
+  ];
+  for (const extra of bad) {
+    const m = mutate(extra);
+    assert.ok(m !== base, extra);
+    const r = pfRun({ script: m });
+    assert.ok(pfViolations(r).length > 0 || r.bad || r.treeChanged, `not caught: ${extra}`);
+  }
+  // writing through a redirection inside the sandbox is caught by the tree comparison
+  const redir = pfRun({ script: mutate('echo x > "$PWD/leak.txt"') });
+  assert.equal(redir.treeChanged, true);
+});
+
+test("BRA-349 r2 T6d: no command of the remote script leaves stderr unsilenced: every fake binary writes a marker to stderr and the combined output never has it (proven on mutated scripts)", () => {
+  for (const o of [{}, { dir: "absent" }, { dir: "symlink" }, { dir: "file" }, { top: topReal([1, "sh"], [9, "pg_dump"]) }, { top: "", topRc: 1 }, { ps: "" }, { memMax: "max" }, { cgroup: false }, { imageRc: 1 }, { dumpRc: 1 }, { names: ["aicos-postgres"] }, { dateFirst: "" }]) {
+    const r = pfRun(o);
+    assert.ok(!r.combined.includes(PF_MARK), `stderr leaked for ${JSON.stringify(o)}: ${r.stderr}`);
+    assert.equal(r.stderr, "", JSON.stringify(o));
+  }
+  const base = pfRemote();
+  const ins = "sudo -n docker inspect -f '{{.Image}}' \"$api\" 2>/dev/null";
+  const insId = "sudo -n docker inspect -f '{{.Id}}' \"$pg\" 2>/dev/null";
+  const dashLine = "sudo -n docker image inspect -- \"$1\" >/dev/null 2>&1";
+  for (const [name, from, to] of [
+    ["image inspect (.Image)", ins, ins.replace(" 2>/dev/null", "")],
+    ["inspect (.Id)", insId, insId.replace(" 2>/dev/null", "")],
+    ["image inspect --", dashLine, dashLine.replace(" 2>&1", "")],
+  ]) {
+    assert.ok(base.includes(from), `script has the line: ${name}`);
+    const m = base.replace(from, to);
+    assert.ok(m !== base);
+    const r = pfRun({ script: m });
+    assert.ok(r.combined.includes(PF_MARK), `un-silenced ${name} must show the marker`);
+  }
+});
+
+test("BRA-349 r2 table: unsafe-side rules, each held by a test: unreadable/uncertain new check means NO dump; new lines print only fixed word=bucket; no new unsilenced stderr", () => {
+  const cases = [
+    ["T1 docker top unreadable", { topRc: 1 }],
+    ["T3 memory room unreadable", { memMax: "" }],
+    ["T4 process list unreadable", { psRc: 1 }],
+  ];
+  for (const [name, o] of cases) noDump(pfFull(o), name);
+  const r = pfFull({});
+  for (const l of r.out.split("\n").filter(Boolean)) assert.match(l, /^predeploy_[a-z_0-9]+=[0-9a-z+_-]+$/, l);
+  for (const k of ["predeploy_pg_mem_room", "predeploy_deploy_busy", "predeploy_ready"]) assert.match(r.out, new RegExp(`^${k}=(ok|low|unknown|skipped|yes|no)$`, "m"), k);
+  assert.equal(pfRun({}).stderr, "");
+});
+
+test("BRA-349 r2 header: states the two verdict lines, the ready rule, the not-measured list and the gates", () => {
+  const header = workflow.split("\non:")[0];
+  for (const t of ["predeploy_ready", "predeploy_pg_mem_room", "predeploy_deploy_busy", "green job", "NOT measured", "complete", "anon", "memory.max"]) assert.ok(header.includes(t), `header mentions ${t}`);
+  assert.match(header, /ready=no.*red|red.*ready=no/s);
+  assert.match(header, /container health .*(#324|df1e6392)|#324/);
+});
+
+// ======================= BRA-349/355 (C): backup_container_health in backup-health =======================
+function bhRun({ names = ["aicos-backup", "aicos-postgres", "aicos-api"], running = "true", health = "healthy", healthRc = 0 } = {}) {
+  const d = mkdtempSync(join(tmpdir(), "bh-remote-"));
+  try {
+    const bin = join(d, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(d, "names"), names.join("\n") + "\n");
+    writeFileSync(join(d, "health"), health);
+    const sh = (n, body) => writeFileSync(join(bin, n), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    sh("sudo", 'if [ "$1" = -n ]; then shift; fi\nexec "$@"');
+    sh("timeout", 'if [ "$1" = -k ]; then shift 2; fi\nshift\nexec "$@"');
+    sh("docker", `echo "$*" >> "${d}/docker.log"
+case "$1" in
+  ps) cat "${d}/names" ;;
+  inspect) case "$*" in *State.Running*) echo ${running} ;; *State.Health*) printf '%s\\n' "$(cat "${d}/health")"; exit ${healthRc} ;; *HostConfig.Memory*) echo 0 ;; *) echo "unexpected inspect" >> "${d}/bad.log"; exit 1 ;; esac ;;
+  exec|logs|events) exit 0 ;;
+  *) echo "unexpected docker call" >> "${d}/bad.log"; exit 1 ;;
+esac`);
+    const script = backupBlock().split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+    const r = spawnSync(realTool("bash"), ["-c", script], { cwd: d, env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: "utf8" });
+    return { out: r.stdout, status: r.status, stderr: r.stderr, bad: existsSync(join(d, "bad.log")), calls: existsSync(join(d, "docker.log")) ? readFileSync(join(d, "docker.log"), "utf8") : "" };
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+}
+
+test("BRA-349/355 C1: backup_container_health is one of healthy|unhealthy|starting|none|unknown, from docker inspect's health state only", () => {
+  for (const h of ["healthy", "unhealthy", "starting", "none"]) {
+    const r = bhRun({ health: h });
+    assert.equal(r.bad, false);
+    assert.equal(pfVal(r.out, "backup_container_health"), h);
+    assert.equal((r.out.match(/^backup_container_health=/gm) || []).length, 1);
+    assert.match(r.out, /^backup_container_state=running$/m);
+    assert.match(r.out, /^host_disk_free_mb=/m);
+  }
+  // not a known word: never repeated, never healthy
+  for (const bad of ["weird; rm -rf /", "HEALTHY", "healthy extra", "", "victim@example.com", "Healthy"]) {
+    const r = bhRun({ health: bad });
+    assert.equal(pfVal(r.out, "backup_container_health"), "unknown", JSON.stringify(bad));
+    assert.ok(!r.out.includes("victim") && !r.out.includes("rm -rf"));
+  }
+  // docker inspect failing, no backup container, or two of them: unknown, not none and not healthy
+  assert.equal(pfVal(bhRun({ health: "healthy", healthRc: 1 }).out, "backup_container_health"), "unknown");
+  assert.equal(pfVal(bhRun({ names: ["aicos-postgres"] }).out, "backup_container_health"), "unknown");
+  assert.equal(pfVal(bhRun({ names: ["aicos-backup", "aicos-backup-2"] }).out, "backup_container_health"), "unknown");
+  // a stopped container still has a health state to report
+  assert.equal(pfVal(bhRun({ running: "false", health: "unhealthy" }).out, "backup_container_health"), "unhealthy");
+});
+
+test("BRA-349/355 C2: the runner filter passes only the five words for backup_container_health, a missing line is unknown, and the label is last", () => {
+  for (const v of ["healthy", "unhealthy", "starting", "none", "unknown"]) assert.match(runBackupFilter(`backup_container_health=${v}\n`), new RegExp(`^backup_container_health=${v}$`, "m"));
+  for (const bad of ["healthy2", "HEALTHY", "unavailable", "ok", "healthy; echo hi", ""]) {
+    const o = runBackupFilter(`backup_container_health=${bad}\n`);
+    assert.match(o, /^backup_container_health=unknown$/m, bad);
+    assert.doesNotMatch(o, /echo hi|healthy2|HEALTHY|ok$/m);
+  }
+  assert.match(runBackupFilter("local_dumps=3\n"), /^backup_container_health=unknown$/m);
+  const lines = runBackupFilter("local_dumps=3\n").split("\n").filter(Boolean);
+  assert.equal(lines.at(-1).split("=")[0], "backup_container_health");
+  assert.equal(lines.length, BH_LABELS.length);
+});
+
+
 
 // ---- BRA-547 ----
 test("BRA-547: env-inventory allowlist carries HEALTH_PROBE_KEY and prints it only as set|empty|unset", () => {

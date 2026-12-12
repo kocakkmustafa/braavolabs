@@ -233,6 +233,73 @@ name: Ops Read-Only Server Probe
 #                 Every label is on an allowlist and every value must match its own pattern; otherwise "<label>=REJECTED" is
 #                 printed (never the value), the readout is not complete and the job ends red. A log line that is not
 #                 JSON, or lacks a field, counts for nothing and gives unknown: it can never read as shadow.
+#                 BRA-355 adds 26-hour totals (the last round alone is not enough: the daily buckets are only worked in the
+#                 first round of a day). Bucket labels cannot be added up, so a total is the bucket in which the SUM OF THE
+#                 LOWER bound of each round's bucket (summed) falls (0 -> 0, 1-4 -> 1, 5-19 -> 5, 20-99 -> 20, 100+ -> 100): it
+#                 says "at least this much", hence the name. A round whose field cannot be read makes that total unknown, never 0.
+#                   reverify_sum_min_<field>            one line per logBuckets field, names as in reverify_last_* but with
+#                                                       closed/updated/recovered in BOTH forms: would_<x> (shadow, count) and <x> (write)
+#                   reverify_ticks_nonzero_processed    rounds with processed > 0, bucket 0 | 1 | 2-5 | 6-12 | 13-30 | 31+ | unknown
+#                   reverify_ticks_with_write_keys      rounds in the window carrying un-prefixed closed/updated/recovered (same buckets;
+#                                                       0 is expected in shadow)
+#                 An UNKNOWN total does not make the readout incomplete: reverify_readout_complete stays yes (the total is printed as unknown).
+#                 The reverify_last_* lines and the reading rule are unchanged. The runner allowlist, the duplicate-name and
+#                 foreign-name rules cover the new names too.
+#   predeploy-preflight BRA-349. Dry run of the pre-deploy database backup step (scripts/deploy-platform.sh predeploy_backup),
+#                 BEFORE the first real deploy. It runs the dump command of that step (same container, user, pg_dump options and the
+#                 same `timeout -k 10 660` / `timeout 600` limits) against the ACTIVE release's compose file, without the digest
+#                 override, pipes it through gzip and COUNTS the bytes: nothing is written on the server (no file, no directory).
+#                 LOAD: one full read of the live database; the reading load is the same as the nightly backup's. MEMORY is not:
+#                 the dump tool runs INSIDE the postgres container and counts against ITS memory limit (the nightly backup runs its
+#                 own pg_dump in its own container). One probe runs at a time (concurrency group below); the job limit is 15 minutes
+#                 because the dump itself may take up to 10.
+#                 THREE GATES are read before the dump, in this order; unless all three are clear NO dump is started (the other
+#                 lines are skipped, complete=no, ready=no, the job is red). Each gate is read-only; unreadable or uncertain never
+#                 counts as clear.
+#                   1. predeploy_backup_loop_busy: the process list of the nightly backup container ("docker top -eo pid,comm"; docker
+#                      refuses a list without pid). "no" needs a PID COMMAND header, columns mapped by it and at least one process row;
+#                      an exact pg_dump (or a path ending in /pg_dump) is yes; any other shape (empty, no header, odd row) is unknown.
+#                   2. predeploy_deploy_busy: is the release script running on the host (a process "bash -s -- --remote ..." in the
+#                      process list; the lock file is never touched, a momentary lock could make a real deploy fail).
+#                   3. predeploy_pg_mem_room: anon (memory.stat; page cache is NOT counted) of the postgres container against its
+#                      memory.max: anon >= 70% of the limit is low; no limit (max) or an unreadable value is unknown. Skipped when
+#                      gate 1 or 2 is not clear.
+#                 RACE: there is a race between a gate and the start of the dump: the nightly backup or a deploy could still start. Therefore: no
+#                 probe is started during a deploy and no deploy is started during a run (a human rule; the mode cannot enforce it).
+#                 Printed names (only these; no path, name, error text, process name or exact number; the name of a missing tool is never printed):
+#                   predeploy_probe_dump_rc        0 | 124 | 137 | other | skipped   (exit code of the dump pipeline's first command)
+#                   predeploy_probe_gzip_rc        0 | other | skipped
+#                   predeploy_probe_gz_size        lt1k | 1k-1m | 1-50m | 50-500m | 500m+ | unknown | skipped   (lt1k = 1024 bytes or less: the deploy step wants MORE than 1024)
+#                   predeploy_probe_seconds        0-30 | 30-120 | 120-300 | 300-540 | 540+ | unknown | skipped   (closeness to the 600 s limit; an unreadable clock is unknown)
+#                   predeploy_probe_pg_oom_delta   0 | 1+ | unknown | skipped   (change of the postgres container's cgroup OOM counter, field oom_kill, same source as mem-peaks; a counter that went down is unknown)
+#                   predeploy_dir_state            absent | dir_root_0700 | symlink | other | skipped   (looked at as root with sudo -n; other = a directory with another owner or
+#                                                  mode, a plain file, or an app root even root cannot see: the cases are not told apart; other means NOT ready)
+#                   predeploy_fs_free              lt1g | 1-5g | 5-20g | 20g+ | unknown | skipped
+#                   predeploy_fs_enough            yes | no | unknown | skipped   (free space >= 3 x measured gzip size + 1 GiB: NOT the deploy step's rule but a stricter estimate;
+#                                                  the room for the image pull the deploy does first is not measured)
+#                   predeploy_tools                ok | missing | skipped   (timeout, sha256sum, flock, gzip, install; looked up as root with sudo -n sh, which is how the deploy runs)
+#                   predeploy_docker_dashdash      ok | fail | unknown | skipped   (does "docker image inspect --" accept the image id of the running
+#                                                  API container: the form merged with #307 (38a90b11); output discarded, id and image name
+#                                                  never printed; unknown = no single API container or no usable id; an image pull is not tried)
+#                   predeploy_backup_loop_busy     yes | no | unknown   (gate 1)
+#                   predeploy_pg_mem_room          ok | low | unknown | skipped   (gate 3)
+#                   predeploy_deploy_busy          yes | no | unknown   (gate 2)
+#                   predeploy_preflight_complete   yes | no   (written by the runner only; LAST BUT ONE)
+#                   predeploy_ready                yes | no   (written by the runner only; LAST line)
+#                 TWO VERDICT LINES, two different questions. complete = "is the reading valid": every line known (no unknown, skipped,
+#                 REJECTED, missing, duplicate or foreign name), dump_rc=0, gzip_rc=0, a gzip size above 1024 bytes, memory room ok and
+#                 no deploy or nightly backup running. Findings such as fs_enough=no do not make a
+#                 readout incomplete (they are printed, and ready says what they mean). ready = "would the
+#                 backup step of a deploy pass on what was measured": yes ONLY when complete=yes AND dir_state is absent or dir_root_0700
+#                 AND tools=ok AND fs_enough=yes AND pg_oom_delta=0 AND seconds is not 540+ AND docker_dashdash=ok. ready=no makes the job red.
+#                 A green job means: the backup step passes on THIS measurement. It does not mean the deploy is ready.
+#                 NOT measured: the write half of the step (creating the directory as root, the .part file, mv, sha256 of the stored
+#                 file, retention), the new release's own compose file, the image pull, load during a real deploy, a signal or SSH
+#                 loss during the dump, a deploy or nightly backup that starts after its gate was read.
+#   backup-health also prints backup_container_health = healthy | unhealthy | starting | none | unknown (docker's health state of
+#                 the backup container; #324 (df1e6392) added the health check: none is expected only until that release is
+#                 deployed, afterwards healthy or starting; unknown = no single container, inspect failed or any other word).
+#                 All other lines are unchanged. (BRA-355)
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -251,6 +318,7 @@ on:
           - mem-peaks
           - census
           - reverify-readout
+          - predeploy-preflight
 
 concurrency:
   group: ops-readonly-probe
@@ -263,7 +331,7 @@ jobs:
   probe:
     name: Read-only probe
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     if: github.ref == 'refs/heads/main'
     environment: production
     steps:
@@ -290,7 +358,7 @@ jobs:
           raw_out="$RUNNER_TEMP/probe-raw.txt"
           trap 'rm -f -- "$identity_file" "$known_hosts_file" "$probe_out" "$raw_out"' EXIT
           trap 'exit 66' HUP INT TERM
-          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory || "$PROBE_MODE" == rls-readout || "$PROBE_MODE" == backup-health || "$PROBE_MODE" == mem-peaks || "$PROBE_MODE" == census || "$PROBE_MODE" == reverify-readout ]]
+          [[ "$PROBE_MODE" == memory || "$PROBE_MODE" == env-inventory || "$PROBE_MODE" == rls-readout || "$PROBE_MODE" == backup-health || "$PROBE_MODE" == mem-peaks || "$PROBE_MODE" == census || "$PROBE_MODE" == reverify-readout || "$PROBE_MODE" == predeploy-preflight ]]
           printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$identity_file"
           printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$known_hosts_file"
           chmod 0600 "$identity_file" "$known_hosts_file"
@@ -1010,6 +1078,33 @@ jobs:
               return "31+"
             }
             function orunk(v) { return (v == "") ? "unknown" : v }
+            # BRA-355: lower bound of a bucket label, -1 if the value is not a bucket label
+            function lb(v) {
+              if (v == "0") return 0
+              if (v == "1-4") return 1
+              if (v == "5-19") return 5
+              if (v == "20-99") return 20
+              if (v == "100+") return 100
+              return -1
+            }
+            function bk(n) {
+              if (n < 1) return "0"
+              if (n < 5) return "1-4"
+              if (n < 20) return "5-19"
+              if (n < 100) return "20-99"
+              return "100+"
+            }
+            function addf(line, name,    v) {
+              v = lb(pick(line, name, BB))
+              if (v < 0) { sbad[name] = 1; return -1 }
+              ssum[name] += v
+              return v
+            }
+            BEGIN {
+              BB = "\"(0|1-4|5-19|20-99|100\\+)\""
+              nf = split("a_lapsed_recent a_expiring a_lapsed_old c_stale d_recovery processed held recovery_held providerErrors notFound productMismatch errors", SF, " ")
+              nm = split("closed updated recovered", SM, " ")
+            }
             { nl++ }
             /^\{"level":[0-9]+,/ {
               if ($0 ~ /,"msg":"IAP reverify (tick|count)"\}$/) {
@@ -1017,6 +1112,18 @@ jobs:
                 if (pick($0, "mode", "\"(off|count|shadow|write)\"") == "shadow") shadow++; else other++
                 if (pick($0, "aborted", "(true|false)") == "true") aborted++
                 lastline = $0
+                for (i = 1; i <= nf; i++) {
+                  v = addf($0, SF[i])
+                  if (SF[i] == "processed") { if (v < 0) pbad = 1; else if (v != 0) pnz++ }
+                }
+                for (i = 1; i <= nm; i++) {
+                  k = SM[i]; w = "would_" k
+                  v1 = lb(pick($0, k, BB)); v2 = lb(pick($0, w, BB))
+                  if (!(v1 < 0)) ssum[k] += v1; else if (index($0, ",\"" k "\":") != 0) sbad[k] = 1
+                  if (!(v2 < 0)) ssum[w] += v2; else if (index($0, ",\"" w "\":") != 0) sbad[w] = 1
+                  if (v1 < 0 && v2 < 0) { sbad[k] = 1; sbad[w] = 1 }
+                }
+                if ($0 ~ /,"(closed|updated|recovered)":/) wk++
               } else if ($0 ~ /,"msg":"IAP reverify sweeper initialized"\}$/) {
                 initline = $0
               }
@@ -1058,6 +1165,13 @@ jobs:
                 }
               }
               print "reverify_last_write_keys=" ((lastline ~ /,"(closed|updated|recovered)":/) ? "yes" : "no")
+              print "reverify_ticks_nonzero_processed=" (pbad ? "unknown" : tb(pnz))
+              print "reverify_ticks_with_write_keys=" tb(wk)
+              n2 = split("a_lapsed_recent a_expiring a_lapsed_old c_stale d_recovery processed would_closed closed would_updated updated held would_recovered recovered recovery_held providerErrors notFound productMismatch errors", SO, " ")
+              for (i = 1; i <= n2; i++) {
+                k = SO[i]
+                print "reverify_sum_min_" k "=" ((k in sbad) ? "unknown" : bk(ssum[k] + 0))
+              }
             }
           ')"; rc=$?
           if test "$rc" -ne 0; then echo "reverify_remote_status=logs_failed"; exit 0; fi
@@ -1076,7 +1190,7 @@ jobs:
             }
             bucket_re='(0|1-4|5-19|20-99|100\+|unknown)'
             if test "$(grep -c -E '^reverify_remote_status=' "$raw_out" || true)" -eq 1 && test "$(grep -E '^reverify_remote_status=' "$raw_out" | head -1 || true)" = "reverify_remote_status=ok"; then
-              labels="reverify_ticks_26h reverify_ticks_mode_shadow reverify_ticks_mode_other reverify_ticks_aborted reverify_init_dry_run reverify_init_shadow reverify_last_mode reverify_last_aborted reverify_last_age reverify_last_a_lapsed_recent reverify_last_a_expiring reverify_last_a_lapsed_old reverify_last_c_stale reverify_last_d_recovery reverify_last_processed fam:closed fam:updated reverify_last_held fam:recovered reverify_last_recovery_held reverify_last_providerErrors reverify_last_notFound reverify_last_productMismatch reverify_last_errors reverify_last_write_keys"
+              labels="reverify_ticks_26h reverify_ticks_mode_shadow reverify_ticks_mode_other reverify_ticks_aborted reverify_init_dry_run reverify_init_shadow reverify_last_mode reverify_last_aborted reverify_last_age reverify_last_a_lapsed_recent reverify_last_a_expiring reverify_last_a_lapsed_old reverify_last_c_stale reverify_last_d_recovery reverify_last_processed fam:closed fam:updated reverify_last_held fam:recovered reverify_last_recovery_held reverify_last_providerErrors reverify_last_notFound reverify_last_productMismatch reverify_last_errors reverify_last_write_keys reverify_ticks_nonzero_processed reverify_ticks_with_write_keys reverify_sum_min_a_lapsed_recent reverify_sum_min_a_expiring reverify_sum_min_a_lapsed_old reverify_sum_min_c_stale reverify_sum_min_d_recovery reverify_sum_min_processed reverify_sum_min_would_closed reverify_sum_min_closed reverify_sum_min_would_updated reverify_sum_min_updated reverify_sum_min_held reverify_sum_min_would_recovered reverify_sum_min_recovered reverify_sum_min_recovery_held reverify_sum_min_providerErrors reverify_sum_min_notFound reverify_sum_min_productMismatch reverify_sum_min_errors"
               for label in $labels; do
                 case "$label" in
                   fam:*)
@@ -1086,6 +1200,7 @@ jobs:
                     done
                     if test "$rv_found" -eq 0; then printf 'reverify_last_would_%s=REJECTED\n' "${label#fam:}" >> "$probe_out"; rv_bad=1; fi
                     continue ;;
+                  reverify_ticks_nonzero_processed) value_re='(0|1|2-5|6-12|13-30|31\+|unknown)' ;;
                   reverify_ticks_*) value_re='(0|1|2-5|6-12|13-30|31\+)' ;;
                   reverify_init_*|reverify_last_aborted) value_re='(true|false|unknown)' ;;
                   reverify_last_mode) value_re='(off|count|shadow|write|unknown)' ;;
@@ -1111,6 +1226,248 @@ jobs:
             fi
             if test "$rv_bad" -eq 0; then echo "reverify_readout_complete=yes" >> "$probe_out"; else echo "reverify_readout_complete=no" >> "$probe_out"; fi
             probe_rc="$rv_bad"
+            cat "$probe_out"
+          elif [[ "$PROBE_MODE" == predeploy-preflight ]]; then
+            # predeploy-preflight (BRA-349): dry run of the pre-deploy backup step. Writes NOTHING on the server: the dump
+            # goes through gzip into a byte counter. One full read of the live database (see the header: load, never run it
+            # during the nightly backup or a deploy). Raw output goes ONLY to the private temp file of the runner; the
+            # allowlist filter below prints fixed words and buckets. Anything unknown makes the job red.
+            ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_PREDEPLOY' > "$raw_out" || true
+          set +x; set -u
+          app_root=/opt/braavolabs
+          CG=/sys/fs/cgroup
+          pick() { sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E -i "(^|[-_])$1([-_][0-9]+)?\$"; }
+          # Read-only: does this docker accept the "--" form (merged with #307) the release script uses (BRA-349)?
+          dash_ok() {
+            sudo -n docker image inspect -- "$1" >/dev/null 2>&1
+          }
+          # GATE 1: is the nightly backup dumping right now? Read from the process list of the backup container (no exec). `busy=no` needs a
+          # real answer: a PID COMMAND header, columns mapped by that header and at least one process row. Any other shape (no header, no
+          # row, an odd row without a pg_dump, a refused or failed docker top) is unknown, never no. comm is matched exactly (pg_dump or a
+          # path ending in /pg_dump); CR and trailing blanks are dropped first.
+          bk="$(pick backup)"; bk_n="$(printf '%s\n' "$bk" | grep -c . || true)"
+          busy=unknown
+          if test "$bk_n" -eq 1; then
+            if top="$(timeout 20 sudo -n docker top "$bk" -eo pid,comm 2>/dev/null)"; then
+              verdict="$(printf '%s\n' "$top" | tr -d '\r' | awk '
+                NF == 0 { next }
+                hdr == 0 {
+                  hdr = 1
+                  if (NF == 2 && (($1 == "PID" && $2 == "COMMAND") || ($1 == "COMMAND" && $2 == "PID"))) { pc = ($1 == "PID") ? 1 : 2; cc = 3 - pc } else { bad = 1 }
+                  next
+                }
+                bad { next }
+                {
+                  rows++
+                  if (NF != 2 || $pc !~ /^[0-9]+$/) { odd = 1; next }
+                  n = split($cc, seg, "/")
+                  if (seg[n] == "pg_dump") found = 1
+                }
+                END { if (bad || rows == 0 || (odd && !found)) print "unknown"; else if (found) print "yes"; else print "no" }' 2>/dev/null)"
+              case "$verdict" in yes) busy=yes ;; no) busy=no ;; *) busy=unknown ;; esac
+            fi
+          fi
+          # GATE 2: is a deploy running? Read from the process list only (the lock file is never touched: taking the lock even for a moment could make a
+          # real deploy fail). The release script runs on this host as `sudo bash -s -- --remote <sha> ...` (scripts/deploy-platform.sh, run_remote_release;
+          # started by .github/workflows/deploy.yml). A process list that cannot be read or is empty is unknown. The bracket keeps grep from matching itself.
+          dep=unknown
+          if pl="$(timeout 20 sudo -n ps -ww -eo args= 2>/dev/null)"; then
+            if test -n "$(printf '%s' "$pl" | tr -d ' \r\n\t')"; then
+              if printf '%s\n' "$pl" | grep -q -E '[b]ash -s -- --remote'; then dep=yes; else dep=no; fi
+            fi
+          fi
+          # GATE 3: memory room of the postgres container (the dump tool runs INSIDE it, counted against its limit). Read only when gates 1 and 2 pass.
+          # anon from memory.stat (page cache is not counted) against memory.max: anon >= 70% of the limit is low; no limit (max) or an unreadable
+          # value is unknown. Also finds the cgroup used for the OOM counter below.
+          room=skipped
+          cgd=""
+          if test "$busy" = no && test "$dep" = no; then
+            room=unknown
+            pg="$(pick postgres)"; pg_n="$(printf '%s\n' "$pg" | grep -c . || true)"
+            if test "$pg_n" -eq 1; then
+              id="$(sudo -n docker inspect -f '{{.Id}}' "$pg" 2>/dev/null)"
+              case "$id" in ""|*[!0-9a-f]*) id="" ;; esac
+              if test "${#id}" -eq 64; then
+                for c in "$CG/system.slice/docker-$id.scope" "$CG/docker/$id"; do
+                  if test -d "$c"; then cgd="$c"; break; fi
+                done
+              fi
+            fi
+            if test -n "$cgd"; then
+              mmax="$(head -n 1 "$cgd/memory.max" 2>/dev/null)"
+              manon="$(awk '$1 == "anon" {print $2}' "$cgd/memory.stat" 2>/dev/null | head -n 1)"
+              case "$mmax" in ""|*[!0-9]*|0[0-9]*) ;; *)
+                case "$manon" in ""|*[!0-9]*|0[0-9]*) ;; *)
+                  if test "${#mmax}" -le 15 && test "${#manon}" -le 15 && test "$mmax" -gt 0; then
+                    if test $(( manon * 100 )) -ge $(( mmax * 70 )); then room=low; else room=ok; fi
+                  fi ;;
+                esac ;;
+              esac
+            fi
+          fi
+          if test "$busy" != no || test "$dep" != no || test "$room" != ok; then
+            echo "predeploy_probe_dump_rc=skipped"; echo "predeploy_probe_gzip_rc=skipped"; echo "predeploy_probe_gz_size=skipped"
+            echo "predeploy_probe_seconds=skipped"; echo "predeploy_probe_pg_oom_delta=skipped"; echo "predeploy_dir_state=skipped"
+            echo "predeploy_fs_free=skipped"; echo "predeploy_fs_enough=skipped"; echo "predeploy_tools=skipped"
+            echo "predeploy_docker_dashdash=skipped"
+            echo "predeploy_backup_loop_busy=$busy"
+            echo "predeploy_pg_mem_room=$room"
+            echo "predeploy_deploy_busy=$dep"
+            exit 0
+          fi
+          # The tools the deploy step needs, looked up as root (the deploy runs as root; root's PATH decides). A failing sudo reads as missing.
+          tools=missing
+          if sudo -n sh -c 'for t in timeout sha256sum flock gzip install; do command -v "$t" >/dev/null 2>&1 || exit 1; done' >/dev/null 2>&1; then tools=ok; fi
+          # BRA-349: docker image inspect -- <image id of the running API container>. Output discarded; neither the id nor the
+          # image name is ever printed. No single API container or no usable id: unknown.
+          api="$(pick api)"; api_n="$(printf '%s\n' "$api" | grep -c . || true)"
+          dash=unknown
+          if test "$api_n" -eq 1; then
+            img="$(sudo -n docker inspect -f '{{.Image}}' "$api" 2>/dev/null)"
+            hex="${img#sha256:}"
+            case "$hex" in ""|*[!0-9a-f]*) hex="" ;; esac
+            if test "${#hex}" -eq 64; then
+              if dash_ok "$img"; then dash=ok; else dash=fail; fi
+            fi
+          fi
+          # The backup directory as the deploy step sees it (as root: sudo -n test / stat). Only looked at; a symlink is never followed.
+          # other = a directory with another owner or mode, a plain file, or an app root even root cannot look at (the two are not told apart).
+          dir="$app_root/predeploy-backups"
+          if ! sudo -n test -d "$app_root" 2>/dev/null; then dstate=other
+          elif sudo -n test -L "$dir" 2>/dev/null; then dstate=symlink
+          elif ! sudo -n test -e "$dir" 2>/dev/null; then dstate=absent
+          elif sudo -n test -d "$dir" 2>/dev/null && test "$(sudo -n stat -c '%U %a' "$dir" 2>/dev/null)" = "root 700"; then dstate=dir_root_0700
+          else dstate=other; fi
+          fsp="$app_root"; if sudo -n test -d "$dir" 2>/dev/null && ! sudo -n test -L "$dir" 2>/dev/null; then fsp="$dir"; fi
+          free="$(sudo -n df -Pk "$fsp" 2>/dev/null | awk 'NR == 2 {print $4}')"
+          ffree=unknown
+          case "$free" in ""|*[!0-9]*) free="" ;; *)
+            if test "${#free}" -le 15; then
+              if test "$free" -lt 1048576; then ffree=lt1g
+              elif test "$free" -lt 5242880; then ffree=1-5g
+              elif test "$free" -lt 20971520; then ffree=5-20g
+              else ffree=20g+; fi
+            else free=""; fi ;;
+          esac
+          # Kernel OOM counter of the postgres container (cgroup v2, same source as mem-peaks), before and after the dump.
+          oomc() { awk '$1 == "oom_kill" {print $2}' "$cgd/memory.events" 2>/dev/null | head -n 1; }
+          oom_b=""; if test -n "$cgd"; then oom_b="$(oomc)"; fi
+          case "$oom_b" in ""|*[!0-9]*) oom_b="" ;; esac
+          # The dump: the deploy step's command (same user, pg_dump options and limits), compose file of the ACTIVE release, no
+          # digest override. gzip -c | wc -c counts the compressed bytes; nothing is stored.
+          t0="$(date +%s 2>/dev/null)"
+          res="$(set +e; timeout -k 10 660 sudo -n docker compose -p env --env-file "$app_root/app/.env" -f "$app_root/app/ENV/compose.prod.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod </dev/null 2>/dev/null | gzip -c 2>/dev/null | wc -c; echo "rcs=${PIPESTATUS[0]}_${PIPESTATUS[1]}")"
+          t1="$(date +%s 2>/dev/null)"
+          oom_a=""; if test -n "$cgd"; then oom_a="$(oomc)"; fi
+          case "$oom_a" in ""|*[!0-9]*) oom_a="" ;; esac
+          size="$(printf '%s\n' "$res" | head -n 1 | tr -d ' ')"
+          rcs="$(printf '%s\n' "$res" | grep '^rcs=' | head -n 1)"; rcs="${rcs#rcs=}"
+          drc="${rcs%%_*}"; grc="${rcs##*_}"
+          case "$drc" in 0) d_out=0 ;; 124) d_out=124 ;; 137) d_out=137 ;; *) d_out=other ;; esac
+          case "$grc" in 0) g_out=0 ;; *) g_out=other ;; esac
+          gz=unknown; enough=unknown
+          if test "$d_out" = 0 && test "$g_out" = 0; then
+            case "$size" in ""|*[!0-9]*) ;; *)
+              if test "${#size}" -le 15; then
+                if test "$size" -le 1024; then gz=lt1k
+                elif test "$size" -lt 1048576; then gz=1k-1m
+                elif test "$size" -lt 52428800; then gz=1-50m
+                elif test "$size" -lt 524288000; then gz=50-500m
+                else gz=500m+; fi
+                if test -n "$free"; then
+                  if test "$free" -ge $(( (size * 3 + 1023) / 1024 + 1048576 )); then enough=yes; else enough=no; fi
+                fi
+              fi ;;
+            esac
+          fi
+          secs=unknown
+          case "$t0" in ""|*[!0-9]*|0[0-9]*) ;; *)
+            case "$t1" in ""|*[!0-9]*|0[0-9]*) ;; *)
+              if test "${#t0}" -le 15 && test "${#t1}" -le 15; then
+                el=$(( t1 - t0 ))
+                if test "$el" -ge 0; then
+                  if test "$el" -lt 30; then secs=0-30
+                  elif test "$el" -lt 120; then secs=30-120
+                  elif test "$el" -lt 300; then secs=120-300
+                  elif test "$el" -lt 540; then secs=300-540
+                  else secs=540+; fi
+                fi
+              fi ;;
+            esac ;;
+          esac
+          # A counter that went DOWN (the container restarted, the counter reset) is unknown, not 0.
+          pgd=unknown
+          if test -n "$oom_b" && test -n "$oom_a" && test "${#oom_a}" -le 15 && test "${#oom_b}" -le 15; then
+            if test "$oom_a" -gt "$oom_b"; then pgd=1+
+            elif test "$oom_a" -eq "$oom_b"; then pgd=0; fi
+          fi
+          echo "predeploy_probe_dump_rc=$d_out"
+          echo "predeploy_probe_gzip_rc=$g_out"
+          echo "predeploy_probe_gz_size=$gz"
+          echo "predeploy_probe_seconds=$secs"
+          echo "predeploy_probe_pg_oom_delta=$pgd"
+          echo "predeploy_dir_state=$dstate"
+          echo "predeploy_fs_free=$ffree"
+          echo "predeploy_fs_enough=$enough"
+          echo "predeploy_tools=$tools"
+          echo "predeploy_docker_dashdash=$dash"
+          echo "predeploy_backup_loop_busy=$busy"
+          echo "predeploy_pg_mem_room=$room"
+          echo "predeploy_deploy_busy=$dep"
+          REMOTE_PREDEPLOY
+            pf_bad=0
+            : > "$probe_out"
+            # pf_line NAME VALID_RE OK_RE: a label must come exactly once with a value of its own set (else NAME=REJECTED);
+            # a valid value outside OK_RE (unknown, skipped, a failed dump ...) is printed as it is and makes the job red.
+            pf_line() {
+              local l n
+              n="$(grep -c -E "^${1}=" "$raw_out" || true)"
+              if test "$n" -gt 1; then printf '%s=REJECTED\n' "$1" >> "$probe_out"; pf_bad=1; return 0; fi
+              l="$(grep -E "^${1}=" "$raw_out" | head -1 || true)"
+              if test -z "$l"; then return 1; fi
+              if printf '%s\n' "$l" | grep -E -q "^${1}=${2}\$"; then
+                printf '%s\n' "$l" >> "$probe_out"
+                if ! printf '%s\n' "$l" | grep -E -q "^${1}=${3}\$"; then pf_bad=1; fi
+              else
+                printf '%s=REJECTED\n' "$1" >> "$probe_out"; pf_bad=1
+              fi
+              return 0
+            }
+            pf_check() { if ! pf_line "$1" "$2" "$3"; then printf '%s=REJECTED\n' "$1" >> "$probe_out"; pf_bad=1; fi; }
+            pf_check predeploy_probe_dump_rc '(0|124|137|other|skipped)' '0'
+            pf_check predeploy_probe_gzip_rc '(0|other|skipped)' '0'
+            pf_check predeploy_probe_gz_size '(lt1k|1k-1m|1-50m|50-500m|500m\+|unknown|skipped)' '(1k-1m|1-50m|50-500m|500m\+)'
+            pf_check predeploy_probe_seconds '(0-30|30-120|120-300|300-540|540\+|unknown|skipped)' '(0-30|30-120|120-300|300-540|540\+)'
+            pf_check predeploy_probe_pg_oom_delta '(0|1\+|unknown|skipped)' '(0|1\+)'
+            pf_check predeploy_dir_state '(absent|dir_root_0700|symlink|other|skipped)' '(absent|dir_root_0700|symlink|other)'
+            pf_check predeploy_fs_free '(lt1g|1-5g|5-20g|20g\+|unknown|skipped)' '(lt1g|1-5g|5-20g|20g\+)'
+            pf_check predeploy_fs_enough '(yes|no|unknown|skipped)' '(yes|no)'
+            pf_check predeploy_tools '(ok|missing|skipped)' '(ok|missing)'
+            pf_check predeploy_docker_dashdash '(ok|fail|unknown|skipped)' '(ok|fail)'
+            pf_check predeploy_backup_loop_busy '(yes|no|unknown)' 'no'
+            pf_check predeploy_pg_mem_room '(ok|low|unknown|skipped)' 'ok'
+            pf_check predeploy_deploy_busy '(yes|no|unknown)' 'no'
+            # Only allowlisted predeploy_* names may arrive; any other name is counted, never printed.
+            pf_allowed=" predeploy_probe_dump_rc predeploy_probe_gzip_rc predeploy_probe_gz_size predeploy_probe_seconds predeploy_probe_pg_oom_delta predeploy_dir_state predeploy_fs_free predeploy_fs_enough predeploy_tools predeploy_docker_dashdash predeploy_backup_loop_busy predeploy_pg_mem_room predeploy_deploy_busy"
+            while IFS= read -r pf_name; do
+              case "$pf_allowed " in *" $pf_name "*) ;; *) printf 'predeploy_unexpected_label=REJECTED\n' >> "$probe_out"; pf_bad=1; break ;; esac
+            done < <(grep -E '^predeploy_' "$raw_out" | sed 's/=.*//' || true)
+            if test "$pf_bad" -eq 0; then echo "predeploy_preflight_complete=yes" >> "$probe_out"; else echo "predeploy_preflight_complete=no" >> "$probe_out"; fi
+            # predeploy_ready (last line): yes ONLY when the reading is complete AND everything the backup step needs was measured fine.
+            # Read back from the filtered output, so only fixed words take part. ready=no is red.
+            pf_val() { grep -E "^${1}=" "$probe_out" | head -1 | sed 's/^[^=]*=//' || true; }
+            pf_ready=no
+            if test "$pf_bad" -eq 0; then
+              pf_ds="$(pf_val predeploy_dir_state)"
+              if { test "$pf_ds" = absent || test "$pf_ds" = dir_root_0700; } \
+                && test "$(pf_val predeploy_tools)" = ok \
+                && test "$(pf_val predeploy_fs_enough)" = yes \
+                && test "$(pf_val predeploy_probe_pg_oom_delta)" = 0 \
+                && test "$(pf_val predeploy_probe_seconds)" != "540+" \
+                && test "$(pf_val predeploy_docker_dashdash)" = ok; then pf_ready=yes; fi
+            fi
+            echo "predeploy_ready=$pf_ready" >> "$probe_out"
+            if test "$pf_ready" = yes; then probe_rc=0; else probe_rc=1; fi
             cat "$probe_out"
           else
             # backup-health: raw output goes ONLY to a private temp file; the public
@@ -1218,6 +1575,14 @@ jobs:
             echo "log_dump_failed=$(num "$(printf '%s\n' "$lg" | grep -c 'ERROR: backup creation failed' || true)")"
             echo "log_retention_removed=$(num "$(printf '%s\n' "$lg" | grep -c 'retention: removed' || true)")"
           fi
+          # BRA-355 (#324): docker's health state of the backup container. none = no health check defined (expected
+          # today); anything that is not one of the four words, a failed inspect, no or two containers: unknown.
+          bk_h="unknown"
+          if test "$bk_n" -eq 1; then
+            bk_h="$(sudo -n docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$bk" 2>/dev/null)" || bk_h=""
+          fi
+          case "$bk_h" in healthy|unhealthy|starting|none) ;; *) bk_h=unknown ;; esac
+          echo "backup_container_health=$bk_h"
           echo "host_disk_free_mb=$(num "$(df -Pm / 2>/dev/null | awk 'NR==2 {print $4}')")"
           echo "host_mem_available_mb=$(num "$(free -m 2>/dev/null | awk '/^Mem:/ {print $7}')")"
           pg="$(pick postgres)"; pg_n="$(printf '%s\n' "$pg" | grep -c . || true)"
@@ -1250,11 +1615,12 @@ jobs:
             echo "api_starts_24h=$(ev "$api" start)"
           fi
           REMOTE_BACKUP
-            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_nonempty tenants_nonempty users_nonempty runs_nonempty approvals_nonempty paid_plan_company_present agents_with_elevated_tool_present postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h"
+            labels="backup_container_state local_dumps newest_dump_age_hours oldest_dump_age_hours dumps_eligible_for_removal newest_dump_size_mb newest_dump_non_empty newest_dump_gzip_valid partial_files_left offsite_bucket offsite_key offsite_prefix offsite_region offsite_remote_objects offsite_remote_newest_age_hours log_dump_done log_dump_failed log_retention_removed offsite_last_upload_age_hours db_size_mb host_disk_free_mb host_mem_available_mb postgres_mem_limit_mb memory_embeddings_nonempty tenants_nonempty users_nonempty runs_nonempty approvals_nonempty paid_plan_company_present agents_with_elevated_tool_present postgres_oom_24h postgres_starts_24h api_oom_24h api_starts_24h backup_container_health"
             : > "$probe_out"
             for label in $labels; do
               case "$label" in
                 backup_container_state) value_re='(running|not_running|not_found|ambiguous)' ;;
+                backup_container_health) value_re='(healthy|unhealthy|starting|none|unknown)' ;;
                 newest_dump_non_empty) value_re='(yes|no)' ;;
                 tenants_nonempty|users_nonempty|runs_nonempty|approvals_nonempty|memory_embeddings_nonempty) value_re='(yes|no)' ;;
                 paid_plan_company_present|agents_with_elevated_tool_present) value_re='(yes|no|unavailable)' ;;
@@ -1267,7 +1633,9 @@ jobs:
                 *) value_re='(-?[0-9]+|unavailable)' ;;
               esac
               line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
-              if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
+              if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"
+              elif test "$label" = backup_container_health; then printf '%s=unknown\n' "$label" >> "$probe_out"
+              else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
             done
             cat "$probe_out"
           fi
