@@ -65,14 +65,14 @@ function composeServiceEnv(composeText, service) {
   const lines = composeText.split("\n");
   const start = lines.findIndex((l) => l === `  ${service}:`);
   assert.ok(start >= 0, `service ${service} not found in compose.prod.yaml`);
-  const names = new Set();
+  const names = new Map();
   let inEnv = false;
   for (const l of lines.slice(start + 1)) {
     if (/^  \S/.test(l)) break; // next service
     if (/^    environment:\s*$/.test(l)) { inEnv = true; continue; }
     if (inEnv && /^    \S/.test(l)) inEnv = false;
-    const m = inEnv && l.match(/^      ([A-Z][A-Z0-9_]*):/);
-    if (m) names.add(m[1]);
+    const m = inEnv && l.match(/^      ([A-Z][A-Z0-9_]*):\s*(.*)$/);
+    if (m) names.set(m[1], m[2].trim());
   }
   return names;
 }
@@ -81,16 +81,30 @@ function dockerBuildStageArgs(text) {
   const cut = text.search(/^FROM .* AS runner/m);
   assert.ok(cut > 0, "runner stage not found in Dockerfile.ui");
   const stage = text.slice(0, cut);
-  const args = new Set([...stage.matchAll(/^ARG ([A-Z0-9_]+)/gm)].map((m) => m[1]));
+  const args = new Map([...stage.matchAll(/^ARG ([A-Z0-9_]+)(?:=(.*))?$/gm)].map((m) => [m[1], (m[2] ?? "").trim()]));
   const envs = new Set([...stage.matchAll(/^ENV ([A-Z0-9_]+)=/gm)].map((m) => m[1]));
   return { args, envs };
 }
 
 function deployUiBuildArgs(workflow) {
-  const m = workflow.match(/file: ENV\/Dockerfile\.ui[\s\S]*?build-args: \|\n((?:[ \t]+\S.*\n)+)/);
+  const m = workflow.match(/file: ENV\/Dockerfile\.ui[\s\S]*?\n([ \t]*)build-args: \|\n/);
   assert.ok(m, "ui build-args block not found in deploy.yml");
-  return new Set([...m[1].matchAll(/^\s+([A-Z0-9_]+)=/gm)].map((x) => x[1]));
+  const keyIndent = m[1].length;
+  const rest = workflow.slice(m.index + m[0].length).split("\n");
+  const out = new Map();
+  for (const l of rest) {
+    if (l.trim() === "") continue;
+    if (l.length - l.trimStart().length <= keyIndent) break; // block ends at the next sibling key (e.g. secrets:)
+    const x = l.trim().match(/^([A-Z0-9_]+)=(.*)$/);
+    if (x) out.set(x[1], x[2]);
+  }
+  return out;
 }
+
+// Flags must ship OFF. Booleans: ${NAME:-0} or ${NAME:-false}; the secret probe key: ${NAME:-} only.
+const OFF_COMPOSE = (name) =>
+  name === "HEALTH_PROBE_KEY" ? new RegExp(`^\\$\\{${name}:-\\}$`) : new RegExp(`^\\$\\{${name}:-(0|false)\\}$`);
+const isFlagArg = (n) => /^NEXT_PUBLIC_(UX_|AUTH_COOKIE_MODE$)/.test(n);
 
 const compose = read("ENV/compose.prod.yaml");
 const dockerfile = read("ENV/Dockerfile.ui");
@@ -122,6 +136,10 @@ for (const name of [...staticNames].sort()) {
     assert.ok(args.has(name), `${name} is read as process.env.${name} (inlined at build) but ENV/Dockerfile.ui has no ARG in the build stage`);
     assert.ok(envs.has(name), `${name} has no ENV in the Dockerfile.ui build stage; the ARG alone is not visible to next build`);
     assert.ok(deployArgs.has(name), `${name} is missing from the ui build-args in .github/workflows/deploy.yml`);
+    if (isFlagArg(name)) {
+      assert.match(args.get(name), /^(0|false)$/, `${name} Dockerfile.ui ARG default must be 0 or false`);
+      assert.match(deployArgs.get(name), /^(\$\{\{ vars\.[A-Z0-9_]+ \|\| '(0|false)' \}\}|0|false)$/, `${name} deploy.yml build-arg must be OFF (fallback '0'/'false' or a literal 0/false)`);
+    }
   });
 }
 for (const name of Object.keys(STATIC_EXCLUDED)) {
@@ -133,12 +151,14 @@ for (const name of Object.keys(STATIC_EXCLUDED)) {
 for (const name of runtimeUi.sort()) {
   test(`${name} (read per request): compose.prod.yaml ui.environment`, () => {
     assert.ok(uiEnv.has(name), `${name} is read at request time in the UI server but ENV/compose.prod.yaml ui.environment does not pass it (a build ARG does not reach the runner layer)`);
+    assert.match(uiEnv.get(name), OFF_COMPOSE(name), `${name} must default OFF: \${${name}:-0}`);
   });
 }
 
 for (const name of API_FLAGS) {
   test(`${name} (API): compose.prod.yaml api.environment`, () => {
     assert.ok(apiEnv.has(name), `${name} is missing from compose.prod.yaml api.environment`);
+    assert.match(apiEnv.get(name), OFF_COMPOSE(name), `${name} must default OFF: \${${name}:-false} (HEALTH_PROBE_KEY: \${HEALTH_PROBE_KEY:-})`);
     const src = walk(join(ROOT, "packages/api/src")).some((f) => readFileSync(f, "utf8").includes(name));
     assert.ok(src, `${name} is no longer referenced in packages/api/src; remove it from API_FLAGS`);
   });
