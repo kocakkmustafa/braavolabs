@@ -15,7 +15,7 @@ import {
 import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
-import { netOfCounted, readRunCostSeed } from "./step-cost";
+import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
 import { writeLifecycle } from "../run/write-lifecycle";
@@ -314,9 +314,12 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // the log; which step is skipped is decided as before. `seedCounted` = what the start counted for each row that another delivery
   // can hand to this pass (see `addLeg`).
   const seedRead = await readRunCostSeed(runId, tenantId);
-  const recordedTotal = Number((run as { costUsd?: unknown }).costUsd ?? 0);
+  // KNOWN LIMIT (closed in PR-4; not a regression against the code before PR-3): when the recorded total holds spend that no row shows (X)
+  // and the rows hold spend the recorded total never took in (L: a crashed worker's live amount, a single-step rerun), the start is below
+  // the real spend by min(X, L); only after a crash (at most one turn) or a rerun. Details: `readRunCostSeed`. The retry gate
+  // (`run/router.ts`) starts from the same figure (`startOfPassUsd`).
   const seedCounted = seedRead.counted;
-  const seededTotal = Math.max(Number.isFinite(recordedTotal) && recordedTotal > 0 ? recordedTotal : 0, seedRead.totalUsd);
+  const seededTotal = startOfPassUsd((run as { costUsd?: unknown }).costUsd, seedRead.totalUsd);
   if (priorByIndex.size > 0 || pausedCost > 0 || seededTotal > 0) {
     totalCost = seededTotal;
     logger.info({ runId, restoredSteps: priorByIndex.size, pausedCost, seededCost: totalCost }, "Resume: restoring completed steps (idempotent skip — no re-execution)");

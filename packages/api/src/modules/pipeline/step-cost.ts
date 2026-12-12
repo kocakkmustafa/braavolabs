@@ -97,15 +97,26 @@ const READABLE_COST = { gte: 0, lt: 100000 } as const;
  * rows must belong to the acting tenant's pipeline) and run-scoped. An unreadable amount (NaN, negative) adds nothing and is reported by
  * row id only (from the same bounded row query, at most 20 ids; amounts and error texts are never logged). No row: 0 (the first pass starts from 0 as before).
  *
- * `carryable` = the amounts, per row id, of the rows another delivery can hand to this pass (PENDING = parked/cut, RUNNING = claimed by a
- * worker): the part of such a row that the start counted. It is read BEFORE the sum, and rows only ever get raised, so a figure here is
- * never above what the sum counted (a write between the two reads makes the sum larger, never smaller: the safe side).
+ * `counted` = the amounts, per row id, of the rows another delivery can hand to this pass (PENDING = parked/cut, RUNNING = claimed by a
+ * worker) AND of the rows that are COMPLETED (R3: a row that another worker finished between the runner's read of the completed rows and
+ * this read is not restored, so the "finished by another worker" return must not add its amount a second time): the part of such a row that
+ * the start counted. It is read BEFORE the sum, and rows only ever get raised, so a figure here is never above what the sum counted (a write
+ * between the two reads makes the sum larger, never smaller: the safe side). A taken-over row is never COMPLETED at the start (a COMPLETED
+ * row is terminal; the only status writes that reopen a row are the PENDING -> RUNNING claim, executor.ts:278 and :886), so adding COMPLETED
+ * rows here can never take anything out of a carried amount. More than 500 such rows: the rest are not in `counted` (nothing is taken out:
+ * the over-counting side).
+ *
+ * KNOWN LIMIT (bilinen sınır; not a regression against the code before this change; closed in PR-4): the pass starts from
+ * `max(recorded total, sum of the rows)` (`startOfPassUsd`). When the recorded total holds spend that no row shows (X: runs of earlier
+ * versions, a lost claim on re-park, a failed park write) AND the rows hold spend that the recorded total never took in (L: the live amount
+ * of a crashed worker's row, a single-step rerun), the start is lower than the real spend by min(X, L). Both exist at once only after a
+ * crash (at most one turn) or a rerun on a run of that kind. Measured: real 1.2, start 1.0 (the code before this change: 0.1).
  */
 export async function readRunCostSeed(runId: string, tenantId: string): Promise<{ totalUsd: number; counted: Map<string, number> }> {
   const scope = { runId, run: { pipeline: { company: { tenantId } } } };
   // ONE row query (bounded): the rows another delivery can hand to this pass (PENDING / RUNNING) plus the rows whose amount is unreadable
   const rows = await prisma.runStep.findMany({
-    where: { ...scope, OR: [{ status: { in: ["PENDING", "RUNNING"] } }, { costUsd: { not: null }, NOT: { costUsd: READABLE_COST } }] },
+    where: { ...scope, OR: [{ status: { in: ["PENDING", "RUNNING", "COMPLETED"] } }, { costUsd: { not: null }, NOT: { costUsd: READABLE_COST } }] },
     select: { id: true, status: true, costUsd: true },
     take: 500,
   });
@@ -115,7 +126,7 @@ export async function readRunCostSeed(runId: string, tenantId: string): Promise<
     const n = Number(r.costUsd ?? 0);
     const readable = r.costUsd === null || (Number.isFinite(n) && n >= 0 && n < 100000);
     if (!readable) { if (unreadable.length < 20) unreadable.push(r.id); continue; }
-    if ((r.status === "PENDING" || r.status === "RUNNING") && r.costUsd !== null) counted.set(r.id, n);
+    if ((r.status === "PENDING" || r.status === "RUNNING" || r.status === "COMPLETED") && r.costUsd !== null) counted.set(r.id, n);
   }
   const agg = await prisma.runStep.aggregate({ where: { ...scope, costUsd: READABLE_COST }, _sum: { costUsd: true } });
   const total = Number(agg._sum.costUsd ?? 0);
@@ -125,14 +136,25 @@ export async function readRunCostSeed(runId: string, tenantId: string): Promise<
 }
 
 /**
+ * BRA-335 PR-3 (R4): the ONE figure a pass starts its run total from, used by the runner and by the retry gate (`run/router.ts`) so that both
+ * see the same number: `max(recorded total, sum of the rows)`. An unreadable recorded total (null, NaN, negative, not a number) counts as 0.
+ * See the KNOWN LIMIT on `readRunCostSeed`.
+ */
+export function startOfPassUsd(recordedUsd: unknown, rowsUsd: number): number {
+  const recorded = Number(recordedUsd ?? 0);
+  const rows = Number.isFinite(rowsUsd) && rowsUsd > 0 ? rowsUsd : 0;
+  return Math.max(Number.isFinite(recorded) && recorded > 0 ? recorded : 0, rows);
+}
+
+/**
  * BRA-335 PR-3: what a step result adds to the run total once the part of its row that the start already counted is taken out:
- * `leg − min(portion, counted, leg)`, never negative. `portion` is how much of the leg's cost is the row's earlier amount (a taken-over row's
+ * `leg − min(portion, counted, leg)`, never negative (R5: a negative or NaN leg adds 0). `portion` is how much of the leg's cost is the row's earlier amount (a taken-over row's
  * carried amount, the finished amount of a row another worker completed; 0 for every other result); `counted` is what the start counted for
  * that row (0 when the row did not exist then). An unreadable `counted` or `portion` (NaN, negative, not a number) takes nothing out (the
  * over-counting, safe side) and `onUnreadable` is told (the caller logs the row id only).
  */
 export function netOfCounted(legCostUsd: number, portionUsd: unknown, countedUsd: unknown, onUnreadable?: () => void): number {
-  const leg = Number.isFinite(legCostUsd) ? legCostUsd : 0;
+  const leg = Number.isFinite(legCostUsd) && legCostUsd > 0 ? legCostUsd : 0;
   if (portionUsd === undefined || portionUsd === null || portionUsd === 0) return leg;
   const portion = Number(portionUsd);
   const counted = countedUsd === undefined || countedUsd === null ? 0 : Number(countedUsd);
