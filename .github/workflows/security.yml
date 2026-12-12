@@ -17,9 +17,10 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
   OSV_VERSION: "2.7.1"
   OSV_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
-  # Dependency findings are reported on every run. Flip to "true" once the
-  # first-run backlog is cleared so new advisories fail the build.
-  OSV_BLOCKING: "false"
+  # Dependency findings are reported on every run. High/Critical (CVSS >= 7.0)
+  # findings fail the build (scripts/osv-gate.sh); Medium/Low stay report-only.
+  # BRA-116: backlog cleared (pnpm overrides), blocking since 2026-12-12.
+  OSV_BLOCKING: "true"
 
 jobs:
   secrets:
@@ -78,17 +79,7 @@ jobs:
           echo "${OSV_SHA256}  osv-scanner" | sha256sum -c -
           sudo install -m 0755 osv-scanner /usr/local/bin/osv-scanner
       - name: Scan lockfiles
-        run: |
-          set +e
-          osv-scanner scan source -r --format table . | tee osv-report.txt
-          status=${PIPESTATUS[0]}
-          { echo '### OSV scan'; echo '```'; cat osv-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # Exit 1 = vulnerabilities found (non-blocking while OSV_BLOCKING=false).
-          # Any other non-zero code (127 general error, 128 no packages) means the
-          # scan did not complete and always fails the job.
-          if [ "$status" -eq 0 ]; then exit 0; fi
-          if [ "$status" -eq 1 ] && [ "$OSV_BLOCKING" != "true" ]; then exit 0; fi
-          exit "$status"
+        run: scripts/osv-gate.sh "OSV scan" osv -r .
 
   sbom:
     name: SBOM generate and scan
@@ -114,14 +105,4 @@ jobs:
           echo "${OSV_SHA256}  osv-scanner" | sha256sum -c -
           sudo install -m 0755 osv-scanner /usr/local/bin/osv-scanner
       - name: Scan SBOM
-        run: |
-          set +e
-          osv-scanner scan source --sbom sbom.spdx.json --format table | tee sbom-report.txt
-          status=${PIPESTATUS[0]}
-          { echo '### SBOM scan'; echo '```'; cat sbom-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # Exit 1 = vulnerabilities found (non-blocking while OSV_BLOCKING=false).
-          # Any other non-zero code (127 general error, 128 no packages) means the
-          # scan did not complete and always fails the job.
-          if [ "$status" -eq 0 ]; then exit 0; fi
-          if [ "$status" -eq 1 ] && [ "$OSV_BLOCKING" != "true" ]; then exit 0; fi
-          exit "$status"
+        run: scripts/osv-gate.sh "SBOM scan" sbom --sbom sbom.spdx.json
