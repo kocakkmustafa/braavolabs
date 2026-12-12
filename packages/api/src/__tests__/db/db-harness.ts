@@ -36,6 +36,20 @@ export const hasRuntimeRoleDb = Boolean(TEST_DB_URL && TEST_RUNTIME_DB_URL);
 /** `describe` when a test database is configured, `describe.skip` otherwise. */
 export const hasTestDb = Boolean(TEST_DB_URL);
 
+/**
+ * YENI-4: in CI a missing test database (or Redis) must FAIL, never skip. vitest exits 0 when every DB suite skips, so a deleted env var
+ * would turn the whole real-Postgres group into a green no-op. `CI=true` is set by GitHub Actions; `REQUIRE_DB_TESTS=1` is the explicit
+ * switch of the DB gate steps. A laptop (neither set) keeps skipping. This module is imported by every `*.db.test.ts`, so the throw fails each
+ * of those files at collection time. (The default `test` script excludes `*.db.test.ts`; they run only through `test:db`.)
+ */
+export const dbTestsRequired = process.env.CI === "true" || process.env.REQUIRE_DB_TESTS === "1";
+if (dbTestsRequired && !TEST_DB_URL) {
+  throw new Error("TEST_DATABASE_URL is unset while CI=true/REQUIRE_DB_TESTS=1: the real-Postgres tests must run in CI, not skip.");
+}
+if (dbTestsRequired && !process.env.TEST_REDIS_URL) {
+  throw new Error("TEST_REDIS_URL is unset while CI=true/REQUIRE_DB_TESTS=1: the Redis-backed DB tests must run in CI, not skip.");
+}
+
 /** Real routers/`env.ts` read DATABASE_URL at import; only point it at the test DB when one is configured. */
 export function bindEnvToTestDb(): void {
   if (!TEST_DB_URL) return;
