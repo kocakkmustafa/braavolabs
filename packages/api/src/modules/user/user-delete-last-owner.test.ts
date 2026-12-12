@@ -43,7 +43,9 @@ vi.mock("../../lib/db", () => {
         if (hit) Object.assign(hit, update); else st.members.push({ ...create });
       }),
     },
+    tenant: { delete: (...a: unknown[]) => prismaMock.tenant.delete(...a) },
     user: {
+      count: (...a: unknown[]) => prismaMock.user.count(...a),
       findMany: vi.fn(async ({ where, take }: any) => {
         const rank: Record<string, number> = { OWNER: 0, ADMIN: 1, MEMBER: 2 };
         return st.users
@@ -57,7 +59,10 @@ vi.mock("../../lib/db", () => {
         st.members = st.members.filter((m: M) => m.userId !== where.id); // FK cascade
       }),
     },
-    activityLog: { create: vi.fn(async ({ data }: any) => { st.logs.push(data); }) },
+    activityLog: { create: vi.fn(async ({ data }: any) => {
+      if (data.action === "user.delete_request") return prismaMock.activityLog.create({ data }); // audit row, not an ownership log
+      st.logs.push(data);
+    }) },
   };
   return { prisma: prismaMock, tenantTx: async (fn: any) => fn(tx) };
 });

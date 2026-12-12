@@ -23,7 +23,12 @@ vi.mock("../../lib/db", () => ({
   tenantTx: (fn: (tx: unknown) => unknown) => fn({
     $queryRaw: vi.fn().mockResolvedValue([]),
     companyMember: { findMany: vi.fn().mockResolvedValue([]) },
-    user: { delete: (...a: unknown[]) => prismaMock.user.delete(...a) },
+    user: {
+      count: (...a: unknown[]) => prismaMock.user.count(...a),
+      delete: (...a: unknown[]) => prismaMock.user.delete(...a),
+    },
+    tenant: { delete: (...a: unknown[]) => prismaMock.tenant.delete(...a) },
+    activityLog: { create: (...a: unknown[]) => prismaMock.activityLog.create(...a) },
   }),
 }));
 vi.mock("../../middleware/auth", () => ({ authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next() }));

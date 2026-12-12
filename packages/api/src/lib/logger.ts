@@ -15,9 +15,48 @@ export const logSerializers: pino.LoggerOptions["serializers"] = {
   error: serializeError,
 };
 
-export const logger = pino({
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
+const MASK = "[email]";
+
+/** Replace e-mail shaped substrings. Applied to messages and string values (YENI-20). */
+export function maskEmails(value: string): string {
+  return value.replace(EMAIL_RE, MASK);
+}
+
+function scrub(value: unknown, depth: number): unknown {
+  if (typeof value === "string") return maskEmails(value);
+  if (depth <= 0 || value === null || typeof value !== "object") return value;
+  if (value instanceof Error) return value;
+  if (Array.isArray(value)) return value.map((v) => scrub(v, depth - 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = scrub(v, depth - 1);
+  return out;
+}
+
+/** These keys, at the top level or up to three levels deep, are replaced regardless of value (YENI-20). */
+const SENSITIVE_KEYS = [
+  "email", "password", "token", "accessToken", "refreshToken", "idToken", "authorization", "cookie", "secret", "apiKey",
+];
+export const logRedactPaths: string[] = SENSITIVE_KEYS.flatMap((k) => [k, `*.${k}`, `*.*.${k}`, `*.*.*.${k}`]);
+
+export const logOptions: pino.LoggerOptions = {
   level: process.env.LOG_LEVEL ?? "debug",
   serializers: logSerializers,
+  redact: { paths: logRedactPaths, censor: "[redacted]" },
+  formatters: {
+    // Remaining e-mail shaped strings (free text, ids, nested values) are masked.
+    log: (obj) => scrub(obj, 6) as Record<string, unknown>,
+  },
+  hooks: {
+    logMethod(args, method) {
+      const masked = args.map((a) => (typeof a === "string" ? maskEmails(a) : a));
+      return method.apply(this, masked as Parameters<typeof method>);
+    },
+  },
+};
+
+export const logger = pino({
+  ...logOptions,
   transport:
     process.env.NODE_ENV === "development"
       ? { target: "pino-pretty", options: { colorize: true } }

@@ -184,64 +184,72 @@ userRouter.delete("/me", async (req, res, next) => {
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { email: true, role: true, appleId: true, tenant: { select: { plan: true, stripeSubscriptionId: true } } },
+      select: { role: true, appleId: true, tenant: { select: { plan: true, stripeSubscriptionId: true } } },
     });
     if (!user) throw new AppError(404, "User not found");
 
-    // Count siblings — if this is the only user, the tenant goes too.
-    const siblingCount = await prisma.user.count({
-      where: { tenantId, NOT: { id: userId } },
-    });
-    const lastUser = siblingCount === 0;
+    // YENI-31: the last-member decision and the delete share ONE transaction
+    // with the tenant row locked, so two members of the same tenant deleting
+    // concurrently serialize: the second one sees the first one's commit and
+    // (if now alone) removes the tenant instead of leaving it half-erased.
+    // No network call runs inside the transaction (Apple revocation is below;
+    // Stripe cancellation is the operator's runbook).
+    const lastUser = await tenantTx(async (tx: any) => {
+      await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`;
+      const siblingCount: number = await tx.user.count({
+        where: { tenantId, NOT: { id: userId } },
+      });
+      const last = siblingCount === 0;
 
-
-    // Audit BEFORE delete — once the user row is gone, the foreign-key
-    // reference would be the only proof and that's brittle. We use
-    // `actor: "system"` after the fact so the entry survives the cascade.
-    await prisma.activityLog.create({
-      data: {
-        tenantId,
-        actor: "system",
-        action: "user.delete_request",
-        resource: "user",
-        resourceId: userId,
-        details: {
-          email: user.email,
-          role: user.role,
-          plan: user.tenant.plan,
-          lastUserInTenant: lastUser,
-          stripeSubscriptionId: user.tenant.stripeSubscriptionId ?? null,
-          tenantWillBeDeleted: lastUser,
-          appleLinked: Boolean(user.appleId),
-          requestedAt: new Date().toISOString(),
+      // Audit BEFORE delete — once the user row is gone, the foreign-key
+      // reference would be the only proof and that's brittle. We use
+      // `actor: "system"` after the fact so the entry survives the cascade.
+      // YENI-20: identifiers only; the raw e-mail address is never recorded.
+      await tx.activityLog.create({
+        data: {
+          tenantId,
+          actor: "system",
+          action: "user.delete_request",
+          resource: "user",
+          resourceId: userId,
+          details: {
+            role: user.role,
+            plan: user.tenant.plan,
+            lastUserInTenant: last,
+            stripeSubscriptionId: user.tenant.stripeSubscriptionId ?? null,
+            tenantWillBeDeleted: last,
+            appleLinked: Boolean(user.appleId),
+            requestedAt: new Date().toISOString(),
+          },
         },
-      },
-    });
+      });
 
-    // Tombstones (sha256 ids only) let a database restore re-apply this
-    // erasure; written before the delete so a later failure cannot leave an
-    // erased account restorable.
-    await recordErasureTombstones(
-      lastUser ? [{ kind: "user", id: userId }, { kind: "tenant", id: tenantId }] : [{ kind: "user", id: userId }],
-      { ledgerPath: env.ERASURE_LEDGER_PATH },
-    );
+      // Tombstones (sha256 ids only) let a database restore re-apply this
+      // erasure; written before the delete so a later failure cannot leave an
+      // erased account restorable.
+      await recordErasureTombstones(
+        last ? [{ kind: "user", id: userId }, { kind: "tenant", id: tenantId }] : [{ kind: "user", id: userId }],
+        { ledgerPath: env.ERASURE_LEDGER_PATH },
+      );
 
-    if (lastUser) {
-      // Tenant cascade — Companies, Agents, Pipelines, Runs, RunSteps,
-      // ToolCalls, Memory, ActivityLog, UsageMeter, AIConfig, AbTests all
-      // go via `onDelete: Cascade`. Stripe-side cancellation is operator's
-      // responsibility (logged above for ops runbook).
-      await prisma.tenant.delete({ where: { id: tenantId } });
-      logger.info({ userId, tenantId, email: user.email }, "DSR: user + last-tenant erased");
-    } else {
-      // BRA-P2-07: silme ASLA bloke olmaz; tek-OWNER olunan şirketlerin sahipliği aynı tx'te devredilir
-      // (owner-transfer.ts), ardından kullanıcı aynı tx'te silinir (yarış kapanır).
-      await tenantTx(async (tx: any) => {
+      if (last) {
+        // Tenant cascade — Companies, Agents, Pipelines, Runs, RunSteps,
+        // ToolCalls, Memory, ActivityLog, UsageMeter, AIConfig, AbTests all
+        // go via `onDelete: Cascade`. Stripe-side cancellation is operator's
+        // responsibility (logged above for ops runbook).
+        await tx.tenant.delete({ where: { id: tenantId } });
+      } else {
+        // BRA-P2-07: silme ASLA bloke olmaz; tek-OWNER olunan şirketlerin sahipliği aynı tx'te devredilir
+        // (owner-transfer.ts), ardından kullanıcı aynı tx'te silinir (yarış kapanır).
         await transferSoleOwnerships(tx, { tenantId, userId });
         await tx.user.delete({ where: { id: userId } });
-      });
-      logger.info({ userId, tenantId, email: user.email }, "DSR: user erased (tenant kept)");
-    }
+      }
+      return last;
+    });
+    logger.info(
+      { userId, tenantId },
+      lastUser ? "DSR: user + last-tenant erased" : "DSR: user erased (tenant kept)",
+    );
 
     // Erasure is complete; Apple revocation is best effort and never undoes it.
     // The outcome is reported explicitly instead of being assumed.
