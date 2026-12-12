@@ -15,20 +15,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { MemoryDb } from "../db";
 
-vi.mock("../db", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../db")>();
-  const unbound = new Proxy(
-    {},
-    {
-      get(_t, prop) {
-        if (typeof prop === "symbol" || prop === "then") return undefined;
-        throw new Error("unbound prisma used");
-      },
-    },
-  );
-  return { ...real, prisma: unbound };
-});
-
 import { runConsolidation } from "../consolidation";
 import type { TenantTxRunner } from "../embedding";
 
@@ -192,7 +178,7 @@ afterEach(() => {
 });
 
 describe("runConsolidation (BRA-221)", () => {
-  it("tenant A: promotes/deprecates/embeds only A's rows; B's twins are untouched (and the unbound client is never used)", async () => {
+  it("tenant A: promotes/deprecates/embeds only A's rows; B's twins are untouched", async () => {
     const result = await runConsolidation("tenant-A", makeRunner());
 
     expect(result.promoted).toBe(1);
@@ -208,7 +194,6 @@ describe("runConsolidation (BRA-221)", () => {
     expect(status("b-stale")).toBe("APPROVED");
     expect(status("b-abandoned")).toBe("CANDIDATE");
     expect(hasEmbedding("b-noemb")).toBe(false);
-    // (reaching here without "unbound prisma used" proves every step went through the runner)
   });
 
   it("tenant B: the mirror image, A's rows are untouched", async () => {
@@ -291,9 +276,5 @@ describe("runConsolidation (BRA-221)", () => {
     await expect(runConsolidation("", runInTx)).rejects.toThrow(/tenantId is required/);
     expect(runnerCalls).toBe(0);
     expect(fake.db.company.findMany).not.toHaveBeenCalled();
-  });
-
-  it("without a runner it falls back to the package's own plain client (legacy, no RLS binding)", async () => {
-    await expect(runConsolidation("tenant-A")).rejects.toThrow(/unbound prisma used/);
   });
 });

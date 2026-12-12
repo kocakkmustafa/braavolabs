@@ -1,22 +1,9 @@
-import { Prisma, PrismaClient } from "@prisma/client";
-
-const globalForPrisma = globalThis as unknown as { prisma: PrismaClient };
-
-export const prisma =
-  globalForPrisma.prisma ??
-  new PrismaClient({
-    log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
-  });
-
-if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
-}
+import type { Prisma, PrismaClient } from "@prisma/client";
 
 /**
- * Database handle every memory function accepts as an OPTIONAL trailing
- * argument. API callers pass the `tx` from `tenantTx(...)` so the query runs on
- * the connection that has `app.tenant_id` bound (RLS second line of defence).
- * Omitted → this package's own client (legacy behaviour, no RLS binding).
+ * Database handle every memory function takes as a REQUIRED argument. API
+ * callers pass the `tx` from `tenantTx(...)` so the query runs on the connection that has `app.tenant_id` bound (RLS second line of defence).
+ * The package has no client of its own: nothing can run without a bound handle.
  *
  * The package never touches a supplied handle after the call returns, so a
  * transaction client is safe to pass.
