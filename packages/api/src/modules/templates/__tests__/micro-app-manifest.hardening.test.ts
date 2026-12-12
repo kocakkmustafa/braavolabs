@@ -34,10 +34,13 @@ function snapshot(): CompanyTemplateSnapshot {
   };
 }
 
+// Built at runtime so secret scanners do not flag the fixture (BRA-541).
+const FAKE_AWS = ["AKIA", "Z".repeat(16)].join("");
+
 const REALISTIC = [
   "eyJhbGciOiJIUzI1NiJ9.payload.sig",
   "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
-  "AKIAABCDEFGHIJKLMNOP",
+  FAKE_AWS,
   ["AIza", "Z".repeat(35)].join(""),
   "cjld2cjxh0000qzrmn831i7rn",
   "123e4567-e89b-12d3-a456-426614174000",
@@ -85,7 +88,7 @@ describe("manifest hardening", () => {
     s.agents[0].model = "https://llm.internal.test/v1/sk-live-SECRET123";
     s.pipelines[0].steps = [{ name: "step sk-live-SECRET123 4111111111111111" }];
     s.pipelines[0].description = "call https://hooks.test/x?token=zzz now";
-    const out = toMicroAppManifest(s, { version: "1.0.0-AKIAABCDEFGHIJKLMNOP" });
+    const out = toMicroAppManifest(s, { version: "1.0.0-" + FAKE_AWS });
     const json = JSON.stringify(out);
     for (const bad of [
       "bob@example.com",
@@ -148,7 +151,7 @@ describe("manifest hardening", () => {
       "eyJhbGciOiJIUzI1NiJ9.payload.sig",
       "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
       "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "AKIAABCDEFGHIJKLMNOP",
+      FAKE_AWS,
     ];
     const out = toMicroAppManifest(
       withTool({ name: "mail", connector: "gmail", scopes: ["read", ...traps, "send"] }),
@@ -180,7 +183,7 @@ describe("manifest hardening", () => {
 
   it("padding cannot push a secret across the cut line (leaves no prefix behind)", () => {
     const rnd = "Zq9Xw3Lm7Rt2Vb8Nc4Hd6Jf1Kg5Ps0Yu3Ae7Ox";
-    const secrets = ["sk-live-" + rnd, "ghp_" + rnd, "AKIAIOSFODNN7EXAMPLE", "eyJ" + rnd];
+    const secrets = ["sk-live-" + rnd, "ghp_" + rnd, FAKE_AWS, "eyJ" + rnd];
     const leftovers = ["sk-l", "ghp_", "AKIA", "eyJ"];
     const pads = [" ", "\t", "\n", " \t\n"];
     const MAX = 200; // agent name limit
