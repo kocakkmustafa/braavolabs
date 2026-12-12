@@ -120,8 +120,7 @@ jobs:
         env:
           DATABASE_URL: "postgresql://test:test@localhost:5432/test?schema=public"
           REDIS_URL: "redis://localhost:6379"
-          REDIS_TEST_URL: "redis://localhost:6379"
-          JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"  # gitleaks:allow
+                    JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"  # gitleaks:allow
           ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"  # gitleaks:allow
           NODE_ENV: "test"
         run: pnpm --filter @ai-company-os/api exec vitest run src/lib/__tests__/queue-worker-concurrency.redis.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/redis-tests.json"
@@ -436,7 +435,6 @@ jobs:
       - name: F02 push ownership real PostgreSQL/RLS acceptance as aicos_app
         env:
           F02_DATABASE_URL: postgresql://aicos_app:${{ env.AICOS_APP_PW }}@localhost:5432/aicos_ci?schema=public
-          F02_DATABASE_IS_DISPOSABLE: "1"
           REQUIRE_F02_DATABASE_MATRIX: "1"
           REDIS_URL: "redis://localhost:6379"
           JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"  # gitleaks:allow
