@@ -35,7 +35,7 @@ vi.mock("../../../lib/encryption", () => ({ encrypt: vi.fn(), decrypt: vi.fn(() 
 vi.mock("../../../lib/logger", () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../config/env", () => ({ env: { APP_URL: "https://app.example.com" } }));
 
-import { buildAuthUrl, consumeCallback, redeemAuthState } from "../sso.service";
+import { buildAuthUrl, consumeCallback, getOidcConnection, redeemAuthState } from "../sso.service";
 
 const ISSUER = "https://idp.example.com";
 const CLIENT_ID = "client-1";
@@ -211,10 +211,20 @@ describe("id_token verification", () => {
     await expect(run()).rejects.toMatchObject({ statusCode: 403 });
   });
 
-  it("stops with an explicit error when jwks_uri is not configured", async () => {
+  it("stops with an explicit error when the provider publishes no jwks_uri", async () => {
     db.find.mockResolvedValue(connection({ jwksUri: null }));
-    respondWith(await mint());
-    await expect(run()).rejects.toMatchObject({ statusCode: 500, message: expect.stringContaining("jwks_uri") });
+    net.fetch.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            issuer: ISSUER,
+            authorization_endpoint: `${ISSUER}/authorize`,
+            token_endpoint: `${ISSUER}/token`,
+          }),
+          { status: 200 },
+        ),
+    );
+    await expect(run()).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining("jwks_uri") });
   });
 });
 
@@ -271,5 +281,33 @@ describe("single-use state", () => {
     redis.eval.mockRejectedValue(new Error("NOSCRIPT disabled"));
     await expect(redeemAuthState("s")).rejects.toMatchObject({ statusCode: 503 });
     expect(redis.get).not.toHaveBeenCalled();
+  });
+});
+
+describe("connections without a stored jwks_uri", () => {
+  it("re-runs discovery when discovery is fresh but jwksUri is null, and stores jwksUri", async () => {
+    db.find.mockResolvedValue(connection({ jwksUri: null }));
+    db.update.mockResolvedValue({});
+    net.fetch.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            issuer: ISSUER,
+            authorization_endpoint: `${ISSUER}/authorize`,
+            token_endpoint: `${ISSUER}/token`,
+            jwks_uri: JWKS_URI,
+          }),
+          { status: 200 },
+        ),
+    );
+    const conn = await getOidcConnection("tenant-1");
+    expect(net.fetch).toHaveBeenCalledTimes(1);
+    expect(conn.jwksUri).toBe(JWKS_URI);
+    expect(db.update.mock.calls[0][0].data.jwksUri).toBe(JWKS_URI);
+  });
+
+  it("does not re-run discovery when everything is stored and fresh", async () => {
+    await getOidcConnection("tenant-1");
+    expect(net.fetch).not.toHaveBeenCalled();
   });
 });

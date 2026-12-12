@@ -163,7 +163,8 @@ export async function getOidcConnection(tenantId: string) {
     !conn.discoveredAt ||
     Date.now() - conn.discoveredAt.getTime() > DISCOVERY_TTL_MS ||
     !conn.authorizationEndpoint ||
-    !conn.tokenEndpoint;
+    !conn.tokenEndpoint ||
+    !conn.jwksUri;
   if (stale) {
     const url = conn.discoveryUrl ?? `${conn.issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
     // The discovery fetch is pinned to the validated address; redirects stay on
