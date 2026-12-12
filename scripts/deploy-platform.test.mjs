@@ -2774,11 +2774,13 @@ function buildTenantsPolicyInput(h) {
   writeTenantsPolicyDelta(input);
   return input;
 }
-function runTenantsPolicyGuard(h, input, { previous = TENANTS_POLICY_PREVIOUS, ...overrides } = {}) {
+function runTenantsPolicyGuard(h, input, { previous = TENANTS_POLICY_PREVIOUS, remote, ...overrides } = {}) {
   const source = readFileSync(SCRIPT, "utf8");
   const entrypoint = source.lastIndexOf('\nif test "${1:-}" = --remote;');
   assert.ok(entrypoint > 0, "isolate definitions without invoking a deployment entrypoint");
-  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n` +
+  // `remote`: the previous release arrives through the remote path variable (delta_previous_release), which wins over the environment.
+  const remoteLine = remote === undefined ? "" : `delta_previous_release='${remote}'\n`;
+  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n${remoteLine}` +
     'migration_is_eligible "$TP_INPUT" "$TP_INPUT/migration-delta.sha256" || exit "$EXIT_MIGRATION"'], {
     cwd: ROOT, encoding: "utf8", timeout: 20_000,
     env: remoteEnvironment(h, { PREVIOUS_RELEASE_COMMIT: previous, TP_INPUT: input, RELEASE_COMMIT: RELEASE, API_IMAGE_REF: API, UI_IMAGE_REF: UI, ...overrides }),
@@ -2827,6 +2829,45 @@ test("tenants policy: an extra unmanifested migration in the tree is refused wit
   const input = buildTenantsPolicyInput(h);
   mkdirSync(dirname(join(input, TENANTS_POLICY_EXTRA)));
   writeFileSync(join(input, TENANTS_POLICY_EXTRA), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+
+test("tenants policy: an unpinned migration with only CREATE POLICY is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  const unpinned = "packages/db/prisma/migrations/20991231000000_only_policy/migration.sql";
+  mkdirSync(dirname(join(input, unpinned)));
+  writeFileSync(join(input, unpinned), "CREATE POLICY p ON tenants FOR DELETE USING (true);\n");
+  writeTenantsPolicyDelta(input, [unpinned]);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+test("tenants policy: an unpinned migration with only ENABLE ROW LEVEL SECURITY is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  const unpinned = "packages/db/prisma/migrations/20991231000000_only_enable/migration.sql";
+  mkdirSync(dirname(join(input, unpinned)));
+  writeFileSync(join(input, unpinned), 'ALTER TABLE "x" ENABLE ROW LEVEL SECURITY;\n');
+  writeTenantsPolicyDelta(input, [unpinned]);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+for (const [name, options] of [
+  ["candidate", { candidate: "4".repeat(40) }],
+  ["api digest", { api: `ghcr.io/kocakkmustafa/braavolabs/api@sha256:${"5".repeat(64)}` }],
+  ["ui digest", { ui: `ghcr.io/kocakkmustafa/braavolabs/ui@sha256:${"6".repeat(64)}` }],
+]) {
+  test(`tenants policy: a seal that disagrees with the ${name} is refused with 68`, () => withHarness((h) => {
+    const input = buildTenantsPolicyInput(h);
+    sealTenantsPolicyDelta(input, options);
+    assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+  }));
+}
+test("tenants policy: the previous release arriving through the remote path variable passes, and wins over the environment", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  assert.equal(runTenantsPolicyGuard(h, input, { previous: "", remote: TENANTS_POLICY_PREVIOUS }).status, 0);
+  assert.equal(runTenantsPolicyGuard(h, input, { previous: TENANTS_POLICY_PREVIOUS, remote: "3".repeat(40) }).status, 68);
+}));
+test("tenants policy: the pinned file arriving as a modification (M) is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  writeFileSync(join(input, "migration-delta.name-status"), `M\t${TENANTS_POLICY_PATH}\n`);
+  sealTenantsPolicyDelta(input);
   assert.equal(runTenantsPolicyGuard(h, input).status, 68);
 }));
 

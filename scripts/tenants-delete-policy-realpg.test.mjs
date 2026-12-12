@@ -78,8 +78,11 @@ before(async () => {
     CREATE TABLE tenants (id text PRIMARY KEY, name text NOT NULL, slug text);
     GRANT SELECT, INSERT, UPDATE, DELETE ON tenants TO app_probe;
     ${FUNCTION_SQL}
-    INSERT INTO tenants VALUES ('t1','one','one'), ('t2','two','two'), ('t3','three','three');`);
-  if (process.env.TENANTS_POLICY_SKIP_MIGRATION !== "1") ok(SQL);
+    INSERT INTO tenants VALUES ('t1','one','one'), ('t2','two','two'), ('t3','three','three');
+    CREATE ROLE tenant_owner NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+    ALTER TABLE tenants OWNER TO tenant_owner;`);
+  // The migration runs as the (non-superuser) table owner, like a real migration role.
+  if (process.env.TENANTS_POLICY_SKIP_MIGRATION !== "1") ok("SET ROLE tenant_owner; " + SQL + (process.env.TENANTS_POLICY_TEST_EXTRA_SQL ?? ""));
 });
 after(() => {
   if (skipReason || !tmp) return;
@@ -110,8 +113,16 @@ test("real PG: SELECT, INSERT and UPDATE behave as before", T, () => {
 test("real PG: the owner is exempt (no FORCE) and the migration is idempotent", T, () => {
   if (process.env.TENANTS_POLICY_SKIP_MIGRATION === "1") assert.fail("migration not applied");
   assert.equal(ok("SELECT relrowsecurity::text || relforcerowsecurity::text FROM pg_class WHERE relname = 'tenants'"), "truefalse");
-  ok(SQL);
-  assert.equal(ok("SELECT string_agg(policyname || ':' || cmd, ',' ORDER BY policyname) FROM pg_policies WHERE tablename = 'tenants'"),
-    "tenants_delete:DELETE,tenants_insert:INSERT,tenants_select:SELECT,tenants_update:UPDATE");
+  ok("SET ROLE tenant_owner; " + SQL);
+  assert.equal(ok("SELECT string_agg(policyname || ':' || cmd || ':' || permissive, ',' ORDER BY policyname) FROM pg_policies WHERE tablename = 'tenants'"),
+    "tenants_delete:DELETE:PERMISSIVE,tenants_insert:INSERT:PERMISSIVE,tenants_select:SELECT:PERMISSIVE,tenants_update:UPDATE:PERMISSIVE");
   assert.equal(ok("WITH r AS (DELETE FROM tenants WHERE id = 't3' RETURNING 1) SELECT count(*) FROM r"), "1");
+});
+test("real PG: a non-superuser table owner is exempt too (no tenant bound, still deletes and reads)", T, () => {
+  assert.equal(ok("SELECT rolsuper::text || rolbypassrls::text FROM pg_roles WHERE rolname = 'tenant_owner'"), "falsefalse");
+  const total = ok("SELECT count(*) FROM tenants");
+  assert.ok(Number(total) >= 2, "rows left to delete");
+  const num = (out) => out.split("\n").find((l) => /^\d+$/.test(l));
+  assert.equal(num(ok("BEGIN; SET LOCAL ROLE tenant_owner; SELECT count(*) FROM tenants; ROLLBACK;")), total);
+  assert.equal(num(ok("BEGIN; SET LOCAL ROLE tenant_owner; WITH r AS (DELETE FROM tenants RETURNING 1) SELECT count(*) FROM r; ROLLBACK;")), total);
 });

@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(9);
+SELECT plan(10);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -65,6 +65,12 @@ SELECT is((SELECT (SELECT relrowsecurity::text || relforcerowsecurity::text FROM
           'truefalse;DELETE:((current_tenant_id() IS NOT NULL) AND (id = current_tenant_id())):-,'
           || 'INSERT:-:true,SELECT:true:-,UPDATE:true:true',
           'tenants has RLS (not forced) with open SELECT/INSERT/UPDATE and an own-row-only DELETE');
+-- Names and PERMISSIVE are pinned too (a RESTRICTIVE or renamed policy would change the meaning).
+SELECT is((SELECT string_agg(cmd || '=' || policyname || ':' || permissive, ',' ORDER BY cmd)
+             FROM pg_policies WHERE schemaname = 'public' AND tablename = 'tenants'),
+          'DELETE=tenants_delete:PERMISSIVE,INSERT=tenants_insert:PERMISSIVE,'
+          || 'SELECT=tenants_select:PERMISSIVE,UPDATE=tenants_update:PERMISSIVE',
+          'tenants policies are named tenants_<command> and all PERMISSIVE');
 
 SELECT * FROM finish();
 ROLLBACK;
