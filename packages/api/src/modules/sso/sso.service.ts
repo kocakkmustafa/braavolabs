@@ -22,6 +22,7 @@
  */
 
 import crypto from "node:crypto";
+import { createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload } from "jose";
 import { prisma } from "../../lib/db";
 import { redis } from "../../lib/redis";
 import { encrypt, decrypt } from "../../lib/encryption";
@@ -44,6 +45,8 @@ const STATE_TTL_SECONDS = 600; // 10 minutes — IdP round-trip max
 interface AuthStatePayload {
   tenantId: string;
   codeVerifier: string;
+  /** Random value bound to the id_token via the `nonce` claim (replay defence). */
+  nonce?: string;
   redirectAfter?: string;
 }
 
@@ -59,13 +62,24 @@ export async function stashAuthState(payload: AuthStatePayload): Promise<string>
   return state;
 }
 
+// Atomic read-and-delete for platforms without GETDEL (Redis < 6.2). A
+// non-atomic get + del would let two concurrent callbacks both read the state.
+const GET_AND_DELETE_LUA =
+  "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]); end; return v";
+
 export async function redeemAuthState(state: string): Promise<AuthStatePayload> {
+  const key = `sso:state:${state}`;
   let raw: string | null;
   try {
-    raw = (await redis.call("GETDEL", `sso:state:${state}`)) as string | null;
+    raw = (await redis.call("GETDEL", key)) as string | null;
   } catch {
-    raw = await redis.get(`sso:state:${state}`);
-    if (raw) await redis.del(`sso:state:${state}`);
+    try {
+      raw = (await redis.eval(GET_AND_DELETE_LUA, 1, key)) as string | null;
+    } catch {
+      // Fail closed: never fall back to a non-atomic get + del, which could
+      // leave the state redeemable twice if the delete fails.
+      throw new AppError(503, "SSO state store is unavailable");
+    }
   }
   if (!raw) throw new AppError(400, "SSO state is invalid or already used");
   return JSON.parse(raw) as AuthStatePayload;
@@ -149,7 +163,8 @@ export async function getOidcConnection(tenantId: string) {
     !conn.discoveredAt ||
     Date.now() - conn.discoveredAt.getTime() > DISCOVERY_TTL_MS ||
     !conn.authorizationEndpoint ||
-    !conn.tokenEndpoint;
+    !conn.tokenEndpoint ||
+    !conn.jwksUri;
   if (stale) {
     const url = conn.discoveryUrl ?? `${conn.issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
     // The discovery fetch is pinned to the validated address; redirects stay on
@@ -216,9 +231,11 @@ export async function buildAuthUrl(
 ): Promise<{ url: string; state: string }> {
   const conn = await getOidcConnection(tenantId);
   const { codeVerifier, codeChallenge } = makePkce();
+  const nonce = crypto.randomBytes(32).toString("base64url");
   const state = await stashAuthState({
     tenantId,
     codeVerifier,
+    nonce,
     redirectAfter: options.redirectAfter,
   });
 
@@ -228,6 +245,7 @@ export async function buildAuthUrl(
     redirect_uri: conn.redirectUri,
     scope: conn.scopes,
     state,
+    nonce,
     code_challenge: codeChallenge,
     code_challenge_method: "S256",
   });
@@ -329,26 +347,27 @@ export async function consumeCallback(params: {
     throw new AppError(401, "OIDC token response missing id_token");
   }
 
-  // For an MVP-grade verification we trust HTTPS + issuer + audience
-  // claims rather than re-verifying the JWS signature against jwks_uri.
-  // The token came from the configured token_endpoint over TLS, so a
-  // network-level forge is implausible. A production-hardened follow-
-  // up would fetch jwks_uri and verify the RS256/ES256 signature.
-  const decoded = decodeJwtPayload(tokenJson.id_token) as Record<string, unknown>;
-  const iss = String(decoded.iss ?? "");
-  if (iss !== conn.issuer) {
-    throw new AppError(401, `OIDC issuer mismatch (got ${iss})`);
-  }
-  const aud = decoded.aud;
-  const audOk = Array.isArray(aud)
-    ? aud.includes(conn.clientId)
-    : aud === conn.clientId;
-  if (!audOk) {
-    throw new AppError(401, "OIDC audience mismatch");
-  }
-  const exp = Number(decoded.exp ?? 0);
-  if (exp * 1000 < Date.now()) {
-    throw new AppError(401, "OIDC id_token expired");
+  const decoded = await verifyIdToken(tokenJson.id_token, {
+    issuer: conn.issuer,
+    clientId: conn.clientId,
+    jwksUri: conn.jwksUri,
+    nonce: stateData.nonce,
+    tenantId: conn.tenantId,
+  });
+
+  // Only trust an address the IdP says it verified. A missing claim is treated
+  // as unverified (fail closed): accepting it would let a tenant user claim any
+  // address at the IdP, including one belonging to an existing account.
+  //
+  // Microsoft Entra does not emit `email_verified`. It offers the optional
+  // `xms_edov` claim (email domain owner verified) instead, which must be
+  // enabled on the app registration; we honour it only for an Entra issuer
+  // and only when it is boolean true. Anything else keeps the strict rejection.
+  const verified =
+    decoded.email_verified === true ||
+    (decoded.email_verified === undefined && isEntraIssuer(conn.issuer) && decoded.xms_edov === true);
+  if (!verified) {
+    throw new AppError(403, "OIDC email is not verified by the identity provider");
   }
 
   const email = typeof decoded.email === "string" ? decoded.email.toLowerCase() : "";
@@ -381,12 +400,77 @@ export async function consumeCallback(params: {
   };
 }
 
-function decodeJwtPayload(jwt: string): unknown {
-  const parts = jwt.split(".");
-  if (parts.length !== 3) throw new AppError(401, "Malformed id_token");
-  const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-  const padding = padded.length % 4 === 0 ? "" : "=".repeat(4 - (padded.length % 4));
-  return JSON.parse(Buffer.from(padded + padding, "base64").toString("utf8"));
+// ── id_token verification ──────────────────────────────────
+
+const ALLOWED_ID_TOKEN_ALGS = ["RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256"];
+const CLOCK_TOLERANCE_SECONDS = 30;
+
+// One remote key set per jwks_uri, kept for the life of the process. jose
+// caches and rotates the keys inside the set (by `kid`).
+// Bounded: the oldest entry is dropped past the cap (Map keeps insertion order).
+const JWKS_CACHE_MAX = 256;
+const jwksSets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+
+const ENTRA_ISSUER_RE = /^https:\/\/login\.microsoftonline\.com\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/v2\.0$/i;
+function isEntraIssuer(issuer: string): boolean {
+  return ENTRA_ISSUER_RE.test(issuer);
+}
+
+function getJwks(jwksUri: string) {
+  let set = jwksSets.get(jwksUri);
+  if (!set) {
+    set = createRemoteJWKSet(new URL(jwksUri), {
+      timeoutDuration: IDP_REQUEST_TIMEOUT_MS,
+      // Keys are fetched through the same outbound guard as discovery and the
+      // token endpoint (https only, public addresses, pinned, same-origin redirects).
+      [customFetch]: (url: string, init: RequestInit) =>
+        safeExternalFetch(url, init, { requireHttps: true, maxResponseBytes: 1024 * 1024 }),
+    });
+    if (jwksSets.size >= JWKS_CACHE_MAX) {
+      const oldest = jwksSets.keys().next().value;
+      if (oldest !== undefined) jwksSets.delete(oldest);
+    }
+    jwksSets.set(jwksUri, set);
+  }
+  return set;
+}
+
+async function verifyIdToken(
+  idToken: string,
+  opts: { issuer: string; clientId: string; jwksUri?: string | null; nonce?: string; tenantId: string },
+): Promise<JWTPayload & { email?: unknown; email_verified?: unknown; hd?: unknown; azp?: unknown; xms_edov?: unknown; name?: unknown; picture?: unknown }> {
+  // Fail closed: without a known key set there is nothing to verify against.
+  if (!opts.jwksUri) {
+    throw new AppError(500, "OIDC jwks_uri is not configured for this connection");
+  }
+  // A state without a nonce cannot be matched against the token.
+  if (!opts.nonce) {
+    throw new AppError(401, "OIDC state has no nonce");
+  }
+  let payload: JWTPayload;
+  try {
+    ({ payload } = await jwtVerify(idToken, getJwks(opts.jwksUri), {
+      issuer: opts.issuer,
+      audience: opts.clientId,
+      algorithms: ALLOWED_ID_TOKEN_ALGS,
+      clockTolerance: CLOCK_TOLERANCE_SECONDS,
+      requiredClaims: ["exp", "sub"],
+    }));
+  } catch (err) {
+    logger.warn(
+      { tenantId: opts.tenantId, reason: err instanceof Error ? err.name : "unknown" },
+      "OIDC id_token verification failed",
+    );
+    throw new AppError(401, "OIDC id_token verification failed");
+  }
+  // OIDC Core 3.1.3.7: with several audiences, `azp` must be present and be us.
+  if (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== opts.clientId) {
+    throw new AppError(401, "OIDC authorized party mismatch");
+  }
+  if (typeof payload.nonce !== "string" || payload.nonce !== opts.nonce) {
+    throw new AppError(401, "OIDC nonce mismatch");
+  }
+  return payload;
 }
 
 // ── Config CRUD ────────────────────────────────────────────
