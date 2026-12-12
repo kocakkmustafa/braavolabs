@@ -57,6 +57,11 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      # BRA-141: Biome lint + format check in WARNING MODE (counts in the job summary, never red on findings;
+      # red only if Biome cannot run). Tighten with LINT_MAX_ERRORS / FORMAT_MAX_FILES once the backlog shrinks.
+      - name: Biome lint and format (warning mode)
+        run: node scripts/lint-warn.mjs
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -579,7 +584,7 @@ jobs:
       # These hermetic root suites are not found by pnpm's workspace test task.
       # No install, service, network credential or optional/continue-on-error path.
       - name: Release contract regressions
-        run: node --test scripts/require-green-ci.test.mjs scripts/public-claims.test.mjs scripts/deploy-platform.test.mjs scripts/backup-service.test.mjs scripts/restore-drill.test.mjs scripts/bounded-evidence.test.mjs scripts/install.test.mjs scripts/image-prune.test.mjs scripts/image-retire.test.mjs scripts/app-role-setup.test.mjs scripts/backup-healthcheck.test.mjs scripts/require-db-test-count.test.mjs scripts/osv-gate.test.mjs
+        run: node --test scripts/require-green-ci.test.mjs scripts/public-claims.test.mjs scripts/deploy-platform.test.mjs scripts/backup-service.test.mjs scripts/restore-drill.test.mjs scripts/bounded-evidence.test.mjs scripts/install.test.mjs scripts/image-prune.test.mjs scripts/image-retire.test.mjs scripts/app-role-setup.test.mjs scripts/backup-healthcheck.test.mjs scripts/require-db-test-count.test.mjs scripts/osv-gate.test.mjs scripts/lint-warn.test.mjs
       # BRA-007: real PostgreSQL (throw-away initdb cluster from the runner's preinstalled server
       # binaries; no service container, no network, no secret). A skip is a failure here.
       # BRA-244: scripts/probe-census-realpg.test.mjs runs the probe's `census` mode (as shipped, with docker/sudo shims) on fixture rows.

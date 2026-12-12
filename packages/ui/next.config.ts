@@ -28,10 +28,6 @@ const nextConfig: NextConfig = {
   // outputFileTracingRoot ensures monorepo workspace packages get copied
   // into the standalone bundle (otherwise runtime module resolution fails).
   outputFileTracingRoot: MONOREPO_ROOT,
-  eslint: {
-    // ESLint is run separately in CI — don't block prod build on lint warnings.
-    ignoreDuringBuilds: true,
-  },
   // Setting turbopack.root to the monorepo root matches what Next.js
   // auto-detects, suppressing the secondary-lockfile scan that otherwise
   // picks up git worktrees and tries to compile them.
