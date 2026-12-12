@@ -99,7 +99,7 @@ describe("logger redaction (YENI-20)", () => {
     expect(maskEmails("user@example.com-0f8e7a6b-1c2d-4e5f-8a9b-0c1d2e3f4a5b")).not.toContain("example");
     expect(maskEmails("user@example.com.0f8e7a6b1c2d4e5f8a9b0c1d2e3f4a5b")).not.toContain("example");
     expect(maskEmails("Contact user@example.com...thanks")).toBe("Contact [email]...thanks");
-    expect(maskEmails("user@example.com.A")).toBe("[email].A");
+    expect(maskEmails("user@example.com.A")).toBe("[email]"); // ".A" is read as one more label (accepted over-masking)
   });
 
   it("over-masks a version-like token (accepted) and stays linear on many at-signs", () => {
@@ -139,5 +139,23 @@ describe("logger redaction (YENI-20)", () => {
     expect(masked).toContain("[email]");
     expect(masked).not.toContain("@");
     expect(none).toBe("a".repeat(60000) + "@");
+  });
+
+  it("masks the old regex's coverage: one-character last label, labels over 63 chars, upper case, lists", () => {
+    expect(maskEmails("a@b.c")).toBe("[email]");
+    expect(maskEmails("user@gmail.c")).toBe("[email]");
+    const long = maskEmails("user@" + "a".repeat(70) + ".com");
+    expect(long).toBe("[email]");
+    expect(maskEmails("USER@EXAMPLE.COM")).toBe("[email]");
+    expect(maskEmails("a@x.io,b@y.io")).toBe("[email],[email]");
+  });
+
+  it("does not leave the local part in the clear when the 64 KB cut lands inside the address", () => {
+    const tail = "user@example.com";
+    const pad = " ".repeat(64 * 1024 - "user@example.c".length);
+    const out = maskEmails(pad + tail);
+    expect(out).not.toContain("user");
+    expect(out).not.toContain("@");
+    expect(out.endsWith("[email]…[truncated]")).toBe(true);
   });
 });

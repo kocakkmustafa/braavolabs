@@ -19,7 +19,7 @@ const MASK = "[email]";
 const LOCAL_CHAR = /[A-Za-z0-9._%+-]/;
 // Sticky: matched at index 0 of a bounded slice after "@"; takes the longest valid
 // address prefix, so trailing text (".thanks", "-<uuid>", "...") never un-masks it.
-const DOMAIN_RE = /[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z0-9-]{2,24}/y;
+const DOMAIN_RE = /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/y;
 const MAX_DOMAIN_CHARS = 254;
 const MAX_SCAN_CHARS = 64 * 1024;
 const TRUNCATED = "…[truncated]";
