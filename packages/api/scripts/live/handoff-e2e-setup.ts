@@ -53,7 +53,7 @@ import { createHandoff } from "../../src/modules/run/handoff.service";
 
 const OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1";
 const MODEL = "gemma3:4b";
-// Evidence lands in the workspace (E3_EVIDENCE_DIR override), NOT the worktree.
+// Evidence lands in ./findings-e3 under the current directory by default (E3_EVIDENCE_DIR override); the folder is git-ignored.
 const EVIDENCE_DIR =
   process.env.E3_EVIDENCE_DIR ??
   resolve(process.cwd(), "findings-e3");
