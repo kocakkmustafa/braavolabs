@@ -364,6 +364,17 @@ describe("final job-budget check after the last order group (BRA-155)", () => {
     });
   }
 
+  it("BRA-212: the pre-group check and the final check both go to the engine with the run's own tenant", async () => {
+    setRow({ status: "PENDING", state: "READY" });
+    await run();
+    const calls = h.checkGovernance.mock.calls;
+    expect(calls.length).toBeGreaterThanOrEqual(2); // one before the order group + the final one
+    expect(calls.some((c) => (c[3] as { finalJobBudget?: boolean } | undefined)?.finalJobBudget !== true)).toBe(true);
+    for (const c of calls) expect(c.slice(0, 2)).toEqual(["run-1", "t1"]);
+    expect(h.checkGovernance).toHaveBeenCalledWith("run-1", "t1", expect.any(Number));
+    expect(h.checkGovernance).toHaveBeenCalledWith("run-1", "t1", expect.any(Number), { finalJobBudget: true });
+  });
+
   it("a run that already failed on a step is not re-checked (the step's reason stays the run error)", async () => {
     setRow({ status: "PENDING", state: "READY" });
     h.executeStep.mockResolvedValue({ ...okStep, status: "FAILED", reasoning: "step broke" });

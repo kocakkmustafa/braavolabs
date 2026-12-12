@@ -36,6 +36,15 @@ beforeEach(() => {
   activityCreate.mockReset().mockResolvedValue({});
 });
 
+describe("BRA-212: checkGovernance hands the caller's tenant to the engine", () => {
+  const readTenants = () => runFindUnique.mock.calls.map((c) => (c[0] as { where: { id: string; pipeline: { company: { tenantId: string } } } }).where);
+  it.each([["normal path", undefined], ["final path", { finalJobBudget: true }]])("%s: the run read is bound to tenant-2", async (_n, opts) => {
+    runFindUnique.mockResolvedValue(runRow());
+    await checkGovernance("run-1", "tenant-2", 0, opts);
+    expect(readTenants()).toEqual([{ id: "run-1", pipeline: { company: { tenantId: "tenant-2" } } }]);
+  });
+});
+
 describe("checkGovernance final job-budget mode", () => {
   it("overshoot of maxUsd → not allowed, with the reason; the stop is audited", async () => {
     runFindUnique.mockResolvedValue(runRow({ jobBudget: { maxUsd: 0.5 } }));

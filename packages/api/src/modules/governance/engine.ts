@@ -401,6 +401,7 @@ async function checkHardStop(ctx: CheckContext): Promise<GovernanceCheckResult> 
   // Check for hard stop activity log entries
   const hardStop = await prisma.activityLog.findFirst({
     where: {
+      tenantId: ctx.tenantId,
       resourceId: ctx.run.id,
       action: "governance.hard_stop",
     },

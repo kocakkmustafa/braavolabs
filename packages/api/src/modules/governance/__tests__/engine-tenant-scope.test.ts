@@ -10,11 +10,12 @@ const store = vi.hoisted(() => ({ rows: [] as unknown[] }));
 const runFindFirst = vi.hoisted(() => vi.fn());
 const runFindUnique = vi.hoisted(() => vi.fn());
 const activityCreate = vi.hoisted(() => vi.fn());
+const activityFindFirst = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
     run: { findFirst: (...a: unknown[]) => runFindFirst(...a), findUnique: (...a: unknown[]) => runFindUnique(...a) },
-    activityLog: { create: (...a: unknown[]) => activityCreate(...a), findFirst: vi.fn().mockResolvedValue(null) },
+    activityLog: { create: (...a: unknown[]) => activityCreate(...a), findFirst: (...a: unknown[]) => activityFindFirst(...a) },
     toolCall: { findMany: vi.fn().mockResolvedValue([]) },
   },
 }));
@@ -31,6 +32,7 @@ beforeEach(() => {
   runFindFirst.mockReset();
   runFindUnique.mockReset();
   activityCreate.mockReset().mockResolvedValue({});
+  activityFindFirst.mockReset().mockResolvedValue(null);
   store.rows = [row("run-A", "tenant-a"), row("run-B", "tenant-b", { jobBudget: { maxUsd: 1 } })];
   // Honest fake: only the tenant condition of the query decides what comes back.
   runFindFirst.mockImplementation(async (args: { where: { id: string; pipeline?: { company?: { tenantId?: string } } } }) =>
@@ -63,6 +65,22 @@ describe.each(entryPoints)("%s", (_n, call) => {
     expect(await call("run-A", "tenant-a", 1)).toEqual({ allowed: true });
     expect(await call("run-B", "tenant-b", 5)).toMatchObject({ allowed: false, stopType: "hard_stop" });
     expect(activityCreate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ tenantId: "tenant-b", action: "governance.job_budget" }) }));
+  });
+});
+
+describe("hard stop marker lookup (BRA-212)", () => {
+  it("is bound to the run's tenant", async () => {
+    await runGovernanceChecks("run-A", "tenant-a", 0);
+    expect(activityFindFirst).toHaveBeenCalledWith({ where: { tenantId: "tenant-a", resourceId: "run-A", action: "governance.hard_stop" } });
+  });
+
+  it("a hard-stop marker of ANOTHER tenant for the same run id does not stop the run", async () => {
+    const markers = [{ tenantId: "tenant-b", resourceId: "run-A", action: "governance.hard_stop" }];
+    activityFindFirst.mockImplementation(async (a: { where: Record<string, unknown> }) =>
+      markers.find((m) => Object.entries(a.where).every(([k, v]) => (m as Record<string, unknown>)[k] === v)) ?? null);
+    expect(await runGovernanceChecks("run-A", "tenant-a", 0)).toEqual({ allowed: true });
+    markers.push({ tenantId: "tenant-a", resourceId: "run-A", action: "governance.hard_stop" });
+    expect(await runGovernanceChecks("run-A", "tenant-a", 0)).toMatchObject({ allowed: false, stopType: "hard_stop" });
   });
 });
 
