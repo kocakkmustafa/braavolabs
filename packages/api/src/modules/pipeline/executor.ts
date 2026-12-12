@@ -15,7 +15,7 @@ import type { AIClientConfig, ChatMessage } from "../../services/ai-client";
 import { maybeOpenAutoHandoff } from "../run/handoff.trigger";
 import { AppError } from "../../middleware/error";
 import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/telemetry";
-import { listConnectorToolsForTenant } from "../marketplace/dynamic-tools";
+import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
 import { requireStepApproval } from "./step-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
@@ -572,7 +572,12 @@ export async function executeStep(
     const stepTenantId = run.pipeline.company.tenantId;
     let extraTools: Map<string, ToolDefinition> | undefined;
     try {
-      const connectorTools = await listConnectorToolsForTenant(stepTenantId);
+      // BRA-243: only the connector tools THIS agent lists by name are spliced. The same map feeds the loop and the
+      // approved-call replay, so an unlisted connector tool is neither offered to the model nor callable.
+      const connectorTools = selectAgentConnectorTools(
+        await listConnectorToolsForTenant(stepTenantId),
+        agent.tools,
+      );
       if (connectorTools.length > 0) {
         extraTools = new Map(connectorTools.map((t) => [t.name, t]));
       }
