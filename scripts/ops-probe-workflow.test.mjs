@@ -400,9 +400,11 @@ test("probe workflow stays read-only: no write/restart/deploy commands, set +x, 
   assert.equal((workflow.match(/docker exec/g) ?? []).length, 4);
   assert.match(workflow, /docker exec -i \\\n\s+-e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000[^']*' \\\n\s+"\$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null <<'SQL'/);
   // BRA-547: the only systemctl call is the read-only `is-active --quiet` on a fixed name.
-  const sysctl = workflow.match(/systemctl[^\n]*/g) ?? [];
-  assert.ok(sysctl.length >= 1);
-  for (const l of sysctl) assert.match(l, /^systemctl is-active --quiet "\$p" 2>\/dev\/null/, `unexpected systemctl use: ${l}`);
+  // Exactly one `systemctl` token in the whole file, and that line is anchored at both ends, so a second command chained on the
+  // same line (`; systemctl restart "$p"`, `&& systemctl stop x`) fails this test.
+  assert.equal((workflow.match(/systemctl/g) ?? []).length, 1, "exactly one systemctl call");
+  assert.match(workflow, /^\s*systemctl is-active --quiet "\$p" 2>\/dev\/null; proxy_rc=\$\?$/m);
+  assert.match(workflow, /^\s*for p in nginx caddy traefik; do$/m);
   assert.doesNotMatch(workflow, /printenv/);
   assert.match(workflow, /set \+x/);
   assert.match(workflow, /github\.ref == 'refs\/heads\/main'/);

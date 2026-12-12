@@ -12,6 +12,9 @@ name: Ops Read-Only Server Probe
 #                 (BRA-222/BRA-213: the search/embedding provider keys VOYAGE_API_KEY,
 #                 TAVILY_API_KEY, SERPER_API_KEY, BRAVE_API_KEY use the same set|empty|unset
 #                 shape; the value is never printed.)
+#                 (BRA-547: HEALTH_PROBE_KEY prints set|empty|unset the same way; one more line,
+#                 proxy=yok|nginx|caddy|traefik|birden-fazla|bilinmiyor, reports which reverse
+#                 proxy runs (docker image names / three fixed systemd units); no config is read.)
 #                 (BRA-285: the five Apple store credentials APPLE_ISSUER_ID, APPLE_KEY_ID,
 #                 APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_SHARED_SECRET also print ONLY
 #                 set | empty | unset. Never the value, its length, a digest or a first/last
@@ -37,7 +40,8 @@ name: Ops Read-Only Server Probe
 #                 role superuser / bypassrls, app role exists / can login /
 #                 superuser / bypassrls, public table counts (total, owned by the connection
 #                 role, RLS enabled, RLS forced), NULL tenant counts for runs and
-#                 approvals, and migration checksum match / mismatch counts
+#                 approvals AS BUCKETS ONLY (0 | 1-4 | 5-19 | 20-99 | 100+, BRA-547),
+#                 migrations_vs_expected=esit|eksik|fazla|bilinmiyor, and migration checksum match / mismatch counts
 #                 (computed on the runner against the checked-out repo). No role
 #                 name, table list, migration name or connection string leaves
 #                 the server; the migration list is written to a private temp
