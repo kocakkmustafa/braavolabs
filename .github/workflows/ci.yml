@@ -566,6 +566,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+      # YENI-5: the relay contract fixture (run-status vectors live inside it: constants.runStatuses) must match its pinned digest,
+      # and the relay SURFACES line must be exactly desktop+cli in both platform copies. cli/desktop run the same two checks.
+      - name: Contract vector digest
+        run: |
+          set -euo pipefail
+          (cd packages/braavo-core/vectors && sha256sum -c relay-contract.json.sha256)
+          want='export const SURFACES = ["desktop", "cli"] as const;'
+          for f in packages/api/src/modules/relay/protocol.ts packages/braavo-core/src/relay-protocol.ts; do
+            grep -qxF "$want" "$f" || { echo "::error file=$f::SURFACES line is not exactly: $want"; exit 1; }
+          done
       # These hermetic root suites are not found by pnpm's workspace test task.
       # No install, service, network credential or optional/continue-on-error path.
       - name: Release contract regressions
