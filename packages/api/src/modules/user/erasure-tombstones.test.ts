@@ -8,11 +8,11 @@ import { currentTenantContext, runWithTenant } from "../../lib/tenant-context";
 // tenantTx is replaced by a recorder: every tagged $executeRaw call is captured
 // with its SQL text, bound values and the tenant context it ran under.
 const calls: Array<{ sql: string; values: unknown[]; context: unknown }> = [];
-const counts = vi.hoisted(() => ({ next: [] as number[] }));
+const counts = vi.hoisted(() => ({ next: [] as number[], due: [] as number[] }));
 vi.mock("../../lib/db", () => ({
   tenantTx: async (fn: (tx: unknown) => Promise<unknown>) => {
     const context = currentTenantContext();
-    const tx = { $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const tx = { $queryRaw: () => Promise.resolve([{ n: counts.due.shift() ?? 0 }]), $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
       calls.push({ sql: strings.join("?").replace(/\s+/g, " ").trim(), values, context });
       return Promise.resolve(counts.next.shift() ?? 0);
     } };
@@ -25,7 +25,7 @@ const { TOMBSTONE_RETENTION_DAYS, parseLedger, reapplyErasures, recordErasureTom
 const now = new Date("2026-10-22T00:00:00.000Z");
 const expires = new Date(now.getTime() + TOMBSTONE_RETENTION_DAYS * 86_400_000);
 
-beforeEach(() => { calls.length = 0; counts.next = []; });
+beforeEach(() => { calls.length = 0; counts.next = []; counts.due = []; });
 
 describe("erasure tombstones", () => {
   it("hashes ids exactly like PostgreSQL encode(sha256(convert_to(id,'UTF8')),'hex')", () => {
@@ -62,7 +62,7 @@ describe("erasure tombstones", () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-erasure-ledger-"));
     const ledgerPath = join(dir, "erasure-ledger.jsonl");
     const own: unknown[][] = [];
-    const tx = { $executeRaw: (_s: TemplateStringsArray, ...v: unknown[]) => { own.push(v); return Promise.resolve(1); } };
+    const tx = { $queryRaw: () => Promise.resolve([{ n: counts.due.shift() ?? 0 }]), $executeRaw: (_s: TemplateStringsArray, ...v: unknown[]) => { own.push(v); return Promise.resolve(1); } };
     const out = await recordErasureTombstones([{ kind: "user", id: "user-a" }], { now, ledgerPath, tx });
     expect(own).toHaveLength(1);
     expect(calls).toHaveLength(0); // the module's own tenantTx was not used
@@ -103,6 +103,24 @@ describe("erasure tombstones", () => {
     for (const call of calls) expect(call.context).toMatchObject({ kind: "system", reason: "maintenance:erasure-reapply" });
   });
 
+  it("fails instead of reporting a silent 0 when fewer tenants or users were deleted than match a tombstone", async () => {
+    counts.due = [2]; counts.next = [0, 0, 0];
+    await expect(reapplyErasures({ now })).rejects.toThrow(/deleted 0 of 2 matching tenants/);
+    counts.due = [1, 1]; counts.next = [1, 0, 0];
+    await expect(reapplyErasures({ now })).rejects.toThrow(/deleted 0 of 1 matching users/);
+    counts.due = [0, 0]; counts.next = [0, 0, 0];
+    await expect(reapplyErasures({ now })).resolves.toMatchObject({ tenantsDeleted: 0, usersDeleted: 0 });
+  });
+
+  it("runs on the supplied owner client (not tenantTx) when one is given", async () => {
+    const seen: string[] = [];
+    const tx = { $queryRaw: () => Promise.resolve([{ n: 1 }]), $executeRaw: (s: TemplateStringsArray) => { seen.push(s.join("?").trim().split(" ").slice(0, 3).join(" ")); return Promise.resolve(1); } };
+    const client = { $transaction: async (fn: (t: unknown) => Promise<unknown>) => fn(tx) };
+    await reapplyErasures({ now, client: client as never });
+    expect(seen).toEqual(["DELETE FROM tenants", "DELETE FROM users", "DELETE FROM erasure_tombstones"]);
+    expect(calls).toHaveLength(0);
+  });
+
   it("refuses to run the restore re-application inside a tenant request", async () => {
     await expect(runWithTenant("tenant-a", () => reapplyErasures({ now }))).rejects.toThrow(/runWithoutTenant/);
     expect(calls).toHaveLength(0);
@@ -118,5 +136,17 @@ describe("reapply-erasures script", () => {
     await expect(main(["--ledger", ledgerPath, "--dry-run"])).resolves.toEqual({ dryRun: true, ledgerTombstones: 1 });
     expect(calls).toHaveLength(0);
     await expect(main(["--unknown"])).rejects.toThrow("Unknown argument: --unknown");
+  });
+
+  it("stops with an explicit error, before touching the database, when MIGRATE_DATABASE_URL is missing", async () => {
+    const { main } = await import("../../scripts/reapply-erasures");
+    const saved = process.env.MIGRATE_DATABASE_URL;
+    delete process.env.MIGRATE_DATABASE_URL;
+    try {
+      await expect(main([])).rejects.toThrow(/MIGRATE_DATABASE_URL/);
+      expect(calls).toHaveLength(0);
+    } finally {
+      if (saved !== undefined) process.env.MIGRATE_DATABASE_URL = saved;
+    }
   });
 });
