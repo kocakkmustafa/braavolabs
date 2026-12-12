@@ -82,7 +82,7 @@ async function setup(f: ReturnType<typeof fixture>) {
     await h.tombstone("user", expiredHash, new Date(now.getTime() - 86_400_000));
     await h.tombstone("user", freshHash, expiresAt);
     const result = await h.reapplyErasures({ now, client: h.owner });
-    expect(result.tombstonesPurged).toBeGreaterThanOrEqual(1);
+    expect(result.tombstonesPurged).toBe(1);
     expect(await h.tombstoneExists(expiredHash)).toBe(false);
     expect(await h.tombstoneExists(freshHash)).toBe(true);
     expect(await h.tombstoneExists(h.subjectHash(f.erasedTenant))).toBe(true);
