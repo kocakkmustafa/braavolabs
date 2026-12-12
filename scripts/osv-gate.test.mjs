@@ -24,7 +24,7 @@ function run(report, status = 1, blocking = "true") {
   const dir = mkdtempSync(join(tmpdir(), "osv-gate-"));
   writeFileSync(join(dir, "osv-scanner"), FAKE);
   chmodSync(join(dir, "osv-scanner"), 0o755);
-  writeFileSync(join(dir, "fixture.json"), JSON.stringify(report));
+  writeFileSync(join(dir, "fixture.json"), typeof report === "string" ? report : JSON.stringify(report));
   const r = spawnSync("bash", [GATE, "t", join(dir, "rep"), "--lockfile", "x"], {
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FIXTURE: join(dir, "fixture.json"), FAKE_STATUS: String(status), OSV_BLOCKING: blocking, GITHUB_STEP_SUMMARY: "" },
     encoding: "utf8",
@@ -52,6 +52,7 @@ test("unscored HIGH advisory (empty max_severity) blocks", () => {
 test("missing max_severity blocks (fail closed)", () => {
   const r = run(pkg({ ids: ["GHSA-d"], aliases: [] }, { id: "GHSA-d" }));
   assert.equal(r.status, 1);
+  assert.match(r.stderr, /unscored/);
 });
 
 test("scored low CVSS but advisory says CRITICAL blocks", () => {
@@ -79,4 +80,61 @@ test("scan that did not complete (exit 127) fails with that code", () => {
 test("OSV_BLOCKING=false keeps findings report-only", () => {
   const r = run(pkg({ ids: ["GHSA-b"], aliases: [], max_severity: "9.9" }, { id: "GHSA-b" }), 1, "false");
   assert.equal(r.status, 0);
+});
+
+const mixed = (a, b) => ({ results: [{ packages: [a, b] }] });
+const lowPkg = { package: { name: "b", version: "1" }, groups: [{ ids: ["GHSA-low"], aliases: [], max_severity: "4.0" }], vulnerabilities: [{ id: "GHSA-low", database_specific: { severity: "LOW" } }] };
+
+test("package A has a HIGH finding and no groups field, package B one 4.0 group: blocks (ungrouped)", () => {
+  const a = { package: { name: "a", version: "1" }, vulnerabilities: [{ id: "GHSA-hi", database_specific: { severity: "HIGH" } }] };
+  const r = run(mixed(a, lowPkg));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /ungrouped/);
+  assert.match(r.stderr, /advisory-severity/);
+});
+
+test("a vulnerability id that no group lists blocks even when other groups are low", () => {
+  const a = { package: { name: "a", version: "1" }, groups: [{ ids: ["GHSA-1"], aliases: [], max_severity: "2.0" }], vulnerabilities: [{ id: "GHSA-1" }, { id: "GHSA-orphan" }] };
+  const r = run(mixed(a, lowPkg));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /GHSA-orphan/);
+});
+
+test("ungrouped MAL- record is flagged as malware", () => {
+  const a = { package: { name: "a", version: "1" }, vulnerabilities: [{ id: "MAL-2026-9" }] };
+  const r = run(mixed(a, lowPkg));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /malware/);
+});
+
+test("malformed JSON fails closed", () => {
+  assert.equal(run("{ not json").status, 1);
+});
+
+test("empty report file fails closed", () => {
+  assert.equal(run("").status, 1);
+});
+
+test("max_severity 'Unknown' is unscored and blocks", () => {
+  const r = run(pkg({ ids: ["GHSA-u"], aliases: [], max_severity: "Unknown" }, { id: "GHSA-u" }));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /unscored/);
+});
+
+test("max_severity 'NaN' is unscored and blocks", () => {
+  const r = run(pkg({ ids: ["GHSA-n"], aliases: [], max_severity: "NaN" }, { id: "GHSA-n" }));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /unscored/);
+});
+
+test("two concatenated JSON documents fail closed", () => {
+  const doc = JSON.stringify(pkg({ ids: ["GHSA-a"], aliases: [], max_severity: "1.0" }, { id: "GHSA-a" }));
+  const r = run(`${doc}\n${doc}`);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /single valid JSON document/);
+});
+
+test("fully grouped, scored, low findings in two packages pass", () => {
+  const a = { package: { name: "a", version: "1" }, groups: [{ ids: ["GHSA-1"], aliases: [], max_severity: "2.0" }], vulnerabilities: [{ id: "GHSA-1", database_specific: { severity: "LOW" } }] };
+  assert.equal(run(mixed(a, lowPkg)).status, 0);
 });
