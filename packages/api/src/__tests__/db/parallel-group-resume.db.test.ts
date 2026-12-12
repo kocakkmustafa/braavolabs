@@ -95,7 +95,7 @@ dRedis("runner level: a run with an approval-parked step always has exactly one 
     seed = await seedTenant(db, "pgr");
     userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
-    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: ["paid_p"], autonomy: "AUTONOMOUS" } });
     ({ executeTool: executeToolFn } = await import("../../modules/agent/tool-executor"));
     const runner = await import("../../modules/pipeline/runner");
     ({ enqueueRun } = runner);

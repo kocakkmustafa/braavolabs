@@ -110,7 +110,7 @@ d("BRA-335 PR-2 r2: the step row never goes down; resumed/taken-over base; owner
     await db.$connect();
     seed = await seedTenant(db, "live335r2");
     agentId = randomUUID();
-    await db.agent.create({ data: { id: agentId, companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    await db.agent.create({ data: { id: agentId, companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: ["paid_r2"], autonomy: "AUTONOMOUS" } });
     ({ prisma } = await import("../../lib/db"));
     ({ executeStep } = await import("../../modules/pipeline/executor"));
     ({ ApprovalPauseInterrupt, HandoffInterrupt } = await import("../../modules/agent/claude"));
