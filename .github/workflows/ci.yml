@@ -629,6 +629,9 @@ jobs:
       # BRA-548: every uses: in workflows/composite actions is a 40-hex SHA + version comment.
       - name: Action pin gate
         run: node --test scripts/check-action-pins.test.mjs && node scripts/check-action-pins.mjs
+      # BRA-204: raw SQL and bare $transaction calls must be in the reasoned allowlist.
+      - name: Raw query gate
+        run: node --test scripts/check-raw-queries.test.mjs && node scripts/check-raw-queries.mjs
       - name: Brand motion regressions
         run: node --experimental-strip-types --test packages/ui/lib/brandMotion.test.mjs
 
