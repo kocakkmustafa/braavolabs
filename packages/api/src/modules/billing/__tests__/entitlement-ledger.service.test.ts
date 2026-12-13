@@ -610,6 +610,16 @@ describe("recordEntitlementEvent", () => {
       return recordEntitlementEvent({ tenantId: TENANT, ...mapped, sourceTimestamp: new Date(at) });
     };
 
+    it("BRA-330: the Apple verify path takes the tenant row lock before reading the stream", async () => {
+      fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      expect(mockQueryRaw).toHaveBeenCalled();
+      const [strings, lockedTenant] = mockQueryRaw.mock.calls[0] as [string[], string];
+      expect(strings.join("?")).toContain("FOR UPDATE");
+      expect(strings.join("?")).toContain("FROM tenants");
+      expect(lockedTenant).toBe(TENANT);
+    });
+
     it("BRA-330: a refund signed after the read started but before the event was stamped blocks the :after: write, with a digest-only warning and no observedAt stored", async () => {
       const events = fakeLedger();
       await verifyOnce(true, "2026-03-01T00:00:00Z");

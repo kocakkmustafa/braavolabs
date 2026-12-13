@@ -210,6 +210,17 @@ export async function getEffectivePlan(
 }
 
 /**
+ * Take the per-tenant row lock (`SELECT ... FOR UPDATE`) so concurrent
+ * read-modify-write sequences for the SAME tenant serialize. Must be called
+ * with the `tx` of a tenantTx callback (un-extended client, single
+ * connection), never with a tx from prisma.$transaction: see the deadlock
+ * note in reprojectEntitlement.
+ */
+async function lockTenantRow(tx: Prisma.TransactionClient, tenantId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`;
+}
+
+/**
  * Recompute a tenant's current entitlement from its FULL event history
  * (all sources, all streams) and write the projection to tenant.plan.
  * Safe to call repeatedly, after a crash, or redundantly on a duplicate
@@ -248,7 +259,7 @@ export async function reprojectEntitlement(tenantId: string): Promise<Plan> {
   // re-enter, every statement shares one connection, and the FOR UPDATE below
   // actually serializes the read-modify-write it was added for.
   return tenantTx(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`;
+    await lockTenantRow(tx, tenantId);
 
     const rows = await tx.entitlementEvent.findMany({ where: { tenantId } });
 
@@ -388,7 +399,7 @@ const APPLE_VERIFY_EVENT_PREFIX = "verify:";
 async function appendAppleVerifyEvent(fullInput: AppendEntitlementEventInput): Promise<void> {
   const { observedAt, ...input } = fullInput;
   await tenantTx(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${input.tenantId} FOR UPDATE`;
+    await lockTenantRow(tx, input.tenantId);
     const latest = await tx.entitlementEvent.findFirst({
       where: { tenantId: input.tenantId, source: "apple", streamId: input.streamId },
       orderBy: [{ sourceTimestamp: "desc" }, { id: "desc" }],
