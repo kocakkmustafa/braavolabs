@@ -241,3 +241,28 @@ test("the real migrations pass (all existing ones are frozen in the baseline)", 
 test("the real baseline is exactly the frozen size or smaller", () => {
   assert.ok(checkMigrationSafety(ROOT).baseline <= BASELINE_MAX);
 });
+
+const LATER = [
+  "SET lock_timeout = 0",
+  "SET statement_timeout = 0",
+  "SET lock_timeout = DEFAULT",
+  "SET statement_timeout TO DEFAULT",
+  "SET lock_timeout = '0'",
+  "SET statement_timeout = '0ms'",
+  "SET LOCAL lock_timeout = 0",
+  "SET LOCAL statement_timeout = '0'",
+  "RESET lock_timeout",
+  "RESET statement_timeout",
+  "RESET ALL",
+];
+for (const stmt of LATER) {
+  test(`later unbounded timeout or reset is red: ${stmt}`, () => {
+    assert.ok(rules(`${TIMEOUTS}ALTER TABLE t ADD COLUMN c TEXT;\n${stmt};\nALTER TABLE t ADD COLUMN d TEXT;`).includes("timeouts"));
+  });
+}
+test("later unbounded timeout inside a DO body is red", () => {
+  assert.ok(rules(`${TIMEOUTS}ALTER TABLE t ADD COLUMN c TEXT;\nDO $$ BEGIN SET lock_timeout = 0; END $$;`).includes("timeouts"));
+});
+test("a later positive timeout and a commented or quoted RESET are green", () => {
+  assert.deepEqual(checkSql(`${TIMEOUTS}ALTER TABLE t ADD COLUMN c TEXT;\nSET LOCAL lock_timeout = '2s';\n-- RESET ALL;\nSELECT 'RESET ALL';`), []);
+});

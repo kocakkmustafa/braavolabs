@@ -195,6 +195,28 @@ export function checkSql(sql) {
     }
   }
 
+  // Anywhere in the file (also inside dollar-quoted bodies): no unbounded timeout, no RESET.
+  const laterSql = [...statements];
+  const nested = [...bodies];
+  while (nested.length > 0) {
+    const inner = tokenize(nested.pop());
+    nested.push(...inner.bodies);
+    laterSql.push(...statementsOf(inner.code));
+  }
+  const reported = new Set();
+  for (const s of laterSql) {
+    const body = s.replace(/^(?:BEGIN|DECLARE)\b\s*/i, "");
+    const m = SET_TIMEOUT.exec(body);
+    let bad = null;
+    if (m) bad = positiveLimit(m[2], strings) ? null : `SET ${m[1].toLowerCase()} must be a positive limit anywhere in the file (0 and DEFAULT are unbounded)`;
+    else if (SET_TIMEOUT_NAME.test(body)) bad = "SET lock_timeout/statement_timeout must use an explicit positive limit";
+    else if (/^RESET\s+(?:lock_timeout|statement_timeout|ALL)\b/i.test(body)) bad = `RESET of timeouts is not allowed: ${snippet(body)}`;
+    if (bad !== null && !reported.has(bad)) {
+      reported.add(bad);
+      if (!problems.some((p) => p.rule === "timeouts" && p.message === bad)) problems.push({ rule: "timeouts", message: bad });
+    }
+  }
+
   const findings = [];
   const created = new Set();
   for (const s of statements) {
