@@ -814,6 +814,7 @@ migration_is_eligible() {
   local timeout_unit="'[1-9][0-9]*(ms|s|min)'\$"
   # Words that would bring a query, row data or another table into an expand statement.
   local query_word="(^|[^A-Z0-9_])(AS|SELECT|WITH|EXECUTE|RETURNING|INSERT|MERGE|VALUES|INHERITS|PARTITION)([^A-Z0-9_]|\$)"
+  local terminated=";[[:space:]]*\$"
   local default_word="(^|[^A-Z0-9_])DEFAULT([^A-Z0-9_]|\$)"
   local default_value="('([^']|'')*'(::[A-Z_][A-Z0-9_]*)?|-?[0-9]+(\\.[0-9]+)?|TRUE|FALSE|NULL|CURRENT_TIMESTAMP|CURRENT_DATE)"
   test -f "$delta_manifest" || return 1
@@ -921,6 +922,8 @@ migration_is_eligible() {
       }
       END { if (bad || block || lit) exit 42 }
     ' "$file")" || return 1
+    # Every statement, the last one included, must be terminated: no file without one.
+    [[ "$normalized" =~ $terminated ]] || return 1
     leading=1 timed=0
     while IFS= read -r statement; do
       statement="$(printf '%s' "$statement" | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ //;s/ $//')"
@@ -959,6 +962,7 @@ migration_is_eligible() {
       fi
     done < <(printf '%s\n' "$normalized" | awk 'BEGIN{RS=";"}{gsub(/[\r\n]+/," "); print}')
   done < <(awk '{print $2}' "$delta_manifest")
+  return 0
 }
 
 verify_manifest_membership() {

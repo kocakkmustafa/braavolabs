@@ -2200,6 +2200,13 @@ const migrationCases = [
   ["unterminated literal at end", "CREATE TABLE IF NOT EXISTS extra (a TEXT, b TEXT DEFAULT 'x)", 68],
   ["block close inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER; -- note */", 68],
   ["block opener inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER; -- note /*", 68],
+  ["drop hidden by dashes in a dollar quote, create table", "CREATE TABLE IF NOT EXISTS x (a TEXT DEFAULT $$ -- $$); DROP TABLE users; CREATE TABLE IF NOT EXISTS y (b TEXT\n);", 68],
+  ["statement split inside a literal, create table", "CREATE TABLE IF NOT EXISTS x (a TEXT DEFAULT '(b);CREATE TABLE IF NOT EXISTS y (c)');", 68],
+  // The result never depends on the last command's status: every file ends with a terminated statement.
+  ["unterminated last index", "CREATE INDEX IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id)", 68],
+  ["unterminated last column", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER", 68],
+  ["comment-only file", "-- nothing to do\n/* still nothing */", 68],
+  ["terminated last column", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER;\n", 0],
   ["plain defaults", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT -1;\nALTER TABLE subscription ADD COLUMN b BOOLEAN DEFAULT false;\nALTER TABLE subscription ADD COLUMN c TIMESTAMPTZ(3) DEFAULT CURRENT_TIMESTAMP;\nALTER TABLE subscription ADD COLUMN d TEXT DEFAULT 'x'::text;", 0],
   ["generated column", "ALTER TABLE subscription ADD COLUMN a INTEGER GENERATED ALWAYS AS (quota * 2) STORED;", 68],
   ["dollar quote alone", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT $q$x$q$;", 68],
