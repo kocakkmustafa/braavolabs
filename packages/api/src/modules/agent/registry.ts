@@ -1259,8 +1259,8 @@ registerTool({
   },
   meta: { requiresApproval: false, riskLevel: "medium", rateLimit: 10 },
   handler: async (input) => {
-    const { companyId, to, subject, body, mode } = input as any;
-    // Always create a draft first
+    const { companyId, to, subject, body } = input as any;
+    // Draft only: this tool never contacts a provider; `mode` is accepted for compatibility.
     const draft = await prisma.draft.create({
       data: {
         companyId,
@@ -1268,7 +1268,8 @@ registerTool({
         title: subject,
         content: { to, subject, body },
         channel: "email",
-        status: mode === "send" ? "APPROVED" : "PENDING",
+        // BRA-217: always PENDING. Sending is a human approval on the draft (the approve route claims PENDING).
+        status: "PENDING",
       },
     });
     return { draftId: draft.id, status: draft.status, to, subject };

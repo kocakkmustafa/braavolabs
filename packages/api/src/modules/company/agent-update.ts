@@ -50,6 +50,7 @@ export function updateAgentWithHistory(input: {
         requested: input.data.tools,
         previous: Array.isArray(agent.tools) ? agent.tools.filter((t): t is string => typeof t === "string") : [],
         where: input.kind === "nl-edit" ? "agent.nl-edit" : "agent.update",
+        db: tx,
       });
       data = { ...input.data, tools: accepted as any };
     }
