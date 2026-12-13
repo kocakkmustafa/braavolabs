@@ -1,0 +1,154 @@
+/**
+ * BRA-211: two jobs for the SAME run must never execute a step twice. In production a second job can reach a run (a `/resume` that
+ * enqueues while the first job is still alive, a sweeper re-add, a BullMQ redelivery). The guard is the STEP-CLAIM contract (BRA-227:
+ * the step row is claimed by one delivery; the other stands down), NOT a run-level lock. Real Postgres + real BullMQ queue and
+ * pipeline worker (concurrency 4, so both jobs run at the same time); only the agent loop is scripted, but it calls the REAL
+ * executeTool. Skips unless TEST_DATABASE_URL and TEST_REDIS_URL are set.
+ *
+ *  (a) sequential pipeline, PENDING run, two jobs at once: every step handler runs exactly once, one paid call, one tool_calls
+ *      row per step, the run COMPLETES once, the cost is written once.
+ *  (b) the same for a RUNNING run (a resume-like second job).
+ *  (c) parallel group: the group's steps run once each.
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import type { PrismaClient } from "@prisma/client";
+import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+
+bindEnvToTestDb();
+const TEST_REDIS_URL = process.env.TEST_REDIS_URL;
+if (TEST_REDIS_URL) process.env.REDIS_URL = TEST_REDIS_URL;
+
+const loopMock = vi.hoisted(() => vi.fn());
+vi.mock("../../modules/agent/claude", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/agent/claude")>();
+  return { ...actual, runAgentLoop: (...a: unknown[]) => loopMock(...a) };
+});
+vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../../modules/run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
+
+const dRedis = hasTestDb && TEST_REDIS_URL ? describe : describe.skip;
+const viaRun = (tenantId: string) => ({ run: { tenantId } });
+
+const freeHandler = vi.fn();
+const paidHandler = vi.fn();
+const tool = (name: string, handler: (...a: unknown[]) => unknown, moneyTouching: boolean) => ({
+  name,
+  description: "probe tool (test)",
+  inputSchema: { type: "object", properties: {} },
+  meta: { riskLevel: "low" as const, ...(moneyTouching ? { moneyTouching: true } : {}) },
+  handler: (...a: unknown[]) => handler(...a),
+});
+
+async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, what: string, ms = 30_000): Promise<T> {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error(`timeout waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+const HOOK_MS = 120_000;
+dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-claim contract, real Postgres)", () => {
+  let db: PrismaClient;
+  let seed: Seed;
+  let enqueueRun: (id: string) => Promise<string>;
+  let closeWorkers: () => Promise<void>;
+  let executeToolFn: typeof import("../../modules/agent/tool-executor").executeTool;
+  let stepsRun: string[];
+  let releaseQueueLock: () => Promise<void>;
+
+  beforeAll(async () => { releaseQueueLock = await acquireRealQueueLock(TEST_REDIS_URL!); }, 300_000);
+  afterAll(async () => { await releaseQueueLock?.(); });
+  beforeAll(async () => {
+    db = makeClient();
+    await db.$connect();
+    seed = await seedTenant(db, "dupjobs");
+    const { randomUUID } = await import("node:crypto");
+    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Worker", role: "worker", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    const registry = await import("../../modules/agent/registry");
+    registry.registerTool(tool("dup_free_probe", freeHandler, false) as never);
+    registry.registerTool(tool("dup_paid_probe", paidHandler, true) as never);
+    ({ executeTool: executeToolFn } = await import("../../modules/agent/tool-executor"));
+    const runner = await import("../../modules/pipeline/runner");
+    ({ enqueueRun } = runner);
+    ({ closeWorkers } = await import("../../lib/queue"));
+    // production runs several worker processes/replicas: both jobs of one run are live at the same time
+    process.env.RUN_WORKER_CONCURRENCY = "4";
+    runner.initPipelineRunner();
+  }, HOOK_MS);
+  afterAll(async () => {
+    await closeWorkers?.().catch(() => undefined);
+    await dropTenants(db, [seed.tenantId]);
+    await db.$disconnect();
+  }, HOOK_MS);
+
+  beforeEach(() => {
+    stepsRun = [];
+    freeHandler.mockReset();
+    freeHandler.mockResolvedValue({ ok: true });
+    paidHandler.mockReset();
+    paidHandler.mockResolvedValue({ ok: true });
+    loopMock.mockReset();
+    loopMock.mockImplementation(async (params: { govContext: Record<string, unknown> }) => {
+      const row = await db.runStep.findUniqueOrThrow({ where: { id: params.govContext.runStepId as string, ...viaRun(seed.tenantId) }, select: { name: true } });
+      stepsRun.push(row.name);
+      const paid = row.name === "buy" || row.name === "B";
+      const name = paid ? "dup_paid_probe" : "dup_free_probe";
+      // hold the step long enough for the second job to reach it while the first is still inside it
+      await new Promise((r) => setTimeout(r, 500));
+      const res = await executeToolFn(name, { q: row.name }, params.govContext as never);
+      return {
+        finalContent: "done",
+        turns: [{ content: "calling", inputTokens: 1, outputTokens: 1, costUsd: paid ? 0.01 : 0, stopReason: "tool_calls", toolCalls: [{ id: "c1", name, input: { q: row.name }, output: res.output, durationMs: res.durationMs, ...(res.toolCallId ? { toolCallId: res.toolCallId } : {}) }] }],
+        totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: paid ? 0.01 : 0, totalToolCalls: 1,
+      };
+    });
+  });
+
+  async function twoJobs(steps: Array<{ name: string; order: number }>, status: "PENDING" | "RUNNING") {
+    await db.pipeline.update({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: steps.map((s) => ({ ...s, agentRole: "worker" })) as never } });
+    const runId = await seedRun(db, seed, status);
+    await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1, input: { task: "do it" } } });
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    // two separate BullMQ jobs (distinct job ids), same runId, enqueued at the same moment
+    const ids = await Promise.all([0, 1].map(() => runWithTenant(seed.tenantId, () => enqueueRun(runId))));
+    expect(new Set(ids).size).toBe(2);
+    return runId;
+  }
+  const completedLogs = (runId: string) => db.activityLog.count({ where: { tenantId: seed.tenantId, action: "run.completed", resourceId: runId } });
+  async function expectOnce(runId: string, names: string[], paidStep: string, paidCost: number) {
+    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "COMPLETED", "run COMPLETED");
+    await new Promise((r) => setTimeout(r, 1500)); // a second executor, if any, would act now
+    for (const n of names) {
+      expect(stepsRun.filter((s) => s === n), `handler of step ${n}`).toHaveLength(1);
+      const rows = await db.runStep.findMany({ where: { runId, name: n, ...viaRun(seed.tenantId) } });
+      expect(rows, `run_steps rows of ${n}`).toHaveLength(1);
+      expect(await db.toolCall.count({ where: { runStepId: rows[0].id } }), `tool_calls of ${n}`).toBe(1);
+    }
+    expect(freeHandler).toHaveBeenCalledTimes(names.length - (names.includes(paidStep) ? 1 : 0));
+    expect(paidHandler).toHaveBeenCalledTimes(1);
+    expect(await db.toolCall.count({ where: { toolName: "dup_paid_probe", runStep: { runId } } })).toBe(1);
+    expect(await completedLogs(runId)).toBe(1);
+    const run = await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } });
+    expect(Number(run.costUsd)).toBeCloseTo(paidCost, 6); // written once, not doubled
+    const stepCost = (await db.runStep.findMany({ where: { runId, ...viaRun(seed.tenantId) } })).reduce((s, r) => s + Number(r.costUsd ?? 0), 0);
+    expect(stepCost).toBeCloseTo(paidCost, 6);
+  }
+
+  it("(a/b1) sequential pipeline, PENDING run, two jobs at once: each step handler, the paid call and the tool_calls row run once; the run COMPLETES once", async () => {
+    const runId = await twoJobs([{ name: "fetch", order: 0 }, { name: "buy", order: 1 }, { name: "report", order: 2 }], "PENDING");
+    await expectOnce(runId, ["fetch", "buy", "report"], "buy", 0.01);
+  }, 90_000);
+
+  it("(b2) sequential pipeline, RUNNING run (resume-like second job), two jobs at once: same single execution", async () => {
+    const runId = await twoJobs([{ name: "fetch", order: 0 }, { name: "buy", order: 1 }, { name: "report", order: 2 }], "RUNNING");
+    await expectOnce(runId, ["fetch", "buy", "report"], "buy", 0.01);
+  }, 90_000);
+
+  it("(c) parallel group {A, B} then report, two jobs at once: every group step runs once", async () => {
+    const runId = await twoJobs([{ name: "A", order: 0 }, { name: "B", order: 0 }, { name: "report", order: 1 }], "PENDING");
+    await expectOnce(runId, ["A", "B", "report"], "B", 0.01);
+  }, 90_000);
+});
