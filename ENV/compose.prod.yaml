@@ -228,7 +228,7 @@ services:
       # In production, leaving this blank means uncaught exceptions die in
       # the log stream instead of paging on-call.
       SENTRY_DSN: ${SENTRY_DSN:-}
-      SENTRY_RELEASE: ${SENTRY_RELEASE:-v1.0.0}
+      SENTRY_RELEASE: ${SENTRY_RELEASE:-}
       SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.05}
       # Trust proxy hops — 1 (nginx only) or 2 (Cloudflare + nginx).
       # Set in .env so the same image works in different deployment topologies.
@@ -319,7 +319,7 @@ services:
       # runtime + build values consistent during local docker compose.
       SENTRY_DSN: ${UI_SENTRY_DSN:-${SENTRY_DSN:-}}
       NEXT_PUBLIC_SENTRY_DSN: ${UI_SENTRY_DSN:-${NEXT_PUBLIC_SENTRY_DSN:-}}
-      SENTRY_RELEASE: ${SENTRY_RELEASE:-v1.0.0}
+      SENTRY_RELEASE: ${SENTRY_RELEASE:-}
       SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.05}
       # UX flags read on the Next.js server at request time (lib/ux-*/flag.ts,
       # force-dynamic pages). A Docker build ARG does not reach this runtime
@@ -412,7 +412,7 @@ services:
       VOICE_CALL_WINDOW: "09:00-20:00 Europe/Istanbul"
       # Observability
       SENTRY_DSN: ${SENTRY_DSN:-}
-      SENTRY_RELEASE: ${SENTRY_RELEASE:-v1.0.0}
+      SENTRY_RELEASE: ${SENTRY_RELEASE:-}
       SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.05}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_SERVICE_NAME: ${OTEL_WORKER_SERVICE_NAME:-ai-company-os-worker}

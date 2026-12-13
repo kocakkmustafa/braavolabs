@@ -214,8 +214,11 @@ resolve_worker_mode() {
     *) return 1 ;;
   esac
   drain="$(env_file_value RUN_WORKER_DRAIN_TIMEOUT_MS)"
+  # Fail closed: the worker reads this with Number(), so "4.5e4" means 45000 there; anything that is not
+  # plain digits stops the release instead of skipping the stop-grace check.
   case "$drain" in
-    ''|*[!0-9]*) ;;
+    '') ;;
+    *[!0-9]*) return 1 ;;
     *) test "$drain" -le "$WORKER_MAX_DRAIN_MS" || return 1 ;;
   esac
 }
