@@ -3,7 +3,7 @@
  * what the unit fakes cannot: the SQL itself, the staleness test against `now()`, and exactly one winner when several workers
  * try to take over a dead worker's run at the same moment (row lock + predicate re-check). Skips unless TEST_DATABASE_URL is set.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
@@ -31,9 +31,13 @@ d("run ownership (real Postgres)", () => {
   /** A RUNNING run owned by `owner` whose last heartbeat was `agoMs` ago (database clock; null = never). */
   async function runOwnedBy(owner: string | null, agoMs: number | null, status: "RUNNING" | "PENDING" | "PAUSED" = "RUNNING") {
     const id = await seedRun(db, seed, status);
-    await db.$executeRaw`UPDATE runs SET owner_worker_id = ${owner}, heartbeat_at = CASE WHEN ${agoMs}::bigint IS NULL THEN NULL ELSE now() - (${agoMs}::bigint * interval '1 millisecond') END WHERE id = ${id}`;
+    // Same wall-clock Prisma writes: the columns are timestamp(3) WITHOUT time zone, stored as UTC.
+    await db.$executeRaw`UPDATE runs SET owner_worker_id = ${owner}, heartbeat_at = CASE WHEN ${agoMs}::bigint IS NULL THEN NULL ELSE (now() AT TIME ZONE 'UTC') - (${agoMs}::bigint * interval '1 millisecond') END,
+      updated_at = (now() AT TIME ZONE 'UTC') - (${agoMs ?? 0}::bigint * interval '1 millisecond') WHERE id = ${id}`;
     return id;
   }
+  const heartbeatAgeMs = async (id: string) =>
+    Number((await db.$queryRaw<Array<{ ms: number | null }>>`SELECT (EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - heartbeat_at)) * 1000)::float8 AS ms FROM runs WHERE id = ${id}`)[0]!.ms);
   const owner = async (id: string) =>
     (await db.$queryRaw<Array<{ owner_worker_id: string | null }>>`SELECT owner_worker_id FROM runs WHERE id = ${id}`)[0]!.owner_worker_id;
 
@@ -89,5 +93,70 @@ d("run ownership (real Postgres)", () => {
     const id = await runOwnedBy("OLD", STALE + 5_000);
     expect(await own.claimRunOwnership(id, seed.tenantId, "NEW", STALE)).toBe(true);
     expect(await own.beatRunOwnership(id, seed.tenantId, "OLD")).toBe(false);
+  });
+
+  it("r2 sweeper claim: needs a stale heartbeat AND a stale row (owner NULL included), never writes heartbeat_at, a second sweeper after the first is refused", async () => {
+    const orphan = await runOwnedBy(null, STALE + 30_000);
+    const ageBefore = await heartbeatAgeMs(orphan);
+    expect(await own.claimRunOwnership(orphan, seed.tenantId, "S1", STALE, { sweeper: true })).toBe(true);
+    expect(await owner(orphan)).toBe("S1");
+    expect(await heartbeatAgeMs(orphan)).toBeGreaterThanOrEqual(ageBefore); // not refreshed
+    expect(await own.releaseRunOwnership(orphan, seed.tenantId, "S1")).toBe(true);
+    expect(await heartbeatAgeMs(orphan)).toBeGreaterThan(STALE); // still looks dead after the release
+    // the first sweeper handled the row (updated_at bumped): a second sweeper with an old candidate list is refused
+    expect(await own.claimRunOwnership(orphan, seed.tenantId, "S2", STALE, { sweeper: true })).toBe(false);
+    expect(await owner(orphan)).toBeNull();
+
+    const freeButFresh = await runOwnedBy(null, 1_000); // owner NULL but a fresh heartbeat
+    expect(await own.claimRunOwnership(freeButFresh, seed.tenantId, "S1", STALE, { sweeper: true })).toBe(false);
+    const live = await runOwnedBy("LIVE", 1_000);
+    expect(await own.claimRunOwnership(live, seed.tenantId, "S1", STALE, { sweeper: true })).toBe(false);
+    expect(await owner(live)).toBe("LIVE");
+  });
+
+  it("r2 tenant guard: beat and release of another tenant's id change nothing", async () => {
+    const id = await runOwnedBy("A", 1_000);
+    const other = "00000000-0000-0000-0000-000000000000";
+    expect(await own.beatRunOwnership(id, other, "A")).toBe(false);
+    expect(await own.releaseRunOwnership(id, other, "A")).toBe(false);
+    expect(await owner(id)).toBe("A");
+  });
+
+  it("r2 time zone: with a Europe/Istanbul session (3 h off UTC) a FRESH heartbeat is still fresh and a stale one still stale", async () => {
+    // A throwaway login role whose sessions run in Europe/Istanbul; the module under test is loaded against it.
+    const probe = `tzprobe_${Math.random().toString(36).slice(2, 10)}`;
+    await db.$executeRawUnsafe(`CREATE ROLE ${probe} LOGIN SUPERUSER PASSWORD 'tzprobe'`);
+    const prevUrl = process.env.DATABASE_URL;
+    try {
+      await db.$executeRawUnsafe(`ALTER ROLE ${probe} SET timezone TO 'Europe/Istanbul'`);
+      const u = new URL(process.env.TEST_DATABASE_URL!);
+      u.username = probe;
+      u.password = "tzprobe";
+      process.env.DATABASE_URL = u.toString();
+      vi.resetModules();
+      const tzOwn = await import("../../modules/run/run-ownership");
+      const tzDb = await import("../../lib/db");
+      try {
+        const zone = await tzDb.prisma.$queryRaw<Array<{ tz: string }>>`SELECT current_setting('TimeZone') AS tz`;
+        expect(zone[0]!.tz).toBe("Europe/Istanbul");
+        const fresh = await runOwnedBy("LIVE", 5_000);
+        expect(await tzOwn.claimRunOwnership(fresh, seed.tenantId, "A", STALE), "fresh heartbeat must refuse the claim").toBe(false);
+        expect(await tzOwn.beatRunOwnership(fresh, seed.tenantId, "LIVE")).toBe(true);
+        expect(await heartbeatAgeMs(fresh), "beat writes UTC wall-clock").toBeLessThan(5_000);
+        const dead = await runOwnedBy("DEAD", STALE + 30_000);
+        expect(await tzOwn.claimRunOwnership(dead, seed.tenantId, "A", STALE)).toBe(true);
+        expect(await heartbeatAgeMs(dead)).toBeLessThan(5_000);
+        const orphan = await runOwnedBy(null, STALE + 30_000);
+        expect(await tzOwn.claimRunOwnership(orphan, seed.tenantId, "S", STALE, { sweeper: true })).toBe(true);
+        const young = await runOwnedBy(null, 5_000);
+        expect(await tzOwn.claimRunOwnership(young, seed.tenantId, "S", STALE, { sweeper: true })).toBe(false);
+      } finally {
+        await tzDb.prisma.$disconnect();
+      }
+    } finally {
+      process.env.DATABASE_URL = prevUrl;
+      await db.$executeRawUnsafe(`DROP OWNED BY ${probe}`).catch(() => undefined);
+      await db.$executeRawUnsafe(`DROP ROLE IF EXISTS ${probe}`).catch(() => undefined);
+    }
   });
 });
