@@ -632,6 +632,10 @@ jobs:
       # BRA-204: raw SQL and bare $transaction calls must be in the reasoned allowlist.
       - name: Raw query gate
         run: node --test scripts/check-raw-queries.test.mjs && node scripts/check-raw-queries.mjs
+      # YENI-14a: every schema.prisma table ends the migrations with RLS enabled + a policy, or is listed with a reason
+      # in packages/db/rls-exemptions.json (pendingPolicy entries are reported, not failed). Static: no database.
+      - name: RLS coverage gate
+        run: node --test scripts/check-rls-coverage.test.mjs && node scripts/check-rls-coverage.mjs
       - name: Brand motion regressions
         run: node --experimental-strip-types --test packages/ui/lib/brandMotion.test.mjs
 

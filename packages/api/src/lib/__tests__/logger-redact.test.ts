@@ -159,3 +159,69 @@ describe("logger redaction (YENI-20)", () => {
     expect(out.endsWith("[email]…[truncated]")).toBe(true);
   });
 });
+
+describe("logger redaction gaps (YENI-46)", () => {
+  it("never writes a string below the depth limit in the clear", () => {
+    const { log, lines } = capture();
+    log.info({ a: { b: { c: { d: { e: { f: { g: { h: "deep@example.invalid" } } } } } } }, arr: [[[[[[[["arr@example.invalid"]]]]]]]] }, "deep");
+    expect(lines.join("")).not.toContain("deep@");
+    expect(lines.join("")).not.toContain("arr@");
+    expect(lines.join("")).not.toContain("example.invalid");
+  });
+
+  it("masks an Error under a key other than err", () => {
+    const { log, lines } = capture();
+    log.error({ failure: new Error("cannot reach someone@example.invalid"), nested: { cause: new Error("x y@example.invalid") } }, "boom");
+    expect(lines.join("")).not.toContain("example.invalid");
+    expect(JSON.parse(lines[0]).failure.message).toBe("cannot reach [email]");
+  });
+
+  it("masks objects and errors embedded in the message through %j and %o", () => {
+    const { log, lines } = capture();
+    log.info("payload %j", { to: "someone@example.invalid" });
+    log.info("payload %o", { to: "other@example.invalid" });
+    log.info({ id: 1 }, "with obj %j", { to: "third@example.invalid" });
+    log.info("err %o", new Error("fail for fourth@example.invalid"));
+    for (const l of lines) expect(l).not.toContain("example.invalid");
+    expect(lines).toHaveLength(4);
+  });
+
+  it("masks a dotless address fragment left at the 64 KB cut", () => {
+    for (const frag of ["user@exam", "user@", "user@example"]) {
+      const out = maskEmails(" ".repeat(64 * 1024 - frag.length) + frag + "ple.com tail");
+      expect(out.includes("user") || out.includes("@")).toBe(false);
+      expect(out.endsWith("[email]…[truncated]")).toBe(true);
+    }
+  });
+
+  it("masks the whole local part when it is longer than 64 characters", () => {
+    const out = maskEmails("x " + "a".repeat(100) + "@example.invalid y");
+    expect(out).toBe("x [email] y");
+    expect(maskEmails("a".repeat(5000) + "@example.invalid")).toBe("[email]");
+  });
+
+  it("masks a fragment whose domain part ends in a dot at the 64 KB cut", () => {
+    for (const frag of ["user@example.", "user@mail.example."]) {
+      const out = maskEmails(" ".repeat(64 * 1024 - frag.length) + frag + "com tail");
+      expect(out.includes("user") || out.includes("@") || out.includes("example")).toBe(false);
+      expect(out.endsWith("[email]…[truncated]")).toBe(true);
+    }
+  });
+
+  it("masks the whole local part (over 512 chars) when the cut lands on the fragment", () => {
+    const frag = "b".repeat(600) + "@exam";
+    const out = maskEmails(" ".repeat(64 * 1024 - frag.length) + frag + "ple.com tail");
+    expect(out.includes("b") || out.includes("@")).toBe(false);
+    expect(out.endsWith("[email]…[truncated]")).toBe(true);
+    const t0 = performance.now();
+    maskEmails("a".repeat(64 * 1024 - 1) + "@" + "a".repeat(100));
+    expect(performance.now() - t0).toBeLessThan(50);
+  });
+
+  it("masks an Error inside an array", () => {
+    const { log, lines } = capture();
+    log.error({ failures: [new Error("x someone@example.invalid")] }, "list");
+    expect(lines.join("")).not.toContain("example.invalid");
+    expect(JSON.parse(lines[0]).failures[0].message).toBe("x [email]");
+  });
+});

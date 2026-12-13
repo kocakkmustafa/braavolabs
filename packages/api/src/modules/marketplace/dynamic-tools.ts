@@ -124,9 +124,9 @@ export async function executeMcpTool(
   }
   // SEC-BRA-03: revoked / audience-mismatch / out-of-scope → refuse before
   // any credential is decrypted or sent.
+  await pinAudienceIfUnset(install);
   const denied = checkConnectorCallAllowed(install, remoteToolName);
   if (denied) return { error: denied };
-  await pinAudienceIfUnset(install);
   // Spend cap check.
   if (install.spendCapUsd && Number(install.spendUsd) >= Number(install.spendCapUsd)) {
     return {

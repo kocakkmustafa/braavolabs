@@ -12,7 +12,7 @@
  *   POST   /marketplace/connectors/:slug/revoke    destroy credentials + disable
  *   POST   /marketplace/connectors/:slug/uninstall
  *
- * Publisher surfaces (auth required):
+ * Publisher surfaces (auth + ADMIN, marketplace:connector-manage):
  *   POST   /marketplace/publish              upsert a connector (own tenant)
  *   PATCH  /marketplace/connectors/:slug     update metadata (publisher only)
  *
@@ -327,7 +327,7 @@ function isAdminEmail(email: string | null | undefined): boolean {
   return adminEmails.includes(email.toLowerCase());
 }
 
-tenantRouter.post("/publish", async (req, res, next) => {
+tenantRouter.post("/publish", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const body = publishSchema.parse(req.body);
     const tenantId = req.auth!.tenantId;
@@ -464,6 +464,16 @@ tenantRouter.post("/publish", async (req, res, next) => {
       version: body.version,
       tools: toolsManifest,
     });
+
+    // YENI-47: legacy installs have audience NULL. Bind them to the CURRENT (old)
+    // origin before the connector row can be re-pointed, otherwise the first call
+    // after a re-point would pin the NEW origin and send the stored credential there.
+    if (existing) {
+      await prisma.tenantConnector.updateMany({
+        where: { connectorId: existing.id, audience: null },
+        data: { audience: audienceOf(existing.mcpServerUrl) },
+      });
+    }
 
     const upserted = await prisma.connector.upsert({
       where: { slug: body.slug },
