@@ -24,9 +24,10 @@ function withSentryConnect(policy: string): string {
     .join("; ");
 }
 
-const PUBLIC_CSP = [
+function publicCsp(nonce: string | null): string {
+  return [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL} https://static.cloudflareinsights.com https://plausible.io`,
+  `script-src ${scriptSources(nonce)} https://static.cloudflareinsights.com https://plausible.io`,
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
   "img-src 'self' data:",
@@ -35,11 +36,13 @@ const PUBLIC_CSP = [
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self' https://app.braavolabs.com",
-].join("; ");
+  ].join("; ");
+}
 
-const AUTHENTICATED_CSP = [
+function authenticatedCsp(nonce: string | null): string {
+  return [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL}`,
+  `script-src ${scriptSources(nonce)}`,
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
   "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
@@ -47,19 +50,47 @@ const AUTHENTICATED_CSP = [
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
-].join("; ");
+  ].join("; ");
+}
 
-// The policies actually served: the static ones above plus the Sentry origin.
-const PUBLIC_CSP_SERVED = withSentryConnect(PUBLIC_CSP);
-const AUTHENTICATED_CSP_SERVED = withSentryConnect(AUTHENTICATED_CSP);
+// The policies actually served: the base ones above plus the Sentry origin.
+const PUBLIC_CSP_SERVED = withSentryConnect(publicCsp(null));
+function publicCspServed(nonce: string | null): string {
+  return nonce === null ? PUBLIC_CSP_SERVED : withSentryConnect(publicCsp(nonce));
+}
+function authenticatedCspServed(nonce: string | null): string {
+  return withSentryConnect(authenticatedCsp(nonce));
+}
+
+// CSP_NONCE_MODE (server-side, read per request; unset/anything else = off).
+// On: every HTML response gets a fresh nonce and script-src drops 'unsafe-inline'.
+function nonceModeEnabled(): boolean {
+  const value = process.env.CSP_NONCE_MODE?.trim().toLowerCase();
+  return value === "true" || value === "1" || value === "on";
+}
+
+function generateNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+// Script sources: nonce mode swaps 'unsafe-inline' for nonce + strict-dynamic.
+function scriptSources(nonce: string | null): string {
+  return nonce === null
+    ? `'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL}`
+    : `'self' 'nonce-${nonce}' 'strict-dynamic'${DEVELOPMENT_SCRIPT_EVAL}`;
+}
 
 // Self-hosted public pages may reach only the configured API's HTTPS origin
 // (the /status health probe); its websocket origin stays authenticated-only.
-function selfHostedPublicCsp(apiSources: readonly string[] | null): string {
+function selfHostedPublicCsp(apiSources: readonly string[] | null, nonce: string | null = null): string {
   const apiOrigin = (apiSources ?? []).filter((source) => source.startsWith("https://"));
   return [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL} https://static.cloudflareinsights.com https://plausible.io`,
+    `script-src ${scriptSources(nonce)} https://static.cloudflareinsights.com https://plausible.io`,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
     "img-src 'self' data:",
@@ -70,11 +101,11 @@ function selfHostedPublicCsp(apiSources: readonly string[] | null): string {
   ].join("; ");
 }
 
-function selfHostedAuthenticatedCsp(apiSources: readonly string[]): string {
+function selfHostedAuthenticatedCsp(apiSources: readonly string[], nonce: string | null = null): string {
   const connectSources = ["'self'", ...apiSources, ...SENTRY_CONNECT].join(" ");
   return [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL}`,
+    `script-src ${scriptSources(nonce)}`,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
     "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
@@ -146,18 +177,25 @@ export function middleware(request: NextRequest) {
     );
   }
 
+  const nonce = nonceModeEnabled() ? generateNonce() : null;
+  const contentSecurityPolicy = selfHostedHost
+    ? surface === "public"
+      ? selfHostedPublicCsp(selfHostedApiSources, nonce)
+      : selfHostedAuthenticatedCsp(selfHostedApiSources ?? [], nonce)
+    : surface === "public"
+      ? publicCspServed(nonce)
+      : authenticatedCspServed(nonce);
+
   const forwardedHeaders = new Headers(request.headers);
+  if (nonce !== null) {
+    // Next.js App Router reads the nonce from the request CSP header to tag its own scripts.
+    forwardedHeaders.set("x-nonce", nonce);
+    forwardedHeaders.set("content-security-policy", contentSecurityPolicy);
+  }
   forwardedHeaders.set("x-braavolabs-pathname", request.nextUrl.pathname);
   forwardedHeaders.set("x-braavolabs-surface", surface);
   const response = NextResponse.next({ request: { headers: forwardedHeaders } });
   response.headers.set("x-braavolabs-surface", surface);
-  const contentSecurityPolicy = selfHostedHost
-    ? surface === "public"
-      ? selfHostedPublicCsp(selfHostedApiSources)
-      : selfHostedAuthenticatedCsp(selfHostedApiSources ?? [])
-    : surface === "public"
-      ? PUBLIC_CSP_SERVED
-      : AUTHENTICATED_CSP_SERVED;
   response.headers.set("Content-Security-Policy", contentSecurityPolicy);
   response.headers.set("Cross-Origin-Resource-Policy", "same-origin");
   response.headers.set("X-Content-Type-Options", "nosniff");
