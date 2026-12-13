@@ -45,7 +45,7 @@
     "file": "packages/api/src/modules/approval/escape-denied.ts",
     "kind": "queryRaw",
     "count": 2,
-    "reason": "needs review: run row lock (`FOR UPDATE`) guarded by a presence check so test fakes work; callers are approval/router.ts and expiry-cron.ts and the supplied client is expected to be a tenantTx transaction, but the `client: unknown` parameter is not type-enforced."
+    "reason": "Run row lock (`FOR UPDATE`) guarded by a presence check so test fakes work; verified both callers open the transaction with tenantTx: approval/router.ts (decision handler, tenantTx at line 308, call at line 365) and approval/expiry-cron.ts (tenantTx at line 206); the `client: unknown` parameter is not type-enforced, so a new caller must pass a tenantTx transaction."
   },
   {
     "file": "packages/api/src/modules/approval/paid-spend.ts",
@@ -63,7 +63,7 @@
     "file": "packages/api/src/modules/approval/router.ts",
     "kind": "queryRaw",
     "count": 4,
-    "reason": "needs review: `SELECT ... FOR UPDATE` run lock inside driveApprovedRun/cancelRunAfterReject, guarded by a presence check for test fakes; the tx is the DecideTx handed in by decision handlers, which appear to open it with tenantTx, but the type does not enforce it."
+    "reason": "`SELECT ... FOR UPDATE` run lock inside driveApprovedRun/cancelRunAfterReject, guarded by a presence check for test fakes; verified the tx is the DecideTx handed in by the decision handler, which opens it with tenantTx (line 308; callers at lines 359 and 367); DecideTx is derived from tenantTx's callback type, and the call sites are the only ones in this module."
   },
   {
     "file": "packages/api/src/modules/automation-importer/router.ts",

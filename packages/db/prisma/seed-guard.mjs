@@ -5,7 +5,7 @@
 
 /** @param {Record<string, string | undefined>} env */
 export function assertSeedAllowed(env) {
-  if (env.NODE_ENV === "production") throw new Error("Seed refused: NODE_ENV=production");
+  if (String(env.NODE_ENV ?? "").trim().toLowerCase() === "production") throw new Error("Seed refused: NODE_ENV=production");
   const raw = env.DATABASE_URL;
   if (!raw) throw new Error("Seed refused: DATABASE_URL is not set");
   let url;

@@ -206,10 +206,10 @@ model User {
 model UserMfa {
   userId    String    @id @map("user_id")
   secretEnc String    @map("secret_enc")
-  enabledAt DateTime? @map("enabled_at")
+  enabledAt DateTime? @db.Timestamptz(3) @map("enabled_at")
   lastStep  BigInt?   @map("last_step")
-  createdAt DateTime  @default(now()) @map("created_at")
-  updatedAt DateTime  @updatedAt @map("updated_at")
+  createdAt DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3) @map("updated_at")
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@map("user_mfa")
@@ -221,8 +221,8 @@ model MfaRecoveryCode {
   id        String    @id @default(cuid())
   userId    String    @map("user_id")
   codeHash  String    @map("code_hash")
-  usedAt    DateTime? @map("used_at")
-  createdAt DateTime  @default(now()) @map("created_at")
+  usedAt    DateTime? @db.Timestamptz(3) @map("used_at")
+  createdAt DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@unique([userId, codeHash])

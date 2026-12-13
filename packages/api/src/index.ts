@@ -300,7 +300,11 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   initPipelineRunner();
 
   // Initialize the scheduled-tick worker — consumes JobScheduler-produced
-  // scheduled-run jobs. Coupled to this process alongside initPipelineRunner.
+  // scheduled-run jobs. Deliberately NOT switched off by RUN_WORKER_ENABLED=false: a tick only
+  // creates a Run and enqueues an execute-run job (the pipeline-runs consumer, i.e. the dedicated
+  // worker when there is one, executes it). The dedicated worker also starts this consumer, so the
+  // pipeline-schedules queue then has two; BullMQ hands each job to one of them and claimTickSlot
+  // de-duplicates the tick slot. Coupled to this process alongside initPipelineRunner.
   initScheduledTickWorker();
 
   // Reconcile scheduled pipelines against Redis (register desired, drop
