@@ -11,10 +11,10 @@ x-logging: &default-logging
 
 services:
   postgres:
-    logging: *default-logging
     image: pgvector/pgvector:pg16
     container_name: aicos-postgres
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_USER: aicos
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -36,10 +36,10 @@ services:
           memory: 1G
 
   redis:
-    logging: *default-logging
     image: redis:7-alpine
     container_name: aicos-redis
     restart: unless-stopped
+    logging: *default-logging
     # BullMQ + Redis-backed lockout state both require `noeviction` —
     # if Redis evicts keys to free memory, queue jobs and lockout
     # counters silently disappear. allkeys-lru is wrong here.
@@ -358,10 +358,10 @@ services:
   # binary the image does not provide (not verified on a running container).
   # The profile is off in production; revisit if the collector is enabled there.
   otel-collector:
-    logging: *default-logging
     image: otel/opentelemetry-collector-contrib:latest
     container_name: aicos-otel
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "127.0.0.1:4317:4317"
       - "127.0.0.1:4318:4318"
