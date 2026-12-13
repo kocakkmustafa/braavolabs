@@ -104,7 +104,7 @@ Web sayfaları (`packages/ui/app`): dashboard, companies(+new, [id], runs/[runId
 ### 2.1 Stack
 - **Tauri v2** (Rust host, `src-tauri/Cargo.toml`: tauri 2, tauri-plugin-dialog, tokio, **portable-pty 0.9**, tokio-tungstenite 0.21 (CDP), `keyring` yalnız macOS/Windows) + webview frontend **framework'süz TypeScript** + Vite 6.4.5, Vitest 4. Tek bağımlılık zod 4.6.7 (`package.json`). Sürüm 0.1.1.
 - Büyük dosyalar: `src/ui.ts` 2.462, `src-tauri/src/lib.rs` 3.897, `sandbox.rs` 1.047, `browser.rs` 763, `pty.rs` 645 satır.
-- CI: `.github/workflows/{ci,release-linux}.yml`; mac universal build script'leri (imza/notary manuel Y8).
+- CI: `.github/workflows/{ci,release-linux}.yml`; mac universal build script'leri (imza/notary manuel).
 
 ### 2.2 Ürün bölümleri
 Üç yüzey: **Chat / Code / Company** (`src/ui.ts:494-499,1177`).
@@ -131,7 +131,7 @@ Web sayfaları (`packages/ui/app`): dashboard, companies(+new, [id], runs/[runId
 - SQLite/DB **yok**. Keychain (token + BYOK), app-data dosyaları (`keys-index.json`, `mcp.json`, 0600 audit log), localStorage (sohbet oturumları, apiUrl, tercih/tema/dil — `src/prefs.ts`, `sessions.ts`).
 
 ### 2.5 Güvenlik
-- OS sandbox: `src-tauri/src/sandbox.rs` — macOS `sandbox-exec` SBPL profili, Linux `bwrap`; varsayılan politika: okuma = sistem seti + cwd, yazma = yalnız cwd, **ağ KAPALI**; kökler `canonicalize` ile symlink/firmlink çözülür, çözülemeyen yazma kökü fail-closed (`sandbox.rs:1-28,42-65`). Windows'ta sandbox/MCP fail-closed HOLD (depo dışı yönetim notu 20 Eki).
+- OS sandbox: `src-tauri/src/sandbox.rs` — macOS `sandbox-exec` SBPL profili, Linux `bwrap`; varsayılan politika: okuma = sistem seti + cwd, yazma = yalnız cwd, **ağ KAPALI**; kökler `canonicalize` ile symlink/firmlink çözülür, çözülemeyen yazma kökü fail-closed (`sandbox.rs:1-28,42-65`). Windows'ta sandbox/MCP fail-closed HOLD (20 Eki).
 - Governance hard-deny: `rm -rf`, `mkfs`, `dd if=` vb. yıkıcı komut; path traversal; non-http(s) navigasyon; PTY'de izin-atlatma bayrakları (ör. permission-skip) ve sistem/sır dizinlerinde cwd (`governance.ts:109-113,262-295`).
 - Auto-allow yalnız `probe.detect`, `local.dispatch`, `server.dispatch` (`governance.ts:103-107`); diğer her şey insan onayı.
 - Relay'den gelen approve ile native dialog yarışı modellenmiş/test edilmiş (`relay-bridge.ts:20-30`).
