@@ -8,7 +8,7 @@ import type { Request, Response } from "express";
 import crypto from "crypto";
 import { z } from "zod";
 import jwt from "jsonwebtoken";
-import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllSessions, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
+import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllSessions, revokeAllRefreshTokens, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth } from "../../lib/authCookies";
@@ -366,7 +366,13 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
     // cookies or change the identical 200: log it and carry on.
     if (userId) {
       try { await revokeAllSessions(userId, presentedVersion); }
-      catch (error) { logger.error({ error }, "logout: session revocation failed"); }
+      catch (error) {
+        logger.error({ error }, "logout: session revocation failed");
+        // The DB bump runs before the Redis purge, so a DB failure skips it.
+        // Purge the refresh allowlist anyway (best effort, never fails logout).
+        try { await revokeAllRefreshTokens(userId); }
+        catch (purgeError) { logger.error({ error: purgeError }, "logout: fallback refresh purge failed"); }
+      }
     }
     clearAuthCookies(res);
     res.json({ message: "Logged out successfully." });

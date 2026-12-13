@@ -8,6 +8,7 @@ const envMock = vi.hoisted(() => ({
 }));
 const retire = vi.hoisted(() => vi.fn());
 const revokeAll = vi.hoisted(() => vi.fn());
+const revokeRefresh = vi.hoisted(() => vi.fn());
 const refreshIdentity = vi.hoisted(() => vi.fn());
 vi.mock("../../config/env", () => ({ env: envMock }));
 vi.mock("../../lib/pushOwnership", () => ({ retirePushSession: retire }));
@@ -17,6 +18,7 @@ vi.mock("../../middleware/auth", () => ({ authMiddleware: (_req: unknown, _res: 
 vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("./auth.service", () => ({
   revokeAllSessions: revokeAll,
+  revokeAllRefreshTokens: revokeRefresh,
   userIdFromRefreshToken: refreshIdentity,
   register: vi.fn(), login: vi.fn(), getGoogleAuthUrl: vi.fn(), googleCallback: vi.fn(),
   getGitHubAuthUrl: vi.fn(), githubCallback: vi.fn(), requestPasswordReset: vi.fn(),
@@ -54,6 +56,7 @@ async function invoke(headers: Record<string, string> = {}, body: Record<string,
 beforeEach(() => {
   vi.resetAllMocks();
   revokeAll.mockResolvedValue(undefined);
+  revokeRefresh.mockResolvedValue(undefined);
   refreshIdentity.mockImplementation((token: string) => {
     try {
       const payload = jwt.verify(token, envMock.JWT_SECRET, { algorithms: ["HS256"] }) as JwtPayload;
@@ -136,5 +139,29 @@ describe("logout hands only selected, CSRF-checked proofs to push retirement", (
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual({ message: "Logged out successfully." });
     expect(res.clearCookie).toHaveBeenCalledTimes(2);
+  });
+
+  it("still purges the Redis refresh allowlist when the DB revocation throws", async () => {
+    revokeAll.mockRejectedValue(new Error("db down"));
+    const { res, next } = await invoke({ authorization: `Bearer ${access(actorA)}` });
+    expect(revokeRefresh).toHaveBeenCalledExactlyOnceWith(actorA.userId);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(200);
+    expect(res.clearCookie).toHaveBeenCalledTimes(2);
+  });
+
+  it("swallows a failing fallback purge too: identical 200 and cookies cleared", async () => {
+    revokeAll.mockRejectedValue(new Error("db down"));
+    revokeRefresh.mockRejectedValue(new Error("redis down"));
+    const { res, next } = await invoke({ authorization: `Bearer ${access(actorA)}` });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ message: "Logged out successfully." });
+    expect(res.clearCookie).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not run the fallback purge when revocation succeeds", async () => {
+    await invoke({ authorization: `Bearer ${access(actorA)}` });
+    expect(revokeRefresh).not.toHaveBeenCalled();
   });
 });
