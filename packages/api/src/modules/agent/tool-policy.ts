@@ -34,6 +34,7 @@ import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { getToolMeta, getToolNames, isMoneyTouching, type ToolMeta } from "./registry";
 import {
   CONNECTOR_TOOL_NAME_PATTERN,
+  ALWAYS_ELEVATED_TOOLS,
   LAZY_REGISTERED_OPEN_TOOLS,
   MAX_TOOLS_PER_AGENT,
   TOOL_NAME_PATTERN,
@@ -94,6 +95,7 @@ export function classifyTool(name: string, connectorTools?: ReadonlyMap<string, 
   if (!isStatic && !isConnector) return null;
   const meta = isConnector ? connectorTools!.get(name) : getToolMeta(name);
   if (meta?.paidExternalCall) return "paid";
+  if (!isConnector && ALWAYS_ELEVATED_TOOLS.includes(name)) return "elevated";
   if (meta) {
     if (isMoneyTouching(meta) || meta.externalControl || meta.alwaysRequiresApproval || meta.riskLevel === "high") {
       return "elevated";

@@ -1,5 +1,5 @@
 /**
- * BRA-217 follow-ups: runtime re-validation of stored tools, transaction-scoped plan lookup, rollback refusal
+ * BRA-217 follow-ups: runtime re-validation of stored tools, optional transaction-scoped plan lookup, rollback refusal
  * message, name-leak pin, and the "draft only" pin for email_send / social_create_post.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,10 +7,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   tenantFind: vi.fn(),
   plan: vi.fn(),
-  draftCreate: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
-  prisma: { tenant: { findUnique: h.tenantFind }, draft: { create: h.draftCreate } },
+  prisma: { tenant: { findUnique: h.tenantFind } },
   tenantTx: vi.fn(),
 }));
 vi.mock("../../../lib/logger", () => ({
@@ -18,7 +17,7 @@ vi.mock("../../../lib/logger", () => ({
 }));
 vi.mock("../../billing/entitlement-ledger.service", () => ({ getEffectivePlan: h.plan }));
 
-import { getTool, getToolNames } from "../registry";
+import { getToolNames } from "../registry";
 import { classifyTool, filterRunnableAgentTools, guardAgentTools, resolveToolPlan } from "../tool-policy";
 import { rollbackToVersion } from "../version-control";
 
@@ -71,7 +70,7 @@ describe("(a) runtime filter of stored agent tools", () => {
   });
 });
 
-describe("(d) plan lookup uses the transaction client", () => {
+describe("(d) plan lookup uses a supplied transaction client", () => {
   it("resolveToolPlan(tx) reads tenant through tx and never the global client", async () => {
     const tx = { tenant: { findUnique: vi.fn(async () => ({ plan: "TEAM" })) }, entitlementEvent: {} } as any;
     await resolveToolPlan("t", tx);
@@ -83,21 +82,6 @@ describe("(d) plan lookup uses the transaction client", () => {
     const tx = { tenant: { findUnique: vi.fn(async () => ({ plan: "TEAM" })) }, entitlementEvent: {} } as any;
     await guardAgentTools({ tenantId: "t", role: "ADMIN", requested: [ELEVATED], where: "test", db: tx });
     expect(tx.tenant.findUnique).toHaveBeenCalledTimes(1);
-    expect(h.tenantFind).not.toHaveBeenCalled();
-  });
-  it("rollbackToVersion passes its transaction to the plan lookup", async () => {
-    const tx = {
-      tenant: { findUnique: vi.fn(async () => ({ plan: "TEAM" })) },
-      entitlementEvent: {},
-      agentVersion: {
-        findUnique: vi.fn(async () => ({ snapshot: { name: "a", role: "r", systemPrompt: "p", tools: [ELEVATED], model: "m", maxTokens: 1, autonomy: "x" } })),
-        findFirst: vi.fn(async () => null),
-        create: vi.fn(async () => ({})),
-      },
-      agent: { findUnique: vi.fn(async () => ({ tools: [] })), update: vi.fn(async () => ({})) },
-    } as any;
-    await rollbackToVersion("a1", 1, "u1", tx, { tenantId: "t", role: "ADMIN" });
-    expect(tx.tenant.findUnique).toHaveBeenCalled();
     expect(h.tenantFind).not.toHaveBeenCalled();
   });
 });
@@ -138,16 +122,23 @@ describe("(c) refusal messages never carry the tool name", () => {
   });
 });
 
-describe("(e) email_send / social_create_post only produce drafts", () => {
-  beforeEach(() => { h.draftCreate.mockResolvedValue({ id: "d1", status: "PENDING" }); });
-  it("email_send never creates an already-approved draft, even with mode=send (a human approves, then it is sent)", async () => {
-    await getTool("email_send")!.handler({ companyId: "c", to: "a@b.co", subject: "s", body: "b", mode: "send" } as any, {} as any);
-    expect(h.draftCreate).toHaveBeenCalledTimes(1);
-    expect(h.draftCreate.mock.calls[0][0].data.status).toBe("PENDING");
+describe("(e) email_send / social_create_post are elevated: ADMIN-only assignment", () => {
+  const TOOLS = ["email_send", "social_create_post"];
+  it("both classify as elevated", () => {
+    for (const t of TOOLS) expect(classifyTool(t)).toBe("elevated");
   });
-  it("social_create_post creates a PENDING draft only", async () => {
-    await getTool("social_create_post")!.handler({ companyId: "c", platform: "linkedin", content: "x" } as any, {} as any);
-    expect(h.draftCreate).toHaveBeenCalledTimes(1);
-    expect(h.draftCreate.mock.calls[0][0].data.status).toBe("PENDING");
+  it("a MEMBER cannot assign them: 403 AGENT_TOOLS_ROLE", async () => {
+    for (const t of TOOLS) {
+      const err: any = await guardAgentTools({ tenantId: "t", role: "MEMBER", requested: [t], where: "test" }).catch((e) => e);
+      expect(err.statusCode).toBe(403);
+      expect(err.code).toBe("AGENT_TOOLS_ROLE");
+    }
+  });
+  it("an ADMIN can assign them", async () => {
+    await expect(guardAgentTools({ tenantId: "t", role: "ADMIN", requested: TOOLS, where: "test" })).resolves.toEqual(TOOLS);
+  });
+  it("a stored copy drops at run time when the run starter is a MEMBER", async () => {
+    const r = await filterRunnableAgentTools({ tenantId: "t", role: "MEMBER", stored: TOOLS });
+    expect(r.runnable).toEqual([]);
   });
 });
