@@ -424,12 +424,22 @@ test("real PG: restore-with-grants.sh refuses the live database name, a non-empt
   resetRole();
   const dump = makeDump(false);
   try {
-    for (const bad of ["aicos_prod", "AICOS_PROD", "postgresql://127.0.0.1/aicos_prod", "dbname=aicos_prod", "", "-d"]) {
+    const cases = [["aicos_prod", "live-database-name-refused"], ["AICOS_PROD", "live-database-name-refused"], ["postgresql://127.0.0.1/aicos_prod", "bad-database-name"],
+      ["dbname=aicos_prod", "bad-database-name"], ["", "bad-database-name"], ["-d", "bad-database-name"]];
+    for (const [bad, reason] of cases) {
       const r = restoreRun([dump, bad]);
       assert.equal(r.status, 2, `${bad}: ${r.stdout}`);
       assert.equal(r.get("result"), "NOT-RUN");
+      assert.equal(r.get("not_run_reason"), reason, bad);
     }
-    assert.equal(restoreRun([dump]).status, 2);
+    const noArg = restoreRun([dump]);
+    assert.equal(noArg.status, 2);
+    assert.equal(noArg.get("not_run_reason"), "usage");
+    // --new-server does not open the name for a database that already has tables (the live one): refused, nothing written
+    const live = restoreRun(["--new-server", dump, "aicos_prod"]);
+    assert.equal(live.status, 2, live.stdout);
+    assert.equal(live.get("not_run_reason"), "target-not-empty");
+    assert.equal(sql("SELECT count(*) FROM tenants"), "5");
     assert.equal(roleExists(), "0", "a refused run must not create the role");
     sql("CREATE DATABASE aicos_restored_c", "postgres");
     sql("CREATE TABLE already_here (id int)", "aicos_restored_c");
@@ -437,6 +447,52 @@ test("real PG: restore-with-grants.sh refuses the live database name, a non-empt
     assert.equal(r.status, 2, r.stdout);
     assert.equal(r.get("not_run_reason"), "target-not-empty");
     assert.equal(sql("SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace", "aicos_restored_c"), "1");
+    assert.equal(roleExists(), "0");
+  } finally {
+    dropRestored();
+    resetRole();
+  }
+});
+
+test("real PG: restore-with-grants.sh on a new server: an EMPTY aicos_prod is refused without --new-server and restored with it; the target is printed", SKIP, () => {
+  dropRestored();
+  resetRole();
+  const dump = makeDump(false);
+  sql("ALTER DATABASE aicos_prod RENAME TO aicos_src_hold", "postgres");
+  try {
+    sql("CREATE DATABASE aicos_prod", "postgres");
+    const no = restoreRun([dump, "aicos_prod"]);
+    assert.equal(no.status, 2, no.stdout);
+    assert.equal(no.get("not_run_reason"), "live-database-name-refused");
+    assert.equal(sql("SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace", "aicos_prod"), "0");
+    assert.equal(roleExists(), "0");
+    const yes = restoreRun(["--new-server", dump, "aicos_prod"]);
+    assert.equal(yes.status, 0, yes.stdout + yes.stderr);
+    assert.equal(yes.get("result"), "PASS");
+    assert.equal(yes.get("target_host"), "127.0.0.1");
+    assert.equal(yes.get("target_port"), String(port));
+    assert.equal(yes.get("target_database"), "aicos_prod");
+    assert.equal(sql("SELECT count(*) FROM tenants", "aicos_prod"), "5");
+  } finally {
+    sql("DROP DATABASE IF EXISTS aicos_prod WITH (FORCE)", "postgres");
+    sql("ALTER DATABASE aicos_src_hold RENAME TO aicos_prod", "postgres");
+    resetRole();
+  }
+});
+
+test("real PG: restore-with-grants.sh with a broken dump (bad statement at the end): single transaction, no table is left, exit 1, no role", SKIP, () => {
+  dropRestored();
+  resetRole();
+  const dump = makeDump(false);
+  const broken = join(tmp, "broken.sql");
+  writeFileSync(broken, readFileSync(dump, "utf8") + "\nSELECT 1/0;\n");
+  try {
+    sql("CREATE DATABASE aicos_restored_b", "postgres");
+    const r = restoreRun([broken, "aicos_restored_b"]);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.get("fail_reason"), "restore-failed");
+    assert.equal(r.get("setup_applied"), undefined);
+    assert.equal(sql("SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace", "aicos_restored_b"), "0");
     assert.equal(roleExists(), "0");
   } finally {
     dropRestored();

@@ -165,12 +165,17 @@ default privileges expect.
 5. Re-issue the runtime role's grants and default privileges.
 
    **One command (BRA-163), replacing steps 3, 4 and 5 and the checks of step 7 below** on a NEW server:
-   create the empty target database (`CREATE DATABASE <database>`; the script refuses the live name
-   `aicos_prod`, so use another name and follow step 9 for every connection string; it also refuses a name that
-   is not a plain database name, and a target that already has tables), then, as the
-   owner role with `PGHOST`, `PGPORT` and `PGUSER` pointing at the new server:
+   the empty target database must exist (`CREATE DATABASE <database>`, or on a NEW server the empty
+   `aicos_prod` that the postgres container creates). The script refuses a name that is not a plain database
+   name and a target that already has tables, and refuses `aicos_prod` unless `--new-server` is given. As the
+   owner role with `PGHOST`, `PGPORT` and `PGUSER` pointing at the new server (the script prints them first; check
+   them, an unset `PGHOST` may mean the live server):
 
-       packages/db/scripts/restore-with-grants.sh <dump.sql.gz> <database>
+       packages/db/scripts/restore-with-grants.sh --new-server <dump.sql.gz> aicos_prod
+
+   On a NEW server this is the only way (the compose files fix the name `aicos_prod`, so no step 9 renaming is
+   needed). On a server that hosts a live `aicos_prod` (a trial restore) use another name and leave the flag out;
+   the cluster-wide role WARNING below applies there. A non-empty `aicos_prod` is refused even with the flag.
 
    It loads the dump in one transaction (stops at the first error), runs `ANALYZE`, applies
    `app-role-setup.sql`, compares the `app-role-verify.sql` output with

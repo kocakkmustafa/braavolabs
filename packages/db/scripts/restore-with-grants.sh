@@ -4,7 +4,13 @@
 # app-role-setup.sql -> app-role-verify.sql compared with app-role-verify.expected-nologin.txt ->
 # app-role-smoke.sql (a SELECT and an INSERT as aicos_app, rolled back).
 #
-#   PGHOST=... PGPORT=... PGUSER=<owner role> packages/db/scripts/restore-with-grants.sh <dump.sql[.gz]> <new-database>
+#   PGHOST=... PGPORT=... PGUSER=<owner role> packages/db/scripts/restore-with-grants.sh [--new-server] <dump.sql[.gz]> <new-database>
+#
+# WARNING: psql connects where PGHOST/PGPORT/PGUSER (or the default socket) point, which may be the LIVE server.
+# The script prints target_host, target_port, target_user and target_database first; check them. Without
+# --new-server the name `aicos_prod` is refused. On a NEW server the compose files create an empty `aicos_prod`:
+# pass --new-server to restore into it (still refused when it already has tables). On a server that hosts a live
+# database use another name and no flag; the setup step changes the cluster-wide role `aicos_app` (see the runbook).
 #
 # Connection comes from the usual libpq environment (PGHOST, PGPORT, PGUSER, PGPASSFILE ...); the script reads no
 # secret, sets no password and never enables LOGIN (that stays with the founder). The user must be the owner role
@@ -20,11 +26,21 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 not_run() { echo "result=NOT-RUN"; echo "not_run_reason=$1"; exit 2; }
 fail() { echo "result=FAIL"; echo "fail_reason=$1"; exit 1; }
 
+new_server=0
+if [ "${1:-}" = "--new-server" ]; then new_server=1; shift; fi
 [ "$#" -eq 2 ] || not_run usage
 dump="$1"
 db="$2"
 [[ "$db" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || not_run bad-database-name
-[ "$(printf '%s' "$db" | tr '[:upper:]' '[:lower:]')" != "aicos_prod" ] || not_run live-database-name-refused
+# `aicos_prod` is accepted only with --new-server (the compose files of a new server create an EMPTY aicos_prod),
+# and then only while it has no tables (checked below, before anything is written).
+if [ "$(printf '%s' "$db" | tr '[:upper:]' '[:lower:]')" = "aicos_prod" ] && [ "$new_server" != "1" ]; then
+  not_run live-database-name-refused
+fi
+echo "target_host=${PGHOST:-default-socket}"
+echo "target_port=${PGPORT:-5432}"
+echo "target_user=${PGUSER:-default}"
+echo "target_database=$db"
 [ -f "$dump" ] || not_run dump-not-found
 case "$dump" in
   *.gz) gzip -t "$dump" 2>/dev/null || not_run dump-not-valid-gzip; reader=(gunzip -c "$dump") ;;
@@ -39,7 +55,6 @@ run_psql() { psql -X -q -v ON_ERROR_STOP=1 -d "$db" "$@"; }
 tables="$(run_psql -At -c "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','p','v','m','S')")" \
   || not_run cannot-connect
 [ "$tables" = "0" ] || not_run target-not-empty
-echo "target_database=$db"
 
 "${reader[@]}" | run_psql -1 >/dev/null || fail restore-failed
 echo "restored=true"
