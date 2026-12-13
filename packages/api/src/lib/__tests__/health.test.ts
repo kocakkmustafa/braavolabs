@@ -9,10 +9,15 @@ import {
 } from "../health.js";
 
 const KEY = "probe-key-123";
-const flags = () => [
-  { name: "JOB_STATE_DUAL_WRITE", enabled: true },
-  { name: "STEP_APPROVAL_GATE", enabled: false },
-];
+let flagThrows = false;
+let dbCalls = 0;
+const flags = () => {
+  if (flagThrows) throw new Error("boom");
+  return [
+    { name: "JOB_STATE_DUAL_WRITE", enabled: true },
+    { name: "STEP_APPROVAL_GATE", enabled: false },
+  ];
+};
 
 let dbOk = true;
 let redisOk = true;
@@ -23,11 +28,14 @@ const savedKey = process.env.HEALTH_PROBE_KEY;
 beforeEach(async () => {
   dbOk = true;
   redisOk = true;
+  flagThrows = false;
+  dbCalls = 0;
   resetShuttingDownForTests();
   process.env.HEALTH_PROBE_KEY = KEY;
   process.env.SOME_SECRET_VALUE = "super-secret-xyz";
   const { healthHandler, readyHandler } = createHealthHandlers({
     checkDatabase: async () => {
+      dbCalls++;
       if (!dbOk) throw new Error("db down");
     },
     checkRedis: async () => {
@@ -109,6 +117,69 @@ describe("/ready", () => {
     const r = await call("/ready");
     expect(r.status).toBe(503);
     expect(r.json.status).toBe("shutting_down");
+  });
+});
+
+function rawGet(
+  path: string,
+  headers: Record<string, string>,
+): Promise<{ status: number; text: string; cacheControl?: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get(
+      { host: "127.0.0.1", port, path, headers, timeout: 3000 },
+      (res) => {
+        let text = "";
+        res.on("data", (c) => (text += c));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            text,
+            cacheControl: res.headers["cache-control"],
+          }),
+        );
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      reject(new Error("request hung"));
+    });
+    req.on("error", reject);
+  });
+}
+
+describe("hardening", () => {
+  it("non-ASCII header with equal char count does not hang or leak", async () => {
+    // 13 chars like KEY, but one is a 2-byte char when read as UTF-8.
+    const odd = "probe-key-12é";
+    expect(odd.length).toBe(KEY.length);
+    for (const p of ["/ready", "/health"]) {
+      const r = await rawGet(p, { "x-health-probe-key": odd });
+      expect([200, 503]).toContain(r.status);
+      expect(r.text).not.toContain("flags");
+      expect(r.text).not.toContain("checks");
+    }
+  });
+
+  it("returns 503 JSON when a handler throws", async () => {
+    flagThrows = true;
+    const r = await call("/ready", { "x-health-probe-key": KEY });
+    expect(r.status).toBe(503);
+    expect(r.json.status).toBe("error");
+  });
+
+  it("shutdown /ready does not touch db or redis", async () => {
+    markShuttingDown();
+    dbCalls = 0;
+    const r = await call("/ready");
+    expect(r.status).toBe(503);
+    expect(dbCalls).toBe(0);
+  });
+
+  it("keyed responses are no-store", async () => {
+    for (const p of ["/ready", "/health"]) {
+      const r = await rawGet(p, { "x-health-probe-key": KEY });
+      expect(r.cacheControl).toBe("no-store");
+    }
   });
 });
 
