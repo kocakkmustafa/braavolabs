@@ -2141,6 +2141,32 @@ const migrationCases = [
   ["constraint", "ALTER TABLE subscription ADD CONSTRAINT tenant_fk FOREIGN KEY (tenant_id) REFERENCES tenant(id);", 68],
   ["unknown", "DO $$ BEGIN RAISE NOTICE 'manual'; END $$;", 68],
   ["unterminated comment", "/* broken", 68],
+  // Leading timeouts (required by the CI migration-safety gate) are admitted only as the
+  // first statements of the file, only as SET LOCAL (it ends with the file's implicit
+  // transaction), only for lock_timeout/statement_timeout, only as a quoted positive integer
+  // with an explicit ms, s or min unit. Everything else stays refused.
+  ["leading timeouts", "SET LOCAL lock_timeout = '5s';\nSET LOCAL statement_timeout = '60s';\n-- expand\nCREATE TABLE IF NOT EXISTS user_extra (id TEXT NOT NULL PRIMARY KEY);", 0],
+  ["leading timeouts lower case TO", "set local lock_timeout to '5000ms';\nset local statement_timeout to '1min';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 0],
+  ["leading timeout before plain index", "SET LOCAL statement_timeout = '1min';\nCREATE INDEX IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id);", 0],
+  ["session-level timeout", "SET lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["explicit session timeout", "SET SESSION lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["bare number timeout", "SET LOCAL statement_timeout = 2000;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["unitless quoted timeout", "SET LOCAL statement_timeout = '2000';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout after ddl", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER;\nSET LOCAL lock_timeout = '5s';", 68],
+  ["timeout between ddl", "SET LOCAL lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN a INTEGER;\nSET LOCAL statement_timeout = '60s';\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
+  ["zero quoted timeout", "SET LOCAL statement_timeout = '0ms';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["leading-zero timeout", "SET LOCAL statement_timeout = '05s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["default timeout", "SET LOCAL lock_timeout TO DEFAULT;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["hour timeout", "SET LOCAL statement_timeout = '1h';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["other setting", "SET LOCAL search_path = public;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["set role", "SET ROLE postgres;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with trailing clause", "SET LOCAL lock_timeout = '5s' SELECT 1;", 68],
+  ["timeout without semicolon before drop", "SET LOCAL lock_timeout = '5s'\nDROP TABLE users;", 68],
+  ["other timeout setting", "SET LOCAL idle_in_transaction_session_timeout = '5s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["upper-case unit", "SET LOCAL lock_timeout = '5S';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with trailing quote text", "SET LOCAL lock_timeout = '5s' || 'x';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["reset timeout", "SET LOCAL lock_timeout = '5s';\nRESET lock_timeout;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with concurrent index", "SET LOCAL lock_timeout = '5s';\nCREATE INDEX CONCURRENTLY IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id);", 68],
 ];
 for (const [name, sql, status] of migrationCases) test(`migration policy ${name}`, () => withHarness((h) => {
   const result = runRemote(h, { MIGRATION_SQL: sql });
@@ -3346,6 +3372,23 @@ test("BRA-117 on: a drain timeout longer than the compose stop grace allows stop
     setEnvLines(h, ["RUN_WORKER_DRAIN_TIMEOUT_MS=45000"]);
     assert.equal(runRemote(h).status, 0);
   });
+});
+
+test("YENI-12: production compose leaves SENTRY_RELEASE empty by default so the image commit names the release", () => {
+  const compose = readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
+  const lines = compose.match(/^\s+SENTRY_RELEASE:.*$/gm) ?? [];
+  assert.equal(lines.length, 3, "api, ui and worker each pass SENTRY_RELEASE");
+  for (const line of lines) assert.match(line, /^\s+SENTRY_RELEASE: \$\{SENTRY_RELEASE:-\}$/, `no fixed release default: ${line.trim()}`);
+});
+
+test("BRA-117 on: a drain timeout the script cannot read as plain digits stops the release (66), fail-closed", async () => {
+  // Number("4.5e4") is 45000 in the worker, above the stop grace; the guard must not skip it.
+  for (const value of ["4.5e4", "45000ms", "-1", "3e4", "0x7530"]) {
+    await withHarness((h) => {
+      setEnvLines(h, ["SEPARATE_WORKER=true", `RUN_WORKER_DRAIN_TIMEOUT_MS=${value}`]);
+      assertStoppedBeforeCutover(h, runRemote(h));
+    });
+  }
 });
 
 test("BRA-117 on: first-enablement rollback removes the worker BEFORE the API comes back up consuming", () => withHarness((h) => {

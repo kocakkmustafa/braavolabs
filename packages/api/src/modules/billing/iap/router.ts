@@ -65,6 +65,7 @@ import {
   mapIapVerify,
   mapAppleNotify,
   mapGoogleNotify,
+  presentEntitlement,
 } from "../entitlement-mapping";
 import {
   getIapProduct,
@@ -88,6 +89,7 @@ import {
   validateManualReviewReason,
   type ManualReviewStore,
 } from "./manual-review.service";
+import { idDigest } from "../log-digest";
 
 export const iapRouter = Router();
 
@@ -656,7 +658,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       logger.warn(
         {
           identityRef: iapCredentialReference(provider, verified.originalTransactionId),
-          callerTenantId: tenantId,
+          callerTenantDigest: idDigest(tenantId),
         },
         "IAP verify rejected — receipt belongs to a different tenant",
       );
@@ -1154,6 +1156,8 @@ iapRouter.get("/entitlement", authMiddleware, iapEntitlementRateLimit, async (re
       provider: projection.source ?? projection.winner?.source ?? null,
       autoRenew: projection.autoRenew ?? projection.winner?.autoRenew ?? null,
       hasManualReview: projection.hasManualReview || hasPendingManualReview,
+      // BRA-327 (additive): "in_grace_period" while the store retries payment, with the end of that extension.
+      ...presentEntitlement(projection.winner, projection.effectiveTier !== null),
     });
   } catch (err) {
     next(err);
