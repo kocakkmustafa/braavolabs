@@ -26,6 +26,16 @@ test("a docker-network service host is allowed only when declared disposable", (
 test("the override never lifts NODE_ENV=production", () => {
   assert.throws(() => assertSeedAllowed({ ...ok, NODE_ENV: "production", SEED_DATABASE_IS_DISPOSABLE: "1" }), /refus/i);
 });
+test("NODE_ENV is matched case-insensitively", () => {
+  for (const v of ["Production", "PRODUCTION", " production "]) {
+    assert.throws(() => assertSeedAllowed({ ...ok, NODE_ENV: v }), /refus/i, v);
+  }
+});
+test("the override never lifts a prod database name, on any host", () => {
+  for (const url of ["postgresql://u:p@postgres:5432/app_prod", "postgresql://u:p@db.example.com:5432/PROD", "postgresql://u:p@localhost:5432/production"]) {
+    assert.throws(() => assertSeedAllowed({ NODE_ENV: "development", DATABASE_URL: url, SEED_DATABASE_IS_DISPOSABLE: "1" }), /refus/i, url);
+  }
+});
 test("a missing DATABASE_URL is refused", () => {
   assert.throws(() => assertSeedAllowed({ NODE_ENV: "development" }), /refus/i);
 });

@@ -84,14 +84,14 @@ export default function RegisterPage() {
     setError(null);
     setLoading(true);
     try {
-      const res = await apiFetch<{ token: string; refreshToken: string; user: any; tenant: any }>(
+      const res = await apiFetch<{ token?: string; refreshToken?: string; user: any; tenant: any }>(
         "/auth/register",
         {
           method: "POST",
           body: JSON.stringify({ email, password, name, tenantName, ...(ref && { ref }) }),
         },
       );
-      setAuth(res.token, res.tenant.id, res.refreshToken);
+      setAuth(res.token as string, res.tenant.id, res.refreshToken);
       router.replace("/onboarding");
     } catch (err) {
       setError(describeFailure(err, t("auth.errors.generic")));

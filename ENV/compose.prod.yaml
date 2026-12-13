@@ -354,6 +354,100 @@ services:
         reservations:
           memory: 256M
 
+  # Optional dedicated queue worker (BRA-117; profile: worker). It does NOT start
+  # by itself: the default topology stays "the API runs the queue workers in-process".
+  # scripts/deploy-platform.sh turns it on only when the host .env sets
+  # SEPARATE_WORKER=true. In that mode the generated digest override adds
+  # RUN_WORKER_ENABLED=false to the api service (so the API stops consuming the
+  # pipeline-runs queue) and pins this service to the same digest as the api.
+  # Same image as the api, different entry: no HTTP server, no published port.
+  # Only the values the worker process reads are passed (config/env.ts needs the
+  # JWT/encryption/app URL values at import time; the agent tools also read the
+  # email credentials and the outbound legal texts; HTTP, OAuth, Stripe and IAP
+  # values are not read here). A crash of this service never
+  # touches the api: neither service depends on the other.
+  worker:
+    logging: *default-logging
+    image: ghcr.io/kocakkmustafa/braavolabs/api:${IMAGE_TAG:-latest}
+    container_name: aicos-worker
+    restart: unless-stopped
+    command: ["node", "packages/api/dist/worker.js"]
+    profiles:
+      - worker
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Must match the api service (same database role, same RLS binding, same queue).
+      DATABASE_URL: ${RUNTIME_DATABASE_URL:-postgresql://aicos:${POSTGRES_PASSWORD}@postgres:5432/aicos_prod?schema=public&connection_limit=20&pool_timeout=15}
+      TENANT_CONTEXT_FAIL_CLOSED: ${TENANT_CONTEXT_FAIL_CLOSED:-true}
+      RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      # Required by config/env.ts at import time, and used to decrypt stored credentials.
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (min 32 chars, generate with openssl rand -hex 32)}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env (min 32 chars)}
+      APP_URL: ${APP_URL:?Set APP_URL in .env (e.g. https://braavolabs.com)}
+      # LLM
+      LLM_PROVIDER: ${LLM_PROVIDER:-api}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-20250514}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_TRIAL_MODEL: ${GROQ_TRIAL_MODEL:-llama-3.3-70b-versatile}
+      # Run-time feature flags read by the pipeline runner (same defaults as the api).
+      EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
+      STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
+      JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
+      # Worker sizing. The drain wait plus the 5 s force-exit margin in
+      # runStandaloneWorker must end before stop_grace_period below.
+      RUN_WORKER_CONCURRENCY: ${RUN_WORKER_CONCURRENCY:-1}
+      RUN_WORKER_DRAIN_TIMEOUT_MS: ${RUN_WORKER_DRAIN_TIMEOUT_MS:-30000}
+      # Email tool credentials (agent tools reach integrations/email.ts); empty = off.
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
+      SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
+      # Outbound legal texts: lib/outbound-gates.ts and the footer are read by agent tools (this
+      # process), so they must equal the api's literals. They enable nothing by themselves; the
+      # OUTBOUND_EMAIL_ENABLED / OUTREACH_SEQUENCES_ENABLED / VOICE_AGENT_ENABLED gates stay unset (off).
+      OUTBOUND_LEGAL_SENDER_ADDRESS: "Braavolabs by Yula Lab, yula@yulalab.com"
+      OUTBOUND_LEGAL_UNSUBSCRIBE_TEXT: "You are receiving this email because a Braavolabs user sent it on their own behalf. To stop receiving emails from this sender, unsubscribe here: {url}"
+      VOICE_AI_DISCLOSURE_TEXT: "Hello, this is an automated AI assistant calling on behalf of a Braavolabs user."
+      VOICE_CALL_WINDOW: "09:00-20:00 Europe/Istanbul"
+      # Observability
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_RELEASE: ${SENTRY_RELEASE:-v1.0.0}
+      SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.05}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: ${OTEL_WORKER_SERVICE_NAME:-ai-company-os-worker}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # 30 s drain + 5 s force-exit margin + 5 s for Redis/Prisma/telemetry close. deploy-platform.sh
+    # refuses SEPARATE_WORKER=true with RUN_WORKER_DRAIN_TIMEOUT_MS above 30000 (WORKER_MAX_DRAIN_MS).
+    stop_grace_period: 40s
+    # No HTTP listener: the image's HTTP health check would fail forever, so it is
+    # replaced. PID 1 must be the worker entry (a wrong command or a restart into
+    # the API entry turns the container unhealthy). A stuck event loop is not
+    # detected here; a heartbeat probe is a follow-up.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q worker.js /proc/1/cmdline"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    deploy:
+      resources:
+        limits:
+          # Provisional: below the api's 1G because the worker serves no HTTP. A real
+          # peak measurement (BRA-183) decides the final split between the two services.
+          memory: 768M
+        reservations:
+          memory: 256M
+
   # Optional: OTEL collector for observability (profile: observability)
   # No healthcheck on purpose (BRA-192): the collector image is a minimal
   # (scratch-style) image that, to our knowledge, ships no shell, curl or wget,
