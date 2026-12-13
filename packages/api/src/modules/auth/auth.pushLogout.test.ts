@@ -72,7 +72,7 @@ describe("logout hands only selected, CSRF-checked proofs to push retirement", (
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual({ message: "Logged out successfully." });
     expect(retire).toHaveBeenCalledExactlyOnceWith(actorA);
-    expect(revokeAll).toHaveBeenCalledExactlyOnceWith(actorA.userId);
+    expect(revokeAll).toHaveBeenCalledExactlyOnceWith(actorA.userId, 0);
     expect(res.clearCookie).toHaveBeenCalledTimes(2);
     expect(currentTenantContext()).toBeUndefined();
   });
@@ -85,7 +85,7 @@ describe("logout hands only selected, CSRF-checked proofs to push retirement", (
     expect(res.statusCode).toBe(200);
     expect(refreshIdentity).toHaveBeenCalledExactlyOnceWith(proof);
     expect(retire).toHaveBeenCalledExactlyOnceWith(actorA);
-    expect(revokeAll).toHaveBeenCalledExactlyOnceWith(actorA.userId);
+    expect(revokeAll).toHaveBeenCalledExactlyOnceWith(actorA.userId, 0);
   });
 
   it.each(["access", "refresh"])("denies cookie-%s logout without CSRF before either revocation", async kind => {
@@ -116,6 +116,25 @@ describe("logout hands only selected, CSRF-checked proofs to push retirement", (
     expect(res.statusCode).toBe(200); // Bearer proof does not require cookie CSRF.
     expect(refreshIdentity).not.toHaveBeenCalled();
     expect(retire).toHaveBeenCalledExactlyOnceWith(actorA);
-    expect(revokeAll).toHaveBeenCalledExactlyOnceWith(actorA.userId);
+    expect(revokeAll).toHaveBeenCalledExactlyOnceWith(actorA.userId, 0);
+  });
+
+  it("passes the presented token's tv so a revoked token cannot bump again", async () => {
+    const versioned = jwt.sign({ ...actorA, role: "MEMBER", tv: 2 }, envMock.JWT_SECRET, { algorithm: "HS256", expiresIn: "1h" });
+    await invoke({ authorization: `Bearer ${versioned}` });
+    expect(revokeAll).toHaveBeenLastCalledWith(actorA.userId, 2);
+    const rtv = jwt.sign({ ...actorA, role: "MEMBER", typ: "refresh", jti: "j", tv: 5 }, envMock.JWT_SECRET, { algorithm: "HS256", expiresIn: "7d" });
+    revokeAll.mockClear();
+    await invoke({}, { refreshToken: rtv });
+    expect(revokeAll).toHaveBeenLastCalledWith(actorA.userId, 5);
+  });
+
+  it("still clears cookies and answers the identical 200 when revocation throws", async () => {
+    revokeAll.mockRejectedValue(new Error("db down"));
+    const { res, next } = await invoke({ authorization: `Bearer ${access(actorA)}` });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ message: "Logged out successfully." });
+    expect(res.clearCookie).toHaveBeenCalledTimes(2);
   });
 });

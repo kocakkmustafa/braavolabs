@@ -245,6 +245,9 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
       userId: user.id,
       tenantId: user.tenantId,
       role: user.role,
+      // Without the user's current version a user who ever signed out (version
+      // > 0) would get tv:0 tokens and be rejected on every SSO login.
+      tokenVersion: user.tokenVersion ?? 0,
     });
     const code2 = await stashOAuthExchange({
       token: tokens.token,

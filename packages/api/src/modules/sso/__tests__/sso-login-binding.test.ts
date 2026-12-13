@@ -96,6 +96,13 @@ describe("SSO account mapping is by IdP subject", () => {
     expect(error).toMatchObject({ statusCode: 401 });
     expect(db.findUser).not.toHaveBeenCalled(); expect(db.updateMany).not.toHaveBeenCalled(); expect(db.createUser).not.toHaveBeenCalled(); expect(sso.tokens).not.toHaveBeenCalled();
   });
+  it("mints SSO tokens at the user's current token version (a user who signed out at version 3 can sign in again)", async () => {
+    sso.consume.mockResolvedValue({ tenantId: "t1", sub: "sub-victim", email: "victim@example.invalid" });
+    db.findUser.mockResolvedValueOnce({ ...bound, tokenVersion: 3 });
+    const { error } = await call("/:tenantSlug/callback", ok);
+    expect(error).toBeUndefined();
+    expect(sso.tokens).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1", tokenVersion: 3 }));
+  });
   it("rejects a different sub whose email matches an already-bound account", async () => {
     sso.consume.mockResolvedValue({ tenantId: "t1", sub: "sub-attacker", email: "victim@example.invalid" });
     db.findUser.mockResolvedValueOnce(null).mockResolvedValueOnce(bound);

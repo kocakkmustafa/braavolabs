@@ -288,9 +288,21 @@ export function userIdFromRefreshToken(refreshToken: string): string | null {
  * Redis) and clears the Redis refresh allowlist (best effort). The DB bump is
  * NOT swallowed: if it fails the caller must fail rather than report success.
  */
-export async function revokeAllSessions(userId: string): Promise<number> {
+export async function revokeAllSessions(userId: string, presentedVersion?: number): Promise<number | null> {
   // The column is nullable (NULL = 0) and NULL + 1 stays NULL, so materialise 0 first.
   await prisma.user.updateMany({ where: { id: userId, tokenVersion: null }, data: { tokenVersion: 0 } });
+  if (presentedVersion !== undefined) {
+    // Caller proved itself with a token of this version (logout). A token that
+    // was already revoked must not be able to keep ending the user's NEWER
+    // sessions: bump only if the version is still the one presented (atomic).
+    const bumpedIfCurrent = await prisma.user.updateMany({
+      where: { id: userId, tokenVersion: presentedVersion },
+      data: { tokenVersion: { increment: 1 } },
+    });
+    if (bumpedIfCurrent.count !== 1) return null;
+    await revokeAllRefreshTokens(userId);
+    return presentedVersion + 1;
+  }
   const bumped = await prisma.user.update({
     where: { id: userId },
     data: { tokenVersion: { increment: 1 } },

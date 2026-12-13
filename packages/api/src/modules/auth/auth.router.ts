@@ -16,6 +16,7 @@ import { validate } from "../../middleware/validate";
 import { rateLimit } from "../../middleware/rateLimit";
 import { redis } from "../../lib/redis";
 import { env } from "../../config/env";
+import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { cleanupPushSession } from "../../lib/pushCleanup";
 import { notificationLocaleFromHeader } from "../../lib/notificationLocale";
@@ -296,6 +297,7 @@ const logoutRateLimit = rateLimit({
 authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (req, res, next) => {
   try {
     let userId: string | null = null;
+    let presentedVersion = 0; // `tv` of the token that identified the user (missing = 0)
 
     // 1) Access token — Bearer header first, then the httpOnly access cookie
     //    (null unless AUTH_COOKIE_MODE is on). Verify-only; never 401 here.
@@ -304,10 +306,10 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
     let pushRefreshProof = typeof req.body?.refreshToken === "string" ? req.body.refreshToken : undefined;
     if (header?.startsWith("Bearer ")) {
       try {
-        const p = jwt.verify(header.slice(7), env.JWT_SECRET, { algorithms: ["HS256"] }) as { userId?: string; typ?: string };
+        const p = jwt.verify(header.slice(7), env.JWT_SECRET, { algorithms: ["HS256"] }) as { userId?: string; typ?: string; tv?: number };
         // A refresh token in the bearer slot must NOT resolve here (typ guard,
         // mirrors authMiddleware) — it falls through to the refresh path below.
-        if (p.typ !== "refresh") userId = p.userId ?? null;
+        if (p.typ !== "refresh") { userId = p.userId ?? null; presentedVersion = typeof p.tv === "number" ? p.tv : 0; }
       } catch { /* expired/invalid access token — fall through to the refresh path */ }
     } else {
       const cookieAccess = getCookieAccessToken(req);
@@ -318,8 +320,8 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
         }
         pushAccessProof = `Bearer ${cookieAccess}`;
         try {
-          const p = jwt.verify(cookieAccess, env.JWT_SECRET, { algorithms: ["HS256"] }) as { userId?: string; typ?: string };
-          if (p.typ !== "refresh") userId = p.userId ?? null;
+          const p = jwt.verify(cookieAccess, env.JWT_SECRET, { algorithms: ["HS256"] }) as { userId?: string; typ?: string; tv?: number };
+          if (p.typ !== "refresh") { userId = p.userId ?? null; presentedVersion = typeof p.tv === "number" ? p.tv : 0; }
         } catch { /* fall through to the refresh path */ }
       }
     }
@@ -342,6 +344,9 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
       if (refreshToken) {
         pushRefreshProof = refreshToken;
         userId = userIdFromRefreshToken(refreshToken);
+        // Already signature-verified by userIdFromRefreshToken; decode only reads `tv`.
+        const rtv = (jwt.decode(refreshToken) as { tv?: number } | null)?.tv;
+        presentedVersion = typeof rtv === "number" ? rtv : 0;
       }
     }
 
@@ -356,7 +361,13 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
     });
     // Logout is sign-out-everywhere: bumps the token version too, so access
     // tokens on other devices die immediately (not at TTL), Redis or not.
-    if (userId) await revokeAllSessions(userId);
+    // Only a token of the CURRENT version may bump it (a revoked token replayed
+    // here is a silent no-op). A failure must not leave the browser holding its
+    // cookies or change the identical 200: log it and carry on.
+    if (userId) {
+      try { await revokeAllSessions(userId, presentedVersion); }
+      catch (error) { logger.error({ error }, "logout: session revocation failed"); }
+    }
     clearAuthCookies(res);
     res.json({ message: "Logged out successfully." });
   } catch (err) { next(err); }

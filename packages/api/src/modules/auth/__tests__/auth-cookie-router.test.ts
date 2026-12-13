@@ -227,7 +227,7 @@ describe("POST /logout (auth-optional — audit #1)", () => {
       headers: { authorization: "Bearer good-access" },
     });
     expect(nextErr).toBeUndefined();
-    expect(revokeAllMock).toHaveBeenCalledWith("u1");
+    expect(revokeAllMock).toHaveBeenCalledWith("u1", 0);
     expect(userIdFromRefreshMock).not.toHaveBeenCalled(); // access path won — no fallback
     expect(clearAuthCookiesMock).toHaveBeenCalledWith(res);
     expect(res.body).toEqual({ message: "Logged out successfully." });
@@ -243,7 +243,7 @@ describe("POST /logout (auth-optional — audit #1)", () => {
     });
     expect(nextErr).toBeUndefined();
     expect(userIdFromRefreshMock).toHaveBeenCalledWith("still-valid-refresh");
-    expect(revokeAllMock).toHaveBeenCalledWith("u1"); // revoked despite the dead access token
+    expect(revokeAllMock).toHaveBeenCalledWith("u1", 0); // revoked despite the dead access token
     expect(clearAuthCookiesMock).toHaveBeenCalledWith(res);
   });
 
@@ -256,7 +256,7 @@ describe("POST /logout (auth-optional — audit #1)", () => {
     expect(nextErr).toBeUndefined();
     // No access proof exists; shared push cleanup still verifies the supplied refresh proof with the pinned algorithm.
     expect(jwtVerifyMock).toHaveBeenCalledExactlyOnceWith("r2", expect.any(String), { algorithms: ["HS256"] });
-    expect(revokeAllMock).toHaveBeenCalledWith("u2");
+    expect(revokeAllMock).toHaveBeenCalledWith("u2", 0);
   });
 
   it("is a safe 200 no-op with no credentials (never a token-validity oracle)", async () => {

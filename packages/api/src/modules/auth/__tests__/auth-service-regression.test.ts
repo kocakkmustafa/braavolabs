@@ -161,7 +161,11 @@ beforeEach(() => {
   });
   db.user.updateMany.mockImplementation(async ({ where, data }) => {
     const selected = users.filter((u) => matches(u, where));
-    selected.forEach((u) => Object.assign(u, data));
+    selected.forEach((u) => {
+      for (const [k, v] of Object.entries(data as Record<string, any>)) {
+        (u as any)[k] = v && typeof v === "object" && "increment" in v ? ((u as any)[k] ?? 0) + v.increment : v;
+      }
+    });
     return { count: selected.length };
   });
   db.user.create.mockImplementation(async ({ data }) => {
@@ -699,6 +703,10 @@ describe.each([
     await expect(refreshTokens(earlierRefresh)).rejects.toMatchObject({ statusCode: 401 });
     // ...while the session issued for the proven owner does.
     await expect(refreshTokens(result.refreshToken)).resolves.toMatchObject({ user: { id: "user-a" } });
+    // The version was bumped and the freshly minted pair carries it.
+    expect(users[0].tokenVersion).toBe(1);
+    expect((jwt.decode(result.token) as { tv?: number }).tv).toBe(1);
+    expect((jwt.decode(result.refreshToken) as { tv?: number }).tv).toBe(1);
     // Other accounts are untouched.
     expect(users[1].passwordHash).toBe("old-password-hash");
     expect(users[1].resetTokenHash).toBe(resetHash);
@@ -818,6 +826,25 @@ describe("bulk revocation by per-user token version (BRA-094)", () => {
     const token = jwt.sign({ ...claims(), tv: 1, typ: "refresh", jti }, envMock.JWT_SECRET, { algorithm: "HS256", expiresIn: "7d" });
     const rotated = await refreshTokens(token);
     expect(tvOf(rotated.token)).toBe(1);
+  });
+
+  it("logout-style revoke with the CURRENT version bumps it for real (unmocked service)", async () => {
+    users[0].tokenVersion = 2;
+    await expect(revokeAllSessions("user-a", 2)).resolves.toBe(3);
+    expect(users[0].tokenVersion).toBe(3);
+  });
+
+  it("a stale (already revoked) token cannot bump again: no-op, newer sessions survive", async () => {
+    users[0].tokenVersion = 3;
+    keys.set("refresh:user-a:newer", "1");
+    await expect(revokeAllSessions("user-a", 2)).resolves.toBeNull();
+    expect(users[0].tokenVersion).toBe(3);
+    expect(keys.has("refresh:user-a:newer")).toBe(true);
+  });
+
+  it("a tv-less token (presented as 0) logging out from a NULL column bumps to 1", async () => {
+    await expect(revokeAllSessions("user-a", 0)).resolves.toBe(1);
+    expect(users[0].tokenVersion).toBe(1);
   });
 
   it("password reset bumps the version", async () => {
