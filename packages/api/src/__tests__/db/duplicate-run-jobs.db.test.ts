@@ -7,7 +7,6 @@
  *
  *  (a) sequential pipeline, PENDING run, two jobs at once: every step handler runs exactly once, one paid call, one tool_calls
  *      row per step, the run COMPLETES once, the cost is written once.
- *  (b) the same for a RUNNING run (a resume-like second job).
  *  (c) parallel group: the group's steps run once each.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
@@ -137,15 +136,14 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
     expect(stepCost).toBeCloseTo(paidCost, 6);
   }
 
-  it("(a/b1) sequential pipeline, PENDING run, two jobs at once: each step handler, the paid call and the tool_calls row run once; the run COMPLETES once", async () => {
+  it("(a) sequential pipeline, PENDING run, two jobs at once: each step handler, the paid call and the tool_calls row run once; the run COMPLETES once", async () => {
     const runId = await twoJobs([{ name: "fetch", order: 0 }, { name: "buy", order: 1 }, { name: "report", order: 2 }], "PENDING");
     await expectOnce(runId, ["fetch", "buy", "report"], "buy", 0.01);
   }, 90_000);
 
-  it("(b2) sequential pipeline, RUNNING run (resume-like second job), two jobs at once: same single execution", async () => {
-    const runId = await twoJobs([{ name: "fetch", order: 0 }, { name: "buy", order: 1 }, { name: "report", order: 2 }], "RUNNING");
-    await expectOnce(runId, ["fetch", "buy", "report"], "buy", 0.01);
-  }, 90_000);
+  // Not pinned: two jobs for a RUNNING run. A second job on a RUNNING run is indistinguishable from a legitimate crash redelivery
+  // (run-total-seed.db.test.ts pins that a redelivery opens a new row over a crashed RUNNING row), so only the PENDING start is a
+  // single-winner claim.
 
   it("(c) parallel group {A, B} then report, two jobs at once: every group step runs once", async () => {
     const runId = await twoJobs([{ name: "A", order: 0 }, { name: "B", order: 0 }, { name: "report", order: 1 }], "PENDING");
