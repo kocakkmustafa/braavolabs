@@ -1,5 +1,5 @@
-SET lock_timeout = '5s';
-SET statement_timeout = '60s';
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
 
 -- BRA-118 (M-22): TOTP second factor + single-use recovery codes.
 -- Additive only: two new tables. No existing table, column or row
