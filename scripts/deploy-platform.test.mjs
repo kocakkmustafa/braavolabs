@@ -442,7 +442,7 @@ case "$*" in
     value=env; [ "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" = project-mismatch ] && value=wrong
     identity_value "$value" FAKE_COMPOSE_PROJECT; exit 0 ;;
   *'com.docker.compose.service'*)
-    case "$container" in aicos-api) service=api ;; aicos-ui) service=ui ;; aicos-postgres) service=postgres ;; aicos-redis) service=redis ;; *) service=unknown ;; esac
+    case "$container" in aicos-api) service=api ;; aicos-ui) service=ui ;; aicos-worker) service=worker ;; aicos-postgres) service=postgres ;; aicos-redis) service=redis ;; *) service=unknown ;; esac
     [ "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" = service-mismatch ] && service=wrong
     identity_value "$service" FAKE_COMPOSE_SERVICE; exit 0 ;;
   *'NetworkSettings.Networks'*)
@@ -486,10 +486,15 @@ case "$*" in
   *'image inspect'*ui-active*) printf '%s\\n' "$ui"; exit 0 ;;
   *'inspect --format {{.Id}}'*aicos-api*) printf api-container; exit 0 ;;
   *'inspect --format {{.Id}}'*aicos-ui*) printf ui-container; exit 0 ;;
+  *'inspect --format {{.Id}}'*aicos-worker*) [ -f "$FAKE_STATE_ROOT/active-worker" ] || exit 1; printf worker-container; exit 0 ;;
+  *'inspect --format {{.Image}}'*aicos-worker*) [ -f "$FAKE_STATE_ROOT/active-worker" ] || exit 1; printf '%s\\n' worker-active; exit 0 ;;
+  *'image inspect'*worker-active*) cat "$FAKE_STATE_ROOT/active-worker"; printf '\\n'; exit 0 ;;
   *'State.Health'*aicos-*)
     phase=ROLLBACK; [ "$api" = "$API_IMAGE_REF" ] && phase=TARGET
-    service=UI; [ "$container" = aicos-api ] && service=API
+    service=UI; [ "$container" = aicos-api ] && service=API; [ "$container" = aicos-worker ] && service=WORKER
     case "$phase:$service" in
+      TARGET:WORKER) health="${'${FAKE_TARGET_WORKER_HEALTH:-healthy}'}" ;;
+      ROLLBACK:WORKER) health="${'${FAKE_ROLLBACK_WORKER_HEALTH:-healthy}'}" ;;
       TARGET:API) health="${'${FAKE_TARGET_API_HEALTH:-healthy}'}" ;;
       TARGET:UI) health="${'${FAKE_TARGET_UI_HEALTH:-healthy}'}" ;;
       ROLLBACK:API) health="${'${FAKE_ROLLBACK_API_HEALTH:-healthy}'}" ;;
@@ -543,9 +548,15 @@ case "$*" in
     test -n "$override" && test -f "$override"
     if grep -q -- '--header=Host:www.braavolabs.com' "$compose_file"; then probe=trusted; else probe=untrusted; fi
     printf '%s' "$probe" > "$FAKE_STATE_ROOT/applied-ui-probe"
-    next_api=$(awk '$1=="image:" && index($2,"/api@sha256:") {print $2}' "$override")
+    next_api=$(awk '$1=="image:" && index($2,"/api@sha256:") {print $2}' "$override" | head -1)
     next_ui=$(awk '$1=="image:" && index($2,"/ui@sha256:") {print $2}' "$override")
     test -n "$next_api" && test -n "$next_ui"
+    if [ "$container" = worker ]; then
+      next_worker=$(awk '$1=="worker:" {w=1; next} w && $1=="image:" {print $2; exit}' "$override")
+      test -n "$next_worker"
+      [ "${'${FAKE_DIGEST_MISMATCH:-}'}" = worker ] && next_worker="$PREVIOUS_API_REF"
+      printf '%s' "$next_worker" > "$FAKE_STATE_ROOT/active-worker"
+    fi
     count=$(( $(cat "$FAKE_STATE_ROOT/cutover-count") + 1 )); printf '%s' "$count" > "$FAKE_STATE_ROOT/cutover-count"
     if [ "${'${FAIL_INITIAL_CUTOVER:-0}'}" = 1 ] && [ "$count" = 1 ]; then exit 1; fi
     if [ "${'${FAIL_PARTIAL_CUTOVER:-0}'}" = 1 ] && [ "$count" = 1 ]; then
@@ -558,6 +569,19 @@ case "$*" in
     printf '%s' "$next_api" > "$FAKE_STATE_ROOT/active-api"
     printf '%s' "$next_ui" > "$FAKE_STATE_ROOT/active-ui"
     basename "$(dirname "$override")" > "$FAKE_STATE_ROOT/active-compose-release"
+    exit 0 ;;
+  *'compose'*'rm -sf worker'*) rm -f "$FAKE_STATE_ROOT/active-worker"; exit 0 ;;
+  *'compose'*' --profile worker'*' config')
+    # Rendered config of the candidate. Prints only what the topology check reads, never a secret.
+    compose_file=''; override=''; previous=''
+    for arg in "$@"; do
+      if [ "$previous" = -f ]; then [ -n "$compose_file" ] || compose_file="$arg"; override="$arg"; previous=''; else previous="$arg"; fi
+    done
+    printf 'services:\\n'
+    if [ "${'${FAKE_WORKER_SERVICE_MISSING:-0}'}" != 1 ] && grep -q '^  worker:$' "$compose_file"; then printf '  worker:\\n    image: x\\n'; fi
+    printf '  api:\\n    environment:\\n'
+    if [ "${'${FAKE_RENDER_API_CONSUMES:-0}'}" = 1 ]; then printf '      RUN_WORKER_ENABLED: "true"\\n'
+    elif grep -q 'RUN_WORKER_ENABLED: "false"' "$override"; then printf '      RUN_WORKER_ENABLED: "false"\\n'; fi
     exit 0 ;;
   *'compose'*'postgres-backup'*) [ "${'${PAUSE_AT:-}'}" = backup ] && sleep 30; [ "${'${FAIL_PRIMITIVE:-}'}" = backup ] && exit 1; exit 0 ;;
   *) exit 0 ;;
@@ -3049,3 +3073,304 @@ test("EXIT_HEALTH_ROLLED_BACK 70 on the resume path: unhealthy candidate after t
   assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
   assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
 }));
+
+// ─── BRA-117: optional dedicated worker service ────────────────────────────
+// SEPARATE_WORKER=true in the host .env turns the topology on. Unset or false: the script behaves as before.
+const composeText = () => readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
+function serviceBlock(name) {
+  const lines = composeText().split("\n");
+  const start = lines.findIndex((line) => line === `  ${name}:`);
+  assert.ok(start >= 0, `service ${name} exists`);
+  let end = start + 1;
+  while (end < lines.length && !/^  [a-z][a-z0-9-]*:/.test(lines[end]) && !/^[a-z]/.test(lines[end])) end += 1;
+  return lines.slice(start, end).join("\n");
+}
+const envValue = (block, key) => block.match(new RegExp(`^      ${key}: (.*)$`, "m"))?.[1];
+const setEnvLines = (h, lines) => writeFileSync(join(h.appRoot, "app/.env"),
+  `MIGRATE_DATABASE_URL=postgresql://hermetic\n${lines.map((line) => `${line}\n`).join("")}`);
+const setWorkerFlag = (h, value) => setEnvLines(h, value === undefined ? [] : [`SEPARATE_WORKER=${value}`]);
+const overrideText = (h) => readFileSync(join(h.appRoot, "releases", RELEASE, "compose.digest-override.yaml"), "utf8");
+const cutoverLines = (result) => result.calls.split("\n").filter((line) => /^docker compose .* up -d --no-deps api ui/.test(line));
+const assertStoppedBeforeCutover = (h, result, status = 66) => {
+  assert.equal(result.status, status, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /up -d --no-deps/);
+};
+
+test("BRA-117 compose: worker service is in the worker profile, runs the API image with the worker entry", () => {
+  const worker = serviceBlock("worker");
+  const api = serviceBlock("api");
+  assert.equal(envValue(worker, "NODE_ENV"), "production");
+  assert.equal(worker.match(/^    image: (.*)$/m)[1], api.match(/^    image: (.*)$/m)[1]);
+  assert.match(worker, /^    command: \["node", "packages\/api\/dist\/worker\.js"\]$/m);
+  assert.match(worker, /^    profiles:\n      - worker$/m);
+  assert.match(worker, /^    restart: unless-stopped$/m);
+  assert.match(worker, /^    logging: \*default-logging$/m);
+  assert.match(worker, /^    read_only: true$/m);
+  assert.match(worker, /no-new-privileges:true/);
+  assert.doesNotMatch(worker, /^    ports:/m);
+  const order = composeText().split("\n").filter((line) => /^  [a-z][a-z0-9-]*:$/.test(line));
+  assert.deepEqual(order.slice(order.indexOf("  ui:"), order.indexOf("  otel-collector:") + 1),
+    ["  ui:", "  worker:", "  otel-collector:"]);
+});
+
+test("BRA-117 compose: worker uses the same database, RLS and queue values as the API and carries no HTTP/billing/OAuth values", () => {
+  const worker = serviceBlock("worker");
+  const api = serviceBlock("api");
+  for (const key of ["DATABASE_URL", "TENANT_CONTEXT_FAIL_CLOSED", "RLS_BIND_SYSTEM_SCOPE", "REDIS_URL", "JWT_SECRET",
+    "ENCRYPTION_KEY", "APP_URL", "LLM_PROVIDER", "ANTHROPIC_API_KEY", "CLAUDE_MODEL", "GROQ_API_KEY", "GROQ_TRIAL_MODEL",
+    "EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "JOB_STATE_DUAL_WRITE", "SENTRY_DSN", "SENTRY_RELEASE",
+    "SENTRY_TRACES_SAMPLE_RATE", "OTEL_EXPORTER_OTLP_ENDPOINT", "LOG_LEVEL", "SENDGRID_API_KEY", "SENDGRID_FROM_EMAIL",
+    // lib/outbound-gates.ts and the footer are read by agent tools (runner side), so the legal texts must match.
+    "OUTBOUND_LEGAL_SENDER_ADDRESS", "OUTBOUND_LEGAL_UNSUBSCRIBE_TEXT", "VOICE_AI_DISCLOSURE_TEXT", "VOICE_CALL_WINDOW"]) {
+    assert.ok(envValue(worker, key), `worker sets ${key}`);
+    assert.equal(envValue(worker, key), envValue(api, key), key);
+  }
+  assert.match(envValue(worker, "OTEL_SERVICE_NAME"), /^\$\{OTEL_WORKER_SERVICE_NAME:-ai-company-os-worker\}$/);
+  for (const key of ["API_HOST", "ALLOWED_ORIGINS", "STRIPE_SECRET_KEY", "GOOGLE_CLIENT_SECRET", "APPLE_PRIVATE_KEY", "MARKETPLACE_ADMIN_EMAILS", "RUN_WORKER_ENABLED", "MIGRATE_DATABASE_URL"]) {
+    assert.equal(envValue(worker, key), undefined, `worker must not carry ${key}`);
+  }
+});
+
+test("BRA-117 compose: worker memory does not exceed the API's, health check is not HTTP, stop grace covers the drain", () => {
+  const worker = serviceBlock("worker");
+  const api = serviceBlock("api");
+  const mem = (block) => {
+    const [, n, unit] = block.match(/limits:\n(?:\s+#.*\n)*\s+memory: (\d+)([MG])/);
+    return Number(n) * (unit === "G" ? 1024 : 1);
+  };
+  assert.ok(mem(worker) > 0 && mem(worker) <= mem(api), `worker ${mem(worker)}M vs api ${mem(api)}M`);
+  const probe = worker.match(/^    healthcheck:\n      test: (.*)$/m)?.[1];
+  assert.ok(probe, "worker overrides the image's HTTP health check");
+  assert.doesNotMatch(probe, /wget|curl|http|8080/);
+  const drain = Number(envValue(worker, "RUN_WORKER_DRAIN_TIMEOUT_MS").match(/:-(\d+)\}/)[1]);
+  const grace = Number(worker.match(/^    stop_grace_period: (\d+)s$/m)?.[1]) * 1000;
+  // runStandaloneWorker force-exits at drain + 5 s; the grace period must outlast that, with a margin.
+  assert.ok(drain >= 1_000 && drain <= 120_000);
+  assert.ok(grace >= drain + 5_000 + 2_000, `grace ${grace} ms vs drain ${drain} ms`);
+});
+
+test("BRA-117 compose: a worker crash cannot take the API down and merging changes nothing live", () => {
+  const api = serviceBlock("api");
+  const ui = serviceBlock("ui");
+  const worker = serviceBlock("worker");
+  assert.doesNotMatch(api, /^\s+worker:/m);
+  assert.doesNotMatch(ui, /^\s+worker:/m);
+  assert.doesNotMatch(worker, /^\s+api:/m);
+  assert.match(worker, /depends_on:\n\s+postgres:\n\s+condition: service_healthy\n\s+redis:\n\s+condition: service_healthy/);
+  // Default topology: the API compose block does not mention the switch, so in-process workers stay on.
+  assert.doesNotMatch(api, /RUN_WORKER_ENABLED|SEPARATE_WORKER/);
+});
+
+test("BRA-117 off: unset or false keeps the cutover, override, journal and health exactly as before", async () => {
+  for (const value of [undefined, "false", ""]) {
+    await withHarness((h) => {
+      setWorkerFlag(h, value);
+      const result = runRemote(h);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(cutoverLines(result).length, 1);
+      assert.match(cutoverLines(result)[0], / up -d --no-deps api ui$/);
+      // The only worker-related call in the off path is the single "is there a stale worker" probe.
+      assert.deepEqual(result.calls.split("\n").filter((line) => /worker/.test(line)),
+        ["docker inspect --format {{.Id}} aicos-worker"]);
+      assert.equal(overrideText(h), `services:\n  api:\n    image: ${API}\n  ui:\n    image: ${UI}\n`);
+      assert.doesNotMatch(readFileSync(join(h.appRoot, "releases", RELEASE, "release.json"), "utf8"), /orker/);
+      assert.equal(existsSync(join(h.state, "active-worker")), false);
+    });
+  }
+});
+
+test("BRA-117 on: the cutover includes the worker with the API digest, the API stops consuming, journal records the worker", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(cutoverLines(result)[0], / --profile worker up -d --no-deps api ui worker$/);
+  assert.equal(overrideText(h),
+    `services:\n  api:\n    image: ${API}\n    environment:\n      RUN_WORKER_ENABLED: "false"\n  ui:\n    image: ${UI}\n  worker:\n    image: ${API}\n`);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), API);
+  const record = readCurrentRecord(h);
+  assert.equal(record.worker, API);
+  assert.equal(record.previousWorker, "");
+  assert.equal(record.result, "success");
+  assertNoExternalNetwork(h);
+}));
+
+test("BRA-117 on: the image list read before the cutover includes the worker profile", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /docker compose .*--profile worker --profile backup config --images/);
+  const lines = result.calls.split("\n");
+  assert.ok(lines.findIndex((l) => l.includes("config --images")) < lines.findIndex((l) => l.includes("up -d --no-deps")));
+}));
+
+test("BRA-117 on: readiness waits for the worker and a worker that is not healthy rolls the release back", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_WORKER_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.match(result.calls, /docker inspect --format \{\{\.State\.Running\}\}:.* aicos-worker/);
+}));
+
+test("BRA-117 on: a worker that starts slowly is waited for", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_WORKER_HEALTH: "starting-once" });
+  assert.equal(result.status, 0, result.stderr);
+}));
+
+test("BRA-117 on: a worker running another digest than the API is a stop after cutover and is rolled back", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_DIGEST_MISMATCH: "worker" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+
+test("BRA-117 on: rollback brings the previous worker image back and keeps the API off the queue", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), PREVIOUS_API);
+  assert.equal(overrideText(h),
+    `services:\n  api:\n    image: ${PREVIOUS_API}\n    environment:\n      RUN_WORKER_ENABLED: "false"\n  ui:\n    image: ${PREVIOUS_UI}\n  worker:\n    image: ${PREVIOUS_API}\n`);
+  assert.equal(readTransitions(h).find((t) => t.state === "CUTOVER").previousWorker, PREVIOUS_API);
+  assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
+}));
+
+test("BRA-117 on: first enablement that fails rolls back to the in-process topology (worker removed, API consuming again)", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.match(result.calls, / rm -sf worker$/m);
+  assert.equal(existsSync(join(h.state, "active-worker")), false);
+  assert.equal(overrideText(h), `services:\n  api:\n    image: ${PREVIOUS_API}\n  ui:\n    image: ${PREVIOUS_UI}\n`);
+  assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
+}));
+
+test("BRA-117 on: an API that would still consume the queue stops the release before migration and cutover", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  assertStoppedBeforeCutover(h, runRemote(h, { FAKE_RENDER_API_CONSUMES: "1" }));
+}));
+
+test("BRA-117 on: a staged compose without the worker service stops the release before migration and cutover", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  assertStoppedBeforeCutover(h, runRemote(h, { FAKE_WORKER_SERVICE_MISSING: "1" }));
+}));
+
+test("BRA-117 on: an unknown SEPARATE_WORKER value stops the release before anything runs", () => withHarness((h) => {
+  setWorkerFlag(h, "yes");
+  const result = runRemote(h);
+  assertStoppedBeforeCutover(h, result);
+  assert.doesNotMatch(result.calls, /docker pull|config --images/);
+}));
+
+// Turning the switch off again after a deploy with it on: a worker with the old image must not keep
+// consuming next to an API that consumes the queue again. The worker is removed in the cutover step
+// (worker first, then the API comes up consuming), not earlier: a migration that fails leaves the
+// working topology untouched instead of leaving the queue without any consumer.
+const workerCalls = (result) => result.calls.split("\n");
+test("BRA-117 off after on: a stale worker is removed right before the API comes back up consuming", () => withHarness((h) => {
+  setWorkerFlag(h, "false");
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const lines = workerCalls(result);
+  const rm = lines.findIndex((l) => / --profile worker rm -sf worker$/.test(l));
+  const up = lines.findIndex((l) => / up -d --no-deps api ui$/.test(l));
+  const migrate = lines.findIndex((l) => l.includes("run --rm --no-deps api"));
+  assert.ok(migrate >= 0 && rm > migrate && up > rm, `migrate ${migrate} < rm ${rm} < up ${up}`);
+  assert.equal(existsSync(join(h.state, "active-worker")), false);
+  assert.equal(overrideText(h), `services:\n  api:\n    image: ${API}\n  ui:\n    image: ${UI}\n`);
+}));
+
+test("BRA-117 off after on: a failing migration leaves the stale worker alone (no consumer gap)", () => withHarness((h) => {
+  setWorkerFlag(h, undefined);
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h, { FAIL_PRIMITIVE: "migrate" });
+  assert.equal(result.status, 68, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), PREVIOUS_API);
+  assert.doesNotMatch(result.calls, /rm -sf worker/);
+}));
+
+test("BRA-117 off after on: a failed cutover rolls back with the worker still removed", () => withHarness((h) => {
+  setWorkerFlag(h, "false");
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(existsSync(join(h.state, "active-worker")), false);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
+}));
+
+test("BRA-117 off after on: a container named aicos-worker of another compose project stops the release before anything runs (66)", () => withHarness((h) => {
+  setWorkerFlag(h, undefined);
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  assertStoppedBeforeCutover(h, runRemote(h, { FAKE_COMPOSE_IDENTITY_MISMATCH_CONTAINER: "aicos-worker", FAKE_COMPOSE_PROJECT: "other" }));
+}));
+
+test("BRA-117 on: `export` and spaces around the equals sign are parsed, not silently read as off", async () => {
+  for (const line of ["export SEPARATE_WORKER=true", "SEPARATE_WORKER = true", 'SEPARATE_WORKER="true"', "  SEPARATE_WORKER=true  "]) {
+    await withHarness((h) => {
+      setEnvLines(h, [line]);
+      const result = runRemote(h);
+      assert.equal(result.status, 0, `${line}: ${result.stderr}`);
+      assert.match(cutoverLines(result)[0], / --profile worker up -d --no-deps api ui worker$/, line);
+    });
+  }
+});
+
+test("BRA-117 on: the last SEPARATE_WORKER line wins and an inline comment value is refused", async () => {
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true", "SEPARATE_WORKER=false"]);
+    const result = runRemote(h);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(cutoverLines(result)[0], / up -d --no-deps api ui$/);
+  });
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true # worker"]);
+    assertStoppedBeforeCutover(h, runRemote(h));
+  });
+});
+
+test("BRA-117 on: a drain timeout longer than the compose stop grace allows stops the release (66); off ignores it", async () => {
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true", "RUN_WORKER_DRAIN_TIMEOUT_MS=45000"]);
+    assertStoppedBeforeCutover(h, runRemote(h));
+  });
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true", "RUN_WORKER_DRAIN_TIMEOUT_MS=30000"]);
+    assert.equal(runRemote(h).status, 0);
+  });
+  await withHarness((h) => {
+    setEnvLines(h, ["RUN_WORKER_DRAIN_TIMEOUT_MS=45000"]);
+    assert.equal(runRemote(h).status, 0);
+  });
+});
+
+test("BRA-117 on: first-enablement rollback removes the worker BEFORE the API comes back up consuming", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  const lines = workerCalls(result);
+  const rm = lines.findIndex((l) => / rm -sf worker$/.test(l));
+  const ups = lines.map((l, i) => (/ up -d --no-deps api ui$/.test(l) ? i : -1)).filter((i) => i >= 0);
+  assert.equal(ups.length, 1, "only the rollback brings the API up without the worker");
+  assert.ok(rm >= 0 && rm < ups[0], `rm ${rm} before rollback up ${ups[0]}`);
+}));
+
+test("BRA-117 on: after a restart the rollback target is the worker recorded in the journal, not the already replaced live one", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  seedSuccessfulJournal(h);
+  const journal = join(h.appRoot, "releases", RELEASE, "release.json");
+  const record = JSON.parse(readFileSync(journal, "utf8"));
+  writeFileSync(journal, JSON.stringify({ ...record, worker: API, previousWorker: PREVIOUS_API, previousWorkerContainer: "old-worker" }) + "\n");
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+  writeFileSync(join(h.state, "active-worker"), API);
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+
