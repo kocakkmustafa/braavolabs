@@ -17,6 +17,21 @@ export function resolveReleaseCommit(raw: string | undefined = process.env.RELEA
 }
 
 /**
+ * Sentry release name: an explicit SENTRY_RELEASE wins (an empty value counts
+ * as unset, as Compose passes `SENTRY_RELEASE=` through); otherwise the commit
+ * baked into the image; otherwise the package version fallback.
+ */
+export function resolveSentryRelease(
+  env: { SENTRY_RELEASE?: string; RELEASE_COMMIT?: string; npm_package_version?: string } = process.env,
+): string {
+  const explicit = env.SENTRY_RELEASE?.trim();
+  if (explicit) return explicit;
+  const commit = resolveReleaseCommit(env.RELEASE_COMMIT);
+  if (commit !== "unknown") return commit;
+  return env.npm_package_version || "0.0.0";
+}
+
+/**
  * Reads `version` from packages/api/package.json. This module sits at
  * `<pkg>/src/lib` (ts/vitest) and `<pkg>/dist/lib` (compiled), so the
  * manifest is `../../package.json` in both layouts; the runtime image copies

@@ -49,8 +49,7 @@ const pipelineRow = () => ({
   company: { status: "ACTIVE", tenantId: "t-1" },
 });
 
-vi.mock("../../../lib/db", () => ({
-  prisma: {
+vi.mock("../../../lib/db", () => { const prisma: any = {
     pipeline: { findUnique: async () => pipelineRow(), update: async () => ({}) },
     run: {
       create: async ({ data }: any) => {
@@ -91,8 +90,10 @@ vi.mock("../../../lib/db", () => ({
       create: async ({ data }: any) => { const r = { id: `ap-${++h.seq}`, consumedAt: null, decidedAt: null, ...data }; h.approvals.push(r); return r; },
       deleteMany: async () => ({ count: 0 }),
     },
-  },
-}));
+  };
+  // BRA-555: the run-cost seed reads rows and sum in one `tenantTx`
+  return { prisma, tenantTx: async (fn: (tx: unknown) => unknown) => fn(prisma) };
+});
 vi.mock("../../run/transition", () => ({
   isJobStateDualWriteEnabled: () => false,
   transitionRun: async (_p: unknown, runId: string, to: string, opts: any) => {

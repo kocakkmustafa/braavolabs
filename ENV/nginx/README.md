@@ -43,6 +43,19 @@ Caddy fetches certs on first request to each hostname; no extra setup.
 | `/_next/static/*` 1-year cache | ✓ | ✓ |
 | Real client IP forwarded | X-Real-IP + X-Forwarded-For | header_up by default |
 | Body limit (matches Express 1MB JSON cap + margin) | 2m | default ample |
+| Content-Security-Policy | HTML: passed through from the app; `/_next/static/*`: strict proxy policy | same |
+
+### Content-Security-Policy ownership
+
+The UI middleware sets the per-request policy on every HTML response, including
+the Sentry ingest origin derived from the build-time DSN in `connect-src`. The
+samples therefore neither add nor strip a policy on HTML; only static assets
+under `/_next/static/*` get a strict proxy-set policy (the upstream one is
+dropped there so a single policy applies).
+
+These files are samples. The live proxy file on the server is a separate copy
+and is updated only through its own approved live step; merging a change here
+does not change production.
 
 ## Cloudflare in front (optional)
 

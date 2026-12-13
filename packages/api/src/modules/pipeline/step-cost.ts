@@ -5,7 +5,8 @@
  * nothing (never a 0 over an existing cost). The update is tenant-scoped (the row must belong to the acting tenant's pipeline).
  * Best effort: a database error is logged, never thrown (the step's own outcome is not changed by a failed accounting write).
  */
-import { prisma } from "../../lib/db";
+import { Prisma } from "@prisma/client";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 
 export async function writeStepCostFloor(runStepId: string, tenantId: string, usd: number, claim?: { startedAt: Date }): Promise<void> {
@@ -88,6 +89,9 @@ export function createStepCostTail(o: { runStepId: string; tenantId: string; flo
   };
 }
 
+/** BRA-555: at most this many rows are read for `counted`; PENDING / RUNNING rows come first. */
+const SEED_ROW_CAP = 500;
+
 /** An amount on a step row that can be added to a run total: a finite number in [0, 100000) (the column is Decimal(10,6); NaN and negatives are not amounts). */
 const READABLE_COST = { gte: 0, lt: 100000 } as const;
 
@@ -102,9 +106,12 @@ const READABLE_COST = { gte: 0, lt: 100000 } as const;
  * this read is not restored, so the "finished by another worker" return must not add its amount a second time): the part of such a row that
  * the start counted. It is read BEFORE the sum, and rows only ever get raised, so a figure here is never above what the sum counted (a write
  * between the two reads makes the sum larger, never smaller: the safe side). A taken-over row is never COMPLETED at the start (a COMPLETED
- * row is terminal; the only status writes that reopen a row are the PENDING -> RUNNING claim, executor.ts:278 and :886), so adding COMPLETED
- * rows here can never take anything out of a carried amount. More than 500 such rows: the rest are not in `counted` (nothing is taken out:
- * the over-counting side).
+ * row is terminal for a pass in flight; the PENDING -> RUNNING claim (executor.ts) never touches a COMPLETED row. A COMPLETED row is
+ * reopened only through `run/router.ts`: the single-step rollback (COMPLETED -> ROLLED_BACK) followed by the rerun route, which accepts a
+ * FAILED or ROLLED_BACK row and sets it back to RUNNING; that does not take anything out of a carried amount here because `counted` only
+ * ever lowers what a step adds by what the start counted).
+ * More than 500 such rows: PENDING / RUNNING rows are read first and are kept; only COMPLETED / unreadable rows (by id) are dropped and
+ * are then not in `counted` (nothing is taken out: the over-counting side). The row reads and the sum come from ONE snapshot.
  *
  * KNOWN LIMIT (bilinen sınır; not a regression against the code before this change; closed in PR-4): the pass starts from
  * `max(recorded total, sum of the rows)` (`startOfPassUsd`). When the recorded total holds spend that no row shows (X: runs of earlier
@@ -114,12 +121,30 @@ const READABLE_COST = { gte: 0, lt: 100000 } as const;
  */
 export async function readRunCostSeed(runId: string, tenantId: string): Promise<{ totalUsd: number; counted: Map<string, number> }> {
   const scope = { runId, run: { pipeline: { company: { tenantId } } } };
-  // ONE row query (bounded): the rows another delivery can hand to this pass (PENDING / RUNNING) plus the rows whose amount is unreadable
-  const rows = await prisma.runStep.findMany({
-    where: { ...scope, OR: [{ status: { in: ["PENDING", "RUNNING", "COMPLETED"] } }, { costUsd: { not: null }, NOT: { costUsd: READABLE_COST } }] },
-    select: { id: true, status: true, costUsd: true },
-    take: 500,
-  });
+  // BRA-555: the row reads and the aggregate share ONE snapshot (REPEATABLE READ). A worker that still writes a row of this run while a
+  // takeover pass starts is then either in both reads or in neither, never in the sum but not in `counted` (that counts it twice).
+  // The tenant binding of `tenantTx` is kept (same RLS scope as before).
+  const { rows, agg } = await tenantTx(async (tx) => {
+    // PENDING / RUNNING rows come FIRST and are never pushed out by finished rows: the cap only ever drops COMPLETED / unreadable rows,
+    // ordered by id, so which rows are dropped is deterministic.
+    const active = await tx.runStep.findMany({
+      where: { ...scope, status: { in: ["PENDING", "RUNNING"] } },
+      select: { id: true, status: true, costUsd: true },
+      orderBy: { id: "asc" },
+      take: SEED_ROW_CAP,
+    });
+    const room = SEED_ROW_CAP - active.length;
+    const rest = room > 0
+      ? await tx.runStep.findMany({
+          where: { ...scope, status: { notIn: ["PENDING", "RUNNING"] }, OR: [{ status: "COMPLETED" }, { costUsd: { not: null }, NOT: { costUsd: READABLE_COST } }] },
+          select: { id: true, status: true, costUsd: true },
+          orderBy: { id: "asc" },
+          take: room,
+        })
+      : [];
+    const sum = await tx.runStep.aggregate({ where: { ...scope, costUsd: READABLE_COST }, _sum: { costUsd: true } });
+    return { rows: [...active, ...rest], agg: sum };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   const counted = new Map<string, number>();
   const unreadable: string[] = [];
   for (const r of rows) {
@@ -128,7 +153,6 @@ export async function readRunCostSeed(runId: string, tenantId: string): Promise<
     if (!readable) { if (unreadable.length < 20) unreadable.push(r.id); continue; }
     if ((r.status === "PENDING" || r.status === "RUNNING" || r.status === "COMPLETED") && r.costUsd !== null) counted.set(r.id, n);
   }
-  const agg = await prisma.runStep.aggregate({ where: { ...scope, costUsd: READABLE_COST }, _sum: { costUsd: true } });
   const total = Number(agg._sum.costUsd ?? 0);
   const totalUsd = Number.isFinite(total) && total > 0 ? total : 0;
   if (unreadable.length > 0) logger.warn({ runId, runStepIds: unreadable }, "run total start: step rows with an unreadable cost were not counted");

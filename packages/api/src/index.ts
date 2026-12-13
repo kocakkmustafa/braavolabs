@@ -1,13 +1,13 @@
 // Sentry + OpenTelemetry must be initialized before other imports — both
 // patch the http/express modules at load time. Sentry first so unhandled
 // errors during telemetry init are captured too.
+import { createHttpCloser } from "./lib/graceful-shutdown.js";
 import { initSentry, sentryRequestHandler, sentryErrorHandler, captureException } from "./lib/sentry";
 initSentry();
 
 import { initTelemetry, shutdownTelemetry } from "./lib/telemetry";
 initTelemetry();
 
-import crypto from "node:crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -57,7 +57,8 @@ import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
-import { opsRouter } from "./modules/ops/router";
+import { opsRouter, serverFlagState } from "./modules/ops/router";
+import { createHealthHandlers, markShuttingDown, isShuttingDown, readyDrainDelayMs } from "./lib/health";
 import { seedBenchSuites } from "./modules/bench/bench.service";
 import { userRouter } from "./modules/user/user.router";
 import { deviceRouter } from "./modules/device/router";
@@ -177,55 +178,25 @@ app.use(express.json({ limit: "1mb" }));
 // canonical API path). Same handler, two routes — cheap to ship, expensive
 // to forget when an external monitor expects /api/v1/health and silently
 // false-pages.
-async function healthHandler(req: express.Request, res: express.Response) {
-  const checks: Record<string, string> = {};
-
-  // Check database
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    checks.database = "ok";
-  } catch {
-    checks.database = "error";
-  }
-
-  // Check Redis
-  try {
-    await redis.ping();
-    checks.redis = "ok";
-  } catch {
-    checks.redis = "error";
-  }
-
-  const healthy = Object.values(checks).every((v) => v === "ok");
-
-  // Don't leak per-dependency state to unauthenticated callers. The
-  // monitoring system (UptimeRobot, BetterStack, k8s liveness) only
-  // needs the rollup; an attacker probing /health to figure out which
-  // backing service is broken should see the same thing as the
-  // monitoring system does. An operator with a probe header drilled in
-  // via env (HEALTH_PROBE_KEY) sees the full breakdown.
-  const probeKey = process.env.HEALTH_PROBE_KEY;
-  const presentedKey = req.headers["x-health-probe-key"];
-  const trusted =
-    !!probeKey &&
-    typeof presentedKey === "string" &&
-    presentedKey.length === probeKey.length &&
-    crypto.timingSafeEqual(Buffer.from(presentedKey), Buffer.from(probeKey));
-
-  res.status(healthy ? 200 : 503).json({
-    status: healthy ? "ok" : "degraded",
-    ...(trusted ? { checks } : {}),
-    timestamp: new Date().toISOString(),
-    ...getReleaseInfo(),
-  });
-}
+//
+// /ready (and /api/v1/ready) is the readiness probe: 503 when db/redis is
+// down or the process is shutting down. Docker's healthcheck stays on /health.
+// Per-dependency detail and on/off flag state require x-health-probe-key.
+const { healthHandler, readyHandler } = createHealthHandlers({
+  checkDatabase: () => prisma.$queryRaw`SELECT 1`,
+  checkRedis: () => redis.ping(),
+  flagState: () => serverFlagState(),
+  release: () => getReleaseInfo(),
+});
 
 app.get("/health", healthHandler);
+app.get("/ready", readyHandler);
 
 // API routes
 const api = express.Router();
 // /api/v1/health alias (same handler as /health) for external probes.
 api.get("/health", healthHandler);
+api.get("/ready", readyHandler);
 // Public one-click unsubscribe (signed token, no auth). Own prefix, mounted
 // before any general router.
 api.use("/public/unsubscribe", unsubscribeRouter);
@@ -322,7 +293,7 @@ app.use("/api/v1", api);
 app.use(sentryErrorHandler);
 app.use(errorHandler);
 
-app.listen(env.API_PORT, env.API_HOST, () => {
+const server = app.listen(env.API_PORT, env.API_HOST, () => {
   logger.info(`Braavolabs API running on ${env.API_HOST}:${env.API_PORT}`);
 
   // Initialize pipeline runner (BullMQ worker)
@@ -393,7 +364,18 @@ process.on("uncaughtException", (err: Error) => {
 });
 
 // Graceful shutdown
+const closeHttpServer = createHttpCloser(server, {
+  timeoutMs: 8_000,
+  onTimeout: () => logger.warn("HTTP drain timed out — dropping remaining connections"),
+});
+let shuttingDown = false;
 process.on("SIGTERM", async () => {
+  if (shuttingDown || isShuttingDown()) {
+    logger.info("SIGTERM received again — shutdown already in progress");
+    return;
+  }
+  shuttingDown = true;
+  markShuttingDown(); // /ready now returns 503 so the proxy stops routing here
   logger.info("SIGTERM received — shutting down gracefully");
 
   // Force exit after 30s if graceful shutdown hangs
@@ -402,6 +384,13 @@ process.on("SIGTERM", async () => {
     process.exit(1);
   }, 30_000);
   forceTimeout.unref();
+
+  // Give the proxy a moment to observe /ready = 503 and stop routing here.
+  const drainDelay = readyDrainDelayMs();
+  if (drainDelay > 0) await new Promise((r) => setTimeout(r, drainDelay));
+
+  // Stop accepting new connections and let in-flight requests finish (bounded).
+  await closeHttpServer();
 
   stopScheduledPipelines();
   stopConsolidationCron();
