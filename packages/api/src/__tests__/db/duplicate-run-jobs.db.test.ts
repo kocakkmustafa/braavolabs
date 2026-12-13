@@ -31,11 +31,11 @@ const viaRun = (tenantId: string) => ({ run: { tenantId } });
 
 const freeHandler = vi.fn();
 const paidHandler = vi.fn();
-const tool = (name: string, handler: (...a: unknown[]) => unknown, moneyTouching: boolean) => ({
+const tool = (name: string, handler: (...a: unknown[]) => unknown) => ({
   name,
   description: "probe tool (test)",
   inputSchema: { type: "object", properties: {} },
-  meta: { riskLevel: "low" as const, ...(moneyTouching ? { moneyTouching: true } : {}) },
+  meta: { riskLevel: "low" as const },
   handler: (...a: unknown[]) => handler(...a),
 });
 
@@ -68,8 +68,8 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
     const { randomUUID } = await import("node:crypto");
     await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Worker", role: "worker", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
     const registry = await import("../../modules/agent/registry");
-    registry.registerTool(tool("dup_free_probe", freeHandler, false) as never);
-    registry.registerTool(tool("dup_paid_probe", paidHandler, true) as never);
+    registry.registerTool(tool("dup_free_probe", freeHandler) as never);
+    registry.registerTool(tool("dup_paid_probe", paidHandler) as never);
     ({ executeTool: executeToolFn } = await import("../../modules/agent/tool-executor"));
     const runner = await import("../../modules/pipeline/runner");
     ({ enqueueRun } = runner);
