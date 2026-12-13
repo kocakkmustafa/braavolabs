@@ -1,6 +1,7 @@
 // Sentry + OpenTelemetry must be initialized before other imports — both
 // patch the http/express modules at load time. Sentry first so unhandled
 // errors during telemetry init are captured too.
+import { createHttpCloser } from "./lib/graceful-shutdown.js";
 import { initSentry, sentryRequestHandler, sentryErrorHandler, captureException } from "./lib/sentry";
 initSentry();
 
@@ -322,7 +323,7 @@ app.use("/api/v1", api);
 app.use(sentryErrorHandler);
 app.use(errorHandler);
 
-app.listen(env.API_PORT, env.API_HOST, () => {
+const server = app.listen(env.API_PORT, env.API_HOST, () => {
   logger.info(`Braavolabs API running on ${env.API_HOST}:${env.API_PORT}`);
 
   // Initialize pipeline runner (BullMQ worker)
@@ -389,7 +390,17 @@ process.on("uncaughtException", (err: Error) => {
 });
 
 // Graceful shutdown
+const closeHttpServer = createHttpCloser(server, {
+  timeoutMs: 12_000,
+  onTimeout: () => logger.warn("HTTP drain timed out — dropping remaining connections"),
+});
+let shuttingDown = false;
 process.on("SIGTERM", async () => {
+  if (shuttingDown) {
+    logger.info("SIGTERM received again — shutdown already in progress");
+    return;
+  }
+  shuttingDown = true;
   logger.info("SIGTERM received — shutting down gracefully");
 
   // Force exit after 30s if graceful shutdown hangs
@@ -398,6 +409,9 @@ process.on("SIGTERM", async () => {
     process.exit(1);
   }, 30_000);
   forceTimeout.unref();
+
+  // Stop accepting new connections and let in-flight requests finish (bounded).
+  await closeHttpServer();
 
   stopScheduledPipelines();
   stopConsolidationCron();
