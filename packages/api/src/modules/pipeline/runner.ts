@@ -658,6 +658,11 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
         logger.info({ runId, step: stepDef.name }, "Step was completed by another worker while this one waited — standing down (that worker carries the run)");
         return;
       }
+      // r5: the ownership was lost while this job's step was in flight: the executor wrote nothing for it; no run-level write either.
+      if (own.lost && result.status === "INTERRUPTED") {
+        logger.warn({ runId, step: stepDef.name }, "Run ownership lost during the step — standing down without writes");
+        return;
+      }
       totalCost += addLeg(result);
 
       await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
@@ -705,7 +710,9 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
         await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
       }
 
-      await prisma.activityLog.create({
+      // r5: a step another worker COMPLETED while this one waited: the finisher already wrote its run_step.complete row (same as the
+      // parallel path above).
+      if (!result.lateCompleted) await prisma.activityLog.create({
         data: {
           tenantId,
           actor: "system",
@@ -737,7 +744,10 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
     }
   }
 
-  if (own.lost) {
+  // r5: a FRESH ownership check right before the finalize (the in-memory flag alone is stale: a waiting job that finished-step
+  // reclaimed the run within the poll interval would otherwise finalize next to this one), and the finalize itself is conditional
+  // on the owner (below), so two jobs at the same finalize have exactly one winner.
+  if (own.lost || !(await own.beat())) {
     logger.warn({ runId }, "Run ownership lost — not finalizing");
     return;
   }
@@ -753,9 +763,9 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
       // stop messages tend to fit; full step output stays in run_steps.error.
       error: failed ? (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500) : null,
       completedAt: new Date(),
-    }))
+    }, { onlyIfOwner: own.ownerId }))
   ) {
-    // Run was paused/cancelled/moved from outside: no completion side effects.
+    // Run was paused/cancelled/moved from outside (or another job owns it now): no completion side effects.
     return;
   }
 

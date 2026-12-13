@@ -127,6 +127,12 @@ export interface TransitionOptions {
    * this: "undo my own RUNNING only if the run is still RUNNING").
    */
   onlyIfStatus?: readonly LegacyRunStatus[];
+  /**
+   * YENI-49 r5: the write lands only while this worker id still owns the run (`owner_worker_id` in the same compare-and-set).
+   * A job that lost the ownership between its last check and this write gets `lost_race` and writes nothing, so two jobs that
+   * reach the same finalize at once produce one winner (the loser has no side effects).
+   */
+  onlyIfOwner?: string;
 }
 
 export type TransitionOutcome =
@@ -176,6 +182,7 @@ export async function transitionRun(
   // Scalar-only CAS (see header): tenant was verified by the read above.
   const where: Prisma.RunWhereInput = { id: runId, status: row.status };
   if (dual) where.state = row.state ?? null;
+  if (opts.onlyIfOwner) where.ownerWorkerId = opts.onlyIfOwner;
 
   // YENI-49: a real move INTO RUNNING from another status (resume, approval-resume, retry, continue; each enqueues a new
   // job right after) leaves the run unowned, so the new job can claim it. A run already RUNNING keeps its owner.

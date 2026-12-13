@@ -175,6 +175,14 @@ export interface StepDelivery {
   onWaitStart?: () => Promise<void>;
   /** Called when the wait is over and this delivery goes on to run or resume the step: false = the ownership could not be taken back (stand down). */
   onWaitEnd?: () => Promise<boolean>;
+  /**
+   * YENI-49 r5: asked when the park wait timed out while a RUNNING row of the step still exists (its worker is executing). True only
+   * when that worker is dead (the run's heartbeat is stale): then the step may start again. False = a live worker still runs it;
+   * stand down without a side effect (the wait window is shorter than the owner's heartbeat period, so a timeout alone proves nothing).
+   */
+  mayRestartAfterWait?: () => Promise<boolean>;
+  /** YENI-49 r5: true once this job's run ownership is gone; the step result of a job that lost the run is not written. */
+  ownerLost?: () => boolean;
 }
 
 /** Same BullMQ job (id before the `#attempt`): a redelivery of the job whose earlier attempt made the claim. */
@@ -254,6 +262,12 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
           await delivery.onWaitEnd?.();
           return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
         }
+      }
+      // r5: the wait timed out while a RUNNING row of this step is still inside its window: its worker may be alive (the beat
+      // period is longer than the wait). Restart only when that worker is dead; otherwise stand down (it finishes the step itself).
+      if (waited && racing && delivery.mayRestartAfterWait && !(await delivery.mayRestartAfterWait())) {
+        logger.info({ runId, stepIndex }, "Park wait timed out while a live worker still runs the step — standing down (not starting it a second time)");
+        return { kind: "lost" };
       }
       if (waited && delivery.onWaitEnd && !(await delivery.onWaitEnd())) return { kind: "lost" };
       return { kind: "none" };
@@ -716,6 +730,12 @@ export async function executeStep(
     const toolCallIds = [...new Set([...replayToolCallIds, ...(await logToolCalls(runStep.id, result, resumed !== null))])];
     toolCallCounter.add(toolCallIds.length, { step: stepDef.name });
     stepDurationHistogram.record(Date.now() - runStep.startedAt!.getTime(), { step: stepDef.name });
+
+    // r5: this job lost the run's ownership while the step was in flight (another worker re-runs or finishes it): write nothing.
+    if (delivery.ownerLost?.()) {
+      logger.warn({ runId, stepIndex }, "Run ownership lost during the step — result not written");
+      return { stepId: "", status: "INTERRUPTED", reasoning: "Run ownership lost during the step", output: null, costUsd: 0, toolCallIds: [] };
+    }
 
     // Update run step. B6.5: on a takeover leg the new row records the ledger id
     // in its output meta so the K1 evidence query and the UI timeline can tie
