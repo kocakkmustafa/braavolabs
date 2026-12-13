@@ -62,6 +62,10 @@ vi.mock("../../../lib/db", () => {
       return { count: 1 };
     },
   };
+  const runStep = {
+    findMany: async () => [],
+    aggregate: async () => ({ _sum: { costUsd: store.stepRows.reduce((a, r) => a + Number(r.costUsd ?? 0), 0) } }),
+  };
   return {
     prisma: {
       run: {
@@ -73,16 +77,13 @@ vi.mock("../../../lib/db", () => {
       },
       approval: { findFirst: (...a: unknown[]) => approvalFindFirst(...a) },
       // BRA-335 PR-3 R4: the retry gate reads the same start-of-pass figure as the runner (rows of the run summed + the recorded total)
-      runStep: {
-        findMany: async () => [],
-        aggregate: async () => ({ _sum: { costUsd: store.stepRows.reduce((a, r) => a + Number(r.costUsd ?? 0), 0) } }),
-      },
+      runStep,
     },
     tenantTx: async (fn: (tx: unknown) => unknown) => {
       store.undo.length = 0;
       const logs: unknown[][] = [];
       try {
-        const out = await fn({ run: txRun, activityLog: { create: async (...a: unknown[]) => { logs.push(a); return {}; } } });
+        const out = await fn({ run: txRun, runStep, activityLog: { create: async (...a: unknown[]) => { logs.push(a); return {}; } } });
         for (const a of logs) await activityLogCreate(...a);
         return out;
       } catch (err) {
