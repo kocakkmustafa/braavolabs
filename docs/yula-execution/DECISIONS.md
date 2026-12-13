@@ -1,6 +1,6 @@
 # Kararlar (ADR) — YULA icra
 
-Biçim: her karar değişmez numara alır; durum `Proposed → Accepted → Superseded`. Yeni karar eskisini silmez, onu `Superseded by` ile işaretler. Kaynak talimat: ana talimat §4, §6.2.A, §12 (vault: `40 Referanslar/📑 Dört Ürün Ana Talimatı (2026-11-08).md`). Kod gerçeği için: vault `40 Referanslar/📑 AUDIT-01 — Braavolabs (2026-11-08).md`.
+Biçim: her karar değişmez numara alır; durum `Proposed → Accepted → Superseded`. Yeni karar eskisini silmez, onu `Superseded by` ile işaretler. Kaynak talimat: ana talimat §4, §6.2.A, §12 (iç not). Kod gerçeği için: iç not.
 
 ---
 

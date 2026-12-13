@@ -10,14 +10,14 @@ Hazırlanış: 2026-10-31, salt-okunur. Hiçbir repoda checkout/commit/pull/inst
 |---|---|---|---|---|
 | platform (`kocakkmustafa/braavolabs`) | `main` @ `33c2c44` (29 Eki) | `300e17d` (30 Eki, **canlı üretim**) | **origin/main `300e17d`** | Yerel 5 commit geride: `52f04fc/70efb4f` (Apple EULA terms), `c6dee70` (B-06: outbound e-posta/outreach/voice varsayılan KAPALI) |
 | desktop (`braavolabs-desktop`) | `codex/desktop-night-acceptance-20261016` @ `a16e803` (27 Eki) | `f7a8879` (29 Eki) | **origin/main `f7a8879`** (daha yeni) | origin/main = `a16e803` ağacı (PR #24 merge `4cdd202`) + `8178a09` zod 4.6.7 (PR #25). Yerel 3 commit geride, fonksiyonel fark yalnız zod 4 |
-| cli (`braavolabs-cli`) | `ekip1` dalı @ `0fd8f4a` (24 Eki) | `0fd8f4a` | **`0fd8f4a`** (eş) | package.json 0.2.0; npm'de yayınlı son: 0.1.1 (yönetim notu, 25 Eyl) |
+| cli (`braavolabs-cli`) | yerel bayat dal @ `0fd8f4a` (24 Eki) | `0fd8f4a` | **`0fd8f4a`** (eş) | package.json 0.2.0; npm'de yayınlı son: 0.1.1 (yönetim notu, 25 Eyl) |
 | mobile (`braavolabs-mobile`) | `consolidation/mobile-5384bde6` @ `75ca72c` (27 Eki) | `b62a1bb` (23 Eyl, eski) | **PR #32 head `262654b`** (30 Eki) | 262654b = 75ca72c + 2 commit (`f14c62b` decode-uri-component, `262654b` "Send email" build flag arkasında, B-06). Yerel, origin/main'den 27 commit ileride |
 
 Ayrıca okundu: depo dışı yönetim belgeleri (venture notu, 2026-10-20; devir notu, 2026-10-28).
 
 Sırlar — yalnız yol (içerik okunmadı): `platform/.env`, `platform/.env.example`, `mobile/.env.example`, `mobile/android/app/debug.keystore`. Handoff'a göre `GITHUB_MOBILE_CLIENT_SECRET` host `.env`'inde.
 
-Durum (HANDOFF 27 Eki): yayın kapıları kurucu/Yönetim manuel görevlerinde (Y2 Actions bütçesi, Y7 npm publish, Y8 değişken/ACL/yedek/notary/EAS, Y17 geri alınamaz migration onayı, BRV-15 deploy). Zod 3→4 (K-12) platform+desktop'ta merge edilmiş görünüyor: platform api `zod ^4.6.7`, desktop `zod ^4.6.7`.
+Durum (yönetim devir notu, 27 Eki): yayın kapıları kurucu/Yönetim manuel görevlerinde (Y2 Actions bütçesi, Y7 npm publish, Y8 değişken/ACL/yedek/notary/EAS, Y17 geri alınamaz migration onayı, BRV-15 deploy). Zod 3→4 (K-12) platform+desktop'ta merge edilmiş görünüyor: platform api `zod ^4.6.7`, desktop `zod ^4.6.7`.
 
 ---
 
@@ -75,7 +75,7 @@ Web sayfaları (`packages/ui/app`): dashboard, companies(+new, [id], runs/[runId
 ### 1.5 Veri modeli (ajan/koşu/görev/bellek ile ilgili Prisma modelleri)
 `Tenant`, `User`, `UserAIConfig`, `Company` (status DRAFT/ACTIVE/PAUSED/ARCHIVED, `primitives[]`, `config` JSONB), `Agent`, `AgentVersion` (snapshot + NL edit, `modules/agent/version-control.ts`, `nl-editor.ts`), `Pipeline` (SEQUENTIAL/HIERARCHICAL, trigger MANUAL/SCHEDULED/WEBHOOK/EVENT, `schedule`, `lastRunAt`, `steps` JSON), `Run` (status PENDING…WAITING_APPROVAL…CANCELLED, `costUsd`, `budgetUsd`, `resumeCursor`), `RunStep` (`reasoning` zorunlu, token sayıları, `transcript` JSON checkpoint), `ToolCall`, `Approval`, `SteeringMessage`, `HandoffLedger`, `MemoryItem` (EPISODIC/SEMANTIC/PROCEDURAL; CANDIDATE/APPROVED/DEPRECATED; confidence/useCount), `MemoryEmbedding` (`vector(1536)`, HNSW index migration `20260423_pgvector_hnsw_index`), `MemoryEdge` (graf), `ActivityLog`, `Draft`, `UsageMeter`, `EvalResult`, `BenchSuite/BenchRun`, `ExternalConnection/ExternalRun`, `Connector/TenantConnector`, `WebResearchSession/Source`, `Device/PushSession/PushTokenFence/NotificationPref`.
 - **Eksik**: Agent'ta `status`, `parentAgentId/reportsTo` (org şeması), `provider`, `reasoningEffort` alanı yok; sohbet/konuşma (Conversation/Message) modeli yok; Task (pipeline'dan bağımsız tekil görev) modeli yok.
-- RLS: Prisma sarmalayıcısı `set_config(app.tenant_id)` aynı batch transaction içinde (`lib/db.ts:16-26`); HANDOFF/VENTURE'a göre Stage-2 RLS canlı kabulü ayrı iş (`workspace/RLS-STAGE2-RUNBOOK.md`).
+- RLS: Prisma sarmalayıcısı `set_config(app.tenant_id)` aynı batch transaction içinde (`lib/db.ts:16-26`); yönetim belgelerine göre Stage-2 RLS canlı kabulü ayrı iş (depo dışı runbook).
 
 ### 1.6 Bellek / bağlam yönetimi
 - `packages/memory`: episodic/semantic/procedural/graph/vault/search modülleri; ajan araçları `store_memory`, `recall_memory`, `consolidate_memories`, `knowledge_base_search` (`registry.ts:513-660,1126`).
