@@ -4,6 +4,7 @@ import * as cron from "node-cron";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
+import { acquireRunLease, noteLeaseRefused, type RunLease } from "./run-lease";
 import { runWithoutTenant } from "../../lib/tenant-context";
 import { env } from "../../config/env";
 import {
@@ -75,13 +76,26 @@ const MAX_STEPS_PER_RUN = 50;
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
 async function processRunTracked(job: Job<RunJobData>): Promise<void> {
   try {
-    await processRun(job);
+    // BRA-211: per-run lease. Redis down => acquire throws => the job fails and BullMQ retries it (fail closed:
+    // a delayed run is better than a double execution). A job that does not get the lease returns without
+    // executing (no throw: a throw would only re-queue it into a retry storm against the same holder).
+    const lease = await acquireRunLease(job.data.runId);
+    if (!lease) {
+      noteLeaseRefused();
+      logger.warn({ runId: job.data.runId, jobId: job.id }, "Pipeline runner: run lease held by another job — not executing");
+      return;
+    }
+    try {
+      await processRun(job, lease);
+    } finally {
+      await lease.release();
+    }
   } finally {
     forgetBeat(job.data.runId);
   }
 }
 
-async function processRun(job: Job<RunJobData>): Promise<void> {
+async function processRun(job: Job<RunJobData>, lease: RunLease): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
   const runStartTime = Date.now();
 
@@ -123,9 +137,8 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // (resume/approval/retry commit RUNNING BEFORE they enqueue; BullMQ redelivery) may execute.
   // A terminal or paused run (COMPLETED/FAILED/CANCELLED/PAUSED/WAITING_APPROVAL) with a stray
   // job must not be dragged back to RUNNING (flag off: `legacyUnchecked` would force it).
-  // NOT a mutual-exclusion lock: two jobs for the SAME PENDING run (or a duplicate for a RUNNING one,
-  // indistinguishable from a legit resume job) both pass. The primary guard against that is the
-  // sweeper's fixed jobId `run-<id>` (BullMQ dedupe) + live-job scan; a real lease would be needed.
+  // This is a state check, not a mutual-exclusion lock: mutual exclusion is the per-run lease held by the
+  // caller (`processRunTracked`, BRA-211). The sweeper's fixed jobId `run-<id>` (BullMQ dedupe) stays as well.
   if (run.status !== "PENDING" && run.status !== "RUNNING") {
     logger.warn({ runId, status: run.status, jobId: job.id }, "Pipeline runner: run is not PENDING/RUNNING — refusing to execute");
     return;
@@ -379,6 +392,13 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       });
       await publishRunEvent(runId, { type: "RUN_FAILED", error: `Run timed out after ${Math.round(elapsed / 1000)}s.`, costUsd: totalCost });
       runFailedCounter.add(1, { runId });
+      return;
+    }
+
+    // BRA-211: lease lost (another owner took over, or renewal failed for a full TTL). Stop at the step boundary
+    // and write NO state: the new owner drives the run, a write from here would be a double write.
+    if (lease.lost) {
+      logger.warn({ runId }, "Run lease lost — stopping at step boundary without writing state");
       return;
     }
 
@@ -665,6 +685,11 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         },
       });
     }
+  }
+
+  if (lease.lost) {
+    logger.warn({ runId }, "Run lease lost — not finalizing the run");
+    return;
   }
 
   // BRA-155: the budget gate above runs BEFORE each order group, so the last group's spend was never

@@ -81,6 +81,11 @@ vi.mock("../../../lib/db", () => {
   };
 });
 
+// BRA-211: the lease is covered in runner-lease.test.ts; here it always grants (no Redis needed).
+vi.mock("../run-lease", () => ({
+  acquireRunLease: async () => ({ token: "t", lost: false, release: async () => {} }),
+  noteLeaseRefused: () => {},
+}));
 vi.mock("../executor", () => ({
   executeStep: h.executeStep,
   checkGovernance: h.checkGovernance,
