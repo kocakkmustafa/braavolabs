@@ -262,6 +262,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=64m
+    # SIGTERM drain is HTTP wait (<=8s) + worker drain + redis/prisma teardown,
+    # with a 30s in-process force exit. Docker's default 10s would SIGKILL
+    # mid-drain, so allow longer than the force-exit timer.
+    stop_grace_period: 40s
     deploy:
       resources:
         limits:
