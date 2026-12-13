@@ -649,6 +649,8 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
     }
     const provider: NativeIapProvider = body.provider;
     const googleReadStartedAt = provider === "google" ? new Date() : null;
+    // BRA-330: moment BEFORE the store read; lets the ledger refuse a stale answer over a fresher event.
+    const verifyObservedAt = new Date();
     const verified = await verifyNativeReceipt(provider, body.receipt, body.productId, tenantId);
     const googleReadCompletedAt = provider === "google" ? new Date() : null;
     const storedVerifiedAt = googleReadCompletedAt ?? new Date();
@@ -821,7 +823,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
     if (!granting) {
       const terminalTier = catalogProduct.sale === "manual-review" ? receiptTier : planTier;
       if (terminalTier) {
-        const terminalEvent = mapIapVerify(provider, verified, terminalTier, currentGoogleAlias);
+        const terminalEvent = mapIapVerify(provider, verified, terminalTier, currentGoogleAlias, verifyObservedAt);
         try {
           const projected = await recordVerifiedEntitlement({
             tenantId,
@@ -869,7 +871,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       throw new AppError(409, "Verified receipt is not eligible for entitlement");
     }
 
-    const mappedEvent = mapIapVerify(provider, verified, receiptTier, currentGoogleAlias);
+    const mappedEvent = mapIapVerify(provider, verified, receiptTier, currentGoogleAlias, verifyObservedAt);
 
     let projectedPlan;
     try {
