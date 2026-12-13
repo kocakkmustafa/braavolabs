@@ -6,7 +6,7 @@ Measurement and decision note. No code change in this PR.
 - Script: `packages/api/scripts/bench-login-hash.mjs` (in-process, mimics the `bcrypt.compare` in the login path; no dependency added).
 - Machine: shared dev machine, 10 cores, load average about 50-67 during the run (heavily oversubscribed). Absolute numbers are inflated; read them relatively.
 - Node v26.9.0. 2 repetitions per concurrency level (low sample count; p95/p99 are indicative only).
-- k6 was not installed; `packages/api/load/k6-login.js` is added unrun (local/private target only).
+- k6 was not installed; `packages/api/load/k6-login.js` is added unrun (local/private target only). Login is rate limited to 10 requests per 15 min per IP, so the scenario is only meaningful on a local environment with that limit relaxed (do not change the limit in code).
 - Native `bcrypt` / `argon2` packages: not measured (not installable under this task). `node:crypto` scrypt (N=16384, r=8, p=1) run on the libuv threadpool stands in for "work off the main thread".
 
 ## Results (ms; EL = event-loop delay)
@@ -25,12 +25,13 @@ Measurement and decision note. No code change in this PR.
 | scrypt, threadpool | 20 | 417 | 448 | 454 | 46.9 | 18 | 2352 |
 | scrypt, threadpool | 50 | 1657 | 2124 | 2143 | 26.4 | 13 | 5967 |
 
-Machine load (1 min) per row ranged 52-67; the cost-12 single-request time (about 1 s CPU, 4 s wall) is distorted by load.
+Machine load (1 min) per row ranged 52-67; the cost-12 single-request time (about 490 ms CPU per compare, 4 s wall) is distorted by load.
 
 ## Findings
-- bcryptjs is pure JS and runs on the main thread: throughput is flat at roughly 1 login/s (cost 12) regardless of concurrency, and event-loop delay grows with queue depth (seconds at 20+). While hashing, the whole API process, including unrelated requests, stalls.
+- bcryptjs is pure JS and runs on the main thread: throughput is flat at about 0.3-0.8 logins/s (cost 12, measured) regardless of concurrency, and event-loop delay grows with queue depth (seconds at 20+). While hashing, the whole API process, including unrelated requests, stalls.
 - Cost 10 is about 4x cheaper but has the same blocking shape; it also weakens the hash.
-- Work on the libuv threadpool keeps the event loop responsive (EL p99 under 20 ms) at every level, and scales with cores.
+- Work on the libuv threadpool keeps the event loop responsive (EL p99 under 20 ms) at every level. Scaling with cores was not established (scrypt logins/s: 15, 50, 47, 26 at 1/5/20/50; more than 4 threads not tried).
+- Caveat: scrypt (about 60 ms CPU per request) and bcrypt cost 12 (about 490 ms) are not the same work; the comparison only shows the effect of moving work off the main thread, not a like-for-like speed-up.
 - The constant-time dummy-hash path (`DUMMY_PASSWORD_HASH`) doubles the cost for missing users; it must keep using the same primitive and cost as real hashes.
 
 ## Recommendation

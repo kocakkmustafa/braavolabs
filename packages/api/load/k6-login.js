@@ -1,8 +1,12 @@
 // k6 login load scenario (YENI-16). Run only against a local or private
 // environment, never a live endpoint.
+// NOTE: login is rate limited per IP (10 requests / 15 min); only meaningful
+// where that limit is relaxed locally. Do not change the limit in code.
 //   BASE_URL=http://localhost:4000 LOGIN_EMAIL=... LOGIN_PASSWORD=... k6 run load/k6-login.js
 import http from "k6/http";
 import { check } from "k6";
+
+http.setResponseCallback(http.expectedStatuses(200, 401));
 
 const BASE = __ENV.BASE_URL || "http://localhost:4000";
 
