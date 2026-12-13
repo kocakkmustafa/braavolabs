@@ -16,7 +16,7 @@ vi.mock("../../lib/logger", () => ({ logger: { warn: vi.fn(), error: vi.fn() } }
 vi.mock("../../middleware/auth", () => ({ authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("./auth.service", () => ({
-  revokeAllRefreshTokens: revokeAll,
+  revokeAllSessions: revokeAll,
   userIdFromRefreshToken: refreshIdentity,
   register: vi.fn(), login: vi.fn(), getGoogleAuthUrl: vi.fn(), googleCallback: vi.fn(),
   getGitHubAuthUrl: vi.fn(), githubCallback: vi.fn(), requestPasswordReset: vi.fn(),

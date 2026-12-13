@@ -56,7 +56,7 @@ describe("access JWT current membership boundary", () => {
     });
     expect(findUser).toHaveBeenCalledWith({
       where: { id: claims.userId, tenantId: claims.tenantId },
-      select: { id: true, tenantId: true, role: true },
+      select: { id: true, tenantId: true, role: true, tokenVersion: true },
     });
     expect(next).toHaveBeenCalledOnce();
     expect(req.auth).toMatchObject(claims);
@@ -143,5 +143,29 @@ describe("access JWT current membership boundary", () => {
       { kind: "tenant", tenantId: "tenant-a" },
       { kind: "tenant", tenantId: "tenant-b" },
     ]);
+  });
+});
+
+describe("bulk revocation by token version (BRA-094)", () => {
+  const withVersion = (v: number | null) => { (membership as any).tokenVersion = v; };
+
+  it("a tv-less legacy access token passes while the user is at version 0 / NULL", async () => {
+    withVersion(null);
+    expect((await invoke(claims)).next).toHaveBeenCalledOnce();
+    withVersion(0);
+    expect((await invoke(claims)).next).toHaveBeenCalledOnce();
+  });
+
+  it("a tv-less legacy access token is 401 once the user is at version 1", async () => {
+    withVersion(1);
+    const { res, next } = await invoke(claims);
+    expect(res.statusCode).toBe(401);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("an access token with an older tv is 401; a current one passes", async () => {
+    withVersion(2);
+    expect((await invoke({ ...claims, tv: 1 })).res.statusCode).toBe(401);
+    expect((await invoke({ ...claims, tv: 2 })).next).toHaveBeenCalledOnce();
   });
 });

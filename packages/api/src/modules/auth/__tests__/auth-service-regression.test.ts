@@ -62,12 +62,13 @@ vi.mock("jose", () => ({
 import {
   appleMobileSignIn, appleWebCallback, githubCallback, githubMobileSignIn,
   googleCallback, googleMobileSignIn, googleMobileCodeSignIn, refreshTokens, resetPassword, redeemOAuthExchange,
+  revokeAllSessions, issueTokenPair,
 } from "../auth.service";
 
 type UserRow = {
   id: string; tenantId: string; email: string; name: string;
   role: string; googleId: string | null; appleId: string | null; githubId: string | null;
-  emailVerifiedAt: Date | null;
+  emailVerifiedAt: Date | null; tokenVersion: number | null;
   avatarUrl: string | null; passwordHash: string;
   resetTokenHash: string | null; resetTokenExpiresAt: Date | null;
   tenant: { id: string; name: string; slug: string; plan: string };
@@ -81,7 +82,7 @@ function makeUser(overrides: Partial<UserRow> = {}): UserRow {
   return {
     id: "user-a", tenantId: "tenant-a", email: "owner@gmail.com", name: "Owner",
     role: "OWNER", googleId: null, appleId: null, githubId: null,
-    emailVerifiedAt: null, avatarUrl: null,
+    emailVerifiedAt: null, tokenVersion: null, avatarUrl: null,
     passwordHash: "old-password-hash", resetTokenHash: resetHash,
     resetTokenExpiresAt: new Date(Date.now() + 60_000),
     tenant: { id: "tenant-a", name: "Tenant", slug: "tenant", plan: "INDIVIDUAL" },
@@ -153,7 +154,9 @@ beforeEach(() => {
   db.user.update.mockImplementation(async ({ where, data }) => {
     const user = users.find((u) => matches(u, where));
     if (!user) throw new Error("No matching test user");
-    Object.assign(user, data);
+    for (const [k, v] of Object.entries(data as Record<string, any>)) {
+      (user as any)[k] = v && typeof v === "object" && "increment" in v ? ((user as any)[k] ?? 0) + v.increment : v;
+    }
     return { ...user };
   });
   db.user.updateMany.mockImplementation(async ({ where, data }) => {
@@ -769,5 +772,56 @@ describe.each([
 
     expect(users[0].passwordHash).toBe("chosen-at-registration");
     await expect(refreshTokens(earlierRefresh)).resolves.toMatchObject({ user: { id: "user-a" } });
+  });
+});
+
+describe("bulk revocation by per-user token version (BRA-094)", () => {
+  const claims = () => ({ userId: "user-a", tenantId: "tenant-a", role: "OWNER" });
+  const tvOf = (t: string) => (jwt.decode(t) as { tv?: number }).tv;
+
+  it("stamps tv on both tokens of a new pair (null column reads as 0)", async () => {
+    const pair = await issueTokenPair({ ...claims(), tokenVersion: users[0].tokenVersion ?? 0 });
+    expect(tvOf(pair.token)).toBe(0);
+    expect(tvOf(pair.refreshToken)).toBe(0);
+  });
+
+  it("revokeAllSessions bumps the version from NULL and clears the refresh allowlist", async () => {
+    refreshTokenFor();
+    await revokeAllSessions("user-a");
+    expect(users[0].tokenVersion).toBe(1);
+    expect(keys.size).toBe(0);
+    await revokeAllSessions("user-a");
+    expect(users[0].tokenVersion).toBe(2);
+  });
+
+  it("revokeAllSessions still bumps the version when Redis is down", async () => {
+    redisMock.scan.mockRejectedValue(new Error("redis down"));
+    await revokeAllSessions("user-a");
+    expect(users[0].tokenVersion).toBe(1);
+  });
+
+  it("old refresh token (no tv claim) works at version 0 and rotates into a tv-stamped pair", async () => {
+    const rotated = await refreshTokens(refreshTokenFor());
+    expect(tvOf(rotated.token)).toBe(0);
+  });
+
+  it("old refresh token is 401 after a revocation, even if its allowlist key survived", async () => {
+    const token = refreshTokenFor();
+    users[0].tokenVersion = 1;
+    await expect(refreshTokens(token)).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it("a refresh token minted after the bump works and carries the new version", async () => {
+    users[0].tokenVersion = 1;
+    const jti = "fresh";
+    keys.set(`refresh:user-a:${jti}`, "1");
+    const token = jwt.sign({ ...claims(), tv: 1, typ: "refresh", jti }, envMock.JWT_SECRET, { algorithm: "HS256", expiresIn: "7d" });
+    const rotated = await refreshTokens(token);
+    expect(tvOf(rotated.token)).toBe(1);
+  });
+
+  it("password reset bumps the version", async () => {
+    await resetPassword(resetToken, "NewPassword1");
+    expect(users[0].tokenVersion).toBe(1);
   });
 });

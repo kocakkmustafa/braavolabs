@@ -29,15 +29,22 @@ function getGoogleClient(): OAuth2Client {
   );
 }
 
+// `tokenVersion` is carried as the compact `tv` claim (bulk-revocation counter,
+// see revokeAllSessions); a missing claim on old tokens counts as 0.
+function claimsOf(payload: AuthPayload): Record<string, unknown> {
+  const { tokenVersion, ...rest } = payload;
+  return { ...rest, tv: tokenVersion ?? 0 };
+}
+
 function signToken(payload: AuthPayload): string {
-  return jwt.sign(payload as object, env.JWT_SECRET, {
+  return jwt.sign(claimsOf(payload), env.JWT_SECRET, {
     expiresIn: env.JWT_EXPIRES_IN as any,
     algorithm: "HS256",
   });
 }
 
 function signRefreshToken(payload: AuthPayload & { jti: string }): string {
-  return jwt.sign({ ...payload as object, typ: "refresh" }, env.JWT_SECRET, {
+  return jwt.sign({ ...claimsOf(payload), typ: "refresh" }, env.JWT_SECRET, {
     expiresIn: env.JWT_REFRESH_EXPIRES_IN as any,
     algorithm: "HS256",
   });
@@ -103,6 +110,7 @@ export async function issueTokenPair(
 }
 
 type RefreshTokenPayload = AuthPayload & {
+  tv?: number;
   typ?: string;
   jti?: string;
 };
@@ -159,10 +167,18 @@ export async function refreshTokens(
     throw new AppError(401, "User no longer exists");
   }
 
+  // Bulk revocation: a refresh token minted before the last revokeAllSessions
+  // carries an older `tv` (missing claim = 0, so pre-change tokens stay valid
+  // until the first revocation).
+  if ((decoded.tv ?? 0) !== (user.tokenVersion ?? 0)) {
+    throw new AppError(401, "Refresh token has been revoked");
+  }
+
   const payload: AuthPayload = {
     userId: user.id,
     tenantId: user.tenantId,
     role: user.role,
+    tokenVersion: user.tokenVersion ?? 0,
   };
 
   const tokens = await issueTokenPair(payload, {
@@ -264,6 +280,24 @@ export function userIdFromRefreshToken(refreshToken: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Invalidate every outstanding session of a user: bumps the per-user token
+ * version (kills ACCESS and refresh tokens at verification time, independent of
+ * Redis) and clears the Redis refresh allowlist (best effort). The DB bump is
+ * NOT swallowed: if it fails the caller must fail rather than report success.
+ */
+export async function revokeAllSessions(userId: string): Promise<number> {
+  // The column is nullable (NULL = 0) and NULL + 1 stays NULL, so materialise 0 first.
+  await prisma.user.updateMany({ where: { id: userId, tokenVersion: null }, data: { tokenVersion: 0 } });
+  const bumped = await prisma.user.update({
+    where: { id: userId },
+    data: { tokenVersion: { increment: 1 } },
+    select: { tokenVersion: true },
+  });
+  await revokeAllRefreshTokens(userId);
+  return bumped.tokenVersion ?? 0;
 }
 
 export async function revokeAllRefreshTokens(userId: string): Promise<void> {
@@ -442,6 +476,7 @@ export async function register(data: {
     userId: result.user.id,
     tenantId: result.tenant.id,
     role: result.user.role,
+    tokenVersion: (result.user as { tokenVersion?: number }).tokenVersion ?? 0,
   });
 
   // Welcome email — fire-and-forget. Already swallows errors internally,
@@ -576,6 +611,7 @@ export async function login(
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion ?? 0,
   });
 
   try {
@@ -633,12 +669,14 @@ async function purgePushStateOfUnverifiedAccount(user: { id: string; emailVerifi
 }
 
 /** Cut off sessions that predate an ownership-proving link (refresh revocation is best effort, like password reset). */
-async function revokeSessionsAfterUnverifiedLink(user: { id: string; emailVerifiedAt?: Date | null }) {
-  if (user.emailVerifiedAt) return;
-  await revokeAllRefreshTokens(user.id);
+async function revokeSessionsAfterUnverifiedLink(user: { id: string; emailVerifiedAt?: Date | null }): Promise<number | null> {
+  if (user.emailVerifiedAt) return null;
+  // Returns the new version: the sign-in that follows must mint tokens at it.
+  const version = await revokeAllSessions(user.id);
   // Again after the link: a password sign-in that raced the first purge could
   // have created a fresh session; the password no longer works from here on.
   await purgePushStateOfUnverifiedAccount(user);
+  return version;
 }
 
 /** Resolve a verified Google token by its stable subject before any email link. */
@@ -691,9 +729,10 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
       if (linked.count !== 1) {
         throw new AppError(401, "Sign in to your existing account before linking Google");
       }
-      await revokeSessionsAfterUnverifiedLink(user);
+      const revokedVersion = await revokeSessionsAfterUnverifiedLink(user);
       user = {
         ...user,
+        ...(revokedVersion !== null ? { tokenVersion: revokedVersion } : {}),
         googleId,
         avatarUrl: payload.picture ?? user.avatarUrl,
         emailVerifiedAt,
@@ -804,6 +843,7 @@ export async function googleCallback(
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion ?? 0,
   });
 
   return {
@@ -897,12 +937,10 @@ export async function resetPassword(token: string, newPassword: string): Promise
   // defeats the whole point of resetting. fail-soft: if Redis is down,
   // the password change still succeeds (the user can self-recover) and
   // the operator alarm on Redis covers the residual exposure window.
-  try {
-    await revokeAllRefreshTokens(user.id);
-  } catch {
-    // Redis unreachable — refresh tokens cannot be revoked. The new
-    // password still applies on next access-token renewal.
-  }
+  // The token-version bump (DB) also kills ACCESS tokens and does not depend on
+  // Redis; only its Redis part is best effort. A DB failure here surfaces as an
+  // error rather than a silent "reset succeeded".
+  await revokeAllSessions(user.id);
 
   // Audit the reset so support can confirm the user (not an attacker)
   // initiated it during dispute investigations.
@@ -1014,9 +1052,10 @@ async function resolveVerifiedProviderIdentity(
       if (linked.count !== 1) {
         throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
       }
-      await revokeSessionsAfterUnverifiedLink(user);
+      const revokedVersion = await revokeSessionsAfterUnverifiedLink(user);
       user = {
         ...user,
+        ...(revokedVersion !== null ? { tokenVersion: revokedVersion } : {}),
         [idField]: providerUserId,
         avatarUrl: avatarUrl ?? user.avatarUrl,
         emailVerifiedAt,
@@ -1168,6 +1207,7 @@ export async function githubCallback(
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion ?? 0,
   });
 
   return {
@@ -1281,6 +1321,7 @@ async function upsertAndIssueTokens(args: {
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion ?? 0,
   });
 
   return {

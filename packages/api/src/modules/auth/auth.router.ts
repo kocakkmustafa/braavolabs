@@ -8,7 +8,7 @@ import type { Request, Response } from "express";
 import crypto from "crypto";
 import { z } from "zod";
 import jwt from "jsonwebtoken";
-import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllRefreshTokens, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
+import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllSessions, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth } from "../../lib/authCookies";
@@ -354,7 +354,9 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
       headers: pushAccessProof ? { authorization: pushAccessProof } : {},
       body: pushRefreshProof ? { refreshToken: pushRefreshProof } : {},
     });
-    if (userId) await revokeAllRefreshTokens(userId);
+    // Logout is sign-out-everywhere: bumps the token version too, so access
+    // tokens on other devices die immediately (not at TTL), Redis or not.
+    if (userId) await revokeAllSessions(userId);
     clearAuthCookies(res);
     res.json({ message: "Logged out successfully." });
   } catch (err) { next(err); }
