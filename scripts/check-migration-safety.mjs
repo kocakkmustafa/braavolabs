@@ -140,8 +140,11 @@ function positiveLimit(raw, strings) {
   let v = raw.trim();
   const q = /^'(\d+)'$/.exec(v);
   if (q) v = strings[Number(q[1])].trim();
-  const m = /^(\d+(?:\.\d+)?)\s*(?:us|ms|s|min|h|d)?$/i.exec(v);
-  return m !== null && Number(m[1]) > 0;
+  const m = /^(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?$/i.exec(v);
+  if (m === null) return false;
+  // Bare numbers are milliseconds; anything under 1 ms may round to 0 (unbounded).
+  const perMs = { us: 0.001, ms: 1, s: 1000, min: 60000, h: 3600000, d: 86400000 };
+  return Number(m[1]) * perMs[(m[2] ?? "ms").toLowerCase()] >= 1;
 }
 
 /** Narrowing and data-destroying findings of one statement. `table` is the ALTER TABLE target (top level only). */
@@ -192,6 +195,33 @@ export function checkSql(sql) {
     for (const want of ["lock_timeout", "statement_timeout"]) {
       if (unbounded.has(want)) problems.push({ rule: "timeouts", message: `SET ${want} must be a positive limit (0 and DEFAULT are unbounded)` });
       else if (!seen.has(want)) problems.push({ rule: "timeouts", message: `SET ${want} must come before any other statement` });
+    }
+  }
+
+  // Anywhere in the file (also inside dollar-quoted bodies): no unbounded timeout, no RESET.
+  // Each statement is evaluated with the string table of the tokenize() pass that produced it.
+  const laterSql = statements.map((s) => ({ s, strings }));
+  const nested = [...bodies];
+  while (nested.length > 0) {
+    const inner = tokenize(nested.pop());
+    nested.push(...inner.bodies);
+    for (const s of statementsOf(inner.code)) laterSql.push({ s, strings: inner.strings });
+  }
+  const reported = new Set();
+  for (const { s, strings: tbl } of laterSql) {
+    const body = s
+      .replace(/^(?:BEGIN|DECLARE)\b\s*/i, "")
+      .replace(/"(lock_timeout|statement_timeout)"/gi, "$1");
+    const m = SET_TIMEOUT.exec(body);
+    let bad = null;
+    if (/\bset_config\b/i.test(body) || /\bpg_settings\b/i.test(body)) {
+      bad = "set_config() and pg_settings are not allowed in a migration (they can unbound timeouts); use SET/SET LOCAL";
+    } else if (m) bad = positiveLimit(m[2], tbl) ? null : `SET ${m[1].toLowerCase()} must be a positive limit anywhere in the file (0, DEFAULT and under 1 ms are unbounded)`;
+    else if (SET_TIMEOUT_NAME.test(body)) bad = "SET lock_timeout/statement_timeout must use an explicit positive limit";
+    else if (/^RESET\s+(?:lock_timeout|statement_timeout|ALL)\b/i.test(body)) bad = `RESET of timeouts is not allowed: ${snippet(body)}`;
+    if (bad !== null && !reported.has(bad)) {
+      reported.add(bad);
+      if (!problems.some((p) => p.rule === "timeouts" && p.message === bad)) problems.push({ rule: "timeouts", message: bad });
     }
   }
 

@@ -241,3 +241,78 @@ test("the real migrations pass (all existing ones are frozen in the baseline)", 
 test("the real baseline is exactly the frozen size or smaller", () => {
   assert.ok(checkMigrationSafety(ROOT).baseline <= BASELINE_MAX);
 });
+
+const LATER = [
+  "SET lock_timeout = 0",
+  "SET statement_timeout = 0",
+  "SET lock_timeout = DEFAULT",
+  "SET statement_timeout TO DEFAULT",
+  "SET lock_timeout = '0'",
+  "SET statement_timeout = '0ms'",
+  "SET LOCAL lock_timeout = 0",
+  "SET LOCAL statement_timeout = '0'",
+  "RESET lock_timeout",
+  "RESET statement_timeout",
+  "RESET ALL",
+];
+for (const stmt of LATER) {
+  test(`later unbounded timeout or reset is red: ${stmt}`, () => {
+    assert.ok(rules(`${TIMEOUTS}ALTER TABLE t ADD COLUMN c TEXT;\n${stmt};\nALTER TABLE t ADD COLUMN d TEXT;`).includes("timeouts"));
+  });
+}
+test("later unbounded timeout inside a DO body is red", () => {
+  assert.ok(rules(`${TIMEOUTS}ALTER TABLE t ADD COLUMN c TEXT;\nDO $$ BEGIN SET lock_timeout = 0; END $$;`).includes("timeouts"));
+});
+test("a later positive timeout and a commented or quoted RESET are green", () => {
+  assert.deepEqual(checkSql(`${TIMEOUTS}ALTER TABLE t ADD COLUMN c TEXT;\nSET LOCAL lock_timeout = '2s';\n-- RESET ALL;\nSELECT 'RESET ALL';`), []);
+});
+
+const T = (sql) => rules(`${TIMEOUTS}${sql}`);
+test("unbounded quoted timeout in a function body is red", () => {
+  assert.ok(T("CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN SET lock_timeout = '0'; END $$;\nSELECT f();").includes("timeouts"));
+});
+test("unbounded quoted timeout in a DO body is red", () => {
+  assert.ok(T("DO $$ BEGIN SET statement_timeout = '0'; END $$;").includes("timeouts"));
+});
+test("a quoted positive timeout in a body with an unquoted header does not crash", () => {
+  const sql = "SET lock_timeout = 5000;\nSET statement_timeout = 5000;\nCREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN SET lock_timeout = '5s'; END $$;";
+  assert.doesNotThrow(() => checkSql(sql));
+  assert.deepEqual(rules(sql), []);
+});
+for (const stmt of [
+  "SELECT set_config('lock_timeout', '0', true)",
+  "SELECT pg_catalog.set_config('statement_timeout', '0', true)",
+  "SELECT set_config('lock_timeout', '5s', true)",
+  'SET "statement_timeout" = 0',
+  'RESET "lock_timeout"',
+  "SET lock_timeout = '0.4ms'",
+  "SET statement_timeout = '100us'",
+  "SET lock_timeout TO DEFAULT",
+]) {
+  test(`later bypass is red: ${stmt}`, () => {
+    assert.ok(T(`ALTER TABLE t ADD COLUMN c TEXT;\n${stmt};`).includes("timeouts"));
+  });
+}
+test("a name-only SET of a timeout is red", () => {
+  assert.ok(T("ALTER TABLE t ADD COLUMN c TEXT;\nSET lock_timeout FROM CURRENT;").includes("timeouts"));
+});
+test("a sub-millisecond head timeout is red", () => {
+  assert.ok(rules("SET lock_timeout = '100us';\nSET statement_timeout = '60s';\nALTER TABLE t ADD COLUMN c TEXT;").includes("timeouts"));
+});
+for (const stmt of [
+  "SELECT set_config('application_name', 'x', true), set_config('lock_timeout', '0', true)",
+  'SELECT "set_config"(\'lock_timeout\', \'0\', true)',
+  'SELECT pg_catalog."set_config"(\'statement_timeout\', \'0\', true)',
+  "SELECT set_config(current_setting('x'), '0', true)",
+  "SELECT set_config('search_path', 'public', true)",
+  "UPDATE pg_settings SET setting = '0' WHERE name = 'statement_timeout'",
+  "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$ SELECT set_config('lock_timeout', '0', true) $$",
+]) {
+  test(`set_config or pg_settings is red: ${stmt}`, () => {
+    const out = T(`ALTER TABLE t ADD COLUMN c TEXT;\n${stmt};`);
+    assert.ok(out.includes("timeouts"));
+  });
+}
+test("set_config or pg_settings inside a string or comment is green", () => {
+  assert.deepEqual(T("ALTER TABLE t ADD COLUMN c TEXT;\n-- set_config(x)\nSELECT 'pg_settings set_config';"), []);
+});
