@@ -377,6 +377,51 @@ async function appendCurrentGoogleEvent(
   });
 }
 
+const APPLE_VERIFY_EVENT_PREFIX = "verify:";
+
+/**
+ * Apple /verify has no provider-issued event id; its deterministic identity
+ * (status, expiry, tier, autoRenew) recurs when a state comes back after an
+ * intervening one (auto-renew on, off, on again). A plain insert would be
+ * silently skipped as a duplicate and the stream would stay on the middle
+ * state. Under the tenant lock: if the identity is already in the ledger and
+ * the stream's latest event is not that identity (or a re-entry of it), bind
+ * the new write to the latest event so it lands as a real new event. Repeat
+ * verification of the same state keeps the same identity (no double write).
+ */
+async function appendAppleVerifyEvent(input: AppendEntitlementEventInput): Promise<void> {
+  await tenantTx(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${input.tenantId} FOR UPDATE`;
+    const latest = await tx.entitlementEvent.findFirst({
+      where: { tenantId: input.tenantId, source: "apple", streamId: input.streamId },
+      orderBy: [{ sourceTimestamp: "desc" }, { id: "desc" }],
+      select: { id: true, sourceTimestamp: true, sourceEventId: true },
+    });
+    let sourceEventId = input.sourceEventId;
+    let sourceTimestamp = input.sourceTimestamp;
+    const latestIsThisState = latest !== null && latest !== undefined
+      && (latest.sourceEventId === input.sourceEventId
+        || latest.sourceEventId.startsWith(`${input.sourceEventId}:after:`));
+    if (latest && !latestIsThisState) {
+      const existing = await tx.entitlementEvent.findFirst({
+        where: { source: "apple", sourceEventId: input.sourceEventId },
+        select: { id: true, streamId: true },
+      });
+      if (existing?.streamId && existing.streamId !== input.streamId) {
+        throw new Error("Apple entitlement event identity crossed streams");
+      }
+      if (existing) {
+        sourceEventId = `${input.sourceEventId}:after:${latest.id}`;
+        sourceTimestamp = new Date(Math.max(input.sourceTimestamp.getTime(), latest.sourceTimestamp.getTime() + 1));
+      }
+    }
+    await tx.entitlementEvent.createMany({
+      data: [{ ...input, sourceEventId, sourceTimestamp }],
+      skipDuplicates: true,
+    });
+  });
+}
+
 /** Append an event and reproject the tenant from its complete history. */
 export function recordEntitlementEvent(input: AppendEntitlementEventInput): Promise<Plan>;
 export function recordEntitlementEvent(
@@ -388,7 +433,11 @@ export async function recordEntitlementEvent(
   googleFence?: GoogleEntitlementFence,
 ): Promise<Plan | null> {
   if (!googleFence) {
-    await appendEntitlementEvent(input);
+    if (input.source === "apple" && input.sourceEventId.startsWith(APPLE_VERIFY_EVENT_PREFIX)) {
+      await appendAppleVerifyEvent(input);
+    } else {
+      await appendEntitlementEvent(input);
+    }
     return reprojectEntitlement(input.tenantId);
   }
   if (input.source !== "google") {

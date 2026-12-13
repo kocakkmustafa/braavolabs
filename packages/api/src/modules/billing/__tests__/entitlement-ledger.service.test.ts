@@ -540,6 +540,91 @@ describe("recordEntitlementEvent", () => {
     expect(events).toHaveLength(3);
   });
 
+  describe("BRA-330: Apple /verify identity recurrence", () => {
+    const expiresAt = new Date(Date.now() + 30 * 86_400_000);
+    const verifiedFor = (autoRenew: boolean) => ({
+      originalTransactionId: "apple-otx-330",
+      status: "active" as const,
+      startedAt: new Date("2026-01-01T00:00:00Z"),
+      expiresAt,
+      autoRenew,
+    });
+    function fakeLedger() {
+      const events: Array<ReturnType<typeof row>> = [];
+      mockQueryRaw.mockResolvedValue([]);
+      mockFindFirst.mockImplementation(async ({ where }: any) => {
+        if (where.sourceEventId) {
+          const found = events.find((e) => e.source === where.source && e.sourceEventId === where.sourceEventId);
+          return found ? { id: found.id, streamId: found.streamId } : null;
+        }
+        const inStream = events.filter((e) => e.source === where.source && e.streamId === where.streamId);
+        const latest = [...inStream].sort((a: any, b: any) =>
+          (b.sourceTimestamp as Date).getTime() - (a.sourceTimestamp as Date).getTime() || (b.id as string).localeCompare(a.id as string))[0];
+        return latest
+          ? { id: latest.id, sourceTimestamp: latest.sourceTimestamp, sourceEventId: latest.sourceEventId }
+          : null;
+      });
+      mockCreateMany.mockImplementation(async ({ data }: any) => {
+        const candidate = data[0];
+        if (events.some((e) => e.source === candidate.source && e.sourceEventId === candidate.sourceEventId)) return { count: 0 };
+        events.push(row({ ...candidate, id: `event-${events.length + 1}` }));
+        return { count: 1 };
+      });
+      mockFindMany.mockImplementation(async () => events);
+      return events;
+    }
+    const verifyOnce = (autoRenew: boolean, at: string) => {
+      const mapped = mapIapVerify("apple", verifiedFor(autoRenew), "TEAM");
+      return recordEntitlementEvent({ tenantId: TENANT, ...mapped, sourceTimestamp: new Date(at) });
+    };
+
+    it("auto-renew on -> off -> on writes three distinct events and ends with autoRenew=true; off again is a fourth", async () => {
+      const events = fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      await verifyOnce(true, "2026-03-03T00:00:00Z");
+      expect(events).toHaveLength(3);
+      expect(new Set(events.map((e) => e.sourceEventId)).size).toBe(3);
+      expect(events[2]!.sourceEventId).toBe(`${events[0]!.sourceEventId}:after:${events[1]!.id}`);
+      expect(events[2]!.autoRenew).toBe(true);
+      await verifyOnce(false, "2026-03-04T00:00:00Z");
+      expect(events).toHaveLength(4);
+      expect(events[3]!.autoRenew).toBe(false);
+    });
+
+    it("off -> on -> off ends with the current state autoRenew=false", async () => {
+      const events = fakeLedger();
+      await verifyOnce(false, "2026-03-01T00:00:00Z");
+      await verifyOnce(true, "2026-03-02T00:00:00Z");
+      await verifyOnce(false, "2026-03-03T00:00:00Z");
+      expect(events).toHaveLength(3);
+      const projection = await getEntitlementProjection(TENANT);
+      expect(projection.autoRenew).toBe(false);
+    });
+
+    it("re-verifying the same state back to back keeps one record, including after a recurrence", async () => {
+      const events = fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(true, "2026-03-01T00:00:05Z");
+      expect(events).toHaveLength(1);
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      await verifyOnce(true, "2026-03-03T00:00:00Z");
+      await verifyOnce(true, "2026-03-03T00:00:05Z");
+      expect(events).toHaveLength(3);
+    });
+
+    it("non-Apple sources keep the plain append even with a verify: prefixed id", async () => {
+      mockCreate.mockResolvedValue(row());
+      mockFindMany.mockResolvedValue([row()]);
+      await recordEntitlementEvent({
+        tenantId: TENANT, source: "stripe", streamId: "sub-1", sourceEventId: "verify:not-apple",
+        sourceTimestamp: new Date(), type: "purchase", planTier: "TEAM", expiresAt, autoRenew: true,
+      });
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+      expect(mockCreateMany).not.toHaveBeenCalled();
+    });
+  });
+
   it("rejects an older provider read before a stale Google grant or review decision is written", async () => {
     const rootIdentity = `google:${"d".repeat(64)}`;
     const earlierRead = new Date("2026-08-25T20:00:00Z");
