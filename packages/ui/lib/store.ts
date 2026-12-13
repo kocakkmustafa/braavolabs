@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { ONBOARDING_HANDOFF_KEY } from "./onboarding-handoff";
+import { COOKIE_SESSION_MARKER, isCookieMode } from "./cookie-session";
 
 /**
  * Cookie-mode (D-007 / E9 web half). When the API runs with AUTH_COOKIE_MODE on,
@@ -11,7 +12,7 @@ import { ONBOARDING_HANDOFF_KEY } from "./onboarding-handoff";
  * The flag-ON path is verified in the coordinated live-login step (a real
  * browser + an API with the cookie flag on) — it can't be exercised headless.
  */
-const COOKIE_MODE = process.env.NEXT_PUBLIC_AUTH_COOKIE_MODE === "true";
+export { COOKIE_SESSION_MARKER };
 
 interface AppState {
   token: string | null;
@@ -38,6 +39,19 @@ function clearOnboardingSessionDraft() {
   } catch { /* independent storage can remain accessible */ }
 }
 
+function purgeLegacyTokens() {
+  try {
+    const raw = localStorage.getItem("aicos-auth");
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved?.state && ("token" in saved.state || "refreshToken" in saved.state)) {
+      delete saved.state.token;
+      delete saved.state.refreshToken;
+      localStorage.setItem("aicos-auth", JSON.stringify(saved));
+    }
+  } catch { /* storage unavailable or malformed: nothing readable to purge */ }
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
@@ -49,8 +63,11 @@ export const useAppStore = create<AppState>()(
       _hydrated: false,
       setAuth: (token, tenantId, refreshToken) => {
         clearOnboardingSessionDraft();
+        const cookieMode = isCookieMode();
         set((state) => ({
-        token, tenantId, refreshToken: refreshToken ?? null,
+        token: cookieMode ? COOKIE_SESSION_MARKER : token,
+        tenantId,
+        refreshToken: cookieMode ? null : refreshToken ?? null,
         sessionRevision: state.sessionRevision + 1,
       }));
       },
@@ -72,7 +89,7 @@ export const useAppStore = create<AppState>()(
       // never touch localStorage. `_hydrated` + the action fns are transient
       // and excluded either way.
       partialize: (state) =>
-        COOKIE_MODE
+        isCookieMode()
           ? { tenantId: state.tenantId, theme: state.theme }
           : {
               token: state.token,
@@ -80,8 +97,18 @@ export const useAppStore = create<AppState>()(
               tenantId: state.tenantId,
               theme: state.theme,
             },
+      // Cookie mode: tokens must never be read back from storage. Drop any
+      // legacy token/refreshToken a pre-cookie-mode session left in
+      // localStorage so the XSS-readable copy is gone after the first load.
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<AppState>;
+        if (!isCookieMode()) return { ...current, ...p };
+        const { token: _t, refreshToken: _r, ...rest } = p;
+        return { ...current, ...rest };
+      },
       onRehydrateStorage: () => (state) => {
         if (state) state._hydrated = true;
+        if (isCookieMode()) purgeLegacyTokens();
       },
     },
   ),
@@ -114,12 +141,15 @@ export function refreshAuthSession(
   session: AuthSessionSnapshot,
   token: string,
   tenantId: string,
-  refreshToken: string,
+  refreshToken: string | null,
 ): boolean {
   if (!isAuthSessionCurrent(session)) return false;
   if (tenantId !== session.tenantId) clearOnboardingSessionDraft();
+  const cookieMode = isCookieMode();
   useAppStore.setState({
-    token, tenantId, refreshToken,
+    token: cookieMode ? COOKIE_SESSION_MARKER : token,
+    tenantId,
+    refreshToken: cookieMode ? null : refreshToken,
     sessionRevision: session.revision + (tenantId === session.tenantId ? 0 : 1),
   });
   return true;
