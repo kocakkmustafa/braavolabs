@@ -9,8 +9,9 @@
  *
  *  - A fresh run is never touched (candidate query), and the claim re-checks staleness on the database clock.
  *  - Two sweepers at once: the first claim lands, the second sees a fresh owner (count 0) and skips: one recovery.
- *  - Recovery needs JOB_STATE_DUAL_WRITE (`recoverCrashedRun` is a no-op with the flag off): then the claim is given back
- *    and nothing changes.
+ *  - Independent of JOB_STATE_DUAL_WRITE: with the flag off there is no retry counter, so a stale run is simply re-queued
+ *    (the pre-ownership stall behaviour); with it on, `recoverCrashedRun` applies the retry allowance.
+ *  - The sweeper's claim never refreshes heartbeat_at, so an orphan is not made to look alive.
  *  - A run that a live job already carries in the queue is not queued a second time.
  */
 import { prisma } from "../../lib/db";
@@ -85,18 +86,18 @@ export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<
     }
     try {
       // Same atomic claim as the runner: a fresh owner / a concurrent sweeper makes this count 0 (no write).
-      if (!(await claimRunOwnership(run.id, tenantId, sweeperId, staleMs))) {
-        result.skipped++;
-        continue;
-      }
-      if (!dual) {
-        await releaseRunOwnership(run.id, tenantId, sweeperId);
+      // Sweeper mode: needs a stale heartbeat AND a stale row (even when the owner is NULL, so a second sweeper with an old
+      // candidate list cannot take a run the first one just handled) and never refreshes heartbeat_at.
+      if (!(await claimRunOwnership(run.id, tenantId, sweeperId, staleMs, { sweeper: true }))) {
         result.skipped++;
         continue;
       }
       const parsed = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);
       const maxRetries = !parsed.ok ? 0 : (parsed.budget?.maxRetries ?? Number.MAX_SAFE_INTEGER);
-      const rec = await recoverCrashedRun(prisma, run.id, { tenantId, maxRetries, dualWrite: true });
+      // Flag OFF: no retry counter exists; the old stall behaviour (re-queue) is the recovery, independent of the flag.
+      const rec = dual
+        ? await recoverCrashedRun(prisma, run.id, { tenantId, maxRetries, dualWrite: true })
+        : ({ action: "resumed", retryCount: 0 } as const);
 
       if (rec.action === "failed") {
         result.failed++;

@@ -45,29 +45,55 @@ type Exec = (tenantId: string, fn: (tx: { $executeRaw: (s: TemplateStringsArray,
 const exec: Exec = (tenantId, fn) => runWithTenant(tenantId, () => tenantTx(async (tx) => fn(tx as never)));
 
 /** One atomic claim/takeover. True only when THIS call now owns the run. Never writes anything when it returns false. */
-export async function claimRunOwnership(runId: string, tenantId: string, ownerId: string, staleMs: number = ownerStaleMs()): Promise<boolean> {
+// Time zone: `heartbeat_at` / `updated_at` are `timestamp(3)` WITHOUT time zone and Prisma writes them as UTC. A bare `now()`
+// would be cast in the SESSION zone (a 3 h shift on a Europe/Istanbul session), so every raw write and comparison uses
+// `(now() AT TIME ZONE 'UTC')`, the same wall-clock the Prisma writes carry.
+export async function claimRunOwnership(
+  runId: string,
+  tenantId: string,
+  ownerId: string,
+  staleMs: number = ownerStaleMs(),
+  opts: { sweeper?: boolean } = {},
+): Promise<boolean> {
+  const ms = Math.floor(staleMs);
+  if (opts.sweeper) {
+    // Sweeper claim: a stale heartbeat AND a stale row are required whoever owns the run (NULL included), so a second
+    // sweeper holding an old candidate list cannot take a run the first one just handled (it bumps updated_at). It does NOT
+    // write heartbeat_at: the orphan must not look alive.
+    const swept = await exec(tenantId, (tx) => tx.$executeRaw`
+      UPDATE runs SET owner_worker_id = ${ownerId}, updated_at = (now() AT TIME ZONE 'UTC')
+      WHERE id = ${runId}
+        AND status::text = 'RUNNING'
+        AND EXISTS (SELECT 1 FROM pipelines p JOIN companies c ON c.id = p.company_id WHERE p.id = runs.pipeline_id AND c.tenant_id = ${tenantId})
+        AND (heartbeat_at IS NULL OR heartbeat_at < (now() AT TIME ZONE 'UTC') - (${ms} * interval '1 millisecond'))
+        AND updated_at < (now() AT TIME ZONE 'UTC') - (${ms} * interval '1 millisecond')`);
+    return swept === 1;
+  }
   const count = await exec(tenantId, (tx) => tx.$executeRaw`
-    UPDATE runs SET owner_worker_id = ${ownerId}, heartbeat_at = now()
+    UPDATE runs SET owner_worker_id = ${ownerId}, heartbeat_at = (now() AT TIME ZONE 'UTC')
     WHERE id = ${runId}
       AND status::text IN ('PENDING', 'RUNNING')
       AND EXISTS (SELECT 1 FROM pipelines p JOIN companies c ON c.id = p.company_id WHERE p.id = runs.pipeline_id AND c.tenant_id = ${tenantId})
       AND (owner_worker_id IS NULL OR owner_worker_id = ${ownerId} OR heartbeat_at IS NULL
-           OR heartbeat_at < now() - (${Math.floor(staleMs)} * interval '1 millisecond'))`);
+           OR heartbeat_at < (now() AT TIME ZONE 'UTC') - (${ms} * interval '1 millisecond'))`);
   return count === 1;
 }
 
 /** Owner heartbeat write. False = the ownership is gone (taken over, released, or the run left PENDING/RUNNING). */
 export async function beatRunOwnership(runId: string, tenantId: string, ownerId: string): Promise<boolean> {
   const count = await exec(tenantId, (tx) => tx.$executeRaw`
-    UPDATE runs SET heartbeat_at = now()
-    WHERE id = ${runId} AND owner_worker_id = ${ownerId} AND status::text IN ('PENDING', 'RUNNING')`);
+    UPDATE runs SET heartbeat_at = (now() AT TIME ZONE 'UTC')
+    WHERE id = ${runId} AND owner_worker_id = ${ownerId} AND status::text IN ('PENDING', 'RUNNING')
+      AND EXISTS (SELECT 1 FROM pipelines p JOIN companies c ON c.id = p.company_id WHERE p.id = runs.pipeline_id AND c.tenant_id = ${tenantId})`);
   return count === 1;
 }
 
 /** `owner = NULL WHERE owner = me`: a no-op once someone else owns the run. */
 export async function releaseRunOwnership(runId: string, tenantId: string, ownerId: string): Promise<boolean> {
   const count = await exec(tenantId, (tx) => tx.$executeRaw`
-    UPDATE runs SET owner_worker_id = NULL WHERE id = ${runId} AND owner_worker_id = ${ownerId}`);
+    UPDATE runs SET owner_worker_id = NULL
+    WHERE id = ${runId} AND owner_worker_id = ${ownerId}
+      AND EXISTS (SELECT 1 FROM pipelines p JOIN companies c ON c.id = p.company_id WHERE p.id = runs.pipeline_id AND c.tenant_id = ${tenantId})`);
   return count === 1;
 }
 
@@ -99,19 +125,27 @@ export class RunOwnership {
     return true;
   }
 
-  /** One heartbeat tick (public for tests). */
-  async beat(): Promise<void> {
-    if (!this.runId || !this.tenantId || this.beating || this._lost) return;
+  /**
+   * One heartbeat write (also the fresh ownership check at a step boundary). True = still the owner. False = ownership gone
+   * (0 rows: taken over, released, run left PENDING/RUNNING) or never claimed. A transient database error is not a loss.
+   */
+  async beat(): Promise<boolean> {
+    if (!this.runId || !this.tenantId) return false;
+    if (this._lost) return false;
+    if (this.beating) return true; // the timer's write is in flight; its result lands in `lost`
     this.beating = true;
     try {
       if (!(await beatRunOwnership(this.runId, this.tenantId, this.ownerId))) {
         this._lost = true;
         this.stopTimer();
         logger.warn({ runId: this.runId }, "Run ownership lost — the runner stops before its next step");
+        return false;
       }
+      return true;
     } catch (err) {
       // A transient database error is not a lost ownership; the next tick retries (the threshold leaves ~10 ticks of room).
       logger.warn({ runId: this.runId, err }, "Run ownership heartbeat failed — will retry");
+      return true;
     } finally {
       this.beating = false;
     }

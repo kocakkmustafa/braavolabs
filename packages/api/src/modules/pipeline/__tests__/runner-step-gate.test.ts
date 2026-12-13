@@ -26,8 +26,10 @@ vi.mock("../../run/run-ownership", () => ({
     ownerId = "w-test";
     get lost() { return h.own.lost; }
     async claim() { return h.own.claim; }
+    async beat() { return !h.own.lost; }
     async finish() { h.own.finished++; }
   },
+  ownerStaleMs: () => 900_000,
 }));
 
 vi.mock("../../../lib/queue", () => ({

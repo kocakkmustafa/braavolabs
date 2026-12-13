@@ -6,8 +6,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => ({
-  own: { claim: true, lost: false, finished: 0 },
-  processor: null as null | ((job: unknown) => Promise<void>),
+  own: { claim: true, lost: false, finished: 0, beatOk: true, beats: 0 },
+  /** Per-test pipeline shape (default: one SEQUENTIAL step). */
+  pipelineType: "SEQUENTIAL",
+  steps: [{ name: "s1", order: 0, agentId: "a1" }] as Array<Record<string, unknown>>,
+  hierarchical: vi.fn(async () => undefined),
+  processor: null as null | ((job: unknown, token?: string) => Promise<void>),
   row: {} as Record<string, any>,
   /** Simulates a concurrent write landing between the runner's read and its write. */
   raceBeforeFinal: null as null | { status: string; state: string },
@@ -24,14 +28,17 @@ vi.mock("../../run/run-ownership", () => ({
     ownerId = "w-test";
     get lost() { return h.own.lost; }
     async claim() { return h.own.claim; }
+    async beat() { h.own.beats++; return h.own.beatOk && !h.own.lost; }
     async finish() { h.own.finished++; }
   },
+  ownerStaleMs: () => 900_000,
 }));
+vi.mock("../hierarchical-runner", () => ({ processHierarchicalRun: (...a: unknown[]) => (h.hierarchical as any)(...a) }));
 
 vi.mock("../../../lib/queue", () => ({
   runQueue: { add: vi.fn() },
   scheduleQueue: { add: vi.fn() },
-  createWorker: (_q: string, p: (job: unknown) => Promise<void>) => {
+  createWorker: (_q: string, p: (job: unknown, token?: string) => Promise<void>) => {
     h.processor = p;
   },
 }));
@@ -54,8 +61,8 @@ vi.mock("../../../lib/db", () => {
         input: {},
         pipeline: {
           name: "P",
-          pipelineType: "SEQUENTIAL",
-          steps: [{ name: "s1", order: 0, agentId: "a1" }],
+          pipelineType: h.pipelineType,
+          steps: h.steps,
           company: { tenantId: "t1", agents: [] },
         },
       };
@@ -127,7 +134,10 @@ const namesState = () =>
   h.updateManyCalls.some((c) => "state" in c.data || "state" in c.where || "retryCount" in c.where || "retryCount" in c.data);
 
 beforeEach(() => {
-  Object.assign(h.own, { claim: true, lost: false, finished: 0 });
+  Object.assign(h.own, { claim: true, lost: false, finished: 0, beatOk: true, beats: 0 });
+  h.pipelineType = "SEQUENTIAL";
+  h.steps = [{ name: "s1", order: 0, agentId: "a1" }];
+  h.hierarchical.mockClear();
   h.events.length = 0;
   h.activity.length = 0;
   h.updateManyCalls.length = 0;
@@ -216,6 +226,91 @@ describe("YENI-49 run ownership in the runner", () => {
     setRow({ status: "RUNNING" });
     await run().catch(() => undefined);
     expect(h.own.finished).toBe(2);
+  });
+});
+
+describe("YENI-49 r2: redelivery that meets a live owner is deferred, not completed (P1)", () => {
+  const delayedJob = (extra: Record<string, unknown> = {}) => {
+    const j: any = { id: "j1", data: { runId: "run-1", tenantId: "t1" }, attemptsMade: 0, attemptsStarted: 2, ...extra };
+    j.moveToDelayed = vi.fn(async () => undefined);
+    j.updateData = vi.fn(async (d: unknown) => { j.data = d; });
+    return j;
+  };
+
+  it("stalled redelivery + fresh other owner (flag off): NOT completed; moved to delayed past the threshold, counter bumped, nothing written", async () => {
+    setRow({ status: "RUNNING" });
+    h.own.claim = false;
+    const j = delayedJob();
+    await expect(h.processor!(j, "tok")).rejects.toMatchObject({ name: "DelayedError" });
+    expect(j.moveToDelayed).toHaveBeenCalledTimes(1);
+    const [ts, token] = j.moveToDelayed.mock.calls[0];
+    expect(token).toBe("tok");
+    expect(ts).toBeGreaterThan(Date.now() + 800_000);
+    expect(j.updateData).toHaveBeenCalledWith(expect.objectContaining({ ownerDeferrals: 1 }));
+    expect(h.updateManyCalls).toHaveLength(0);
+    expect(h.executeStep).not.toHaveBeenCalled();
+    expect(h.own.finished).toBe(1);
+  });
+
+  it("bounded: after the maximum number of deferrals the job exits normally (the sweeper takes over), no infinite loop", async () => {
+    setRow({ status: "RUNNING" });
+    h.own.claim = false;
+    const j = delayedJob({ data: { runId: "run-1", tenantId: "t1", ownerDeferrals: 3 } });
+    await expect(h.processor!(j, "tok")).resolves.toBeUndefined();
+    expect(j.moveToDelayed).not.toHaveBeenCalled();
+    expect(h.updateManyCalls).toHaveLength(0);
+  });
+
+  it("a plain duplicate (first delivery) that meets a live owner exits normally, no deferral", async () => {
+    setRow({ status: "RUNNING" });
+    h.own.claim = false;
+    const j = delayedJob({ attemptsStarted: 1 });
+    await expect(h.processor!(j, "tok")).resolves.toBeUndefined();
+    expect(j.moveToDelayed).not.toHaveBeenCalled();
+  });
+});
+
+describe("YENI-49 r2: ownership is re-checked against the database at every step-group boundary (P2)", () => {
+  const twoGroups = [
+    { name: "s1", order: 0, agentId: "a1" },
+    { name: "s2", order: 1, agentId: "a1" },
+  ];
+
+  it("owner changed between groups (beat finds 0 rows): the next group does not run, run not finalized", async () => {
+    h.steps = twoGroups;
+    setRow({ status: "RUNNING" });
+    h.executeStep.mockImplementation(async () => {
+      h.own.beatOk = false; // the takeover lands while group 1 runs
+      return okStep;
+    });
+    await run();
+    expect(h.executeStep).toHaveBeenCalledTimes(1);
+    expect(h.row.status).toBe("RUNNING");
+    expect(h.events).not.toContain("RUN_COMPLETED");
+  });
+
+  it("still the owner: beat runs before every group and all groups run", async () => {
+    h.steps = twoGroups;
+    setRow({ status: "RUNNING" });
+    await run();
+    expect(h.executeStep).toHaveBeenCalledTimes(2);
+    expect(h.own.beats).toBeGreaterThanOrEqual(2);
+    expect(h.row.status).toBe("COMPLETED");
+  });
+
+  it("hierarchical path: ownership gone at the hand-off, the hierarchical runner is not started", async () => {
+    h.pipelineType = "HIERARCHICAL";
+    setRow({ status: "RUNNING" });
+    h.own.beatOk = false;
+    await run();
+    expect(h.hierarchical).not.toHaveBeenCalled();
+  });
+
+  it("hierarchical path: still the owner, hand-off happens", async () => {
+    h.pipelineType = "HIERARCHICAL";
+    setRow({ status: "RUNNING" });
+    await run();
+    expect(h.hierarchical).toHaveBeenCalledTimes(1);
   });
 });
 

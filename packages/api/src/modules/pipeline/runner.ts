@@ -1,4 +1,4 @@
-import type { Job } from "bullmq";
+import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
 import { prisma } from "../../lib/db";
@@ -25,7 +25,7 @@ import { recoverCrashedRun } from "../run/crash-recovery";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
-import { RunOwnership } from "../run/run-ownership";
+import { RunOwnership, ownerStaleMs } from "../run/run-ownership";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import {
   withSpan,
@@ -45,7 +45,18 @@ interface RunJobData {
   // in-flight jobs queued before this field was introduced — those
   // skip the assertion and rely on the existing per-row tenant scope.
   tenantId?: string;
+  /** YENI-49 r2: how many times a redelivery that met a live owner was deferred (bounded, see OWNER_DEFERRALS_MAX). */
+  ownerDeferrals?: number;
 }
+
+/**
+ * YENI-49 r2: a BullMQ redelivery (stall) that meets a LIVE owner must not count as "completed": the owner may be a dead
+ * worker whose heartbeat is still fresh (the lock is 10 min, the owner threshold 15), and a completed job leaves nobody to
+ * take the run over once it goes stale. The job is moved to delayed past the threshold instead and looks again. A live owner
+ * keeps beating, so the retry exits the same way; after this many deferrals the job gives up and the orphan sweeper (which
+ * is independent of JOB_STATE_DUAL_WRITE) is the safety net.
+ */
+const OWNER_DEFERRALS_MAX = 3;
 
 /**
  * Hard wall-clock limit for a single pipeline run. Prevents a wedged Claude
@@ -74,18 +85,18 @@ const MAX_STEPS_PER_RUN = 50;
  * 5. Update run status throughout
  */
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
-async function processRunTracked(job: Job<RunJobData>): Promise<void> {
+async function processRunTracked(job: Job<RunJobData>, token?: string): Promise<void> {
   // YENI-49: one ownership per job; every exit (finish, pause, approval wait, cancel, error) gives the run up.
   const own = new RunOwnership();
   try {
-    await processRun(job, own);
+    await processRun(job, own, token);
   } finally {
     forgetBeat(job.data.runId);
     await own.finish();
   }
 }
 
-async function processRun(job: Job<RunJobData>, own: RunOwnership): Promise<void> {
+async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: string): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
   const runStartTime = Date.now();
 
@@ -139,6 +150,16 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership): Promise<void
   // A fresh heartbeat of another owner means a live worker already carries this run (a duplicate job, a BullMQ redelivery
   // while the first delivery is alive): exit without a single write. A stale owner is taken over (crash recovery below).
   if (!(await own.claim(runId, tenantId))) {
+    const redeliveredJob =
+      (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
+    const deferrals = job.data.ownerDeferrals ?? 0;
+    if (redeliveredJob && deferrals < OWNER_DEFERRALS_MAX) {
+      // Side-effect free but retryable: do NOT let BullMQ record this job as completed (see OWNER_DEFERRALS_MAX).
+      logger.info({ runId, jobId: job.id, deferrals: deferrals + 1 }, "Pipeline runner: redelivery met a fresh owner — deferring instead of completing");
+      await job.updateData({ ...job.data, ownerDeferrals: deferrals + 1 });
+      await job.moveToDelayed(Date.now() + ownerStaleMs() + 5_000, token);
+      throw new DelayedError();
+    }
     logger.info({ runId, jobId: job.id }, "Pipeline runner: run is owned by a live worker — exiting without side effects");
     return;
   }
@@ -229,6 +250,11 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership): Promise<void
   // sequential path below is unchanged for SEQUENTIAL pipelines so
   // every existing customer keeps the exact same behaviour.
   if (isHierarchicalPipeline(run.pipeline)) {
+    // YENI-49 r2: same database-backed ownership check as the step-group boundary below, before the hand-off.
+    if (own.lost || !(await own.beat())) {
+      logger.warn({ runId }, "Run ownership lost — not handing off to the hierarchical runner");
+      return;
+    }
     const { processHierarchicalRun } = await import("./hierarchical-runner");
     await processHierarchicalRun({
       runId,
@@ -398,7 +424,8 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership): Promise<void
     }
 
     // YENI-49: the heartbeat found the ownership gone (taken over): stop before the next step, no side effects.
-    if (own.lost) {
+    // YENI-49 r2: and not a stale in-memory flag: the heartbeat write (WHERE owner = me) is the fresh check, 0 rows = lost.
+    if (own.lost || !(await own.beat())) {
       logger.warn({ runId }, "Run ownership lost — standing down before the next step group");
       return;
     }

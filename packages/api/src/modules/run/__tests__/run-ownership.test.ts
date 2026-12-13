@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
-  row: { id: "r1", status: "RUNNING", owner: null as string | null, beat: null as number | null },
+  row: { id: "r1", status: "RUNNING", owner: null as string | null, beat: null as number | null, updated: 0 },
   writes: [] as string[],
   failBeat: false,
 }));
@@ -29,7 +29,17 @@ vi.mock("../../../lib/db", () => ({
           db.writes.push("claim");
           return 1;
         }
-        if (text.includes("SET heartbeat_at = now()")) {
+        if (text.includes("SET owner_worker_id = ?, updated_at")) {
+          // sweeper claim: stale heartbeat AND stale row required, owner irrelevant, heartbeat untouched
+          const [owner, runId, , ms] = v as [string, string, string, number];
+          const stale = r.beat === null || r.beat < Date.now() - ms;
+          if (runId !== r.id || r.status !== "RUNNING" || !stale || !(r.updated < Date.now() - ms)) return 0;
+          r.owner = owner;
+          r.updated = Date.now();
+          db.writes.push("sweepclaim");
+          return 1;
+        }
+        if (text.includes("SET heartbeat_at = (now()")) {
           if (db.failBeat) throw new Error("db down");
           const [runId, owner] = v as [string, string];
           if (runId !== r.id || r.owner !== owner || !live) return 0;
@@ -67,7 +77,7 @@ const STALE = 60_000;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000_000);
-  db.row = { id: "r1", status: "RUNNING", owner: null, beat: null };
+  db.row = { id: "r1", status: "RUNNING", owner: null, beat: null, updated: 0 };
   db.writes.length = 0;
   db.failBeat = false;
 });
@@ -249,5 +259,38 @@ describe("release", () => {
     expect(await beatRunOwnership("r1", "t1", "A")).toBe(false);
     expect(await releaseRunOwnership("r1", "t1", "A")).toBe(false);
     expect(db.row.owner).toBe("B");
+  });
+});
+
+describe("YENI-49 r2: RunOwnership.beat() is the fresh ownership check; sweeper claim", () => {
+  it("beat() writes and returns true while owner; false once taken over (0 rows); false when never claimed", async () => {
+    const o = new RunOwnership("A");
+    expect(await o.beat()).toBe(false);
+    expect(await o.claim("r1", "t1", STALE)).toBe(true);
+    db.writes.length = 0;
+    expect(await o.beat()).toBe(true);
+    expect(db.writes).toEqual(["beat"]);
+    db.row.owner = "B";
+    expect(await o.beat()).toBe(false);
+    expect(o.lost).toBe(true);
+    await o.finish();
+  });
+
+  it("beat() with a transient database error is not a loss", async () => {
+    const o = new RunOwnership("A");
+    await o.claim("r1", "t1", STALE);
+    db.failBeat = true;
+    expect(await o.beat()).toBe(true);
+    expect(o.lost).toBe(false);
+    await o.finish();
+  });
+
+  it("sweeper claim: needs a stale heartbeat and a stale row even with owner NULL; never touches the heartbeat", async () => {
+    db.row = { id: "r1", status: "RUNNING", owner: null, beat: Date.now() - 5 * STALE, updated: Date.now() - 5 * STALE };
+    const beatBefore = db.row.beat;
+    expect(await claimRunOwnership("r1", "t1", "S1", STALE, { sweeper: true })).toBe(true);
+    expect(db.row.beat).toBe(beatBefore);
+    await releaseRunOwnership("r1", "t1", "S1");
+    expect(await claimRunOwnership("r1", "t1", "S2", STALE, { sweeper: true })).toBe(false);
   });
 });

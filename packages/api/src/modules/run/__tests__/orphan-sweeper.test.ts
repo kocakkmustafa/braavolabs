@@ -59,10 +59,18 @@ vi.mock("../transition", () => ({ isJobStateDualWriteEnabled: () => true }));
 vi.mock("../run-ownership", () => ({
   ownerStaleMs: () => 60_000,
   newOwnerId: () => `sweeper-${Math.random().toString(16).slice(2)}`,
-  // Shared fake of the atomic claim: free, mine, or stale heartbeat wins; a fresh other owner gets false (no write).
-  claimRunOwnership: async (runId: string, _t: string, ownerId: string, staleMs: number) => {
+  // Shared fake of the atomic claim. Worker mode: free, mine, or stale heartbeat wins. Sweeper mode (opts.sweeper): needs a stale
+  // heartbeat AND a stale row whoever (or nobody) owns it, takes the row (updated_at = now), NEVER touches heartbeat_at.
+  claimRunOwnership: async (runId: string, _t: string, ownerId: string, staleMs: number, opts?: { sweeper?: boolean }) => {
     const r: any = h.rows.find((x: R) => x.id === runId);
     const stale = r.heartbeatAt === null || r.heartbeatAt.getTime() < Date.now() - staleMs;
+    if (opts?.sweeper) {
+      if (!stale || !(r.updatedAt.getTime() < Date.now() - staleMs)) return false;
+      r.owner = ownerId;
+      r.updatedAt = new Date(Date.now());
+      h.claimLog.push(`${ownerId}:${runId}`);
+      return true;
+    }
     if (!(r.owner === null || r.owner === ownerId || stale)) return false;
     r.owner = ownerId;
     r.heartbeatAt = new Date();
@@ -196,12 +204,41 @@ describe("orphan sweeper", () => {
     expect(h.enqueue).not.toHaveBeenCalled();
   });
 
-  it("dual write OFF: the claim is given back and nothing changes (recovery needs the flag)", async () => {
-    h.rows = [mk("r1")];
+  it("dual write OFF: a stale run is still recovered (re-queued, no retry counter); heartbeat NOT refreshed", async () => {
+    const hb = ago(STALE * 3);
+    h.rows = [mk("r1", { heartbeatAt: hb })];
     const res = await sweep({ dualWrite: false });
-    expect(res.skipped).toBe(1);
+    expect(res).toMatchObject({ requeued: 1, skipped: 0, failed: 0 });
     expect(h.recover).not.toHaveBeenCalled();
+    expect(h.enqueue).toHaveBeenCalledTimes(1);
     expect(h.rows[0].owner).toBeNull();
+    expect(h.rows[0].heartbeatAt).toEqual(hb);
+  });
+
+  it("dual write OFF + a live job already queued: nothing queued twice, heartbeat still stale", async () => {
+    const hb = ago(STALE * 3);
+    h.rows = [mk("r1", { heartbeatAt: hb })];
+    h.liveJobs = ["r1"];
+    const res = await sweep({ dualWrite: false });
+    expect(res.requeued).toBe(0);
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(h.rows[0].heartbeatAt).toEqual(hb);
+  });
+
+  it("two sweepers one after the other (second holds the OLD candidate list): the second cannot claim the run again", async () => {
+    h.rows = [mk("r1")];
+    expect((await sweep()).requeued).toBe(1);
+    const db = await import("../../../lib/db");
+    const orig = db.prisma.run.findMany;
+    db.prisma.run.findMany = (async () => [{ id: "r1", costUsd: 0.5, jobBudget: null, pipeline: { company: { tenantId: "t1" } } }]) as never;
+    h.liveJobs = [];
+    try {
+      const res = await sweep();
+      expect(res).toMatchObject({ requeued: 0, skipped: 1 });
+      expect(h.enqueue).toHaveBeenCalledTimes(1);
+    } finally {
+      db.prisma.run.findMany = orig;
+    }
   });
 
   it("only RUNNING runs are candidates; the batch is capped; one run failing does not stop the rest", async () => {
