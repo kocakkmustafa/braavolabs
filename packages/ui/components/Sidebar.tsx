@@ -8,6 +8,11 @@ import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useAppStore } from "../lib/store";
 import { sounds } from "../lib/sounds";
+import { useWaiting } from "./inbox/WaitingCountProvider";
+import { badgeText } from "../lib/ux-inbox/waiting-count";
+import { waitingTotal } from "../lib/ux-inbox/waiting";
+import { formatNumber } from "../i18n/locales";
+import { useLocale } from "next-intl";
 
 // labelKey → nav.* i18n key (localized at render). Labels were hardcoded EN;
 // now resolved per-locale.
@@ -31,12 +36,25 @@ const NAV_ITEMS = [
   { href: "/settings", labelKey: "nav.settings", icon: "settings", authOnly: true },
 ];
 
+type NavItem = { href: string; labelKey: string; icon: string; publicOnly?: boolean; authOnly?: boolean; badge?: boolean };
+
+/**
+ * Görünür girdiler. BRA-240 PR-B2: bayrak `NEXT_PUBLIC_UX_INBOX` AÇIKken (`unifiedInbox`) Inbox ve Approvals tek "Inbox" girdisidir
+ * (rozet taşır); KAPALIyken liste bu biletten önceki hâliyle birebir aynıdır.
+ */
+export function navItemsFor(authed: boolean, unifiedInbox: boolean): NavItem[] {
+  if (!authed) return [...NAV_ITEMS.filter((i) => !i.authOnly), ...PUBLIC_ITEMS];
+  const items: NavItem[] = NAV_ITEMS.filter((i) => !i.publicOnly);
+  if (!unifiedInbox) return items;
+  return items.filter((i) => i.href !== "/approvals").map((i) => (i.href === "/inbox" ? { ...i, badge: true } : i));
+}
+
 const PUBLIC_ITEMS = [
   { href: "/features", labelKey: "nav.features", icon: "auto_awesome" },
   { href: "/pricing", labelKey: "nav.pricing", icon: "sell" },
 ];
 
-export default function Sidebar({ drawer = false }: { drawer?: boolean }) {
+export default function Sidebar({ drawer = false, unifiedInbox = false }: { drawer?: boolean; unifiedInbox?: boolean }) {
   const uiText = useLegacyTranslations("uiCopy");
   const [interactiveExpanded, setExpanded] = useState(false);
   const expanded = drawer || interactiveExpanded;
@@ -44,6 +62,10 @@ export default function Sidebar({ drawer = false }: { drawer?: boolean }) {
   const pathname = usePathname();
   const token = useAppStore((s) => s.token);
   const t = useTranslations();
+  const locale = useLocale();
+  const waiting = useWaiting();
+  const waitingSummary = waiting?.state.status === "ready" ? waiting.state.summary : waiting?.state.status === "error" ? waiting.state.last : null;
+  const inboxBadge = unifiedInbox && waitingSummary ? badgeText(waitingTotal(waitingSummary), locale, formatNumber) : null;
 
   useEffect(() => {
     if (!token) return;
@@ -57,9 +79,7 @@ export default function Sidebar({ drawer = false }: { drawer?: boolean }) {
     return pathname.startsWith(href);
   };
 
-  const visibleItems = token
-    ? NAV_ITEMS.filter((i) => !i.publicOnly)
-    : [...NAV_ITEMS.filter((i) => !i.authOnly), ...PUBLIC_ITEMS];
+  const visibleItems = navItemsFor(Boolean(token), unifiedInbox);
 
   const W = expanded ? 220 : 56;
 
@@ -114,7 +134,7 @@ export default function Sidebar({ drawer = false }: { drawer?: boolean }) {
             <Link
               key={item.href}
               href={item.href}
-              aria-label={t(item.labelKey)}
+              aria-label={item.badge && waitingSummary ? `${t(item.labelKey)}, ${t("app.inbox.waitingTitle")}: ${formatNumber(waitingTotal(waitingSummary), locale)}` : t(item.labelKey)}
               aria-current={active ? "page" : undefined}
               title={!expanded ? t(item.labelKey) : undefined}
               onClick={() => sounds.click()}
@@ -144,6 +164,7 @@ export default function Sidebar({ drawer = false }: { drawer?: boolean }) {
               }}
             >
               <span className="material-symbols-outlined" style={{ fontSize: 20, flexShrink: 0 }}>{item.icon}</span>
+              {item.badge && inboxBadge && <span aria-hidden="true" data-testid="inbox-badge" className="bv-pill bv-pill-red" style={{ position: "absolute", top: 2, insetInlineEnd: 2, fontSize: 10, minWidth: 16, textAlign: "center" }}>{inboxBadge}</span>}
               {expanded && <span style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", opacity: expanded ? 1 : 0, transition: "opacity 0.2s 0.1s" }}>{t(item.labelKey)}</span>}
             </Link>
           );

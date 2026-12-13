@@ -51,6 +51,29 @@ export function runWithTenant<T>(tenantId: string, fn: () => T): T {
 }
 
 /**
+ * Run `fn` bound to ANOTHER tenant than the request's, by name and with a stated reason.
+ *
+ * Needed where one request must legitimately write rows that belong to a second tenant (BRA-179:
+ * redeeming a referral code rewards the referrer). Under the restricted runtime role those rows are
+ * only writable while the connection is bound to THAT tenant, so the write has to run in its context
+ * instead of the request's; the row-level security policies are not bypassed, they are satisfied.
+ *
+ * Rules (a test pins the call sites, see `__tests__/tenant-context-as.test.ts`):
+ *  - `tenantId` MUST come from a database row (e.g. `referral.referrerTenantId`), never from request input;
+ *  - `reason` names the call site and is required;
+ *  - keep the enclosed work to the minimum that has to run as the other tenant, ideally one `tenantTx`.
+ */
+export function runAsTenantFor<T>(tenantId: string, reason: string, fn: () => T): T {
+  if (!tenantId || tenantId.trim() === "") {
+    throw new TenantContextError("runAsTenantFor requires the tenant id of a database row");
+  }
+  if (!reason || reason.trim() === "") {
+    throw new TenantContextError("runAsTenantFor requires a non-empty reason naming the call site it excuses");
+  }
+  return storage.run({ kind: "tenant", tenantId }, fn);
+}
+
+/**
  * Run `fn` on a path that deliberately has no tenant, saying so out loud.
  *
  * `reason` names the call site (e.g. "worker:pipeline-runs",

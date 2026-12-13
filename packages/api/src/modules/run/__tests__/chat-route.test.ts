@@ -17,14 +17,15 @@ vi.mock("../../../lib/db", () => ({
     run: { findFirst: (...a: unknown[]) => runFindFirst(...a) },
     approval: { create: approvalWrite, update: approvalWrite, updateMany: approvalWrite },
     jobMessage: { findMany: (...a: unknown[]) => msgFindMany(...a), create: (...a: unknown[]) => msgCreate(...a) },
-    $transaction: async (fn: (tx: unknown) => unknown) => fn({
-      run: { findFirst: (...a: unknown[]) => runFindFirst(...a), update: approvalWrite },
-      approval: { create: approvalWrite, update: approvalWrite, updateMany: approvalWrite },
-      jobMessage: { create: (...a: unknown[]) => msgCreate(...a), count: (...a: unknown[]) => msgCount(...a) },
-      steeringMessage: { create: (...a: unknown[]) => steerCreate(...a), findMany: (...a: unknown[]) => steerFindMany(...a) },
-      activityLog: { create: (...a: unknown[]) => logCreate(...a) },
-    }),
   },
+  // BRA-204 F2: postChat runs through tenantTxDb -> tenantTx (prisma.$transaction removed on purpose).
+  tenantTx: async (fn: (tx: unknown) => unknown) => fn({
+    run: { findFirst: (...a: unknown[]) => runFindFirst(...a), update: approvalWrite },
+    approval: { create: approvalWrite, update: approvalWrite, updateMany: approvalWrite },
+    jobMessage: { create: (...a: unknown[]) => msgCreate(...a), count: (...a: unknown[]) => msgCount(...a) },
+    steeringMessage: { create: (...a: unknown[]) => steerCreate(...a), findMany: (...a: unknown[]) => steerFindMany(...a) },
+    activityLog: { create: (...a: unknown[]) => logCreate(...a) },
+  }),
 }));
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: authMw }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _r: unknown, n: () => void) => n() }));

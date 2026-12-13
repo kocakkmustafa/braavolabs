@@ -407,6 +407,10 @@ export const api = {
     apiFetch<unknown>(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision, note }), token })
       .then((result) => parseApprovalDecision(result, decision)),
 
+  /** BRA-240 PR-B2 — tüm şirketler için "beni bekleyenler" sayıları; gövde `lib/ux-inbox/waiting-count.ts` ile savunmacı ayrıştırılır. */
+  waitingCount: (token: string, signal?: AbortSignal) =>
+    apiFetch<unknown>("/inbox/waiting-count", { token, signal }),
+
   // Inbox (BRA-P0-04e) — runs by bucket, approvals grouped by run, run actions, receipt
   inboxRuns: (token: string, bucket: InboxBucket, cursor?: string | null, signal?: AbortSignal) =>
     apiFetch<unknown>(`/runs?bucket=${bucket}&limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token, signal }).then(parseRunsPage),
@@ -571,6 +575,14 @@ export const api = {
         id: string; status: string; currentPeriodEnd: string; cancelAtPeriodEnd: boolean;
       } | null;
     }>("/billing/subscription", { token }),
+  // BRA-274: the entitlement ledger's governing stream (source, expiry, auto-renew); read-only, tenant-scoped by the session.
+  billingEntitlement: (token: string) =>
+    apiFetch<{
+      effectiveTier: string | null;
+      provider: string | null;
+      expiresAt: string | null;
+      autoRenew: boolean | null;
+    }>("/billing/iap/entitlement", { token }),
   // The server validates that only INDIVIDUAL/TEAM are saleable. Historical
   // literals remain type-compatible for one release so protected UI WIP can
   // compile; its runtime PLAN_ORDER still emits only the two canonical ids.

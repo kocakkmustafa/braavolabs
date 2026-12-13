@@ -3,7 +3,7 @@ const db = vi.hoisted(() => ({ tenant: vi.fn(), tenantOrThrow: vi.fn(), events: 
 const sso = vi.hoisted(() => ({ upsert: vi.fn(), build: vi.fn(), consume: vi.fn(), tokens: vi.fn(), exchange: vi.fn(), gate: vi.fn(), refuseLink: vi.fn() }));
 vi.mock("../../../lib/db", () => ({ prisma: {
   tenant: { findUnique: db.tenant, findUniqueOrThrow: db.tenantOrThrow }, entitlementEvent: { findMany: db.events },
-  user: { findFirst: db.user, create: db.createUser, update: db.updateUser }, activityLog: { create: db.activity },
+  user: { findFirst: db.user, create: db.createUser, update: db.updateUser, updateMany: db.updateUser }, activityLog: { create: db.activity },
 }, tenantTx: vi.fn() }));
 vi.mock("../../../lib/logger", () => ({ logger: { warn: vi.fn(), info: vi.fn() } }));
 vi.mock("../../../lib/redis", () => ({ redis: {} }));
@@ -29,9 +29,9 @@ function handler(router: any, method: string, path: string) {
   return router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods[method]).route.stack.at(-1).handle;
 }
 async function invoke(router: any, method: string, path: string) {
-  const res = { statusCode: 200, body: undefined as unknown, status(code: number) { this.statusCode = code; return this; }, json(value: unknown) { this.body = value; return this; }, redirect: vi.fn() };
+  const res = { statusCode: 200, body: undefined as unknown, status(code: number) { this.statusCode = code; return this; }, json(value: unknown) { this.body = value; return this; }, redirect: vi.fn(), cookie: vi.fn(), clearCookie: vi.fn() };
   let error: unknown;
-  await handler(router, method, path)({ auth: { tenantId: "tenant-A", userId: "user-A", role: "OWNER" }, params: { tenantSlug: "local-workspace" }, query: { code: "local-idp-code", state: "local-state" }, body: { issuer: "https://idp.example.invalid", clientId: "local-client", clientSecret: "local-test-secret", redirectUri: "https://api.braavolabs.com/api/v1/auth/sso/local-workspace/callback" } }, res, (err: unknown) => { error = err; });
+  await handler(router, method, path)({ headers: { cookie: "bv_sso_state=local-state" }, auth: { tenantId: "tenant-A", userId: "user-A", role: "OWNER" }, params: { tenantSlug: "local-workspace" }, query: { code: "local-idp-code", state: "local-state" }, body: { issuer: "https://idp.example.invalid", clientId: "local-client", clientSecret: "local-test-secret", redirectUri: "https://api.braavolabs.com/api/v1/auth/sso/local-workspace/callback" } }, res, (err: unknown) => { error = err; });
   return { res, error };
 }
 beforeEach(() => {
@@ -47,6 +47,9 @@ describe("SSO consults current paid authority before effects", () => {
   it("denies config upsert after ledger expiry despite a stale legacy Business plan", async () => {
     db.events.mockResolvedValue([expired]); const { error } = await invoke(ssoConfigRouter, "put", "/oidc");
     expect(error).toMatchObject({ statusCode: 402 }); expect(sso.upsert).not.toHaveBeenCalled(); expect(db.activity).not.toHaveBeenCalled();
+    // BRA-255: no web pricing page (web does not sell); status code unchanged
+    expect((error as Error).message).toBe("Enterprise SSO is not available on current plans.");
+    expect((error as Error).message).not.toMatch(/pricing/i);
     expect(db.events).toHaveBeenCalledWith({ where: { tenantId: "tenant-A" } });
   });
   it("denies public init after expiry before an IdP redirect", async () => {
@@ -102,12 +105,13 @@ describe("SSO callback and the TOTP second factor (BRA-181)", () => {
 
   it("without MFA the email-only link proceeds exactly as before and the gate issues the session", async () => {
     db.user.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...linkedUser, oidcSubject: null });
-    db.updateUser.mockResolvedValue({ ...linkedUser });
+    db.updateUser.mockResolvedValue({ count: 1 });
     sso.gate.mockResolvedValue({ token: "t", refreshToken: "r", user: {}, tenant: {} });
     const { error } = await invoke(ssoAuthRouter, "get", "/:tenantSlug/callback");
     expect(error).toBeUndefined();
     expect(sso.refuseLink).toHaveBeenCalledWith("user-A");
     expect(db.updateUser).toHaveBeenCalledTimes(1);
+    expect(db.updateUser).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ oidcSubject: null }) }));
     expect(sso.exchange).toHaveBeenCalledWith({ token: "t", refreshToken: "r", user: {}, tenant: {} });
   });
 });

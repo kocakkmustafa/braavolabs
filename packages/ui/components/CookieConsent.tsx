@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { getCookieConsent, setCookieConsent, subscribeCookieConsent, type CookieConsent as Consent } from "../lib/cookie-consent";
 
@@ -12,6 +12,23 @@ export default function CookieConsent() {
   const t = useTranslations("static.cookieConsent");
   const [consent, setConsent] = useState<Consent | null | "loading">("loading");
   const [saveFailed, setSaveFailed] = useState(false);
+  const banner = useRef<HTMLDivElement>(null);
+  const visible = consent === null;
+
+  // BRA-272: the banner is fixed to the bottom, so it covered the pricing sentence, the CTA and the hero buttons on a phone's first
+  // screen. While it is shown, publish its height as --cookie-banner-h; globals.css gives the page that much bottom space, so
+  // everything underneath can be scrolled clear of the banner. The consent choice itself is untouched.
+  useEffect(() => {
+    const el = banner.current;
+    if (!visible || !el) return;
+    const root = document.documentElement;
+    const publish = () => root.style.setProperty("--cookie-banner-h", `${Math.ceil(el.getBoundingClientRect().height) + 16}px`);
+    publish();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(publish);
+    observer?.observe(el);
+    window.addEventListener("resize", publish);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", publish); root.style.removeProperty("--cookie-banner-h"); };
+  }, [visible]);
 
   useEffect(() => {
     const update = () => setConsent(getCookieConsent());
@@ -28,6 +45,8 @@ export default function CookieConsent() {
 
   return (
     <div
+      ref={banner}
+      className="bv-cookie-banner"
       role="dialog"
       aria-modal="false"
       aria-labelledby="cookie-consent-title"

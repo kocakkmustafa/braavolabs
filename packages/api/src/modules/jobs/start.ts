@@ -17,6 +17,7 @@ import { tenantTx } from "../../lib/db";
 import { JobBudgetSchema, type JobBudget } from "../run/job-budget";
 import type { PlanCard } from "./plan";
 import { isStepApprovalGateEnabled, stepRequiresApproval } from "../pipeline/step-approval";
+import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 
 /** Karttan gelmeyen boyutlar için güvenli varsayılan tavanlar. */
 export const DEFAULT_MAX_USD = 1;
@@ -89,6 +90,8 @@ export async function createPlannedRun(input: StartRunInput): Promise<StartedRun
     // STEP_APPROVAL_GATE açıkken yürütücü bunu zorlar (step-approval.ts); kapalıyken yalnız bilgi.
     config: { planned: true, tool: s.tool ?? null, risk: s.risk, needsApproval: s.needsApproval },
   }));
+  // BRA-111b: step names come from the plan card (model text); the hierarchical runner's row names are reserved.
+  assertNoReservedStepNames(steps);
   return tenantTx(async (tx) => {
     const pipeline = await tx.pipeline.create({
       data: {

@@ -75,6 +75,13 @@ ARG NEXT_PUBLIC_SENTRY_DSN=
 ENV NEXT_PUBLIC_SENTRY_DSN=$NEXT_PUBLIC_SENTRY_DSN
 ARG NEXT_PUBLIC_SENTRY_RELEASE=
 ENV NEXT_PUBLIC_SENTRY_RELEASE=$NEXT_PUBLIC_SENTRY_RELEASE
+# Client-bundle flags: inlined by Next.js at build time (store.ts, PilotEntryCard.tsx),
+# so they must be build args; a runtime env var cannot change them. Default OFF.
+# NEXT_PUBLIC_AUTH_COOKIE_MODE only matches the API's AUTH_COOKIE_MODE when both are "true".
+ARG NEXT_PUBLIC_AUTH_COOKIE_MODE=false
+ENV NEXT_PUBLIC_AUTH_COOKIE_MODE=$NEXT_PUBLIC_AUTH_COOKIE_MODE
+ARG NEXT_PUBLIC_UX_PILOT=0
+ENV NEXT_PUBLIC_UX_PILOT=$NEXT_PUBLIC_UX_PILOT
 # Build core first so its dist is available for UI's webpack resolution.
 RUN pnpm --filter @ai-company-os/core build
 RUN --mount=type=secret,id=sentry_auth_token \

@@ -1,6 +1,6 @@
 # BRA-P0-02 — Job/Run/Approval/Receipt şeması + durum makinesi + geri uyum ADR
 
-Biçim: ana talimat §4 "iş birimi formatı". Karar: [ADR-0001](DECISIONS.md). Durum: [STATUS.md](STATUS.md).
+Biçim: ana talimat §4 "iş birimi formatı". Karar: [ADR-0001](DECISIONS.md). Durum belgesi (STATUS.md) kaldırıldı; geçmişte duruyor.
 
 ```yaml
 id: BRA-P0-02

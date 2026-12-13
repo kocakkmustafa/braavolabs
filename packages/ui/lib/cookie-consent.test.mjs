@@ -27,6 +27,20 @@ function load(file, globals = {}, boundaries = {}) {
   return exports;
 }
 
+// BRA-272: the fixed banner must never permanently hide page content (pricing sentence, CTA, hero buttons on a phone).
+test("BRA-272: the banner publishes its height and the page keeps that bottom space; phones get a compact banner", () => {
+  const banner = read("components/CookieConsent.tsx");
+  const css = read("app/globals.css");
+  assert.match(banner, /--cookie-banner-h/, "banner publishes --cookie-banner-h");
+  assert.match(banner, /removeProperty\("--cookie-banner-h"\)/, "the space is released when the banner goes away");
+  assert.match(banner, /className="bv-cookie-banner"/);
+  assert.match(css, /body\s*\{\s*padding-bottom:\s*var\(--cookie-banner-h,\s*0px\)/, "page keeps bottom space of the banner height");
+  assert.match(css, /@media \(max-width: 640px\)\s*\{[^@]*\.bv-cookie-banner/, "compact layout on phones");
+  // the choice behaviour is untouched
+  assert.match(banner, /decide\("essential-only"\)/);
+  assert.match(banner, /decide\("accepted"\)/);
+});
+
 function fixture(initial) {
   const values = new Map(initial === undefined ? [] : [["cookie_consent", initial]]);
   const nodes = new Map(), handlers = new Map();

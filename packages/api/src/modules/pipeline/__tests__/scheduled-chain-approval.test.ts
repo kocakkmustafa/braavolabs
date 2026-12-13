@@ -77,7 +77,7 @@ vi.mock("../../../lib/db", () => ({
       update: async () => ({}),
       updateMany: async () => ({ count: 1 }),
     },
-    runStep: { findMany: async () => [], create: async () => ({ id: "rs-1", startedAt: new Date() }), update: async () => ({}) },
+    runStep: { findMany: async () => [], aggregate: async () => ({ _sum: { costUsd: null } }), create: async () => ({ id: "rs-1", startedAt: new Date() }), update: async () => ({}) },
     handoffLedger: { findFirst: async () => null },
     activityLog: { create: async ({ data }: any) => { h.activity.push(data); return {}; } },
     approval: {

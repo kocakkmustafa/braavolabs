@@ -39,6 +39,20 @@ export function makeConnectorToolName(connectorSlug: string, remoteToolName: str
   return `${TOOL_PREFIX}${connectorSlug}_${remoteToolName}`;
 }
 
+/**
+ * BRA-243: the connector tools an agent may use are the ones it lists BY EXACT NAME. The tenant having installed a
+ * connector is not enough, and there is no wildcard form (a prefix or `*` entry matches nothing), so listing one
+ * tool never opens its siblings. Whatever the agent does not list is dropped before it can be offered or called.
+ */
+export function selectAgentConnectorTools<T extends { name: string }>(
+  connectorTools: readonly T[],
+  agentToolNames: unknown,
+): T[] {
+  if (!Array.isArray(agentToolNames)) return [];
+  const listed = new Set(agentToolNames.filter((n): n is string => typeof n === "string"));
+  return connectorTools.filter((t) => listed.has(t.name));
+}
+
 export function parseConnectorToolName(toolName: string): { slug: string; remoteName: string } | null {
   if (!toolName.startsWith(TOOL_PREFIX)) return null;
   const rest = toolName.slice(TOOL_PREFIX.length);
@@ -110,9 +124,9 @@ export async function executeMcpTool(
   }
   // SEC-BRA-03: revoked / audience-mismatch / out-of-scope → refuse before
   // any credential is decrypted or sent.
+  await pinAudienceIfUnset(install);
   const denied = checkConnectorCallAllowed(install, remoteToolName);
   if (denied) return { error: denied };
-  await pinAudienceIfUnset(install);
   // Spend cap check.
   if (install.spendCapUsd && Number(install.spendUsd) >= Number(install.spendCapUsd)) {
     return {

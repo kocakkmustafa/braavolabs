@@ -148,3 +148,61 @@ test('backup mutable storage is outside sealed release inputs', () => {
   assert.doesNotMatch(service, /- \.\/backups:\/backups/);
   assert.match(compose, /\nvolumes:\n(?:[\s\S]*\n)?  postgres_backup_data:\s*$/);
 });
+
+test('BRA-254: the backup container memory ceiling is 384M, within sane bounds, and the other services are untouched', () => {
+  const limit = service.match(/\n    deploy:\n      resources:\n        limits:\n(?:          #[^\n]*\n)*          memory: (\d+)M\n/);
+  assert.ok(limit, 'the backup service has a deploy.resources.limits.memory in M');
+  assert.equal(Number(limit[1]), 384);
+  assert.ok(Number(limit[1]) >= 256 && Number(limit[1]) <= 1024, 'between the old limit and the postgres ceiling');
+  assert.doesNotMatch(service, /reservations:/, 'a ceiling, not a reservation');
+  // the other services keep their ceilings (this change touches only the backup container)
+  const limitsOf = (name, next) => compose.split(`\n  ${name}:\n`)[1].split(`\n  ${next}:\n`)[0].match(/limits:\n\s+memory: (\w+)/)?.[1];
+  assert.equal(limitsOf('postgres', 'redis'), '1G');
+  assert.equal(limitsOf('redis', 'api'), '512M');
+  assert.equal(limitsOf('api', 'ui'), '1G');
+  assert.equal(limitsOf('ui', 'otel-collector'), '512M');
+  assert.equal(limitsOf('otel-collector', 'postgres-backup'), '256M');
+});
+
+// BRA-197: every production service caps its Docker json-file log so a chatty container cannot fill the disk.
+// Text-level parse (no YAML dependency): the shared anchor must be json-file with max-size + max-file, and every
+// service block (including any added later) must reference it or carry its own bounded logging block.
+const serviceBlocks = (text) => {
+  const body = text.slice(text.indexOf('\nservices:\n') + '\nservices:\n'.length);
+  const out = {};
+  let name = null;
+  for (const line of body.split('\n')) {
+    const head = line.match(/^  ([a-z][a-z0-9_-]*):\s*$/);
+    if (head) { name = head[1]; out[name] = ''; continue; }
+    if (/^\S/.test(line)) break; // next top-level key ends the services map
+    if (name) out[name] += line + '\n';
+  }
+  return out;
+};
+const boundedLogging = (text) =>
+  /driver: json-file/.test(text) && /max-size: "?\d+[kmg]"?/i.test(text) && /max-file: "?[1-9]\d*"?/.test(text);
+const missingLogging = (text) =>
+  Object.entries(serviceBlocks(text)).filter(([, block]) => {
+    const ref = /^    logging: \*default-logging\s*$/m.test(block);
+    const own = /^    logging:\s*\n(?:      .*\n)+/m.test(block) && boundedLogging(block);
+    return !(ref || own);
+  }).map(([n]) => n);
+
+test('BRA-197: a shared x-logging anchor defines a bounded json-file driver', () => {
+  const anchor = compose.match(/^x-logging: &default-logging\n((?:  .*\n)+)/m);
+  assert.ok(anchor, 'x-logging: &default-logging block at the top of the file');
+  assert.ok(boundedLogging(anchor[1]), 'json-file with max-size and max-file');
+});
+
+test('BRA-197: every production service has bounded json-file logging', () => {
+  const names = Object.keys(serviceBlocks(compose));
+  for (const expected of ['postgres', 'redis', 'api', 'ui', 'otel-collector', 'postgres-backup']) {
+    assert.ok(names.includes(expected), `${expected} is parsed as a service`);
+  }
+  assert.deepEqual(missingLogging(compose), [], 'services without a bounded log cap');
+});
+
+test('BRA-197: the scan flags a service added later without logging', () => {
+  const extra = compose.replace('\nservices:\n', '\nservices:\n  newcomer:\n    image: example/new:1\n\n');
+  assert.ok(missingLogging(extra).includes('newcomer'));
+});

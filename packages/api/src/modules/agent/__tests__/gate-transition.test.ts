@@ -110,7 +110,7 @@ describe("tool gate → WAITING_APPROVAL via transitionRun", () => {
     const t = tool();
     const res = await executeTool(t.name, {}, ctx(t));
     expect(res.status).toBe("FAILED");
-    expect(approvalDeleteMany).toHaveBeenCalledWith({ where: { id: "appr-1", status: "PENDING" } });
+    expect(approvalDeleteMany).toHaveBeenCalledWith({ where: { id: "appr-1", tenantId: "tenant-a", status: "PENDING" } });
     expect(store.row.status).toBe("CANCELLED");
     expect(activityLogCreate).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();

@@ -30,14 +30,16 @@
  */
 
 import type { AIProvider, HandoffReason, HandoffLedger } from "@prisma/client";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { publishRunEvent } from "../../lib/runEvents";
 import { storeEpisodicMemory } from "@ai-company-os/memory";
+import { embedInBackground } from "../memory/embed-background";
 import { listTenantProviderLinks, isProviderTripped } from "../../services/provider-chain";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import type { TranscriptCheckpoint } from "../agent/claude";
 import { buildContextSummary } from "./handoff-summary";
+import { ownRunStep } from "./own-run-step";
 
 // Re-exported so existing callers/tests keep importing the mechanical summariser
 // from the handoff surface; the implementation now lives in the dependency-light
@@ -79,13 +81,13 @@ async function loadRunContext(runId: string): Promise<RunContext | null> {
 /** The interrupted step's live transcript + its stepIndex — the copy source
  * for a non-RUNNING createHandoff and the fromModel probe. Newest RUNNING/
  * PENDING/FAILED step wins (the one a takeover resumes). */
-async function loadLatestStep(runId: string): Promise<{
+async function loadLatestStep(runId: string, tenantId: string): Promise<{
   id: string;
   stepIndex: number;
   transcript: TranscriptCheckpoint | null;
 } | null> {
   const step = await prisma.runStep.findFirst({
-    where: { runId },
+    where: { runId, ...ownRunStep(tenantId) }, // BRA-225: the run's own tenant (loadRunContext) is part of the read
     orderBy: { stepIndex: "desc" },
     select: { id: true, stepIndex: true, transcript: true },
   });
@@ -133,7 +135,7 @@ export async function captureGitState(companyId: string): Promise<unknown | null
     };
   } catch (err) {
     logger.warn(
-      { companyId, err: (err as Error).message },
+      { companyId, err },
       "captureGitState failed (non-fatal — handoff proceeds with gitState=null)",
     );
     return null;
@@ -183,7 +185,7 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
   });
   if (existing) return existing;
 
-  const step = await loadLatestStep(input.runId);
+  const step = await loadLatestStep(input.runId, ctx.tenantId);
   // Leave the checkpoint null ONLY when a LIVE loop can still freeze it: a
   // RUNNING run whose caller did NOT ask us to freeze now (the manual path).
   // On the auto path (freezeFromTranscript) the loop is dead → always copy.
@@ -237,16 +239,21 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
   // ties the record to the run. Fire-and-forget: a memory miss never blocks a
   // handoff (B6.2).
   try {
-    await storeEpisodicMemory({
+    // BRA-198: tenantId comes from the run's own company (loadRunContext), never
+    // from caller input; the package re-verifies company->tenant on the tenantTx
+    // connection, then the embedding runs after commit.
+    const memoryId = await tenantTx((tx) => storeEpisodicMemory({
+      tenantId: ctx.tenantId,
       companyId: ctx.companyId,
       type: "EPISODIC",
       content: `Run handed off from ${input.fromProvider}/${input.fromModel} (${input.reason}). ${contextSummary}`,
       source: input.runId,
       metadata: { handoffId: ledger.id, reason: input.reason },
-    });
+    }, tx));
+    embedInBackground(ctx.tenantId, memoryId);
   } catch (err) {
     logger.warn(
-      { runId: input.runId, handoffId: ledger.id, err: (err as Error).message },
+      { runId: input.runId, handoffId: ledger.id, err },
       "storeEpisodicMemory failed after handoff create (non-fatal)",
     );
   }
@@ -270,7 +277,7 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
     });
   } catch (err) {
     logger.warn(
-      { runId: input.runId, handoffId: ledger.id, err: (err as Error).message },
+      { runId: input.runId, handoffId: ledger.id, err },
       "handoff_created activity log write failed (non-fatal)",
     );
   }
@@ -339,7 +346,7 @@ export async function claimHandoff(input: ClaimHandoffInput): Promise<HandoffLed
     // Stale recovery: freeze from the step's last turn-end checkpoint.
     const step = ledger.runStepId
       ? await prisma.runStep.findUnique({
-          where: { id: ledger.runStepId },
+          where: { id: ledger.runStepId, ...ownRunStep(ledger.tenantId) }, // BRA-225: the ledger's tenant is part of the read
           select: { transcript: true },
         })
       : null;
@@ -411,7 +418,7 @@ export async function claimHandoff(input: ClaimHandoffInput): Promise<HandoffLed
     });
   } catch (err) {
     logger.warn(
-      { runId: ledger.runId, handoffId: ledger.id, err: (err as Error).message },
+      { runId: ledger.runId, handoffId: ledger.id, err },
       "handoff_claimed activity log write failed (non-fatal)",
     );
   }
@@ -492,7 +499,7 @@ export async function cancelOpenHandoffForRun(
     });
   } catch (err) {
     logger.warn(
-      { runId, handoffId: open.id, err: (err as Error).message },
+      { runId, handoffId: open.id, err },
       "handoff_cancelled activity log write failed (non-fatal)",
     );
   }

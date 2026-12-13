@@ -28,6 +28,7 @@ import type { VerifiedReceipt } from "./apple";
 import crypto from "node:crypto";
 import { getIapProduct } from "./catalog";
 import type { GoogleLineageObservation } from "./google-lineage";
+import { googleStoreEnvironment, type StoreEnvironment } from "../store-environment";
 
 /**
  * FINDINGS C1 — verify the OIDC bearer token Google Pub/Sub attaches to
@@ -97,6 +98,8 @@ interface GoogleSubscriptionV2 {
   subscriptionState?: string;
   linkedPurchaseToken?: string;
   acknowledgementState?: "ACKNOWLEDGEMENT_STATE_PENDING" | "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED";
+  /** BRA-253: "Only present if this subscription purchase is a test purchase" (an empty object). */
+  testPurchase?: unknown;
   pausedStateContext?: { autoResumeTime: string };
   canceledStateContext?: unknown;
   externalAccountIdentifiers?: { obfuscatedExternalAccountId?: string };
@@ -233,6 +236,7 @@ export async function verifyGoogleReceipt(
     expiresAt: Date;
     autoRenew: boolean;
     acknowledgementPending: boolean;
+    storeEnvironment: StoreEnvironment;
   } | null = null;
 
   for (let depth = 0; depth < MAX_GOOGLE_REPLACEMENT_HOPS; depth += 1) {
@@ -310,6 +314,8 @@ export async function verifyGoogleReceipt(
         autoRenew: !!item.autoRenewingPlan?.autoRenewEnabled,
         acknowledgementPending:
           sub.acknowledgementState === "ACKNOWLEDGEMENT_STATE_PENDING",
+        // only the CURRENT receipt (depth 0) decides the environment, not an older token of the chain
+        storeEnvironment: googleStoreEnvironment(sub),
       };
     } else if (!getIapProduct(item.productId)) {
       throw new AppError(400, "Google purchase replacement chain contains an unknown product");
@@ -347,6 +353,7 @@ export async function verifyGoogleReceipt(
     googlePurchaseAliases: aliases,
     googleCanonicalRootIdentity: canonicalRootIdentity,
     googleAcknowledgementPending: currentAuthority.acknowledgementPending,
+    storeEnvironment: currentAuthority.storeEnvironment,
   };
 }
 

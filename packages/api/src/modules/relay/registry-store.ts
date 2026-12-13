@@ -124,7 +124,7 @@ export async function hydrateSession(state: RelayState, store: RelayRegistryStor
     const stored = await store.load(tenantId, sessionId);
     if (stored) adopt(state, stored);
   } catch (err) {
-    warn({ tenantId, sessionId, err: (err as Error).message }, "relay registry load failed; using in-memory registry");
+    warn({ tenantId, sessionId, err }, "relay registry load failed; using in-memory registry");
   }
 }
 
@@ -133,7 +133,7 @@ export async function hydrateTenant(state: RelayState, store: RelayRegistryStore
   try {
     for (const stored of await store.loadTenant(tenantId)) adopt(state, stored);
   } catch (err) {
-    warn({ tenantId, err: (err as Error).message }, "relay registry tenant load failed; using in-memory registry");
+    warn({ tenantId, err }, "relay registry tenant load failed; using in-memory registry");
   }
 }
 
@@ -145,14 +145,14 @@ export async function hydrateTenant(state: RelayState, store: RelayRegistryStore
 export async function persistSession(state: RelayState, store: RelayRegistryStore, record: SessionRecord, warn: Warn): Promise<void> {
   if (state.sessions.get(record.sessionId) !== record) return;
   try { await store.save(record); } catch (err) {
-    warn({ tenantId: record.tenantId, sessionId: record.sessionId, err: (err as Error).message }, "relay registry save failed");
+    warn({ tenantId: record.tenantId, sessionId: record.sessionId, err }, "relay registry save failed");
   }
 }
 
 export async function forgetSessions(store: RelayRegistryStore, tenantId: string, sessionIds: Iterable<string>, warn: Warn): Promise<void> {
   for (const sessionId of sessionIds) {
     try { await store.remove(tenantId, sessionId); } catch (err) {
-      warn({ tenantId, sessionId, err: (err as Error).message }, "relay registry remove failed");
+      warn({ tenantId, sessionId, err }, "relay registry remove failed");
     }
   }
 }

@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { zodIssueSummary } from "../../lib/validation-log";
+import { getToolCallContext } from "../../lib/tool-call-context";
+import {
+  IMAGE_DEFAULT_SIZE, IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, VIDEO_TIMEOUT_MS,
+  callProvider, estimateImageUsd, estimateResearchUsd, estimateSpeechUsd, estimateVideoUsd,
+  normalizeImageInput, normalizeResearchInput, normalizeSpeechInput, normalizeVideoInput, readProviderJson,
+} from "./paid-tools";
 
 export interface ToolMeta {
   requiresApproval: boolean;
@@ -41,6 +48,28 @@ export interface ToolMeta {
    * when DEPLOY_MERGE_TOOLS_ENABLED is on — founder-approval requirement.
    */
   alwaysRequiresApproval?: boolean;
+  /**
+   * BRA-111 (Orchestration decision 2026-12-02): the tool makes a PAID call to an outside provider with the
+   * company's own key (image / video / voice generation, deep web research) but is not money-gated, budgeted or
+   * rate-limited. A hierarchical (manager / worker) loop REFUSES it, as live (v0.2.7) did, until BRA-213 / BRA-214
+   * govern it. Refused in every loop (hierarchical since BRA-111, sequential since BRA-214(a)) until BRA-214(b).
+   * BRA-227 PR-4b: the refusal lifts ONLY in a sequential, governed step with EXACT_ACTION_APPROVAL on, an `estimateCostUsd` and a budget
+   * share (tool-executor.ts, `paidRefusalLifted`); then the approval grant, budget, minute limit and run-time gates of the PR-4a core
+   * govern the call. Hierarchical loops, the ungoverned paths and flag-off runs keep the refusal text for text.
+   */
+  paidExternalCall?: boolean;
+  /**
+   * BRA-227 PR-3: a PAID tool declares a deterministic UPPER BOUND of what one call costs, in USD, from its input. Only with
+   * EXACT_ACTION_APPROVAL on does the executor act on it: the estimate becomes the approval's amount (and so part of the action
+   * hash), is checked against the remaining budget before the grant is spent, and is recorded before the handler runs. A throw
+   * or a result that is not a finite non-negative number refuses the call. No tool sets it yet (PR-4 wires the four paid tools).
+   */
+  estimateCostUsd?: (input: unknown) => number;
+  /**
+   * BRA-227 PR-4b: who pays a paid call, written on its spend row: "tenant" = the company's own provider key, "platform" = the platform's
+   * key (web_research_deep's search key). A paid tool that sets neither keeps the PR-4a label "platform"; any other value refuses.
+   */
+  paidBy?: "tenant" | "platform";
 }
 
 export type AgentAutonomyLevel = "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
@@ -153,7 +182,8 @@ export function registerZodTool<T>(tool: ZodToolDefinition<T>) {
         const issues = parsed.error.issues
           .map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`)
           .join("; ");
-        logger.warn({ tool: tool.name, issues }, "Tool input validation failed");
+        // Field names + codes only; messages can echo the rejected input (M-35).
+        logger.warn({ tool: tool.name, issues: zodIssueSummary(parsed.error.issues) }, "Tool input validation failed");
         return {
           error: `Invalid input for ${tool.name}: ${issues}`,
           status: "FAILED",
@@ -443,8 +473,11 @@ registerTool({
     },
     required: ["companyId", "reportType"],
   },
+  // BRA-225: the handler scopes its own reads by the acting tenant (injected by the executors after companyId validation).
+  meta: { requiresApproval: false, riskLevel: "low", injectTenantId: true },
   handler: async (input) => {
-    const { companyId, reportType } = input as { companyId: string; reportType: string };
+    const { companyId, reportType, tenantId } = input as { companyId: string; reportType: string; tenantId?: unknown };
+    if (typeof tenantId !== "string" || !tenantId) throw new Error("Tenant scope required for generate_report");
 
     const daysMap: Record<string, number> = { daily: 1, weekly: 7, monthly: 30 };
     const days = daysMap[reportType] ?? 7;
@@ -452,10 +485,10 @@ registerTool({
     since.setDate(since.getDate() - days);
 
     const [runCount, draftCount, stepCount] = await Promise.all([
-      prisma.run.count({ where: { pipeline: { companyId }, createdAt: { gte: since } } }),
-      prisma.draft.count({ where: { companyId, createdAt: { gte: since } } }),
+      prisma.run.count({ where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since } } }),
+      prisma.draft.count({ where: { companyId, company: { tenantId }, createdAt: { gte: since } } }),
       prisma.runStep.count({
-        where: { run: { pipeline: { companyId } }, createdAt: { gte: since } },
+        where: { run: { pipeline: { companyId, company: { tenantId } } }, createdAt: { gte: since } },
       }),
     ]);
 
@@ -481,12 +514,16 @@ registerTool({
     },
     required: ["companyId"],
   },
+  // BRA-225: same as generate_report: the reads carry the acting tenant.
+  meta: { requiresApproval: false, riskLevel: "low", injectTenantId: true },
   handler: async (input) => {
-    const { companyId, currentDays, previousDays } = input as {
+    const { companyId, currentDays, previousDays, tenantId } = input as {
       companyId: string;
       currentDays?: number;
       previousDays?: number;
+      tenantId?: unknown;
     };
+    if (typeof tenantId !== "string" || !tenantId) throw new Error("Tenant scope required for compare_performance");
 
     const now = new Date();
     const currentStart = new Date(now);
@@ -496,11 +533,11 @@ registerTool({
 
     const [currentRuns, previousRuns] = await Promise.all([
       prisma.run.count({
-        where: { pipeline: { companyId }, createdAt: { gte: currentStart } },
+        where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart } },
       }),
       prisma.run.count({
         where: {
-          pipeline: { companyId },
+          pipeline: { companyId, company: { tenantId } },
           createdAt: { gte: previousStart, lt: currentStart },
         },
       }),
@@ -1299,11 +1336,13 @@ registerTool({
     },
     required: ["prompt", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "medium" },
+  // PR-4b: estimateCostUsd + moneyTouching + paidBy. paidExternalCall stays (the plan tier, the ungoverned paths and the B3 refusal read it).
+  // description and inputSchema are unchanged (the model sees the same tool as before).
+  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateImageUsd },
   handler: async (input) => {
-    const { prompt, style, size, companyId } = input as {
-      prompt: string; style?: string; size?: string; companyId: string;
-    };
+    const { companyId } = input as { companyId: string };
+    // the SAME normaliser the estimate prices: what is sent is what was priced (an unknown / missing size is sent as the default)
+    const n = normalizeImageInput(input);
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "OPENAI");
     if (!creds) {
@@ -1311,36 +1350,25 @@ registerTool({
         status: "MISSING_INTEGRATION",
         provider: "OPENAI",
         message: "OpenAI integration not configured. Please add your OpenAI API key in Settings > Integrations.",
-        draft: { prompt, style, size, note: "Image will be generated once OpenAI is connected" },
+        draft: { prompt: n.prompt, style: n.style, size: n.size ?? undefined, note: "Image will be generated once OpenAI is connected" },
       };
     }
-    // Real OpenAI DALL-E call
-    try {
-      const response = await fetch("https://api.openai.com/v1/images/generations", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${creds.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: "dall-e-3",
-          prompt: style ? `${prompt}. Style: ${style}` : prompt,
-          size: size || "1024x1024",
-          n: 1,
-        }),
-      });
-      const data = await response.json() as any;
-      if (data.error) {
-        return { status: "FAILED", error: data.error.message };
-      }
-      return {
-        status: "COMPLETED",
-        imageUrl: data.data?.[0]?.url,
-        revisedPrompt: data.data?.[0]?.revised_prompt,
-      };
-    } catch (err) {
-      return { status: "FAILED", error: err instanceof Error ? err.message : String(err) };
-    }
+    // Real OpenAI DALL-E call (PR-4b: timeout; HTTP refusal = FAILED, timeout / dropped connection / unreadable answer = UNKNOWN; no provider text returned)
+    const call = await callProvider("https://api.openai.com/v1/images/generations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${creds.apiKey}` },
+      body: JSON.stringify({
+        model: "dall-e-3",
+        prompt: n.style ? `${n.prompt}. Style: ${n.style}` : n.prompt,
+        size: n.size ?? IMAGE_DEFAULT_SIZE,
+        n: 1,
+      }),
+    }, IMAGE_TIMEOUT_MS);
+    if (!call.ok) return call.failure;
+    const body = await readProviderJson(call.response);
+    if (!body.ok) return body.failure;
+    const first = (body.data.data as Array<{ url?: unknown; revised_prompt?: unknown }> | undefined)?.[0];
+    return { status: "COMPLETED", imageUrl: first?.url, revisedPrompt: first?.revised_prompt };
   },
 });
 
@@ -1357,11 +1385,11 @@ registerTool({
     },
     required: ["prompt", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "medium" },
+  meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateVideoUsd },
   handler: async (input) => {
-    const { prompt, duration, imageUrl, companyId } = input as {
-      prompt: string; duration?: number; imageUrl?: string; companyId: string;
-    };
+    const { companyId } = input as { companyId: string };
+    // the SAME normaliser the estimate prices: the duration is clamped to 4-16 s (fractions round up; none = 5) before it is sent
+    const n = normalizeVideoInput(input);
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "RUNWAY");
     if (!creds) {
@@ -1369,37 +1397,23 @@ registerTool({
         status: "MISSING_INTEGRATION",
         provider: "RUNWAY",
         message: "Runway ML integration not configured. Please add your Runway API key in Settings > Integrations.",
-        draft: { prompt, duration, imageUrl, note: "Video will be generated once Runway is connected" },
+        draft: { prompt: n.prompt, duration: n.durationSec, imageUrl: n.imageUrl, note: "Video will be generated once Runway is connected" },
       };
     }
-    // Real Runway API call would go here
-    try {
-      const response = await fetch("https://api.dev.runwayml.com/v1/image_to_video", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${creds.apiKey}`,
-          "X-Runway-Version": "2024-11-06",
-        },
-        body: JSON.stringify({
-          model: "gen3a_turbo",
-          promptText: prompt,
-          duration: duration || 5,
-          ...(imageUrl ? { promptImage: imageUrl } : {}),
-        }),
-      });
-      const data = await response.json() as any;
-      if (data.error) {
-        return { status: "FAILED", error: data.error };
-      }
-      return {
-        status: "COMPLETED",
-        taskId: data.id,
-        message: "Video generation started. Poll for completion.",
-      };
-    } catch (err) {
-      return { status: "FAILED", error: err instanceof Error ? err.message : String(err) };
-    }
+    const call = await callProvider("https://api.dev.runwayml.com/v1/image_to_video", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${creds.apiKey}`, "X-Runway-Version": "2024-11-06" },
+      body: JSON.stringify({
+        model: "gen3a_turbo",
+        promptText: n.prompt,
+        duration: n.durationSec,
+        ...(n.imageUrl ? { promptImage: n.imageUrl } : {}),
+      }),
+    }, VIDEO_TIMEOUT_MS);
+    if (!call.ok) return call.failure;
+    const body = await readProviderJson(call.response);
+    if (!body.ok) return body.failure;
+    return { status: "COMPLETED", taskId: body.data.id, message: "Video generation started. Poll for completion." };
   },
 });
 
@@ -1415,11 +1429,11 @@ registerTool({
     },
     required: ["text", "companyId"],
   },
-  meta: { requiresApproval: false, riskLevel: "low" },
+  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateSpeechUsd },
   handler: async (input) => {
-    const { text, voiceId, companyId } = input as {
-      text: string; voiceId?: string; companyId: string;
-    };
+    const { companyId } = input as { companyId: string };
+    // the SAME normaliser the estimate prices: text up to 5000 characters, a plain voice id (it goes into the request path)
+    const n = normalizeSpeechInput(input);
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "ELEVENLABS");
     if (!creds) {
@@ -1427,35 +1441,21 @@ registerTool({
         status: "MISSING_INTEGRATION",
         provider: "ELEVENLABS",
         message: "ElevenLabs integration not configured. Please add your ElevenLabs API key in Settings > Integrations.",
-        draft: { text, voiceId, note: "Audio will be generated once ElevenLabs is connected" },
+        draft: { text: n.text, voiceId: n.voiceId, note: "Audio will be generated once ElevenLabs is connected" },
       };
     }
-    try {
-      const voice = voiceId || "21m00Tcm4TlvDq8ikWAM"; // Default: Rachel
-      const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "xi-api-key": creds.apiKey,
-        },
-        body: JSON.stringify({
-          text,
-          model_id: "eleven_monolingual_v1",
-        }),
-      });
-      if (!response.ok) {
-        const err = await response.text();
-        return { status: "FAILED", error: err };
-      }
-      return {
-        status: "COMPLETED",
-        message: "Audio generated successfully",
-        contentType: response.headers.get("content-type"),
-        size: response.headers.get("content-length"),
-      };
-    } catch (err) {
-      return { status: "FAILED", error: err instanceof Error ? err.message : String(err) };
-    }
+    const call = await callProvider(`https://api.elevenlabs.io/v1/text-to-speech/${n.voiceId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "xi-api-key": creds.apiKey },
+      body: JSON.stringify({ text: n.text, model_id: "eleven_monolingual_v1" }),
+    }, SPEECH_TIMEOUT_MS);
+    if (!call.ok) return call.failure;
+    return {
+      status: "COMPLETED",
+      message: "Audio generated successfully",
+      contentType: call.response.headers.get("content-type"),
+      size: call.response.headers.get("content-length"),
+    };
   },
 });
 
@@ -1690,27 +1690,34 @@ registerTool({
     },
     required: ["companyId", "query"],
   },
-  meta: { requiresApproval: false, riskLevel: "low" },
+  meta: { requiresApproval: false, riskLevel: "low", paidExternalCall: true, moneyTouching: true, paidBy: "platform", estimateCostUsd: estimateResearchUsd },
   handler: async (input) => {
-    const { companyId, query, maxRounds, maxSources, maxCostUsd } = input as {
+    const { companyId, maxRounds, maxSources } = input as {
       companyId: string;
-      query: string;
       maxRounds?: number;
       maxSources?: number;
-      maxCostUsd?: number;
     };
-    const { startResearch } = await import("../research/research.service");
+    // PR-4b: the cap the estimate priced (clamped 0.10-10, none = default) comes from the shared normaliser
+    const { query, maxCostUsd } = normalizeResearchInput(input);
+    const { startResearch, assertSearchProviderConfigured } = await import("../research/research.service");
+    const { clampResearchLimits } = await import("../research/research-limits");
     const company = await prisma.company.findUnique({ where: { id: companyId } });
     if (!company) {
       return { error: "Company not found" };
     }
+    // BRA-213: without a search provider key the session could never run. Throw
+    // (the tool call is recorded as FAILED) instead of reporting "PENDING".
+    assertSearchProviderConfigured();
+    // The model chooses these values: clamp them with the same bounds the HTTP
+    // route enforces (a larger value is cut down, never trusted).
+    const limits = clampResearchLimits({ maxRounds, maxSources, maxCostUsd });
     const result = await startResearch({
       tenantId: company.tenantId,
       companyId,
       query,
-      maxRounds,
-      maxSources,
-      maxCostUsd,
+      ...limits,
+      // Ties the session to the calling step so a cancelled run stops it.
+      initiatedByRunStepId: getToolCallContext()?.runStepId,
     });
     return { sessionId: result.sessionId, status: "PENDING" };
   },

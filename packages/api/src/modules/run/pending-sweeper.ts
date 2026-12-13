@@ -35,10 +35,10 @@
  *    beklemez, dokunulmaz).
  *  - Şema/migration yok; tek koşunun hatası diğerlerini durdurmaz.
  */
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runQueue } from "../../lib/queue";
-import { runWithoutTenant } from "../../lib/tenant-context";
+import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { releaseQuota } from "../billing/metering";
 import { sameUtcMonth } from "../billing/period";
 import { enqueueRun } from "../pipeline/runner";
@@ -167,7 +167,17 @@ export async function sweepPendingRuns(opts: PendingSweepOptions = {}): Promise<
         }
         result.failed++;
         // Bundan sonrası CAS sonrası yan etkilerdir: biri patlarsa FAILED geçişi/diğer adımlar bozulmaz.
-        if (dual) await tryWriteReceipt(prisma, run.id, "FAILED", tenantId);
+        if (dual) {
+          // BRA-219 (F4): the sweep is system-scoped (cron), where tenantTx alone would pass through unbound;
+          // runWithTenant binds the run's tenant for the receipt's raw run_steps read (same pattern as
+          // approval/expiry-cron.ts). tryWriteReceipt itself never throws; this guard keeps the quota
+          // release and the audit row below running even if the transaction could not be opened.
+          try {
+            await runWithTenant(tenantId, () => tenantTx((tx) => tryWriteReceipt(tx, run.id, "FAILED", tenantId)));
+          } catch (err) {
+            logger.warn({ err, runId: run.id }, "PENDING sweeper: receipt transaction failed (non-fatal)");
+          }
+        }
         if (sameUtcMonth(run.createdAt, now)) await releaseQuota(tenantId, "runs");
         await auditBestEffort(tenantId, run.id, "run.pending_orphaned", age);
         continue;

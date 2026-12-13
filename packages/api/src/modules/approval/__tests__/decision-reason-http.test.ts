@@ -129,7 +129,7 @@ beforeEach(() => {
       metadata: { reason: "original approval trigger" },
       run: { pipeline: { company: { tenantId } } },
     },
-    run: { status: "AWAITING_APPROVAL" }, logs: [], answers: [],
+    run: { status: "WAITING_APPROVAL" }, logs: [], answers: [],
   };
   m.member.mockImplementation(async ({ where }) => {
     assertTenant();
@@ -138,7 +138,7 @@ beforeEach(() => {
   m.lookup.mockImplementation(async () => { assertTenant(); return structuredClone(database.approval); });
   m.claim.mockImplementation(async ({ where, data }) => {
     assertTenant();
-    expect(where).toEqual({ id: "synthetic-approval", status: "PENDING" });
+    expect(where).toEqual({ id: "synthetic-approval", status: "PENDING", run: { pipeline: { company: { tenantId } } } }); // BRA-227 PR-1b: tenant-scoped claim
     if (database.approval.status !== where.status) return { count: 0 };
     Object.assign(database.approval, data);
     return { count: 1 };
@@ -293,7 +293,7 @@ it("audit failure rolls back the winning decision and run before dispatch", asyn
   m.audit.mockRejectedValue(new Error("synthetic audit storage failure"));
   expect((await decide({ decision: "REJECTED", reason: "cannot partially commit" })).status).toBe(500);
   expect(database.approval.status).toBe("PENDING");
-  expect(database.run.status).toBe("AWAITING_APPROVAL");
+  expect(database.run.status).toBe("WAITING_APPROVAL");
   expect(database.logs).toEqual([]);
   noWork();
 });
@@ -305,7 +305,7 @@ it("HANDOFF rejection retains FAILED/cancel-ledger behavior and records the audi
   expect(database.run.status).toBe("FAILED");
   expect(database.logs[0].details.reason).toBe("decline takeover");
   expect(m.handoffCancel).toHaveBeenCalledWith({
-    where: { id: "synthetic-handoff", status: "OPEN" }, data: { status: "CANCELLED", completedAt: expect.any(Date) },
+    where: { id: "synthetic-handoff", status: "OPEN", tenantId: expect.any(String), runId: expect.any(String) }, data: { status: "CANCELLED", completedAt: expect.any(Date) },
   });
   noWork();
 });

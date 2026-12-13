@@ -339,6 +339,24 @@ describe("POST /jobs/start", () => {
       await call("/start", { message: MSG, planHash, idempotencyKey: KEY });
       expect(m.runUpdateMany).toHaveBeenCalledWith({ where: { id: "run-1", status: "PENDING" }, data: { status: "FAILED", state: "FAILED", error: "enqueue_failed" } });
       expect(m.receipt.mock.calls[0].slice(1)).toEqual(["run-1", "FAILED", "tenant-1"]);
+      // BRA-219 (F4): ilk argüman tenantTx'in tx'i (prisma değil: activityLog modeli yok).
+      expect(m.receipt.mock.calls[0][0]).toHaveProperty("run");
+      expect(m.receipt.mock.calls[0][0]).not.toHaveProperty("activityLog");
+    } finally {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+    }
+  });
+
+  it("BRA-219: makbuz transaction'ı reddedilse de CAS kazanılmıştır → iade yapılır, asıl hata döner", async () => {
+    process.env.JOB_STATE_DUAL_WRITE = "true";
+    try {
+      const planHash = await planHashFor(MSG);
+      m.enqueueRun.mockRejectedValue(new Error("redis"));
+      m.receipt.mockRejectedValueOnce(new Error("tenantTx could not open"));
+      const { nextErr } = await call("/start", { message: MSG, planHash, idempotencyKey: KEY });
+      expect(nextErr.message).toBe("redis");
+      expect(m.receipt).toHaveBeenCalledTimes(1); // reddedilen makbuz çağrısı gerçekten tüketildi
+      expect(m.releaseQuota).toHaveBeenCalledTimes(1);
     } finally {
       delete process.env.JOB_STATE_DUAL_WRITE;
     }

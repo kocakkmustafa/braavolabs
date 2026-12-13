@@ -186,7 +186,7 @@ describe("approval decide — HANDOFF branch (B4b/B4d)", () => {
     expect(cancelledRun).toBeUndefined();
     // Ledger CANCELLED.
     expect(handoffUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "hl-1", status: "OPEN" },
+      where: { id: "hl-1", status: "OPEN", tenantId: "tenant-1", runId: "run-1" },
       data: expect.objectContaining({ status: "CANCELLED" }),
     }));
     expect(enqueueRunMock).not.toHaveBeenCalled();

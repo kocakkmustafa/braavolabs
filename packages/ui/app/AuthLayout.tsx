@@ -9,6 +9,7 @@ import NotificationBell from "../components/NotificationBell";
 import OnboardingChecklist from "../components/OnboardingChecklist";
 import Breadcrumb from "../components/Breadcrumb";
 import PresenceBar from "../components/PresenceBar";
+import WaitingCountProvider from "../components/inbox/WaitingCountProvider";
 
 // Landing page renders its own nav — skip sidebar offset.
 // "/" is the cinematic full-bleed stage (promoted from the `/forge-home`
@@ -21,8 +22,11 @@ const FULL_WIDTH_PATHS = ["/", "/login", "/register", "/reset-password", "/featu
 
 export default function AuthLayout({
   children,
+  uxInbox = false,
 }: {
   children: React.ReactNode;
+  /** BRA-240: `NEXT_PUBLIC_UX_INBOX` (sunucuda istek anında okunur; varsayılan KAPALI). KAPALIyken zil ve kenar çubuğu bu biletten önceki hâliyle çizilir ve hiç ek istek atılmaz. */
+  uxInbox?: boolean;
 }) {
   const [hydrated, setHydrated] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -56,11 +60,12 @@ export default function AuthLayout({
   const isFullWidth = FULL_WIDTH_PATHS.includes(pathname);
 
   return (
+    <WaitingCountProvider enabled={uxInbox}>
     <div className="min-h-screen" style={{ background: "var(--color-background)" }}>
       {/* Desktop sidebar — hidden on landing page */}
       {!isFullWidth && (
         <div className="hidden lg:block">
-          <Sidebar />
+          <Sidebar unifiedInbox={uxInbox} />
         </div>
       )}
 
@@ -83,7 +88,7 @@ export default function AuthLayout({
             className="fixed inset-y-0 start-0 z-50"
             style={{ width: 260, transition: "transform 0.25s ease" }}
           >
-            <Sidebar drawer />
+            <Sidebar drawer unifiedInbox={uxInbox} />
           </div>
           <button
             type="button"
@@ -99,7 +104,7 @@ export default function AuthLayout({
       {/* Global overlays */}
       <CommandPalette />
       {!isFullWidth && <PresenceBar />}
-      {!isFullWidth && <NotificationBell />}
+      {!isFullWidth && <NotificationBell unified={uxInbox} />}
       {!isFullWidth && <OnboardingChecklist />}
 
       {/* Main content */}
@@ -137,5 +142,6 @@ export default function AuthLayout({
         </div>
       </main>
     </div>
+    </WaitingCountProvider>
   );
 }
