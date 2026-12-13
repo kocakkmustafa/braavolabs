@@ -39,6 +39,19 @@ function clearOnboardingSessionDraft() {
   } catch { /* independent storage can remain accessible */ }
 }
 
+function purgeLegacyTokens() {
+  try {
+    const raw = localStorage.getItem("aicos-auth");
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved?.state && ("token" in saved.state || "refreshToken" in saved.state)) {
+      delete saved.state.token;
+      delete saved.state.refreshToken;
+      localStorage.setItem("aicos-auth", JSON.stringify(saved));
+    }
+  } catch { /* storage unavailable or malformed: nothing readable to purge */ }
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
@@ -84,8 +97,18 @@ export const useAppStore = create<AppState>()(
               tenantId: state.tenantId,
               theme: state.theme,
             },
+      // Cookie mode: tokens must never be read back from storage. Drop any
+      // legacy token/refreshToken a pre-cookie-mode session left in
+      // localStorage so the XSS-readable copy is gone after the first load.
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<AppState>;
+        if (!isCookieMode()) return { ...current, ...p };
+        const { token: _t, refreshToken: _r, ...rest } = p;
+        return { ...current, ...rest };
+      },
       onRehydrateStorage: () => (state) => {
         if (state) state._hydrated = true;
+        if (isCookieMode()) purgeLegacyTokens();
       },
     },
   ),

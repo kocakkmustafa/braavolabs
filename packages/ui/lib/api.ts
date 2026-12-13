@@ -130,6 +130,19 @@ function refreshOnce(session: AuthSessionSnapshot): Promise<string | null> {
   return promise;
 }
 
+/**
+ * Cookie mode, after a reload: the store holds no token, so rebuild the
+ * session from the httpOnly cookie with one silent refresh. Resolves true when
+ * a session was established, false when the cookie is missing/expired.
+ */
+export async function restoreSessionFromCookie(): Promise<boolean> {
+  try {
+    return (await refreshOnce(captureAuthSession())) !== null;
+  } catch {
+    return false;
+  }
+}
+
 // Refresh failed (revoked / expired / Redis-down fail-closed): drop the
 // dead session and send the user to /login instead of leaving them on a
 // page where every request silently 401s.
