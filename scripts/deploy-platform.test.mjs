@@ -2141,6 +2141,23 @@ const migrationCases = [
   ["constraint", "ALTER TABLE subscription ADD CONSTRAINT tenant_fk FOREIGN KEY (tenant_id) REFERENCES tenant(id);", 68],
   ["unknown", "DO $$ BEGIN RAISE NOTICE 'manual'; END $$;", 68],
   ["unterminated comment", "/* broken", 68],
+  // Leading timeouts (required by the CI migration-safety gate) are admitted only as the
+  // first statements of the file, only for lock_timeout/statement_timeout, only with a
+  // positive integer limit in ms, s or min. Everything else stays refused.
+  ["leading timeouts", "SET lock_timeout = '5s';\nSET statement_timeout = '60s';\n-- expand\nCREATE TABLE IF NOT EXISTS user_extra (id TEXT NOT NULL PRIMARY KEY);", 0],
+  ["leading local and session timeouts", "set local lock_timeout to '5000ms';\nSET SESSION statement_timeout = 2;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 0],
+  ["leading timeout in minutes", "SET statement_timeout = '1min';\nCREATE INDEX IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id);", 0],
+  ["timeout after ddl", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER;\nSET lock_timeout = '5s';", 68],
+  ["timeout between ddl", "SET lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN a INTEGER;\nSET statement_timeout = '60s';\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
+  ["zero timeout", "SET lock_timeout = 0;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["zero quoted timeout", "SET statement_timeout = '0';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["leading-zero timeout", "SET statement_timeout = '05s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["default timeout", "SET lock_timeout TO DEFAULT;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["hour timeout", "SET statement_timeout = '1h';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["other setting", "SET search_path = public;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["set role", "SET ROLE postgres;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with trailing clause", "SET lock_timeout = '5s' ; SELECT 1;", 68],
+  ["reset timeout", "SET lock_timeout = '5s';\nRESET lock_timeout;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
 ];
 for (const [name, sql, status] of migrationCases) test(`migration policy ${name}`, () => withHarness((h) => {
   const result = runRemote(h, { MIGRATION_SQL: sql });

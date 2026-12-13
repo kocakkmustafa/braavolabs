@@ -805,7 +805,8 @@ delta_discovery_matches_manifest() {
 }
 
 migration_is_eligible() {
-  local staged="$1" delta_manifest="$2" relative file normalized statement upper
+  local staged="$1" delta_manifest="$2" relative file normalized statement upper leading
+  local timeout_set="^SET([[:space:]]+(LOCAL|SESSION))?[[:space:]]+(LOCK_TIMEOUT|STATEMENT_TIMEOUT)([[:space:]]*=[[:space:]]*|[[:space:]]+TO[[:space:]]+)('[1-9][0-9]*(MS|S|MIN)?'|[1-9][0-9]*)\$"
   test -f "$delta_manifest" || return 1
   if reviewed_subscription_plan_bundle "$staged" "$delta_manifest"; then
     return 0
@@ -883,10 +884,17 @@ migration_is_eligible() {
       }
       END { if (inblock) exit 42 }
     ' "$file")" || return 1
+    leading=1
     while IFS= read -r statement; do
       statement="$(printf '%s' "$statement" | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ //;s/ $//')"
       test -z "$statement" && continue
       upper="$(printf '%s' "$statement" | tr '[:lower:]' '[:upper:]')"
+      # Only before any other statement of the file: a bounded lock/statement timeout (the
+      # CI migration-safety gate requires both). It changes no schema; anywhere else it is refused.
+      if test "$leading" = 1 && [[ "$upper" =~ $timeout_set ]]; then
+        continue
+      fi
+      leading=0
       if [[ "$upper" =~ ^CREATE[[:space:]]+TABLE[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
         :
       elif [[ "$upper" =~ ^ALTER[[:space:]]+TABLE[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ADD[[:space:]]+COLUMN[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+.+$ ]]; then
