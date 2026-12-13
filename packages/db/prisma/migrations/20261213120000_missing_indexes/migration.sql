@@ -19,10 +19,13 @@
 --      pending-run sweeper. Candidates that showed no gain were left out.
 --
 -- Locking: CREATE INDEX takes a SHARE lock on the table, blocking writes (not
--- reads) for the duration of the build. CONCURRENTLY is not possible here: Prisma
--- applies the migration inside a transaction. For a large table, build the same
--- index by hand with CREATE INDEX CONCURRENTLY first (same name) and this
--- migration then skips it. If a long transaction is open, CREATE INDEX waits in the
+-- reads). Prisma applies the whole migration in one implicit transaction, so each
+-- lock is held until ALL the indexes below are built (not per table). CONCURRENTLY
+-- is not possible here. For a large table, build the same index by hand with
+-- CREATE INDEX CONCURRENTLY first (same name) and this migration then skips it;
+-- an interrupted CONCURRENTLY build leaves an INVALID index that IF NOT EXISTS
+-- also skips silently, so after any manual pre-build check pg_index.indisvalid is
+-- true for it (drop and rebuild it otherwise). If a long transaction is open, CREATE INDEX waits in the
 -- lock queue and holds back the writes queued behind it; there is no timeout, so
 -- apply the release at low traffic. Rollback: DROP INDEX IF EXISTS for each name below.
 
