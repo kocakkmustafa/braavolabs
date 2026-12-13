@@ -61,7 +61,7 @@ describe("runner wiring (source-level)", () => {
     const src = read("pipeline/runner.ts");
     expect((src.match(/await beatRun\(runId, tenantId\)/g) ?? []).length).toBeGreaterThanOrEqual(3);
     expect(src).toContain("forgetBeat(job.data.runId)");
-    expect(src).toContain('createWorker<RunJobData>("pipeline-runs", processRunTracked)');
+    expect(src).toContain('createWorker<RunJobData>("pipeline-runs", processRunTracked');
   });
   it("hierarchical runner beats around each delegation", () => {
     const src = read("pipeline/hierarchical-runner.ts");

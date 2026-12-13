@@ -286,6 +286,9 @@ async function main() {
   );
 
   // ── cleanup ──
+  // Needs the schema-owner role (the documented isolated-DB URL above): since BRA-359 the `tenants` DELETE
+  // policy only lets a tenant-bound session delete its own row, so under the restricted runtime role
+  // (aicos_app) this deleteMany would match 0 rows without an error and leave the demo tenants behind.
   const tenantIds = [t1.id, t2.id, t3.id, t4.id, t5.id, t6.id];
   await prisma.entitlementEvent.deleteMany({ where: { tenantId: { in: tenantIds } } });
   await prisma.tenant.deleteMany({ where: { id: { in: tenantIds } } });

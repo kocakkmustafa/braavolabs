@@ -148,3 +148,18 @@ test('backup mutable storage is outside sealed release inputs', () => {
   assert.doesNotMatch(service, /- \.\/backups:\/backups/);
   assert.match(compose, /\nvolumes:\n(?:[\s\S]*\n)?  postgres_backup_data:\s*$/);
 });
+
+test('BRA-254: the backup container memory ceiling is 384M, within sane bounds, and the other services are untouched', () => {
+  const limit = service.match(/\n    deploy:\n      resources:\n        limits:\n(?:          #[^\n]*\n)*          memory: (\d+)M\n/);
+  assert.ok(limit, 'the backup service has a deploy.resources.limits.memory in M');
+  assert.equal(Number(limit[1]), 384);
+  assert.ok(Number(limit[1]) >= 256 && Number(limit[1]) <= 1024, 'between the old limit and the postgres ceiling');
+  assert.doesNotMatch(service, /reservations:/, 'a ceiling, not a reservation');
+  // the other services keep their ceilings (this change touches only the backup container)
+  const limitsOf = (name, next) => compose.split(`\n  ${name}:\n`)[1].split(`\n  ${next}:\n`)[0].match(/limits:\n\s+memory: (\w+)/)?.[1];
+  assert.equal(limitsOf('postgres', 'redis'), '1G');
+  assert.equal(limitsOf('redis', 'api'), '512M');
+  assert.equal(limitsOf('api', 'ui'), '1G');
+  assert.equal(limitsOf('ui', 'otel-collector'), '512M');
+  assert.equal(limitsOf('otel-collector', 'postgres-backup'), '256M');
+});

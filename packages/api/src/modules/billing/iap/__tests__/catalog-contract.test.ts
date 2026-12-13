@@ -295,7 +295,7 @@ async function postAppleNotification() {
   const response = await fetch(`${baseUrl}/api/v1/billing/iap/apple/notify`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ signedPayload: "apple-signed-notification" }),
+    body: JSON.stringify({ signedPayload: `${Buffer.from("apple-signed-notification").toString("base64url")}.e30.${"A".repeat(86)}` }),
   });
   return { status: response.status, body: await response.json() as Record<string, unknown> };
 }

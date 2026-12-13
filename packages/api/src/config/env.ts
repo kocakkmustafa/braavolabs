@@ -7,6 +7,7 @@ if (r1.error) {
 }
 
 import { z } from "zod";
+import { parseAcceptedEnvironments } from "../modules/billing/iap/apple-scope";
 
 const envShape = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
@@ -27,6 +28,15 @@ const envShape = z.object({
   // connection rather than fast-failing with P2028.
   DB_TX_MAXWAIT_MS: z.coerce.number().int().positive().default(15_000),
   REDIS_URL: z.string().default("redis://localhost:6379"),
+  // ── Run worker (BRA-117). Read and range-checked in lib/worker-config.ts;
+  // an invalid value falls back to the default there rather than failing boot,
+  // so these are declared here as free-form strings for documentation only.
+  // RUN_WORKER_CONCURRENCY: 1-16 (default 1) · RUN_WORKER_DRAIN_TIMEOUT_MS:
+  // 1000-120000 (default 8000, keep it under the container stop grace period).
+  // RUN_WORKER_ENABLED ("false"/"0" = API-only process) is read straight from
+  // process.env, like the other on/off flags that are not validated here.
+  RUN_WORKER_CONCURRENCY: z.string().optional(),
+  RUN_WORKER_DRAIN_TIMEOUT_MS: z.string().optional(),
   JWT_SECRET: z.string().min(32),
   JWT_EXPIRES_IN: z.string().default("1h"),
   JWT_REFRESH_EXPIRES_IN: z.string().default("7d"),
@@ -138,6 +148,18 @@ const envShape = z.object({
     .optional()
     .default("true")
     .transform((v) => v !== "false"),
+  // RLS_BIND_SYSTEM_SCOPE (BRA-112, RLS Phase 2): when "true", every query on an
+  // explicitly system-scoped path (runWithoutTenant) also sets
+  // `app.system_scope = 'on'` on its connection, so the policies keep admitting
+  // workers, cron and webhooks after the database-side fail-closed switch
+  // (`ALTER DATABASE … SET app.rls_fail_closed = 'on'`) is flipped. Default
+  // "false": no behaviour change until Orchestration approves the rollout.
+  // Only the literal "true" enables it (same pattern as BYPASS_BILLING); "TRUE" or "1" stay off.
+  // Scope: only calls that go through the Prisma extension hook and `tenantTx`. Raw
+  // `prisma.$queryRaw` / `$executeRaw` and a bare `prisma.$transaction` do not pass the hook
+  // and get no system scope; they must be moved into `tenantTx` before the database-side flip
+  // (static scan is a separate ticket). The policy side lives in PR #281.
+  RLS_BIND_SYSTEM_SCOPE: z.string().optional().default("false").transform((v) => v === "true"),
   ENCRYPTION_KEY: z.string().min(32),
   // Sentry — leave unset in dev, set in prod. The SDK no-ops when missing.
   // Empty string tolerated (docker-compose default substitution).
@@ -190,7 +212,26 @@ const envShape = z.object({
   // (e.g. via a secrets-mount that preserves newlines), the replace is a
   // no-op.
   APPLE_PRIVATE_KEY: z.string().optional().transform((v) => (v ? v.replace(/\\n/g, "\n") : v)),
-  APPLE_BUNDLE_ID: z.string().optional(),
+  // Trimmed: a stray space or newline from a secret manager must not turn every genuine Apple notification into a
+  // bundle mismatch (BRA-300). Whitespace only = unset.
+  APPLE_BUNDLE_ID: z.string().optional().transform((v) => v?.trim()),
+  // BRA-300: which Apple environments the notification endpoint accepts (comma separated: Production, Sandbox,
+  // Xcode, LocalTesting). Unset = all four (a Sandbox event keeps being accepted and only marked). Checked
+  // together with APPLE_BUNDLE_ID against the signed payload; a typo fails at boot, not at the first event.
+  APPLE_ASN_ACCEPTED_ENVIRONMENTS: z
+    .string()
+    .optional()
+    .refine(
+      (v) => {
+        try {
+          parseAcceptedEnvironments(v);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { message: "APPLE_ASN_ACCEPTED_ENVIRONMENTS must be a comma separated list of: Production, Sandbox, Xcode, LocalTesting" },
+    ),
   // Legacy verifyReceipt fallback (pre-StoreKit 2 builds):
   APPLE_SHARED_SECRET: z.string().optional(),
   // Google Play Developer API:
@@ -229,6 +270,17 @@ const envShape = z.object({
   // create an infinite store-redelivery loop. The final validated attempt is
   // durably poisoned with a bounded code and terminally acknowledged.
   IAP_DELIVERY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  // BRA-297a: periodic Apple re-verification sweeper (modules/billing/iap/reverify-sweeper.ts).
+  // OFF by default: with ENABLED unset/false the API behaves exactly as before (no timer, no query,
+  // no Apple call). While ENABLED=true the sweeper stays in DRY-RUN (counts only, buckets in the log,
+  // no Apple call, no write) until DRY_RUN is set to the literal "false": both switches are separate
+  // operator decisions. BATCH = most rows re-verified per tick; INTERVAL_MIN = minutes between ticks.
+  IAP_REVERIFY_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
+  IAP_REVERIFY_DRY_RUN: z.string().optional().default("true").transform((v) => v !== "false"),
+  // With DRY_RUN=true: SHADOW=true asks Apple and logs bucketed would-close/would-update counts (no write); false = counts only.
+  IAP_REVERIFY_SHADOW: z.string().optional().default("false").transform((v) => v === "true"),
+  IAP_REVERIFY_BATCH: z.coerce.number().int().min(1).max(200).default(50),
+  IAP_REVERIFY_INTERVAL_MIN: z.coerce.number().int().min(5).max(1440).default(60),
   // RevenueCat (optional unified path covering both stores):
   REVENUECAT_WEBHOOK_SECRET: z.string().optional(),
   // ── Outbound-contact gates (legal finding B-06) ──

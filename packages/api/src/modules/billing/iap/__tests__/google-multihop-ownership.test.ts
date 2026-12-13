@@ -109,6 +109,29 @@ describe("Google replacement-chain ownership identity", () => {
     }
   });
 
+  // BRA-253: the store environment comes from subscriptionsv2 testPurchase of the CURRENT receipt only
+  it("reads testPurchase of the current receipt: present -> test, absent -> production", async () => {
+    installGoogleApiStub({
+      testing: { ...subscription(PRODUCT), testPurchase: {} } as ReturnType<typeof subscription>,
+      real: subscription(PRODUCT),
+    });
+    await expect(verifyGoogleReceipt("testing", PRODUCT)).resolves.toMatchObject({ storeEnvironment: "test" });
+    await expect(verifyGoogleReceipt("real", PRODUCT)).resolves.toMatchObject({ storeEnvironment: "production" });
+  });
+
+  it("an older token in the replacement chain does not decide the environment: the current receipt does", async () => {
+    installGoogleApiStub({
+      current: subscription(PRODUCT, "previous"),
+      previous: { ...subscription(PRODUCT), testPurchase: {} } as ReturnType<typeof subscription>,
+    });
+    await expect(verifyGoogleReceipt("current", PRODUCT)).resolves.toMatchObject({ storeEnvironment: "production" });
+    installGoogleApiStub({
+      current: { ...subscription(PRODUCT, "previous"), testPurchase: {} } as ReturnType<typeof subscription>,
+      previous: subscription(PRODUCT),
+    });
+    await expect(verifyGoogleReceipt("current", PRODUCT)).resolves.toMatchObject({ storeEnvironment: "test" });
+  });
+
   it.each([null, undefined, "", "   "])("fails closed before a provider call for access token %s", async (token) => {
     authMocks.getAccessToken.mockResolvedValue({ token });
     const { stub } = installGoogleApiStub({ current: subscription(PRODUCT) });

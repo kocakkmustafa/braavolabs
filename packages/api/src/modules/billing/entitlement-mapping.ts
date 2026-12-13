@@ -320,6 +320,11 @@ function mobileStatusToEventType(status: VerifiedReceipt["status"]): Entitlement
  * the same expiry and tier, yet must produce a new grant after an old-token
  * revoke on the shared root stream.
  */
+/** BRA-253: the environment is a mark only; the key is left out entirely when unknown (stored as NULL). */
+function withStoreEnvironment(verified: VerifiedReceipt): { storeEnvironment?: NonNullable<VerifiedReceipt["storeEnvironment"]> } {
+  return verified.storeEnvironment === undefined ? {} : { storeEnvironment: verified.storeEnvironment };
+}
+
 export function mapIapVerify(
   source: EntitlementSource,
   verified: VerifiedReceipt,
@@ -355,6 +360,7 @@ export function mapIapVerify(
     planTier: granting ? canonicalPlan : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }
 
@@ -384,6 +390,59 @@ export function mapAppleNotify(
     planTier: granting ? normalizePlanForEntitlement(planTier) : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
+  };
+}
+
+/**
+ * BRA-297a — periodic Apple re-verification sweeper (iap/reverify-sweeper.ts). Same trust model as /verify:
+ * only the fresh Server API answer decides the type and the grant.
+ *
+ * `observedAt` is the moment BEFORE the Apple read started, never "now": a /verify renewal that lands while
+ * the sweeper is still writing then sorts AFTER this event, so a stale "revoked/expired" read can never
+ * overwrite a fresher renewal in the reducer's (sourceTimestamp, id) order.
+ *
+ * Event id is content-derived (`reverify:` prefix, own domain) like `verify:`: a repeated sweep over an
+ * unchanged answer dedupes on @@unique(source, sourceEventId); any real change is a new event.
+ *
+ * BRA-297b (b): content alone repeats when autoRenew goes off → on → off inside one period (same status, same end,
+ * same plan): the third event would get the first one's id and be dropped by the unique key. `supersedes` is the
+ * `sourceEventId` of the stream's latest ledger event at the moment of writing; it is mixed into the digest (own domain
+ * `v2`) so the third event differs from the first, yet a re-delivery of the same change — which sees the same latest
+ * event — still derives the same id. WITHOUT `supersedes` the id is byte-identical to every id made before this change.
+ */
+export function mapAppleReverify(
+  verified: VerifiedReceipt,
+  planTier: PlanTier,
+  observedAt: Date,
+  supersedes?: string,
+): EntitlementEventInput {
+  const type = mobileStatusToEventType(verified.status);
+  const granting = type === "renewal" || type === "grace";
+  const canonicalPlan = normalizePlanForEntitlement(planTier);
+  const streamId = iapLedgerStreamId("apple", verified.originalTransactionId);
+  const content = [
+    "apple",
+    streamId,
+    verified.status,
+    String(verified.expiresAt.getTime()),
+    canonicalPlan,
+    String(verified.autoRenew),
+  ];
+  return {
+    source: "apple",
+    streamId,
+    sourceEventId: `reverify:${
+      supersedes === undefined
+        ? domainDigest("braavo:iap:reverify-event:v1", ...content)
+        : domainDigest("braavo:iap:reverify-event:v2", ...content, supersedes)
+    }`,
+    sourceTimestamp: observedAt,
+    type,
+    planTier: granting ? canonicalPlan : null,
+    expiresAt: granting ? verified.expiresAt : null,
+    autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }
 
@@ -405,5 +464,6 @@ export function mapGoogleNotify(
     planTier: granting ? normalizePlanForEntitlement(planTier) : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }

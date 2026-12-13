@@ -6,6 +6,7 @@ import {
   mapIapVerify,
   mapAppleNotify,
   mapGoogleNotify,
+  mapAppleReverify,
   NEW_SALE_IAP_PRODUCT_MAP,
   resolveIapProductPlan,
   resolveStripePricePlan,
@@ -155,6 +156,39 @@ describe("mapStripeChargeRefunded", () => {
   });
 });
 
+// BRA-253: the store environment rides on the event; it never changes the dedup identity or the plan decision.
+describe("store environment on IAP events", () => {
+  const GOOGLE = `google:${"b".repeat(64)}`;
+  it("mapIapVerify, mapAppleNotify and mapGoogleNotify carry it when known", () => {
+    const r = receipt({ storeEnvironment: "sandbox" });
+    expect(mapIapVerify("apple", r, "TEAM").storeEnvironment).toBe("sandbox");
+    expect(mapIapVerify("google", receipt({ storeEnvironment: "test" }), "TEAM", GOOGLE).storeEnvironment).toBe("test");
+    expect(mapAppleNotify({ notificationUUID: "n1", signedDate: new Date(0), productId: "p" }, r, "TEAM").storeEnvironment).toBe("sandbox");
+    expect(mapGoogleNotify({ messageId: "m1", publishTime: new Date(0) }, receipt({ storeEnvironment: "production" }), "TEAM").storeEnvironment).toBe("production");
+  });
+  it("leaves the key out entirely when unknown (the stored value stays NULL, existing equality checks stay valid)", () => {
+    for (const out of [
+      mapIapVerify("apple", receipt(), "TEAM"),
+      mapAppleNotify({ notificationUUID: "n1", signedDate: new Date(0), productId: "p" }, receipt(), "TEAM"),
+      mapGoogleNotify({ messageId: "m1", publishTime: new Date(0) }, receipt(), "TEAM"),
+    ]) expect("storeEnvironment" in out).toBe(false);
+  });
+  it("does not change the verify dedup id: the same receipt in sandbox and in production maps to the same sourceEventId", () => {
+    const a = mapIapVerify("apple", receipt({ storeEnvironment: "sandbox" }), "TEAM");
+    const b = mapIapVerify("apple", receipt({ storeEnvironment: "production" }), "TEAM");
+    const c = mapIapVerify("apple", receipt(), "TEAM");
+    expect(a.sourceEventId).toBe(b.sourceEventId);
+    expect(a.sourceEventId).toBe(c.sourceEventId);
+  });
+  it("does not change the plan decision (decision b): sandbox grants like production", () => {
+    const sandbox = mapIapVerify("apple", receipt({ storeEnvironment: "sandbox" }), "TEAM");
+    const prod = mapIapVerify("apple", receipt({ storeEnvironment: "production" }), "TEAM");
+    const { storeEnvironment: _s, ...sandboxRest } = sandbox;
+    const { storeEnvironment: _p, ...prodRest } = prod;
+    expect(sandboxRest).toEqual({ ...prodRest, sourceTimestamp: expect.any(Date) });
+  });
+});
+
 describe("mapIapVerify", () => {
   it("active → purchase, carries the resolved plan tier + real expiresAt", () => {
     const out = mapIapVerify("apple", receipt({ status: "active" }), "TEAM");
@@ -279,5 +313,37 @@ describe("mapAppleNotify / mapGoogleNotify — shared status vocabulary", () => 
     const out = mapGoogleNotify(parsed, receipt({ status: "revoked" }), "INDIVIDUAL");
     expect(out.type).toBe("revoke");
     expect(out.planTier).toBeNull();
+  });
+});
+
+describe("BRA-297a mapAppleReverify", () => {
+  const observedAt = new Date("2026-02-02T00:00:00Z");
+
+  it("stamps the event with the moment BEFORE the Apple read, never with 'now'", () => {
+    expect(mapAppleReverify(receipt(), "INDIVIDUAL", observedAt).sourceTimestamp).toBe(observedAt);
+  });
+
+  it("the event id is content-derived: same answer = same id; any real change = a new id; own prefix and domain", () => {
+    const a = mapAppleReverify(receipt(), "INDIVIDUAL", observedAt);
+    expect(a.sourceEventId).toMatch(/^reverify:[0-9a-f]{64}$/);
+    expect(mapAppleReverify(receipt(), "INDIVIDUAL", new Date()).sourceEventId).toBe(a.sourceEventId);
+    for (const changed of [
+      receipt({ status: "expired" }),
+      receipt({ expiresAt: new Date("2026-03-01T00:00:00Z") }),
+      receipt({ autoRenew: false }),
+    ]) {
+      expect(mapAppleReverify(changed, "INDIVIDUAL", observedAt).sourceEventId).not.toBe(a.sourceEventId);
+    }
+    expect(mapAppleReverify(receipt(), "TEAM", observedAt).sourceEventId).not.toBe(a.sourceEventId);
+    expect(a.sourceEventId).not.toBe(mapIapVerify("apple", receipt(), "INDIVIDUAL").sourceEventId);
+  });
+
+  it("active grants (renewal), grace grants (grace), expired/revoked/paused revoke with no tier", () => {
+    expect(mapAppleReverify(receipt(), "INDIVIDUAL", observedAt)).toMatchObject({ type: "renewal", planTier: "INDIVIDUAL" });
+    expect(mapAppleReverify(receipt({ status: "in_grace_period" }), "INDIVIDUAL", observedAt).type).toBe("grace");
+    for (const status of ["expired", "revoked", "paused"] as const) {
+      const out = mapAppleReverify(receipt({ status }), "INDIVIDUAL", observedAt);
+      expect(out).toMatchObject({ type: "revoke", planTier: null, expiresAt: null, autoRenew: false });
+    }
   });
 });

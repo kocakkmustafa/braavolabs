@@ -3,12 +3,22 @@ export { storeSemanticMemory, recallSemanticMemory } from "./semantic";
 export { storeProceduralMemory, recallProceduralMemory } from "./procedural";
 export { runConsolidation, type ConsolidationResult } from "./consolidation";
 export { addEdge, removeEdge, getRelatedMemories, findContradictions, getSubgraph } from "./graph";
-export { generateEmbedding, storeEmbedding, embedMemoryItem } from "./embedding";
+export {
+  generateEmbedding,
+  storeEmbedding,
+  embedMemoryItem,
+  embedMemoryItemOutsideTx,
+  assertEmbeddingDim,
+  EmbeddingDimensionError,
+  EMBEDDING_DIM,
+  type TenantTxRunner,
+} from "./embedding";
 export { searchMemory, searchMemoryText } from "./search";
+export type { MemoryDb, TenantScoped } from "./db";
 
 // Obsidian-native project-memory vault writer (Forge P1a — least-token memory moat).
 // Pure Markdown renderers + an injectable-FS MarkdownVault; logic verified by
-// standalone tests (ventures/braavolabs/workspace/vibecoding-slices/vault.test.ts, 11/11).
+// standalone tests (local maintainer notes, 11/11).
 export {
   wikilink,
   frontmatter,

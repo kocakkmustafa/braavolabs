@@ -10,7 +10,7 @@
 import { spawn } from "node:child_process";
 import { logger } from "../../lib/logger";
 import { getTool } from "./registry";
-import { guardUngovernedTenantScope, withActingTenant } from "./tool-executor";
+import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant } from "./tool-executor";
 import type { AgentTurnResult, AgentLoopResult } from "./claude";
 
 interface ToolSchema {
@@ -232,6 +232,11 @@ async function executeLocalTurn(
           durationMs: Date.now() - toolStart,
           error: scopeError,
         };
+      }
+      // BRA-227 PR-4a (A9): after the scope refusal, an explicit one: a paid tool does not run on the ungoverned path
+      const paidError = ungovernedPaidRefusal(registeredTool.meta, call.name);
+      if (paidError) {
+        return { id: `local_${Date.now()}_${index}`, name: call.name, input: call.input, output: null, durationMs: Date.now() - toolStart, error: paidError };
       }
 
       try {

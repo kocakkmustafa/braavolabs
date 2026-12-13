@@ -276,7 +276,7 @@ relayRouter.get("/sessions/:id/events", async (req, res) => {
       cleanup();
     }
   } catch (err) {
-    logger.warn({ sessionId, tenantId, err: (err as Error).message }, "relay event stream subscribe failed");
+    logger.warn({ sessionId, tenantId, err }, "relay event stream subscribe failed");
     cleanup();
   }
 });
@@ -419,7 +419,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
       cleanup();
     }
   } catch (err) {
-    logger.warn({ sessionId, tenantId, err: (err as Error).message }, "relay command stream subscribe failed");
+    logger.warn({ sessionId, tenantId, err }, "relay command stream subscribe failed");
     cleanup();
   }
 });

@@ -24,10 +24,12 @@
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
+import { requirePermission } from "../../middleware/require-permission";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
 import { encrypt, decrypt } from "../../lib/encryption";
 import { AppError } from "../../middleware/error";
+import { planLimitHint } from "../../lib/subscription-copy";
 import { logger } from "../../lib/logger";
 import { assertSafeExternalUrl, SsrfError } from "../../lib/ssrf";
 import { listTools, type McpTool } from "../../lib/mcp";
@@ -138,7 +140,7 @@ tenantRouter.get("/installed", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/install", async (req, res, next) => {
+tenantRouter.post("/connectors/:slug/install", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const body = installSchema.parse(req.body);
     const connector = await prisma.connector.findUnique({ where: { slug: req.params.slug } });
@@ -255,21 +257,21 @@ tenantRouter.post("/connectors/:slug/install", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/refresh", async (req, res, next) => {
+tenantRouter.post("/connectors/:slug/refresh", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const { toolCount } = await refreshInstall(req.auth!.tenantId, req.params.slug);
     res.json({ success: true, toolCount });
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/revoke", async (req, res, next) => {
+tenantRouter.post("/connectors/:slug/revoke", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const { revokedAt } = await revokeInstall(req.auth!.tenantId, req.auth!.userId, req.params.slug);
     res.json({ success: true, revokedAt });
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/uninstall", async (req, res, next) => {
+tenantRouter.post("/connectors/:slug/uninstall", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     await uninstallInstall(req.auth!.tenantId, req.auth!.userId, req.params.slug);
     res.json({ success: true });
@@ -403,7 +405,7 @@ tenantRouter.post("/publish", async (req, res, next) => {
       if (limit === 0) {
         throw new AppError(
           403,
-          "Your plan does not include publishing connectors. Upgrade to publish to the marketplace.",
+          `Your plan does not include publishing connectors.${planLimitHint(limit)}`,
         );
       }
       if (limit > 0) {
@@ -413,7 +415,7 @@ tenantRouter.post("/publish", async (req, res, next) => {
         if (publishedCount >= limit) {
           throw new AppError(
             403,
-            `You have reached your plan's connector limit (${limit}). Upgrade or unpublish a connector to publish another.`,
+            `You have reached your plan's connector limit (${limit}). Unpublish a connector to publish another.`,
           );
         }
       }

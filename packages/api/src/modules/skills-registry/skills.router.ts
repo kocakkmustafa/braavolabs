@@ -1,5 +1,5 @@
 /**
- * Community skill registry (2026-11-02). Design: TASARIM-skill-pazari.tr.md.
+ * Community skill registry (2026-11-02). Design: local maintainer notes.
  *
  * Public:
  *   GET  /skills?q=&trust=                        approved packages (latest approved version)

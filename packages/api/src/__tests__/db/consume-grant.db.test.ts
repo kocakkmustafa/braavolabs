@@ -68,7 +68,7 @@ d("consumeGrant race (real Postgres)", () => {
               updateMany: (args) => tx.approval.updateMany(args),
             },
           };
-          return consumeGrant(client, { tenantId: seed.tenantId, runId, actionHash: hash });
+          return consumeGrant(client, { tenantId: seed.tenantId, runId, actionHash: hash }, new Date(), { useWindow: true });
         }),
       ),
     );

@@ -24,6 +24,7 @@ import { isKnownProvider } from "../settings/provider-models";
 import { assertCompanyCapacity } from "../company/company-capacity";
 import { assertAgentBatchCapacity } from "../company/agent-capacity";
 import { seedCreatorAsOwner } from "../company/owner-seed";
+import { assertSystemToolsRegistered } from "../agent/tool-policy";
 
 export const onboardingRouter = Router();
 onboardingRouter.use(authMiddleware);
@@ -133,14 +134,14 @@ onboardingRouter.post("/hero-company", async (req, res, next) => {
           ]
             .filter(Boolean)
             .join("\n"),
-          tools: [
+          tools: assertSystemToolsRegistered([
             "generate_post",
             "create_draft",
             "schedule_content",
             "analyze_trends",
             "store_memory",
             "recall_memory",
-          ],
+          ], "onboarding.content-agent"),
           model: "claude-sonnet-5-5",
           maxTokens: 4096,
         },
@@ -157,12 +158,12 @@ onboardingRouter.post("/hero-company", async (req, res, next) => {
             "Always provide data-driven insights with clear reasoning.",
             "Compare performance across periods to identify growth opportunities.",
           ].join("\n"),
-          tools: [
+          tools: assertSystemToolsRegistered([
             "fetch_metrics",
             "generate_report",
             "compare_performance",
             "recall_memory",
-          ],
+          ], "onboarding.analytics-agent"),
           model: "claude-sonnet-5-5",
           maxTokens: 4096,
         },

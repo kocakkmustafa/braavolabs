@@ -2,6 +2,7 @@ import { prisma } from "../../lib/db";
 import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
+import { guardRestoredAgentTools } from "./tool-policy";
 import type { AgentDiff } from "@ai-company-os/core";
 
 /** Serialize every authenticated history writer on the same tenant-owned agent. */
@@ -127,14 +128,30 @@ export async function diffVersions(
 export async function rollbackToVersion(
   agentId: string,
   targetVersion: number,
-  userId?: string,
-  tx?: Prisma.TransactionClient,
+  userId: string | undefined,
+  tx: Prisma.TransactionClient | undefined,
+  /**
+   * BRA-217: REQUIRED. A rollback restores OLD state, so it is a side door around the agent write routes: the
+   * snapshot may hold a paid or elevated tool the actor could not add today. Every name in the snapshot is
+   * validated as NEWLY ADDED (`previous = []`), never as "already on the agent".
+   */
+  toolActor: { tenantId: string; role: string },
 ) {
   const db = tx ?? prisma;
   const target = await getVersion(agentId, targetVersion, tx);
   if (!target) throw new Error(`Version ${targetVersion} not found for agent ${agentId}`);
 
   const snap = target.snapshot as Record<string, any>;
+  // Old snapshots without a `tools` key leave the agent's tools untouched (Prisma ignores undefined).
+  // BRA-271: an unregistered / malformed name (a tool retired since the version was saved) is dropped and reported in
+  // `droppedTools`; a role / plan refusal is still an error and writes nothing.
+  const restored = snap.tools === undefined
+    ? undefined
+    : await guardRestoredAgentTools({
+      tenantId: toolActor.tenantId, role: toolActor.role, requested: snap.tools, previous: [], where: "agent.rollback",
+    });
+  const restoredTools = restored?.accepted;
+  const droppedTools = restored?.dropped ?? [];
 
   // Update agent to the target snapshot's values
   const updated = await db.agent.update({
@@ -143,7 +160,7 @@ export async function rollbackToVersion(
       name: snap.name,
       role: snap.role,
       systemPrompt: snap.systemPrompt,
-      tools: snap.tools,
+      tools: restoredTools,
       model: snap.model,
       maxTokens: snap.maxTokens,
       // Old snapshots predate this field; preserve autonomy when absent.
@@ -163,5 +180,5 @@ export async function rollbackToVersion(
     "Agent rolled back",
   );
 
-  return { agent: updated, version: rollbackVersion };
+  return { agent: updated, version: rollbackVersion, droppedTools };
 }

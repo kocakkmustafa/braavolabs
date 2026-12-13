@@ -34,9 +34,9 @@ describe("replay of an approval grant", () => {
   it("the same approval spends exactly once; every later attempt is already_consumed/no_grant", async () => {
     const a = action();
     const t = table([granted(a)]);
-    expect(await consumeGrant(t, exp(a))).toEqual({ ok: true, approvalId: "ap-1" });
+    expect(await consumeGrant(t, exp(a), new Date(), { useWindow: true })).toEqual({ ok: true, approvalId: "ap-1" });
     for (let i = 0; i < 3; i++) {
-      const again = await consumeGrant(t, exp(a));
+      const again = await consumeGrant(t, exp(a), new Date(), { useWindow: true });
       expect(again.ok).toBe(false);
     }
   });
@@ -44,36 +44,36 @@ describe("replay of an approval grant", () => {
   it("one approval cannot be replayed with a bigger amount or tweaked input (different hash)", async () => {
     const a = action();
     const t = table([granted(a)]);
-    expect((await consumeGrant(t, exp(action({ amountUsd: 5000, input: { budgetUsd: 5000 } })))).ok).toBe(false);
-    expect((await consumeGrant(t, exp(action({ toolName: "send_email" })))).ok).toBe(false);
-    expect((await consumeGrant(t, exp(a))).ok).toBe(true); // the genuine action is untouched by the failed probes
+    expect((await consumeGrant(t, exp(action({ amountUsd: 5000, input: { budgetUsd: 5000 } })), new Date(), { useWindow: true })).ok).toBe(false);
+    expect((await consumeGrant(t, exp(action({ toolName: "send_email" })), new Date(), { useWindow: true })).ok).toBe(false);
+    expect((await consumeGrant(t, exp(a), new Date(), { useWindow: true })).ok).toBe(true); // the genuine action is untouched by the failed probes
   });
 
   it("an approval cannot be replayed in another run or by another tenant", async () => {
     const a = action();
     const t = table([granted(a)]);
-    expect((await consumeGrant(t, exp(action({ runId: "run-2" })))).ok).toBe(false);
-    expect((await consumeGrant(t, exp(action({ tenantId: "t2" })))).ok).toBe(false);
+    expect((await consumeGrant(t, exp(action({ runId: "run-2" })), new Date(), { useWindow: true })).ok).toBe(false);
+    expect((await consumeGrant(t, exp(action({ tenantId: "t2" })), new Date(), { useWindow: true })).ok).toBe(false);
   });
 
   it("an expired grant is never spent, and a PENDING/REJECTED one never is either", async () => {
     const a = action();
     const past = new Date(Date.now() - 1000);
-    expect(await consumeGrant(table([granted(a, { expiresAt: past })]), exp(a))).toMatchObject({ ok: false, reason: "expired" });
-    expect((await consumeGrant(table([granted(a, { status: "PENDING" })]), exp(a))).ok).toBe(false);
-    expect((await consumeGrant(table([granted(a, { status: "REJECTED" })]), exp(a))).ok).toBe(false);
+    expect(await consumeGrant(table([granted(a, { expiresAt: past })]), exp(a), new Date(), { useWindow: true })).toMatchObject({ ok: false, reason: "expired" });
+    expect((await consumeGrant(table([granted(a, { status: "PENDING" })]), exp(a), new Date(), { useWindow: true })).ok).toBe(false);
+    expect((await consumeGrant(table([granted(a, { status: "REJECTED" })]), exp(a), new Date(), { useWindow: true })).ok).toBe(false);
   });
 
   it("a reused nonce on a forged row (no matching stamp) is refused", async () => {
     const a = action();
     const forged = granted(a, { nonce: null });
-    expect(await consumeGrant(table([forged]), exp(a))).toMatchObject({ ok: false, reason: "not_exact_action" });
+    expect(await consumeGrant(table([forged]), exp(a), new Date(), { useWindow: true })).toMatchObject({ ok: false, reason: "not_exact_action" });
   });
 
   it("two approvals for one action are two single-use grants, not unlimited", async () => {
     const a = action();
     const t = table([granted(a, { id: "ap-1" }), granted(a, { id: "ap-2" })]);
-    const results = [await consumeGrant(t, exp(a)), await consumeGrant(t, exp(a)), await consumeGrant(t, exp(a))];
+    const results = [await consumeGrant(t, exp(a), new Date(), { useWindow: true }), await consumeGrant(t, exp(a), new Date(), { useWindow: true }), await consumeGrant(t, exp(a), new Date(), { useWindow: true })];
     expect(results.map((r) => r.ok)).toEqual([true, true, false]);
   });
 });

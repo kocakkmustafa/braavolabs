@@ -4,7 +4,7 @@
  *   pnpm --filter @ai-company-os/api skill-registry:keygen [/path/to/private.pem]
  *
  * The private key is written owner-only (0600) to the given path, default
- * ~/.secrets/yula/braavolabs-skill-registry.pem, and never printed; an existing file is
+ * `braavolabs-skill-registry.pem` in the secrets folder under the home directory, and never printed; an existing file is
  * never overwritten. Put its contents into the server's SKILL_REGISTRY_PRIVATE_KEY. The
  * public key (base64 SPKI) is printed for the CLI's SKILL_REGISTRY_PUBLIC_KEY.
  */

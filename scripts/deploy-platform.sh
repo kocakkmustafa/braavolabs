@@ -3,7 +3,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 readonly EXIT_INPUT=64 EXIT_HOST=65 EXIT_REMOTE=66 EXIT_IMAGE=67 EXIT_MIGRATION=68
 readonly EXIT_CUTOVER=69 EXIT_HEALTH_ROLLED_BACK=70 EXIT_ROLLBACK=71
-readonly EXIT_JOURNAL=72 EXIT_LOCK=75
+readonly EXIT_JOURNAL=72 EXIT_BACKUP=73 EXIT_LOCK=75
 readonly COMPOSE_PROJECT='env'
 readonly COMPOSE_NETWORK='env_default'
 readonly REVIEWED_PLAN_PREVIOUS_RELEASE='fd2b3c3ad7795f20a1cf93d3506c72cbf3a5424b'
@@ -83,6 +83,14 @@ readonly REVIEWED_V023_TENANT_REPOS_SHA256='4145fa65e39c02954a9e88d463cbfa8e35a3
 readonly REVIEWED_V023_SKILL_REGISTRY_PATH='packages/db/prisma/migrations/20261118300000_skill_registry/migration.sql'
 readonly REVIEWED_V023_SKILL_REGISTRY_SHA256='f7d435c27d89a1bd41da8b889ca2305e58a01fb1ca8c15bf0ff06cab67f94cf2'
 readonly REVIEWED_V023_MIGRATION_TREE_SHA256='a5f250afa342bf153deeaf965010a8d410b52ee6910a631d7d7ba3a591dadf21'
+# Tenants delete policy (BRA-359). RLS statements (ENABLE ROW LEVEL SECURITY, CREATE POLICY) are never
+# admitted by the generic rule below, which stays strict. This one file is admitted only as exactly itself
+# (a single Add, pinned sha256), against the pinned live release v0.2.11 and the exact reviewed 69-file
+# candidate migration tree. Any other delta, release or byte yields exit 68. Any change needs a new review.
+readonly REVIEWED_TENANTS_POLICY_PREVIOUS_RELEASE='2f79a920eff70eef74f43bf5cf3592e4e4234ad8'
+readonly REVIEWED_TENANTS_POLICY_PATH='packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql'
+readonly REVIEWED_TENANTS_POLICY_SHA256='8ead94593df5ce8990a599b808de4b1c806a752eda735ae6955771d96213e114'
+readonly REVIEWED_TENANTS_POLICY_MIGRATION_TREE_SHA256='6a936503517506f4b0cc14330874cb33aaf163a3d81138a9645e3eb6a30c3d94'
 
 die() { local code="$1"; shift; printf 'deploy-platform: %s\n' "$*" >&2; exit "$code"; }
 require_value() { test -n "${!1:-}" || die "$EXIT_INPUT" "missing required input: $1"; }
@@ -113,6 +121,59 @@ verify_pulled_ref() {
   docker pull "$expected" >/dev/null || return 1
   refs="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$expected")" || return 1
   test "$(printf '%s\n' "$refs" | grep -Fxc -- "$expected")" = 1
+}
+
+# Every image the cutover and the backup profile will start must be on the host
+# BEFORE the cutover: a pull failure after `up -d` would trigger a rollback of a
+# healthy release. Images already present (digest-pinned api/ui, pinned sidecars)
+# are left alone; a mutable tag that exists locally is not re-pulled, so a deploy
+# never silently changes a running side service. Needs the override written first.
+# Time limits (seconds, variables so tests can shorten them): image list 60, each
+# pull 300, each inspection 30 (all capped by the remaining budget), whole step 900,
+# checked before every return: an inspection that ends after the budget is a stop. A limit hit, or no usable `timeout`, returns 1 (the caller
+# exits 67 before any migration or cutover); a limit is never read as success. After
+# a timed-out pull the image is still inspected and must be present.
+prepull_inspect() {
+  # 0 present · 1 absent, failed or timed out (never read as present) · 2 no budget left (inspect not called)
+  local image="$1" deadline="$2" inspect_limit="$3" remaining limit
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 2
+  limit="$inspect_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+  timeout -k 10 "$limit" docker image inspect -- "$image" >/dev/null 2>&1 || return 1
+}
+
+prepull_missing_images() {
+  local images image list_limit pull_limit total_limit inspect_limit deadline remaining limit rc=0 irc
+  list_limit="${PREPULL_LIST_TIMEOUT:-60}"; pull_limit="${PREPULL_PULL_TIMEOUT:-300}"
+  total_limit="${PREPULL_TOTAL_TIMEOUT:-900}"; inspect_limit="${PREPULL_INSPECT_TIMEOUT:-30}"
+  for limit in "$list_limit" "$pull_limit" "$total_limit" "$inspect_limit"; do
+    case "$limit" in ""|*[!0-9]*|0) return 1 ;; esac
+  done
+  command -v timeout >/dev/null 2>&1 || return 1
+  deadline=$((SECONDS + total_limit))
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  limit="$list_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+  images="$(timeout -k 10 "$limit" docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+    -f "$compose_file" -f "$override_file" --profile backup config --images)" || return 1
+  test -n "$(printf '%s\n' "$images" | sed '/^[[:space:]]*$/d')" || return 1
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  while IFS= read -r image; do
+    test -n "$image" || continue
+    irc=0; prepull_inspect "$image" "$deadline" "$inspect_limit" || irc=$?
+    case "$irc" in
+      0) remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1; continue ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+    remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+    limit="$pull_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+    rc=0
+    timeout -k 10 "$limit" docker pull -- "$image" >/dev/null || rc=$?
+    case "$rc" in 0|124|137) ;; *) return 1 ;; esac
+    prepull_inspect "$image" "$deadline" "$inspect_limit" || return 1
+    remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  done <<EOF
+$images
+EOF
 }
 
 write_override() {
@@ -494,6 +555,37 @@ reviewed_job_ux_delta() {
   test "$tree_hash" = "$REVIEWED_JOBUX_MIGRATION_TREE_SHA256"
 }
 
+reviewed_tenants_policy_delta() {
+  local staged="$1" delta_manifest="$2" path tree_hash
+  local discovery="$staged/migration-delta.name-status" meta="$staged/migration-delta.meta"
+  local reviewed_previous="${delta_previous_release:-${PREVIOUS_RELEASE_COMMIT:-}}"
+  local reviewed_candidate="${release_commit:-${RELEASE_COMMIT:-}}"
+  local reviewed_api="${api_ref:-${API_IMAGE_REF:-}}" reviewed_ui="${ui_ref:-${UI_IMAGE_REF:-}}"
+  test "$reviewed_previous" = "$REVIEWED_TENANTS_POLICY_PREVIOUS_RELEASE" || return 1
+  [[ "$reviewed_candidate" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ "$reviewed_api" =~ ^ghcr[.]io/kocakkmustafa/braavolabs/api@sha256:[0-9a-f]{64}$ ]] || return 1
+  [[ "$reviewed_ui" =~ ^ghcr[.]io/kocakkmustafa/braavolabs/ui@sha256:[0-9a-f]{64}$ ]] || return 1
+  for path in "$delta_manifest" "$discovery" "$meta" "$staged/$REVIEWED_TENANTS_POLICY_PATH"; do
+    test -f "$path" && test ! -L "$path" || return 1
+  done
+  for path in packages packages/db packages/db/prisma packages/db/prisma/migrations; do
+    test -d "$staged/$path" && test ! -L "$staged/$path" || return 1
+  done
+  test -z "$(find "$staged/packages/db/prisma/migrations" -type l -print -quit)" || return 1
+  # Exactly the one reviewed file, byte for byte, as an Add.
+  cmp -s "$delta_manifest" <(printf '%s  %s\n' "$REVIEWED_TENANTS_POLICY_SHA256" "$REVIEWED_TENANTS_POLICY_PATH") || return 1
+  cmp -s "$discovery" <(printf 'A\t%s\n' "$REVIEWED_TENANTS_POLICY_PATH") || return 1
+  test "$(sha256sum "$staged/$REVIEWED_TENANTS_POLICY_PATH" | awk '{print $1}')" = "$REVIEWED_TENANTS_POLICY_SHA256" || return 1
+  cmp -s "$meta" <(printf 'previousRelease=%s\ncandidateRelease=%s\napi=%s\nui=%s\ndiscoverySha256=%s\ndeltaSha256=%s\n' \
+    "$reviewed_previous" "$reviewed_candidate" "$reviewed_api" "$reviewed_ui" \
+    "$(sha256sum "$discovery" | awk '{print $1}')" \
+    "$(sha256sum "$delta_manifest" | awk '{print $1}')") || return 1
+  tree_hash="$(cd "$staged" &&
+    find packages/db/prisma/migrations -type f -name migration.sql -print0 |
+      LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')" || return 1
+  test "$tree_hash" = "$REVIEWED_TENANTS_POLICY_MIGRATION_TREE_SHA256"
+}
+
 reviewed_connector_delta() {
   local staged="$1" delta_manifest="$2" path tree_hash
   local discovery="$staged/migration-delta.name-status" meta="$staged/migration-delta.meta"
@@ -628,6 +720,13 @@ migration_is_eligible() {
        -e "$REVIEWED_V023_SANDBOX_ESCAPE_PATH" -e "$REVIEWED_V023_TENANT_REPOS_PATH" \
        -e "$REVIEWED_V023_SKILL_REGISTRY_PATH" "$staged/migration-delta.name-status"; then
     reviewed_v023_delta "$staged" "$delta_manifest"
+    return "$?"
+  fi
+  # The tenants delete-policy migration is admitted only as exactly itself; if its path
+  # shows up, nothing else (reviewed or generic) may apply.
+  if grep -Fq -e "$REVIEWED_TENANTS_POLICY_PATH" "$delta_manifest" ||
+     grep -Fq -e "$REVIEWED_TENANTS_POLICY_PATH" "$staged/migration-delta.name-status"; then
+    reviewed_tenants_policy_delta "$staged" "$delta_manifest"
     return "$?"
   fi
   # The connector scope/audience migration is admitted only as exactly itself; if
@@ -811,9 +910,171 @@ run_candidate_migration() {
     'test -n "${MIGRATE_DATABASE_URL:-}"; export DATABASE_URL="$MIGRATE_DATABASE_URL"; cd /app/packages/db; exec npx prisma migrate deploy'
 }
 
+# Mandatory pre-migration logical backup (BRA-123). The dump lives under
+# $app_root/predeploy-backups (mutable state, outside the sealed release input).
+# Output is limited to fixed words, whole MiB (rounded down) and sha256; never a
+# path, file name, connection string or command output. Every failure prints ONE
+# line: `predeploy backup: failed reason=<dir|disk|dump|timeout|gzip|size|move|digest>`.
+#
+# Only plain files whose name matches EXACTLY
+#   predeploy-<40 hex>-<YYYYMMDDTHHMMSSZ>.sql.gz   (and its .part.<digits> form)
+# are ever read, counted or deleted; nothing else in the directory is touched.
+#
+# Argument "resume" (release already cut over; its migration was applied by the
+# earlier run): NO new dump is taken and a backup problem can never fail the
+# deploy or roll back. A verified backup of this release is reported if present.
+# Fresh path: a NEW dump is ALWAYS taken (never reused, whatever the age of an
+# earlier one) after a free-space check. Retention keeps the newest three plus
+# the OLDEST verified dump of this release, the true "pre-migration" one (later
+# dumps of the same release may contain a half-applied migration). A later
+# release's deploy can delete it (protection covers only the release being deployed).
+
+# Prints "<stamp> <name>" for each exact-pattern plain file ($1 = commit filter,
+# $2 = max age in minutes; both optional). Needs $dir.
+backup_candidates() {
+  local commit="${1:-}" maxmin="${2:-}" file base
+  { if test -n "$maxmin"; then
+      find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz' -mmin "-$maxmin" -print0
+    else
+      find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz' -print0
+    fi; } 2>/dev/null | while IFS= read -r -d '' file; do
+    base="${file##*/}"
+    [[ "$base" =~ ^predeploy-([0-9a-f]{40})-([0-9]{8}T[0-9]{6}Z)\.sql\.gz$ ]] || continue
+    test -z "$commit" || test "${BASH_REMATCH[1]}" = "$commit" || continue
+    printf '%s %s\n' "${BASH_REMATCH[2]}" "$base"
+  done || :
+}
+
+# Sets reuse_size / reuse_digest / reuse_path from the newest verified backup of
+# this release ($1 = max age in minutes, empty = any age; $2 = "oldest" picks the
+# oldest verified one instead of the newest).
+find_verified_backup() {
+  local list line path size digest order=-r
+  test "${2:-}" != oldest || order=''
+  # shellcheck disable=SC2086
+  list="$(backup_candidates "$release_commit" "${1:-}" | sort $order || :)"
+  test -n "$list" || return 1
+  while IFS= read -r line; do
+    path="$dir/${line#* }"
+    if test -f "$path" && ! test -L "$path" && gzip -t "$path" 2>/dev/null; then
+      size="$(wc -c 2>/dev/null < "$path" | tr -d ' ')"
+      digest="$(sha256sum "$path" 2>/dev/null | awk '{print $1}')"
+      if [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 && [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+        reuse_size="$size"; reuse_digest="$digest"; reuse_path="$path"
+        return 0
+      fi
+    fi
+  done <<< "$list"
+  return 1
+}
+
+# Keep the newest three exact-pattern backups, plus ($1 = the dump taken in this
+# run) and the OLDEST verified dump of this release (a corrupt oldest one is not
+# protected; the next verified one is). Normally at most four files remain; if the
+# server clock went backwards, five (disk space only, no data loss). Drops
+# exact-pattern .part leftovers older than a day. Never blocks.
+backup_retention() {
+  local protect="${1:-}" oldest='' list line path kept=0 file base
+  if find_verified_backup '' oldest; then oldest="$reuse_path"; fi
+  list="$(backup_candidates | sort -r || :)"
+  if test -n "$list"; then
+    while IFS= read -r line; do
+      kept=$((kept + 1))
+      test "$kept" -gt 3 || continue
+      path="$dir/${line#* }"
+      test "$path" != "$protect" || continue
+      test -z "$oldest" || test "$path" != "$oldest" || continue
+      rm -f -- "$path" 2>/dev/null || :
+    done <<< "$list"
+  fi
+  find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz.part.*' -mtime +1 -print0 2>/dev/null |
+    while IFS= read -r -d '' file; do
+      base="${file##*/}"
+      [[ "$base" =~ ^predeploy-[0-9a-f]{40}-[0-9]{8}T[0-9]{6}Z\.sql\.gz\.part\.[0-9]+$ ]] || continue
+      rm -f -- "$file" 2>/dev/null || :
+    done || :
+}
+
+predeploy_backup() {
+  local mode="${1:-new}" dir="$app_root/predeploy-backups" stamp final part size digest prev_umask
+  local reuse_size='' reuse_digest='' reuse_path='' first_of_release=yes newest newest_size free_kib need_kib reason rcs=()
+  prev_umask="$(umask)"
+  umask 077
+  if test "$mode" = resume; then
+    if test -d "$dir" && ! test -L "$dir" && find_verified_backup ''; then
+      printf 'predeploy backup: size_mib=%s sha256=%s reused=yes\n' "$((reuse_size / 1048576))" "$reuse_digest"
+    else
+      printf 'predeploy backup: none (resume)\n'
+    fi
+    umask "$prev_umask"
+    return 0
+  fi
+  if test -L "$dir" || ! install -d -m 0700 "$dir" 2>/dev/null; then
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=dir\n'; return 1
+  fi
+  # Fresh path never reuses: note only whether this release already has a
+  # verified backup (decided before the new dump exists).
+  if find_verified_backup ''; then first_of_release=no; fi
+  # Free-space check (backup directory's file system): at least 1 GiB and three
+  # times the newest existing backup; otherwise no dump is attempted.
+  newest_size=0
+  newest="$(backup_candidates | sort -r | head -n 1 || :)"
+  if test -n "$newest"; then
+    newest_size="$(wc -c 2>/dev/null < "$dir/${newest#* }" | tr -d ' ')"
+    [[ "$newest_size" =~ ^[0-9]+$ ]] || newest_size=0
+  fi
+  need_kib=$(( (newest_size * 3 + 1023) / 1024 ))
+  test "$need_kib" -ge 1048576 || need_kib=1048576
+  free_kib="$(df -Pk "$dir" 2>/dev/null | awk 'NR==2 {print $4}' || :)"
+  if ! [[ "$free_kib" =~ ^[0-9]+$ ]] || test "$free_kib" -lt "$need_kib"; then
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=disk\n'; return 1
+  fi
+  stamp="$(date -u '+%Y%m%dT%H%M%SZ')"
+  final="$dir/predeploy-${release_commit}-${stamp}.sql.gz"
+  part="${final}.part.$$"
+  # Two time limits: `timeout 600` inside the postgres container, and an outer
+  # `timeout -k 10 660` so a hung docker client cannot hold the deploy lock.
+  reason=''
+  timeout -k 10 660 docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+    -f "$compose_file" -f "$override_file" \
+    exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod </dev/null 2>/dev/null |
+    gzip 2>/dev/null > "$part" 2>/dev/null || { rcs=("${PIPESTATUS[@]}"); reason=dump; }
+  if test -n "$reason"; then
+    case "${rcs[0]:-0}" in
+      124|137) reason=timeout ;;
+      0|141) reason=gzip ;;
+    esac
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=%s\n' "$reason"; return 1
+  fi
+  if ! gzip -t "$part" 2>/dev/null; then
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=gzip\n'; return 1
+  fi
+  size="$(wc -c 2>/dev/null < "$part" | tr -d ' ')"
+  if ! { [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024; }; then
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=size\n'; return 1
+  fi
+  if ! mv -f -- "$part" "$final" 2>/dev/null; then
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=move\n'; return 1
+  fi
+  digest="$(sha256sum "$final" 2>/dev/null | awk '{print $1}')"
+  if ! [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+    rm -f -- "$final" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=digest\n'; return 1
+  fi
+  printf 'predeploy backup: size_mib=%s sha256=%s first_of_release=%s\n' "$((size / 1048576))" "$digest" "$first_of_release"
+  backup_retention "$final"
+  umask "$prev_umask"
+  return 0
+}
+
 remote_main() {
   release_commit="$1"; api_ref="$2"; ui_ref="$3"; app_root="$4"; incoming="$5"
   test "$app_root" = /opt/braavolabs || test "${DEPLOY_HERMETIC_TEST:-0}" = 1 || exit "$EXIT_INPUT"
+  [[ "$release_commit" =~ ^[0-9a-f]{40}$ ]] || exit "$EXIT_INPUT"
   is_digest_ref "$api_ref" && is_digest_ref "$ui_ref" || exit "$EXIT_INPUT"
   case "$incoming" in "$app_root/incoming/$release_commit."[0-9]*) ;; *) exit "$EXIT_INPUT" ;; esac
   release_root="$app_root/releases/$release_commit"
@@ -911,6 +1172,11 @@ remote_main() {
 
   verify_pulled_ref "$api_ref" && verify_pulled_ref "$ui_ref" || exit "$EXIT_IMAGE"
   write_override "$api_ref" "$ui_ref" "$override_file" || exit "$EXIT_JOURNAL"
+  # Resume path: the candidate is already cut over and running; a pull failure or
+  # abort must not roll back a healthy candidate, so nothing is pre-pulled here.
+  if test "$resume_candidate" = 0; then
+    prepull_missing_images || exit "$EXIT_IMAGE"
+  fi
   migration_is_eligible "$staged_root" "$staged_root/migration-delta.sha256" || {
     migration_result=manual-review-required
     journal_transition MIGRATE_CANDIDATE rejected || exit "$EXIT_JOURNAL"
@@ -919,6 +1185,9 @@ remote_main() {
 
   if test "$resume_candidate" = 1; then
     verify_candidate_running || { fail_after_cutover "$EXIT_IMAGE"; exit "$?"; }
+    # Resume: the migration was already applied; no new dump, and a missing
+    # backup never fails or rolls back this release (always returns 0).
+    predeploy_backup resume
     migration_result=pending
     run_candidate_migration || { fail_after_cutover "$EXIT_MIGRATION"; exit "$?"; }
     migration_result=no-op
@@ -939,6 +1208,11 @@ remote_main() {
 
   journal_transition CAPTURE_PREVIOUS complete || exit "$EXIT_JOURNAL"
   journal_transition STAGE_RELEASE complete || exit "$EXIT_JOURNAL"
+  predeploy_backup || {
+    migration_result=backup-failed
+    journal_transition MIGRATE_CANDIDATE rejected || exit "$EXIT_JOURNAL"
+    exit "$EXIT_BACKUP"
+  }
   migration_result=pending
   journal_transition MIGRATE_CANDIDATE pending || exit "$EXIT_JOURNAL"
   run_candidate_migration || {

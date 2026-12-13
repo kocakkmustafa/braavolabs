@@ -37,6 +37,18 @@ export function upgradeTenantPlan(tenantId: string, plan: "TEAM" | "INDIVIDUAL" 
   });
 }
 
+/**
+ * TEST-STATE shortcut (BRA-217): the agent write routes now REFUSE paid-tier tools for every plan (until BRA-214), so a
+ * spec that exercises such a tool at RUN time seeds the agent's tool list directly, like the plan flip above. The
+ * policy itself is untouched; the refusal is asserted through the real API where a spec needs it.
+ */
+export function setAgentToolsDirect(agentId: string, tools: string[]): void {
+  if (!/^[\w-]+$/.test(agentId) || !tools.every((t) => /^[a-z0-9_]{1,64}$/.test(t))) throw new Error("unsafe agent id or tool name");
+  execFileSync("psql", [DB, "-v", "ON_ERROR_STOP=1", "-q", "-c", `UPDATE agents SET tools = '${JSON.stringify(tools)}'::jsonb WHERE id = '${agentId}'`], {
+    stdio: "pipe",
+  });
+}
+
 /** Unique tenant on the TEAM plan, ready for a CUSTOM provider. */
 export async function newPaidTenant(request: APIRequestContext): Promise<Tenant> {
   const { token } = await registerViaApi(request);

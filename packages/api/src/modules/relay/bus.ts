@@ -93,7 +93,7 @@ export async function publishSessionEvent(session: SessionRecord, input: Session
     }
   } catch (err) {
     logger.warn(
-      { sessionId, tenantId, type: input.type, err: (err as Error).message },
+      { sessionId, tenantId, type: input.type, err },
       "publishSessionEvent failed (non-fatal)",
     );
   }
@@ -106,7 +106,7 @@ export async function getBufferedSessionEvents(sessionId: string, tenantId: stri
     const evs = raw.map((r) => JSON.parse(r) as SessionEvent);
     return afterSeq > 0 ? evs.filter((e) => e.seq > afterSeq) : evs;
   } catch (err) {
-    logger.warn({ sessionId, tenantId, err: (err as Error).message }, "getBufferedSessionEvents failed (non-fatal)");
+    logger.warn({ sessionId, tenantId, err }, "getBufferedSessionEvents failed (non-fatal)");
     return [];
   }
 }
@@ -143,7 +143,7 @@ export async function publishControlCommand(session: SessionRecord, cmd: Control
     return true;
   } catch (err) {
     logger.warn(
-      { sessionId, tenantId, type: cmd.type, err: (err as Error).message },
+      { sessionId, tenantId, type: cmd.type, err },
       "publishControlCommand failed — command NOT delivered",
     );
     return false;
@@ -157,7 +157,7 @@ export async function getBufferedControlCommands(sessionId: string, tenantId: st
     const cmds = raw.map((r) => JSON.parse(r) as ControlCommandMessage);
     return afterSeq > 0 ? cmds.filter((c) => c.seq > afterSeq) : cmds;
   } catch (err) {
-    logger.warn({ sessionId, tenantId, err: (err as Error).message }, "getBufferedControlCommands failed (non-fatal)");
+    logger.warn({ sessionId, tenantId, err }, "getBufferedControlCommands failed (non-fatal)");
     return [];
   }
 }

@@ -180,6 +180,25 @@ describe("bütçe sınırı: budgetUsd = min(kalan, cap - harcanan)", () => {
     await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: "CASCADE" }, companyConfig: {}, loopParams: params, runLoop: run, runBudgetUsd: 1 });
     expect(run.mock.calls[1][0].budgetUsd).toBeCloseTo(0.8);
   });
+  // BRA-227 (#374 Codex executor.ts:439): a RESUMED step has already spent its paused leg(s); the strong attempt gets what is
+  // left of the run budget AFTER them ($1 run, $0.80 spent: ~$0.19, not ~$0.99), and the cap counts them too.
+  it("priorSpentUsd: CASCADE güçlü koşu kalan bütçeyle sınırlı (önceki ayak düşülür)", async () => {
+    const run = mk((p) => p.model === STRONG ? res({ model: STRONG }) : res({ model: "claude-haiku-5-5", finalContent: BAD, totalCostUsd: 0.01 }));
+    await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: "CASCADE" }, companyConfig: {}, loopParams: params, runLoop: run, runBudgetUsd: 1, priorSpentUsd: 0.8 });
+    expect(run.mock.calls[1][0].budgetUsd).toBeCloseTo(0.19);
+  });
+  it("priorSpentUsd: önceki ayak cap'e de sayılır", async () => {
+    const run = mk(() => res({ model: "claude-haiku-5-5", finalContent: BAD, totalCostUsd: 0.01 }));
+    const r = await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: "CASCADE", modelModeConfig: { budgetUsdCap: 0.5 } }, companyConfig: {}, loopParams: params, runLoop: run, runBudgetUsd: 1, priorSpentUsd: 0.47 });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(r.modeDetail).toMatchObject({ escalated: false, escalation: "skipped_budget_cap" });
+  });
+  it("priorSpentUsd: kalan yetersizse yükseltme yok (skipped_budget)", async () => {
+    const run = mk(() => res({ model: "claude-haiku-5-5", finalContent: BAD, totalCostUsd: 0.01 }));
+    const r = await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: "CASCADE" }, companyConfig: {}, loopParams: params, runLoop: run, runBudgetUsd: 1, priorSpentUsd: 0.97 });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(r.modeDetail).toMatchObject({ escalated: false, escalation: "skipped_budget" });
+  });
   it("tek tur bütçeyi aştı (maliyet > bütçe) -> CASCADE yükseltmez, skipped_budget", async () => {
     const run = mk(() => res({ model: "claude-haiku-5-5", finalContent: BAD, totalCostUsd: 2 }));
     const r = await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: "CASCADE" }, companyConfig: {}, loopParams: params, runLoop: run, runBudgetUsd: 1 });

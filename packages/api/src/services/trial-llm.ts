@@ -218,7 +218,7 @@ export async function commitTrialRun(tenantId: string, costUsd?: number): Promis
       await settleTrialCredit(tenantId, TRIAL_LLM_RESERVATION_USD, costUsd);
     } catch (err) {
       logger.warn(
-        { tenantId, costUsd, err: (err as Error).message },
+        { tenantId, costUsd, err },
         "commitTrialRun: settling the hosted-trial cost bucket failed (non-fatal — run-count commit already landed)",
       );
     }
@@ -242,7 +242,7 @@ export async function refundTrialReservation(tenantId: string): Promise<void> {
     await refundTrialCredit(tenantId, TRIAL_LLM_RESERVATION_USD);
   } catch (err) {
     logger.warn(
-      { tenantId, err: (err as Error).message },
+      { tenantId, err },
       "refundTrialReservation: refunding the hosted-trial cost bucket failed (non-fatal)",
     );
   }

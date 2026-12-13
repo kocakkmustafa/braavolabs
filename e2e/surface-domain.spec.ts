@@ -261,7 +261,7 @@ const MALFORMED_BRACKETED_AUTHORITIES = [
 ] as const;
 const LOCALES = ["ar", "de", "en", "es", "fr", "tr"] as const;
 const EXPECTED_PRICING_DESCRIPTION =
-  "Planned pricing preview: Individual $19.99/month and Team $39/active-user/month. Not currently purchasable; inference is not included.";
+  "Subscriptions are sold in the iOS app through the App Store. Individual $19.99/month (US). Inference is not included.";
 const FORBIDDEN_RENDERED_CLAIMS = [
   /\bFree\b/i,
   /\bCreator\b/,
@@ -469,14 +469,36 @@ test("www renders public truth without tenant content, auth cookies, or unresolv
   expect(response.headers()["set-cookie"] ?? "").not.toMatch(/bv_(?:access|refresh)_token/i);
 
   const body = await response.text();
-  expect(body).toContain("Individual");
-  expect(body).toContain("$19.99/month");
-  expect(body).toContain("$39/active-user/month");
+  // BRA-006: one "subscribe in the app" box; no Team plan, no preview badge.
+  expect(body).toContain("Subscribe in the app");
+  expect(body).toContain("Individual — $19.99/month");
+  expect(body).not.toContain("$39");
+  expect(body).not.toMatch(/Team —/);
   expect(body).toContain("Private Mode — preview");
   expect(body).toContain("Cloud Agent Mode — in development");
-  expect(body).toContain("Pricing preview — not currently purchasable");
+  expect(body).not.toMatch(/not currently purchasable|Pricing preview/i);
+  expect(body).toContain('href="https://apps.apple.com/app/id6771440905"');
   expect(body).not.toMatch(/\bfeatures\.[a-zA-Z0-9_.-]+\b/);
   expect(body).not.toMatch(/data-tenant|dashboard API|CommandPalette/i);
+});
+
+test("BRA-006: /pricing offers only 'subscribe in the app' (EN and TR); no Team plan, no preview wording", async ({ request }) => {
+  for (const { cookie, title, button, forbidden } of [
+    { cookie: "en", title: "Subscribe in the app", button: "Get the iOS app", forbidden: /not currently purchasable|Planned pricing/i },
+    { cookie: "tr", title: "Uygulamadan abone ol", button: "iOS uygulamasını indir", forbidden: /satın alınamaz|Planlanan fiyatlar/i },
+  ]) {
+    const response = await request.get("/pricing", { headers: { ...WWW, Cookie: `NEXT_LOCALE=${cookie}` }, maxRedirects: 0 });
+    expect(response.status(), cookie).toBe(200);
+    const body = await response.text();
+    const visible = body.replace(/<script\b[\s\S]*?<\/script>/gi, "");
+    expect(visible.match(new RegExp(title, "g")), `${cookie}: box title once`).toHaveLength(1);
+    expect(body, cookie).not.toContain("$39");
+    expect(body, cookie).not.toContain("Team —");
+    expect(body, cookie).not.toMatch(forbidden);
+    expect(body, cookie).toMatch(new RegExp(`<a href="https://apps\\.apple\\.com/app/id6771440905"[^>]*>${button}</a>`));
+    // The one price is the Individual price, inside the box.
+    expect(body, cookie).toMatch(/Individual — \$19[.,]99/);
+  }
 });
 
 test("shared logo is available logged out on both product hosts", async ({ request }) => {
@@ -577,21 +599,21 @@ test("machine-readable public claims use the same frozen contract", async ({ req
   }
   expect(software).toBeDefined();
   expect(software?.featureList).toEqual([
-    "Pricing preview — not currently purchasable",
-    "Planned pricing: Individual $19.99/month; Team $39/active-user/month; not currently purchasable",
+    "Subscriptions are sold in the iOS app through the App Store. Individual $19.99/month (US). Inference is not included.",
     "Private Mode — preview; its complete data-handling and security contract remains in development.",
     "Cloud Agent Mode — in development; its execution, consent, and retention contract is not presented as generally available.",
     "Holding — premium/private preview",
     "Signed evidence — in development",
   ]);
   expect(body).toContain("Individual — $19.99/month");
-  expect(body).toContain("Team — $39/active-user/month");
+  expect(body).not.toContain("Team —");
+  expect(jsonLd).not.toContain("$39");
   expect(jsonLd).toContain("Inference is not included");
   expect(jsonLd).toContain("Private Mode — preview");
   expect(jsonLd).toContain("Cloud Agent Mode — in development");
-  expect(jsonLd).toContain("Pricing preview — not currently purchasable");
+  expect(jsonLd).not.toMatch(/not currently purchasable|Pricing preview/i);
   expect(jsonLd).not.toContain('"@type":"Offer"');
-  expect(body).toContain("Pricing preview — not currently purchasable");
+  expect(body).not.toMatch(/not currently purchasable|Pricing preview/i);
 });
 
 test("captures the corrected public home for review evidence", async ({ page, request }) => {
@@ -605,8 +627,8 @@ test("captures the corrected public home for review evidence", async ({ page, re
       '<head><style>body{margin:0;background:#06070a;color:#e8ebf0;font-family:system-ui,sans-serif}a{color:inherit}.bv-glass{border:1px solid #3a4150;border-radius:16px}.text-on-surface-variant{color:#9aa3b2}</style>',
     );
   await page.setContent(html, { waitUntil: "domcontentloaded" });
-  await expect(page.getByRole("heading", { name: "Individual — $19.99/month" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Team — $39/active-user/month" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Subscribe in the app" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Get the iOS app" })).toHaveAttribute("href", "https://apps.apple.com/app/id6771440905");
   await page.screenshot({ path: "test-results/br-p0-000-public-home-after.png", fullPage: true });
 });
 

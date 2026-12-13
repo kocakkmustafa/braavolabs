@@ -52,6 +52,11 @@ export interface RunStepWithModelModeOptions {
    * budgetUsd = min(runBudgetUsd - harcanan, budgetUsdCap - harcanan) bu değerden türetilir.
    */
   runBudgetUsd: number;
+  /**
+   * BRA-227: bu adımın bu çağrıdan ÖNCE harcadığı tutar (sürdürülen adımın duraklayan ayağı/ayakları). `runBudgetUsd` ve
+   * `budgetUsdCap` karşısında, ucuz denemenin harcamasıyla birlikte "harcanan"a sayılır; güçlü deneme yalnız kalanı alır.
+   */
+  priorSpentUsd?: number;
   /** true ise kip DIRECT'e zorlanır (takeover: aiConfigOverride/resumeMessages). */
   forceDirectReason?: string;
 }
@@ -127,7 +132,8 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
   return runCompare();
 
   /** Sonraki denemeye verilebilecek bütçe: min(koşu kalanı, cap - harcanan). <=0 ise deneme atlanır. */
-  function allowance(spent: number): { usd: number; reason?: "budget" | "budget_cap" } {
+  function allowance(legSpent: number): { usd: number; reason?: "budget" | "budget_cap" } {
+    const spent = legSpent + Math.max(0, opts.priorSpentUsd ?? 0);
     const remaining = runBudgetUsd - spent;
     const capLeft = config.budgetUsdCap !== undefined ? config.budgetUsdCap - spent : Infinity;
     // Döngü bütçeyi tur SONUNDA denetler: çok küçük kalanla başlayan deneme yine de en az bir tam tur
