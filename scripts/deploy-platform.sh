@@ -875,11 +875,11 @@ migration_is_eligible() {
     case "$relative" in packages/db/prisma/migrations/*/migration.sql) ;; *) return 1 ;; esac
     file="$staged/$relative"
     test -f "$file" && test ! -L "$file" || return 1
-    # Strip comments the way SQL lexes them, left to right: a -- comment ends the line (a /*
-    # after it is comment text), comment markers inside a '...' literal are literal text.
-    # Fail closed (exit 42) on whatever cannot be lexed with certainty here: dollar quotes,
-    # quoted identifiers, backslashes, nested or stray block markers, and ; -- /* */ inside
-    # a literal (those would change how statements are split below).
+    # Strip comments the way SQL lexes them, left to right: a -- comment ends the line and
+    # comment markers inside a '...' literal are literal text. Fail closed (exit 42) on
+    # whatever cannot be lexed with certainty here: dollar quotes, quoted identifiers,
+    # backslashes, nested or stray block markers, /* or */ inside a -- comment, and
+    # ; -- /* */ inside a literal (those would change how statements are split below).
     normalized="$(awk -v q="'" '
       BEGIN { block=0; lit=0; bad=0 }
       {
@@ -899,7 +899,11 @@ migration_is_eligible() {
             if (c == ";" || c == "\\" || d == "--" || d == "/*" || d == "*/") { bad=1; exit }
             out=out c; i++; continue
           }
-          if (d == "--") break
+          if (d == "--") {
+            rest=substr(line,i)
+            if (index(rest,"/*") || index(rest,"*/")) { bad=1; exit }
+            break
+          }
           if (d == "/*") { block=1; out=out " "; i+=2; continue }
           if (d == "*/" || c == "\"" || c == "$" || c == "\\") { bad=1; exit }
           if (c == q) lit=1

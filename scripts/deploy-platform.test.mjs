@@ -2172,7 +2172,8 @@ const migrationCases = [
   // lex with certainty (dollar quotes, quoted identifiers, backslashes, nested or stray
   // comment markers, risky characters inside a literal) is refused.
   ["string default", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'it''s ok';", 0],
-  ["comment after statement with quote", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x'; -- it's fine /* really */", 0],
+  ["comment after statement with quote", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x'; -- it's fine; really", 0],
+  ["block markers inside a line comment", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x'; -- fine /* really */", 68],
   ["drop hidden by dashes in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT '--'; DROP TABLE users; --'\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
   ["drop hidden by block markers in literals", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT '/*'; DROP TABLE users; ALTER TABLE subscription ADD COLUMN b TEXT DEFAULT '*/';", 68],
   ["drop hidden by block opener inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER -- /*\n;DROP TABLE users;\n-- */\n;", 68],
