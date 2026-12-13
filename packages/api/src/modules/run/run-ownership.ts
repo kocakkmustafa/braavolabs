@@ -74,7 +74,7 @@ export async function claimRunOwnership(
     WHERE id = ${runId}
       AND status::text IN ('PENDING', 'RUNNING')
       AND EXISTS (SELECT 1 FROM pipelines p JOIN companies c ON c.id = p.company_id WHERE p.id = runs.pipeline_id AND c.tenant_id = ${tenantId})
-      AND (owner_worker_id IS NULL OR owner_worker_id = ${ownerId} OR heartbeat_at IS NULL
+      AND (owner_worker_id IS NULL OR owner_worker_id = ${ownerId} OR owner_worker_id = ${yieldMarker(ownerId)} OR heartbeat_at IS NULL
            OR heartbeat_at < (now() AT TIME ZONE 'UTC') - (${ms} * interval '1 millisecond'))`);
   return count === 1;
 }
@@ -89,16 +89,35 @@ export async function claimRunOwnership(
 export async function beatRunOwnership(runId: string, tenantId: string, ownerId: string): Promise<boolean> {
   const count = await exec(tenantId, (tx) => tx.$executeRaw`
     UPDATE runs SET heartbeat_at = (now() AT TIME ZONE 'UTC'), owner_worker_id = ${ownerId}
-    WHERE id = ${runId} AND (owner_worker_id = ${ownerId} OR owner_worker_id IS NULL) AND status::text IN ('PENDING', 'RUNNING')
+    WHERE id = ${runId} AND (owner_worker_id = ${ownerId} OR owner_worker_id IS NULL OR owner_worker_id LIKE 'yield:%') AND status::text IN ('PENDING', 'RUNNING')
       AND EXISTS (SELECT 1 FROM pipelines p JOIN companies c ON c.id = p.company_id WHERE p.id = runs.pipeline_id AND c.tenant_id = ${tenantId})`);
   return count === 1;
 }
 
-/** `owner = NULL WHERE owner = me`: a no-op once someone else owns the run. */
+/**
+ * A yielded run is marked, not freed: `yield:<owner id>`. Only a live executor of the run re-takes it (its beat: owner NULL or any
+ * yield mark) or the yielder itself (its reclaim). A third job's claim and the sweeper do NOT take it while the heartbeat (written at
+ * the yielder's claim, not renewed while it waits) is fresh; a dead executor is taken over once it is stale. So the yield window
+ * never opens a second executor (plain NULL would let any duplicate job claim the run).
+ */
+function yieldMarker(ownerId: string): string {
+  return `yield:${ownerId}`;
+}
+
+/** `owner = yield:me WHERE owner = me`. A no-op once someone else owns the run. */
+export async function yieldRunOwnership(runId: string, tenantId: string, ownerId: string): Promise<boolean> {
+  const count = await exec(tenantId, (tx) => tx.$executeRaw`
+    UPDATE runs SET owner_worker_id = ${yieldMarker(ownerId)}
+    WHERE id = ${runId} AND owner_worker_id = ${ownerId}
+      AND EXISTS (SELECT 1 FROM pipelines p JOIN companies c ON c.id = p.company_id WHERE p.id = runs.pipeline_id AND c.tenant_id = ${tenantId})`);
+  return count === 1;
+}
+
+/** `owner = NULL WHERE owner = me` (or my yield mark): a no-op once someone else owns the run. */
 export async function releaseRunOwnership(runId: string, tenantId: string, ownerId: string): Promise<boolean> {
   const count = await exec(tenantId, (tx) => tx.$executeRaw`
     UPDATE runs SET owner_worker_id = NULL
-    WHERE id = ${runId} AND owner_worker_id = ${ownerId}
+    WHERE id = ${runId} AND owner_worker_id IN (${ownerId}, ${yieldMarker(ownerId)})
       AND EXISTS (SELECT 1 FROM pipelines p JOIN companies c ON c.id = p.company_id WHERE p.id = runs.pipeline_id AND c.tenant_id = ${tenantId})`);
   return count === 1;
 }
@@ -146,33 +165,85 @@ export class RunOwnership {
    * at its next step boundary instead of being pushed out by a spectator. Idempotent. Never throws.
    */
   async yieldOwnership(): Promise<void> {
-    if (this.yielded || !this.runId || !this.tenantId || this._lost) return;
-    this.yielded = true;
-    this.stopTimer();
-    try {
-      await releaseRunOwnership(this.runId, this.tenantId, this.ownerId);
-    } catch (err) {
-      logger.warn({ runId: this.runId, err }, "Run ownership yield failed — a stale heartbeat frees the run");
-    }
+    return this.serial(async () => {
+      if (this.yielded || !this.runId || !this.tenantId || this._lost) return;
+      this.yielded = true;
+      this.stopTimer();
+      try {
+        await yieldRunOwnership(this.runId, this.tenantId, this.ownerId);
+      } catch (err) {
+        logger.warn({ runId: this.runId, err }, "Run ownership yield failed — a stale heartbeat frees the run");
+      }
+    });
   }
 
   /** After a yield: take the ownership back before running/resuming the step. False = another worker holds it (stand down). */
   async reclaim(): Promise<boolean> {
-    if (!this.yielded) return !this._lost;
-    if (!this.runId || !this.tenantId) return false;
-    let ok = false;
+    return this.serial(async () => {
+      if (!this.yielded) return !this._lost;
+      if (!this.runId || !this.tenantId) return false;
+      let ok = false;
+      try {
+        ok = await claimRunOwnership(this.runId, this.tenantId, this.ownerId, this.staleMs);
+      } catch (err) {
+        logger.warn({ runId: this.runId, err }, "Run ownership re-claim failed — standing down");
+      }
+      if (!ok) {
+        this._lost = true;
+        return false;
+      }
+      this.yielded = false;
+      this.startTimer();
+      return true;
+    });
+  }
+
+  // yield / reclaim never interleave (a reclaim arriving during a yield's release would be undone by it).
+  private chain: Promise<unknown> = Promise.resolve();
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(fn, fn);
+    this.chain = next.catch(() => undefined);
+    return next;
+  }
+
+  // Deliveries (executeStep calls) of this job in flight, and how many of them wait for another worker's park. The run is
+  // yielded only while EVERY in-flight delivery waits: a sibling of a parallel group that executes keeps the ownership.
+  private active = 0;
+  private waiting = 0;
+
+  /**
+   * Wrap one executeStep call. Gives the delivery its wait hooks (`onWaitStart` / `onWaitEnd`) and keeps the counts, so the
+   * ownership is given up only when nothing of this job executes (a waiting sibling next to a running one never yields it), and
+   * is taken back (`onWaitEnd` = reclaim) before any waiting delivery goes on. A delivery that ends while still waiting
+   * (stand down) is uncounted; the last executing sibling finishing while others wait yields.
+   */
+  async track<T>(fn: (hooks: { onWaitStart: () => Promise<void>; onWaitEnd: () => Promise<boolean> }) => Promise<T>): Promise<T> {
+    this.active += 1;
+    let waiting = false;
+    const hooks = {
+      onWaitStart: async () => {
+        if (waiting) return;
+        waiting = true;
+        this.waiting += 1;
+        if (this.waiting >= this.active) await this.yieldOwnership();
+      },
+      onWaitEnd: async () => {
+        if (!waiting) return !this._lost;
+        waiting = false;
+        this.waiting -= 1;
+        return this.reclaim();
+      },
+    };
     try {
-      ok = await claimRunOwnership(this.runId, this.tenantId, this.ownerId, this.staleMs);
-    } catch (err) {
-      logger.warn({ runId: this.runId, err }, "Run ownership re-claim failed — standing down");
+      return await fn(hooks);
+    } finally {
+      this.active -= 1;
+      if (waiting) {
+        waiting = false;
+        this.waiting -= 1;
+      }
+      if (this.active > 0 && this.waiting >= this.active) await this.yieldOwnership();
     }
-    if (!ok) {
-      this._lost = true;
-      return false;
-    }
-    this.yielded = false;
-    this.startTimer();
-    return true;
   }
 
   /**
@@ -182,7 +253,9 @@ export class RunOwnership {
   async beat(): Promise<boolean> {
     if (!this.runId || !this.tenantId) return false;
     if (this._lost) return false;
-    if (this.yielded) return true; // waiting without the run: nothing to keep alive, nothing lost
+    // Yielded: never "still mine". Take the run back (owner NULL or stale -> me) or learn that another worker holds it (lost).
+    // A boundary check that reached here means this job is about to execute: it must own the run before it does.
+    if (this.yielded) return this.reclaim();
     if (this.beating) return true; // the timer's write is in flight; its result lands in `lost`
     this.beating = true;
     const [runId, tenantId] = [this.runId, this.tenantId];
@@ -194,7 +267,8 @@ export class RunOwnership {
         return false;
       }
       // finish()/yield ran while this write was in flight: it may have re-taken a run that was just released. Give it up again.
-      if (this.finished || this.yielded) await releaseRunOwnership(runId, tenantId, this.ownerId).catch(() => undefined);
+      if (this.finished) await releaseRunOwnership(runId, tenantId, this.ownerId).catch(() => undefined);
+      else if (this.yielded) await yieldRunOwnership(runId, tenantId, this.ownerId).catch(() => undefined);
       return true;
     } catch (err) {
       // A transient database error is not a lost ownership; the next tick retries (the threshold leaves ~10 ticks of room).

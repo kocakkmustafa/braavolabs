@@ -42,6 +42,7 @@ vi.mock("../../run/run-ownership", () => ({
     async claim() { return h.own.claim; }
     async beat() { return !h.own.lost; }
     async finish() { h.own.finished++; }
+    async track(fn: (hooks: unknown) => unknown) { return fn({ onWaitStart: async () => undefined, onWaitEnd: async () => true }); }
   },
   ownerStaleMs: () => 900_000,
 }));

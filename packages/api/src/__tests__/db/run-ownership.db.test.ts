@@ -146,6 +146,44 @@ d("run ownership (real Postgres)", () => {
     expect(await owner(id)).toBe("DEAD");
   });
 
+  it("r4 yield window: a third job and the sweeper cannot take a yielded run; the live executor's beat can; a stale yielded run is taken over", async () => {
+    const id = await runOwnedBy(null, 1_000);
+    const spectator = new own.RunOwnership("SPECT");
+    expect(await spectator.claim(id, seed.tenantId, STALE)).toBe(true);
+    await spectator.yieldOwnership();
+    expect(await owner(id)).toBe("yield:SPECT");
+    // the window: heartbeat fresh -> no second executor
+    expect(await own.claimRunOwnership(id, seed.tenantId, "THIRD", STALE)).toBe(false);
+    expect(await own.claimRunOwnership(id, seed.tenantId, "SWEEP", STALE, { sweeper: true })).toBe(false);
+    expect(await owner(id)).toBe("yield:SPECT");
+    // the live executor re-takes it at its boundary; the spectator's reclaim then stands down
+    expect(await own.beatRunOwnership(id, seed.tenantId, "LIVE")).toBe(true);
+    expect(await owner(id)).toBe("LIVE");
+    expect(await spectator.reclaim()).toBe(false);
+    // nobody took it: the yielder itself reclaims
+    const free = await runOwnedBy(null, 1_000);
+    const w2 = new own.RunOwnership("W2");
+    await w2.claim(free, seed.tenantId, STALE);
+    await w2.yieldOwnership();
+    expect(await w2.beat()).toBe(true); // beat of a yielded job = reclaim
+    expect(await owner(free)).toBe("W2");
+    await w2.finish();
+    // a dead executor: the yield mark goes stale like any owner
+    const stale = await runOwnedBy("yield:DEADW", STALE + 30_000);
+    expect(await own.claimRunOwnership(stale, seed.tenantId, "THIRD", STALE)).toBe(true);
+  });
+
+  it("r4 claim-to-yield window: the decision job claims, the original worker's beat reports the loss, the job yields and (finished step) reclaims: the run is never left unowned", async () => {
+    const id = await runOwnedBy(null, 1_000); // the transition cleared the owner
+    const decisionJob = new own.RunOwnership("JOB");
+    expect(await decisionJob.claim(id, seed.tenantId, STALE)).toBe(true);
+    expect(await own.beatRunOwnership(id, seed.tenantId, "ORIG")).toBe(false); // the window: the original worker stands down
+    await decisionJob.yieldOwnership();
+    expect(await decisionJob.reclaim()).toBe(true); // step completed meanwhile: the waiting job holds the run and carries it on
+    expect(await owner(id)).toBe("JOB");
+    await decisionJob.finish();
+  });
+
   it("r3 beat tenant guard: another tenant's id neither re-acquires an unowned run nor touches its heartbeat", async () => {
     const id = await runOwnedBy(null, STALE + 30_000);
     expect(await own.beatRunOwnership(id, "00000000-0000-0000-0000-000000000000", "A")).toBe(false);

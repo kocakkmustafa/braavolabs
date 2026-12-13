@@ -21,9 +21,9 @@ vi.mock("../../../lib/db", () => ({
         const r = db.row;
         const live = r.status === "PENDING" || r.status === "RUNNING";
         if (text.includes("SET owner_worker_id = ?, heartbeat_at")) {
-          const [owner, runId, , owner2, staleMs] = v as [string, string, string, string, number];
+          const [owner, runId, , owner2, marker, staleMs] = v as [string, string, string, string, string, number];
           const stale = r.beat === null || r.beat < Date.now() - staleMs;
-          if (runId !== r.id || !live || !(r.owner === null || r.owner === owner2 || stale)) return 0;
+          if (runId !== r.id || !live || !(r.owner === null || r.owner === owner2 || r.owner === marker || stale)) return 0;
           r.owner = owner;
           r.beat = Date.now();
           db.writes.push("claim");
@@ -43,15 +43,23 @@ vi.mock("../../../lib/db", () => ({
           if (db.failBeat) throw new Error("db down");
           // beat: SET heartbeat_at, owner = me WHERE id AND (owner = me OR owner IS NULL) AND PENDING/RUNNING
           const [owner, runId] = v as [string, string, string];
-          if (runId !== r.id || !(r.owner === owner || r.owner === null) || !live) return 0;
+          if (runId !== r.id || !(r.owner === owner || r.owner === null || (r.owner ?? "").startsWith("yield:")) || !live) return 0;
           r.owner = owner;
           r.beat = Date.now();
           db.writes.push("beat");
           return 1;
         }
-        if (text.includes("SET owner_worker_id = NULL")) {
-          const [runId, owner] = v as [string, string];
+        if (/SET owner_worker_id = \?\s+WHERE/.test(text)) {
+          // yield: owner = 'yield:<me>' WHERE owner = me
+          const [marker, runId, owner] = v as [string, string, string];
           if (runId !== r.id || r.owner !== owner) return 0;
+          r.owner = marker;
+          db.writes.push("yield");
+          return 1;
+        }
+        if (text.includes("SET owner_worker_id = NULL")) {
+          const [runId, owner, marker] = v as [string, string, string];
+          if (runId !== r.id || (r.owner !== owner && r.owner !== marker)) return 0;
           r.owner = null;
           db.writes.push("release");
           return 1;
@@ -213,12 +221,23 @@ describe("RunOwnership: periodic heartbeat", () => {
     const waiter = new RunOwnership("W");
     await waiter.claim("r1", "t1", STALE);
     await waiter.yieldOwnership();
-    expect(db.row.owner).toBeNull();
+    expect(db.row.owner).toBe("yield:W");
     const beats = db.writes.filter((w) => w === "beat").length;
     await vi.advanceTimersByTimeAsync(STALE);
     expect(db.writes.filter((w) => w === "beat")).toHaveLength(beats); // no timer while yielded
-    expect(await waiter.beat()).toBe(true);
-    expect(waiter.lost).toBe(false);
+    // r4: a yielded job's beat is never "still mine" without the database: it re-takes the unowned run (that is a reclaim) ...
+    const probe = new RunOwnership("P");
+    db.row.owner = null; // (a separate run state for the probe)
+    await probe.claim("r1", "t1", STALE);
+    await probe.yieldOwnership();
+    db.row.owner = "OTHER"; // ... or learns another worker holds it
+    db.row.beat = Date.now();
+    expect(await probe.beat()).toBe(false);
+    expect(probe.lost).toBe(true);
+    db.row.owner = "yield:W"; // the waiter's mark again
+    // a THIRD job's claim does not take a yielded run while the heartbeat is fresh (no second executor in the window)
+    expect(await claimRunOwnership("r1", "t1", "THIRD", STALE)).toBe(false);
+    expect(db.row.owner).toBe("yield:W");
     const worker = new RunOwnership("A");
     (worker as unknown as { runId: string; tenantId: string }).runId = "r1";
     (worker as unknown as { runId: string; tenantId: string }).tenantId = "t1";
@@ -237,6 +256,78 @@ describe("RunOwnership: periodic heartbeat", () => {
     const beats = db.writes.filter((w) => w === "beat").length;
     await vi.advanceTimersByTimeAsync(ownerBeatIntervalMs(STALE));
     expect(db.writes.filter((w) => w === "beat").length).toBeGreaterThan(beats);
+  });
+
+  it("r4 beat after a yield on an UNOWNED run re-takes it (owner NULL -> me) and restarts the timer", async () => {
+    const o = new RunOwnership("W");
+    await o.claim("r1", "t1", STALE);
+    await o.yieldOwnership();
+    expect(db.row.owner).toBe("yield:W");
+    expect(await o.beat()).toBe(true);
+    expect(db.row.owner).toBe("W");
+  });
+
+  describe("r4 track: yield only while EVERY in-flight delivery waits (no sibling executes without the run)", () => {
+    const gate = () => { let r!: () => void; const p = new Promise<void>((res) => { r = res; }); return { p, r }; };
+
+    it("a waiting sibling next to a running one does NOT yield; the run stays owned the whole time", async () => {
+      const o = new RunOwnership("W");
+      await o.claim("r1", "t1", STALE);
+      const running = gate();
+      // both deliveries are registered before any of them waits (the runner maps the whole group synchronously)
+      const b = o.track(async () => { await running.p; });
+      const a = o.track(async (hooks) => { await hooks.onWaitStart(); return hooks.onWaitEnd(); });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(db.row.owner).toBe("W"); // B executes: nothing was given up
+      running.r();
+      await Promise.all([a, b]);
+      expect(db.row.owner).toBe("W");
+    });
+
+    it("the last EXECUTING sibling finishing while another waits yields; the waiter's end reclaims", async () => {
+      const o = new RunOwnership("W");
+      await o.claim("r1", "t1", STALE);
+      const running = gate();
+      const waitEnds = gate();
+      let reclaimed: boolean | null = null;
+      const b = o.track(async () => { await running.p; });
+      const a = o.track(async (hooks) => { await hooks.onWaitStart(); await waitEnds.p; reclaimed = await hooks.onWaitEnd(); });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(db.row.owner).toBe("W");
+      running.r();
+      await b;
+      expect(db.row.owner).toBe("yield:W"); // only the waiter is left: nothing of this job executes
+      waitEnds.r();
+      await a;
+      expect(reclaimed).toBe(true);
+      expect(db.row.owner).toBe("W");
+    });
+
+    it("a lone waiting delivery yields at once; another worker re-taking the run makes the reclaim fail (stand down)", async () => {
+      const o = new RunOwnership("W");
+      await o.claim("r1", "t1", STALE);
+      let ended: boolean | null = null;
+      await o.track(async (hooks) => {
+        await hooks.onWaitStart();
+        expect(db.row.owner).toBe("yield:W");
+        db.row.owner = "A"; db.row.beat = Date.now();
+        ended = await hooks.onWaitEnd();
+      });
+      expect(ended).toBe(false);
+      expect(o.lost).toBe(true);
+    });
+
+    it("a delivery that ends while still waiting is uncounted: the remaining sibling's wait is a yield", async () => {
+      const o = new RunOwnership("W");
+      await o.claim("r1", "t1", STALE);
+      const waitEnds = gate();
+      const a = o.track(async (hooks) => { await hooks.onWaitStart(); await waitEnds.p; });
+      const b = o.track(async (hooks) => { await hooks.onWaitStart(); await hooks.onWaitStart(); await waitEnds.p; });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(db.row.owner).toBe("yield:W"); // both wait
+      waitEnds.r();
+      await Promise.all([a, b]);
+    });
   });
 
   it("run left PENDING/RUNNING (cancelled): the beat finds the ownership gone (lost)", async () => {

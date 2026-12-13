@@ -247,7 +247,13 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
           orderBy: { createdAt: "desc" },
           select: { id: true, output: true, costUsd: true },
         });
-        if (done) return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
+        if (done) {
+          // r4: the wait is over on this path too. Take the run's ownership back before reporting. The answer is NOT turned into
+          // "lost" here: the result stays `completed` so the runner's stand-down rules (nothing written by a stand-down job) apply;
+          // a failed reclaim sets the ownership's `lost`, and the runner reads that (own.lost / own.beat) to stand down.
+          await delivery.onWaitEnd?.();
+          return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
+        }
       }
       if (waited && delivery.onWaitEnd && !(await delivery.onWaitEnd())) return { kind: "lost" };
       return { kind: "none" };

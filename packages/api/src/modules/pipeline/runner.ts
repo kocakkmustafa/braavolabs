@@ -181,10 +181,8 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
   // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
   const stepDelivery: StepDelivery = {
     workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}`,
-    // YENI-49 r3: while this job only WAITS for another worker's park it does not own the run (that worker re-takes it at its
-    // next step boundary); it takes it back before it resumes the step itself.
-    onWaitStart: () => own.yieldOwnership(),
-    onWaitEnd: () => own.reclaim(),
+    // YENI-49 r3/r4: the wait hooks (yield while EVERY in-flight delivery waits, reclaim when a wait ends) come per call from
+    // `own.track(...)` at the two executeStep call sites below.
   };
   const redelivered =
     (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
@@ -505,7 +503,7 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
           // Resume: a step already COMPLETED before the pause is restored, not re-run.
           return prior
             ? Promise.resolve(restoredResult(stepDef, prior))
-            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, stepDelivery);
+            : own.track((hooks) => executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, { ...stepDelivery, ...hooks }));
         }),
       );
 
@@ -522,7 +520,10 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
       const didWork = parallelResults.some(
         (pr, j) => pr.status === "rejected" || (!fromSnapshot[j] && !pr.value.lateCompleted && pr.value.status !== "INTERRUPTED"),
       );
-      const standDownLate = lateCount > 0 && !didWork;
+      // r4: a job that waited and then HOLDS the run (the executor took the ownership back before reporting the finished sibling:
+      // nobody else holds it, and a live original worker would lose its next boundary beat to this job) carries the run on. Standing
+      // down there would leave the run with no owner when the original worker already stood down in the claim-to-yield window.
+      const standDownLate = lateCount > 0 && !didWork && (own.lost || !(await own.beat()));
 
       for (let j = 0; j < parallelResults.length; j++) {
         const pr = parallelResults[j];
@@ -646,13 +647,14 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
       const priorSeq = priorByIndex.get(globalStepIndex);
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
-        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, stepDelivery);
+        : await own.track((hooks) => executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, { ...stepDelivery, ...hooks }));
       globalStepIndex += 1;
 
       // BRA-227 PR-2b-2 O1 (sequential group): the step was completed by ANOTHER worker while this one waited for its park. That
       // worker carries the run on (one run = one live job); this one did nothing and exits without finalizing. (A parallel group
       // decides this per group above: there the finisher can be the one that exits.)
-      if (result.lateCompleted) {
+      // r4: unless this job holds the run (the executor took it back before reporting): then nobody else carries it, so this job does.
+      if (result.lateCompleted && (own.lost || !(await own.beat()))) {
         logger.info({ runId, step: stepDef.name }, "Step was completed by another worker while this one waited — standing down (that worker carries the run)");
         return;
       }
