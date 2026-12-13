@@ -65,6 +65,7 @@ import {
   mapIapVerify,
   mapAppleNotify,
   mapGoogleNotify,
+  presentEntitlement,
 } from "../entitlement-mapping";
 import {
   getIapProduct,
@@ -1153,6 +1154,8 @@ iapRouter.get("/entitlement", authMiddleware, iapEntitlementRateLimit, async (re
       provider: projection.source ?? projection.winner?.source ?? null,
       autoRenew: projection.autoRenew ?? projection.winner?.autoRenew ?? null,
       hasManualReview: projection.hasManualReview || hasPendingManualReview,
+      // BRA-327 (additive): "in_grace_period" while the store retries payment, with the end of that extension.
+      ...presentEntitlement(projection.winner, projection.effectiveTier !== null),
     });
   } catch (err) {
     next(err);

@@ -1396,6 +1396,8 @@ describe("GET /billing/iap/entitlement catalog boundary", () => {
         provider: "google",
         autoRenew: false,
         hasManualReview: true,
+        status: "active",
+        gracePeriodExpiresAt: null,
       },
     });
     expect(mocks.getEntitlementProjection).toHaveBeenCalledWith("tenant-1");
@@ -1421,6 +1423,36 @@ describe("GET /billing/iap/entitlement catalog boundary", () => {
         provider: null,
         autoRenew: null,
         hasManualReview: true,
+        status: "inactive",
+        gracePeriodExpiresAt: null,
+      },
+    });
+  });
+
+  it("reports the store grace period and its end, still entitled", async () => {
+    const graceEnd = new Date("2026-10-04T00:00:00.000Z");
+    mocks.getEntitlementProjection.mockResolvedValue({
+      effectiveTier: "INDIVIDUAL",
+      winner: {
+        source: "apple",
+        streamId: "apple:individual",
+        status: "in_grace_period",
+        expiresAt: graceEnd,
+        autoRenew: true,
+      },
+      hasManualReview: false,
+    });
+
+    const result = await getEntitlement();
+
+    expect(result).toMatchObject({
+      status: 200,
+      body: {
+        hasActiveMobileSubscription: true,
+        effectiveTier: "INDIVIDUAL",
+        expiresAt: graceEnd.toISOString(),
+        status: "in_grace_period",
+        gracePeriodExpiresAt: graceEnd.toISOString(),
       },
     });
   });
