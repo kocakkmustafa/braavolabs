@@ -299,3 +299,20 @@ test("a name-only SET of a timeout is red", () => {
 test("a sub-millisecond head timeout is red", () => {
   assert.ok(rules("SET lock_timeout = '100us';\nSET statement_timeout = '60s';\nALTER TABLE t ADD COLUMN c TEXT;").includes("timeouts"));
 });
+for (const stmt of [
+  "SELECT set_config('application_name', 'x', true), set_config('lock_timeout', '0', true)",
+  'SELECT "set_config"(\'lock_timeout\', \'0\', true)',
+  'SELECT pg_catalog."set_config"(\'statement_timeout\', \'0\', true)',
+  "SELECT set_config(current_setting('x'), '0', true)",
+  "SELECT set_config('search_path', 'public', true)",
+  "UPDATE pg_settings SET setting = '0' WHERE name = 'statement_timeout'",
+  "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$ SELECT set_config('lock_timeout', '0', true) $$",
+]) {
+  test(`set_config or pg_settings is red: ${stmt}`, () => {
+    const out = T(`ALTER TABLE t ADD COLUMN c TEXT;\n${stmt};`);
+    assert.ok(out.includes("timeouts"));
+  });
+}
+test("set_config or pg_settings inside a string or comment is green", () => {
+  assert.deepEqual(T("ALTER TABLE t ADD COLUMN c TEXT;\n-- set_config(x)\nSELECT 'pg_settings set_config';"), []);
+});

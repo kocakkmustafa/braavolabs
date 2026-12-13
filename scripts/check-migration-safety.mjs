@@ -214,9 +214,8 @@ export function checkSql(sql) {
       .replace(/"(lock_timeout|statement_timeout)"/gi, "$1");
     const m = SET_TIMEOUT.exec(body);
     let bad = null;
-    const sc = /\bset_config\s*\(\s*(?:'(\d+)')?/i.exec(body);
-    if (sc && (sc[1] === undefined || /^\s*(?:lock|statement)_timeout\s*$/i.test(tbl[Number(sc[1])]))) {
-      bad = "set_config() on lock_timeout/statement_timeout is not allowed in a migration; use SET with a positive limit";
+    if (/\bset_config\b/i.test(body) || /\bpg_settings\b/i.test(body)) {
+      bad = "set_config() and pg_settings are not allowed in a migration (they can unbound timeouts); use SET/SET LOCAL";
     } else if (m) bad = positiveLimit(m[2], tbl) ? null : `SET ${m[1].toLowerCase()} must be a positive limit anywhere in the file (0, DEFAULT and under 1 ms are unbounded)`;
     else if (SET_TIMEOUT_NAME.test(body)) bad = "SET lock_timeout/statement_timeout must use an explicit positive limit";
     else if (/^RESET\s+(?:lock_timeout|statement_timeout|ALL)\b/i.test(body)) bad = `RESET of timeouts is not allowed: ${snippet(body)}`;
