@@ -7,12 +7,12 @@ import { storeMemory, recallMemory } from "./store-common";
  * "What do we know about audience X?" / "What content style works best?"
  *
  * Tenant-scoped (BRA-198): `tenantId` is mandatory; the company must belong to
- * it. Optional trailing `db` = caller's tenantTx client (see ./db MemoryDb).
+ * it. Trailing `db` (required) = caller's tenantTx client (see ./db MemoryDb).
  */
 
 export async function storeSemanticMemory(
   input: TenantScoped<CreateMemoryInput>,
-  db?: MemoryDb,
+  db: MemoryDb,
 ): Promise<string> {
   return storeMemory("storeSemanticMemory", "SEMANTIC", input, db);
 }
@@ -22,7 +22,7 @@ export async function recallSemanticMemory(
   companyId: string,
   query: string,
   limit = 5,
-  db?: MemoryDb,
+  db: MemoryDb,
 ): Promise<Array<{ id: string; content: string; confidence: number; status: string }>> {
   const items = await recallMemory(
     "recallSemanticMemory",

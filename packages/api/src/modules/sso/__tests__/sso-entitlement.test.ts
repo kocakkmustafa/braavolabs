@@ -23,9 +23,9 @@ function handler(router: any, method: string, path: string) {
   return router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods[method]).route.stack.at(-1).handle;
 }
 async function invoke(router: any, method: string, path: string) {
-  const res = { statusCode: 200, body: undefined as unknown, status(code: number) { this.statusCode = code; return this; }, json(value: unknown) { this.body = value; return this; }, redirect: vi.fn() };
+  const res = { statusCode: 200, body: undefined as unknown, status(code: number) { this.statusCode = code; return this; }, json(value: unknown) { this.body = value; return this; }, redirect: vi.fn(), cookie: vi.fn(), clearCookie: vi.fn() };
   let error: unknown;
-  await handler(router, method, path)({ auth: { tenantId: "tenant-A", userId: "user-A", role: "OWNER" }, params: { tenantSlug: "local-workspace" }, query: { code: "local-idp-code", state: "local-state" }, body: { issuer: "https://idp.example.invalid", clientId: "local-client", clientSecret: "local-test-secret", redirectUri: "https://api.braavolabs.com/api/v1/auth/sso/local-workspace/callback" } }, res, (err: unknown) => { error = err; });
+  await handler(router, method, path)({ headers: { cookie: "bv_sso_state=local-state" }, auth: { tenantId: "tenant-A", userId: "user-A", role: "OWNER" }, params: { tenantSlug: "local-workspace" }, query: { code: "local-idp-code", state: "local-state" }, body: { issuer: "https://idp.example.invalid", clientId: "local-client", clientSecret: "local-test-secret", redirectUri: "https://api.braavolabs.com/api/v1/auth/sso/local-workspace/callback" } }, res, (err: unknown) => { error = err; });
   return { res, error };
 }
 beforeEach(() => {

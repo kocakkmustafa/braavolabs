@@ -116,6 +116,8 @@ jobs:
             NEXT_PUBLIC_APP_URL=https://braavolabs.com
             NEXT_PUBLIC_SENTRY_DSN=${{ secrets.UI_SENTRY_DSN }}
             NEXT_PUBLIC_SENTRY_RELEASE=${{ github.sha }}
+            NEXT_PUBLIC_AUTH_COOKIE_MODE=${{ vars.NEXT_PUBLIC_AUTH_COOKIE_MODE || 'false' }}
+            NEXT_PUBLIC_UX_PILOT=${{ vars.NEXT_PUBLIC_UX_PILOT || '0' }}
           secrets: |
             sentry_auth_token=${{ secrets.SENTRY_AUTH_TOKEN }}
 

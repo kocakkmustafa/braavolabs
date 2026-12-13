@@ -4,9 +4,9 @@
  *
  * No real DB / network. An in-memory fake evaluates the Prisma `where` shapes the engine emits
  * (equality, null, in, gte/lte/lt, OR, the `company: { tenantId }` relation) against two tenants'
- * data and mutates rows on updateMany, so a wrong-tenant write is visible in the data. This
- * package's own plain client is replaced by a proxy that throws: any step that bypasses the
- * runner fails the test. The embedding provider is a stubbed fetch that records how many
+ * data and mutates rows on updateMany, so a wrong-tenant write is visible in the data. The
+ * package has no client of its own (YENI-15): every step must go through the supplied runner.
+ * The embedding provider is a stubbed fetch that records how many
  * transactions are open when it is called.
  *
  * Tenants: A owns co-A1 + co-A2, B owns co-B. Every B row is the twin of an A row that WOULD be
@@ -14,20 +14,6 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { MemoryDb } from "../db";
-
-vi.mock("../db", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../db")>();
-  const unbound = new Proxy(
-    {},
-    {
-      get(_t, prop) {
-        if (typeof prop === "symbol" || prop === "then") return undefined;
-        throw new Error("unbound prisma used");
-      },
-    },
-  );
-  return { ...real, prisma: unbound };
-});
 
 import { runConsolidation } from "../consolidation";
 import type { TenantTxRunner } from "../embedding";
@@ -192,7 +178,7 @@ afterEach(() => {
 });
 
 describe("runConsolidation (BRA-221)", () => {
-  it("tenant A: promotes/deprecates/embeds only A's rows; B's twins are untouched (and the unbound client is never used)", async () => {
+  it("tenant A: promotes/deprecates/embeds only A's rows; B's twins are untouched", async () => {
     const result = await runConsolidation("tenant-A", makeRunner());
 
     expect(result.promoted).toBe(1);
@@ -208,7 +194,6 @@ describe("runConsolidation (BRA-221)", () => {
     expect(status("b-stale")).toBe("APPROVED");
     expect(status("b-abandoned")).toBe("CANDIDATE");
     expect(hasEmbedding("b-noemb")).toBe(false);
-    // (reaching here without "unbound prisma used" proves every step went through the runner)
   });
 
   it("tenant B: the mirror image, A's rows are untouched", async () => {
@@ -291,9 +276,5 @@ describe("runConsolidation (BRA-221)", () => {
     await expect(runConsolidation("", runInTx)).rejects.toThrow(/tenantId is required/);
     expect(runnerCalls).toBe(0);
     expect(fake.db.company.findMany).not.toHaveBeenCalled();
-  });
-
-  it("without a runner it falls back to the package's own plain client (legacy, no RLS binding)", async () => {
-    await expect(runConsolidation("tenant-A")).rejects.toThrow(/unbound prisma used/);
   });
 });

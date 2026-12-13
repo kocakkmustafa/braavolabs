@@ -81,6 +81,10 @@ export const PRIVILEGED_ACTIONS = {
   // (Orchestration 2026-12-02): ADMIN. Moving the bar to OWNER is this one value; the tests read the bar from
   // here, they do not hard-code it. Tool classification and the plan layer: modules/agent/tool-policy.ts.
   "agent:assign-elevated-tool": "ADMIN",
+
+  // BRA-243: installing, removing, revoking or refreshing a tenant connector decides which remote tools run with the
+  // tenant's stored credentials and spend cap. Listing installed connectors stays open to members.
+  "marketplace:connector-manage": "ADMIN",
 } as const satisfies Record<string, AppRole>;
 
 export type PrivilegedAction = keyof typeof PRIVILEGED_ACTIONS;

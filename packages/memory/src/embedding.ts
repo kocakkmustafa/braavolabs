@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { prisma, assertTenantId, type MemoryDb } from "./db";
+import { assertTenantId, type MemoryDb } from "./db";
 import { logger } from "./logger";
 
 /** Width of `memory_embeddings.embedding` (`vector(1536)`: migration 20260324210323_init, schema.prisma). */
@@ -110,7 +110,7 @@ export async function storeEmbedding(
   tenantId: string,
   memoryItemId: string,
   embedding: number[],
-  db: MemoryDb = prisma,
+  db: MemoryDb,
 ): Promise<void> {
   assertTenantId("storeEmbedding", tenantId);
   assertEmbeddingDim(embedding, "storeEmbedding");
@@ -168,7 +168,7 @@ export async function embedMemoryItemOutsideTx(
 export async function embedMemoryItem(
   tenantId: string,
   memoryItemId: string,
-  db: MemoryDb = prisma,
+  db: MemoryDb,
 ): Promise<void> {
   assertTenantId("embedMemoryItem", tenantId);
   const item = await db.memoryItem.findFirst({
