@@ -81,7 +81,7 @@ async function runManager(lease: { lost: boolean }) {
 describe("hierarchical run lease loss (BRA-211)", () => {
   it("lease lost: the delegation is refused, no worker runs, and no run state is written", async () => {
     m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
-    await runManager({ lost: false });
+    await expect(runManager({ lost: false })).rejects.toThrow(/lease lost/); // retryable error, not a silent return
     const second = JSON.stringify(chat.mock.calls[1]?.[2] ?? "");
     expect(second).toMatch(/Run lease lost/);
     expect(chat.mock.calls.length).toBe(2); // manager, manager-final; no worker loop

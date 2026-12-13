@@ -16,6 +16,7 @@
 import { Prisma, type Pipeline } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { LeaseLostError } from "./run-lease";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { beatRun } from "../run/heartbeat";
 import { runAgentLoop, type AgentGovContext } from "../agent/claude";
@@ -574,7 +575,7 @@ export async function processHierarchicalRun(opts: {
     // BRA-211: lease lost => no state write from this job (the new owner decides the outcome).
     if (lease?.lost) {
       logger.warn({ runId }, "Run lease lost — hierarchical run stopping without writing state");
-      return;
+      throw new LeaseLostError(runId);
     }
     // BRA-111: a turn-boundary interrupt (pause / cancel / handoff) is NOT a failure: leave the run
     // in the status the operator set, exactly like the sequential runner does.
@@ -617,7 +618,8 @@ export async function processHierarchicalRun(opts: {
     return;
   } finally {
     clearDelegationCounter(runId);
-    if (managerStepId) {
+    // BRA-211: after a lease loss the dispatch row is the new owner's to close: this job writes nothing.
+    if (managerStepId && !lease?.lost) {
       // A manager that "finished" while the run was parked (approval wait / pause seen by a delegation) did not
       // complete its plan: PENDING, like the interrupted case.
       const closeStatus = managerOutcome.status === "COMPLETED" && ctx.runStop.status !== null ? "PENDING" : managerOutcome.status;
@@ -641,7 +643,7 @@ export async function processHierarchicalRun(opts: {
   // BRA-211: lease lost while the manager worked: stop here, before any cost / lifecycle write.
   if (lease?.lost) {
     logger.warn({ runId }, "Run lease lost — hierarchical run not finalized");
-    return;
+    throw new LeaseLostError(runId);
   }
 
   // BRA-111 ("Durdur"): the run was paused / cancelled / put to WAITING_APPROVAL while the manager was

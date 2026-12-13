@@ -12,7 +12,9 @@ import { redis as sharedRedis } from "../../lib/redis";
  * delete or extend a key that still carries its own token.
  *
  * Redis only (no Postgres session advisory lock: the Prisma pool does not pin a connection).
- * Redis down => `acquireRunLease` throws: fail closed (no execution, BullMQ retries the job).
+ * Redis unreachable => no lease, no execution: fail closed. With the shared client (`maxRetriesPerRequest: null`)
+ * the SET waits for the connection instead of throwing, so the job waits (and its own lock may stall it) until
+ * Redis is back; a client configured to error out makes `acquireRunLease` throw and BullMQ retries the job.
  * A crashed owner stops renewing; once the TTL lapses a redelivered job can take over.
  */
 
@@ -37,6 +39,14 @@ export interface RunLease {
   readonly lost: boolean;
   /** Stops the heartbeat and deletes the key only if we still own it. Never throws. */
   release(): Promise<void>;
+}
+
+/** Thrown when the lease was lost mid-run: retryable (the retry takes the lease, or waits if another owner holds it). */
+export class LeaseLostError extends Error {
+  constructor(runId: string) {
+    super(`run lease lost for ${runId}`);
+    this.name = "LeaseLostError";
+  }
 }
 
 export const runLeaseKey = (runId: string): string => `run:lease:${runId}`;
@@ -68,7 +78,9 @@ export async function acquireRunLease(runId: string, opts: AcquireOptions = {}):
   if (got !== "OK") return null;
 
   let lostFlag = false;
-  let lastOkAt = Date.now();
+  // Monotonic clock: a wall-clock jump must not fake (or hide) a lost lease.
+  const now = (): number => performance.now();
+  let lastOkAt = now();
   let stopped = false;
   let inFlight = false;
 
@@ -85,13 +97,13 @@ export async function acquireRunLease(runId: string, opts: AcquireOptions = {}):
     client
       .eval(RENEW_SCRIPT, 1, key, token, ttlMs)
       .then((res) => {
-        if (res === 1) lastOkAt = Date.now();
+        if (res === 1) lastOkAt = now();
         else markLost("token mismatch or key expired");
       })
       .catch((err: unknown) => {
         // Transient Redis error: keep trying until a full TTL has passed without a successful renewal.
         logger.warn({ runId, err: err instanceof Error ? err.message : String(err) }, "Run lease renewal failed");
-        if (Date.now() - lastOkAt >= ttlMs) markLost("renewal failing for a full TTL");
+        if (now() - lastOkAt >= ttlMs) markLost("renewal failing for a full TTL");
       })
       .finally(() => {
         inFlight = false;
@@ -102,7 +114,7 @@ export async function acquireRunLease(runId: string, opts: AcquireOptions = {}):
   return {
     token,
     get lost() {
-      return lostFlag || Date.now() - lastOkAt >= ttlMs;
+      return lostFlag || now() - lastOkAt >= ttlMs;
     },
     async release() {
       stopped = true;

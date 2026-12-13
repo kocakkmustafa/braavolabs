@@ -1,10 +1,10 @@
-import { DelayedError, type Job } from "bullmq";
+import { DelayedError, UnrecoverableError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
-import { acquireRunLease, noteLeaseRefused, type RunLease } from "./run-lease";
+import { acquireRunLease, noteLeaseRefused, LeaseLostError, type RunLease } from "./run-lease";
 import { runWithoutTenant } from "../../lib/tenant-context";
 import { env } from "../../config/env";
 import {
@@ -82,18 +82,18 @@ const MAX_STEPS_PER_RUN = 50;
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
 async function processRunTracked(job: Job<RunJobData>, token?: string): Promise<void> {
   try {
-    // BRA-211: per-run lease. Redis down => acquire throws => the job fails and BullMQ retries it (fail closed:
-    // a delayed run is better than a double execution). A job that does not get the lease returns without
-    // executing (no throw: a throw would only re-queue it into a retry storm against the same holder).
+    // BRA-211: per-run lease. Redis unreachable => no lease => no execution (fail closed: a delayed run is better
+    // than a double execution; the shared ioredis client waits for the connection, a client that errors makes
+    // acquire throw and BullMQ retries). A job that does not get the lease is handed back delayed (below).
     const lease = await acquireRunLease(job.data.runId);
     if (!lease) {
       noteLeaseRefused();
       const waits = job.data.leaseWaits ?? 0;
       logger.warn({ runId: job.data.runId, jobId: job.id, waits }, "Pipeline runner: run lease held by another job — not executing");
       if (waits >= MAX_LEASE_WAITS) {
-        // Give up quietly: the holder either finished the run or the stale-run recovery owns it from here.
-        logger.error({ runId: job.data.runId, jobId: job.id }, "Pipeline runner: run lease still held after the wait cap — dropping this job");
-        return;
+        // Visible failure (the JOB fails; the run row is not touched): the holder is still working past the wait cap.
+        logger.error({ runId: job.data.runId, jobId: job.id }, "Pipeline runner: run lease still held after the wait cap — failing this job");
+        throw new UnrecoverableError(`run lease for ${job.data.runId} still held after ${MAX_LEASE_WAITS} waits`);
       }
       // Hand the job back, delayed, WITHOUT consuming an attempt: a crashed owner's redelivery that lands
       // before the lease TTL lapses must not leave the run orphaned in RUNNING. When the holder finished,
@@ -179,8 +179,10 @@ async function processRun(job: Job<RunJobData>, lease: RunLease): Promise<void> 
   // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
   // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
   const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
+  // A wake-up from a lease wait raises attemptsStarted without being a crash: take those out.
+  const leaseWaits = job.data.leaseWaits ?? 0;
   const redelivered =
-    (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
+    (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) - leaseWaits > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
   if (redelivered) {
     const parsedBudget = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);
     const maxRetries = !parsedBudget.ok ? 0 : (parsedBudget.budget?.maxRetries ?? Number.MAX_SAFE_INTEGER);
@@ -419,7 +421,7 @@ async function processRun(job: Job<RunJobData>, lease: RunLease): Promise<void> 
     // and write NO state: the new owner drives the run, a write from here would be a double write.
     if (lease.lost) {
       logger.warn({ runId }, "Run lease lost — stopping at step boundary without writing state");
-      return;
+      throw new LeaseLostError(runId);
     }
 
     // Check if run was cancelled/paused externally
@@ -494,6 +496,12 @@ async function processRun(job: Job<RunJobData>, lease: RunLease): Promise<void> 
             : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, stepDelivery);
         }),
       );
+
+      // BRA-211: lease lost while the group ran: no cost / meter / activity write, the job retries.
+      if (lease.lost) {
+        logger.warn({ runId, order: orderIndex }, "Run lease lost during the step group — discarding results without writes");
+        throw new LeaseLostError(runId);
+      }
 
       globalStepIndex += stepsAtOrder.length;
 
@@ -633,6 +641,11 @@ async function processRun(job: Job<RunJobData>, lease: RunLease): Promise<void> 
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
         : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, stepDelivery);
+      // BRA-211: the lease may have been lost while the step ran: write nothing (cost, meter, activity) and let the job retry.
+      if (lease.lost) {
+        logger.warn({ runId, step: stepDef.name }, "Run lease lost during the step — discarding its result without writes");
+        throw new LeaseLostError(runId);
+      }
       globalStepIndex += 1;
 
       // BRA-227 PR-2b-2 O1 (sequential group): the step was completed by ANOTHER worker while this one waited for its park. That
@@ -709,7 +722,7 @@ async function processRun(job: Job<RunJobData>, lease: RunLease): Promise<void> 
 
   if (lease.lost) {
     logger.warn({ runId }, "Run lease lost — not finalizing the run");
-    return;
+    throw new LeaseLostError(runId);
   }
 
   // BRA-155: the budget gate above runs BEFORE each order group, so the last group's spend was never

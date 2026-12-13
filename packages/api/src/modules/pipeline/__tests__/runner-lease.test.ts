@@ -22,9 +22,10 @@ const h = vi.hoisted(() => {
     },
     eval: async (script: string, _n: number, k: string, token: string, ttl?: number) => {
       if (fake.down) throw new Error("redis down");
+      const lease = await import("../run-lease");
       const e = live(k);
       if (!e || e.v !== token) return 0;
-      if (script.includes('"del"')) {
+      if (script === lease.RELEASE_SCRIPT) {
         store.delete(k);
         return 1;
       }
@@ -37,6 +38,8 @@ const h = vi.hoisted(() => {
     processor: null as null | ((job: unknown, token?: string) => Promise<void>),
     row: {} as Record<string, any>,
     statusWrites: [] as string[],
+    sideWrites: [] as string[],
+    recover: vi.fn(),
     executeStep: vi.fn(),
     checkGovernance: vi.fn(),
   };
@@ -70,21 +73,26 @@ vi.mock("../../../lib/db", () => {
         },
       };
     }),
-    findFirst: vi.fn(async () => ({})),
+    findFirst: vi.fn(async (args: any) => {
+      const out: Record<string, any> = {};
+      for (const k of Object.keys(args?.select ?? {})) out[k] = h.row[k] ?? null;
+      return out;
+    }),
     updateMany: vi.fn(async (args: any) => {
       if (args.data.status) {
         h.statusWrites.push(args.data.status);
         h.row.status = args.data.status;
       }
+      if ("state" in args.data) h.row.state = args.data.state;
       return { count: 1 };
     }),
-    update: vi.fn(async () => ({})),
+    update: vi.fn(async () => (h.sideWrites.push("run.update"), {})),
   };
   return {
     prisma: {
       run,
       runStep: { findMany: vi.fn(async () => []), aggregate: vi.fn(async () => ({ _sum: { costUsd: null } })) },
-      activityLog: { create: vi.fn(async () => ({})) },
+      activityLog: { create: vi.fn(async (a: any) => (a?.data?.action !== "run.execute" && h.sideWrites.push("activity:" + a?.data?.action), {})) },
     },
   };
 });
@@ -94,7 +102,8 @@ vi.mock("../executor", () => ({
   planResume: () => ({ skip: new Set(), seededCost: 0 }),
 }));
 vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn(async () => {}) }));
-vi.mock("../../billing/metering", () => ({ incrementMeter: vi.fn(), checkQuota: vi.fn(), claimQuota: vi.fn() }));
+vi.mock("../../billing/metering", () => ({ incrementMeter: vi.fn(async () => { h.sideWrites.push("meter"); }), checkQuota: vi.fn(), claimQuota: vi.fn() }));
+vi.mock("../../run/crash-recovery", () => ({ recoverCrashedRun: (...a: unknown[]) => h.recover(...a) }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../config/env", () => ({ env: { SCHEDULER_TZ: "UTC" } }));
 vi.mock("../../../lib/telemetry", () => {
@@ -110,9 +119,9 @@ vi.mock("../../../lib/telemetry", () => {
   };
 });
 
-import { DelayedError } from "bullmq";
+import { DelayedError, UnrecoverableError } from "bullmq";
 import { initPipelineRunner } from "../runner";
-import { acquireRunLease, runLeaseKey, getLeaseRefusedCount, RUN_LEASE_TTL_MS } from "../run-lease";
+import { acquireRunLease, runLeaseKey, getLeaseRefusedCount, RUN_LEASE_TTL_MS, RELEASE_SCRIPT, RENEW_SCRIPT, LeaseLostError } from "../run-lease";
 
 const delayed: Array<{ id: string; ts: number }> = [];
 const job = (id: string, leaseWaits = 0) => ({
@@ -130,6 +139,8 @@ beforeEach(() => {
   h.fake.store.clear();
   h.fake.down = false;
   h.statusWrites.length = 0;
+  h.sideWrites.length = 0;
+  h.recover.mockReset().mockResolvedValue({ action: "resumed", retryCount: 1 });
   h.row = { id: "run-1", status: "PENDING", state: null, retryCount: 0, jobBudget: null };
   h.executeStep.mockReset().mockResolvedValue(okStep);
   h.checkGovernance.mockReset().mockResolvedValue({ allowed: true });
@@ -227,12 +238,32 @@ describe("BRA-211 run lease", () => {
       return okStep;
     });
     const p = h.processor!(job("j1"), "tok");
+    const outcome = expect(p).rejects.toBeInstanceOf(LeaseLostError); // retryable error, not a silent return
     await vi.advanceTimersByTimeAsync(RUN_LEASE_TTL_MS / 3 + 10);
     release();
-    await p;
+    await outcome;
     expect(h.executeStep).toHaveBeenCalledTimes(1); // step 2 never started
     expect(h.statusWrites).toEqual(["RUNNING"]); // no COMPLETED / FAILED written
+    // the in-flight step returned AFTER the loss: no cost / meter / activity write (only the start-of-run row)
+    expect(h.sideWrites).toEqual([]);
     expect(h.fake.store.get(runLeaseKey("run-1"))?.v).toBe("usurper"); // not deleted by us
+  });
+
+  it("a job woken from a lease wait is not counted as a crash redelivery (attemptsStarted minus leaseWaits)", async () => {
+    process.env.JOB_STATE_DUAL_WRITE = "true";
+    try {
+      h.row.status = "RUNNING";
+      h.row.state = "RUNNING";
+      await h.processor!({ ...job("j-woken", 1), attemptsMade: 0, attemptsStarted: 2 }, "tok");
+      expect(h.recover).not.toHaveBeenCalled();
+      h.row.status = "RUNNING";
+      h.row.state = "RUNNING";
+      // control: a genuine redelivery (no lease waits) still goes through crash recovery
+      await h.processor!({ ...job("j-real", 0), attemptsMade: 0, attemptsStarted: 2 }, "tok");
+      expect(h.recover).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+    }
   });
 
   it("redelivery of a crashed owner's job before the TTL lapses is handed back for retry (delayed), then runs after the TTL", async () => {
@@ -271,12 +302,31 @@ describe("BRA-211 run lease", () => {
     expect(h.statusWrites.length).toBe(writesAfterFirst);
   });
 
-  it("lease wait is bounded: after the cap the job gives up (no endless re-delay)", async () => {
+  it("lease wait is bounded: after the cap the job fails visibly (unrecoverable), run state untouched", async () => {
     await h.fake.set(runLeaseKey("run-1"), "someone", "PX", 60_000, "NX");
     delayed.length = 0;
-    await h.processor!(job("j-capped", 100), "tok"); // returns, does not throw
+    await expect(h.processor!(job("j-capped", 100), "tok")).rejects.toBeInstanceOf(UnrecoverableError);
     expect(delayed).toHaveLength(0);
     expect(h.executeStep).not.toHaveBeenCalled();
+    expect(h.statusWrites).toEqual([]);
+  });
+
+  it("compare-and-delete: wrong token deletes nothing, right token deletes", async () => {
+    await h.fake.set(runLeaseKey("run-7"), "owner", "PX", 10_000, "NX");
+    expect(await h.fake.eval(RELEASE_SCRIPT, 1, runLeaseKey("run-7"), "intruder")).toBe(0);
+    expect(h.fake.store.get(runLeaseKey("run-7"))?.v).toBe("owner");
+    expect(await h.fake.eval(RELEASE_SCRIPT, 1, runLeaseKey("run-7"), "owner")).toBe(1);
+    expect(h.fake.store.has(runLeaseKey("run-7"))).toBe(false);
+  });
+
+  it("compare-and-pexpire: wrong token extends nothing, right token extends", async () => {
+    await h.fake.set(runLeaseKey("run-6"), "owner", "PX", 1_000, "NX");
+    const before = h.fake.store.get(runLeaseKey("run-6"))!.exp;
+    expect(await h.fake.eval(RENEW_SCRIPT, 1, runLeaseKey("run-6"), "intruder", 50_000)).toBe(0);
+    expect(h.fake.store.get(runLeaseKey("run-6"))!.exp).toBe(before);
+    expect(await h.fake.eval(RENEW_SCRIPT, 1, runLeaseKey("run-6"), "owner", 50_000)).toBe(1);
+    expect(h.fake.store.get(runLeaseKey("run-6"))!.exp).toBeGreaterThan(before + 10_000);
+    expect(h.fake.store.has(runLeaseKey("run-6"))).toBe(true);
   });
 
   it("Redis down: fail closed (job throws for BullMQ retry, nothing executes)", async () => {
