@@ -53,7 +53,7 @@ export function isAppleNotifyPath(path: string): boolean {
   return normal === APPLE_NOTIFY_PATH;
 }
 
-export function countAppleNotifyRejection(reason: "payload_too_large" | "body_too_large" | "internal" | "stale_certificate"): void {
+export function countAppleNotifyRejection(reason: "payload_too_large" | "body_too_large" | "internal" | "stale_certificate" | "source_ip_outside_range" | "source_ip_logged"): void {
   try {
     appleNotifyRejectedCounter.add(1, { reason });
   } catch {

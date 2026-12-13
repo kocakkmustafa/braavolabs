@@ -36,6 +36,7 @@ import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
 import { AppleNotificationScopeError } from "./apple-scope";
+import { appleSourceIpLabel, isAppleSourceIp, type AppleSourceIpMode } from "./apple-source-ip";
 import { APPLE_CERT_RETRY_WINDOW_MS, APPLE_SIGNED_PAYLOAD_MAX_CHARS, appleSignedInput, countAppleNotifyRejection } from "./limits";
 import { JwsCertificateValidityError } from "./jws";
 import { appleScopeRefusedCounter } from "../../../lib/telemetry";
@@ -1340,6 +1341,9 @@ function reportAppleScopeRefusal(error: AppleNotificationScopeError, mode: "reli
   const fields = { provider: "apple", code: error.code, mode, event: "iap.apple.scope_refused" };
   if (error.code === "APPLE_BUNDLE_MISMATCH") {
     logger.error(fields, "Apple notification refused: bundle id does not match APPLE_BUNDLE_ID");
+  } else if (error.code === "APPLE_APP_ID_MISMATCH" || error.code === "APPLE_APP_ID_MISSING") {
+    // a wrong APPLE_APP_APPLE_ID swallows every genuine Production notification: as loud as a bundle mismatch
+    logger.error(fields, "Apple notification refused: app id does not match APPLE_APP_APPLE_ID");
   } else {
     logger.warn(fields, "Apple notification refused");
   }
@@ -1348,6 +1352,39 @@ function reportAppleScopeRefusal(error: AppleNotificationScopeError, mode: "reli
   } catch {
     // metrics must never change the answer
   }
+}
+
+/**
+ * BRA-303: source address check of the Apple notify endpoint (APPLE_NOTIFY_SOURCE_IP_MODE, default off). Returns
+ * true when the request may go on. The address is `req.ip` only (Express trust proxy = TRUST_PROXY_HOPS); no
+ * forwarding header is read. The address itself is never logged, only a fixed label or its /8 prefix.
+ * enforce: outside (or unknown) answers 403 here, before any signature work, and no ledger row is written.
+ */
+function appleSourceIpAllows(req: Request, res: Response, mode: "reliable" | "legacy"): boolean {
+  const ipMode: AppleSourceIpMode = env.APPLE_NOTIFY_SOURCE_IP_MODE ?? "off";
+  if (ipMode === "off" || isAppleSourceIp(req.ip)) return true;
+  try {
+    logger.warn(
+      {
+        provider: "apple",
+        code: "APPLE_SOURCE_IP_OUTSIDE_RANGE",
+        event: "iap.apple.source_ip_outside_range",
+        mode: ipMode,
+        route: mode,
+        source: appleSourceIpLabel(req.ip),
+      },
+      "Apple notification from outside the Apple address range",
+    );
+  } catch {
+    // log only
+  }
+  // log mode does not reject the request, so it is not counted under the "rejected" reason
+  countAppleNotifyRejection(ipMode === "enforce" ? "source_ip_outside_range" : "source_ip_logged");
+  if (ipMode === "enforce") {
+    res.status(403).json({ ok: false, reason: "source-not-allowed" });
+    return false;
+  }
+  return true;
 }
 
 async function handleAppleReliable(req: Request, res: Response): Promise<void> {
@@ -1446,7 +1483,9 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
         deliveryId: note.notificationUUID,
         fingerprint: identityFingerprint,
       },
-      () => applyAppleReliable(note),
+      // BRA-303: a TEST notification is recorded SUCCEEDED and nothing else happens (no Apple call, no ownership,
+      // entitlement or subscription work).
+      note.notificationType === "TEST" ? async () => undefined : () => applyAppleReliable(note),
       undefined,
       env.IAP_DELIVERY_MAX_ATTEMPTS,
     );
@@ -1477,6 +1516,7 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
 }
 
 iapRouter.post("/apple/notify", systemScope("webhook:iap-apple"), iapWebhookRateLimit, async (req, res) => {
+  if (!appleSourceIpAllows(req, res, env.IAP_DELIVERY_RELIABILITY_ENABLED ? "reliable" : "legacy")) return;
   if (env.IAP_DELIVERY_RELIABILITY_ENABLED) {
     try {
       await handleAppleReliable(req, res);
@@ -1538,6 +1578,11 @@ iapRouter.post("/apple/notify", systemScope("webhook:iap-apple"), iapWebhookRate
     }
     logger.warn({ provider: "apple", code: "APPLE_JWS_INVALID" }, "Apple notification rejected");
     res.status(200).json({ ok: false, reason: "invalid-signature" });
+    return;
+  }
+  // BRA-303: a TEST notification carries nothing to apply (it never reaches Apple or the database).
+  if (note.notificationType === "TEST") {
+    res.status(200).json({ ok: true });
     return;
   }
   try {

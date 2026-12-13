@@ -18,7 +18,11 @@ export type AppleEnvironment = (typeof ALL_APPLE_ENVIRONMENTS)[number];
 export type AppleScopeCode =
   | "APPLE_BUNDLE_MISMATCH"
   | "APPLE_ENVIRONMENT_NOT_ACCEPTED"
-  | "APPLE_BUNDLE_NOT_CONFIGURED";
+  | "APPLE_BUNDLE_NOT_CONFIGURED"
+  | "APPLE_APP_ID_MISMATCH"
+  | "APPLE_APP_ID_MISSING"
+  | "APPLE_NOTIFICATION_STALE"
+  | "APPLE_NOTIFICATION_FROM_FUTURE";
 
 export class AppleNotificationScopeError extends Error {
   readonly code: AppleScopeCode;
@@ -37,9 +41,13 @@ export interface AppleScopeConfig {
   /** APPLE_BUNDLE_ID. Missing/empty is a configuration problem, not a verdict on the notification. */
   bundleId: string | undefined;
   acceptedEnvironments: ReadonlySet<string>;
+  /** APPLE_APP_APPLE_ID (BRA-303). Unset = no appAppleId check. */
+  appAppleId?: string | undefined;
 }
 
 export interface AppleScopeInput {
+  /** data.appAppleId of the verified outer payload (a number or a string; Apple sends it in Production only). */
+  dataAppAppleId?: unknown;
   dataBundleId: unknown;
   dataEnvironment: unknown;
   txBundleId: unknown;
@@ -91,5 +99,42 @@ export function assertAppleNotificationScope(input: AppleScopeInput, cfg: AppleS
   // the two signed parts must agree
   if (input.dataEnvironment !== input.txEnvironment) {
     throw new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED");
+  }
+  // BRA-303: the app's numeric Apple id, only when configured and only for Production (Apple does not send it in
+  // the Sandbox). Same refusal path as a bundle mismatch: a signed, permanent refusal with a fixed code.
+  if (isNonEmptyString(cfg.appAppleId) && input.dataEnvironment === "Production") {
+    const got = input.dataAppAppleId;
+    if ((typeof got !== "number" && typeof got !== "string") || String(got) === "") {
+      throw new AppleNotificationScopeError("APPLE_APP_ID_MISSING");
+    }
+    if (String(got) !== cfg.appAppleId) {
+      throw new AppleNotificationScopeError("APPLE_APP_ID_MISMATCH");
+    }
+  }
+}
+
+/** Clock skew tolerated for a signedDate ahead of our clock (BRA-303). */
+export const APPLE_NOTIFY_FUTURE_SKEW_MS = 5 * 60_000;
+
+/**
+ * BRA-303: freshness of the signedDate of an already VERIFIED notification. Call it after the signature work.
+ * `maxAgeHours` is APPLE_NOTIFY_MAX_AGE_HOURS (default 168 = 7 days). Apple spreads its retries of a failed
+ * delivery over roughly 72 hours, so the window must stay wider than that or genuine retries would be refused.
+ * undefined maxAgeHours (not configured, e.g. a bare test env) = no age check. An absent signedDate is not
+ * judged here (today's behaviour). A stale one is a permanent signed refusal (poison row, 200, no business work); a future-dated one is retryable (503).
+ */
+export function assertAppleNotificationFresh(
+  signedDateMs: unknown,
+  nowMs: number,
+  maxAgeHours: number | undefined,
+): void {
+  if (typeof signedDateMs !== "number" || !Number.isFinite(signedDateMs)) return;
+  if (signedDateMs > nowMs + APPLE_NOTIFY_FUTURE_SKEW_MS) {
+    // Retryable on purpose: a future date may mean OUR clock is behind, and a permanent refusal would drop a
+    // genuine notification that Apple never resends. 503 (no ledger row, never poisoned, also past N); Apple retries.
+    throw new AppleNotificationScopeError("APPLE_NOTIFICATION_FROM_FUTURE", true);
+  }
+  if (maxAgeHours !== undefined && nowMs - signedDateMs > maxAgeHours * 3_600_000) {
+    throw new AppleNotificationScopeError("APPLE_NOTIFICATION_STALE");
   }
 }

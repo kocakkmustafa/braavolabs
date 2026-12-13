@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // inner signed transaction) with the configured bundle id / accepted environments.
 const state = vi.hoisted(() => ({
   jws: {} as Record<string, Record<string, unknown>>,
-  env: { APPLE_BUNDLE_ID: "com.example.app", APPLE_ASN_ACCEPTED_ENVIRONMENTS: undefined as string | undefined },
+  env: { APPLE_BUNDLE_ID: "com.example.app", APPLE_ASN_ACCEPTED_ENVIRONMENTS: undefined as string | undefined, APPLE_APP_APPLE_ID: undefined as string | undefined },
 }));
 
 vi.mock("../jws", () => ({
@@ -85,5 +85,44 @@ describe("parseAppleNotification scope check (BRA-300)", () => {
   it("refuses when the outer and the inner environment disagree", async () => {
     setup({ data: { environment: "Production" }, tx: { environment: "Sandbox" } });
     expect((await refusal()).code).toBe("APPLE_ENVIRONMENT_NOT_ACCEPTED");
+  });
+
+  describe("appAppleId (BRA-303)", () => {
+    beforeEach(() => {
+      state.env.APPLE_APP_APPLE_ID = undefined;
+    });
+
+    it("unset: no check, whatever the notification carries (today's behaviour)", async () => {
+      setup({ data: { appAppleId: 999 } });
+      await expect(parseAppleNotification("outer")).resolves.toMatchObject({ notificationUUID: "uuid-1" });
+      setup();
+      await expect(parseAppleNotification("outer")).resolves.toMatchObject({ notificationUUID: "uuid-1" });
+    });
+
+    it("set and equal (number or string in the payload): accepted", async () => {
+      state.env.APPLE_APP_APPLE_ID = "1234567890";
+      setup({ data: { appAppleId: 1234567890 } });
+      await expect(parseAppleNotification("outer")).resolves.toMatchObject({ notificationUUID: "uuid-1" });
+      setup({ data: { appAppleId: "1234567890" } });
+      await expect(parseAppleNotification("outer")).resolves.toMatchObject({ notificationUUID: "uuid-1" });
+    });
+
+    it("set and different in Production: APPLE_APP_ID_MISMATCH, not retryable", async () => {
+      state.env.APPLE_APP_APPLE_ID = "1234567890";
+      setup({ data: { appAppleId: 42 } });
+      expect(await refusal()).toMatchObject({ code: "APPLE_APP_ID_MISMATCH", retryable: false });
+    });
+
+    it("set and missing in Production: APPLE_APP_ID_MISSING", async () => {
+      state.env.APPLE_APP_APPLE_ID = "1234567890";
+      setup();
+      expect(await refusal()).toMatchObject({ code: "APPLE_APP_ID_MISSING", retryable: false });
+    });
+
+    it("set and missing in Sandbox: accepted (Apple does not send it there)", async () => {
+      state.env.APPLE_APP_APPLE_ID = "1234567890";
+      setup({ data: { environment: "Sandbox" }, tx: { environment: "Sandbox" } });
+      await expect(parseAppleNotification("outer")).resolves.toMatchObject({ notificationUUID: "uuid-1" });
+    });
   });
 });

@@ -1154,6 +1154,28 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     update.mockImplementation(defaultImplementation!);
   });
 
+  it("BRA-303: with the system scope bound, a database failure that is NOT a missing row still answers 503 past N and never POISONED", async () => {
+    const note = appleOrphanNote("rls-bound-other-error");
+    const update = (routeMocks.prisma.mobileSubscription as { update: ReturnType<typeof vi.fn> }).update;
+    const defaultImplementation = update.getMockImplementation();
+    update.mockRejectedValue(Object.assign(new Error("connection reset"), { code: "P1001" }));
+    (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = true;
+    const statuses: number[] = [];
+    try {
+      for (let i = 0; i < 4; i += 1) {
+        statuses.push((await post("/apple/notify", { signedPayload: "rls-bound-other-error-jws" })).status);
+      }
+    } finally {
+      update.mockImplementation(defaultImplementation!);
+      (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = undefined;
+    }
+    const rows = [...db.rows.values()].filter((row) => row.deliveryId === note.notificationUUID);
+    expect(statuses).toEqual([503, 503, 503, 503]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: "RETRYABLE", attempts: 4, failureCode: "APPLE_PERSISTENCE_FAILED" });
+    expect(rows.some((row) => row.status === "POISONED")).toBe(false);
+  });
+
   it("rejects missing/invalid Google OIDC before envelope or persistence", async () => {
     routeMocks.verifyPubSubPushToken.mockResolvedValueOnce({ ok: false, reason: "missing-bearer-token" });
     const before = db.writes.length;
