@@ -17,7 +17,8 @@ vi.mock("../../lib/redis", () => ({ redis: redisMock }));
 vi.mock("../../lib/pushOwnership", () => push);
 vi.mock("../../lib/logger", () => ({ logger: { warn } }));
 vi.mock("../../integrations/email-templates", () => ({ sendWelcomeEmail: vi.fn(), sendPasswordResetEmail: vi.fn(), sendVerifyEmail: vi.fn() }));
-vi.mock("bcryptjs", () => ({ default: { hashSync: () => "synthetic-dummy-hash", compare: comparePassword } }));
+vi.mock("bcryptjs", () => ({ default: { hashSync: () => "synthetic-dummy-hash" } }));
+vi.mock("./password-hash", () => ({ comparePassword, hashPassword: vi.fn() }));
 vi.mock("google-auth-library", () => ({ OAuth2Client: class {} }));
 vi.mock("jose", () => ({ createRemoteJWKSet: vi.fn(), jwtVerify: vi.fn() }));
 
@@ -183,5 +184,17 @@ describe("push authority across actual auth token issuance and rotation", () => 
     await expect(issueTokenPair(identity)).rejects.toMatchObject({ statusCode: 503 });
     expect(push.createPushSession).not.toHaveBeenCalled();
     expect(push.renewPushSession).not.toHaveBeenCalled();
+  });
+  it("runs the same compare helper against the dummy hash when the user does not exist", async () => {
+    db.user.findUnique.mockResolvedValue(null);
+    comparePassword.mockResolvedValue(false);
+    await expect(login({ email: "ghost@example.invalid", password: "synthetic-password" }, "192.0.2.1")).rejects.toMatchObject({ statusCode: 401 });
+    expect(comparePassword).toHaveBeenCalledExactlyOnceWith("synthetic-password", "synthetic-dummy-hash");
+  });
+
+  it("does not log in when the compare worker fails (error propagates, no tokens)", async () => {
+    comparePassword.mockRejectedValue(new Error("synthetic worker failure"));
+    await expect(login({ email: "owner@example.invalid", password: "synthetic-password" }, "192.0.2.1")).rejects.toThrow("synthetic worker failure");
+    expect(push.createPushSession).not.toHaveBeenCalled();
   });
 });

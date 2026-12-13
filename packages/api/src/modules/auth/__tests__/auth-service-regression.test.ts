@@ -50,9 +50,11 @@ vi.mock("../../../integrations/email-templates", () => ({
 }));
 vi.mock("bcryptjs", () => ({ default: {
   hashSync: () => "dummy-test-hash",
-  hash: (...args: unknown[]) => hashMock(...args),
-  compare: vi.fn(),
 } }));
+vi.mock("../password-hash", () => ({
+  hashPassword: (...args: unknown[]) => hashMock(...args),
+  comparePassword: vi.fn(),
+}));
 vi.mock("google-auth-library", () => ({ OAuth2Client: class {
   constructor(...args: unknown[]) { googleConstructor(...args); }
   getToken(...args: unknown[]) { return googleGetToken(...args); }

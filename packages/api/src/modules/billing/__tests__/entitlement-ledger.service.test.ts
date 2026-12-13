@@ -37,6 +37,17 @@ vi.mock("../../../lib/db", () => {
   };
 });
 
+const reducerOverride = vi.hoisted(() => ({ tier: undefined as string | undefined }));
+vi.mock("../entitlement-reducer", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../entitlement-reducer")>();
+  return {
+    ...actual,
+    PLAN_RANK: new Proxy(actual.PLAN_RANK, {
+      has: (target, key) => (reducerOverride.tier === key ? false : key in target),
+    }),
+  };
+});
+
 const lineageEnv = vi.hoisted(() => ({ GOOGLE_PURCHASE_LINEAGE_ENABLED: false }));
 vi.mock("../../../config/env", () => ({ env: lineageEnv }));
 
@@ -320,6 +331,26 @@ describe("reprojectEntitlement", () => {
 
     expect(plan).toBe("MANUAL_REVIEW");
     expect(mockTenantUpdate).toHaveBeenCalledWith({ where: { id: TENANT }, data: { plan: "MANUAL_REVIEW" } });
+  });
+
+  it("BRA-331: the unknown-tier warning carries a tenant digest, never the raw tenant id", async () => {
+    const { logger } = await import("../../../lib/logger");
+    vi.mocked(logger.warn).mockClear();
+    // The reducer only ever yields known tiers today, so the defensive branch is
+    // reached by making the plan-rank table stop recognizing TEAM.
+    reducerOverride.tier = "TEAM";
+    mockFindMany.mockResolvedValue([
+      row({ type: "purchase", planTier: "TEAM", expiresAt: new Date(Date.now() + 86_400_000) }),
+    ]);
+
+    await reprojectEntitlement(TENANT);
+    reducerOverride.tier = undefined;
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    const fields = vi.mocked(logger.warn).mock.calls[0]![0] as Record<string, unknown>;
+    expect(fields).not.toHaveProperty("tenantId");
+    expect(JSON.stringify(fields)).not.toContain(TENANT);
+    expect(fields.tenantDigest).toMatch(/^[0-9a-f]{12}$/);
   });
 
   it("scopes the read to this tenant only — tenant isolation (CLAUDE.md rule #10)", async () => {

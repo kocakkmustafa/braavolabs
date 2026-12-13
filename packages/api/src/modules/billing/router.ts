@@ -17,6 +17,7 @@ import { redis } from "../../lib/redis";
 import { computeSpendForecast } from "./forecast";
 import { computeTenantSavings } from "./savings.service";
 import { getEffectivePlan, recordEntitlementEvent } from "./entitlement-ledger.service";
+import { idDigest } from "./log-digest";
 import {
   mapStripeSubscriptionUpdated,
   mapStripeSubscriptionDeleted,
@@ -565,7 +566,7 @@ stripeWebhookRouter.post(
             });
             if (plan === "MANUAL_REVIEW") {
               logger.warn(
-                { tenantId: tenant.id, priceId, status, subscriptionId: subscription.id },
+                { tenantDigest: idDigest(tenant.id), priceId, status, subscriptionId: subscription.id },
                 "Stripe webhook: unknown or ambiguous price ID — manual review required",
               );
             }
@@ -635,7 +636,7 @@ stripeWebhookRouter.post(
             if (earlyCancel) {
               logger.warn(
                 {
-                  tenantId: tenant.id,
+                  tenantDigest: idDigest(tenant.id),
                   subscriptionId: subscription.id,
                   periodEndsAt: periodEndsAt!.toISOString(),
                   stripeEventId: event.id,
@@ -684,7 +685,7 @@ stripeWebhookRouter.post(
                 },
               },
             });
-            logger.warn({ tenantId: tenant.id, invoiceId: invoice.id }, "Stripe payment failed");
+            logger.warn({ tenantDigest: idDigest(tenant.id), invoiceId: invoice.id }, "Stripe payment failed");
           }
           break;
         }

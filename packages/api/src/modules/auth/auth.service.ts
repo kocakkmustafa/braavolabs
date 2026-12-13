@@ -3,6 +3,7 @@
  */
 
 import bcrypt from "bcryptjs";
+import { comparePassword, hashPassword } from "./password-hash";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -392,7 +393,7 @@ export async function register(data: {
     throw new AppError(409, "Email already registered");
   }
 
-  const passwordHash = await bcrypt.hash(data.password, 12);
+  const passwordHash = await hashPassword(data.password, 12);
 
   // Create tenant + user in transaction
   const result = await tenantTx(async (tx) => {
@@ -553,7 +554,7 @@ export async function login(
   // (~1-2s on cost-12 bcryptjs). This is the constant-time defense against
   // the timing oracle.
   const hashToCompare = user?.passwordHash ?? DUMMY_PASSWORD_HASH;
-  const passwordMatches = await bcrypt.compare(data.password, hashToCompare);
+  const passwordMatches = await comparePassword(data.password, hashToCompare);
   const valid = passwordMatches && !!user && !!user.passwordHash;
 
   if (!valid) {
@@ -1021,7 +1022,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
 
   if (!user) throw new AppError(400, "Invalid or expired reset token");
 
-  const passwordHash = await bcrypt.hash(newPassword, 12);
+  const passwordHash = await hashPassword(newPassword, 12);
 
   const reset = await prisma.user.updateMany({
     where: {
