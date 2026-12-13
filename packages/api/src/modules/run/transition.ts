@@ -177,7 +177,12 @@ export async function transitionRun(
   const where: Prisma.RunWhereInput = { id: runId, status: row.status };
   if (dual) where.state = row.state ?? null;
 
+  // YENI-49: a real move INTO RUNNING from another status (resume, approval-resume, retry, continue; each enqueues a new
+  // job right after) leaves the run unowned, so the new job can claim it. A run already RUNNING keeps its owner.
+  // `extra.ownerWorkerId` wins (the runner's own PENDING->RUNNING write sets itself).
+  const clearsOwner = (to === "RUNNING" || to === "RESUMING") && row.status !== "RUNNING";
   const data: Prisma.RunUpdateManyMutationInput = {
+    ...(clearsOwner ? { ownerWorkerId: null } : {}),
     ...(opts.extra ?? {}),
     status: toLegacyStatus(to),
     ...(dual ? { state: to, ...(opts.resultStatus !== undefined ? { resultStatus: opts.resultStatus } : {}) } : {}),

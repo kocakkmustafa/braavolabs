@@ -25,6 +25,7 @@ import { recoverCrashedRun } from "../run/crash-recovery";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
+import { RunOwnership } from "../run/run-ownership";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import {
   withSpan,
@@ -74,14 +75,17 @@ const MAX_STEPS_PER_RUN = 50;
  */
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
 async function processRunTracked(job: Job<RunJobData>): Promise<void> {
+  // YENI-49: one ownership per job; every exit (finish, pause, approval wait, cancel, error) gives the run up.
+  const own = new RunOwnership();
   try {
-    await processRun(job);
+    await processRun(job, own);
   } finally {
     forgetBeat(job.data.runId);
+    await own.finish();
   }
 }
 
-async function processRun(job: Job<RunJobData>): Promise<void> {
+async function processRun(job: Job<RunJobData>, own: RunOwnership): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
   const runStartTime = Date.now();
 
@@ -128,6 +132,14 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // The sweeper's fixed jobId `run-<id>` (BullMQ dedupe) + live-job scan remain the first line.
   if (run.status !== "PENDING" && run.status !== "RUNNING") {
     logger.warn({ runId, status: run.status, jobId: job.id }, "Pipeline runner: run is not PENDING/RUNNING — refusing to execute");
+    return;
+  }
+
+  // YENI-49 / BRA-211b: run ownership. One atomic claim (PENDING/RUNNING; owner free, mine, or its heartbeat stale/missing).
+  // A fresh heartbeat of another owner means a live worker already carries this run (a duplicate job, a BullMQ redelivery
+  // while the first delivery is alive): exit without a single write. A stale owner is taken over (crash recovery below).
+  if (!(await own.claim(runId, tenantId))) {
+    logger.info({ runId, jobId: job.id }, "Pipeline runner: run is owned by a live worker — exiting without side effects");
     return;
   }
 
@@ -185,7 +197,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // BRA-211: a FRESH start (PENDING) is a single-winner status claim: of two jobs for the same PENDING run only the one whose
   // PENDING->RUNNING write lands executes; the other re-reads RUNNING (or loses the CAS) and exits without side effects.
   // A run already RUNNING (resume / redelivery) is not guarded here: the step-row claim decides there.
-  if (!(await writeLifecycle(runId, tenantId, "RUNNING", { startedAt }, run.status === "PENDING" ? { onlyIfStatus: ["PENDING"] } : undefined))) return;
+  if (!(await writeLifecycle(runId, tenantId, "RUNNING", { startedAt, ownerWorkerId: own.ownerId }, run.status === "PENDING" ? { onlyIfStatus: ["PENDING"] } : undefined))) return;
   if (isJobStateDualWriteEnabled()) {
     // Graph mode treats RUNNING→RUNNING as a noop (no write), but `timeoutMs`
     // is a per-leg bound measured from started_at (ADR-0002): refresh it on
@@ -382,6 +394,12 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       });
       await publishRunEvent(runId, { type: "RUN_FAILED", error: `Run timed out after ${Math.round(elapsed / 1000)}s.`, costUsd: totalCost });
       runFailedCounter.add(1, { runId });
+      return;
+    }
+
+    // YENI-49: the heartbeat found the ownership gone (taken over): stop before the next step, no side effects.
+    if (own.lost) {
+      logger.warn({ runId }, "Run ownership lost — standing down before the next step group");
       return;
     }
 
@@ -682,6 +700,11 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       governanceStopCounter.add(1, { reason: finalBudget.reason ?? "unknown" });
       logger.warn({ runId, reason: finalBudget.reason, costUsd: totalCost }, "Final job-budget check failed — run marked FAILED");
     }
+  }
+
+  if (own.lost) {
+    logger.warn({ runId }, "Run ownership lost — not finalizing");
+    return;
   }
 
   // Finalize run

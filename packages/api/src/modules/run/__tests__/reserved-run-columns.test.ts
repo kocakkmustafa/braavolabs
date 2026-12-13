@@ -29,6 +29,8 @@ const FREE_RUN_COLUMNS = [
   "jobBudget",
   // BRA-P1-06-N2: owner serbest veri (delivery.ts yazar); teslim onayı alanları reserved.
   "ownerUserId",
+  // YENI-49: worker ownership; transitionRun clears it on a move into RUNNING, the runner may set it via extra.
+  "ownerWorkerId",
 ] as const;
 
 const schemaColumns = Object.keys(Prisma.RunScalarFieldEnum).sort();

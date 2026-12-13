@@ -615,6 +615,8 @@ model Run {
   // last worker heartbeat.
   retryCount     Int           @default(0) @map("retry_count")
   heartbeatAt    DateTime?     @map("heartbeat_at")
+  // Run ownership (YENI-49): id of the worker invocation executing this RUNNING run; NULL = unowned.
+  ownerWorkerId  String?       @map("owner_worker_id")
   // Job budget (BRA-P0-08, ADR-0002): JobBudget JSON (modules/run/job-budget.ts).
   // NULL = no job-level limit (legacy behaviour).
   jobBudget      Json?         @map("job_budget")
