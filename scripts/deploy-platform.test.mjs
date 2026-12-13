@@ -3374,6 +3374,23 @@ test("BRA-117 on: a drain timeout longer than the compose stop grace allows stop
   });
 });
 
+test("YENI-12: production compose leaves SENTRY_RELEASE empty by default so the image commit names the release", () => {
+  const compose = readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
+  const lines = compose.match(/^\s+SENTRY_RELEASE:.*$/gm) ?? [];
+  assert.equal(lines.length, 3, "api, ui and worker each pass SENTRY_RELEASE");
+  for (const line of lines) assert.match(line, /^\s+SENTRY_RELEASE: \$\{SENTRY_RELEASE:-\}$/, `no fixed release default: ${line.trim()}`);
+});
+
+test("BRA-117 on: a drain timeout the script cannot read as plain digits stops the release (66), fail-closed", async () => {
+  // Number("4.5e4") is 45000 in the worker, above the stop grace; the guard must not skip it.
+  for (const value of ["4.5e4", "45000ms", "-1", "3e4", "0x7530"]) {
+    await withHarness((h) => {
+      setEnvLines(h, ["SEPARATE_WORKER=true", `RUN_WORKER_DRAIN_TIMEOUT_MS=${value}`]);
+      assertStoppedBeforeCutover(h, runRemote(h));
+    });
+  }
+});
+
 test("BRA-117 on: first-enablement rollback removes the worker BEFORE the API comes back up consuming", () => withHarness((h) => {
   setWorkerFlag(h, "true");
   const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
