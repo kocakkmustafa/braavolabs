@@ -28,6 +28,7 @@ import {
   canonicalize,
   computeActionHash,
   consumeGrant,
+  isExactActionApprovalEnabled,
   type ExactAction,
 } from "../approval/exact-action";
 
@@ -124,11 +125,12 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
     action = buildAction(input);
     actionHash = computeActionHash(action);
   } catch (err) {
-    logger.error({ runId: input.runId, err: (err as Error).message }, "Step gate: action cannot be bound — blocking");
+    logger.error({ runId: input.runId, err }, "Step gate: action cannot be bound — blocking");
     return { proceed: false, reason: "gate_unavailable", message: `Step "${input.stepName}" cannot be bound to an approval` };
   }
 
-  const grant = await consumeGrant(prisma, { tenantId: input.tenantId, runId: input.runId, actionHash });
+  // The 30-minute use window belongs to the exact-action flag: with it off (step gate only) the approval is valid 24 h as on main.
+  const grant = await consumeGrant(prisma, { tenantId: input.tenantId, runId: input.runId, actionHash }, new Date(), { useWindow: isExactActionApprovalEnabled() });
   if (grant.ok) {
     await prisma.activityLog.create({
       data: {
@@ -185,15 +187,15 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   let waiting = o.ok;
   if (!waiting) {
     // Kardeş (paralel) adım koşuyu zaten WAITING_APPROVAL'a almış olabilir.
-    const cur = await prisma.run.findUnique({ where: { id: input.runId }, select: { status: true } });
+    const cur = await prisma.run.findUnique({ where: { id: input.runId, pipeline: { company: { tenantId: input.tenantId } } }, select: { status: true } });
     waiting = cur?.status === "WAITING_APPROVAL";
   }
   if (!waiting) {
     logger.warn({ runId: input.runId, approvalId, reason: o.ok ? null : o.reason }, "Step gate: run could not enter WAITING_APPROVAL — approval withdrawn");
     if (!existing) {
       await prisma.approval
-        .deleteMany({ where: { id: approvalId, status: "PENDING" } })
-        .catch((err) => logger.warn({ approvalId, err: (err as Error).message }, "Step gate: withdrawing approval failed"));
+        .deleteMany({ where: { id: approvalId, tenantId: input.tenantId, status: "PENDING" } }) // the row was just created here with this tenantId
+        .catch((err) => logger.warn({ approvalId, err }, "Step gate: withdrawing approval failed"));
     }
     return { proceed: false, reason: "gate_unavailable", message: "Run is no longer active; step approval was not requested" };
   }

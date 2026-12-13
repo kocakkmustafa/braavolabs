@@ -10,10 +10,10 @@ Hazırlanış: 2026-10-31, salt-okunur. Hiçbir repoda checkout/commit/pull/inst
 |---|---|---|---|---|
 | platform (`kocakkmustafa/braavolabs`) | `main` @ `33c2c44` (29 Eki) | `300e17d` (30 Eki, **canlı üretim**) | **origin/main `300e17d`** | Yerel 5 commit geride: `52f04fc/70efb4f` (Apple EULA terms), `c6dee70` (B-06: outbound e-posta/outreach/voice varsayılan KAPALI) |
 | desktop (`braavolabs-desktop`) | `codex/desktop-night-acceptance-20261016` @ `a16e803` (27 Eki) | `f7a8879` (29 Eki) | **origin/main `f7a8879`** (daha yeni) | origin/main = `a16e803` ağacı (PR #24 merge `4cdd202`) + `8178a09` zod 4.6.7 (PR #25). Yerel 3 commit geride, fonksiyonel fark yalnız zod 4 |
-| cli (`braavolabs-cli`) | `ekip1/license-yula-lab` @ `0fd8f4a` (24 Eki) | `0fd8f4a` | **`0fd8f4a`** (eş) | package.json 0.2.0; npm'de yayınlı son: 0.1.1 (VENTURE.md 25 Eyl) |
+| cli (`braavolabs-cli`) | `ekip1` dalı @ `0fd8f4a` (24 Eki) | `0fd8f4a` | **`0fd8f4a`** (eş) | package.json 0.2.0; npm'de yayınlı son: 0.1.1 (yönetim notu, 25 Eyl) |
 | mobile (`braavolabs-mobile`) | `consolidation/mobile-5384bde6` @ `75ca72c` (27 Eki) | `b62a1bb` (23 Eyl, eski) | **PR #32 head `262654b`** (30 Eki) | 262654b = 75ca72c + 2 commit (`f14c62b` decode-uri-component, `262654b` "Send email" build flag arkasında, B-06). Yerel, origin/main'den 27 commit ileride |
 
-Ayrıca okundu: `ventures/braavolabs/VENTURE.md` (son giriş 2026-10-20), `workspace/HANDOFF-2026-10-27.tr.md` (guncelleme 2026-10-28).
+Ayrıca okundu: depo dışı yönetim belgeleri (venture notu, 2026-10-20; devir notu, 2026-10-28).
 
 Sırlar — yalnız yol (içerik okunmadı): `platform/.env`, `platform/.env.example`, `mobile/.env.example`, `mobile/android/app/debug.keystore`. Handoff'a göre `GITHUB_MOBILE_CLIENT_SECRET` host `.env`'inde.
 
@@ -131,7 +131,7 @@ Web sayfaları (`packages/ui/app`): dashboard, companies(+new, [id], runs/[runId
 - SQLite/DB **yok**. Keychain (token + BYOK), app-data dosyaları (`keys-index.json`, `mcp.json`, 0600 audit log), localStorage (sohbet oturumları, apiUrl, tercih/tema/dil — `src/prefs.ts`, `sessions.ts`).
 
 ### 2.5 Güvenlik
-- OS sandbox: `src-tauri/src/sandbox.rs` — macOS `sandbox-exec` SBPL profili, Linux `bwrap`; varsayılan politika: okuma = sistem seti + cwd, yazma = yalnız cwd, **ağ KAPALI**; kökler `canonicalize` ile symlink/firmlink çözülür, çözülemeyen yazma kökü fail-closed (`sandbox.rs:1-28,42-65`). Windows'ta sandbox/MCP fail-closed HOLD (VENTURE.md 20 Eki).
+- OS sandbox: `src-tauri/src/sandbox.rs` — macOS `sandbox-exec` SBPL profili, Linux `bwrap`; varsayılan politika: okuma = sistem seti + cwd, yazma = yalnız cwd, **ağ KAPALI**; kökler `canonicalize` ile symlink/firmlink çözülür, çözülemeyen yazma kökü fail-closed (`sandbox.rs:1-28,42-65`). Windows'ta sandbox/MCP fail-closed HOLD (depo dışı yönetim notu 20 Eki).
 - Governance hard-deny: `rm -rf`, `mkfs`, `dd if=` vb. yıkıcı komut; path traversal; non-http(s) navigasyon; PTY'de izin-atlatma bayrakları (ör. permission-skip) ve sistem/sır dizinlerinde cwd (`governance.ts:109-113,262-295`).
 - Auto-allow yalnız `probe.detect`, `local.dispatch`, `server.dispatch` (`governance.ts:103-107`); diğer her şey insan onayı.
 - Relay'den gelen approve ile native dialog yarışı modellenmiş/test edilmiş (`relay-bridge.ts:20-30`).

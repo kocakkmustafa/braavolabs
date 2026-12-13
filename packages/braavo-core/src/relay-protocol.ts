@@ -1,6 +1,6 @@
 // Copied verbatim from packages/api/src/modules/relay/protocol.ts (platform 300e17d) so the local
-// daemon, desktop and CLI can share one contract. src/__tests__/relay-parity.test.ts fails if the two
-// copies drift; switch the API to import from @braavo/core once it adopts the package.
+// daemon, desktop and CLI can share one contract. src/__tests__/parity.test.ts fails if the two
+// copies drift; vectors/relay-contract.json (BRA-115) pins the behaviour for every client.
 /**
  * Relay control-plane contract — the wire format between a LOCAL session
  * (desktop app / CLI, Lane-A/B or R6 computer-use, running on the user's own

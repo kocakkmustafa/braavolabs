@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { z } from "zod";
 import { logger } from "../../lib/logger";
@@ -196,7 +196,8 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
     // writes the spam-guard row, so repeats cannot inflate the counter. Both
     // writes share one transaction: if the log fails the flip rolls back and a
     // retry still counts. Spam guard (rule 6) reads `contactEmail`.
-    await prisma.$transaction(async (tx) => {
+    // tenantTx, not prisma.$transaction (BRA-204 F1): both writes on one tenant-bound connection.
+    await tenantTx(async (tx) => {
       const flipped = await tx.outreachEnrollment.updateMany({
         where: { id: enrollment.id, repliedAt: null },
         data: { repliedAt: new Date(), status: "COMPLETED" },

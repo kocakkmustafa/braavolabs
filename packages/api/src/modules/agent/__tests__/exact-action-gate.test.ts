@@ -59,6 +59,7 @@ function grantRow(patch: Record<string, unknown> = {}) {
     actionHash: "SET-IN-TEST",
     expiresAt: new Date(Date.now() + 60_000),
     consumedAt: null,
+    decidedAt: new Date(Date.now() - 60_000), // PR-4a (A3): every grant now needs a decision time inside the 30-minute use window
     ...patch,
   };
 }

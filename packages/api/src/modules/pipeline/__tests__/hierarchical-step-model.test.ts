@@ -14,13 +14,15 @@ const prismaMock = vi.hoisted(() => ({
   agent: { findUnique: vi.fn() },
   run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
   runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
-  activityLog: { create: vi.fn() },
+  activityLog: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
+  toolCall: { findMany: vi.fn().mockResolvedValue([]) },
 }));
-vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
+// BRA-212: the governance engine reads the run via a tenant-scoped findFirst (include.steps); route it to the findUnique fake these tests already drive.
+vi.mock("../../../lib/db", () => ({ prisma: { ...prismaMock, run: { ...prismaMock.run, findFirst: (a: any) => (a?.include?.steps ? prismaMock.run.findUnique(a) : prismaMock.run.findFirst(a)) } } }));
 vi.mock("../hierarchical", () => ({
   buildManagerContext: () => "team context",
   loadWorkers: async () => [],
-  recordManagerDispatch: async () => {},
+  recordManagerDispatch: async () => "mgr-step-1",
   resolveWorker: async (id: string) => ({ id, name: id, systemPrompt: "w", tools: [], model: "m", companyId: "co-1" }),
   trackDelegation: () => {},
   clearDelegationCounter: () => {},

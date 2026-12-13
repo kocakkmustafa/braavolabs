@@ -430,3 +430,33 @@ describe("installed SDK composed Sentry boundary", () => {
     expect(result.spans[0].data.purchaseToken).toBe(REDACTED);
   });
 });
+
+describe("Sentry exception values: validation and database errors (BRA-205)", () => {
+  const NEEDLE = "needle-value-must-not-be-sent";
+  const prismaValue = ["", "Invalid `prisma.user.create()` invocation:", "", "{", `  data: { email: "${NEEDLE}" }`, "}",
+    "", "Unique constraint failed on the fields: (`email`)"].join("\n");
+
+  it("reduces ZodError and Prisma exception values (also linked causes) and keeps the rest", () => {
+    const event = {
+      exception: {
+        values: [
+          { type: "ZodError", value: JSON.stringify([{ code: "invalid_value", message: `received ${NEEDLE}`, path: ["mode"] }]) },
+          { type: "PrismaClientValidationError", value: prismaValue },
+          { type: "$ZodError", value: `bad ${NEEDLE}` },
+          { type: "TypeError", value: "x is not a function" },
+        ],
+      },
+    };
+    const out = sentryOptions.beforeSend(event, {});
+    const text = JSON.stringify(out);
+    expect(text).not.toContain(NEEDLE);
+    expect(out.exception.values[0].value).toBe("Validation failed");
+    expect(out.exception.values[1].value).toBe("Invalid `prisma.user.create()` invocation:");
+    expect(out.exception.values[3].value).toBe("x is not a function");
+  });
+
+  it("leaves events without exceptions alone", () => {
+    const out = sentryOptions.beforeSend({ message: "plain message", extra: { a: 1 } }, {});
+    expect(out.message).toBe("plain message");
+  });
+});

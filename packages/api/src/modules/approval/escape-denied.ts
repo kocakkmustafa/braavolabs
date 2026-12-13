@@ -57,7 +57,7 @@ export async function resumeAfterEscapeDenied(
     await (tx as unknown as { $queryRaw: (s: TemplateStringsArray, ...v: unknown[]) => PromiseLike<unknown> }).$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
   }
   const otherGate = await tx.approval.findFirst({
-    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" } },
+    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
     select: { id: true },
   });
   if (otherGate) return { enqueue: false, from: "NEEDS_APPROVAL" };

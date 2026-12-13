@@ -39,6 +39,9 @@ vi.mock("../../../lib/db", () => ({
     },
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
   },
+  // PR-1b(b): the delete locks the pipeline's approvals first and then deletes, in one tenantTx
+  tenantTx: async (fn: (tx: unknown) => unknown) =>
+    fn({ $queryRaw: async () => [], pipeline: { delete: (...a: unknown[]) => pipelineDelete(...a) } }),
 }));
 
 vi.mock("../../../middleware/auth", () => ({

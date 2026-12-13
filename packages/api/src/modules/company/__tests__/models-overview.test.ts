@@ -15,11 +15,11 @@ const db = vi.hoisted(() => ({
   agents: [] as Ag[],
   configs: [] as Cfg[],
   steps: [] as Step[],
-  calls: { agent: [] as any[], config: [] as any[], company: [] as any[], raw: [] as any[] },
+  calls: { agent: [] as any[], config: [] as any[], company: [] as any[], raw: [] as any[], tx: 0 },
 }));
 
-vi.mock("../../../lib/db", () => ({
-  prisma: {
+vi.mock("../../../lib/db", () => {
+  const fakePrisma = {
     company: {
       findFirst: async (a: any) => {
         db.calls.company.push(a);
@@ -64,9 +64,16 @@ vi.mock("../../../lib/db", () => ({
         runs: BigInt(e.runs.size),
       }));
     },
-  },
-  tenantTx: vi.fn(),
-}));
+  };
+  return {
+    prisma: fakePrisma,
+    // Ham SQL kiracı bağlamlı işlemde koşmalı (BRA-121): işlem sayısı sayılır, geri çağrı aynı sahteyle çalışır.
+    tenantTx: async (fn: (tx: unknown) => unknown) => {
+      db.calls.tx += 1;
+      return fn(fakePrisma);
+    },
+  };
+});
 vi.mock("../../../middleware/auth", async () => {
   const actual = await vi.importActual<typeof import("../../../middleware/auth")>("../../../middleware/auth");
   const mocked = (_q: unknown, _s: unknown, n: () => void) => n();
@@ -106,7 +113,7 @@ beforeEach(() => {
   vi.useRealTimers();
   db.companies = [{ id: "co-1", tenantId: "t-1" }, { id: "co-2", tenantId: "t-1" }, { id: "co-B", tenantId: "t-B" }];
   db.agents = []; db.configs = []; db.steps = [];
-  db.calls.agent = []; db.calls.config = []; db.calls.company = []; db.calls.raw = [];
+  db.calls.agent = []; db.calls.config = []; db.calls.company = []; db.calls.raw = []; db.calls.tx = 0;
 });
 
 describe("kiracı / çalışma alanı kapsamı", () => {
@@ -131,6 +138,7 @@ describe("kiracı / çalışma alanı kapsamı", () => {
     expect(db.calls.agent[0].where).toEqual({ companyId: "co-1", company: { tenantId: "t-1" } });
     expect(db.calls.config[0].where).toEqual({ tenantId: "t-1" });
     expect(db.calls.raw[0].values.slice(0, 2)).toEqual(["co-1", "t-1"]);
+    expect(db.calls.tx).toBe(1); // ham SQL kiracı bağlamlı işlemde (tenantTx), çıplak prisma.$queryRaw değil
     expect(db.calls.raw[0].sql).toMatch(/c\.tenant_id = \?/);
     expect(db.calls.raw[0].sql).toMatch(/GROUP BY rs\.agent_id/);
   });

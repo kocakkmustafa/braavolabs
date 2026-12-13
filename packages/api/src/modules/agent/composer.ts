@@ -21,6 +21,7 @@ import { chatCompletion, type ChatMessage } from "../../services/ai-client";
 // keyless tenant. commitTrialCompletion counts the trial slot on success.
 import { resolveTenantCompletionLink, commitTrialCompletion, refundTrialCompletion } from "../../services/provider-chain";
 import { logger } from "../../lib/logger";
+import { zodIssueSummary } from "../../lib/validation-log";
 
 export const ComposedAgentSchema = z.object({
   name: z.string().min(1).max(80),
@@ -192,7 +193,8 @@ export async function composeAgent(
     const issues = validated.error.issues
       .map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`)
       .join("; ");
-    logger.warn({ tenantId, issues }, "Composer schema validation failed");
+    // Log field names + codes only; `issues` (messages) can echo the LLM output (M-35).
+    logger.warn({ tenantId, issues: zodIssueSummary(validated.error.issues) }, "Composer schema validation failed");
     throw new Error(`LLM produced invalid agent spec: ${issues}`);
   }
 

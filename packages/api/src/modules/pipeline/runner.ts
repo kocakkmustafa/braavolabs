@@ -6,8 +6,16 @@ import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
 import { runWithoutTenant } from "../../lib/tenant-context";
 import { env } from "../../config/env";
-import { runQueue, scheduleQueue, createWorker } from "../../lib/queue";
+import {
+  runQueue,
+  scheduleQueue,
+  createWorker,
+  closeWorkers,
+} from "../../lib/queue";
+import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
+import { pausedStepsCostSeed } from "./approval-resume";
+import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
 import { writeLifecycle } from "../run/write-lifecycle";
@@ -136,6 +144,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
 
   // BRA-P0-02c-4 crash recovery (flag on only): BullMQ re-delivered this job
   // (retry/stall) while the run is RUNNING/RESUMING → consume one retry or fail.
+  // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
+  // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
+  const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
   const redelivered =
     (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
   if (redelivered) {
@@ -163,7 +174,10 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       runFailedCounter.add(1, { runId });
       return;
     }
-    if (rec.action === "resumed") logger.info({ runId, retryCount: rec.retryCount }, "Crash recovery: resuming from persisted steps");
+    if (rec.action === "resumed") {
+      stepDelivery.recoveryGeneration = rec.retryCount;
+      logger.info({ runId, retryCount: rec.retryCount }, "Crash recovery: resuming from persisted steps");
+    }
   }
 
   // Update status to RUNNING (RESUMING→RUNNING is advanced here too, ADR-0001 (e))
@@ -285,10 +299,37 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   for (const ps of priorCompleted) {
     priorByIndex.set(ps.stepIndex, { id: ps.id, output: ps.output, costUsd: Number(ps.costUsd ?? 0) });
   }
-  if (priorByIndex.size > 0) {
-    totalCost = planResume(priorCompleted.map((ps) => ({ stepIndex: ps.stepIndex, costUsd: Number(ps.costUsd ?? 0) }))).seededCost;
-    logger.info({ runId, restoredSteps: priorByIndex.size, seededCost: totalCost }, "Resume: restoring completed steps (idempotent skip — no re-execution)");
+  // BRA-227 PR-1: a step parked for approval (EXACT_ACTION_APPROVAL ON) is PENDING with its paid leg(s) on the row; that
+  // spend is real and, without this seed, the next pass would forget it (only COMPLETED rows were seeded). Rows without
+  // the approval-pause marker (flag OFF = every row) add nothing, so the live behaviour is unchanged.
+  const pausedRows = await prisma.runStep.findMany({
+    where: { runId, status: "PENDING", run: { pipeline: { company: { tenantId } } } },
+    select: { stepIndex: true, output: true, costUsd: true },
+  });
+  const pausedCost = pausedStepsCostSeed(pausedRows);
+  // BRA-335 PR-3: the total of this pass starts from the amounts of ALL step rows of the run (any status), summed in the database, and
+  // never below the total the previous pass wrote on the run. The old start counted only COMPLETED + approval-parked rows, so a
+  // pause-resume, a retry or a redelivery lost the amounts of FAILED, cut, crashed and replaced rows. The recorded total is a floor
+  // because runs of earlier versions hold spend that no row shows (a total is never lowered). `pausedStepsCostSeed` above only feeds
+  // the log; which step is skipped is decided as before. `seedCounted` = what the start counted for each row that another delivery
+  // can hand to this pass (see `addLeg`).
+  const seedRead = await readRunCostSeed(runId, tenantId);
+  // KNOWN LIMIT (closed in PR-4; not a regression against the code before PR-3): when the recorded total holds spend that no row shows (X)
+  // and the rows hold spend the recorded total never took in (L: a crashed worker's live amount, a single-step rerun), the start is below
+  // the real spend by min(X, L); only after a crash (at most one turn) or a rerun. Details: `readRunCostSeed`. The retry gate
+  // (`run/router.ts`) starts from the same figure (`startOfPassUsd`).
+  const seedCounted = seedRead.counted;
+  const seededTotal = startOfPassUsd((run as { costUsd?: unknown }).costUsd, seedRead.totalUsd);
+  if (priorByIndex.size > 0 || pausedCost > 0 || seededTotal > 0) {
+    totalCost = seededTotal;
+    logger.info({ runId, restoredSteps: priorByIndex.size, pausedCost, seededCost: totalCost }, "Resume: restoring completed steps (idempotent skip — no re-execution)");
   }
+  // What a step result adds to the run total: its cost minus the part of its own row that the start already counted (a taken-over row's
+  // carried amount, a row another worker finished); what was added to that row after the start stays in.
+  const addLeg = (result: StepExecutionResult): number =>
+    netOfCounted(result.costUsd, result.priorPortionUsd, seedCounted.get(result.stepId), () =>
+      logger.warn({ runId, runStepId: result.stepId }, "run total: an unreadable amount on a carried step row; nothing taken out (counted in full)"),
+    );
   // Synthetic COMPLETED result for a restored step (no re-run; its cost is
   // already in the seed above, so costUsd: 0 to avoid double-counting).
   const restoredResult = (stepDef: StepDef, prior: { id: string; output: unknown }): StepExecutionResult => ({
@@ -360,7 +401,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
     }
 
     // Check governance rules before each order group
-    const governance = await checkGovernance(runId, totalCost);
+    const governance = await checkGovernance(runId, tenantId, totalCost);
     if (!governance.allowed) {
       governanceStopCounter.add(1, { reason: governance.reason ?? "unknown" });
       logger.warn({ runId, reason: governance.reason }, "Governance stop triggered");
@@ -402,13 +443,15 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         `Executing ${stepsAtOrder.length} parallel steps at order ${orderIndex}`,
       );
 
+      // which steps of the group are restored from the snapshot taken at this job's start (they ran nowhere in this job)
+      const fromSnapshot = stepsAtOrder.map((_s, idx) => priorByIndex.has(globalStepIndex + idx));
       const parallelResults = await Promise.allSettled(
         stepsAtOrder.map((stepDef, idx) => {
           const prior = priorByIndex.get(globalStepIndex + idx);
           // Resume: a step already COMPLETED before the pause is restored, not re-run.
           return prior
             ? Promise.resolve(restoredResult(stepDef, prior))
-            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory);
+            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, stepDelivery);
         }),
       );
 
@@ -418,6 +461,14 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       const parallelOutputs: unknown[] = [];
       let stepFailed = false;
       let interrupted = false;
+      // teyit #391 r2 Y-r2-1: a sibling that another worker COMPLETED while this one waited (`lateCompleted`). If this job itself
+      // ran, resumed or failed a step of the group it is the one that carries the run on (the finisher exits on its own parked
+      // sibling): the finished sibling is restored. If it did nothing itself, the finisher carries the run: stand down.
+      const lateCount = parallelResults.filter((pr) => pr.status === "fulfilled" && pr.value.lateCompleted).length;
+      const didWork = parallelResults.some(
+        (pr, j) => pr.status === "rejected" || (!fromSnapshot[j] && !pr.value.lateCompleted && pr.value.status !== "INTERRUPTED"),
+      );
+      const standDownLate = lateCount > 0 && !didWork;
 
       for (let j = 0; j < parallelResults.length; j++) {
         const pr = parallelResults[j];
@@ -438,7 +489,21 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         }
 
         const result = pr.value;
-        totalCost += result.costUsd;
+
+        if (result.lateCompleted) {
+          // finished by another worker: its cost and tool calls are counted there (the cost seed of this job predates it, so it
+          // is added here only when this job carries the run on); the run_step.complete record was written by the finisher
+          if (standDownLate) {
+            interrupted = true;
+            continue;
+          }
+          totalCost += addLeg(result);
+          parallelOutputs.push(result.output);
+          if (result.memoryKey) sharedMemory.set(result.memoryKey, result.output);
+          continue;
+        }
+
+        totalCost += addLeg(result);
 
         // E3/T2 (§2.3a-2): a turn-boundary interrupt is neither a completion
         // nor a failure — the step is back at PENDING, the run stays
@@ -480,7 +545,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         });
       }
 
-      await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
+      // teyit #391 r3 (Codex P2): a job that stands down carries nothing — its cost seed predates what the carrier added, so
+      // writing it would overwrite the carrier's run cost with a stale value.
+      if (!standDownLate) await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
 
       // E3/T2 (§2.3a-2): exit exactly like the order-group boundary check —
@@ -497,7 +564,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         await publishRunEvent(runId, {
           type: "RUN_STATUS",
           status: current?.status ?? "PAUSED",
-          reason: "interrupted at a turn boundary (pause/handoff)",
+          reason: standDownLate && !parallelResults.some((pr) => pr.status === "fulfilled" && pr.value.status === "INTERRUPTED")
+            ? "another worker finished the step and carries the run"
+            : "interrupted at a turn boundary (pause/handoff)",
         });
         return;
       }
@@ -523,9 +592,17 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       const priorSeq = priorByIndex.get(globalStepIndex);
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
-        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory);
+        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, stepDelivery);
       globalStepIndex += 1;
-      totalCost += result.costUsd;
+
+      // BRA-227 PR-2b-2 O1 (sequential group): the step was completed by ANOTHER worker while this one waited for its park. That
+      // worker carries the run on (one run = one live job); this one did nothing and exits without finalizing. (A parallel group
+      // decides this per group above: there the finisher can be the one that exits.)
+      if (result.lateCompleted) {
+        logger.info({ runId, step: stepDef.name }, "Step was completed by another worker while this one waited — standing down (that worker carries the run)");
+        return;
+      }
+      totalCost += addLeg(result);
 
       await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
@@ -587,6 +664,20 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
           },
         },
       });
+    }
+  }
+
+  // BRA-155: the budget gate above runs BEFORE each order group, so the last group's spend was never
+  // checked: a run whose final step overshot the job budget ended COMPLETED. Re-check the FINAL total
+  // strictly (only an overshoot stops it; reaching the limit while finishing is a success), like the
+  // hierarchical runner. Inert for a run with no jobBudget.
+  if (!failed) {
+    const finalBudget = await checkGovernance(runId, tenantId, totalCost, { finalJobBudget: true });
+    if (!finalBudget.allowed) {
+      failed = true;
+      failureReason = finalBudget.reason ?? "Job budget exceeded";
+      governanceStopCounter.add(1, { reason: finalBudget.reason ?? "unknown" });
+      logger.warn({ runId, reason: finalBudget.reason, costUsd: totalCost }, "Final job-budget check failed — run marked FAILED");
     }
   }
 
@@ -691,10 +782,54 @@ export async function enqueueRun(runId: string, opts: { jobId?: string } = {}): 
  * Claude with potentially long tool-use loops, and the BullMQ default
  * 30s lock would expire mid-run and trigger re-pickup mid-execution
  * (double-billing the tenant + duplicate side effects).
+ *
+ * Concurrency comes from RUN_WORKER_CONCURRENCY (default 1). With
+ * RUN_WORKER_ENABLED=false this process does not consume the queue (API-only;
+ * a separate worker process owns it — see runStandaloneWorker).
  */
 export function initPipelineRunner(): void {
-  createWorker<RunJobData>("pipeline-runs", processRunTracked);
-  logger.info("Pipeline runner worker initialized");
+  if (!isWorkerEnabled()) {
+    logger.info("Pipeline runner worker disabled (RUN_WORKER_ENABLED=false)");
+    return;
+  }
+  const concurrency = resolveRunWorkerConcurrency();
+  createWorker<RunJobData>("pipeline-runs", processRunTracked, { concurrency });
+  logger.info({ concurrency }, "Pipeline runner worker initialized");
+}
+
+/**
+ * Entry for a dedicated worker process (no HTTP server). Starts both workers
+ * regardless of RUN_WORKER_ENABLED and drains them on SIGTERM/SIGINT so an
+ * in-flight run is finished (or re-queued by BullMQ's stall check), not lost.
+ * afterDrain (e.g. telemetry flush) runs once the workers have drained or the
+ * drain timed out. Returns the shutdown function for callers/tests.
+ */
+export function runStandaloneWorker(afterDrain?: () => Promise<void>): () => Promise<void> {
+  createWorker<RunJobData>("pipeline-runs", processRunTracked, {
+    concurrency: resolveRunWorkerConcurrency(),
+  });
+  initScheduledTickWorker();
+  const shutdown = async () => {
+    logger.info("Worker shutting down — draining in-flight jobs");
+    await closeWorkers();
+    if (afterDrain) await afterDrain().catch(() => undefined);
+  };
+  let signalled = false;
+  const onSignal = () => {
+    // A repeated signal while draining is ignored (one drain, not a second kill);
+    // the force-exit timer below bounds the whole shutdown, including afterDrain.
+    if (signalled) return;
+    signalled = true;
+    const force = setTimeout(() => {
+      logger.error("Forced worker exit — shutdown did not finish in time");
+      process.exit(1);
+    }, resolveWorkerDrainTimeoutMs() + 5_000);
+    force.unref();
+    void shutdown().finally(() => process.exit(0));
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+  return shutdown;
 }
 
 // ─── Scheduled pipelines — BullMQ JobScheduler (E4) ───────────────────────

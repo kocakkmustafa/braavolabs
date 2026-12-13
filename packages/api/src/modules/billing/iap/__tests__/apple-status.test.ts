@@ -87,3 +87,62 @@ describe("Apple Server API status → receipt → ledger entitlement", () => {
     }
   });
 });
+
+// BRA-253: the store environment is read from the signed transaction, else from the base that answered.
+describe("Apple Server API: store environment", () => {
+  function withEnvironment(environment: unknown) {
+    const body = serverResponse(1, FUTURE);
+    const tx = body.data[0]!.lastTransactions[0]!;
+    const payload = JSON.parse(Buffer.from(tx.signedTransactionInfo.split(".")[1]!, "base64url").toString());
+    if (environment !== undefined) payload.environment = environment;
+    tx.signedTransactionInfo = jws(payload);
+    return body;
+  }
+  const ok = (body: object) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+
+  it.each([
+    ["Production", "production"],
+    ["Sandbox", "sandbox"],
+    ["Xcode", "sandbox"],
+    ["LocalTesting", "sandbox"],
+    ["Foo", "other"],
+  ] as const)("transaction environment %s -> %s", async (raw, expected) => {
+    vi.stubGlobal("fetch", vi.fn(async () => ok(withEnvironment(raw))));
+    expect((await verifyAppleReceipt("local-transaction", PRODUCT)).storeEnvironment).toBe(expected);
+  });
+
+  it("no environment in the payload: production base answered -> production", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ok(withEnvironment(undefined))));
+    expect((await verifyAppleReceipt("local-transaction", PRODUCT)).storeEnvironment).toBe("production");
+  });
+
+  it("no environment in the payload and production said 404: the sandbox base answered -> sandbox", async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      String(url).startsWith("https://api.storekit-sandbox.") ? ok(withEnvironment(undefined)) : new Response("", { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const receipt = await verifyAppleReceipt("local-transaction", PRODUCT);
+    expect(receipt.storeEnvironment).toBe("sandbox");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("the payload wins when it disagrees with the base that answered", async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      String(url).startsWith("https://api.storekit-sandbox.") ? ok(withEnvironment("Production")) : new Response("", { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect((await verifyAppleReceipt("local-transaction", PRODUCT)).storeEnvironment).toBe("production");
+  });
+
+  it("a sandbox purchase still grants the plan (decision b) and carries the environment on both events", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ok(withEnvironment("Sandbox"))));
+    const receipt = await verifyAppleReceipt("local-transaction", PRODUCT);
+    const events = [
+      mapIapVerify("apple", receipt, "INDIVIDUAL"),
+      mapAppleNotify({ notificationUUID: "local-notification", signedDate: NOW, productId: PRODUCT }, receipt, "INDIVIDUAL"),
+    ];
+    for (const event of events) {
+      expect(event.storeEnvironment).toBe("sandbox");
+      const state = foldStream([{ ...event, id: event.sourceEventId } as EntitlementEvent]);
+      expect(resolveEntitlement(combineStreams(state ? [state] : [], NOW), NOW)).toBe("INDIVIDUAL");
+    }
+  });
+});

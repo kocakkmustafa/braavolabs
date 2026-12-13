@@ -33,11 +33,6 @@ vi.mock("../../../lib/db", () => ({
       findUnique: (...a: unknown[]) => sequenceFindUnique(...a),
     },
     contact: { findFirst: (...a: unknown[]) => contactFindFirst(...a) },
-    $transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
-      // Minimal rollback model: a throwing callback restores the flip.
-      const snapshot = txFlipLog.length;
-      try { return await fn(txClient()); } catch (e) { txFlipLog.length = snapshot; txRolledBack(); throw e; }
-    },
     outreachEnrollment: {
       count: (...a: unknown[]) => enrollmentCount(...a),
       create: (...a: unknown[]) => enrollmentCreate(...a),
@@ -53,6 +48,13 @@ vi.mock("../../../lib/db", () => ({
       create: (...a: unknown[]) => activityLogCreate(...a),
       count: (...a: unknown[]) => activityLogCount(...a),
     },
+  },
+  // BRA-204 F1: the reply flip + log run in tenantTx (prisma.$transaction is gone from the mock on purpose:
+  // a regression to the bare client would fail here).
+  tenantTx: async (fn: (tx: unknown) => Promise<unknown>) => {
+    // Minimal rollback model: a throwing callback restores the flip.
+    const snapshot = txFlipLog.length;
+    try { return await fn(txClient()); } catch (e) { txFlipLog.length = snapshot; txRolledBack(); throw e; }
   },
 }));
 vi.mock("../../../middleware/auth", () => ({
