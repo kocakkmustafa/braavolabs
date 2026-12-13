@@ -1369,6 +1369,25 @@ describe("POST /billing/iap/verify catalog boundary", () => {
     expect(mocks.recordEntitlementEvent).not.toHaveBeenCalled();
     expect(mocks.activityLogCreate).not.toHaveBeenCalled();
   });
+
+  it("BRA-331: the different-owner rejection log carries a caller tenant digest, never the raw tenant id", async () => {
+    const callerTenant = "tenant-raw-caller-4711";
+    mocks.verifyAppleReceipt.mockResolvedValue(verifiedReceipt("apple-other-owner-transaction"));
+    mocks.mobileSubscriptionCreate.mockRejectedValue({
+      code: "P2002",
+      meta: { target: ["originalTransactionId"] },
+    });
+
+    const result = await postVerify("apple", "com.braavolabs.individual.monthly", { tenantId: callerTenant });
+
+    expect(result.status).toBe(409);
+    const call = mocks.loggerWarn.mock.calls.find(([, message]) => /different tenant/.test(String(message)));
+    expect(call).toBeDefined();
+    const fields = call![0] as Record<string, unknown>;
+    expect(fields).not.toHaveProperty("callerTenantId");
+    expect(JSON.stringify(mocks.loggerWarn.mock.calls)).not.toContain(callerTenant);
+    expect(fields.callerTenantDigest).toMatch(/^[0-9a-f]{12}$/);
+  });
 });
 
 describe("GET /billing/iap/entitlement catalog boundary", () => {
@@ -1396,6 +1415,8 @@ describe("GET /billing/iap/entitlement catalog boundary", () => {
         provider: "google",
         autoRenew: false,
         hasManualReview: true,
+        status: "active",
+        gracePeriodExpiresAt: null,
       },
     });
     expect(mocks.getEntitlementProjection).toHaveBeenCalledWith("tenant-1");
@@ -1421,6 +1442,36 @@ describe("GET /billing/iap/entitlement catalog boundary", () => {
         provider: null,
         autoRenew: null,
         hasManualReview: true,
+        status: "inactive",
+        gracePeriodExpiresAt: null,
+      },
+    });
+  });
+
+  it("reports the store grace period and its end, still entitled", async () => {
+    const graceEnd = new Date("2026-10-04T00:00:00.000Z");
+    mocks.getEntitlementProjection.mockResolvedValue({
+      effectiveTier: "INDIVIDUAL",
+      winner: {
+        source: "apple",
+        streamId: "apple:individual",
+        status: "in_grace_period",
+        expiresAt: graceEnd,
+        autoRenew: true,
+      },
+      hasManualReview: false,
+    });
+
+    const result = await getEntitlement();
+
+    expect(result).toMatchObject({
+      status: 200,
+      body: {
+        hasActiveMobileSubscription: true,
+        effectiveTier: "INDIVIDUAL",
+        expiresAt: graceEnd.toISOString(),
+        status: "in_grace_period",
+        gracePeriodExpiresAt: graceEnd.toISOString(),
       },
     });
   });

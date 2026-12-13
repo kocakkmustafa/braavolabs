@@ -39,3 +39,19 @@ Machine load (1 min) per row ranged 52-67; the cost-12 single-request time (abou
 2. Move comparison off the main thread: native `bcrypt` (threadpool) or a `worker_threads` pool running bcryptjs. Hashes stay `$2a/$2b` compatible, so no migration is needed.
 3. Keep the dummy-hash path on the same implementation and cost.
 4. Re-measure with the chosen implementation on an idle machine (and k6 against a private environment) in a follow-up ticket before changing code.
+
+## Follow-up: off-main-thread compare (YENI-16b)
+Implementation: bcryptjs (cost 12, unchanged, no new dependency) runs inside a small fixed `worker_threads` pool (`packages/api/src/modules/auth/password-hash.ts`; size via `PASSWORD_HASH_POOL_SIZE`, default `min(4, max(1, cores-1))`). Login, register and password change call `hashPassword` / `comparePassword`; the dummy-hash path for missing users uses the same helper and cost. Hash format is `$2a/$2b`, no migration.
+
+Measured with `packages/api/scripts/bench-login-hash.mjs --only bcryptjs-12,bcryptjs-12-pool` (2 reps per level), under the heavy-job lock on a shared dev machine, 10 cores, load average 25-30 during the run (so absolute times are inflated; compare rows within the same run). CPU is process-wide, including workers.
+
+| Variant | Conc. | p50 ms | p95 ms | EL p99 ms | logins/s | CPU ms |
+|---|---|---|---|---|---|---|
+| BEFORE: bcryptjs main thread | 1 | 584 | 584 | 102 | 1.7 | 1118 |
+| BEFORE: bcryptjs main thread | 5 | 2404 | 2405 | 505 | 2.1 | 4591 |
+| BEFORE: bcryptjs main thread | 20 | 9369 | 9470 | 2021 | 2.1 | 18683 |
+| AFTER: worker pool (4 threads) | 1 | 597 | 597 | 12.5 | 1.8 | 1182 |
+| AFTER: worker pool (4 threads) | 5 | 529 | 1031 | 15.1 | 6.5 | 5017 |
+| AFTER: worker pool (4 threads) | 20 | 2544 | 2600 | 13.2 | 7.7 | 19339 |
+
+Reading: the event loop stays responsive (EL p99 about 13-15 ms versus 0.5-2 s), and throughput rises about 3-4x with 4 workers. Single-login latency is unchanged (same CPU work). Total CPU per login is unchanged; capacity is now bounded by pool size, not by one thread.
