@@ -1,0 +1,21 @@
+{
+  "exempt": [
+    { "table": "bench_runs", "reason": "Global public benchmark results; no tenant column or FK (packages/db/prisma/schema.prisma:1099)." },
+    { "table": "bench_suites", "reason": "Global public benchmark suite definitions; no tenant column (packages/db/prisma/schema.prisma:1076)." },
+    { "table": "erasure_tombstones", "reason": "Hashed erased-subject markers that must outlive the tenant they describe; migration states no FK and no RLS (packages/db/prisma/migrations/20261022000000_erasure_tombstones/migration.sql:1-3)." },
+    { "table": "iap_webhook_deliveries", "reason": "Provider webhook delivery ledger keyed by provider and delivery id; no tenant column (packages/db/prisma/schema.prisma:344)." },
+    { "table": "push_token_fences", "reason": "Opaque global serialization fence keyed by token hash, not tenant content (packages/db/prisma/migrations/20261021000000_push_session_ownership/migration.sql:20)." },
+    { "table": "skill_packages", "reason": "Global community skill registry package; keyed by publisher, no tenant column (packages/db/prisma/schema.prisma:2307)." },
+    { "table": "skill_publishers", "reason": "Global community skill registry publisher keyed by user id, no tenant column (packages/db/prisma/schema.prisma:2292)." },
+    { "table": "skill_reports", "reason": "Global skill registry abuse report keyed by version and reporter user id, no tenant column (packages/db/prisma/schema.prisma:2351)." },
+    { "table": "skill_revocations", "reason": "Public skill revocation list, global by design (packages/db/prisma/migrations/20261118300000_skill_registry/migration.sql:1-2)." },
+    { "table": "skill_versions", "reason": "Global immutable signed skill versions, reached through the package, no tenant column (packages/db/prisma/schema.prisma:2324)." },
+    { "table": "stripe_webhook_events", "reason": "Provider webhook idempotency log keyed by Stripe event id; no tenant column (packages/db/prisma/schema.prisma:1663)." }
+  ],
+  "pendingPolicy": [
+    { "table": "company_templates", "reason": "tenant data; policy migration pending (YENI-14b)" },
+    { "table": "connectors", "reason": "tenant data; policy migration pending (YENI-14b)" },
+    { "table": "email_suppressions", "reason": "tenant data; policy migration pending (YENI-14b)" },
+    { "table": "referrals", "reason": "tenant data; policy migration pending (YENI-14b)" }
+  ]
+}
