@@ -185,20 +185,46 @@ EOF
 # Optional dedicated worker (BRA-117). SEPARATE_WORKER=true in the host .env turns it on;
 # unset or false leaves every code path below exactly as it was (worker_mode=off).
 # worker_mode is "on" or "off". The value is read with a key-only grep; no other .env line is read.
-resolve_worker_mode() {
+#
+# env_file_value KEY: the last "KEY=value" line (an `export ` prefix and spaces around the equals sign
+# are accepted), trimmed and unquoted; empty when the key is absent. Only that key's line is read.
+env_file_value() {
   local line value
-  worker_mode=off
-  line="$(grep -E '^[[:space:]]*SEPARATE_WORKER=' "$env_file" | tail -n 1 || true)"
-  test -n "$line" || return 0
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" "$env_file" | tail -n 1 || true)"
   value="${line#*=}"
   value="${value%$'\r'}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
   value="${value#\"}"; value="${value%\"}"
   value="${value#\'}"; value="${value%\'}"
+  printf '%s' "$value"
+}
+
+# Longest drain the worker service's stop_grace_period (40 s in compose.prod.yaml) covers: the drain wait,
+# the 5 s force-exit margin in runStandaloneWorker and 5 s for closing Redis/Prisma/telemetry.
+readonly WORKER_MAX_DRAIN_MS=30000
+
+resolve_worker_mode() {
+  local value drain
+  worker_mode=off
+  value="$(env_file_value SEPARATE_WORKER)"
   case "$value" in
-    ''|false) ;;
+    ''|false) return 0 ;;
     true) worker_mode=on ;;
     *) return 1 ;;
   esac
+  drain="$(env_file_value RUN_WORKER_DRAIN_TIMEOUT_MS)"
+  case "$drain" in
+    ''|*[!0-9]*) ;;
+    *) test "$drain" -le "$WORKER_MAX_DRAIN_MS" || return 1 ;;
+  esac
+}
+
+# A container named aicos-worker must belong to this compose project's worker service before the script
+# stops or removes it, or reads its image as the rollback target.
+verify_worker_labels() {
+  test "$(container_label aicos-worker com.docker.compose.project)" = "$COMPOSE_PROJECT" &&
+  test "$(container_label aicos-worker com.docker.compose.service)" = worker
 }
 
 # With a worker image the API is told to leave the pipeline-runs queue to the worker; without one the
@@ -436,6 +462,8 @@ rollback_application() {
     compose up -d --no-deps api ui || return 1
   else
     write_override "$previous_api" "$previous_ui" "$override_file" || return 1
+    # A stale worker (switch turned off after a deploy with it on) stays removed.
+    if test "${worker_stale:-0}" = 1; then compose --profile worker rm -sf worker || return 1; fi
     compose up -d --no-deps api ui || return 1
   fi
   compose --profile backup up -d postgres-backup || return 1
@@ -1177,7 +1205,7 @@ remote_main() {
   exec 9>"$app_root/deploy.lock"
   flock -n 9 || exit "$EXIT_LOCK"
   test -f "$env_file" || exit "$EXIT_REMOTE"
-  previous_worker=''; previous_worker_container=''; health_worker=0
+  previous_worker=''; previous_worker_container=''; health_worker=0; worker_stale=0
   resolve_worker_mode || exit "$EXIT_REMOTE"
   if test "$worker_mode" = on; then health_worker=1; fi
   install -d -m 0700 "$release_root" "$journal_dir"
@@ -1220,11 +1248,18 @@ remote_main() {
   if test "$worker_mode" = on; then
     # What the worker runs now (empty when there is no worker container yet): the rollback target.
     if previous_worker_container="$(docker inspect --format '{{.Id}}' aicos-worker 2>/dev/null)"; then
+      verify_worker_labels || exit "$EXIT_REMOTE"
       previous_worker="$(resolve_running_ref aicos-worker ghcr.io/kocakkmustafa/braavolabs/api)" || exit "$EXIT_REMOTE"
       is_digest_ref "$previous_worker" || exit "$EXIT_REMOTE"
     else
       previous_worker_container=''
     fi
+  elif docker inspect --format '{{.Id}}' aicos-worker >/dev/null 2>&1; then
+    # Switch turned off again after a deploy with it on: that worker (old image) would keep consuming
+    # next to an API that consumes the queue again. It is stopped and removed in the cutover step,
+    # right before the API comes up, so a failing migration leaves the working topology untouched.
+    verify_worker_labels || exit "$EXIT_REMOTE"
+    worker_stale=1
   fi
 
   recorded_release=''; recorded_tuple=''; recorded_api=''; recorded_ui=''
@@ -1330,6 +1365,9 @@ remote_main() {
   cutover_result=pending
   journal_transition CUTOVER pending || exit "$EXIT_JOURNAL"
   cutover_active=1
+  if test "$worker_stale" = 1; then
+    compose --profile worker rm -sf worker || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
+  fi
   if test "$worker_mode" = on; then
     compose up -d --no-deps api ui worker || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
   else

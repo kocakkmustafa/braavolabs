@@ -358,8 +358,9 @@ services:
   # pipeline-runs queue) and pins this service to the same digest as the api.
   # Same image as the api, different entry: no HTTP server, no published port.
   # Only the values the worker process reads are passed (config/env.ts needs the
-  # JWT/encryption/app URL values at import time; HTTP, OAuth, Stripe, IAP and
-  # outbound-legal values are not read here). A crash of this service never
+  # JWT/encryption/app URL values at import time; the agent tools also read the
+  # email credentials and the outbound legal texts; HTTP, OAuth, Stripe and IAP
+  # values are not read here). A crash of this service never
   # touches the api: neither service depends on the other.
   worker:
     logging: *default-logging
@@ -398,6 +399,13 @@ services:
       # Email tool credentials (agent tools reach integrations/email.ts); empty = off.
       SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
+      # Outbound legal texts: lib/outbound-gates.ts and the footer are read by agent tools (this
+      # process), so they must equal the api's literals. They enable nothing by themselves; the
+      # OUTBOUND_EMAIL_ENABLED / OUTREACH_SEQUENCES_ENABLED / VOICE_AGENT_ENABLED gates stay unset (off).
+      OUTBOUND_LEGAL_SENDER_ADDRESS: "Braavolabs by Yula Lab, yula@yulalab.com"
+      OUTBOUND_LEGAL_UNSUBSCRIBE_TEXT: "You are receiving this email because a Braavolabs user sent it on their own behalf. To stop receiving emails from this sender, unsubscribe here: {url}"
+      VOICE_AI_DISCLOSURE_TEXT: "Hello, this is an automated AI assistant calling on behalf of a Braavolabs user."
+      VOICE_CALL_WINDOW: "09:00-20:00 Europe/Istanbul"
       # Observability
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_RELEASE: ${SENTRY_RELEASE:-v1.0.0}
@@ -409,7 +417,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    # 30 s drain + 5 s force-exit margin + 5 s for Redis/Prisma/telemetry close.
+    # 30 s drain + 5 s force-exit margin + 5 s for Redis/Prisma/telemetry close. deploy-platform.sh
+    # refuses SEPARATE_WORKER=true with RUN_WORKER_DRAIN_TIMEOUT_MS above 30000 (WORKER_MAX_DRAIN_MS).
     stop_grace_period: 40s
     # No HTTP listener: the image's HTTP health check would fail forever, so it is
     # replaced. PID 1 must be the worker entry (a wrong command or a restart into
