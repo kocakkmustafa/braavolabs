@@ -624,7 +624,7 @@ test("rls-readout public output is bound to fixed labels; hostile raw lines and 
   ].join("\n") + "\n";
   const out = runRlsFilter(raw, { a_one: "A", b_two: "B", c_three: "C" });
   const lines = out.split("\n").filter(Boolean);
-  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|1-4|5-19|20-99|100\+|unavailable|c_three|esit|eksik|fazla|bilinmiyor)$/, `unsafe line: ${l}`);
+  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|1-4|5-19|20-99|100\+|unavailable|unknown|c_three|esit|eksik|fazla|bilinmiyor)$/, `unsafe line: ${l}`);
   assert.equal(lines.find((l) => l.startsWith("migration_repo_not_applied_name=")), "migration_repo_not_applied_name=c_three");
   assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_name=")), "migration_rows_skipped_bad_name=2");
   assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_checksum=")), "migration_rows_skipped_bad_checksum=0");
