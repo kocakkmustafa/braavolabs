@@ -44,7 +44,10 @@ test("enable, sign in with the second step, recovery code works once", async ({ 
   const secret = (await page.getByTestId("mfa-secret").innerText()).trim();
   await page.getByTestId("mfa-settings-code").fill(codeAt(secret));
   await page.getByTestId("mfa-confirm").click();
-  const codes = await page.getByTestId("mfa-recovery-codes").locator("li").allInnerTexts();
+  // allInnerTexts() does not auto-wait: wait for the codes to render first.
+  const codeItems = page.getByTestId("mfa-recovery-codes").locator("li");
+  await expect(codeItems).toHaveCount(10);
+  const codes = await codeItems.allInnerTexts();
   expect(codes).toHaveLength(10);
   await page.getByTestId("mfa-codes-done").click();
   await expect(page.getByTestId("mfa-status")).toContainText("On.");
