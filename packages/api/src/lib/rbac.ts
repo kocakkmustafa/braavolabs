@@ -85,6 +85,10 @@ export const PRIVILEGED_ACTIONS = {
   // BRA-243: installing, removing, revoking or refreshing a tenant connector decides which remote tools run with the
   // tenant's stored credentials and spend cap. Listing installed connectors stays open to members.
   "marketplace:connector-manage": "ADMIN",
+
+  // YENI-48: saving or deleting a company integration credential (Slack, Shopify, webhook URLs, ...) replaces what
+  // agents use to act on external systems. Listing, testing and the catalog stay open to members.
+  "integration:credentials-manage": "ADMIN",
 } as const satisfies Record<string, AppRole>;
 
 export type PrivilegedAction = keyof typeof PRIVILEGED_ACTIONS;

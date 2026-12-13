@@ -1,0 +1,260 @@
+[
+  {
+    "file": "packages/api/src/index.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "/health liveness probe `SELECT 1`: touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
+  },
+  {
+    "file": "packages/api/src/lib/db.ts",
+    "kind": "transaction",
+    "count": 3,
+    "reason": "Implementation of the tenant wrapper itself: the extension and tenantTx open the interactive transaction on the un-extended base client and bind the tenant or system scope in it."
+  },
+  {
+    "file": "packages/api/src/lib/db.ts",
+    "kind": "executeRaw",
+    "count": 4,
+    "reason": "Implementation of the tenant wrapper: `SELECT set_config('app.tenant_id' | 'app.system_scope', ...)` on the transaction connection; the tenant id is a bound parameter."
+  },
+  {
+    "file": "packages/api/src/lib/pushOwnership.ts",
+    "kind": "executeRaw",
+    "count": 14,
+    "reason": "Push-ownership fences and device writes need advisory locks, FOR UPDATE and clock_timestamp(), which the model API cannot express; every call is inside tenantTx (tenant bound); tagged templates with bound parameters."
+  },
+  {
+    "file": "packages/api/src/lib/pushOwnership.ts",
+    "kind": "queryRaw",
+    "count": 12,
+    "reason": "Row locks (FOR UPDATE) on push sessions/fences/devices plus fence queries; every call is inside tenantTx (tenant bound); tagged templates with bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/agent/tool-executor.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Advisory lock keyed by the paid-action digest so parallel identical paid calls open one approval card; inside tenantTx; digest is a bound parameter."
+  },
+  {
+    "file": "packages/api/src/modules/agent/version-control.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "`FOR UPDATE OF a` lock serializing agent history writers, scoped by join to companies.tenant_id; the tx is supplied by callers (agent/version-router.ts), which open it with tenantTx; bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/approval/escape-denied.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "needs review: run row lock (`FOR UPDATE`) guarded by a presence check so test fakes work; callers are approval/router.ts and expiry-cron.ts and the supplied client is expected to be a tenantTx transaction, but the `client: unknown` parameter is not type-enforced."
+  },
+  {
+    "file": "packages/api/src/modules/approval/paid-spend.ts",
+    "kind": "executeRaw",
+    "count": 4,
+    "reason": "Advisory locks and lock_timeout for the paid-spend gate; the tx comes from deps.tx, which production wires to tenantTx (tool-executor.ts); bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/approval/paid-spend.ts",
+    "kind": "queryRaw",
+    "count": 4,
+    "reason": "Locked reads (FOR SHARE) of run state and recent-spend counts, tenant-filtered in SQL (c.tenant_id / al.tenant_id); the tx comes from deps.tx = tenantTx; tagged templates with bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/approval/router.ts",
+    "kind": "queryRaw",
+    "count": 4,
+    "reason": "needs review: `SELECT ... FOR UPDATE` run lock inside driveApprovedRun/cancelRunAfterReject, guarded by a presence check for test fakes; the tx is the DecideTx handed in by decision handlers, which appear to open it with tenantTx, but the type does not enforce it."
+  },
+  {
+    "file": "packages/api/src/modules/automation-importer/router.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant row `FOR UPDATE` to serialize plan-limit checks during import; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/billing/entitlement-ledger.service.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Tenant row `FOR UPDATE` and owner lookup for entitlement reprojection; tenantTx is required here (a bare $transaction would deadlock, see the comment in the file); Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/billing/forecast.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Aggregations (date bucketing, sums) over usage/tool-call rows that the model API cannot express; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/billing/iap/router.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Owner/tenant row `FOR UPDATE` to serialize IAP entitlement updates; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/billing/metering.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Usage meter aggregate read; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/billing/metering.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Atomic usage-meter upsert/increment in SQL; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/company/agent-capacity.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant row `FOR UPDATE` plan lookup so concurrent agent creations cannot exceed the plan; the tx is supplied by callers inside tenantTx; bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/company/agent-update.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Agent row `FOR UPDATE` before the history snapshot; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/company/company-capacity.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant row `FOR UPDATE` plan lookup so concurrent company creations cannot exceed the plan; the tx is supplied by callers inside tenantTx; bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/company/members.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Company row `FOR UPDATE` (tenant-filtered) so the last-owner check cannot race; the tx is supplied by tenantTx callers in this file; bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/company/models-overview.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Step/model aggregation the model API cannot express; run through tenantTx because a bare prisma.$queryRaw would run without tenant context (see the comment in the file); bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/dashboard/router.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Per-agent tool-call count aggregation (GROUP BY); Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/draft/router.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Usage counter read; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/router.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Approvals `FOR UPDATE OF a` lock keyed by pipeline to serialize pipeline changes against decisions; inside the tenantTx of the handler; bound parameter."
+  },
+  {
+    "file": "packages/api/src/modules/repo-allowlist/router.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant row `FOR UPDATE` to serialize allowlist edits; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/run/chat-reply.ts",
+    "kind": "transaction",
+    "count": 1,
+    "reason": "`db` is injected (test seam); the caller (agent/claude.ts) passes tenantTxDb, so this is tenantTx; pinned by the injected-db census test."
+  },
+  {
+    "file": "packages/api/src/modules/run/chat-reply.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Per-run advisory lock so concurrent writers cannot post a double reply; inside the injected tenantTx transaction; run id is a bound parameter."
+  },
+  {
+    "file": "packages/api/src/modules/run/chat.ts",
+    "kind": "transaction",
+    "count": 1,
+    "reason": "`db` is injected (test seam); the caller (run/router.ts) passes tenantTxDb, so this is tenantTx; pinned by the injected-db census test."
+  },
+  {
+    "file": "packages/api/src/modules/run/receipt.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Run-step model read (JSONB filters, LIMIT) over RLS tables; `client` is injected and callers pass the tenantTx transaction; tagged templates with bound parameters, plus a presence check (`!client.$queryRaw`) for test fakes."
+  },
+  {
+    "file": "packages/api/src/modules/run/receipt.ts",
+    "kind": "executeRawUnsafe",
+    "count": 1,
+    "reason": "Presence-checked savepoint helper: executes only the constant statements `SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, `RELEASE SAVEPOINT receipt_steps`; no caller input reaches the SQL string (no injection surface)."
+  },
+  {
+    "file": "packages/api/src/modules/run/receipt.ts",
+    "kind": "transaction",
+    "count": 1,
+    "reason": "Not a call: `typeof client.$transaction` presence check that disables the savepoint path on a plain client."
+  },
+  {
+    "file": "packages/api/src/modules/run/transition.ts",
+    "kind": "executeRawUnsafe",
+    "count": 1,
+    "reason": "Presence-checked savepoint helper: executes only the constant statements `SAVEPOINT receipt_write` / `ROLLBACK TO` / `RELEASE`; no caller input reaches the SQL string (no injection surface); runs on the caller's tenantTx transaction."
+  },
+  {
+    "file": "packages/api/src/modules/run/transition.ts",
+    "kind": "transaction",
+    "count": 1,
+    "reason": "Not a call: `typeof tx.$transaction` presence check that distinguishes an interactive transaction client from a plain client."
+  },
+  {
+    "file": "packages/api/src/modules/skills-registry/skills.router.ts",
+    "kind": "transaction",
+    "count": 3,
+    "reason": "Skill registry tables (skill_packages/versions/reports/revocations) are tenantless global rows with no RLS policy, so there is no tenant variable to bind; one array/interactive transaction keeps each moderation step atomic."
+  },
+  {
+    "file": "packages/api/src/modules/templates/templates.service.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Template rating aggregate under a lock; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
+  },
+  {
+    "file": "packages/api/src/modules/user/erasure-tombstones.ts",
+    "kind": "executeRaw",
+    "count": 5,
+    "reason": "Tombstone insert and erasure deletes (DELETE ... USING) the model API cannot express; run via tenantTx, or via the schema-owner client in the restore script; bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/user/erasure-tombstones.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Due-count reads before the erasure deletes (same transaction as the deletes); bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/user/erasure-tombstones.ts",
+    "kind": "transaction",
+    "count": 1,
+    "reason": "Restore-time erasure re-application must delete tenant rows across tenants: `client` is the schema-owner connection opened by the restore script (exempt from the tenants DELETE policy); without a client the same code runs through tenantTx."
+  },
+  {
+    "file": "packages/api/src/modules/user/owner-transfer.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Row locks (`FOR UPDATE`/`FOR SHARE SKIP LOCKED`) for sole-owner transfer, filtered by tenant_id in SQL; the tx is supplied by the caller, which opens it with tenantTx; bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/user/user.router.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Tenant and user row `FOR UPDATE` locks for account deletion; inside tenantTx; tenant and user ids are bound parameters."
+  },
+  {
+    "file": "packages/memory/src/embedding.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "pgvector upsert (`::vector`, ON CONFLICT) the model API cannot express; tenant-scoped in SQL (join companies, c.tenant_id = bound tenantId); `db` is the caller's client (the memory package has no tenant binding of its own, so a plain client runs unbound: the tenant filter in SQL is the guard); Prisma.sql with bound parameters."
+  },
+  {
+    "file": "packages/memory/src/search.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "pgvector cosine-similarity search (`<=>`) the model API cannot express; tenant filter in SQL; `db` is the caller's client (the memory package has no tenant binding of its own, so a plain client runs unbound: the tenant filter in SQL is the guard); Prisma.sql with bound parameters."
+  }
+]

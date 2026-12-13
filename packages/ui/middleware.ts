@@ -7,8 +7,22 @@ import {
   parseSelfHostedSurfaceHosts,
   surfaceForHost,
 } from "./lib/surface-domain";
+import { sentryConnectSources } from "./lib/sentry-csp";
 
 const DEVELOPMENT_SCRIPT_EVAL = process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : "";
+
+// Browser Sentry posts events to the DSN's ingest origin (baked in at build
+// time); connect-src must name exactly that origin. Empty without a valid DSN.
+const SENTRY_CONNECT = sentryConnectSources(process.env.NEXT_PUBLIC_SENTRY_DSN);
+
+// Appends the Sentry origin to the connect-src directive of a finished policy.
+function withSentryConnect(policy: string): string {
+  if (SENTRY_CONNECT.length === 0) return policy;
+  return policy
+    .split("; ")
+    .map((directive) => (directive.startsWith("connect-src ") ? `${directive} ${SENTRY_CONNECT.join(" ")}` : directive))
+    .join("; ");
+}
 
 const PUBLIC_CSP = [
   "default-src 'self'",
@@ -35,6 +49,10 @@ const AUTHENTICATED_CSP = [
   "form-action 'self'",
 ].join("; ");
 
+// The policies actually served: the static ones above plus the Sentry origin.
+const PUBLIC_CSP_SERVED = withSentryConnect(PUBLIC_CSP);
+const AUTHENTICATED_CSP_SERVED = withSentryConnect(AUTHENTICATED_CSP);
+
 // Self-hosted public pages may reach only the configured API's HTTPS origin
 // (the /status health probe); its websocket origin stays authenticated-only.
 function selfHostedPublicCsp(apiSources: readonly string[] | null): string {
@@ -45,7 +63,7 @@ function selfHostedPublicCsp(apiSources: readonly string[] | null): string {
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
     "img-src 'self' data:",
-    `connect-src ${["'self'", ...apiOrigin, "https://cloudflareinsights.com", "https://plausible.io"].join(" ")}`,
+    `connect-src ${["'self'", ...apiOrigin, "https://cloudflareinsights.com", "https://plausible.io", ...SENTRY_CONNECT].join(" ")}`,
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -53,7 +71,7 @@ function selfHostedPublicCsp(apiSources: readonly string[] | null): string {
 }
 
 function selfHostedAuthenticatedCsp(apiSources: readonly string[]): string {
-  const connectSources = ["'self'", ...apiSources].join(" ");
+  const connectSources = ["'self'", ...apiSources, ...SENTRY_CONNECT].join(" ");
   return [
     "default-src 'self'",
     `script-src 'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL}`,
@@ -73,7 +91,7 @@ function misdirectedRequest() {
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-store",
-      "Content-Security-Policy": PUBLIC_CSP,
+      "Content-Security-Policy": PUBLIC_CSP_SERVED,
       "X-Content-Type-Options": "nosniff",
     },
   });
@@ -121,7 +139,7 @@ export function middleware(request: NextRequest) {
           "Content-Type": "text/plain; charset=utf-8",
           "Cache-Control": "no-store",
           "x-braavolabs-surface": "public",
-          "Content-Security-Policy": selfHostedHost ? selfHostedPublicCsp(selfHostedApiSources) : PUBLIC_CSP,
+          "Content-Security-Policy": selfHostedHost ? selfHostedPublicCsp(selfHostedApiSources) : PUBLIC_CSP_SERVED,
           "X-Content-Type-Options": "nosniff",
         },
       },
@@ -138,8 +156,8 @@ export function middleware(request: NextRequest) {
       ? selfHostedPublicCsp(selfHostedApiSources)
       : selfHostedAuthenticatedCsp(selfHostedApiSources ?? [])
     : surface === "public"
-      ? PUBLIC_CSP
-      : AUTHENTICATED_CSP;
+      ? PUBLIC_CSP_SERVED
+      : AUTHENTICATED_CSP_SERVED;
   response.headers.set("Content-Security-Policy", contentSecurityPolicy);
   response.headers.set("Cross-Origin-Resource-Policy", "same-origin");
   response.headers.set("X-Content-Type-Options", "nosniff");

@@ -20,17 +20,21 @@ braavolabs.com, www.braavolabs.com {
         X-Content-Type-Options nosniff
         Referrer-Policy strict-origin-when-cross-origin
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
-        Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://plausible.io; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://api.braavolabs.com https://cloudflareinsights.com https://plausible.io; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://app.braavolabs.com"
         Cross-Origin-Resource-Policy same-origin
     }
+    # No CSP in this block: HTML responses carry the app's own per-request
+    # policy from the Next.js middleware (it names the Sentry ingest origin).
 
-    # Long-cache static Next.js assets
+    # Long-cache static Next.js assets; the only responses that get a
+    # proxy-set policy, replacing the upstream one.
     @nextStatic path /_next/static/*
     handle @nextStatic {
         header Cache-Control "public, max-age=31536000, immutable"
+        header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://plausible.io; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://api.braavolabs.com https://cloudflareinsights.com https://plausible.io; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://app.braavolabs.com"
         reverse_proxy 127.0.0.1:3000 {
             header_down -Set-Cookie
             header_down -Access-Control-Allow-Origin
+            header_down -Content-Security-Policy
         }
     }
 
@@ -90,14 +94,18 @@ app.braavolabs.com {
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         X-Frame-Options SAMEORIGIN
         X-Content-Type-Options nosniff
-        Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com; connect-src 'self' https://api.braavolabs.com wss://api.braavolabs.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         Cross-Origin-Resource-Policy same-origin
     }
+    # No CSP in this block (see the public host above): the app's own policy
+    # passes through on HTML responses.
 
     @nextStatic path /_next/static/*
     handle @nextStatic {
         header Cache-Control "public, max-age=31536000, immutable"
-        reverse_proxy 127.0.0.1:3000
+        header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com; connect-src 'self' https://api.braavolabs.com wss://api.braavolabs.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        reverse_proxy 127.0.0.1:3000 {
+            header_down -Content-Security-Policy
+        }
     }
 
     reverse_proxy 127.0.0.1:3000
