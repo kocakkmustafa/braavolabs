@@ -10,6 +10,7 @@ import {
   captureAuthSession, isAuthSessionCurrent, refreshAuthSession,
   useAppStore, type AuthSessionSnapshot,
 } from "./store";
+import { COOKIE_SESSION_MARKER, isCookieMode } from "./cookie-session";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080/api/v1";
 
@@ -71,7 +72,9 @@ let refreshInFlight: {
 async function refreshAccessToken(session: AuthSessionSnapshot): Promise<string | null> {
   assertSession(session);
   const { refreshToken } = session;
-  if (!refreshToken) return null;
+  const cookieMode = isCookieMode();
+  // Cookie mode: the httpOnly refresh cookie is the credential; no in-memory token needed.
+  if (!refreshToken && !cookieMode) return null;
   // A caller leaving the shared refresh must not cancel its other waiters.
   const deadline = requestDeadline(30_000);
   try {
@@ -82,8 +85,11 @@ async function refreshAccessToken(session: AuthSessionSnapshot): Promise<string 
       // the server falls back to it when the body omits refreshToken (which is
       // the case once the store stops persisting tokens in cookie-mode).
       credentials: "include",
-      headers: localizedHeaders({ "Content-Type": "application/json" }, undefined, activeRequestLocale()),
-      body: JSON.stringify({ refreshToken }),
+      headers: localizedHeaders({
+        "Content-Type": "application/json",
+        ...(cookieMode && { "X-Requested-With": "XMLHttpRequest" }),
+      }, undefined, activeRequestLocale()),
+      body: JSON.stringify(refreshToken ? { refreshToken } : {}),
     }));
     assertSession(session);
     if (!res.ok) {
@@ -91,15 +97,16 @@ async function refreshAccessToken(session: AuthSessionSnapshot): Promise<string 
       throw new ApiRequestError(res.status, "Authentication service temporarily unavailable.");
     }
     const data: {
-      token: string;
-      refreshToken: string;
-      tenant: { id: string };
+      token?: string;
+      refreshToken?: string;
+      tenant?: { id: string };
     } = await deadline.wait(res.json());
     assertSession(session);
-    if (!refreshAuthSession(session, data.token, data.tenant?.id ?? session.tenantId ?? "", data.refreshToken)) {
+    const next = cookieMode ? COOKIE_SESSION_MARKER : (data.token as string);
+    if (!refreshAuthSession(session, next, data.tenant?.id ?? session.tenantId ?? "", cookieMode ? null : (data.refreshToken as string))) {
       throw new SessionChangedError();
     }
-    return data.token;
+    return next;
   } catch (error) {
     if (error instanceof ApiRequestError || error instanceof SessionChangedError) throw error;
     throw new ApiRequestError(0, "Authentication service temporarily unavailable.");
@@ -186,7 +193,7 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
         // second. Behavior-neutral while the flag is off (bearer auth ignores it).
         // Without it, cookie-mode logout + every mutation 403s (audit #3).
         "X-Requested-With": "XMLHttpRequest",
-        ...(bearer && { Authorization: `Bearer ${bearer}` }),
+        ...(bearer && bearer !== COOKIE_SESSION_MARKER && { Authorization: `Bearer ${bearer}` }),
       }, headers, requestLocale),
     }));
   };
