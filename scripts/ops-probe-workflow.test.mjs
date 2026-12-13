@@ -624,7 +624,7 @@ test("rls-readout public output is bound to fixed labels; hostile raw lines and 
   ].join("\n") + "\n";
   const out = runRlsFilter(raw, { a_one: "A", b_two: "B", c_three: "C" });
   const lines = out.split("\n").filter(Boolean);
-  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|1-4|5-19|20-99|100\+|unavailable|unknown|c_three|esit|eksik|fazla|bilinmiyor)$/, `unsafe line: ${l}`);
+  for (const l of lines) assert.match(l, l.startsWith("app_role_hba_rule=") ? /^app_role_hba_rule=(yes|no|unknown)$/ : /^[a-z_]+=(true|false|[0-9]+|1-4|5-19|20-99|100\+|unavailable|c_three|esit|eksik|fazla|bilinmiyor)$/, `unsafe line: ${l}`);
   assert.equal(lines.find((l) => l.startsWith("migration_repo_not_applied_name=")), "migration_repo_not_applied_name=c_three");
   assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_name=")), "migration_rows_skipped_bad_name=2");
   assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_checksum=")), "migration_rows_skipped_bad_checksum=0");
@@ -700,6 +700,17 @@ test("BRA-289 hba line: unreadable or erroring view is 'unknown', never a silent
   assert.match(l, /current_database\(\)/);
   // 'no' must be the LAST branch (reached only when every row was readable and none matched)
   assert.ok(l.indexOf("'unknown'") < l.indexOf("'yes'") && l.lastIndexOf("'no'") > l.indexOf("'yes'"));
+});
+
+test("BRA-289 hba line keeps its guards in the SQL text: empty view, reject, host-only, replication, same* keywords", () => {
+  const l = hbaLine();
+  assert.match(l, /count\(\*\) = 0 or count\(\*\) filter \(where error is not null\) > 0 then 'unknown'/); // empty view => unknown
+  assert.match(l, /auth_method <> 'reject'/);
+  assert.match(l, /type like 'host%'/);
+  assert.match(l, /database && array\['all', current_database\(\)::text/); // current database scope, 'all' only (never replication)
+  assert.doesNotMatch(l, /'replication'/);
+  assert.match(l, /samerole\|sameuser\|samegroup/); // keywords that cannot be resolved here => unknown
+  assert.match(l, /else 'no' end/);
 });
 
 test("BRA-289 hba line sits after every other label, so a refused view (psql stops) cannot cost another label", () => {

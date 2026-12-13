@@ -58,8 +58,8 @@ const setHba = (rules) => {
   }
 };
 /** Raw psql output of the shipped select (read-only transaction, as the workflow does), then the shipped filter; returns the public line. */
-function probe(user) {
-  const raw = psql(user, `begin read only;\n${SELECT}\ncommit;\n`).stdout;
+function probe(user, db = "postgres", select = SELECT) {
+  const raw = psql(user, `begin read only;\n${select}\ncommit;\n`, db).stdout;
   const dir = mkdtempSync(join(tmpdir(), "hba-filter-"));
   try {
     mkdirSync(join(dir, "packages/db/prisma/migrations"), { recursive: true }); // the filter lists repo migration directories
@@ -84,6 +84,7 @@ before(async () => {
   r = spawnSync(pg("pg_ctl"), ["-D", pgdata, "-o", `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=`, "-l", join(tmp, "pg.log"), "-w", "start"], { encoding: "utf8" });
   assert.equal(r.status, 0, "pg_ctl start failed: " + r.stderr);
   assert.equal(psql("postgres", "create role lowpriv login;").status, 0);
+  assert.equal(psql("postgres", "create database aicos_app;").status, 0);
 });
 after(() => {
   if (skipReason || !tmp) return;
@@ -136,4 +137,21 @@ test("public line never carries address, mask, method, file or rule text", T, ()
   const r = probe("postgres");
   assert.equal(r.raw, "app_role_hba_rule=yes");
   assert.match(r.line, /^app_role_hba_rule=(yes|no|unknown)$/);
+});
+test("superuser: a rule named for the current database => yes (the database scope counts)", T, () => {
+  setHba([...ME, "host postgres aicos_app 10.0.0.0/8 scram-sha-256"]);
+  assert.equal(probe("postgres").line, "app_role_hba_rule=yes");
+});
+test("superuser: sameuser cannot match another database => unknown (never a silent no); on a database named like the app role => yes", T, () => {
+  setHba([...ME, "host sameuser aicos_app 10.0.0.0/8 scram-sha-256", "host all postgres 127.0.0.1/32 trust"]);
+  assert.equal(probe("postgres").line, "app_role_hba_rule=unknown");
+  assert.equal(probe("postgres", "aicos_app").line, "app_role_hba_rule=yes");
+  setHba([...ME, "host samegroup aicos_app 10.0.0.0/8 scram-sha-256"]);
+  assert.equal(probe("postgres").line, "app_role_hba_rule=unknown");
+});
+test("superuser: an empty view (no row at all) => unknown, never no", T, () => {
+  setHba(ME);
+  const empty = SELECT.replace("from pg_hba_file_rules;", "from (select * from pg_hba_file_rules where false) as empty_view;");
+  assert.notEqual(empty, SELECT);
+  assert.equal(probe("postgres", "postgres", empty).line, "app_role_hba_rule=unknown");
 });
