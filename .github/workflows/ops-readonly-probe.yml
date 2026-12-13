@@ -38,7 +38,9 @@ name: Ops Read-Only Server Probe
 #                 (api_db_user_matches_probe_role true|false|unavailable; compared
 #                 on the server, names never printed), probe
 #                 role superuser / bypassrls, app role exists / can login /
-#                 superuser / bypassrls, public table counts (total, owned by the connection
+#                 superuser / bypassrls, app_role_hba_rule=yes|no|unknown (BRA-289: is there a pg_hba rule
+#                 for the app role; one boolean from pg_hba_file_rules, never an address, method or
+#                 file; unknown when the view is unreadable or has an error row), public table counts (total, owned by the connection
 #                 role, RLS enabled, RLS forced), NULL tenant counts for runs and
 #                 approvals AS BUCKETS ONLY (0 | 1-4 | 5-19 | 20-99 | 100+, BRA-547),
 #                 migrations_vs_expected=esit|eksik|fazla|bilinmiyor, and migration checksum match / mismatch counts
@@ -578,13 +580,14 @@ jobs:
           select 'stripe_webhook_events_table_present=' || case when to_regclass('public.stripe_webhook_events') is not null then 'yes' else 'no' end;
           select 'stripe_webhook_events_indexes_present=' || case when to_regclass('public.stripe_webhook_events_type_idx') is not null and to_regclass('public.stripe_webhook_events_created_at_idx') is not null then 'yes' else 'no' end;
           select 'template_rating_counter_consistent=' || case when exists (select 1 from public.company_templates t where t.rating_count <> (select count(*) from public.template_ratings r where r.template_id = t.id) or abs(t.rating_avg - coalesce((select avg(r.rating) from public.template_ratings r where r.template_id = t.id), 0)) >= 1e-6) then 'no' else 'yes' end;
+          select 'app_role_hba_rule=' || case when count(*) = 0 or count(*) filter (where error is not null) > 0 then 'unknown' when count(*) filter (where auth_method <> 'reject' and type like 'host%' and user_name && array['aicos_app', 'all'] and database && array['all', current_database()::text, case when current_database() = 'aicos_app' then 'sameuser' else 'all' end]) > 0 then 'yes' when count(*) filter (where type like 'host%' and array_to_string(user_name, ',') ~ '(^|,)[+@]' or type like 'host%' and array_to_string(database, ',') ~ '(^|,)(@|samerole|sameuser|samegroup)') > 0 then 'unknown' else 'no' end from pg_hba_file_rules;
           commit;
           SQL
           # A failing statement (for example a table that is not there yet) stops psql, but the
           # labels already printed must still reach the filter: unprinted labels become unavailable.
           true
           REMOTE_RLS
-            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names prisma_ledger_present probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant stripe_webhook_events_table_present stripe_webhook_events_indexes_present template_rating_counter_consistent"
+            labels="api_db_user_matches_probe_role api_db_target_matches_probe_db migrate_db_target_matches_probe_db migration_rows_total migration_rows_finished migration_rows_rolled_back migration_rows_unfinished migration_rows_distinct_names prisma_ledger_present probe_role_superuser probe_role_bypassrls app_role_exists app_role_login app_role_superuser app_role_bypassrls app_role_hba_rule tables_total tables_owned_by_connection_role tables_rls_enabled tables_rls_forced runs_null_tenant approvals_null_tenant stripe_webhook_events_table_present stripe_webhook_events_indexes_present template_rating_counter_consistent"
             : > "$probe_out"
             if grep -E -q '^postgres container: (ambiguous|not found)$' "$raw_out"; then
               grep -E '^postgres container: (ambiguous|not found)$' "$raw_out" >> "$probe_out"
@@ -592,12 +595,15 @@ jobs:
               for label in $labels; do
                 case "$label" in
                   api_db_user_matches_probe_role|api_db_target_matches_probe_db|migrate_db_target_matches_probe_db) value_re='(true|false|unavailable)' ;;
+                  app_role_hba_rule) value_re='(yes|no|unknown)' ;;
                   stripe_webhook_events_table_present|stripe_webhook_events_indexes_present|template_rating_counter_consistent) value_re='(yes|no|unavailable)' ;;
                   runs_null_tenant|approvals_null_tenant) value_re='(0|1-4|5-19|20-99|100\+|unavailable)' ;;
                   *) value_re='(true|false|[0-9]+)' ;;
                 esac
                 line="$(grep -E "^${label}=${value_re}\$" "$raw_out" | head -1 || true)"
-                if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=unavailable\n' "$label" >> "$probe_out"; fi
+                # BRA-289: a refused or failed hba read is "unknown" (never a silent "no").
+                miss=unavailable; if test "$label" = app_role_hba_rule; then miss=unknown; fi
+                if test -n "$line"; then printf '%s\n' "$line" >> "$probe_out"; else printf '%s=%s\n' "$label" "$miss" >> "$probe_out"; fi
               done
               # A migration name leaves this script ONLY as the name of a directory of the public repo
               # (never the database value): any other name prints as "other". At most five per label.

@@ -604,7 +604,7 @@ const patchSchema = z.object({
   documentationUrl: z.string().url().max(500).nullable().optional(),
 });
 
-tenantRouter.patch("/connectors/:slug", async (req, res, next) => {
+tenantRouter.patch("/connectors/:slug", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const body = patchSchema.parse(req.body);
     const connector = await prisma.connector.findUnique({ where: { slug: req.params.slug } });

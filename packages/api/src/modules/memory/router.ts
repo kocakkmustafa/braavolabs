@@ -2,6 +2,7 @@ import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { embedInBackground } from "./embed-background";
+import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { z } from "zod";
@@ -49,8 +50,22 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
     const tenantId = req.auth!.tenantId;
     // BRA-202: the query embedding (provider network call) is computed BEFORE the
     // transaction opens, so the call never holds a pooled connection.
-    const queryEmbedding =
-      params.mode === "vector" ? await generateEmbedding(params.query) : undefined;
+    let queryEmbedding: number[] | undefined;
+    if (params.mode === "vector") {
+      try {
+        queryEmbedding = await generateEmbedding(params.query);
+      } catch (err) {
+        // BRA-222: no embedding key -> an explicit "disabled" answer (empty result + flag), not a
+        // meaningless hash-vector ranking. Matched by `code` (the package is mocked in API tests).
+        if ((err as { code?: unknown } | null)?.code === "MEMORY_SEARCH_DISABLED") {
+          logger.warn({ tenantId, code: "MEMORY_SEARCH_DISABLED" }, "Memory vector search disabled: no embedding key");
+          res.setHeader("X-Memory-Search-Disabled", "true");
+          res.json([]);
+          return;
+        }
+        throw err;
+      }
+    }
     const results = await tenantTx((tx) =>
       params.mode === "vector"
         ? searchMemory({ ...params, tenantId, queryEmbedding }, tx)

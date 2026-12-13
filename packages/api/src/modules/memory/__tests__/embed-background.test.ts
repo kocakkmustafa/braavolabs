@@ -49,6 +49,13 @@ describe("embedInBackground failure logging", () => {
     expect(message).toMatch(/NOT embedded: embedding dimension/);
   });
 
+  it("BRA-222: a disabled memory search is a warning, not an error", async () => {
+    embedMock.mockRejectedValueOnce(Object.assign(new Error("disabled"), { code: "MEMORY_SEARCH_DISABLED" }));
+    embedInBackground("tenant-1", "mem-3");
+    await flush();
+    expect(logError).not.toHaveBeenCalled();
+  });
+
   it("any other failure keeps the generic log line and is still never thrown", async () => {
     embedMock.mockRejectedValueOnce(new Error("Voyage API timeout after 10000ms"));
     expect(() => embedInBackground("tenant-1", "mem-2")).not.toThrow();
