@@ -31,16 +31,48 @@ export function assertEmbeddingDim(embedding: readonly number[], source: string)
 }
 
 /**
+ * No embedding provider is configured, so memory search is off (BRA-222). Without a key the
+ * old fallback produced a meaningless hash vector that looked like a real result; callers now
+ * get this explicit, code-carrying error and treat it as "disabled" (empty search + flag/log,
+ * write skipped) instead of a silent wrong answer.
+ */
+export class MemorySearchDisabledError extends Error {
+  readonly code = "MEMORY_SEARCH_DISABLED";
+  constructor() {
+    super(
+      "Memory search is disabled: no embedding provider key is configured (VOYAGE_API_KEY). " +
+        "The deterministic hash embedding is only available in test mode or with " +
+        "MEMORY_ALLOW_HASH_EMBEDDING=1.",
+    );
+    this.name = "MemorySearchDisabledError";
+  }
+}
+
+/** The hash embedding is a dev/test stand-in: test mode or an explicit opt-in flag only. */
+function hashEmbeddingAllowed(): boolean {
+  return process.env.NODE_ENV === "test" || process.env.MEMORY_ALLOW_HASH_EMBEDDING === "1";
+}
+
+/** True when an embedding can be produced (provider key set, or hash stand-in allowed). */
+export function isMemorySearchEnabled(): boolean {
+  return Boolean(process.env.VOYAGE_API_KEY) || hashEmbeddingAllowed();
+}
+
+/**
  * Generate a vector embedding for text.
  *
  * 1. If VOYAGE_API_KEY is set → Voyage AI (production quality)
- * 2. Fallback → deterministic hash embedding (dev/testing)
+ * 2. Test mode or MEMORY_ALLOW_HASH_EMBEDDING=1 → deterministic hash embedding (dev/testing)
+ * 3. Otherwise → throws MemorySearchDisabledError (code MEMORY_SEARCH_DISABLED)
  */
 export async function generateEmbedding(text: string): Promise<number[]> {
   if (process.env.VOYAGE_API_KEY) {
     return voyageEmbed(text);
   }
-  return hashEmbed(text);
+  if (hashEmbeddingAllowed()) {
+    return hashEmbed(text);
+  }
+  throw new MemorySearchDisabledError();
 }
 
 /** Default per-request budget for the embedding provider call (BRA-202). */
@@ -147,6 +179,7 @@ export async function embedMemoryItemOutsideTx(
   runInTx: TenantTxRunner,
 ): Promise<void> {
   assertTenantId("embedMemoryItemOutsideTx", tenantId);
+  if (!isMemorySearchEnabled()) throw new MemorySearchDisabledError();
   const content = await runInTx(async (tx) => {
     const item = await tx.memoryItem.findFirst({
       where: { id: memoryItemId, company: { tenantId } },
