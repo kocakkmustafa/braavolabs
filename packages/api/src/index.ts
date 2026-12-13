@@ -7,7 +7,6 @@ initSentry();
 import { initTelemetry, shutdownTelemetry } from "./lib/telemetry";
 initTelemetry();
 
-import crypto from "node:crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -57,7 +56,8 @@ import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
-import { opsRouter } from "./modules/ops/router";
+import { opsRouter, serverFlagState } from "./modules/ops/router";
+import { createHealthHandlers, markShuttingDown } from "./lib/health";
 import { seedBenchSuites } from "./modules/bench/bench.service";
 import { userRouter } from "./modules/user/user.router";
 import { deviceRouter } from "./modules/device/router";
@@ -177,55 +177,25 @@ app.use(express.json({ limit: "1mb" }));
 // canonical API path). Same handler, two routes — cheap to ship, expensive
 // to forget when an external monitor expects /api/v1/health and silently
 // false-pages.
-async function healthHandler(req: express.Request, res: express.Response) {
-  const checks: Record<string, string> = {};
-
-  // Check database
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    checks.database = "ok";
-  } catch {
-    checks.database = "error";
-  }
-
-  // Check Redis
-  try {
-    await redis.ping();
-    checks.redis = "ok";
-  } catch {
-    checks.redis = "error";
-  }
-
-  const healthy = Object.values(checks).every((v) => v === "ok");
-
-  // Don't leak per-dependency state to unauthenticated callers. The
-  // monitoring system (UptimeRobot, BetterStack, k8s liveness) only
-  // needs the rollup; an attacker probing /health to figure out which
-  // backing service is broken should see the same thing as the
-  // monitoring system does. An operator with a probe header drilled in
-  // via env (HEALTH_PROBE_KEY) sees the full breakdown.
-  const probeKey = process.env.HEALTH_PROBE_KEY;
-  const presentedKey = req.headers["x-health-probe-key"];
-  const trusted =
-    !!probeKey &&
-    typeof presentedKey === "string" &&
-    presentedKey.length === probeKey.length &&
-    crypto.timingSafeEqual(Buffer.from(presentedKey), Buffer.from(probeKey));
-
-  res.status(healthy ? 200 : 503).json({
-    status: healthy ? "ok" : "degraded",
-    ...(trusted ? { checks } : {}),
-    timestamp: new Date().toISOString(),
-    ...getReleaseInfo(),
-  });
-}
+//
+// /ready (and /api/v1/ready) is the readiness probe: 503 when db/redis is
+// down or the process is shutting down. Docker's healthcheck stays on /health.
+// Per-dependency detail and on/off flag state require x-health-probe-key.
+const { healthHandler, readyHandler } = createHealthHandlers({
+  checkDatabase: () => prisma.$queryRaw`SELECT 1`,
+  checkRedis: () => redis.ping(),
+  flagState: () => serverFlagState(),
+  release: () => getReleaseInfo(),
+});
 
 app.get("/health", healthHandler);
+app.get("/ready", readyHandler);
 
 // API routes
 const api = express.Router();
 // /api/v1/health alias (same handler as /health) for external probes.
 api.get("/health", healthHandler);
+api.get("/ready", readyHandler);
 // Public one-click unsubscribe (signed token, no auth). Own prefix, mounted
 // before any general router.
 api.use("/public/unsubscribe", unsubscribeRouter);
@@ -390,6 +360,7 @@ process.on("uncaughtException", (err: Error) => {
 
 // Graceful shutdown
 process.on("SIGTERM", async () => {
+  markShuttingDown(); // /ready now returns 503 so the proxy stops routing here
   logger.info("SIGTERM received — shutting down gracefully");
 
   // Force exit after 30s if graceful shutdown hangs
