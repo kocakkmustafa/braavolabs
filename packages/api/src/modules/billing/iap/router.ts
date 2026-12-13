@@ -87,6 +87,7 @@ import {
   validateManualReviewReason,
   type ManualReviewStore,
 } from "./manual-review.service";
+import { idDigest } from "../log-digest";
 
 export const iapRouter = Router();
 
@@ -655,7 +656,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       logger.warn(
         {
           identityRef: iapCredentialReference(provider, verified.originalTransactionId),
-          callerTenantId: tenantId,
+          callerTenantDigest: idDigest(tenantId),
         },
         "IAP verify rejected — receipt belongs to a different tenant",
       );
