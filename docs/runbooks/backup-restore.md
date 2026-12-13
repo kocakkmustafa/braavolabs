@@ -82,9 +82,9 @@ Does **not** bring back, because of `--no-owner --no-acl`:
    denied` (so a restore without step 5 fails closed, it does not leak). After the
    grants were re-issued with the BRA-174 setup script the query worked again and the
    verify script's output was identical to the source database's. Not measured: the
-   path on a NEW server where the role does not exist yet (the script creates it
-   `NOLOGIN`; that is read from the script, not run, and will be covered by the CI step
-   listed in section 6, which is not written yet).
+   path on a NEW server where the role does not exist yet is covered by the real-PostgreSQL
+   test `scripts/app-role-setup-realpg.test.mjs` (BRA-163): the setup creates the role
+   `NOLOGIN` without a password, and the restore script of step 5 passes its smoke query.
 2. **Ownership.** Every object is owned by the role that ran the restore. This
    matters once `FORCE ROW LEVEL SECURITY` is on: the owner is then filtered by the
    tenant policies like anyone else.
@@ -162,7 +162,22 @@ default privileges expect.
    where you restored it, connected as the owner role `aicos` (the new server's
    `aicos_prod`, or on the same server as a live database the other name from step 2;
    never the live database).
-5. Re-issue the runtime role's grants and default privileges. Run as the owner role
+5. Re-issue the runtime role's grants and default privileges.
+
+   **One command (BRA-163), replacing steps 3, 4 and 5 and the checks of step 7 below** on a NEW server:
+   create the empty target database (`CREATE DATABASE <database>`; the script refuses the live name
+   `aicos_prod`, so use another name and follow step 9 for every connection string; it also refuses a name that
+   is not a plain database name, and a target that already has tables), then, as the
+   owner role with `PGHOST`, `PGPORT` and `PGUSER` pointing at the new server:
+
+       packages/db/scripts/restore-with-grants.sh <dump.sql.gz> <database>
+
+   It loads the dump in one transaction (stops at the first error), runs `ANALYZE`, applies
+   `app-role-setup.sql`, compares the `app-role-verify.sql` output with
+   `app-role-verify.expected-nologin.txt` line by line, and runs `app-role-smoke.sql` (a tenant-context
+   `SELECT` and an `INSERT` as `aicos_app`, rolled back). It prints `result=PASS` (exit 0), `FAIL` (exit 1) or
+   `NOT-RUN` (exit 2, nothing written). It sets no password and never enables `LOGIN`; the WARNING below
+   about the same server as a live database applies to it unchanged. The manual form follows. Run as the owner role
    `aicos` (the same role that ran step 3; the script refuses to run when a public
    table belongs to someone else, and it must never run as the runtime role):
    Target of both commands in this step, written here because the commands carry no
@@ -212,7 +227,9 @@ default privileges expect.
 7. Verify: row counts of the tables you care about against the last known numbers
    (`runs`, `approvals`, `users`, `tenants`), and one tenant-scoped query through the
    API role (not the owner), so a missing grant shows up now and not in production
-   (`42501 permission denied` here means step 5 was skipped or failed).
+   (`42501 permission denied` here means step 5 was skipped or failed). The one-command
+   script of step 5 already ran such a smoke query (`app-role-smoke.sql`, one `SELECT` and one
+   rolled-back `INSERT` on `tenants` as `aicos_app`); it does not replace the row-count comparison.
 8. Re-apply account erasures, before any traffic: `MIGRATE_DATABASE_URL` must point at the restored
    database (schema-owner role; the restricted role cannot delete tenant rows across tenants), then run
    `node packages/api/dist/scripts/reapply-erasures.js --ledger <erasure-ledger-file>` from `/app` in the
@@ -309,8 +326,12 @@ name, `docker system prune`, deleting the lock file, a `psql` call without `-d`.
 - Grants after a restore (BRA-163): decided 2026-12-02 to keep `--no-owner --no-acl` and
   re-issue the grants in step 5 (dumping the ACLs would make a restore onto a server
   without the role fail as a whole under `-1`; dumping roles would put password hashes
-  into the backup). A CI step that dumps, restores, runs the setup and compares the
-  verify output on PostgreSQL 16 is the follow-up (after #308). The production restore
+  into the backup). Done: `packages/db/scripts/restore-with-grants.sh` does the restore, setup,
+  verify comparison and smoke query as `aicos_app`, and `scripts/app-role-setup-realpg.test.mjs`
+  (in the real-PostgreSQL CI step, which uses the runner's server) covers it: red without the
+  setup (`42501`), green after it, verify output equal to the expected file. Still open: a run of
+  the script on a NEW server with a real dump, and the same test on PostgreSQL 16 specifically
+  (the local run used the developer machine's server). The production restore
   drill (BRA-007) deliberately does not run the setup: it restores into a throw-away
   database inside the production cluster, and the setup script changes cluster-wide
   role attributes. The 2026-12-02 measurement was PostgreSQL 18, not the production 16.

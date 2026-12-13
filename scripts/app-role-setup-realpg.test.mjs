@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => readFileSync(join(ROOT, p), "utf8");
@@ -33,7 +34,7 @@ const FILTER = WORKFLOW.match(/grep -E '(\^\([^']*\$)' "\$raw_out"/)[1];
 
 const which = (name) => spawnSync("/bin/sh", ["-c", "command -v " + name], { encoding: "utf8" }).stdout.trim();
 function findPgBin() {
-  const need = ["initdb", "pg_ctl", "psql"];
+  const need = ["initdb", "pg_ctl", "psql", "pg_dump"];
   const dirs = [];
   const onPath = which("initdb");
   if (onPath) dirs.push(dirname(onPath));
@@ -343,4 +344,123 @@ test("real PG: a '--' inside a string cannot hide PASSWORD from the clean-SQL sc
   assert.equal(r.get("not_run_reason"), "setup-sql-not-clean");
   assert.equal(roleExists(), "0");
   assertPublic(r);
+});
+
+// BRA-163: a `pg_dump --no-owner --no-acl` dump restored into a new database has no grants for aicos_app.
+// packages/db/scripts/restore-with-grants.sh restores, re-applies the setup, compares the verify output and smoke-tests as the role.
+const RESTORE = join(ROOT, "packages/db/scripts/restore-with-grants.sh");
+const RESTORE_SRC = existsSync(RESTORE) ? read("packages/db/scripts/restore-with-grants.sh") : "";
+const SMOKE_SQL = join(ROOT, "packages/db/scripts/app-role-smoke.sql");
+const RESTORED = ["aicos_restored_a", "aicos_restored_b", "aicos_restored_c"];
+const dropRestored = () => { for (const d of RESTORED) sql(`DROP DATABASE IF EXISTS ${d} WITH (FORCE)`, "postgres"); };
+const pgEnv = () => ({ PATH: `${PGBIN}:/usr/bin:/bin`, HOME: tmp, PGHOST: "127.0.0.1", PGPORT: String(port), PGUSER: "aicos" });
+const psqlOn = (db, extra, input) => spawnSync(pg("psql"), ["-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-d", db, ...extra], { encoding: "utf8", env: pgEnv(), input });
+function makeDump(gz) {
+  const d = spawnSync(pg("pg_dump"), ["--no-owner", "--no-acl", "-d", "aicos_prod"], { encoding: "utf8", env: pgEnv() });
+  assert.equal(d.status, 0, d.stderr);
+  assert.ok(!/GRANT |aicos_app/.test(d.stdout), "the dump must carry no grants and no role");
+  const file = join(tmp, gz ? "restore.sql.gz" : "restore.sql");
+  writeFileSync(file, gz ? gzipSync(d.stdout) : d.stdout);
+  return file;
+}
+function restoreRun(args) {
+  const r = spawnSync("bash", [RESTORE, ...args], { encoding: "utf8", env: pgEnv(), timeout: 120_000 });
+  const lines = r.stdout.split("\n").filter(Boolean);
+  return { ...r, lines, get: (k) => lines.find((l) => l.startsWith(k + "="))?.slice(k.length + 1) };
+}
+const verifyLines = (db) => psqlOn(db, ["-f", join(ROOT, "packages/db/scripts/app-role-verify.sql")]).stdout.split("\n").filter((l) => /^(app_role_|public_can_create_in_schema=)/.test(l));
+
+test("real PG: restored --no-owner --no-acl dump: the app smoke query is 42501 without the setup (red), passes after it, verify equals the expected file line by line", SKIP, () => {
+  dropRestored();
+  resetRole();
+  sql("CREATE ROLE aicos_app NOLOGIN", "postgres"); // role already on the server (same-cluster restore): it still holds nothing in the new database
+  const dump = makeDump(false);
+  try {
+    sql("CREATE DATABASE aicos_restored_a", "postgres");
+    const load = psqlOn("aicos_restored_a", ["-1", "-f", dump]);
+    assert.equal(load.status, 0, load.stderr);
+    const red = psqlOn("aicos_restored_a", ["-f", SMOKE_SQL]);
+    assert.notEqual(red.status, 0, "without the setup the role must be locked out");
+    assert.match(red.stderr, /42501/, red.stderr);
+    assert.notDeepEqual(verifyLines("aicos_restored_a"), EXPECTED_LINES);
+    const setup = psqlOn("aicos_restored_a", ["-f", join(ROOT, "packages/db/scripts/app-role-setup.sql")]);
+    assert.equal(setup.status, 0, setup.stderr);
+    const green = psqlOn("aicos_restored_a", ["-f", SMOKE_SQL]);
+    assert.equal(green.status, 0, green.stderr);
+    assert.deepEqual(verifyLines("aicos_restored_a"), EXPECTED_LINES);
+  } finally {
+    dropRestored();
+    resetRole();
+  }
+});
+
+test("real PG: restore-with-grants.sh on a new server (no role yet), gzip dump: PASS, NOLOGIN without password, data equal, smoke passes", SKIP, () => {
+  dropRestored();
+  resetRole();
+  const dump = makeDump(true);
+  try {
+    sql("CREATE DATABASE aicos_restored_b", "postgres");
+    const r = restoreRun([dump, "aicos_restored_b"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.get("result"), "PASS");
+    assert.equal(r.get("verify_matches_expected"), "true");
+    assert.equal(r.get("smoke_as_app_role"), "ok");
+    assert.equal(sql("SELECT rolcanlogin::text || ',' || (rolpassword IS NULL)::text FROM pg_authid WHERE rolname = 'aicos_app'", "postgres"), "false,true");
+    assert.equal(sql("SELECT count(*) FROM tenants", "aicos_restored_b"), sql("SELECT count(*) FROM tenants"));
+    assert.equal(sql("SELECT count(*) FROM approvals", "aicos_restored_b"), sql("SELECT count(*) FROM approvals"));
+    assert.deepEqual(verifyLines("aicos_restored_b"), EXPECTED_LINES);
+    // a failure of the smoke query would exit non-zero: prove the script does not hide it (grants revoked afterwards, smoke re-run directly)
+    sql("REVOKE ALL ON TABLE tenants FROM aicos_app", "aicos_restored_b");
+    const lockedOut = psqlOn("aicos_restored_b", ["-f", SMOKE_SQL]);
+    assert.match(lockedOut.stderr, /42501/);
+  } finally {
+    dropRestored();
+    resetRole();
+  }
+});
+
+test("real PG: restore-with-grants.sh refuses the live database name, a non-empty target and a connection string; nothing is created", SKIP, () => {
+  dropRestored();
+  resetRole();
+  const dump = makeDump(false);
+  try {
+    for (const bad of ["aicos_prod", "AICOS_PROD", "postgresql://127.0.0.1/aicos_prod", "dbname=aicos_prod", "", "-d"]) {
+      const r = restoreRun([dump, bad]);
+      assert.equal(r.status, 2, `${bad}: ${r.stdout}`);
+      assert.equal(r.get("result"), "NOT-RUN");
+    }
+    assert.equal(restoreRun([dump]).status, 2);
+    assert.equal(roleExists(), "0", "a refused run must not create the role");
+    sql("CREATE DATABASE aicos_restored_c", "postgres");
+    sql("CREATE TABLE already_here (id int)", "aicos_restored_c");
+    const r = restoreRun([dump, "aicos_restored_c"]);
+    assert.equal(r.status, 2, r.stdout);
+    assert.equal(r.get("not_run_reason"), "target-not-empty");
+    assert.equal(sql("SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace", "aicos_restored_c"), "1");
+    assert.equal(roleExists(), "0");
+  } finally {
+    dropRestored();
+    resetRole();
+  }
+});
+
+test("real PG: restore-with-grants.sh fails (exit 1, verify_matches_expected=false) when the verify output differs (role setting the setup cannot reset); it never sets a password or LOGIN", SKIP, () => {
+  dropRestored();
+  resetRole();
+  sql("CREATE ROLE aicos_app NOLOGIN", "postgres");
+  sql("ALTER ROLE aicos_app SET statement_timeout = '5s'", "postgres");
+  const dump = makeDump(false);
+  try {
+    sql("CREATE DATABASE aicos_restored_b", "postgres");
+    const r = restoreRun([dump, "aicos_restored_b"]);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.get("result"), "FAIL");
+    assert.equal(r.get("verify_matches_expected"), "false");
+    assert.ok(r.lines.includes("verify_diff=app_role_guc_settings=1"), r.stdout);
+  } finally {
+    dropRestored();
+    resetRole();
+  }
+  const code = RESTORE_SRC.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  assert.ok(!/PASSWORD|ALTER ROLE|CREATE ROLE|\bLOGIN\b/i.test(code), "the script must not touch passwords or LOGIN");
 });
