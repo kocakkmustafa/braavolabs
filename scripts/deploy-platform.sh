@@ -884,6 +884,8 @@ migration_is_eligible() {
       BEGIN { block=0; lit=0; bad=0 }
       {
         line=$0; out=""; n=length(line); i=1
+        # Postgres also ends a -- comment at a bare CR; only a CRLF line end is accepted.
+        if (index(substr(line,1,n-1),"\r")) { bad=1; exit }
         while (i <= n) {
           c=substr(line,i,1); d=substr(line,i,2)
           if (block) {
@@ -933,6 +935,8 @@ migration_is_eligible() {
       if [[ "$upper" =~ ^CREATE[[:space:]]+TABLE[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
         :
       elif [[ "$upper" =~ ^ALTER[[:space:]]+TABLE[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ADD[[:space:]]+COLUMN[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+.+$ ]]; then
+        # One action only: a comma could chain another action (", DROP COLUMN ...").
+        case "$upper" in *,*) return 1 ;; esac
         printf '%s' "$upper" | grep -Eiq \
           '(^|[[:space:]])(NOT[[:space:]]+NULL|REFERENCES|PRIMARY[[:space:]]+KEY|UNIQUE|CHECK)([[:space:]]|$)' && return 1
       elif [[ "$upper" =~ ^CREATE[[:space:]]+INDEX([[:space:]]+CONCURRENTLY)?[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ON[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
