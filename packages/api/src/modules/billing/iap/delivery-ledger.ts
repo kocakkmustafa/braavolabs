@@ -53,6 +53,8 @@ export interface IapDeliveryStore {
 export interface IapDeliveryResult {
   disposition: "processed" | "duplicate" | "poisoned";
   httpStatus: 200;
+  /** Set only when a bounded-retry refusal was recorded as POISONED (the fixed code, never a payload value). */
+  reason?: "ORPHAN_TRANSACTION";
 }
 
 const PROCESSING_LEASE_MS = 5 * 60_000;
@@ -83,6 +85,19 @@ export class IapTransientDeliveryError extends Error {
     super(`IAP delivery retry required (${safe})`);
     this.name = "IapTransientDeliveryError";
     this.code = safe;
+  }
+}
+
+/**
+ * BRA-302: the store verified the transaction but we hold no local row for it. This stays a transient (503)
+ * failure for the first `maxAttempts - 1` deliveries; the delivery that reaches `maxAttempts` is recorded as
+ * POISONED (`ORPHAN_TRANSACTION`) and acknowledged, so Apple stops retrying a row that may never exist.
+ * Only this "no row" case is bounded; every other transient failure keeps answering 503.
+ */
+export class IapOrphanDeliveryError extends IapTransientDeliveryError {
+  constructor() {
+    super("ORPHAN_TRANSACTION");
+    this.name = "IapOrphanDeliveryError";
   }
 }
 
@@ -223,6 +238,10 @@ export async function processIapDelivery(
     if (err instanceof IapPoisonDeliveryError) {
       await persistStatus(store, claim, "POISONED", err.code);
       return { disposition: "poisoned", httpStatus: 200 };
+    }
+    if (err instanceof IapOrphanDeliveryError && claim.attempts >= maxAttempts) {
+      await persistStatus(store, claim, "POISONED", err.code);
+      return { disposition: "poisoned", httpStatus: 200, reason: "ORPHAN_TRANSACTION" };
     }
     const code = err instanceof IapTransientDeliveryError ? err.code : "DELIVERY_HANDLER_FAILED";
     // `maxAttempts` bounds only local policy validation. A transient failure

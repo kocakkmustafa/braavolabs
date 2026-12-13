@@ -73,6 +73,7 @@ import {
 } from "./catalog";
 import crypto from "node:crypto";
 import {
+  IapOrphanDeliveryError,
   IapPoisonDeliveryError,
   IapTransientDeliveryError,
   deliveryFingerprint,
@@ -1217,6 +1218,13 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
         lastVerifiedAt: new Date(),
       },
     });
+  } catch (error) {
+    // BRA-302: Prisma P2025 = no local row for this transaction (the user never reached /verify). Bounded by the
+    // delivery ledger; any other database failure stays a plain transient error.
+    if ((error as { code?: string } | null)?.code === "P2025") throw new IapOrphanDeliveryError();
+    throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
+  }
+  try {
     await stampStoreEnvironment(
       prisma,
       { originalTransactionId: verified.originalTransactionId, tenantId: updated.tenantId },
@@ -1422,6 +1430,18 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
       undefined,
       env.IAP_DELIVERY_MAX_ATTEMPTS,
     );
+    if (result.reason === "ORPHAN_TRANSACTION") {
+      // Short one-way digest only, never the transaction id itself.
+      logger.warn(
+        {
+          provider: "apple",
+          code: "ORPHAN_TRANSACTION",
+          event: "iap.apple.orphan_transaction",
+          transactionRef: deliveryFingerprint(`apple-orphan:${note.originalTransactionId}`).slice(0, 16),
+        },
+        "Apple notification for a transaction without a local subscription recorded as poisoned after bounded retries",
+      );
+    }
     res.status(result.httpStatus).json({ ok: true, disposition: result.disposition });
   } catch (error) {
     const code = error instanceof IapTransientDeliveryError
