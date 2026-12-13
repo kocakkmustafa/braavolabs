@@ -5,6 +5,10 @@
  *
  *   node scripts/bench-login-hash.mjs [--levels 1,5,20,50] [--reps 3]
  *
+ * Worker pool mode (YENI-16b): run under tsx so the TS helper can be imported,
+ *   pnpm exec tsx scripts/bench-login-hash.mjs --only bcryptjs-12,bcryptjs-12-pool
+ * `--only` restricts the cases; `bcryptjs-12-pool` uses auth/password-hash.ts.
+ *
  * Optional BENCH_REQUIRE_FROM: path of a package.json used to resolve bcryptjs.
  * No dependency is added by this script.
  */
@@ -69,13 +73,22 @@ const cases = [
   ["bcryptjs-10", () => bcrypt.compare(pw, h10)],
   ["scrypt-threadpool", scryptAsync],
 ];
+const only = arg("only", "").split(",").filter(Boolean);
+let pool;
+if (only.includes("bcryptjs-12-pool")) {
+  pool = await import("../src/modules/auth/password-hash.ts");
+  cases.push(["bcryptjs-12-pool", () => pool.comparePassword(pw, h12)]);
+}
 
 console.log(`cores=${os.cpus().length} load=${os.loadavg().map((x) => x.toFixed(1)).join("/")} node=${process.version}`);
 console.log("name,conc,n,p50ms,p95ms,p99ms,per_sec,el_p99ms,el_maxms,cpu_ms,wall_ms,load1");
 for (const [name, fn] of cases) {
+  if (only.length && !only.includes(name)) continue;
   for (const c of levels) {
     const r = await run(name, fn, c);
     console.log([r.name, r.conc, r.n, r.p50, r.p95, r.p99, r.rps, r.elP99Ms, r.elMaxMs, r.cpuMs, r.wallMs]
       .map((x) => (typeof x === "number" ? x.toFixed(1) : x)).concat(os.loadavg()[0].toFixed(1)).join(","));
   }
 }
+
+if (pool) await pool.shutdownPasswordPool();
