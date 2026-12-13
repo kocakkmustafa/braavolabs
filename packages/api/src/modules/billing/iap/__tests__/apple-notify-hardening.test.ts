@@ -74,6 +74,8 @@ vi.mock("../delivery-ledger", async (importOriginal) => {
   return { ...actual, processIapDelivery: m.processIapDelivery };
 });
 
+import { AppleNotificationScopeError } from "../apple-scope";
+
 const b64u = (v: string) => Buffer.from(v).toString("base64url");
 const JWS = `${b64u("header")}.${b64u("{}")}.${"A".repeat(86)}`;
 
@@ -163,7 +165,9 @@ describe("Apple notify route hardening (BRA-303)", () => {
         expect.objectContaining({ provider: "apple", code: "APPLE_SOURCE_IP_OUTSIDE_RANGE", mode: "log" }),
         expect.any(String),
       );
-      expect(m.appleNotifyRejectedCounter.add).toHaveBeenCalledWith(1, { reason: "source_ip_outside_range" });
+      // log mode does not reject: it must not be counted under the "rejected" reason
+      expect(m.appleNotifyRejectedCounter.add).toHaveBeenCalledWith(1, { reason: "source_ip_logged" });
+      expect(m.appleNotifyRejectedCounter.add).not.toHaveBeenCalledWith(1, { reason: "source_ip_outside_range" });
       expect(loggedText()).not.toContain("203.0.113.9");
     });
 
@@ -235,6 +239,40 @@ describe("Apple notify route hardening (BRA-303)", () => {
         body: JSON.stringify({ signedPayload: JWS }),
       });
       expect(response.status).toBe(403);
+    });
+  });
+
+  describe("future-dated notification (retryable, never poisoned)", () => {
+    it("reliable path: 503 every time, past N too, no ledger row", async () => {
+      m.parseAppleNotification.mockRejectedValue(new AppleNotificationScopeError("APPLE_NOTIFICATION_FROM_FUTURE", true));
+      for (let i = 0; i < 5; i += 1) expect((await post()).status).toBe(503);
+      expect(m.processIapDelivery).not.toHaveBeenCalled();
+      expect(m.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "APPLE_NOTIFICATION_FROM_FUTURE", mode: "reliable" }),
+        expect.any(String),
+      );
+      expect(m.appleScopeRefusedCounter.add).toHaveBeenCalledWith(1, { code: "APPLE_NOTIFICATION_FROM_FUTURE", mode: "reliable" });
+    });
+
+    it("legacy path: 503, no ledger row", async () => {
+      m.env.IAP_DELIVERY_RELIABILITY_ENABLED = false;
+      m.parseAppleNotification.mockRejectedValue(new AppleNotificationScopeError("APPLE_NOTIFICATION_FROM_FUTURE", true));
+      expect((await post()).status).toBe(503);
+      expect(m.processIapDelivery).not.toHaveBeenCalled();
+    });
+
+    it("a stale notification stays a permanent signed refusal (poison row, 200)", async () => {
+      m.parseAppleNotification.mockRejectedValue(new AppleNotificationScopeError("APPLE_NOTIFICATION_STALE"));
+      expect((await post()).status).toBe(200);
+      expect(m.processIapDelivery).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("app id refusals are logged at error level", () => {
+    it.each(["APPLE_APP_ID_MISMATCH", "APPLE_APP_ID_MISSING"] as const)("%s", async (code) => {
+      m.parseAppleNotification.mockRejectedValue(new AppleNotificationScopeError(code));
+      await post();
+      expect(m.logger.error).toHaveBeenCalledWith(expect.objectContaining({ code }), expect.any(String));
     });
   });
 

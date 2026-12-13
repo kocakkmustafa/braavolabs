@@ -121,7 +121,7 @@ export const APPLE_NOTIFY_FUTURE_SKEW_MS = 5 * 60_000;
  * `maxAgeHours` is APPLE_NOTIFY_MAX_AGE_HOURS (default 168 = 7 days). Apple spreads its retries of a failed
  * delivery over roughly 72 hours, so the window must stay wider than that or genuine retries would be refused.
  * undefined maxAgeHours (not configured, e.g. a bare test env) = no age check. An absent signedDate is not
- * judged here (today's behaviour). Both refusals are permanent and signed (poison row, 200, no business work).
+ * judged here (today's behaviour). A stale one is a permanent signed refusal (poison row, 200, no business work); a future-dated one is retryable (503).
  */
 export function assertAppleNotificationFresh(
   signedDateMs: unknown,
@@ -130,7 +130,9 @@ export function assertAppleNotificationFresh(
 ): void {
   if (typeof signedDateMs !== "number" || !Number.isFinite(signedDateMs)) return;
   if (signedDateMs > nowMs + APPLE_NOTIFY_FUTURE_SKEW_MS) {
-    throw new AppleNotificationScopeError("APPLE_NOTIFICATION_FROM_FUTURE");
+    // Retryable on purpose: a future date may mean OUR clock is behind, and a permanent refusal would drop a
+    // genuine notification that Apple never resends. 503 (no ledger row, never poisoned, also past N); Apple retries.
+    throw new AppleNotificationScopeError("APPLE_NOTIFICATION_FROM_FUTURE", true);
   }
   if (maxAgeHours !== undefined && nowMs - signedDateMs > maxAgeHours * 3_600_000) {
     throw new AppleNotificationScopeError("APPLE_NOTIFICATION_STALE");

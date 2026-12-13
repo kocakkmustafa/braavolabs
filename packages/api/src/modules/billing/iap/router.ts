@@ -1341,6 +1341,9 @@ function reportAppleScopeRefusal(error: AppleNotificationScopeError, mode: "reli
   const fields = { provider: "apple", code: error.code, mode, event: "iap.apple.scope_refused" };
   if (error.code === "APPLE_BUNDLE_MISMATCH") {
     logger.error(fields, "Apple notification refused: bundle id does not match APPLE_BUNDLE_ID");
+  } else if (error.code === "APPLE_APP_ID_MISMATCH" || error.code === "APPLE_APP_ID_MISSING") {
+    // a wrong APPLE_APP_APPLE_ID swallows every genuine Production notification: as loud as a bundle mismatch
+    logger.error(fields, "Apple notification refused: app id does not match APPLE_APP_APPLE_ID");
   } else {
     logger.warn(fields, "Apple notification refused");
   }
@@ -1375,7 +1378,8 @@ function appleSourceIpAllows(req: Request, res: Response, mode: "reliable" | "le
   } catch {
     // log only
   }
-  countAppleNotifyRejection("source_ip_outside_range");
+  // log mode does not reject the request, so it is not counted under the "rejected" reason
+  countAppleNotifyRejection(ipMode === "enforce" ? "source_ip_outside_range" : "source_ip_logged");
   if (ipMode === "enforce") {
     res.status(403).json({ ok: false, reason: "source-not-allowed" });
     return false;

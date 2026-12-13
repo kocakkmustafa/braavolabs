@@ -87,7 +87,7 @@ describe("signedDate freshness (BRA-303)", () => {
     setup(NOW.getTime() + 5 * 60_000);
     await expect(parse()).resolves.toBeDefined();
     setup(NOW.getTime() + 5 * 60_000 + 1);
-    expect(await refusal()).toMatchObject({ code: "APPLE_NOTIFICATION_FROM_FUTURE", retryable: false });
+    expect(await refusal()).toMatchObject({ code: "APPLE_NOTIFICATION_FROM_FUTURE", retryable: true });
   });
 
   it("no signedDate: today's behaviour (accepted, dated now)", async () => {
