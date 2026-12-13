@@ -407,7 +407,7 @@ describe("PENDING süpürücü — ölü PENDING koşu yeniden kuyruğa alınır
     try {
       initPendingSweeper();
       initPendingSweeper(); // ikinci çağrı ikinci zamanlayıcı kurmaz
-      expect(vi.getTimerCount()).toBe(1);
+      expect(vi.getTimerCount()).toBe(2); // PENDING sweeper + orphan sweeper (YENI-49), one timer each
       stopPendingSweeper();
       expect(vi.getTimerCount()).toBe(0);
     } finally {

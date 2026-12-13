@@ -221,7 +221,7 @@ describe("flag ON — dual write keeps state and status in agreement", () => {
     const r = await transitionRun(client, "run_1", "RESUMING", on);
     expect(r).toEqual({ ok: true, noop: false, from: "NEEDS_APPROVAL", to: "RESUMING" });
     expect(log.selects).toEqual([{ status: true, state: true }]);
-    expect(log.datas[0]).toEqual({ status: "RUNNING", state: "RESUMING" });
+    expect(log.datas[0]).toEqual({ ownerWorkerId: null, status: "RUNNING", state: "RESUMING" });
     expect(row.status).toBe("RUNNING");
     expect(row.state).toBe("RESUMING");
   });
@@ -371,5 +371,40 @@ describe("legacyUnchecked (02c-2 operator-route parity while the flag is OFF)", 
     expect(r).toMatchObject({ ok: false, reason: "illegal_transition" });
     expect(row.status).toBe("COMPLETED");
     expect(log.datas).toHaveLength(0);
+  });
+});
+
+describe("YENI-49 owner clearing on a move into RUNNING", () => {
+  it("PAUSED / WAITING_APPROVAL / FAILED -> RUNNING (flag off): owner_worker_id = NULL in the same write", async () => {
+    for (const from of ["PAUSED", "WAITING_APPROVAL", "FAILED"] as const) {
+      const { client, log } = fakeClient(mk(from));
+      const r = await transitionRun(client, "run_1", "RUNNING", { ...off, legacyUnchecked: true });
+      expect(r.ok, from).toBe(true);
+      expect(log.datas[0], from).toMatchObject({ ownerWorkerId: null, status: "RUNNING" });
+    }
+  });
+
+  it("-> RESUMING (flag on) from a waiting run clears the owner too", async () => {
+    const { client, log } = fakeClient(mk("WAITING_APPROVAL"));
+    await transitionRun(client, "run_1", "RESUMING", on);
+    expect(log.datas[0]).toMatchObject({ ownerWorkerId: null });
+  });
+
+  it("a run already RUNNING keeps its owner (the live worker's claim is not wiped)", async () => {
+    const { client, log } = fakeClient(mk("RUNNING", "RUNNING"));
+    await transitionRun(client, "run_1", "RUNNING", on).catch(() => undefined);
+    for (const d of log.datas) expect(d).not.toHaveProperty("ownerWorkerId");
+  });
+
+  it("moves to other states (FAILED, CANCELLED) never name the owner column", async () => {
+    const { client, log } = fakeClient(mk("RUNNING", "RUNNING"));
+    await transitionRun(client, "run_1", "CANCELLED", on);
+    expect(log.datas[0]).not.toHaveProperty("ownerWorkerId");
+  });
+
+  it("extra.ownerWorkerId wins over the clearing (the runner's own PENDING->RUNNING write sets itself)", async () => {
+    const { client, log } = fakeClient(mk("PENDING"));
+    await transitionRun(client, "run_1", "RUNNING", { ...off, legacyUnchecked: true, extra: { ownerWorkerId: "w1" } });
+    expect(log.datas[0]).toMatchObject({ ownerWorkerId: "w1" });
   });
 });

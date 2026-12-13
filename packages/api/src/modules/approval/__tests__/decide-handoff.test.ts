@@ -151,7 +151,7 @@ describe("approval decide — HANDOFF branch (B4b/B4d)", () => {
     // comes first, and only then the (single, flag off) RUNNING write.
     expect(claimHandoffMock).toHaveBeenCalledWith(expect.objectContaining({ handoffId: "hl-1", provider: "OPENAI", model: "gpt-4o" }));
     expect(txRun).toHaveBeenCalledTimes(1);
-    expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "RUNNING" } }));
+    expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { ownerWorkerId: null, status: "RUNNING" } }));
     expect(claimHandoffMock.mock.invocationCallOrder[0]).toBeLessThan(txRun.mock.invocationCallOrder[0]);
     expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
     expect(res.body).toMatchObject({ success: true, decision: "APPROVED" });
@@ -167,7 +167,7 @@ describe("approval decide — HANDOFF branch (B4b/B4d)", () => {
     expect(enqueueRunMock).not.toHaveBeenCalled();
     // Run driven to FAILED (never RUNNING).
     expect(runUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "FAILED", completedAt: expect.any(Date) } }));
-    expect(runUpdate).not.toHaveBeenCalledWith(expect.objectContaining({ data: { status: "RUNNING" } }));
+    expect(runUpdate).not.toHaveBeenCalledWith(expect.objectContaining({ data: { ownerWorkerId: null, status: "RUNNING" } }));
     // claimError noted on the approval.
     const noteCall = approvalUpdate.mock.calls.find((c: any) => c[0]?.data?.metadata?.claimError);
     expect(noteCall).toBeTruthy();
@@ -199,7 +199,7 @@ describe("approval decide — HANDOFF branch (B4b/B4d)", () => {
 
     expect(nextErr).toBeUndefined();
     // Generic branch flips run to RUNNING INSIDE the tx.
-    expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "RUNNING" } }));
+    expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { ownerWorkerId: null, status: "RUNNING" } }));
     expect(claimHandoffMock).not.toHaveBeenCalled();
     expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
   });

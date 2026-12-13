@@ -196,7 +196,9 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
     const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id) }));
-    res.json({ ...run, steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
+    // YENI-49: the worker id is internal bookkeeping (host + pid); the response keeps its shipped shape.
+    const { ownerWorkerId: _internalOwner, ...publicRun } = run;
+    res.json({ ...publicRun, steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }
 });
 

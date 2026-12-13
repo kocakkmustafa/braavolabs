@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => ({
+  own: { claim: true, lost: false, finished: 0 },
   processor: null as null | ((job: unknown) => Promise<void>),
   row: {} as Record<string, any>,
   /** Simulates a concurrent write landing between the runner's read and its write. */
@@ -15,6 +16,16 @@ const h = vi.hoisted(() => ({
   activity: [] as any[],
   executeStep: vi.fn(),
   checkGovernance: vi.fn(),
+}));
+
+vi.mock("../../run/run-ownership", () => ({
+  // YENI-49: ownership is its own unit (run-ownership.test.ts); here the runner sees a controllable claim / lost flag.
+  RunOwnership: class {
+    ownerId = "w-test";
+    get lost() { return h.own.lost; }
+    async claim() { return h.own.claim; }
+    async finish() { h.own.finished++; }
+  },
 }));
 
 vi.mock("../../../lib/queue", () => ({
@@ -116,6 +127,7 @@ const namesState = () =>
   h.updateManyCalls.some((c) => "state" in c.data || "state" in c.where || "retryCount" in c.where || "retryCount" in c.data);
 
 beforeEach(() => {
+  Object.assign(h.own, { claim: true, lost: false, finished: 0 });
   h.events.length = 0;
   h.activity.length = 0;
   h.updateManyCalls.length = 0;
@@ -163,6 +175,47 @@ describe("graph runner — flag OFF (legacy behaviour)", () => {
     await run({ attemptsMade: 1 });
     expect(h.row.retryCount).toBe(0);
     expect(namesState()).toBe(false);
+  });
+});
+
+describe("YENI-49 run ownership in the runner", () => {
+  it("owned by a live worker (claim refused): exits with no write, no step, no event; the job still gives up its (empty) claim", async () => {
+    setRow({ status: "RUNNING" });
+    h.own.claim = false;
+    await run();
+    expect(h.updateManyCalls).toHaveLength(0);
+    expect(h.executeStep).not.toHaveBeenCalled();
+    expect(h.events).toEqual([]);
+    expect(h.activity).toEqual([]);
+    expect(h.row.status).toBe("RUNNING");
+    expect(h.own.finished).toBe(1);
+  });
+
+  it("the PENDING->RUNNING write carries the worker id in the same update", async () => {
+    setRow({ status: "PENDING" });
+    await run();
+    expect(h.updateManyCalls[0].data.ownerWorkerId).toBe("w-test");
+  });
+
+  it("ownership lost during the last step: the run is NOT finalized and no completion side effects happen", async () => {
+    setRow({ status: "RUNNING" });
+    h.executeStep.mockImplementation(async () => {
+      h.own.lost = true;
+      return okStep;
+    });
+    await run();
+    expect(h.row.status).toBe("RUNNING");
+    expect(h.events).not.toContain("RUN_COMPLETED");
+    expect(h.activity).not.toContain("run.completed");
+  });
+
+  it("every exit (completed, failed step, error) gives the ownership up", async () => {
+    setRow({ status: "PENDING" });
+    await run();
+    h.executeStep.mockRejectedValue(new Error("boom"));
+    setRow({ status: "RUNNING" });
+    await run().catch(() => undefined);
+    expect(h.own.finished).toBe(2);
   });
 });
 

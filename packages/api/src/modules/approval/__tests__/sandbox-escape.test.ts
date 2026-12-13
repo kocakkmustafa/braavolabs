@@ -243,7 +243,7 @@ describe("SANDBOX_ESCAPE decide", () => {
     const { res, nextErr } = await call(decide, { params: { id: "ap-1" }, body: { decision: "APPROVED" } });
     expect(nextErr).toBeUndefined();
     expect(res.body).toMatchObject({ success: true, decision: "APPROVED" });
-    expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "RUNNING" } }));
+    expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { ownerWorkerId: null, status: "RUNNING" } }));
     expect(steeringCreate).not.toHaveBeenCalled();
     expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
   });

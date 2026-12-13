@@ -391,7 +391,7 @@ describe("POST /runs/:id/resume", () => {
     expect(nextErr).toBeUndefined();
     expect(res.body).toEqual({ success: true, status: "RUNNING" });
     expect(store.writes).toHaveLength(1);
-    expect(store.writes[0].data).toEqual({ status: "RUNNING" });
+    expect(store.writes[0].data).toEqual({ ownerWorkerId: null, status: "RUNNING" });
     expect(wroteState()).toBe(false);
     expect(enqueueRunMock).toHaveBeenCalledTimes(1);
     expect(activityLogCreate).toHaveBeenCalledTimes(1);
@@ -543,7 +543,7 @@ describe("POST /runs/:id/continue", () => {
     expect(nextErr).toBeUndefined();
     expect(res.body).toMatchObject({ success: true, handoffId: "hl-1", status: "RUNNING", toProvider: "OPENAI" });
     expect(store.writes).toHaveLength(1);
-    expect(store.writes[0].data).toEqual({ status: "RUNNING" });
+    expect(store.writes[0].data).toEqual({ ownerWorkerId: null, status: "RUNNING" });
     expect(wroteState()).toBe(false);
     expect(enqueueRunMock).toHaveBeenCalledTimes(1);
   });

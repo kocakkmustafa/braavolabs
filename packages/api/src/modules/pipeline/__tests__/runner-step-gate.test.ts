@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => ({
+  own: { claim: true, lost: false, finished: 0 },
   processor: null as null | ((job: unknown) => Promise<void>),
   row: {} as Record<string, any>,
   /** Simulates a concurrent write landing between the runner's read and its write. */
@@ -17,6 +18,16 @@ const h = vi.hoisted(() => ({
   executeStep: vi.fn(),
   checkGovernance: vi.fn(),
   steps: [] as any[],
+}));
+
+vi.mock("../../run/run-ownership", () => ({
+  // YENI-49: ownership is its own unit (run-ownership.test.ts); here the runner sees a controllable claim / lost flag.
+  RunOwnership: class {
+    ownerId = "w-test";
+    get lost() { return h.own.lost; }
+    async claim() { return h.own.claim; }
+    async finish() { h.own.finished++; }
+  },
 }));
 
 vi.mock("../../../lib/queue", () => ({

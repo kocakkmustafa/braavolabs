@@ -85,7 +85,11 @@ const RUN_SCALAR_KEYS = [
   "evidenceRef", "retryCount", "heartbeatAt", "jobBudget",
   // BRA-P1-06-N2 (additive, nullable): owner + insan onaylı teslim
   "ownerUserId", "deliveryApprovedById", "deliveryApprovedAt",
+  // YENI-49 (additive, nullable): worker ownership. A model column, but NOT part of the response (stripped, internal).
+  "ownerWorkerId",
 ].sort();
+const INTERNAL_KEYS = ["ownerWorkerId"];
+const RESPONSE_SCALAR_KEYS = RUN_SCALAR_KEYS.filter((k) => !INTERNAL_KEYS.includes(k));
 const RELATION_KEYS = ["approvals", "pipeline", "steps"];
 
 /** Prisma Company scalars: the nested `pipeline.company` shape. */
@@ -116,7 +120,7 @@ describe("GET /runs/:id — response-key contract", () => {
     runFindUnique.mockResolvedValue(fullRow());
     const { res, nextErr } = await invoke({});
     expect(nextErr).toBeUndefined();
-    expect(Object.keys(res.body).sort()).toEqual([...RUN_SCALAR_KEYS, ...RELATION_KEYS].sort());
+    expect(Object.keys(res.body).sort()).toEqual([...RESPONSE_SCALAR_KEYS, ...RELATION_KEYS].sort());
   });
 
   it("queries with the fixed include shape and no select (no receipts/handoffs/steeringMessages relation)", async () => {

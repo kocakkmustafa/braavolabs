@@ -1,0 +1,253 @@
+/**
+ * YENI-49 / BRA-211b: run ownership (worker id + heartbeat on the run row).
+ *
+ * No DB: a one-row fake interprets the three raw UPDATEs (claim / beat / release) with the same predicate the SQL states,
+ * on the (fake) clock. It proves the decision branches and the timer logic; the SQL itself and its atomicity under two
+ * concurrent claimers are proven against real Postgres in `__tests__/db/run-ownership.db.test.ts`.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const db = vi.hoisted(() => ({
+  row: { id: "r1", status: "RUNNING", owner: null as string | null, beat: null as number | null },
+  writes: [] as string[],
+  failBeat: false,
+}));
+
+vi.mock("../../../lib/db", () => ({
+  tenantTx: async (fn: (tx: unknown) => unknown) =>
+    fn({
+      $executeRaw: async (s: TemplateStringsArray, ...v: unknown[]) => {
+        const text = s.join("?");
+        const r = db.row;
+        const live = r.status === "PENDING" || r.status === "RUNNING";
+        if (text.includes("SET owner_worker_id = ?, heartbeat_at")) {
+          const [owner, runId, , owner2, staleMs] = v as [string, string, string, string, number];
+          const stale = r.beat === null || r.beat < Date.now() - staleMs;
+          if (runId !== r.id || !live || !(r.owner === null || r.owner === owner2 || stale)) return 0;
+          r.owner = owner;
+          r.beat = Date.now();
+          db.writes.push("claim");
+          return 1;
+        }
+        if (text.includes("SET heartbeat_at = now()")) {
+          if (db.failBeat) throw new Error("db down");
+          const [runId, owner] = v as [string, string];
+          if (runId !== r.id || r.owner !== owner || !live) return 0;
+          r.beat = Date.now();
+          db.writes.push("beat");
+          return 1;
+        }
+        if (text.includes("SET owner_worker_id = NULL")) {
+          const [runId, owner] = v as [string, string];
+          if (runId !== r.id || r.owner !== owner) return 0;
+          r.owner = null;
+          db.writes.push("release");
+          return 1;
+        }
+        throw new Error(`unexpected SQL: ${text}`);
+      },
+    }),
+}));
+vi.mock("../../../lib/tenant-context", () => ({ runWithTenant: (_t: string, fn: () => unknown) => fn() }));
+vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("../job-bucket-query", () => ({ jobStaleAfterMs: () => 900_000 }));
+
+import {
+  RunOwnership,
+  beatRunOwnership,
+  claimRunOwnership,
+  newOwnerId,
+  ownerBeatIntervalMs,
+  ownerStaleMs,
+  releaseRunOwnership,
+} from "../run-ownership";
+
+const STALE = 60_000;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  db.row = { id: "r1", status: "RUNNING", owner: null, beat: null };
+  db.writes.length = 0;
+  db.failBeat = false;
+});
+afterEach(() => {
+  vi.useRealTimers();
+  delete process.env.RUN_OWNER_STALE_MS;
+});
+
+describe("claimRunOwnership (one atomic CAS)", () => {
+  it("unowned RUNNING run: claimed", async () => {
+    expect(await claimRunOwnership("r1", "t1", "A", STALE)).toBe(true);
+    expect(db.row.owner).toBe("A");
+  });
+
+  it("owner = me: re-claim lands (idempotent)", async () => {
+    db.row.owner = "A";
+    db.row.beat = Date.now();
+    expect(await claimRunOwnership("r1", "t1", "A", STALE)).toBe(true);
+  });
+
+  it("another owner with a FRESH heartbeat: refused, nothing written", async () => {
+    db.row.owner = "B";
+    db.row.beat = Date.now() - STALE + 1_000;
+    expect(await claimRunOwnership("r1", "t1", "A", STALE)).toBe(false);
+    expect(db.row.owner).toBe("B");
+    expect(db.writes).toEqual([]);
+  });
+
+  it("another owner with a STALE heartbeat: taken over", async () => {
+    db.row.owner = "B";
+    db.row.beat = Date.now() - STALE - 1;
+    expect(await claimRunOwnership("r1", "t1", "A", STALE)).toBe(true);
+    expect(db.row.owner).toBe("A");
+  });
+
+  it("another owner and NO heartbeat at all: taken over", async () => {
+    db.row.owner = "B";
+    db.row.beat = null;
+    expect(await claimRunOwnership("r1", "t1", "A", STALE)).toBe(true);
+  });
+
+  it("run not PENDING/RUNNING (paused, cancelled, completed): refused, nothing written", async () => {
+    for (const status of ["PAUSED", "CANCELLED", "COMPLETED", "FAILED", "WAITING_APPROVAL"]) {
+      db.row.status = status;
+      expect(await claimRunOwnership("r1", "t1", "A", STALE), status).toBe(false);
+    }
+    expect(db.writes).toEqual([]);
+  });
+
+  it("two claimers at once on a free run: exactly one wins", async () => {
+    const [a, b] = await Promise.all([claimRunOwnership("r1", "t1", "A", STALE), claimRunOwnership("r1", "t1", "B", STALE)]);
+    expect([a, b].filter(Boolean)).toHaveLength(1);
+  });
+});
+
+describe("threshold and ids", () => {
+  it("threshold: RUN_OWNER_STALE_MS, else the inbox's single source", () => {
+    expect(ownerStaleMs()).toBe(900_000);
+    process.env.RUN_OWNER_STALE_MS = "120000";
+    expect(ownerStaleMs()).toBe(120_000);
+    process.env.RUN_OWNER_STALE_MS = "garbage";
+    expect(ownerStaleMs()).toBe(900_000);
+  });
+
+  it("beat interval is a tenth of the threshold, never below 1 s", () => {
+    expect(ownerBeatIntervalMs(600_000)).toBe(60_000);
+    expect(ownerBeatIntervalMs(5_000)).toBe(1_000);
+  });
+
+  it("owner ids are unique per call and carry no path or spaces", () => {
+    const ids = new Set(Array.from({ length: 50 }, () => newOwnerId()));
+    expect(ids.size).toBe(50);
+    for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9-]+$/);
+  });
+});
+
+describe("RunOwnership: periodic heartbeat", () => {
+  it("beats every threshold/10 while the run is held (independent of any flag)", async () => {
+    const own = new RunOwnership("A");
+    expect(await own.claim("r1", "t1", STALE)).toBe(true);
+    await vi.advanceTimersByTimeAsync(STALE); // 10 ticks of 6 s
+    expect(db.writes.filter((w) => w === "beat")).toHaveLength(10);
+    await own.finish();
+  });
+
+  it("one long step (3x the threshold, no step writes) is NOT stale: a second claimer is refused throughout", async () => {
+    const own = new RunOwnership("A");
+    await own.claim("r1", "t1", STALE);
+    for (let i = 0; i < 3 * 10; i++) {
+      await vi.advanceTimersByTimeAsync(ownerBeatIntervalMs(STALE));
+      expect(await claimRunOwnership("r1", "t1", "B", STALE), `tick ${i}`).toBe(false);
+    }
+    expect(own.lost).toBe(false);
+    expect(db.row.owner).toBe("A");
+    await own.finish();
+  });
+
+  it("a dead worker (heartbeat stops) is takeover-able only after the threshold", async () => {
+    db.row.owner = "DEAD";
+    db.row.beat = Date.now();
+    await vi.advanceTimersByTimeAsync(STALE - 1_000);
+    expect(await claimRunOwnership("r1", "t1", "B", STALE)).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await claimRunOwnership("r1", "t1", "B", STALE)).toBe(true);
+  });
+
+  it("ownership taken over by someone else: the next tick sets lost and stops beating", async () => {
+    const own = new RunOwnership("A");
+    await own.claim("r1", "t1", STALE);
+    db.row.owner = "B"; // takeover
+    await vi.advanceTimersByTimeAsync(ownerBeatIntervalMs(STALE));
+    expect(own.lost).toBe(true);
+    const beatsAfterLoss = db.writes.filter((w) => w === "beat").length;
+    await vi.advanceTimersByTimeAsync(STALE);
+    expect(db.writes.filter((w) => w === "beat")).toHaveLength(beatsAfterLoss);
+    expect(db.row.owner).toBe("B");
+  });
+
+  it("run left PENDING/RUNNING (cancelled): the beat finds the ownership gone (lost)", async () => {
+    const own = new RunOwnership("A");
+    await own.claim("r1", "t1", STALE);
+    db.row.status = "CANCELLED";
+    await own.beat();
+    expect(own.lost).toBe(true);
+  });
+
+  it("a transient database error is not a lost ownership; the next tick retries", async () => {
+    const own = new RunOwnership("A");
+    await own.claim("r1", "t1", STALE);
+    db.failBeat = true;
+    await own.beat();
+    expect(own.lost).toBe(false);
+    db.failBeat = false;
+    await own.beat();
+    expect(own.lost).toBe(false);
+    expect(db.writes).toContain("beat");
+    await own.finish();
+  });
+
+  it("a refused claim starts no timer and writes nothing", async () => {
+    db.row.owner = "B";
+    db.row.beat = Date.now();
+    const own = new RunOwnership("A");
+    expect(await own.claim("r1", "t1", STALE)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(STALE);
+    expect(db.writes).toEqual([]);
+  });
+});
+
+describe("release", () => {
+  it("finish: stops the timer and clears the owner (owner = NULL where owner = me)", async () => {
+    const own = new RunOwnership("A");
+    await own.claim("r1", "t1", STALE);
+    await own.finish();
+    expect(db.row.owner).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("finish after a takeover does NOT clear the new owner", async () => {
+    const own = new RunOwnership("A");
+    await own.claim("r1", "t1", STALE);
+    db.row.owner = "B";
+    await own.finish();
+    expect(db.row.owner).toBe("B");
+  });
+
+  it("finish without a claim, and a second finish: no write, no throw", async () => {
+    const own = new RunOwnership("A");
+    await own.finish();
+    await own.claim("r1", "t1", STALE);
+    await own.finish();
+    await own.finish();
+    expect(db.writes.filter((w) => w === "release")).toHaveLength(1);
+  });
+
+  it("direct helpers: beat / release by a non-owner affect nothing", async () => {
+    db.row.owner = "B";
+    expect(await beatRunOwnership("r1", "t1", "A")).toBe(false);
+    expect(await releaseRunOwnership("r1", "t1", "A")).toBe(false);
+    expect(db.row.owner).toBe("B");
+  });
+});
