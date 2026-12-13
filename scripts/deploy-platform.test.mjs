@@ -2167,6 +2167,22 @@ const migrationCases = [
   ["timeout with trailing quote text", "SET LOCAL lock_timeout = '5s' || 'x';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
   ["reset timeout", "SET LOCAL lock_timeout = '5s';\nRESET lock_timeout;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
   ["timeout with concurrent index", "SET LOCAL lock_timeout = '5s';\nCREATE INDEX CONCURRENTLY IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id);", 68],
+  // Comment stripping must follow SQL lexing: comment markers inside literals are not
+  // comments, and a line comment hides a later block opener. Anything the gate cannot
+  // lex with certainty (dollar quotes, quoted identifiers, backslashes, nested or stray
+  // comment markers, risky characters inside a literal) is refused.
+  ["string default", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'it''s ok';", 0],
+  ["comment after statement with quote", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x'; -- it's fine /* really */", 0],
+  ["drop hidden by dashes in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT '--'; DROP TABLE users; --'\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
+  ["drop hidden by block markers in literals", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT '/*'; DROP TABLE users; ALTER TABLE subscription ADD COLUMN b TEXT DEFAULT '*/';", 68],
+  ["drop hidden by block opener inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER -- /*\n;DROP TABLE users;\n-- */\n;", 68],
+  ["drop hidden by dashes in a dollar quote", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT $q$--$q$; DROP TABLE users;", 68],
+  ["drop hidden by dashes in a quoted identifier", "CREATE TABLE IF NOT EXISTS extra (a TEXT, \"b--\" TEXT); DROP TABLE users; CREATE TABLE IF NOT EXISTS extra2 (\"c\" TEXT);", 68],
+  ["nested block comment", "/* outer /* inner */ DROP TABLE users; */\nALTER TABLE subscription ADD COLUMN a INTEGER;", 68],
+  ["stray block close", "ALTER TABLE subscription ADD COLUMN a INTEGER; */", 68],
+  ["semicolon in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a;b';", 68],
+  ["backslash in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT E'\\\\'';", 68],
+  ["unterminated literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x;", 68],
 ];
 for (const [name, sql, status] of migrationCases) test(`migration policy ${name}`, () => withHarness((h) => {
   const result = runRemote(h, { MIGRATION_SQL: sql });

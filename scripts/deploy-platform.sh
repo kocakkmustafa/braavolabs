@@ -875,19 +875,39 @@ migration_is_eligible() {
     case "$relative" in packages/db/prisma/migrations/*/migration.sql) ;; *) return 1 ;; esac
     file="$staged/$relative"
     test -f "$file" && test ! -L "$file" || return 1
-    normalized="$(awk '
-      BEGIN { inblock=0 }
+    # Strip comments the way SQL lexes them, left to right: a -- comment ends the line (a /*
+    # after it is comment text), comment markers inside a '...' literal are literal text.
+    # Fail closed (exit 42) on whatever cannot be lexed with certainty here: dollar quotes,
+    # quoted identifiers, backslashes, nested or stray block markers, and ; -- /* */ inside
+    # a literal (those would change how statements are split below).
+    normalized="$(awk -v q="'" '
+      BEGIN { block=0; lit=0; bad=0 }
       {
-        line=$0
-        while (1) {
-          if (inblock) {
-            if (match(line,/\*\//)) { line=substr(line,RSTART+RLENGTH); inblock=0 } else { line=""; break }
-          } else if (match(line,/\/\*/)) {
-            before=substr(line,1,RSTART-1); line=substr(line,RSTART+RLENGTH); inblock=1; printf "%s ",before
-          } else { sub(/--.*/,"",line); print line; break }
+        line=$0; out=""; n=length(line); i=1
+        while (i <= n) {
+          c=substr(line,i,1); d=substr(line,i,2)
+          if (block) {
+            if (d == "/*") { bad=1; exit }
+            if (d == "*/") { block=0; out=out " "; i+=2; continue }
+            i++; continue
+          }
+          if (lit) {
+            if (c == q) {
+              if (substr(line,i+1,1) == q) { out=out q q; i+=2; continue }
+              lit=0; out=out c; i++; continue
+            }
+            if (c == ";" || c == "\\" || d == "--" || d == "/*" || d == "*/") { bad=1; exit }
+            out=out c; i++; continue
+          }
+          if (d == "--") break
+          if (d == "/*") { block=1; out=out " "; i+=2; continue }
+          if (d == "*/" || c == "\"" || c == "$" || c == "\\") { bad=1; exit }
+          if (c == q) lit=1
+          out=out c; i++
         }
+        print out
       }
-      END { if (inblock) exit 42 }
+      END { if (bad || block || lit) exit 42 }
     ' "$file")" || return 1
     leading=1 timed=0
     while IFS= read -r statement; do
