@@ -1,3 +1,10 @@
+/** Log-safe correlation value: first 12 hex chars of an unsalted SHA-256.
+ * Lets log lines for one tenant be matched without writing the raw id;
+ * not a secret-grade mask (an id from a known set can be re-hashed). */
+function idDigest(id: string): string {
+  return createHash("sha256").update(id).digest("hex").slice(0, 12);
+}
+
 /**
  * BR-P0-003 — persistence layer over entitlement-reducer.ts. This is the
  * module every Stripe/Apple/Google write site should call INSTEAD of
@@ -24,6 +31,7 @@
  *     (tenant.plan) is recomputed from the same history either way.
  */
 
+import { createHash } from "node:crypto";
 import type { Plan, Prisma } from "@prisma/client";
 import { normalizePlanForEntitlement } from "@ai-company-os/core";
 import { prisma, tenantTx } from "../../lib/db";
@@ -101,7 +109,7 @@ export async function appendEntitlementEvent(
     const isDuplicate = err instanceof Error && /P2002|Unique constraint/.test(err.message);
     if (isDuplicate) {
       logger.info(
-        { tenantId: input.tenantId, source: input.source, sourceEventId: input.sourceEventId },
+        { tenantDigest: idDigest(input.tenantId), source: input.source, sourceEventId: input.sourceEventId },
         "Entitlement event duplicate — already recorded, skipping append (still reprojecting)",
       );
       return false;
