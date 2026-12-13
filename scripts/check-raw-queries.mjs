@@ -33,7 +33,8 @@
 //   destructuring in function parameters or nested patterns, and wrappers that hide the call behind
 //   another name. A type literal `{ $queryRaw: X }` followed by `=` reads as destructuring.
 // - The regex-versus-division heuristic is not a parser; an unusual construct (for example a regex
-//   after `)`) can be misread.
+//   after `)`) can be misread. `)`, `]`, `++` and `--` are treated as ending an operand (division
+//   follows); a single `+` or `-` still allows a regex (`a + /re"/.test(s)`).
 // - A property access in a type position (`typeof x.$queryRaw` in a type) counts as a use.
 // - Only packages/*/src is scanned; apps, scripts and package test directories are not.
 // - Counts are per file and kind; swapping one call for another of the same kind in a file is allowed.
@@ -183,7 +184,8 @@ export function maskSource(src) {
         sig = c;
         word = /[\w$]/.test(src[i - 2] ?? "") ? word + c : c;
       } else if (!/\s/.test(c)) {
-        sig = c;
+        // `x++ / 2`, `x-- / 2`: a doubled sign ends an operand, so a following `/` is division.
+        sig = (c === "+" || c === "-") && src[i - 2] === c ? '"' : c;
         word = "";
       }
     }

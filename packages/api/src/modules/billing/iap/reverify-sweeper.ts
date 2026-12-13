@@ -433,6 +433,8 @@ async function reverifyOne(
   }
 
   return runWithTenant(row.tenantId, async (): Promise<Outcome> => {
+    // The value we read; a null is compared as `equals: null` (Prisma's null filter form).
+    const readVerifiedAt = (row.lastVerifiedAt ?? { equals: null }) as Date;
     // Fresh tenant-scoped read: if /verify (or anything else) moved the row since it was listed, leave it.
     const fresh = await prisma.mobileSubscription.findFirst({
       where: { id: row.id, tenantId: row.tenantId },
@@ -442,14 +444,15 @@ async function reverifyOne(
       !fresh ||
       fresh.status !== row.status ||
       fresh.expiresAt.getTime() !== row.expiresAt.getTime() ||
-      fresh.autoRenew !== row.autoRenew
+      fresh.autoRenew !== row.autoRenew ||
+      (fresh.lastVerifiedAt?.getTime() ?? null) !== (row.lastVerifiedAt?.getTime() ?? null)
     ) {
       return "changed";
     }
 
     if (decision.action === "noop") {
       await prisma.mobileSubscription.updateMany({
-        where: { id: row.id, tenantId: row.tenantId },
+        where: { id: row.id, tenantId: row.tenantId, lastVerifiedAt: readVerifiedAt },
         data: { lastVerifiedAt: new Date() },
       });
       return "unchanged";
@@ -466,7 +469,8 @@ async function reverifyOne(
     if (appended === "fresher") return "changed";
     const mirrored = await prisma.mobileSubscription.updateMany({
       // autoRenew too (R5): a flip between our fresh read and this write must not be overwritten
-      where: { id: row.id, tenantId: row.tenantId, status: row.status, expiresAt: row.expiresAt, autoRenew: row.autoRenew },
+      // lastVerifiedAt too (BRA-297b): a /verify write that left status, end and autoRenew as they were still moves it
+      where: { id: row.id, tenantId: row.tenantId, status: row.status, expiresAt: row.expiresAt, autoRenew: row.autoRenew, lastVerifiedAt: readVerifiedAt },
       data: {
         // `latestReceipt` is deliberately NOT written: the sweeper never touches it (Orchestration md.36)
         status: verified.status,

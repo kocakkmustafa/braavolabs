@@ -176,6 +176,14 @@ test("text inside a regex literal is ignored and division is not a regex", () =>
   assert.deepEqual(scanSource("const r = (a + b) / 2; p.$executeRaw`x`; // 1 / 2"), { executeRaw: 1 });
 });
 
+test("division after ++ and -- is not a regex start; unary plus before a regex still is", () => {
+  assert.deepEqual(scanSource("const r = x++ / 2; await p.$queryRaw`a`; const t = y / 3;"), { queryRaw: 1 });
+  assert.deepEqual(scanSource("const r = x-- / 2; await p.$queryRaw`a`; const t = y / 3;"), { queryRaw: 1 });
+  assert.deepEqual(scanSource('a = b + /re"/.test(s); p.$queryRaw`a`;'), { queryRaw: 1 });
+  assert.deepEqual(scanSource("const r = (x) / 2; p.$queryRaw`a`; const t = y / 3;"), { queryRaw: 1 });
+  assert.deepEqual(scanSource("const r = a[0] / 2; p.$queryRaw`a`; const t = y / 3;"), { queryRaw: 1 });
+});
+
 test("test files and non-package paths are not scanned", () => {
   const body = "p.$queryRaw`a`;\n";
   const r = checkRawQueries(
