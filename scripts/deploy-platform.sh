@@ -214,8 +214,11 @@ resolve_worker_mode() {
     *) return 1 ;;
   esac
   drain="$(env_file_value RUN_WORKER_DRAIN_TIMEOUT_MS)"
+  # Fail closed: the worker reads this with Number(), so "4.5e4" means 45000 there; anything that is not
+  # plain digits stops the release instead of skipping the stop-grace check.
   case "$drain" in
-    ''|*[!0-9]*) ;;
+    '') ;;
+    *[!0-9]*) return 1 ;;
     *) test "$drain" -le "$WORKER_MAX_DRAIN_MS" || return 1 ;;
   esac
 }
@@ -805,7 +808,10 @@ delta_discovery_matches_manifest() {
 }
 
 migration_is_eligible() {
-  local staged="$1" delta_manifest="$2" relative file normalized statement upper
+  local staged="$1" delta_manifest="$2" relative file normalized statement upper leading timed
+  local timeout_set="^SET[[:space:]]+LOCAL[[:space:]]+(LOCK_TIMEOUT|STATEMENT_TIMEOUT)([[:space:]]*=[[:space:]]*|[[:space:]]+TO[[:space:]]+)'[1-9][0-9]*(MS|S|MIN)'\$"
+  # Postgres units are case-sensitive: the original text must carry the lower-case unit.
+  local timeout_unit="'[1-9][0-9]*(ms|s|min)'\$"
   test -f "$delta_manifest" || return 1
   if reviewed_subscription_plan_bundle "$staged" "$delta_manifest"; then
     return 0
@@ -883,10 +889,23 @@ migration_is_eligible() {
       }
       END { if (inblock) exit 42 }
     ' "$file")" || return 1
+    leading=1 timed=0
     while IFS= read -r statement; do
       statement="$(printf '%s' "$statement" | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ //;s/ $//')"
       test -z "$statement" && continue
       upper="$(printf '%s' "$statement" | tr '[:lower:]' '[:upper:]')"
+      # Only before any other statement of the file: a transaction-local, bounded lock/statement
+      # timeout (the CI migration-safety gate requires both). SET LOCAL ends with the file's
+      # implicit transaction, so it never reaches a later migration. Anywhere else it is refused.
+      if test "$leading" = 1 && [[ "$upper" =~ $timeout_set ]] && [[ "$statement" =~ $timeout_unit ]]; then
+        timed=1
+        continue
+      fi
+      leading=0
+      # CREATE INDEX CONCURRENTLY cannot run inside the transaction a SET LOCAL file implies.
+      if test "$timed" = 1 && [[ "$upper" =~ ^CREATE[[:space:]]+INDEX[[:space:]]+CONCURRENTLY ]]; then
+        return 1
+      fi
       if [[ "$upper" =~ ^CREATE[[:space:]]+TABLE[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
         :
       elif [[ "$upper" =~ ^ALTER[[:space:]]+TABLE[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ADD[[:space:]]+COLUMN[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+.+$ ]]; then
