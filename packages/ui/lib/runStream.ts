@@ -20,13 +20,17 @@ export interface StreamRunHandlers {
  */
 export function streamRun(token: string, runId: string, handlers: StreamRunHandlers): () => void {
   const controller = new AbortController();
+  const cookieMode = process.env.NEXT_PUBLIC_AUTH_COOKIE_MODE === "true";
   let lastEventId = "";
 
   (async () => {
     try {
       const res = await fetch(`${API_BASE}/runs/${runId}/stream`, {
+        // Cookie mode: the httpOnly cookie authenticates the stream; no bearer
+        // (there is no JS-held JWT). Flag OFF: unchanged Bearer header.
+        ...(cookieMode ? { credentials: "include" as const } : {}),
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...(cookieMode ? {} : { Authorization: `Bearer ${token}` }),
           Accept: "text/event-stream",
           ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
         },
