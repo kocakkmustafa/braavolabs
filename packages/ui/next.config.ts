@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 import path from "path";
 import createNextIntlPlugin from "next-intl/plugin";
 import { withSentryConfig } from "@sentry/nextjs";
+import { sentryConnectSources } from "./lib/sentry-csp";
 
 // next-intl runs in "without i18n routing" mode — config lives in
 // ./i18n/request.ts and is wrapped around the export below.
@@ -63,7 +64,7 @@ const nextConfig: NextConfig = {
               "style-src 'self' 'unsafe-inline'",
               "font-src 'self'",
               "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
-              `connect-src 'self' ${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:*"} https://cloudflareinsights.com https://plausible.io`,
+              `connect-src 'self' ${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:*"} https://cloudflareinsights.com https://plausible.io${sentryConnectSources(process.env.NEXT_PUBLIC_SENTRY_DSN).map((origin) => ` ${origin}`).join("")}`,
               "frame-ancestors 'none'",
               "base-uri 'self'",
               "form-action 'self'",

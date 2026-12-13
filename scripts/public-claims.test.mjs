@@ -676,7 +676,8 @@ test("edge proxy configs isolate cookies, CSP, and CORS", () => {
   for (const [name, source] of [["Caddyfile", caddy], ["braavolabs.conf", nginx], ["api", read("packages/api/src/index.ts")]]) {
     assert.doesNotMatch(source, /fonts\.(?:googleapis|gstatic)\.com/, `${name} still allows Google Fonts`);
   }
-  for (const [name, source, count] of [["Caddyfile", caddy, 1], ["braavolabs.conf", nginx, 2]]) {
+  // Only the static-asset responses keep a proxy-set policy (see the HTML CSP test below).
+  for (const [name, source, count] of [["Caddyfile", caddy, 1], ["braavolabs.conf", nginx, 1]]) {
     const publicPolicies = source.match(/connect-src 'self' https:\/\/api\.braavolabs\.com https:\/\/cloudflareinsights\.com https:\/\/plausible\.io[;"]/g) ?? [];
     assert.equal(publicPolicies.length, count, `${name} public connect-src`);
   }
@@ -694,6 +695,40 @@ test("edge proxy configs isolate cookies, CSP, and CORS", () => {
   const middleware = read("packages/ui/middleware.ts");
   assert.match(middleware, /process\.env\.NODE_ENV\s*===\s*["']development["']/);
   assert.match(middleware, /unsafe-eval/);
+});
+
+test("edge proxies let the app CSP through on HTML and only pin static assets", () => {
+  const nginx = read("ENV/nginx/braavolabs.conf");
+  const caddy = read("ENV/nginx/Caddyfile");
+
+  // nginx: outside the static-asset locations no CSP is added or hidden, so the
+  // Next.js middleware policy (Sentry origin included) reaches the browser.
+  const staticBlocks = [...nginx.matchAll(/location \/_next\/static\/ \{([\s\S]*?)^\s{4}\}/gm)];
+  assert.equal(staticBlocks.length, 2);
+  let nginxRest = nginx;
+  for (const [block] of staticBlocks) nginxRest = nginxRest.replace(block, "");
+  assert.doesNotMatch(nginxRest, /Content-Security-Policy/, "nginx HTML responses must not add or hide a CSP");
+  for (const [index, [, body]] of staticBlocks.entries()) {
+    assert.match(body, /proxy_hide_header Content-Security-Policy;/, `static block ${index + 1} must drop the upstream CSP so the strict proxy policy is the only one`);
+    assert.match(body, /add_header Content-Security-Policy "[^"]+" always;/, `static block ${index + 1} keeps its strict CSP`);
+  }
+  // The first static block is the public www site: a child proxy_hide_header
+  // replaces the server-level set, so the cookie and CORS hides must repeat.
+  assert.match(staticBlocks[0][1], /proxy_hide_header Set-Cookie;/, "public static assets must not forward upstream cookies");
+  assert.match(staticBlocks[0][1], /proxy_hide_header Access-Control-Allow-Origin;/, "public static assets must not forward a CORS grant");
+
+  // Caddy: same shape, static handles carry the only proxy CSP.
+  const caddyStatic = [...caddy.matchAll(/handle @nextStatic \{[\s\S]*?\n    \}/g)];
+  assert.equal(caddyStatic.length, 2);
+  let caddyRest = caddy;
+  for (const [block] of caddyStatic) caddyRest = caddyRest.replace(block, "");
+  assert.doesNotMatch(caddyRest, /Content-Security-Policy/, "Caddy HTML responses must not set a CSP");
+  for (const [block] of caddyStatic) {
+    assert.match(block, /header Content-Security-Policy "[^"]+"/);
+    assert.match(block, /header_down -Content-Security-Policy/, "Caddy static handles must drop the upstream CSP");
+  }
+  assert.match(caddyStatic[0][0], /header_down -Set-Cookie/, "public static assets must not forward upstream cookies");
+  assert.match(caddyStatic[0][0], /header_down -Access-Control-Allow-Origin/, "public static assets must not forward a CORS grant");
 });
 
 test("production API receives the explicit APP CORS default and the tested policy", () => {
