@@ -224,6 +224,22 @@ m.bounded_digest=mutate`);
   assert.equal(proof.rejected,true);assert.equal(proof.published,false);
 }));
 
+test("every artifact action use in CI, deploy and security workflows is the exact pinned release", () => {
+  const expected = {
+    "upload-artifact": /^[0-9a-f]{40} # v7\.0\.2$/,
+    "download-artifact": /^[0-9a-f]{40} # v8\.0\.2$/,
+  };
+  const seen = { "upload-artifact": 0, "download-artifact": 0 };
+  for (const name of ["ci", "deploy", "security"]) {
+    const workflow = readFileSync(join(ROOT, `.github/workflows/${name}.yml`), "utf8");
+    for (const m of workflow.matchAll(/uses: actions\/(upload-artifact|download-artifact)@(\S+(?: # \S+)?)/g)) {
+      seen[m[1]] += 1;
+      assert.match(m[2], expected[m[1]], `${name}.yml ${m[1]}`);
+    }
+  }
+  assert.ok(seen["upload-artifact"] >= 4 && seen["download-artifact"] >= 1);
+});
+
 // build-push-action has an implicit artifact upload outside upload-artifact.
 test("workflows disable optional unbounded Docker record uploads while retaining required proofs", () => {
   for (const name of ["ci", "deploy"]) {
