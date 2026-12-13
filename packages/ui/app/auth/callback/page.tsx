@@ -7,6 +7,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../../lib/store";
 import { api } from "../../../lib/api";
+import { isMfaChallenge, type SessionBundle } from "../../../lib/mfa";
+import MfaChallenge from "../../../components/auth/MfaChallenge";
 
 const FORGE_MSGS = [
   "Verifying with provider…",
@@ -119,6 +121,7 @@ function CallbackInner() {
   const exchangePromise = useRef<ReturnType<typeof api.exchangeOAuthCode> | null>(null);
   const setAuth = useAppStore((s) => s.setAuth);
   const [msgIndex, setMsgIndex] = useState(0);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
 
   // cycle status messages while the exchange is in-flight
   useEffect(() => {
@@ -146,6 +149,8 @@ function CallbackInner() {
           exchangePromise.current ??= api.exchangeOAuthCode(exchangeCode);
           const bundle = await exchangePromise.current;
           if (cancelled || !isAuthSessionCurrent(initialSession)) return;
+          // The provider proved the identity, but this account has a second factor: ask for it before any session exists.
+          if (isMfaChallenge(bundle)) { setMfaToken(bundle.mfaToken); return; }
           setAuth(bundle.token, bundle.tenant.id, bundle.refreshToken);
         } else if (legacyToken) {
           const payload = JSON.parse(atob(legacyToken.split(".")[1]));
@@ -166,6 +171,21 @@ function CallbackInner() {
     run();
     return () => { cancelled = true; };
   }, [callbackParams, initialSession, setAuth, router]);
+
+  function finishMfa(res: SessionBundle) {
+    setAuth(res.token, res.tenant.id, res.refreshToken);
+    router.replace("/dashboard");
+  }
+
+  if (mfaToken) {
+    return (
+      <main className="mesh-bg min-h-screen flex items-center justify-center px-5">
+        <div className="bv-glass bv-rise" style={{ width: "100%", maxWidth: 420, padding: "clamp(20px, 3vw, 36px)" }}>
+          <MfaChallenge mfaToken={mfaToken} onVerified={finishMfa} onRestart={() => router.replace("/login")} />
+        </div>
+      </main>
+    );
+  }
 
   void t; // t is available for future i18n expansion; FORGE_MSGS used directly per mock style
   return <ForgeLoader msg={FORGE_MSGS[msgIndex]} />;
