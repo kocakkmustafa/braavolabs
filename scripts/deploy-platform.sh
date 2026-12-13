@@ -812,6 +812,10 @@ migration_is_eligible() {
   local timeout_set="^SET[[:space:]]+LOCAL[[:space:]]+(LOCK_TIMEOUT|STATEMENT_TIMEOUT)([[:space:]]*=[[:space:]]*|[[:space:]]+TO[[:space:]]+)'[1-9][0-9]*(MS|S|MIN)'\$"
   # Postgres units are case-sensitive: the original text must carry the lower-case unit.
   local timeout_unit="'[1-9][0-9]*(ms|s|min)'\$"
+  # Words that would bring a query, row data or another table into an expand statement.
+  local query_word="(^|[^A-Z0-9_])(AS|SELECT|WITH|EXECUTE|RETURNING|INSERT|MERGE|VALUES|INHERITS|PARTITION)([^A-Z0-9_]|\$)"
+  local default_word="(^|[^A-Z0-9_])DEFAULT([^A-Z0-9_]|\$)"
+  local default_value="('([^']|'')*'(::[A-Z_][A-Z0-9_]*)?|-?[0-9]+(\\.[0-9]+)?|TRUE|FALSE|NULL|CURRENT_TIMESTAMP|CURRENT_DATE)"
   test -f "$delta_manifest" || return 1
   if reviewed_subscription_plan_bundle "$staged" "$delta_manifest"; then
     return 0
@@ -875,6 +879,8 @@ migration_is_eligible() {
     case "$relative" in packages/db/prisma/migrations/*/migration.sql) ;; *) return 1 ;; esac
     file="$staged/$relative"
     test -f "$file" && test ! -L "$file" || return 1
+    # A NUL byte ends a line early in some awk builds: refuse it.
+    tr -d '\000' < "$file" | cmp -s - "$file" || return 1
     # Strip comments the way SQL lexes them, left to right: a -- comment ends the line and
     # comment markers inside a '...' literal are literal text. Fail closed (exit 42) on
     # whatever cannot be lexed with certainty here: dollar quotes, quoted identifiers,
@@ -933,14 +939,21 @@ migration_is_eligible() {
         return 1
       fi
       if [[ "$upper" =~ ^CREATE[[:space:]]+TABLE[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
-        :
+        # A query or another table cannot ride along (CREATE TABLE ... AS (WITH ... DELETE ...)).
+        [[ "$upper" =~ $query_word ]] && return 1
       elif [[ "$upper" =~ ^ALTER[[:space:]]+TABLE[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ADD[[:space:]]+COLUMN[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+.+$ ]]; then
         # One action only: a comma could chain another action (", DROP COLUMN ...").
         case "$upper" in *,*) return 1 ;; esac
+        [[ "$upper" =~ $query_word ]] && return 1
         printf '%s' "$upper" | grep -Eiq \
           '(^|[[:space:]])(NOT[[:space:]]+NULL|REFERENCES|PRIMARY[[:space:]]+KEY|UNIQUE|CHECK)([[:space:]]|$)' && return 1
+        # A default runs for every existing row: only one plain constant, as the last clause.
+        if [[ "$upper" =~ $default_word ]]; then
+          [[ "$upper" =~ ^(.*)[[:space:]]DEFAULT[[:space:]]+$default_value$ ]] || return 1
+          [[ "${BASH_REMATCH[1]}" =~ $default_word ]] && return 1
+        fi
       elif [[ "$upper" =~ ^CREATE[[:space:]]+INDEX([[:space:]]+CONCURRENTLY)?[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ON[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
-        :
+        [[ "$upper" =~ $query_word ]] && return 1
       else
         return 1
       fi
