@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getReleaseInfo, readPackageVersion, resolveReleaseCommit } from "../release-info";
+import { getReleaseInfo, readPackageVersion, resolveReleaseCommit, resolveSentryRelease } from "../release-info";
 
 const SHA = "ca36025e1f2d3c4b5a69788796a5b4c3d2e1f0a9";
 
@@ -36,6 +36,21 @@ describe("release-info", () => {
     vi.stubEnv("RELEASE_COMMIT", "nope");
     expect(getReleaseInfo().commit).toBe("unknown");
     expect(typeof getReleaseInfo().version).toBe("string");
+  });
+
+  it("resolveSentryRelease uses the baked commit when SENTRY_RELEASE is unset or empty", () => {
+    expect(resolveSentryRelease({ RELEASE_COMMIT: SHA })).toBe(SHA);
+    expect(resolveSentryRelease({ SENTRY_RELEASE: "", RELEASE_COMMIT: SHA })).toBe(SHA);
+    expect(resolveSentryRelease({ SENTRY_RELEASE: "  ", RELEASE_COMMIT: SHA })).toBe(SHA);
+  });
+
+  it("resolveSentryRelease prefers an explicit SENTRY_RELEASE", () => {
+    expect(resolveSentryRelease({ SENTRY_RELEASE: "custom-1", RELEASE_COMMIT: SHA })).toBe("custom-1");
+  });
+
+  it("resolveSentryRelease falls back to the package version, then 0.0.0, without a valid commit", () => {
+    expect(resolveSentryRelease({ RELEASE_COMMIT: "unknown", npm_package_version: "2.0.1" })).toBe("2.0.1");
+    expect(resolveSentryRelease({ RELEASE_COMMIT: "not-a-sha" })).toBe("0.0.0");
   });
 
   it("readPackageVersion falls back to unknown on missing/invalid manifests", () => {

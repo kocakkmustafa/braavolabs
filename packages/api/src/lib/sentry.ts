@@ -15,6 +15,7 @@ import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ZodError } from "zod";
 import { AppError } from "../middleware/error";
 import { safeExceptionValue } from "./error-log";
+import { resolveSentryRelease } from "./release-info";
 
 let initialized = false;
 let unreadablePayloadCount = 0;
@@ -391,7 +392,7 @@ export function initSentry(): void {
   Sentry.init({
     dsn,
     environment: process.env.NODE_ENV ?? "development",
-    release: process.env.SENTRY_RELEASE ?? process.env.npm_package_version ?? "0.0.0",
+    release: resolveSentryRelease(),
     // Sample 100% of errors. Sample traces sparingly (5%) — they're cheap
     // per event but add up under load. Credential-bearing IAP POST routes are
     // never traced because sampling happens before the final scrub hooks.

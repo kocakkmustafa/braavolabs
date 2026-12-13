@@ -9,7 +9,9 @@ import { isStepApprovalGateEnabled } from "../pipeline/step-approval";
 // BRA-OPS-02: salt-okur yönetici ucu. Sunucu tarafı bayrakların açık/kapalı
 // durumunu döner. Rollout bilgisi sızmasın diye herkese açık /health'e KONMAZ;
 // yalnız kimliği doğrulanmış platform yöneticisi (MARKETPLACE_ADMIN_EMAILS,
-// bench/marketplace ile aynı kalıp) görür. Yönetici listesi boşsa kimse
+// bench/marketplace ile aynı kalıp) görür. İstisna: doğru x-health-probe-key
+// başlığı (HEALTH_PROBE_KEY) ile /health ve /ready aynı bayrakları yalnız
+// on/off olarak ayrıca döner (lib/health.ts). Yönetici listesi boşsa kimse
 // yönetici sayılmaz (fail-closed). NEXT_PUBLIC_UX_* bayrakları UI derlemesine
 // gömülüdür, API göremez; bu uç onları raporlamaz.
 
