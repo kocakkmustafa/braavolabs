@@ -22,9 +22,23 @@ const LOCAL_CHAR = /[A-Za-z0-9._%+-]/;
 const DOMAIN_RE = /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/y;
 const MAX_DOMAIN_CHARS = 254;
 const MAX_SCAN_CHARS = 64 * 1024;
-// An address fragment ending exactly at the scan cap: local part, "@", dotless domain start.
-const PARTIAL_TAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]*$/;
-const MAX_PARTIAL_WINDOW = 512;
+const DOMAIN_CHAR = /[A-Za-z0-9.-]/;
+
+/**
+ * Start index of an address fragment that ends exactly at the end of `head`
+ * (local part, "@", domain start with or without dots), or -1. Linear: one
+ * forward-bounded look for the "@", then one backward run over the local part.
+ */
+function partialAddressStart(head: string): number {
+  let at = head.length;
+  const floor = Math.max(0, head.length - MAX_DOMAIN_CHARS - 1);
+  while (at > floor && DOMAIN_CHAR.test(head[at - 1])) at--;
+  if (at <= floor || head[at - 1] !== "@") return -1;
+  const atIdx = at - 1;
+  let start = atIdx;
+  while (start > 0 && LOCAL_CHAR.test(head[start - 1])) start--;
+  return start < atIdx ? start : -1;
+}
 const TRUNCATED = "…[truncated]";
 
 /**
@@ -41,8 +55,8 @@ export function maskEmails(value: string): string {
     // The cut can land inside an address whose domain has no dot yet ("user@exam"),
     // which the scan below would leave in the clear: mask such a fragment as one address.
     const head = value.slice(0, MAX_SCAN_CHARS);
-    const frag = PARTIAL_TAIL_RE.exec(head.slice(-MAX_PARTIAL_WINDOW));
-    if (frag) return maskEmails(head.slice(0, head.length - frag[0].length)) + MASK + TRUNCATED;
+    const fragStart = partialAddressStart(head);
+    if (fragStart >= 0) return maskEmails(head.slice(0, fragStart)) + MASK + TRUNCATED;
     return maskEmails(head) + TRUNCATED;
   }
   if (!value.includes("@")) return value;
