@@ -388,6 +388,7 @@ const APPLE_VERIFY_EVENT_PREFIX = "verify:";
  * the stream's latest event is not that identity (or a re-entry of it), bind
  * the new write to the latest event so it lands as a real new event. Repeat
  * verification of the same state keeps the same identity (no double write).
+ * A latest event that is not older than this read wins; nothing is written.
  */
 async function appendAppleVerifyEvent(input: AppendEntitlementEventInput): Promise<void> {
   await tenantTx(async (tx) => {
@@ -398,7 +399,6 @@ async function appendAppleVerifyEvent(input: AppendEntitlementEventInput): Promi
       select: { id: true, sourceTimestamp: true, sourceEventId: true },
     });
     let sourceEventId = input.sourceEventId;
-    let sourceTimestamp = input.sourceTimestamp;
     const latestIsThisState = latest !== null && latest !== undefined
       && (latest.sourceEventId === input.sourceEventId
         || latest.sourceEventId.startsWith(`${input.sourceEventId}:after:`));
@@ -411,12 +411,22 @@ async function appendAppleVerifyEvent(input: AppendEntitlementEventInput): Promi
         throw new Error("Apple entitlement event identity crossed streams");
       }
       if (existing) {
+        // Same guard as the re-verify sweeper: an event not older than our
+        // read (input.sourceTimestamp is taken right after the store read) is
+        // fresher than this answer. Never stack a stale answer on top of it
+        // (e.g. a newer refund/revoke notification); nothing is written.
+        if (latest.sourceTimestamp.getTime() >= input.sourceTimestamp.getTime()) {
+          logger.warn(
+            { tenantDigest: idDigest(input.tenantId), source: input.source },
+            "Apple /verify answer is older than the latest ledger event — not written",
+          );
+          return;
+        }
         sourceEventId = `${input.sourceEventId}:after:${latest.id}`;
-        sourceTimestamp = new Date(Math.max(input.sourceTimestamp.getTime(), latest.sourceTimestamp.getTime() + 1));
       }
     }
     await tx.entitlementEvent.createMany({
-      data: [{ ...input, sourceEventId, sourceTimestamp }],
+      data: [{ ...input, sourceEventId }],
       skipDuplicates: true,
     });
   });

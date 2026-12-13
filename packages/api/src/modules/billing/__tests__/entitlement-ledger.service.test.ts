@@ -592,6 +592,33 @@ describe("recordEntitlementEvent", () => {
       expect(events[3]!.autoRenew).toBe(false);
     });
 
+    it("writes with skipDuplicates so a concurrent identical write cannot double-insert", async () => {
+      fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      await verifyOnce(true, "2026-03-03T00:00:00Z");
+      expect(mockCreateMany).toHaveBeenCalledTimes(3);
+      for (const call of mockCreateMany.mock.calls) expect(call[0].skipDuplicates).toBe(true);
+    });
+
+    it("a latest event not older than the read (stale /verify vs newer revoke) is never stacked on: nothing written", async () => {
+      const events = fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      // A newer refund notification lands while a stale read of the first state is still in flight.
+      events.push(row({
+        id: "notify-refund", source: "apple", streamId: events[0]!.streamId, sourceEventId: "notification-uuid-1",
+        type: "refund", planTier: null, expiresAt: null, autoRenew: false,
+        sourceTimestamp: new Date("2026-03-05T00:00:00Z"),
+      }));
+      await verifyOnce(true, "2026-03-04T00:00:00Z"); // older than the refund
+      expect(events).toHaveLength(3);
+      await verifyOnce(true, "2026-03-05T00:00:00Z"); // equal timestamp counts as not older
+      expect(events).toHaveLength(3);
+      const projection = await getEntitlementProjection(TENANT);
+      expect(projection.effectiveTier).toBeNull();
+    });
+
     it("off -> on -> off ends with the current state autoRenew=false", async () => {
       const events = fakeLedger();
       await verifyOnce(false, "2026-03-01T00:00:00Z");
