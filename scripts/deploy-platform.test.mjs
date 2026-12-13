@@ -2125,7 +2125,7 @@ for (const [name, sql, status] of migrationCases) test(`migration policy ${name}
 }));
 
 test("migration policy admits the real BRA-118 user_mfa migration (hand-written in the gate's accepted shape)", () => withHarness((h) => {
-  const sql = readFileSync(join(ROOT, "packages/db/prisma/migrations/20261202010000_user_mfa/migration.sql"), "utf8");
+  const sql = readFileSync(join(ROOT, "packages/db/prisma/migrations/20261213010000_user_mfa/migration.sql"), "utf8");
   const result = runRemote(h, { MIGRATION_SQL: sql });
   assert.equal(result.status, 0, result.stderr);
 }));
