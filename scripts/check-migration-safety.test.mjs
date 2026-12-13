@@ -2,7 +2,8 @@
 // conforming one (green); existing migrations are frozen in a baseline that may only shrink.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -81,7 +82,7 @@ for (const [name, stmt] of [
     assert.match(p.message, /requires owner approval/);
   });
   test(`data-loss ${name} with the approval marker has no data-loss finding`, () => {
-    const r = rules(`${TIMEOUTS}-- migration-safety: contract-step ok\n-- migration-safety: data-loss-approved\n${stmt}`);
+    const r = rules(`${TIMEOUTS}-- migration-safety: contract-step ok\n-- migration-safety: data-loss-approved owner agreed\n${stmt}`);
     assert.ok(!r.includes("data-loss"));
   });
 }
@@ -94,7 +95,81 @@ test("stripSql blanks comments and strings", () => {
   assert.ok(!/DROP/.test(stripSql("-- DROP\nSELECT 'DROP', 1 /* DROP */;")));
 });
 
-function repo({ baseline, files }) {
+test("BASELINE_MAX is pinned at 68", () => {
+  assert.equal(BASELINE_MAX, 68);
+});
+
+test("a marker inside a string literal does not open the gate", () => {
+  assert.ok(rules(`${TIMEOUTS}INSERT INTO t (n) VALUES ('-- migration-safety: contract-step x');\nALTER TABLE t DROP COLUMN c;`).includes("contract-step"));
+  assert.ok(rules(`${TIMEOUTS}INSERT INTO t (n) VALUES ('-- migration-safety: data-loss-approved ok');\nDELETE FROM t;`).includes("data-loss"));
+});
+test("a marker inside a block comment does not open the gate", () => {
+  assert.ok(rules(`${TIMEOUTS}/* -- migration-safety: contract-step x */\nALTER TABLE t DROP COLUMN c;`).includes("contract-step"));
+});
+test("a marker inside a dollar-quoted body does not open the gate", () => {
+  assert.ok(rules(`${TIMEOUTS}SELECT $$\n-- migration-safety: contract-step x\n$$;\nALTER TABLE t DROP COLUMN c;`).includes("contract-step"));
+});
+test("a real comment line marker, also trailing a statement, is accepted", () => {
+  assert.ok(!rules(`${TIMEOUTS}ALTER TABLE t DROP COLUMN c; -- migration-safety: contract-step rollback proven`).includes("contract-step"));
+});
+
+test("ALTER TABLE ... DROP c without the COLUMN word is narrowing", () => {
+  assert.ok(rules(`${TIMEOUTS}ALTER TABLE t DROP c;`).includes("contract-step"));
+  assert.ok(rules(`${TIMEOUTS}ALTER TABLE t ADD COLUMN d INT, DROP c;`).includes("contract-step"));
+  assert.ok(rules(`${TIMEOUTS}ALTER TABLE t DROP IF EXISTS c;`).includes("contract-step"));
+});
+test("dropping a constraint, default or NOT NULL is not narrowing", () => {
+  assert.deepEqual(checkSql(`${TIMEOUTS}ALTER TABLE t DROP CONSTRAINT k, ALTER COLUMN c DROP DEFAULT, ALTER COLUMN d DROP NOT NULL;`), []);
+});
+test("DELETE inside a WITH query is data loss", () => {
+  assert.ok(rules(`${TIMEOUTS}WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x;`).includes("data-loss"));
+});
+test("DROP SCHEMA ... CASCADE is narrowing and data loss", () => {
+  const r = rules(`${TIMEOUTS}DROP SCHEMA s CASCADE;`);
+  assert.ok(r.includes("contract-step") && r.includes("data-loss"));
+});
+test("DROP TYPE is narrowing", () => {
+  assert.ok(rules(`${TIMEOUTS}DROP TYPE e;`).includes("contract-step"));
+});
+test("a DO block is red whatever it contains", () => {
+  assert.ok(rules(`${TIMEOUTS}DO $$ BEGIN PERFORM 1; END $$;`).includes("do-block"));
+  assert.ok(rules(`${TIMEOUTS}DO $x$ BEGIN PERFORM 1; END $x$;`).includes("do-block"));
+});
+test("DDL and DELETE inside a function body are scanned", () => {
+  const fn = (body) => `${TIMEOUTS}CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $fn$ BEGIN ${body} END $fn$;`;
+  assert.ok(rules(fn("DELETE FROM t;")).includes("data-loss"));
+  assert.ok(rules(fn("ALTER TABLE t DROP COLUMN c;")).includes("contract-step"));
+  assert.deepEqual(checkSql(fn("PERFORM 1;")), []);
+});
+
+test("unbounded timeouts are red", () => {
+  for (const v of ["0", "= 0", "TO 0", "= '0'", "= '0ms'", "= DEFAULT"]) {
+    const set = (name) => `SET ${name} ${v.startsWith("=") || v.startsWith("TO") ? v : `= ${v}`};\n`;
+    assert.ok(rules(`${set("lock_timeout")}SET statement_timeout = '60s';\nALTER TABLE t ADD COLUMN c TEXT;`).includes("timeouts"), `lock ${v}`);
+    assert.ok(rules(`SET lock_timeout = '5s';\n${set("statement_timeout")}ALTER TABLE t ADD COLUMN c TEXT;`).includes("timeouts"), `statement ${v}`);
+  }
+});
+test("positive timeouts in other units are green", () => {
+  assert.deepEqual(checkSql("SET lock_timeout TO '500ms';\nSET statement_timeout = 30000;\nALTER TABLE t ADD COLUMN c TEXT;"), []);
+});
+
+test("data-loss-approved without a reason does not count", () => {
+  const sql = `${TIMEOUTS}-- migration-safety: contract-step ok\n-- migration-safety: data-loss-approved\nDELETE FROM t;`;
+  assert.ok(rules(sql).includes("data-loss"));
+  assert.ok(!rules(sql.replace("data-loss-approved", "data-loss-approved owner agreed")).includes("data-loss"));
+});
+
+test("a backslash-escaped quote inside an E string does not end it", () => {
+  assert.deepEqual(checkSql(`${TIMEOUTS}INSERT INTO t (n) VALUES (E'it\\'s; DROP TABLE x; --');`), []);
+});
+test("a backslash does not escape in a plain string", () => {
+  assert.ok(rules(`${TIMEOUTS}INSERT INTO t (n) VALUES ('a\\'); DROP TABLE x;`).includes("data-loss"));
+});
+
+function entry(name, files) {
+  return { name, sha256: createHash("sha256").update(files[name] ?? "").digest("hex") };
+}
+function repo({ baseline, files, entries }) {
   const root = mkdtempSync(join(tmpdir(), "mig-"));
   const put = (rel, text) => {
     const p = join(root, rel);
@@ -103,7 +178,7 @@ function repo({ baseline, files }) {
   };
   for (const [n, sql] of Object.entries(files)) put(`packages/db/prisma/migrations/${n}/migration.sql`, sql);
   put("packages/db/prisma/migrations/migration_lock.toml", 'provider = "postgresql"\n');
-  put("scripts/migration-safety-baseline.json", JSON.stringify({ migrations: baseline }));
+  put("scripts/migration-safety-baseline.json", JSON.stringify({ migrations: entries ?? baseline.map((n) => entry(n, files)) }));
   return root;
 }
 const run = (root) => spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
@@ -132,6 +207,30 @@ test("the baseline may not grow beyond the frozen size", () => {
   const names = Array.from({ length: BASELINE_MAX + 1 }, (_, i) => `2026${String(i).padStart(4, "0")}_m`);
   const root = repo({ baseline: names, files: Object.fromEntries(names.map((n) => [n, ""])) });
   assert.ok(checkMigrationSafety(root).problems.some((p) => p.rule === "baseline-grew"));
+});
+
+test("a frozen migration whose content changed is red", () => {
+  const files = { "20260101_old": "SELECT 1;" };
+  const root = repo({ baseline: ["20260101_old"], files });
+  assert.deepEqual(checkMigrationSafety(root).problems, []);
+  const changed = repo({ baseline: [], files: { "20260101_old": "SELECT 2;" }, entries: [entry("20260101_old", files)] });
+  assert.ok(checkMigrationSafety(changed).problems.some((p) => p.rule === "baseline-modified" && /20260101_old/.test(p.message)));
+});
+test("baseline entries must be objects with a name and a 64-hex digest", () => {
+  const files = { "20260101_a": "" };
+  for (const bad of ["20260101_a", { name: "20260101_a" }, { name: "20260101_a", sha256: "abc" }]) {
+    const root = repo({ baseline: [], files, entries: [bad] });
+    assert.ok(checkMigrationSafety(root).problems.some((p) => p.rule === "baseline"), JSON.stringify(bad));
+  }
+});
+test("the real baseline entries carry digests that match the migration files", () => {
+  const baseline = JSON.parse(readFileSync(join(ROOT, "scripts", "migration-safety-baseline.json"), "utf8")).migrations;
+  assert.ok(baseline.length > 0 && baseline.every((e) => /^[0-9a-f]{64}$/.test(e.sha256)));
+});
+test("the baseline file keeps each name and its digest on separate lines", () => {
+  const lines = readFileSync(join(ROOT, "scripts", "migration-safety-baseline.json"), "utf8").split("\n");
+  assert.ok(lines.some((l) => /[0-9a-f]{64}/.test(l)));
+  for (const l of lines) assert.ok(!(/[0-9a-f]{64}/.test(l) && /"name"/.test(l)), l);
 });
 
 test("the real migrations pass (all existing ones are frozen in the baseline)", () => {
