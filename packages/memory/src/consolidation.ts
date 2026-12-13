@@ -193,6 +193,11 @@ async function consolidateCompany(
       await runInTx((tx) => storeEmbedding(tenantId, item.id, embedding, tx));
       embeddingsGenerated++;
     } catch (err) {
+      if ((err as { code?: unknown }).code === "MEMORY_SEARCH_DISABLED") {
+        // No provider key: every remaining item would fail the same way. Skip, do not spam errors.
+        logger.warn({ companyId }, "Memory search disabled (no embedding key): embedding step skipped");
+        break;
+      }
       logger.error(
         { memoryId: item.id, error: (err as Error).message },
         "Failed to generate embedding during consolidation",
