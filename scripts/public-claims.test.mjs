@@ -712,6 +712,10 @@ test("edge proxies let the app CSP through on HTML and only pin static assets", 
     assert.match(body, /proxy_hide_header Content-Security-Policy;/, `static block ${index + 1} must drop the upstream CSP so the strict proxy policy is the only one`);
     assert.match(body, /add_header Content-Security-Policy "[^"]+" always;/, `static block ${index + 1} keeps its strict CSP`);
   }
+  // The first static block is the public www site: a child proxy_hide_header
+  // replaces the server-level set, so the cookie and CORS hides must repeat.
+  assert.match(staticBlocks[0][1], /proxy_hide_header Set-Cookie;/, "public static assets must not forward upstream cookies");
+  assert.match(staticBlocks[0][1], /proxy_hide_header Access-Control-Allow-Origin;/, "public static assets must not forward a CORS grant");
 
   // Caddy: same shape, static handles carry the only proxy CSP.
   const caddyStatic = [...caddy.matchAll(/handle @nextStatic \{[\s\S]*?\n    \}/g)];
@@ -719,7 +723,12 @@ test("edge proxies let the app CSP through on HTML and only pin static assets", 
   let caddyRest = caddy;
   for (const [block] of caddyStatic) caddyRest = caddyRest.replace(block, "");
   assert.doesNotMatch(caddyRest, /Content-Security-Policy/, "Caddy HTML responses must not set a CSP");
-  for (const [block] of caddyStatic) assert.match(block, /Content-Security-Policy "[^"]+"/);
+  for (const [block] of caddyStatic) {
+    assert.match(block, /header Content-Security-Policy "[^"]+"/);
+    assert.match(block, /header_down -Content-Security-Policy/, "Caddy static handles must drop the upstream CSP");
+  }
+  assert.match(caddyStatic[0][0], /header_down -Set-Cookie/, "public static assets must not forward upstream cookies");
+  assert.match(caddyStatic[0][0], /header_down -Access-Control-Allow-Origin/, "public static assets must not forward a CORS grant");
 });
 
 test("production API receives the explicit APP CORS default and the tested policy", () => {

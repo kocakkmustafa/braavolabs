@@ -30,6 +30,12 @@ describe("parseSentryIngestOrigin", () => {
     expect(parseSentryIngestOrigin("wss://key@sentry.example.com/1")).toBeNull();
     expect(parseSentryIngestOrigin("https://key@*.sentry.io/1")).toBeNull();
   });
+
+  it("rejects hosts that could break out of the CSP source list", () => {
+    expect(parseSentryIngestOrigin("https://key@h.io;sandbox/1")).toBeNull();
+    expect(parseSentryIngestOrigin("https://key@h.io,evil.example/1")).toBeNull();
+    expect(parseSentryIngestOrigin('https://key@h.io"x/1')).toBeNull();
+  });
 });
 
 describe("sentryConnectSources", () => {

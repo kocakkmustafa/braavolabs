@@ -22,7 +22,9 @@ export function parseSentryIngestOrigin(rawDsn: string | null | undefined): stri
     return null;
   }
 
-  if (dsn.protocol !== "https:" || !dsn.hostname || dsn.hostname.includes("*")) return null;
+  // A DNS hostname only: URL parsing accepts ";", "," and quotes in the host,
+  // which would let a malformed DSN inject extra CSP directives or policies.
+  if (dsn.protocol !== "https:" || !/^[a-z0-9.-]+$/i.test(dsn.hostname)) return null;
   return dsn.origin;
 }
 
