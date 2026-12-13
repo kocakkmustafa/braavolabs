@@ -106,9 +106,10 @@ const READABLE_COST = { gte: 0, lt: 100000 } as const;
  * this read is not restored, so the "finished by another worker" return must not add its amount a second time): the part of such a row that
  * the start counted. It is read BEFORE the sum, and rows only ever get raised, so a figure here is never above what the sum counted (a write
  * between the two reads makes the sum larger, never smaller: the safe side). A taken-over row is never COMPLETED at the start (a COMPLETED
- * row is terminal for a pass in flight; the status writes that reopen a completed row are the PENDING -> RUNNING claim (executor.ts) and
- * the single-step rerun (`run/router.ts`, the rerun route sets the row back to RUNNING), so a COMPLETED row can be reopened by a rerun; that
- * does not take anything out of a carried amount here because `counted` only ever lowers what a step adds by what the start counted).
+ * row is terminal for a pass in flight; the PENDING -> RUNNING claim (executor.ts) never touches a COMPLETED row. A COMPLETED row is
+ * reopened only through `run/router.ts`: the single-step rollback (COMPLETED -> ROLLED_BACK) followed by the rerun route, which accepts a
+ * FAILED or ROLLED_BACK row and sets it back to RUNNING; that does not take anything out of a carried amount here because `counted` only
+ * ever lowers what a step adds by what the start counted).
  * More than 500 such rows: PENDING / RUNNING rows are read first and are kept; only COMPLETED / unreadable rows (by id) are dropped and
  * are then not in `counted` (nothing is taken out: the over-counting side). The row reads and the sum come from ONE snapshot.
  *
