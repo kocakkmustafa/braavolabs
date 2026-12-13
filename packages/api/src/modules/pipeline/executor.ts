@@ -376,16 +376,13 @@ const LIVE_STEP_ROW_MS = 10 * 60_000;
 async function createStepRowOnce(data: Prisma.RunStepUncheckedCreateInput, tenantId: string, delivery: StepDelivery) {
   const row = await prisma.runStep.create({ data });
   const attempt = Number(String(delivery.workerId ?? "").split("#")[1] ?? 0);
-  // only a real delivery (the runner always stamps a workerId) takes part; a bare call keeps the old behaviour
-  if (!delivery.workerId || delivery.recoveryGeneration !== undefined || (Number.isFinite(attempt) && attempt > 0)) return row;
+  if (delivery.recoveryGeneration !== undefined || (Number.isFinite(attempt) && attempt > 0)) return row;
   try {
     const live = await prisma.runStep.findMany({
       where: {
         runId: data.runId,
         stepIndex: data.stepIndex,
         status: "RUNNING",
-        // a fresh row nobody has claimed or written to yet (a resume claim or a finished leg carries an output marker)
-        output: { equals: Prisma.DbNull },
         createdAt: { gt: new Date(Date.now() - LIVE_STEP_ROW_MS) },
         run: { pipeline: { company: { tenantId } } },
       },
