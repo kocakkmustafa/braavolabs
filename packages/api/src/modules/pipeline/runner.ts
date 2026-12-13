@@ -1,9 +1,10 @@
-import type { Job } from "bullmq";
+import { DelayedError, UnrecoverableError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
+import { acquireRunLease, noteLeaseRefused, LeaseLostError, type RunLease } from "./run-lease";
 import { runWithoutTenant } from "../../lib/tenant-context";
 import { env } from "../../config/env";
 import {
@@ -44,7 +45,13 @@ interface RunJobData {
   // in-flight jobs queued before this field was introduced — those
   // skip the assertion and rely on the existing per-row tenant scope.
   tenantId?: string;
+  /** BRA-211: how many times this job was handed back because another job held the run lease. */
+  leaseWaits?: number;
 }
+
+/** BRA-211: a job refused by the lease is re-delayed this long, at most MAX times (6 x 15 s covers the 60 s lease TTL). */
+const LEASE_WAIT_DELAY_MS = 15_000;
+const MAX_LEASE_WAITS = 6;
 
 /**
  * Hard wall-clock limit for a single pipeline run. Prevents a wedged Claude
@@ -73,15 +80,41 @@ const MAX_STEPS_PER_RUN = 50;
  * 5. Update run status throughout
  */
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
-async function processRunTracked(job: Job<RunJobData>): Promise<void> {
+async function processRunTracked(job: Job<RunJobData>, token?: string): Promise<void> {
   try {
-    await processRun(job);
+    // BRA-211: per-run lease. Redis unreachable => no lease => no execution (fail closed: a delayed run is better
+    // than a double execution; the shared ioredis client waits for the connection, a client that errors makes
+    // acquire throw and BullMQ retries). A job that does not get the lease is handed back delayed (below).
+    const lease = await acquireRunLease(job.data.runId);
+    if (!lease) {
+      noteLeaseRefused();
+      const waits = job.data.leaseWaits ?? 0;
+      logger.warn({ runId: job.data.runId, jobId: job.id, waits }, "Pipeline runner: run lease held by another job — not executing");
+      if (waits >= MAX_LEASE_WAITS) {
+        // Visible failure (the JOB fails; the run row is not touched): the holder is still working past the wait cap.
+        logger.error({ runId: job.data.runId, jobId: job.id }, "Pipeline runner: run lease still held after the wait cap — failing this job");
+        throw new UnrecoverableError(`run lease for ${job.data.runId} still held after ${MAX_LEASE_WAITS} waits`);
+      }
+      // Hand the job back, delayed, WITHOUT consuming an attempt: a crashed owner's redelivery that lands
+      // before the lease TTL lapses must not leave the run orphaned in RUNNING. When the holder finished,
+      // the woken job meets the terminal state and the state barrier refuses it. No token (not a Worker
+      // call) => plain throw so the queue's own attempts/backoff retry it.
+      if (!token) throw new Error("run lease held by another job");
+      await job.updateData({ ...job.data, leaseWaits: waits + 1 });
+      await job.moveToDelayed(Date.now() + LEASE_WAIT_DELAY_MS, token);
+      throw new DelayedError();
+    }
+    try {
+      await processRun(job, lease);
+    } finally {
+      await lease.release();
+    }
   } finally {
     forgetBeat(job.data.runId);
   }
 }
 
-async function processRun(job: Job<RunJobData>): Promise<void> {
+async function processRun(job: Job<RunJobData>, lease: RunLease): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
   const runStartTime = Date.now();
 
@@ -123,9 +156,8 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // (resume/approval/retry commit RUNNING BEFORE they enqueue; BullMQ redelivery) may execute.
   // A terminal or paused run (COMPLETED/FAILED/CANCELLED/PAUSED/WAITING_APPROVAL) with a stray
   // job must not be dragged back to RUNNING (flag off: `legacyUnchecked` would force it).
-  // NOT a mutual-exclusion lock: two jobs for the SAME PENDING run (or a duplicate for a RUNNING one,
-  // indistinguishable from a legit resume job) both pass. The primary guard against that is the
-  // sweeper's fixed jobId `run-<id>` (BullMQ dedupe) + live-job scan; a real lease would be needed.
+  // This is a state check, not a mutual-exclusion lock: mutual exclusion is the per-run lease held by the
+  // caller (`processRunTracked`, BRA-211). The sweeper's fixed jobId `run-<id>` (BullMQ dedupe) stays as well.
   if (run.status !== "PENDING" && run.status !== "RUNNING") {
     logger.warn({ runId, status: run.status, jobId: job.id }, "Pipeline runner: run is not PENDING/RUNNING — refusing to execute");
     return;
@@ -147,8 +179,10 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
   // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
   const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
+  // A wake-up from a lease wait raises attemptsStarted without being a crash: take those out.
+  const leaseWaits = job.data.leaseWaits ?? 0;
   const redelivered =
-    (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
+    (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) - leaseWaits > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
   if (redelivered) {
     const parsedBudget = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);
     const maxRetries = !parsedBudget.ok ? 0 : (parsedBudget.budget?.maxRetries ?? Number.MAX_SAFE_INTEGER);
@@ -220,6 +254,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       tenantId,
       pipeline: run.pipeline,
       input: run.input,
+      lease,
     });
     return;
   }
@@ -382,6 +417,13 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       return;
     }
 
+    // BRA-211: lease lost (another owner took over, or renewal failed for a full TTL). Stop at the step boundary
+    // and write NO state: the new owner drives the run, a write from here would be a double write.
+    if (lease.lost) {
+      logger.warn({ runId }, "Run lease lost — stopping at step boundary without writing state");
+      throw new LeaseLostError(runId);
+    }
+
     // Check if run was cancelled/paused externally
     const currentRun = await prisma.run.findUnique({
       where: { id: runId },
@@ -454,6 +496,12 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
             : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, stepDelivery);
         }),
       );
+
+      // BRA-211: lease lost while the group ran: no cost / meter / activity write, the job retries.
+      if (lease.lost) {
+        logger.warn({ runId, order: orderIndex }, "Run lease lost during the step group — discarding results without writes");
+        throw new LeaseLostError(runId);
+      }
 
       globalStepIndex += stepsAtOrder.length;
 
@@ -593,6 +641,11 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
         : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, stepDelivery);
+      // BRA-211: the lease may have been lost while the step ran: write nothing (cost, meter, activity) and let the job retry.
+      if (lease.lost) {
+        logger.warn({ runId, step: stepDef.name }, "Run lease lost during the step — discarding its result without writes");
+        throw new LeaseLostError(runId);
+      }
       globalStepIndex += 1;
 
       // BRA-227 PR-2b-2 O1 (sequential group): the step was completed by ANOTHER worker while this one waited for its park. That
@@ -665,6 +718,11 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
         },
       });
     }
+  }
+
+  if (lease.lost) {
+    logger.warn({ runId }, "Run lease lost — not finalizing the run");
+    throw new LeaseLostError(runId);
   }
 
   // BRA-155: the budget gate above runs BEFORE each order group, so the last group's spend was never

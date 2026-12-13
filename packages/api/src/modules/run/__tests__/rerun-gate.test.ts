@@ -9,6 +9,7 @@ import type { Router } from "express";
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const m = vi.hoisted(() => ({
+  acquire: vi.fn(), release: vi.fn(),
   stepFindUnique: vi.fn(), cancelHandoff: vi.fn(), stepUpdate: vi.fn(), handoffFindFirst: vi.fn(), activityCreate: vi.fn(), executeStep: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
@@ -22,6 +23,8 @@ vi.mock("../../../lib/db", () => ({
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_q: unknown, _s: unknown, next: () => void) => next() }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
+// BRA-211: the run lease (covered in pipeline/runner-lease.test.ts); here it is a controllable stub.
+vi.mock("../../pipeline/run-lease", () => ({ acquireRunLease: (...a: unknown[]) => m.acquire(...a) }));
 vi.mock("../../pipeline/executor", () => ({ executeStep: (...a: unknown[]) => m.executeStep(...a) }));
 vi.mock("../../../services/ai-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../services/ai-client")>();
@@ -66,6 +69,8 @@ beforeEach(() => {
   m.stepUpdate.mockResolvedValue({});
   m.activityCreate.mockResolvedValue({});
   m.executeStep.mockResolvedValue({ stepId: "", status: "INTERRUPTED" });
+  m.release.mockResolvedValue(undefined);
+  m.acquire.mockResolvedValue({ token: "t", lost: false, release: (...a: unknown[]) => m.release(...a) });
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -173,5 +178,28 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     seed("Gönder", 1, [SAFE, RISKY], "RUNNING");
     expect((await rerun()).err).toBeUndefined();
     expect(m.cancelHandoff).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("rerun × run lease (BRA-211)", () => {
+  it("lease held by a worker: 409 run_lease_held, no status write, executeStep not called", async () => {
+    seed("Gönder", 1, [SAFE, RISKY]);
+    m.acquire.mockResolvedValue(null);
+    const { err } = await rerun();
+    expect(err?.statusCode ?? err?.status).toBe(409);
+    expect(err.message).toMatch(/run_lease_held/);
+    expect(m.stepUpdate).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+  });
+
+  it("lease free: rerun takes it and releases it afterwards, also when executeStep throws", async () => {
+    seed("Gönder", 1, [SAFE, RISKY]);
+    await rerun();
+    expect(m.acquire).toHaveBeenCalledWith("run-1");
+    expect(m.release).toHaveBeenCalledTimes(1);
+    m.executeStep.mockRejectedValueOnce(new Error("boom"));
+    const { err } = await rerun();
+    expect(err.message).toBe("boom");
+    expect(m.release).toHaveBeenCalledTimes(2);
   });
 });

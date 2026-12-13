@@ -6,6 +6,7 @@ import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
+import { acquireRunLease } from "../pipeline/run-lease";
 import { runEventChannel, getBufferedRunEvents } from "../../lib/runEvents";
 import { enqueueRun } from "../pipeline/runner";
 import { chatCompletion, getTenantAIConfig, LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
@@ -1258,23 +1259,34 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       await cancelOpenHandoffForRun(step.runId, "rerun", req.auth!.userId);
     }
 
-    // Reset step status to RUNNING
-    await prisma.runStep.update({
-      where: { id: step.id },
-      data: {
-        status: "RUNNING",
-        error: null,
-        startedAt: new Date(),
-        completedAt: null,
-      },
-    });
+    // BRA-211: the run's execution lease. A worker executing this run holds it: a rerun in parallel would execute
+    // steps of the same run twice (409). With the lease free the rerun takes it for its own duration.
+    const lease = await acquireRunLease(step.runId);
+    if (!lease) {
+      throw new AppError(409, "This run is executing right now; try the rerun again when it has finished (run_lease_held)");
+    }
+    let result: Awaited<ReturnType<typeof executeStep>>;
+    try {
+      // Reset step status to RUNNING
+      await prisma.runStep.update({
+        where: { id: step.id },
+        data: {
+          status: "RUNNING",
+          error: null,
+          startedAt: new Date(),
+          completedAt: null,
+        },
+      });
 
-    const result = await executeStep(
-      step.runId,
-      stepDef,
-      step.stepIndex,
-      step.input,
-    );
+      result = await executeStep(
+        step.runId,
+        stepDef,
+        step.stepIndex,
+        step.input,
+      );
+    } finally {
+      await lease.release();
+    }
 
     // BRA-P0-03d: kapı adımı çalıştırmadı (onay bekliyor): satır RUNNING'te takılı kalmasın.
     // teyit #391 r3 Y-r3-2: the same when another worker had already COMPLETED this step (`lateCompleted`: stepId is the finished row, not "")
