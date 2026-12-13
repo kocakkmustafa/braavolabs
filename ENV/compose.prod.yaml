@@ -2,11 +2,19 @@
 # Usage: docker compose -f ENV/compose.yaml -f ENV/compose.prod.yaml up -d --build
 # Alternative (standalone): docker compose -f ENV/compose.prod.yaml up -d --build
 
+# Cap every container's json-file log (BRA-197) so a chatty service cannot fill the disk.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: aicos-postgres
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_USER: aicos
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -31,6 +39,7 @@ services:
     image: redis:7-alpine
     container_name: aicos-redis
     restart: unless-stopped
+    logging: *default-logging
     # BullMQ + Redis-backed lockout state both require `noeviction` —
     # if Redis evicts keys to free memory, queue jobs and lockout
     # counters silently disappear. allkeys-lru is wrong here.
@@ -57,6 +66,7 @@ services:
           memory: 512M
 
   api:
+    logging: *default-logging
     # Image is built and pushed by .github/workflows/deploy.yml on every
     # commit to main. The Lightsail host (1.9GB RAM) NEVER builds — that
     # pattern OOM-killed the kernel. Pull-only deploys use ~50MB RAM.
@@ -260,6 +270,7 @@ services:
           memory: 512M
 
   ui:
+    logging: *default-logging
     # Same CI-builds-and-pushes story as the api service above.
     # NEXT_PUBLIC_* are baked into the image at build time by GitHub
     # Actions (build-args in deploy.yml), so the host doesn't need to
@@ -350,6 +361,7 @@ services:
     image: otel/opentelemetry-collector-contrib:latest
     container_name: aicos-otel
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "127.0.0.1:4317:4317"
       - "127.0.0.1:4318:4318"
@@ -375,6 +387,7 @@ services:
   # Without them the service falls back to local-only retention so dev /
   # staging deploys keep working.
   postgres-backup:
+    logging: *default-logging
     # postgres:16-alpine ships pg_dump + gzip baked in (no runtime install
     # over the network on cold start, which was a supply-chain footgun
     # given the container holds DB credentials). aws-cli is added via
