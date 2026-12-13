@@ -148,13 +148,13 @@ export async function checkSecondFactor(
   if (hasCode === hasRecovery) return null; // exactly one factor per request
 
   const row = await prisma.userMfa.findUnique({ where: { userId: user.id } });
-  if (!row || row.tenantId !== user.tenantId) return null;
+  if (!row) return null;
   if (!row.enabledAt && !options.allowPending) return null;
 
   if (hasCode) {
     let secret: string;
     try {
-      secret = decryptForTenant(row.secretEnc, row.tenantId, aad(user));
+      secret = decryptForTenant(row.secretEnc, user.tenantId, aad(user));
     } catch {
       return null;
     }
@@ -165,7 +165,6 @@ export async function checkSecondFactor(
     const moved = await prisma.userMfa.updateMany({
       where: {
         userId: user.id,
-        tenantId: user.tenantId,
         OR: [{ lastStep: null }, { lastStep: { lt: BigInt(step) } }],
       },
       data: { lastStep: BigInt(step) },
@@ -176,7 +175,7 @@ export async function checkSecondFactor(
   const normalized = normalizeRecoveryCode(input.recoveryCode!);
   if (!normalized) return null;
   const redeemed = await prisma.mfaRecoveryCode.updateMany({
-    where: { userId: user.id, tenantId: user.tenantId, codeHash: hashRecoveryCode(normalized, recoveryKey()), usedAt: null },
+    where: { userId: user.id, codeHash: hashRecoveryCode(normalized, recoveryKey()), usedAt: null },
     data: { usedAt: new Date() },
   });
   return redeemed.count === 1 ? "recovery" : null;
@@ -295,13 +294,13 @@ export async function beginEnrollment(
   // Atomic: only a still-pending row is replaced, so a concurrent confirm can
   // never be turned back off (and its secret swapped) by a late enrol request.
   const replaced = await prisma.userMfa.updateMany({
-    where: { userId: user.id, tenantId: user.tenantId, enabledAt: null },
+    where: { userId: user.id, enabledAt: null },
     data: { secretEnc, lastStep: null },
   });
   if (replaced.count === 0) {
     try {
       await prisma.userMfa.create({
-        data: { userId: user.id, tenantId: user.tenantId, secretEnc, enabledAt: null, lastStep: null },
+        data: { userId: user.id, secretEnc, enabledAt: null, lastStep: null },
       });
     } catch {
       // The row exists and is not pending: it was enabled in the meantime.
@@ -318,11 +317,10 @@ async function storeRecoveryCodes(user: MfaUser): Promise<string[]> {
   const codes = generateRecoveryCodes();
   const key = recoveryKey();
   await tenantTx(async (tx) => {
-    await tx.mfaRecoveryCode.deleteMany({ where: { userId: user.id, tenantId: user.tenantId } });
+    await tx.mfaRecoveryCode.deleteMany({ where: { userId: user.id } });
     await tx.mfaRecoveryCode.createMany({
       data: codes.map((code) => ({
         userId: user.id,
-        tenantId: user.tenantId,
         codeHash: hashRecoveryCode(normalizeRecoveryCode(code)!, key),
       })),
     });
@@ -334,7 +332,7 @@ async function storeRecoveryCodes(user: MfaUser): Promise<string[]> {
 export async function confirmEnrollment(user: MfaUser, code: string): Promise<{ recoveryCodes: string[] }> {
   await requireSecondFactor(user, { code }, { allowPending: true });
   const claimed = await prisma.userMfa.updateMany({
-    where: { userId: user.id, tenantId: user.tenantId, enabledAt: null },
+    where: { userId: user.id, enabledAt: null },
     data: { enabledAt: new Date() },
   });
   if (claimed.count !== 1) throw new AppError(409, "Two-factor authentication is already enabled");
@@ -350,8 +348,8 @@ export async function disableMfa(user: MfaUser, input: SecondFactorInput): Promi
   if (!(await userHasMfa(user.id))) throw new AppError(409, "Two-factor authentication is not enabled");
   await requireSecondFactor(user, input);
   await tenantTx(async (tx) => {
-    await tx.mfaRecoveryCode.deleteMany({ where: { userId: user.id, tenantId: user.tenantId } });
-    await tx.userMfa.deleteMany({ where: { userId: user.id, tenantId: user.tenantId } });
+    await tx.mfaRecoveryCode.deleteMany({ where: { userId: user.id } });
+    await tx.userMfa.deleteMany({ where: { userId: user.id } });
   });
   await prisma.activityLog.create({
     data: { tenantId: user.tenantId, actor: user.id, action: "auth.mfa_disabled", resource: "user", resourceId: user.id },
