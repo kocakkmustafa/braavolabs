@@ -148,7 +148,7 @@ export async function rollbackToVersion(
   const restored = snap.tools === undefined
     ? undefined
     : await guardRestoredAgentTools({
-      tenantId: toolActor.tenantId, role: toolActor.role, requested: snap.tools, previous: [], where: "agent.rollback", db: tx,
+      tenantId: toolActor.tenantId, role: toolActor.role, requested: snap.tools, previous: [], where: "agent.rollback",
     });
   const restoredTools = restored?.accepted;
   const droppedTools = restored?.dropped ?? [];
