@@ -1203,9 +1203,14 @@ async function rowVisibilityIsTrustworthy(): Promise<boolean> {
   try {
     const rows = await prisma.$queryRaw<Array<{ v: string | null }>>`
       SELECT current_setting('app.rls_fail_closed', true) AS v`;
-    const value = rows?.[0]?.v;
-    if (value === null || value === undefined) return true; // switch never set
-    return value.trim().toLowerCase() === "off" || value.trim() === "";
+    const row = rows?.[0];
+    // No row, or no `v` column at all: an unexpected read, so "cannot tell" (fail-safe).
+    if (!row || !Object.prototype.hasOwnProperty.call(row, "v")) return false;
+    const value = row.v;
+    if (value === null) return true; // the switch was never set
+    if (typeof value !== "string") return false;
+    // Only a plain "off" or an empty string is known-safe; "on", "true", "1" or anything else is not.
+    return value.trim() === "" || value.trim().toLowerCase() === "off";
   } catch {
     return false;
   }
