@@ -20,6 +20,13 @@ export function embedInBackground(tenantId: string, memoryId: string): void {
     // affects EVERY write, not a transient error: it is logged under its own code and message
     // so it is findable, never folded into a generic "Failed to embed" line.
     // (Matched by `code`, not instanceof: the memory package is mocked wholesale in API tests.)
+    if ((err as { code?: unknown } | null)?.code === "MEMORY_SEARCH_DISABLED") {
+      logger.warn(
+        { memoryId, tenantId, code: "MEMORY_SEARCH_DISABLED" },
+        "Memory not embedded: memory search is disabled (no embedding key)",
+      );
+      return;
+    }
     const dim = err as { code?: unknown; actual?: unknown; source?: unknown; message?: unknown };
     if (dim && dim.code === "EMBEDDING_DIM_MISMATCH") {
       logger.error(
