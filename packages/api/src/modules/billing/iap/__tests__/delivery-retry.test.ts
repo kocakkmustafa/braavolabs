@@ -75,6 +75,7 @@ vi.mock("../../entitlement-mapping", () => ({
     "com.braavolabs.team.monthly": "TEAM",
   },
   LEGACY_IAP_PRODUCT_MAP: {},
+  iapCredentialReference: (source: string) => `${source}:ref000000000`,
   resolveIapProductPlan: (productId: string) =>
     productId.includes("team") ? "TEAM" : "INDIVIDUAL",
   mapIapVerify: vi.fn(),
@@ -115,6 +116,7 @@ vi.mock("../../entitlement-mapping", () => ({
 }));
 
 import {
+  IapOrphanDeliveryError,
   IapPoisonDeliveryError,
   IapTransientDeliveryError,
   deliveryFingerprint,
@@ -343,6 +345,42 @@ describe("durable IAP delivery reliability", () => {
       failureCode: "APPLE_PROVIDER_UNAVAILABLE",
     });
     await expect(processIapDelivery(appleDelivery, effect, db.store, 3)).rejects.toMatchObject({ httpStatus: 503 });
+    expect([...db.rows.values()][0]).toMatchObject({ status: "RETRYABLE", attempts: 4 });
+  });
+
+  it("BRA-302: an orphan transaction answers 503 for attempts 1..N-1 and is poisoned and acknowledged at attempt N", async () => {
+    const db = memoryStore();
+    const effect = vi.fn(async () => {
+      throw new IapOrphanDeliveryError();
+    });
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      await expect(processIapDelivery(appleDelivery, effect, db.store, 3)).rejects.toMatchObject({
+        code: "ORPHAN_TRANSACTION",
+        httpStatus: 503,
+      });
+      expect([...db.rows.values()][0]).toMatchObject({ status: "RETRYABLE", attempts: attempt });
+    }
+    await expect(processIapDelivery(appleDelivery, effect, db.store, 3)).resolves.toEqual({
+      disposition: "poisoned",
+      httpStatus: 200,
+      reason: "ORPHAN_TRANSACTION",
+    });
+    expect([...db.rows.values()][0]).toMatchObject({
+      status: "POISONED",
+      attempts: 3,
+      failureCode: "ORPHAN_TRANSACTION",
+    });
+    expect(await processIapDelivery(appleDelivery, effect, db.store, 3)).toMatchObject({ disposition: "duplicate" });
+  });
+
+  it("BRA-302: other transient failures are still never poisoned at attempt N", async () => {
+    const db = memoryStore();
+    const effect = vi.fn(async () => {
+      throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
+    });
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      await expect(processIapDelivery(appleDelivery, effect, db.store, 3)).rejects.toMatchObject({ httpStatus: 503 });
+    }
     expect([...db.rows.values()][0]).toMatchObject({ status: "RETRYABLE", attempts: 4 });
   });
 
@@ -994,10 +1032,10 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     expect(logicalActivities.size - activitiesBefore).toBe(1);
   });
 
-  it("keeps repeated P2025 persistence failure at 503 for Pub/Sub external retry/DLQ", async () => {
+  function appleOrphanNote(id: string) {
     const note = {
-      notificationUUID: "apple-p2025-exhaustion-1",
-      originalTransactionId: "apple-missing-stream-1",
+      notificationUUID: `apple-orphan-${id}`,
+      originalTransactionId: `apple-missing-stream-${id}`,
       productId: "com.braavolabs.individual.monthly",
       notificationType: "DID_RENEW",
       signedDate: new Date("2026-08-25T20:00:00Z"),
@@ -1013,18 +1051,131 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
       expiresAt: note.expiresAt,
       autoRenew: true,
     });
+    return note;
+  }
+
+  it("BRA-302: a transaction without a local row answers 503 until attempt N, then records POISONED and answers 200", async () => {
+    const { statuses, row, note, body } = await runMissingRow("1", 3, {
+      bindSystemScope: false,
+      rawRows: [{ v: null }],
+    });
+    expect(statuses).toEqual([503, 503, 200]);
+    expect(JSON.stringify(body)).not.toContain("P2025");
+    expect(row).toMatchObject({ status: "POISONED", attempts: 3, failureCode: "ORPHAN_TRANSACTION" });
+    const orphanLog = routeMocks.logger.warn.mock.calls.find(
+      ([fields]) => (fields as { event?: string })?.event === "iap.apple.orphan_transaction",
+    );
+    expect(orphanLog).toBeDefined();
+    expect(JSON.stringify(orphanLog)).not.toContain(note.originalTransactionId);
+    expect(orphanLog?.[0]).toMatchObject({ identityRef: "apple:ref000000000" });
+  });
+
+  /**
+   * Drives `attempts` deliveries of one notification whose subscription row is "not found" (P2025) and restores
+   * the shared mocks. `rawRows` is what the fail-closed setting read returns; `rawError` makes that read fail.
+   */
+  async function runMissingRow(
+    id: string,
+    attempts: number,
+    setup: { bindSystemScope: boolean; rawRows?: unknown[]; rawError?: Error; warnThrows?: boolean },
+  ) {
+    const note = appleOrphanNote(id);
     const update = (routeMocks.prisma.mobileSubscription as { update: ReturnType<typeof vi.fn> }).update;
     const defaultImplementation = update.getMockImplementation();
     update.mockRejectedValue(Object.assign(new Error("record not found"), { code: "P2025" }));
+    const queryRaw = routeMocks.prisma.$queryRaw as ReturnType<typeof vi.fn>;
+    const defaultRaw = queryRaw.getMockImplementation();
+    if (setup.rawError) queryRaw.mockRejectedValue(setup.rawError);
+    else queryRaw.mockResolvedValue(setup.rawRows ?? []);
+    (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = setup.bindSystemScope;
+    routeMocks.logger.warn.mockClear();
+    if (setup.warnThrows) {
+      routeMocks.logger.warn.mockImplementation((fields: unknown) => {
+        if ((fields as { event?: string })?.event === "iap.apple.orphan_transaction") throw new Error("log sink down");
+      });
+    }
+    const statuses: number[] = [];
+    let body: unknown;
+    try {
+      for (let i = 0; i < attempts; i += 1) {
+        const response = await post("/apple/notify", { signedPayload: `missing-row-jws-${id}` });
+        statuses.push(response.status);
+        body = response.body;
+      }
+    } finally {
+      update.mockImplementation(defaultImplementation!);
+      queryRaw.mockReset();
+      queryRaw.mockImplementation(defaultRaw!);
+      if (setup.warnThrows) routeMocks.logger.warn.mockImplementation(() => undefined);
+      (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = undefined;
+    }
+    const row = [...db.rows.values()].find((r) => r.deliveryId === note.notificationUUID);
+    return { statuses, row, note, body };
+  }
 
-    expect((await post("/apple/notify", { signedPayload: "p2025-jws" })).status).toBe(503);
-    expect((await post("/apple/notify", { signedPayload: "p2025-jws" })).status).toBe(503);
-    const exhausted = await post("/apple/notify", { signedPayload: "p2025-jws" });
-    expect(exhausted.status).toBe(503);
-    expect(JSON.stringify(exhausted.body)).not.toContain("P2025");
+  it("BRA-302 r2: fail-closed switch on and system scope not bound -> a missing row stays 503 past N, never POISONED", async () => {
+    const { statuses, row } = await runMissingRow("rls-on", 4, { bindSystemScope: false, rawRows: [{ v: "on" }] });
+    expect(statuses).toEqual([503, 503, 503, 503]);
+    expect(row).toMatchObject({ status: "RETRYABLE", attempts: 4, failureCode: "APPLE_PERSISTENCE_FAILED" });
+  });
+
+  it("BRA-302 r2: system scope bound -> the missing row is an orphan at attempt N even with the switch on", async () => {
+    const { statuses, row } = await runMissingRow("rls-bound", 3, { bindSystemScope: true, rawRows: [{ v: "on" }] });
+    expect(statuses).toEqual([503, 503, 200]);
+    expect(row).toMatchObject({ status: "POISONED", failureCode: "ORPHAN_TRANSACTION" });
+  });
+
+  it("BRA-302 r2: switch off -> orphan at attempt N", async () => {
+    const { statuses, row } = await runMissingRow("rls-off", 3, { bindSystemScope: false, rawRows: [{ v: "off" }] });
+    expect(statuses).toEqual([503, 503, 200]);
+    expect(row).toMatchObject({ status: "POISONED" });
+  });
+
+  it("BRA-302 r3: an unknown switch value ('true', '1', 'ON') is cannot-tell -> 503 past N", async () => {
+    for (const value of ["true", "1", "ON"]) {
+      const { statuses, row } = await runMissingRow(`rls-unknown-${value}`, 4, {
+        bindSystemScope: false,
+        rawRows: [{ v: value }],
+      });
+      expect(statuses).toEqual([503, 503, 503, 503]);
+      expect(row).toMatchObject({ status: "RETRYABLE" });
+    }
+  });
+
+  it("BRA-302 r3: no row or no `v` column, or an unreadable setting -> 503 (fail-safe)", async () => {
+    for (const [name, setup] of [
+      ["no-row", { rawRows: [] }],
+      ["no-v", { rawRows: [{ other: "x" }] }],
+      ["broken", { rawError: new Error("cannot read") }],
+    ] as const) {
+      const { statuses, row } = await runMissingRow(`rls-${name}`, 4, { bindSystemScope: false, ...setup });
+      expect(statuses).toEqual([503, 503, 503, 503]);
+      expect(row).toMatchObject({ status: "RETRYABLE" });
+    }
+  });
+
+  it("BRA-302 r3: a throwing logger does not change the answer (200 + POISONED)", async () => {
+    const { statuses, row } = await runMissingRow("log-throws", 3, {
+      bindSystemScope: false,
+      rawRows: [{ v: null }],
+      warnThrows: true,
+    });
+    expect(statuses).toEqual([503, 503, 200]);
+    expect(row).toMatchObject({ status: "POISONED", failureCode: "ORPHAN_TRANSACTION" });
+  });
+
+  it("BRA-302: a transient database failure (not a missing row) stays 503 after N attempts", async () => {
+    const note = appleOrphanNote("2");
+    const update = (routeMocks.prisma.mobileSubscription as { update: ReturnType<typeof vi.fn> }).update;
+    const defaultImplementation = update.getMockImplementation();
+    update.mockRejectedValue(new Error("connection reset"));
+
+    for (let i = 0; i < 4; i += 1) {
+      expect((await post("/apple/notify", { signedPayload: "db-down-jws" })).status).toBe(503);
+    }
     expect([...db.rows.values()].find((row) => row.deliveryId === note.notificationUUID)).toMatchObject({
       status: "RETRYABLE",
-      attempts: 3,
+      attempts: 4,
       failureCode: "APPLE_PERSISTENCE_FAILED",
     });
     update.mockImplementation(defaultImplementation!);
