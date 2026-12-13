@@ -1,10 +1,3 @@
-/** Log-safe correlation value: first 12 hex chars of an unsalted SHA-256.
- * Lets log lines for one tenant be matched without writing the raw id;
- * not a secret-grade mask (an id from a known set can be re-hashed). */
-function idDigest(id: string): string {
-  return createHash("sha256").update(id).digest("hex").slice(0, 12);
-}
-
 /**
  * BR-P0-003 — persistence layer over entitlement-reducer.ts. This is the
  * module every Stripe/Apple/Google write site should call INSTEAD of
@@ -31,7 +24,7 @@ function idDigest(id: string): string {
  *     (tenant.plan) is recomputed from the same history either way.
  */
 
-import { createHash } from "node:crypto";
+import { idDigest } from "./log-digest";
 import type { Plan, Prisma } from "@prisma/client";
 import { normalizePlanForEntitlement } from "@ai-company-os/core";
 import { prisma, tenantTx } from "../../lib/db";
@@ -267,7 +260,7 @@ export async function reprojectEntitlement(tenantId: string): Promise<Plan> {
       // every write site is expected to pass a real catalog tier. Fail
       // closed (FREE) rather than write a plan string the Plan enum
       // doesn't recognize (which Prisma would reject anyway).
-      logger.warn({ tenantId, resolved }, "reprojectEntitlement: reducer returned an unrecognized plan tier — falling back to FREE");
+      logger.warn({ tenantDigest: idDigest(tenantId), resolved }, "reprojectEntitlement: reducer returned an unrecognized plan tier — falling back to FREE");
     }
 
     await tx.tenant.update({ where: { id: tenantId }, data: { plan } });
