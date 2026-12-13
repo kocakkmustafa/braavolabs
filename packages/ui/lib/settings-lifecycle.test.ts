@@ -93,6 +93,8 @@ function settingsHarness() {
     if (name.endsWith("/useAuthGuard")) return { useAuthGuard: () => ({ token: h.session.token, hydrated: true }) };
     if (name.endsWith("/Toast")) return { useToast: () => ({ toast: (...args: any[]) => h.feedback.push(args) }) };
     if (name.endsWith("/plan-entitlements")) return { planAllowsLocalProvider: () => true };
+    // BRA-182: the security panel (second factor) is covered by lib/mfa.test.tsx and e2e/mfa.spec.ts.
+    if (name.endsWith("/MfaSettings")) return { default: () => null };
     // BRA-006: the settings page renders the shared "subscribe in the app" box; it is not under test here.
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };
     // BRA-274: the subscription line / read-failure guard are pure display helpers, covered by lib/subscription-line.test.tsx.

@@ -300,7 +300,8 @@
       "localPlanDescription": "Individual 支持已配置的本地端点。不包含推理费用。",
       "viewPlans": "查看订阅方式",
       "aiStorageDescription": "提供商凭据在存储前会进行加密。网络访问和数据处理取决于所配置的提供商与端点。",
-      "localEndpointDescription": "本地端点在您配置的环境中运行。其他产品功能可能仍需访问网络；此设置不保证完全离线运行。"
+      "localEndpointDescription": "本地端点在您配置的环境中运行。其他产品功能可能仍需访问网络；此设置不保证完全离线运行。",
+      "navSecurity": "Security"
     },
     "onboarding": {
       "primitives": {
@@ -4088,5 +4089,60 @@
     "connectionTestFailed": "连接测试失败。请检查配置后重试。",
     "pipelineStepCount": "{count, plural, other {# 个步骤}}",
     "unknownState": "未知状态"
+  },
+  "mfa": {
+    "challengeTitle": "Two-step verification",
+    "challengeBodyCode": "Enter the 6-digit code from your authenticator app.",
+    "challengeBodyRecovery": "Enter one of your recovery codes. Each code works once.",
+    "codeLabel": "Authenticator code",
+    "recoveryLabel": "Recovery code",
+    "verify": "Verify",
+    "verifying": "Verifying…",
+    "useRecovery": "Use a recovery code instead",
+    "useCode": "Use an authenticator code instead",
+    "back": "Back to sign in",
+    "restart": "Sign in again",
+    "cancel": "Cancel",
+    "loading": "Loading…",
+    "loadFailed": "Two-step verification status could not be loaded. Please try again later.",
+    "errors": {
+      "format": "Enter a valid code.",
+      "invalid": "That code is not valid. Check it and try again.",
+      "passwordOrCode": "The password is not valid.",
+      "locked": "Too many incorrect codes. Please try again in 15 minutes.",
+      "expired": "This verification has expired. Please sign in again.",
+      "unavailable": "Verification is temporarily unavailable. Please try again later.",
+      "generic": "Something went wrong. Please try again.",
+      "enrollFailed": "Two-step verification could not be set up. Please try again.",
+      "actionFailed": "The change could not be made. Please try again.",
+      "emailNotVerified": "Verify your email address before turning on two-step verification."
+    },
+    "settings": {
+      "sectionTitle": "Security",
+      "sectionSubtitle": "Protect your account with a second step at sign-in.",
+      "title": "Two-step verification",
+      "statusOn": "On. Unused recovery codes: {count}.",
+      "statusOff": "Off.",
+      "badgeOn": "On",
+      "badgeOff": "Off",
+      "enableIntro": "Use an authenticator app to generate a code each time you sign in.",
+      "passwordLabel": "Current password",
+      "passwordHint": "Leave empty if your account has no password.",
+      "enable": "Turn on",
+      "scanIntro": "Add this key to your authenticator app, then enter the 6-digit code it shows.",
+      "secretLabel": "Setup key",
+      "openInApp": "Open in authenticator app",
+      "confirmLabel": "6-digit code",
+      "confirm": "Confirm and turn on",
+      "codesTitle": "Your recovery codes",
+      "codesIntro": "Save these 10 codes somewhere safe. They are shown only once, and each works one time if you lose your authenticator.",
+      "signedOutNote": "Your other sessions have been signed out. Use the code next time you sign in.",
+      "download": "Download",
+      "savedThem": "I have saved them",
+      "regenerate": "New recovery codes",
+      "regenerateIntro": "Enter a code from your authenticator app. The old recovery codes stop working.",
+      "disable": "Turn off",
+      "disableIntro": "Enter a code from your authenticator app or a recovery code to turn off two-step verification."
+    }
   }
 }

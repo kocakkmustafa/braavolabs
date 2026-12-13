@@ -8,6 +8,8 @@ import { useTranslations } from "next-intl";
 import { apiFetch, api, ApiRequestError } from "../../lib/api";
 import { authErrorKey } from "../../lib/auth-errors";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../lib/store";
+import { type SessionBundle } from "../../lib/mfa";
+import MfaChallenge from "../../components/auth/MfaChallenge";
 
 export default function LoginPage() {
   const uiText = useLegacyTranslations("uiCopy");
@@ -47,6 +49,8 @@ export default function LoginPage() {
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotStatus, setForgotStatus] = useState<"idle" | "loading" | "sent" | "error">("idle");
   const [forgotError, setForgotError] = useState<string | null>(null);
+  // Set when the password step was accepted but a second factor is still required.
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
 
   useEffect(() => {
     // router.replace, NOT push — see comment block above for why.
@@ -89,11 +93,12 @@ export default function LoginPage() {
     setLoading(true);
     try {
       if (mode === "login") {
-        const res = await apiFetch<{ token: string; refreshToken: string; user: any; tenant: any }>(
+        const res = await apiFetch<{ token: string; refreshToken: string; user: any; tenant: any } | { mfaRequired: true; mfaToken: string }>(
           "/auth/login",
           { method: "POST", body: JSON.stringify({ email, password }) },
         );
         if (!stillOwnsResult()) return;
+        if ("mfaRequired" in res) { setMfaToken(res.mfaToken); setPassword(""); return; }
         formOwnsNavigation.current = true;
         setAuth(res.token, res.tenant.id, res.refreshToken);
         router.replace("/dashboard");
@@ -116,6 +121,13 @@ export default function LoginPage() {
     } finally {
       if (stillOwnsResult()) setLoading(false);
     }
+  }
+
+  function finishMfa(res: SessionBundle) {
+    if (!mounted.current) return;
+    formOwnsNavigation.current = true;
+    setAuth(res.token, res.tenant.id, res.refreshToken);
+    router.replace("/dashboard");
   }
 
   const strengthColors = [
@@ -253,6 +265,9 @@ export default function LoginPage() {
             {mode === "login" ? t("auth.login.subtitle") : t("auth.register.subtitle")}
           </p>
 
+          {mfaToken ? (
+            <MfaChallenge mfaToken={mfaToken} onVerified={finishMfa} onRestart={() => { setMfaToken(null); setError(null); }} />
+          ) : (<>
           {/* Tab toggle */}
           <div
             className="flex p-1 rounded-xl mb-6"
@@ -535,6 +550,7 @@ export default function LoginPage() {
               </button>
             </form>
           </details>
+          </>)}
         </div>
       </div>
 

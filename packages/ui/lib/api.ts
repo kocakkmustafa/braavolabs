@@ -922,7 +922,7 @@ export const api = {
       refreshToken: string;
       user: { id: string; email: string; name: string | null; role: string };
       tenant: { id: string; name: string; slug: string; plan: string };
-    }>("/auth/oauth/exchange", {
+    } | { mfaRequired: true; mfaToken: string; methods?: string[] }>("/auth/oauth/exchange", {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
