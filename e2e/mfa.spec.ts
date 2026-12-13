@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { registerViaApi, UI } from "./helpers";
 import { verifyEmailDirect } from "./support/journey";
+import { API_ORIGIN } from "./ports";
 import { hotp, totpStep } from "../packages/api/src/lib/totp";
 
 /**
@@ -13,6 +14,13 @@ const codeAt = (secret: string, stepOffset = 0) => hotp(secret, totpStep(Date.no
 test.beforeEach(async ({ context, page }) => {
   await context.addInitScript(() => localStorage.setItem("cookie_consent", "essential-only"));
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
+  // The UI build calls the synthetic HTTPS API authority; translate it to the real loopback API at the transport
+  // boundary (responses still come from the real API), as the other real-form specs do. Without this the sign-in
+  // request never reaches the API and the page never leaves /login.
+  await context.route("https://api.operator.example/api/v1/**", async (route) => {
+    const original = new URL(route.request().url());
+    await route.fulfill({ response: await route.fetch({ url: `${API_ORIGIN}${original.pathname}${original.search}` }) });
+  });
 });
 
 async function signIn(page: Page, email: string, password: string) {
