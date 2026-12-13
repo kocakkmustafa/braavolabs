@@ -11,7 +11,7 @@ import jwt from "jsonwebtoken";
 import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllRefreshTokens, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
-import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth } from "../../lib/authCookies";
+import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth, authResponseBody } from "../../lib/authCookies";
 import { validate } from "../../middleware/validate";
 import { rateLimit } from "../../middleware/rateLimit";
 import { redis } from "../../lib/redis";
@@ -185,7 +185,7 @@ authRouter.post("/register", systemScope("route:auth"), registerRateLimit, valid
     // on). Response body is unchanged, so existing/mobile clients that read
     // the JSON token bundle keep working.
     setAuthCookies(res, result);
-    res.status(201).json(result);
+    res.status(201).json(authResponseBody(req, result));
   } catch (err) { next(err); }
 });
 
@@ -198,7 +198,7 @@ authRouter.post("/login", systemScope("route:auth"), loginRateLimit, validate(lo
     const result = await login(req.body, req.ip);
     // Dual-mode cookies — no-op unless AUTH_COOKIE_MODE is on; body unchanged.
     setAuthCookies(res, result);
-    res.json(result);
+    res.json(authResponseBody(req, result));
   } catch (err) { next(err); }
 });
 
@@ -261,7 +261,7 @@ authRouter.post("/refresh", systemScope("route:auth"), refreshRateLimit, async (
     const result = await refreshTokens(refreshToken);
     // Rotate the cookies too (no-op unless the flag is on).
     setAuthCookies(res, result);
-    res.json(result);
+    res.json(authResponseBody(req, result));
   } catch (err) { next(err); }
 });
 
@@ -445,7 +445,7 @@ authRouter.post("/oauth/exchange", systemScope("route:auth"), refreshRateLimit, 
     // OAuth and OIDC SSO sign-ins both land here; mint the httpOnly auth
     // cookies (no-op unless AUTH_COOKIE_MODE is on; body unchanged).
     setAuthCookies(res, bundle);
-    res.json(bundle);
+    res.json(authResponseBody(req, bundle));
   } catch (err) { next(err); }
 });
 
