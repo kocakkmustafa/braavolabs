@@ -79,11 +79,17 @@ export async function claimRunOwnership(
   return count === 1;
 }
 
-/** Owner heartbeat write. False = the ownership is gone (taken over, released, or the run left PENDING/RUNNING). */
+/**
+ * Owner heartbeat write. False = the ownership is gone (ANOTHER worker owns it, or the run left PENDING/RUNNING).
+ * An UNOWNED run (owner NULL) is re-acquired by the live worker: a transition into RUNNING (approval decision, resume)
+ * clears the owner while the original worker is still alive and mid-run; that worker keeps the run, and the job that
+ * was enqueued by the transition finds a fresh owner on its claim and exits without a write. Only one of the two ever
+ * owns the row (single atomic UPDATE), so there is no double execution.
+ */
 export async function beatRunOwnership(runId: string, tenantId: string, ownerId: string): Promise<boolean> {
   const count = await exec(tenantId, (tx) => tx.$executeRaw`
-    UPDATE runs SET heartbeat_at = (now() AT TIME ZONE 'UTC')
-    WHERE id = ${runId} AND owner_worker_id = ${ownerId} AND status::text IN ('PENDING', 'RUNNING')
+    UPDATE runs SET heartbeat_at = (now() AT TIME ZONE 'UTC'), owner_worker_id = ${ownerId}
+    WHERE id = ${runId} AND (owner_worker_id = ${ownerId} OR owner_worker_id IS NULL) AND status::text IN ('PENDING', 'RUNNING')
       AND EXISTS (SELECT 1 FROM pipelines p JOIN companies c ON c.id = p.company_id WHERE p.id = runs.pipeline_id AND c.tenant_id = ${tenantId})`);
   return count === 1;
 }
@@ -105,6 +111,9 @@ export class RunOwnership {
   private timer: NodeJS.Timeout | null = null;
   private beating = false;
   private _lost = false;
+  private yielded = false;
+  private staleMs: number = ownerStaleMs();
+  private finished = false;
 
   constructor(ownerId: string = newOwnerId()) {
     this.ownerId = ownerId;
@@ -120,8 +129,49 @@ export class RunOwnership {
     if (!ok) return false;
     this.runId = runId;
     this.tenantId = tenantId;
-    this.timer = setInterval(() => void this.beat(), ownerBeatIntervalMs(staleMs));
+    this.staleMs = staleMs;
+    this.startTimer();
+    return true;
+  }
+
+  private startTimer(): void {
+    this.stopTimer();
+    this.timer = setInterval(() => void this.beat(), ownerBeatIntervalMs(this.staleMs));
     this.timer.unref();
+  }
+
+  /**
+   * A job that only WAITS for another worker's park (an approval decision that arrived before the step parked) executes
+   * nothing: give the run's ownership up and stop beating, so the live worker that really runs the step keeps it or re-takes it
+   * at its next step boundary instead of being pushed out by a spectator. Idempotent. Never throws.
+   */
+  async yieldOwnership(): Promise<void> {
+    if (this.yielded || !this.runId || !this.tenantId || this._lost) return;
+    this.yielded = true;
+    this.stopTimer();
+    try {
+      await releaseRunOwnership(this.runId, this.tenantId, this.ownerId);
+    } catch (err) {
+      logger.warn({ runId: this.runId, err }, "Run ownership yield failed — a stale heartbeat frees the run");
+    }
+  }
+
+  /** After a yield: take the ownership back before running/resuming the step. False = another worker holds it (stand down). */
+  async reclaim(): Promise<boolean> {
+    if (!this.yielded) return !this._lost;
+    if (!this.runId || !this.tenantId) return false;
+    let ok = false;
+    try {
+      ok = await claimRunOwnership(this.runId, this.tenantId, this.ownerId, this.staleMs);
+    } catch (err) {
+      logger.warn({ runId: this.runId, err }, "Run ownership re-claim failed — standing down");
+    }
+    if (!ok) {
+      this._lost = true;
+      return false;
+    }
+    this.yielded = false;
+    this.startTimer();
     return true;
   }
 
@@ -132,15 +182,19 @@ export class RunOwnership {
   async beat(): Promise<boolean> {
     if (!this.runId || !this.tenantId) return false;
     if (this._lost) return false;
+    if (this.yielded) return true; // waiting without the run: nothing to keep alive, nothing lost
     if (this.beating) return true; // the timer's write is in flight; its result lands in `lost`
     this.beating = true;
+    const [runId, tenantId] = [this.runId, this.tenantId];
     try {
-      if (!(await beatRunOwnership(this.runId, this.tenantId, this.ownerId))) {
+      if (!(await beatRunOwnership(runId, tenantId, this.ownerId))) {
         this._lost = true;
         this.stopTimer();
-        logger.warn({ runId: this.runId }, "Run ownership lost — the runner stops before its next step");
+        logger.warn({ runId }, "Run ownership lost — the runner stops before its next step");
         return false;
       }
+      // finish()/yield ran while this write was in flight: it may have re-taken a run that was just released. Give it up again.
+      if (this.finished || this.yielded) await releaseRunOwnership(runId, tenantId, this.ownerId).catch(() => undefined);
       return true;
     } catch (err) {
       // A transient database error is not a lost ownership; the next tick retries (the threshold leaves ~10 ticks of room).
@@ -159,6 +213,7 @@ export class RunOwnership {
   /** Stop the heartbeat and give the run up (owner = NULL where owner = me). Never throws. */
   async finish(): Promise<void> {
     this.stopTimer();
+    this.finished = true;
     if (!this.runId || !this.tenantId) return;
     const [runId, tenantId] = [this.runId, this.tenantId];
     this.runId = null;

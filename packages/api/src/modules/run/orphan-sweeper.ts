@@ -92,6 +92,14 @@ export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<
         result.skipped++;
         continue;
       }
+      // Live/deferred job check BEFORE any retry is spent: a run that already has a live job (or whose queue scan was
+      // incomplete) is deferred untouched, so one crash never eats two allowances and maxRetries=1 never fakes retries_exhausted.
+      live ??= await liveJobRunIds();
+      if (live.ids.has(run.id) || !live.complete) {
+        await releaseRunOwnership(run.id, tenantId, sweeperId);
+        result.skipped++;
+        continue;
+      }
       const parsed = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);
       const maxRetries = !parsed.ok ? 0 : (parsed.budget?.maxRetries ?? Number.MAX_SAFE_INTEGER);
       // Flag OFF: no retry counter exists; the old stall behaviour (re-queue) is the recovery, independent of the flag.
@@ -113,13 +121,8 @@ export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<
         result.skipped++;
         continue;
       }
-      // Resumed (CAS won, retry consumed): give the run up and queue ONE job for it, unless a live job already exists.
+      // Resumed (CAS won, retry consumed): give the run up and queue ONE job for it (no live job: checked above).
       await releaseRunOwnership(run.id, tenantId, sweeperId);
-      live ??= await liveJobRunIds();
-      if (live.ids.has(run.id) || !live.complete) {
-        result.skipped++;
-        continue;
-      }
       await runWithTenant(tenantId, () => enqueueRun(run.id));
       live.ids.add(run.id);
       result.requeued++;

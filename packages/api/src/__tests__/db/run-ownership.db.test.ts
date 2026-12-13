@@ -122,18 +122,54 @@ d("run ownership (real Postgres)", () => {
     expect(await owner(id)).toBe("A");
   });
 
+  it("r3 beat re-acquires an UNOWNED run (owner cleared by a transition) but never takes one that ANOTHER worker owns", async () => {
+    const cleared = await runOwnedBy(null, 1_000);
+    expect(await own.beatRunOwnership(cleared, seed.tenantId, "A")).toBe(true);
+    expect(await owner(cleared)).toBe("A");
+    // the job queued by the transition now meets a fresh owner and gets nothing
+    expect(await own.claimRunOwnership(cleared, seed.tenantId, "JOB", STALE)).toBe(false);
+    // the other order: the queued job claims first, the original worker's beat reports the loss
+    const other = await runOwnedBy(null, 1_000);
+    expect(await own.claimRunOwnership(other, seed.tenantId, "JOB", STALE)).toBe(true);
+    expect(await own.beatRunOwnership(other, seed.tenantId, "A")).toBe(false);
+    expect(await owner(other)).toBe("JOB");
+    // both at once: exactly one owner
+    const race = await runOwnedBy(null, 1_000);
+    const [b, c] = await Promise.all([own.beatRunOwnership(race, seed.tenantId, "A"), own.claimRunOwnership(race, seed.tenantId, "JOB", STALE)]);
+    expect([b, c].filter(Boolean)).toHaveLength(1);
+  });
+
+  it("r3 sweeper claim: a stale heartbeat alone is not enough while the row itself is fresh", async () => {
+    const id = await runOwnedBy("DEAD", STALE + 30_000);
+    await db.$executeRaw`UPDATE runs SET updated_at = (now() AT TIME ZONE 'UTC') WHERE id = ${id}`;
+    expect(await own.claimRunOwnership(id, seed.tenantId, "S1", STALE, { sweeper: true })).toBe(false);
+    expect(await owner(id)).toBe("DEAD");
+  });
+
+  it("r3 beat tenant guard: another tenant's id neither re-acquires an unowned run nor touches its heartbeat", async () => {
+    const id = await runOwnedBy(null, STALE + 30_000);
+    expect(await own.beatRunOwnership(id, "00000000-0000-0000-0000-000000000000", "A")).toBe(false);
+    expect(await owner(id)).toBeNull();
+    expect(await heartbeatAgeMs(id)).toBeGreaterThan(STALE);
+  });
+
   it("r2 time zone: with a Europe/Istanbul session (3 h off UTC) a FRESH heartbeat is still fresh and a stale one still stale", async () => {
     // A throwaway login role whose sessions run in Europe/Istanbul; the module under test is loaded against it.
     const probe = `tzprobe_${Math.random().toString(36).slice(2, 10)}`;
     await db.$executeRawUnsafe(`CREATE ROLE ${probe} LOGIN SUPERUSER PASSWORD 'tzprobe'`);
     const prevUrl = process.env.DATABASE_URL;
+    const g = globalThis as unknown as { basePrisma?: PrismaClient };
+    const savedBase = g.basePrisma;
     try {
       await db.$executeRawUnsafe(`ALTER ROLE ${probe} SET timezone TO 'Europe/Istanbul'`);
       const u = new URL(process.env.TEST_DATABASE_URL!);
       u.username = probe;
       u.password = "tzprobe";
       process.env.DATABASE_URL = u.toString();
+      // `lib/db.ts` caches its client on globalThis (`basePrisma`), which resetModules does not clear: drop it for the import so
+      // the module gets a SEPARATE client (new connections, Istanbul sessions), and put the shared one back afterwards.
       vi.resetModules();
+      delete g.basePrisma;
       const tzOwn = await import("../../modules/run/run-ownership");
       const tzDb = await import("../../lib/db");
       try {
@@ -151,9 +187,11 @@ d("run ownership (real Postgres)", () => {
         const young = await runOwnedBy(null, 5_000);
         expect(await tzOwn.claimRunOwnership(young, seed.tenantId, "S", STALE, { sweeper: true })).toBe(false);
       } finally {
+        // Only the separate client is closed; the shared one (g.basePrisma, restored below) stays open for the other tests.
         await tzDb.prisma.$disconnect();
       }
     } finally {
+      g.basePrisma = savedBase;
       process.env.DATABASE_URL = prevUrl;
       await db.$executeRawUnsafe(`DROP OWNED BY ${probe}`).catch(() => undefined);
       await db.$executeRawUnsafe(`DROP ROLE IF EXISTS ${probe}`).catch(() => undefined);

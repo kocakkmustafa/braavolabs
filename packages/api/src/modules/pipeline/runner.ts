@@ -13,7 +13,7 @@ import {
   closeWorkers,
 } from "../../lib/queue";
 import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
-import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
+import { executeStep, checkGovernance, planResume, type StepDelivery, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
@@ -179,7 +179,13 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
   // (retry/stall) while the run is RUNNING/RESUMING → consume one retry or fail.
   // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
   // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
-  const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
+  const stepDelivery: StepDelivery = {
+    workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}`,
+    // YENI-49 r3: while this job only WAITS for another worker's park it does not own the run (that worker re-takes it at its
+    // next step boundary); it takes it back before it resumes the step itself.
+    onWaitStart: () => own.yieldOwnership(),
+    onWaitEnd: () => own.reclaim(),
+  };
   const redelivered =
     (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
   if (redelivered) {

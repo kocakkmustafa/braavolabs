@@ -67,4 +67,21 @@ d("orphan sweeper, flag OFF (real Postgres + queue)", () => {
     expect(second.requeued).toBe(0);
     expect(await jobsFor(orphan)).toHaveLength(1);
   });
+
+  it("r3 flag ON: a run that already has a live job is deferred BEFORE any retry is spent (maxRetries = 1 never fakes retries_exhausted)", async () => {
+    const id = await seedRun(db, seed, "RUNNING", "RUNNING");
+    await db.$executeRaw`UPDATE runs SET owner_worker_id = 'DEAD', job_budget = '{"maxRetries":1}'::jsonb, heartbeat_at = (now() AT TIME ZONE 'UTC') - interval '300 seconds', updated_at = (now() AT TIME ZONE 'UTC') - interval '300 seconds' WHERE id = ${id}`;
+    const { enqueueRun } = await import("../../modules/pipeline/runner");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    await runWithTenant(seed.tenantId, () => enqueueRun(id));
+    expect(await jobsFor(id)).toHaveLength(1);
+
+    const res = await sweep({ tenantId: seed.tenantId, staleMs: STALE, dualWrite: true });
+    expect(res).toMatchObject({ scanned: 1, requeued: 0, failed: 0, skipped: 1, errors: 0 });
+    const row = (await db.$queryRaw<Array<{ retry_count: number | null; status: string; owner: string | null }>>`SELECT retry_count, status::text AS status, owner_worker_id AS owner FROM runs WHERE id = ${id}`)[0]!;
+    expect(row.retry_count ?? 0).toBe(0); // no allowance spent
+    expect(row.status).toBe("RUNNING");
+    expect(row.owner).toBeNull();
+    expect(await jobsFor(id)).toHaveLength(1); // nothing queued a second time
+  });
 });

@@ -168,6 +168,13 @@ export interface StepDelivery {
    * the retryCount recovery produced) never takes a LIVE claim made after that recovery for a dead worker's (teyit #391 Dizi-1).
    */
   currentGeneration?: number;
+  /**
+   * YENI-49 r3: called once when this delivery starts WAITING for another worker's park. A waiting job executes nothing, so the
+   * runner gives the run's ownership up for the wait (the live worker that really executes the step keeps / re-takes it).
+   */
+  onWaitStart?: () => Promise<void>;
+  /** Called when the wait is over and this delivery goes on to run or resume the step: false = the ownership could not be taken back (stand down). */
+  onWaitEnd?: () => Promise<boolean>;
 }
 
 /** Same BullMQ job (id before the `#attempt`): a redelivery of the job whose earlier attempt made the claim. */
@@ -242,11 +249,15 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
         });
         if (done) return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
       }
+      if (waited && delivery.onWaitEnd && !(await delivery.onWaitEnd())) return { kind: "lost" };
       return { kind: "none" };
     }
+    if (!waited) await delivery.onWaitStart?.();
     waited = true;
     await new Promise((resolve) => setTimeout(resolve, PARK_WAIT.pollMs));
   }
+  // The wait is over and this delivery resumes the row: take the run's ownership back (false = someone else holds it: stand down).
+  if (waited && delivery.onWaitEnd && !(await delivery.onWaitEnd())) return { kind: "lost" };
   // a taken-over row is RUNNING and its output is the dead worker's claim (it carries the approval ids)
   const marker = takenOver ?? readApprovalPauseMarker(row.output)!;
   const messages = readCheckpointMessages(row.transcript);

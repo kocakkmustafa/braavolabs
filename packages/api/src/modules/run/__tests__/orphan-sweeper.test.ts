@@ -204,6 +204,16 @@ describe("orphan sweeper", () => {
     expect(h.enqueue).not.toHaveBeenCalled();
   });
 
+  it("r3 flag ON + a live job: deferred BEFORE any retry is spent (recovery never called), ownership released, no job", async () => {
+    h.rows = [mk("r1")];
+    h.liveJobs = ["r1"];
+    const res = await sweep();
+    expect(res).toMatchObject({ skipped: 1, requeued: 0, failed: 0 });
+    expect(h.recover).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(h.rows[0].owner).toBeNull();
+  });
+
   it("dual write OFF: a stale run is still recovered (re-queued, no retry counter); heartbeat NOT refreshed", async () => {
     const hb = ago(STALE * 3);
     h.rows = [mk("r1", { heartbeatAt: hb })];

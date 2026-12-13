@@ -41,8 +41,10 @@ vi.mock("../../../lib/db", () => ({
         }
         if (text.includes("SET heartbeat_at = (now()")) {
           if (db.failBeat) throw new Error("db down");
-          const [runId, owner] = v as [string, string];
-          if (runId !== r.id || r.owner !== owner || !live) return 0;
+          // beat: SET heartbeat_at, owner = me WHERE id AND (owner = me OR owner IS NULL) AND PENDING/RUNNING
+          const [owner, runId] = v as [string, string, string];
+          if (runId !== r.id || !(r.owner === owner || r.owner === null) || !live) return 0;
+          r.owner = owner;
           r.beat = Date.now();
           db.writes.push("beat");
           return 1;
@@ -194,6 +196,47 @@ describe("RunOwnership: periodic heartbeat", () => {
     await vi.advanceTimersByTimeAsync(STALE);
     expect(db.writes.filter((w) => w === "beat")).toHaveLength(beatsAfterLoss);
     expect(db.row.owner).toBe("B");
+  });
+
+  it("r3 owner cleared by a transition while the worker lives: the beat re-acquires it, the worker is NOT lost", async () => {
+    const own = new RunOwnership("A");
+    await own.claim("r1", "t1", STALE);
+    db.row.owner = null; // transitionRun into RUNNING cleared it (approval decision / resume)
+    expect(await own.beat()).toBe(true);
+    expect(own.lost).toBe(false);
+    expect(db.row.owner).toBe("A");
+    // and the job queued by that transition now meets a fresh owner
+    expect(await claimRunOwnership("r1", "t1", "JOB", STALE)).toBe(false);
+  });
+
+  it("r3 a waiting job yields the run (no beats, not lost); the live worker re-takes it; the spectator's reclaim then stands down", async () => {
+    const waiter = new RunOwnership("W");
+    await waiter.claim("r1", "t1", STALE);
+    await waiter.yieldOwnership();
+    expect(db.row.owner).toBeNull();
+    const beats = db.writes.filter((w) => w === "beat").length;
+    await vi.advanceTimersByTimeAsync(STALE);
+    expect(db.writes.filter((w) => w === "beat")).toHaveLength(beats); // no timer while yielded
+    expect(await waiter.beat()).toBe(true);
+    expect(waiter.lost).toBe(false);
+    const worker = new RunOwnership("A");
+    (worker as unknown as { runId: string; tenantId: string }).runId = "r1";
+    (worker as unknown as { runId: string; tenantId: string }).tenantId = "t1";
+    expect(await worker.beat()).toBe(true); // the original worker's step-boundary beat re-takes the unowned run
+    expect(db.row.owner).toBe("A");
+    expect(await waiter.reclaim()).toBe(false); // fresh owner A: the spectator stands down
+    expect(waiter.lost).toBe(true);
+  });
+
+  it("r3 a yielding job that nobody took over reclaims the run and beats again", async () => {
+    const waiter = new RunOwnership("W");
+    await waiter.claim("r1", "t1", STALE);
+    await waiter.yieldOwnership();
+    expect(await waiter.reclaim()).toBe(true);
+    expect(db.row.owner).toBe("W");
+    const beats = db.writes.filter((w) => w === "beat").length;
+    await vi.advanceTimersByTimeAsync(ownerBeatIntervalMs(STALE));
+    expect(db.writes.filter((w) => w === "beat").length).toBeGreaterThan(beats);
   });
 
   it("run left PENDING/RUNNING (cancelled): the beat finds the ownership gone (lost)", async () => {
