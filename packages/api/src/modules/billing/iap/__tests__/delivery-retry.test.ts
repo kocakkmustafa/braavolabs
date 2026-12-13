@@ -75,6 +75,7 @@ vi.mock("../../entitlement-mapping", () => ({
     "com.braavolabs.team.monthly": "TEAM",
   },
   LEGACY_IAP_PRODUCT_MAP: {},
+  iapCredentialReference: (source: string) => `${source}:ref000000000`,
   resolveIapProductPlan: (productId: string) =>
     productId.includes("team") ? "TEAM" : "INDIVIDUAL",
   mapIapVerify: vi.fn(),
@@ -1075,7 +1076,60 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     );
     expect(orphanLog).toBeDefined();
     expect(JSON.stringify(orphanLog)).not.toContain(note.originalTransactionId);
+    expect(orphanLog?.[0]).toMatchObject({ identityRef: "apple:ref000000000" });
     update.mockImplementation(defaultImplementation!);
+  });
+
+  async function runOrphanThreeTimes(id: string, rlsSetting: () => void) {
+    const note = appleOrphanNote(id);
+    const update = (routeMocks.prisma.mobileSubscription as { update: ReturnType<typeof vi.fn> }).update;
+    const defaultImplementation = update.getMockImplementation();
+    update.mockRejectedValue(Object.assign(new Error("record not found"), { code: "P2025" }));
+    const queryRaw = routeMocks.prisma.$queryRaw as ReturnType<typeof vi.fn>;
+    const defaultRaw = queryRaw.getMockImplementation();
+    rlsSetting();
+    const statuses: number[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      statuses.push((await post("/apple/notify", { signedPayload: `rls-jws-${id}` })).status);
+    }
+    const row = [...db.rows.values()].find((r) => r.deliveryId === note.notificationUUID);
+    update.mockImplementation(defaultImplementation!);
+    queryRaw.mockReset();
+    queryRaw.mockImplementation(defaultRaw!);
+    (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = undefined;
+    return { statuses, row };
+  }
+
+  it("BRA-302 r2: fail-closed switch on and system scope not bound -> a missing row stays 503 past N, never POISONED", async () => {
+    const { statuses, row } = await runOrphanThreeTimes("rls-on", () => {
+      (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = false;
+      (routeMocks.prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([{ v: "on" }]);
+    });
+    expect(statuses).toEqual([503, 503, 503, 503]);
+    expect(row).toMatchObject({ status: "RETRYABLE", attempts: 4, failureCode: "APPLE_PERSISTENCE_FAILED" });
+  });
+
+  it("BRA-302 r2: system scope bound -> the missing row is an orphan at attempt N even with the switch on", async () => {
+    const { statuses, row } = await runOrphanThreeTimes("rls-bound", () => {
+      (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = true;
+      (routeMocks.prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([{ v: "on" }]);
+    });
+    expect(statuses.slice(0, 3)).toEqual([503, 503, 200]);
+    expect(row).toMatchObject({ status: "POISONED", failureCode: "ORPHAN_TRANSACTION" });
+  });
+
+  it("BRA-302 r2: switch off or unset -> orphan at attempt N; unreadable setting -> 503 (fail-safe)", async () => {
+    const off = await runOrphanThreeTimes("rls-off", () => {
+      (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = false;
+      (routeMocks.prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([{ v: "off" }]);
+    });
+    expect(off.statuses.slice(0, 3)).toEqual([503, 503, 200]);
+    const broken = await runOrphanThreeTimes("rls-broken", () => {
+      (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = false;
+      (routeMocks.prisma.$queryRaw as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("cannot read"));
+    });
+    expect(broken.statuses).toEqual([503, 503, 503, 503]);
+    expect(broken.row).toMatchObject({ status: "RETRYABLE" });
   });
 
   it("BRA-302: a transient database failure (not a missing row) stays 503 after N attempts", async () => {

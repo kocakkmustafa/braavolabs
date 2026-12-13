@@ -244,11 +244,11 @@ export async function processIapDelivery(
       return { disposition: "poisoned", httpStatus: 200, reason: "ORPHAN_TRANSACTION" };
     }
     const code = err instanceof IapTransientDeliveryError ? err.code : "DELIVERY_HANDLER_FAILED";
-    // `maxAttempts` bounds only local policy validation. A transient failure
-    // never becomes poison/200: Pub/Sub/Apple remain responsible for their
-    // external retry and DLQ policy even after our local counter is exceeded.
-    // Turning exhaustion into 200 would acknowledge and permanently drop the
-    // event before the external DLQ can observe it.
+    // Apart from the bounded "no local row" case handled above (BRA-302), a
+    // transient failure never becomes poison/200: Pub/Sub/Apple remain
+    // responsible for their external retry and DLQ policy even after our local
+    // counter is exceeded. Turning exhaustion into 200 would acknowledge and
+    // permanently drop the event before the external DLQ can observe it.
     await persistStatus(store, claim, "RETRYABLE", code);
     throw new IapTransientDeliveryError(code);
   }
