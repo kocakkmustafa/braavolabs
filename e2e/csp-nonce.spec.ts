@@ -21,16 +21,23 @@ test.describe("CSP nonce mode", () => {
     expect(script).not.toContain("'unsafe-inline'");
     // The theme-init inline script carries the same nonce and executed.
     const nonce = /'nonce-([^']+)'/.exec(script)?.[1];
-    await expect(page.locator("script#braavo-theme-init")).toHaveAttribute("nonce", nonce ?? "");
+    // Chromium hides the nonce content attribute once a CSP applies; the value lives on the .nonce property.
+    expect(nonce).toBeTruthy();
+    const elementNonce = await page.locator("script#braavo-theme-init").evaluate((el) => (el as HTMLScriptElement).nonce);
+    expect(elementNonce).toBe(nonce);
     await expect(page.locator("html")).toHaveAttribute("data-theme", /.+/);
     expect(violations).toEqual([]);
     await context.close();
   });
 
-  test("flag off: today's policy still serves 'unsafe-inline' and no nonce", async ({ request }) => {
-    const response = await request.get(`${UI}/`, { headers: HEADERS });
-    const policy = response.headers()["content-security-policy"] ?? "";
+  test("flag off: today's policy still serves 'unsafe-inline' and no nonce", async ({ browser }) => {
+    // The synthetic operator host resolves only inside the browser (host-resolver rule), not in the request fixture.
+    const context = await browser.newContext({ extraHTTPHeaders: HEADERS });
+    const page = await context.newPage();
+    const response = await page.goto(`${UI}/`);
+    const policy = response?.headers()["content-security-policy"] ?? "";
     expect(policy).toContain("script-src 'self' 'unsafe-inline'");
     expect(policy).not.toContain("nonce-");
+    await context.close();
   });
 });
