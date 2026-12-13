@@ -22,7 +22,9 @@
 -- reads) for the duration of the build. CONCURRENTLY is not possible here: Prisma
 -- applies the migration inside a transaction. For a large table, build the same
 -- index by hand with CREATE INDEX CONCURRENTLY first (same name) and this
--- migration then skips it. Rollback: DROP INDEX IF EXISTS for each name below.
+-- migration then skips it. If a long transaction is open, CREATE INDEX waits in the
+-- lock queue and holds back the writes queued behind it; there is no timeout, so
+-- apply the release at low traffic. Rollback: DROP INDEX IF EXISTS for each name below.
 
 -- runs: dashboard / inbox lists per pipeline, newest first; sweeper by status + age
 CREATE INDEX IF NOT EXISTS runs_pipeline_id_created_at_idx ON runs(pipeline_id, created_at DESC);

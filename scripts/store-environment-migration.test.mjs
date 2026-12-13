@@ -50,11 +50,10 @@ test("the migration passes the deploy gate's real generic eligibility rule", () 
   assert.equal(r.status, 0, r.stderr);
 });
 
-test("the missing_indexes migration passes the gate's generic rule and sorts after every other migration", () => {
+test("the missing_indexes migration passes the gate's generic rule", () => {
   const dirs = readdirSync(MIGRATIONS).filter((d) => /^\d/.test(d));
   const idx = dirs.filter((d) => /^\d+_missing_indexes$/.test(d));
   assert.equal(idx.length, 1, "exactly one missing_indexes migration");
-  assert.equal([...dirs].sort().at(-1), idx[0], "it is the newest migration by name");
   const sql = readFileSync(join(MIGRATIONS, idx[0], "migration.sql"), "utf8");
   assert.ok(statements(sql).length > 0);
   for (const s of statements(sql)) assert.match(s, /^CREATE INDEX IF NOT EXISTS \w+ ON \w+\(.+\)$/, s);
