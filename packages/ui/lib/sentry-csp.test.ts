@@ -70,20 +70,21 @@ describe("CSP and release wiring", () => {
     const middleware = read("middleware.ts");
     expect(middleware).toMatch(/sentryConnectSources\(process\.env\.NEXT_PUBLIC_SENTRY_DSN\)/);
     // Static policies are wrapped once; the self-hosted builders add it themselves.
-    expect(middleware).toMatch(/PUBLIC_CSP_SERVED = withSentryConnect\(PUBLIC_CSP\)/);
-    expect(middleware).toMatch(/AUTHENTICATED_CSP_SERVED = withSentryConnect\(AUTHENTICATED_CSP\)/);
+    expect(middleware).toMatch(/PUBLIC_CSP_SERVED = withSentryConnect\(publicCsp\(null\)\)/);
+    expect(middleware).toMatch(/return withSentryConnect\(authenticatedCsp\(nonce\)\)/);
     expect(middleware).toMatch(/const connectSources = \[[^\]]*\.\.\.SENTRY_CONNECT\]/);
     expect(middleware).toMatch(/"https:\/\/plausible\.io", \.\.\.SENTRY_CONNECT\]/);
     // No response may still use a bare static policy.
-    expect(middleware).not.toMatch(/"Content-Security-Policy": PUBLIC_CSP[,\s]/);
-    expect(middleware).not.toMatch(/: PUBLIC_CSP[,;\s]|\? PUBLIC_CSP\s|: AUTHENTICATED_CSP[;,\s]/);
+    expect(middleware).not.toMatch(/"Content-Security-Policy": publicCsp\(/);
+    expect(middleware).not.toMatch(/: publicCsp\(|\? publicCsp\(|: authenticatedCsp\(/);
     expect(middleware).not.toMatch(/script-src[^\n]*sentry/i);
   });
 
-  it("adds the Sentry origin to the static next.config connect-src", () => {
+  it("keeps HTML CSP out of next.config (middleware is the single source)", () => {
     const config = read("next.config.ts");
-    const line = config.split("\n").find((candidate) => candidate.includes("connect-src"));
-    expect(line).toMatch(/sentryConnectSources/);
+    const cspKeys = config.match(/key: "Content-Security-Policy"/g) ?? [];
+    expect(cspKeys).toHaveLength(1);
+    expect(config).toMatch(/source: "\/_next\/static\/:path\*"[\s\S]{0,120}Content-Security-Policy/);
   });
 
   it("falls back to the baked commit for every Sentry release", () => {
