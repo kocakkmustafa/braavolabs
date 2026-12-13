@@ -348,6 +348,33 @@ jobs:
           DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
         run: pnpm --filter @ai-company-os/db exec prisma validate
 
+      # BRA-144: migrations replayed on the throwaway database must equal schema.prisma (no drift).
+      # The HNSW index exists only in migrations (Prisma cannot model it), so it is the one known diff:
+      # the check fails on any diff other than that single DROP INDEX line.
+      - name: Migration drift check (migrate diff)
+        env:
+          DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
+        run: |
+          set -o pipefail
+          out="$(pnpm --filter @ai-company-os/db exec prisma migrate diff \
+            --from-url "$DATABASE_URL" \
+            --to-schema-datamodel prisma/schema.prisma \
+            --script)"
+          echo "$out"
+          rest="$(echo "$out" | grep -v '^\s*$' | grep -v '^--' | grep -vxF 'DROP INDEX "memory_embeddings_embedding_hnsw_idx";' || true)"
+          if [ -n "$rest" ]; then
+            echo "::error::schema.prisma and the migrations have drifted" >&2
+            exit 1
+          fi
+
+      # BRA-144: squawk (Apache-2.0/MIT) lints only migrations added after the safety baseline.
+      - name: Squawk (new migrations only)
+        run: |
+          files="$(node scripts/check-migration-safety.mjs --list-new)"
+          if [ -z "$files" ]; then echo "no new migrations"; exit 0; fi
+          # shellcheck disable=SC2086
+          npx --yes squawk-cli@2.75.0 $files
+
       # RLS pgTAP suite (BRA-112) against the same throwaway service database
       # the migrations were just applied to. The script refuses to run unless the
       # database is declared disposable and local; production is never a target.
@@ -636,6 +663,11 @@ jobs:
       # in packages/db/rls-exemptions.json (pendingPolicy entries are reported, not failed). Static: no database.
       - name: RLS coverage gate
         run: node --test scripts/check-rls-coverage.test.mjs && node scripts/check-rls-coverage.mjs
+      # BRA-144: new migrations need lock/statement timeouts, CONCURRENTLY indexes, markers for narrowing
+      # and data-destroying statements; existing migrations are frozen in a baseline that may only shrink.
+      # The seed guard suite (refuses production-like targets) rides along. Static: no database.
+      - name: Migration safety gate
+        run: node --test scripts/check-migration-safety.test.mjs packages/db/prisma/seed-guard.test.mjs && node scripts/check-migration-safety.mjs
       - name: Brand motion regressions
         run: node --experimental-strip-types --test packages/ui/lib/brandMotion.test.mjs
 
