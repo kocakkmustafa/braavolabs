@@ -141,9 +141,30 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
     await expectOnce(runId, ["fetch", "buy", "report"], "buy", 0.01);
   }, 90_000);
 
-  // Not pinned: two jobs for a RUNNING run. A second job on a RUNNING run is indistinguishable from a legitimate crash redelivery
-  // (run-total-seed.db.test.ts pins that a redelivery opens a new row over a crashed RUNNING row), so only the PENDING start is a
-  // single-winner claim.
+  // YENI-49 / BRA-211b: a second job for a run that is ALREADY RUNNING under a live worker (fresh heartbeat on the run row)
+  // stands down without a single write. (A crashed run's redelivery is still taken over once the heartbeat is stale:
+  // run-ownership.db.test.ts; run-total-seed.db.test.ts pins that a redelivery opens a new row over a crashed RUNNING row.)
+  it("(b2) second job arrives while the first is RUNNING the run: single execution, one paid call, one tool_calls row per step, the loser writes nothing", async () => {
+    const steps = [{ name: "fetch", order: 0 }, { name: "buy", order: 1 }, { name: "report", order: 2 }];
+    await db.pipeline.update({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: steps.map((s) => ({ ...s, agentRole: "worker" })) as never } });
+    const runId = await seedRun(db, seed, "PENDING");
+    await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1, input: { task: "do it" } } });
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const first = await runWithTenant(seed.tenantId, () => enqueueRun(runId));
+    // the first job is inside its first step: the run is RUNNING and owned
+    await waitFor(async () => stepsRun.length >= 1, "first job inside a step");
+    const owned = await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId }, select: { status: true, ownerWorkerId: true, heartbeatAt: true } });
+    expect(owned.status).toBe("RUNNING");
+    expect(owned.ownerWorkerId).toBeTruthy();
+    expect(owned.heartbeatAt).not.toBeNull();
+    const second = await runWithTenant(seed.tenantId, () => enqueueRun(runId));
+    expect(second).not.toBe(first);
+    await expectOnce(runId, ["fetch", "buy", "report"], "buy", 0.01);
+    // the loser wrote nothing: exactly one row per step (no re-opened row), exactly one start, and the owner is released at the end
+    expect(await db.runStep.count({ where: { runId, ...viaRun(seed.tenantId) } })).toBe(3);
+    expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, action: "run.execute", resourceId: runId } })).toBe(1);
+    expect((await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId }, select: { ownerWorkerId: true } })).ownerWorkerId).toBeNull();
+  }, 90_000);
 
   it("(c) parallel group {A, B} then report, two jobs at once: every group step runs once", async () => {
     const runId = await twoJobs([{ name: "A", order: 0 }, { name: "B", order: 0 }, { name: "report", order: 1 }], "PENDING");
