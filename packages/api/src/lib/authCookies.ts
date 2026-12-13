@@ -158,3 +158,25 @@ export function csrfOkForCookieAuth(req: Request): boolean {
   const v = req.headers[CSRF_HEADER];
   return typeof v === "string" && v.length > 0;
 }
+
+/**
+ * Response body for token-issuing auth endpoints (register / login / refresh /
+ * OAuth exchange).
+ *
+ * In cookie mode a WEB request must not receive the access/refresh tokens in
+ * JSON — they live only in the httpOnly cookies, out of reach of page script.
+ * "Web" is the narrowest existing signal: the browser client always sends the
+ * custom `X-Requested-With` header (the CSRF companion above); mobile and
+ * other bearer clients never do, so they keep the token bundle unchanged. With
+ * the flag off the bundle is returned as-is (bearer-only behaviour untouched).
+ */
+export function authResponseBody<T extends { token: string; refreshToken: string }>(
+  req: Request,
+  bundle: T,
+): T | Omit<T, "token" | "refreshToken"> {
+  if (!env.AUTH_COOKIE_MODE) return bundle;
+  const v = req.headers[CSRF_HEADER];
+  if (typeof v !== "string" || v.length === 0) return bundle;
+  const { token: _token, refreshToken: _refreshToken, ...rest } = bundle;
+  return rest;
+}

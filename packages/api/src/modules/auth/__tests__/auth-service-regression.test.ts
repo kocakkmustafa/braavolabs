@@ -34,6 +34,7 @@ const db = vi.hoisted(() => ({
 const redisMock = vi.hoisted(() => ({
   get: vi.fn(), del: vi.fn(), set: vi.fn(), call: vi.fn(), scan: vi.fn(), pipeline: vi.fn(),
 }));
+const PKCE_VERIFIER = "v".repeat(43);
 const hashMock = vi.hoisted(() => vi.fn());
 const googleVerify = vi.hoisted(() => vi.fn());
 const googleGetToken = vi.hoisted(() => vi.fn());
@@ -404,7 +405,7 @@ describe.each([
     profile: () => appleProfile({ sub: "apple-own", email: "owner@gmail.com", email_verified: true }), field: "appleId", subject: "apple-own" },
   { surface: "GitHub web", signIn: () => githubCallback("synthetic-github-code"),
     profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }]), field: "githubId", subject: "101" },
-  { surface: "GitHub mobile", signIn: () => githubMobileSignIn("synthetic-github-code", "braavolabs://oauth/github/callback"),
+  { surface: "GitHub mobile", signIn: () => githubMobileSignIn("synthetic-github-code", "braavolabs://oauth/github/callback", PKCE_VERIFIER),
     profile: () => githubProfile({ email: "owner@gmail.com" }, [{ email: "owner@gmail.com", primary: true, verified: true }]), field: "githubId", subject: "101" },
 ])("BRA-181: $surface sign-in with an enabled second factor", ({ signIn, profile, field, subject }) => {
   afterEach(() => { mfaFlag.on = false; });
@@ -470,7 +471,7 @@ describe.each([
     signIn: () => githubCallback("synthetic-github-code"),
     profile: (email?: string) => githubProfile({ email: email ?? null }, email ? [{ email, primary: true, verified: true }] : [], 503) },
   { surface: "GitHub mobile", provider: "github", field: "githubId", subject: "101",
-    signIn: () => githubMobileSignIn("synthetic-github-code", "braavolabs://oauth/github/callback"),
+    signIn: () => githubMobileSignIn("synthetic-github-code", "braavolabs://oauth/github/callback", PKCE_VERIFIER),
     profile: (email?: string) => githubProfile({ email: email ?? null }, email ? [{ email, primary: true, verified: true }] : [], 503) },
 ])("$surface stable identity ownership", ({ provider, field, subject, signIn, profile }) => {
   it("selects the subject owner ahead of another account matching the token/profile email", async () => {
@@ -593,7 +594,7 @@ it("does not treat the unsigned Apple web user.email form field as verified iden
 
 describe.each([
   ["web", () => githubCallback("synthetic-github-code")],
-  ["mobile", () => githubMobileSignIn("synthetic-github-code", "braavolabs://oauth/github/callback")],
+  ["mobile", () => githubMobileSignIn("synthetic-github-code", "braavolabs://oauth/github/callback", PKCE_VERIFIER)],
 ] as const)("GitHub %s verified email proof", (_surface, signIn) => {
   it("requires verified /user/emails evidence even when the public profile includes an email", async () => {
     githubProfile({}, [{ email: "owner@gmail.com", primary: true, verified: false }]);
@@ -844,5 +845,33 @@ describe.each([
 
     expect(users[0].passwordHash).toBe("chosen-at-registration");
     await expect(refreshTokens(earlierRefresh)).resolves.toMatchObject({ user: { id: "user-a" } });
+  });
+});
+
+describe("GitHub mobile PKCE exchange", () => {
+  const redirect = "braavolabs://oauth/github/callback";
+  const tokenCall = () => providerFetch.mock.calls.find(([url]) => url === "https://github.com/login/oauth/access_token");
+
+  it("forwards the verifier to GitHub as code_verifier", async () => {
+    githubProfile({});
+    await githubMobileSignIn("synthetic-github-code", redirect, PKCE_VERIFIER);
+    const body = JSON.parse(tokenCall()![1].body);
+    expect(body.code_verifier).toBe(PKCE_VERIFIER);
+    expect(body.code).toBe("synthetic-github-code");
+  });
+
+  it.each([undefined, ""])("rejects a mobile exchange without a verifier (%j) before any provider request", async (v) => {
+    githubProfile({});
+    await expect(githubMobileSignIn("synthetic-github-code", redirect, v as any)).rejects.toMatchObject({
+      statusCode: 400, code: "PKCE_REQUIRED",
+    });
+    expect(providerFetch).not.toHaveBeenCalled();
+  });
+
+  it("leaves the web exchange unchanged: no code_verifier is sent", async () => {
+    githubProfile({});
+    await githubCallback("synthetic-github-code");
+    const body = JSON.parse(tokenCall()![1].body);
+    expect(body).not.toHaveProperty("code_verifier");
   });
 });
