@@ -16,6 +16,7 @@ import { api, apiFetch } from "../../lib/api";
 import { useAppStore, captureAuthSession, isAuthSessionCurrent } from "../../lib/store";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { settingsTabFromSearch } from "../../lib/settingsTab";
+import { openBillingPortal } from "../../lib/billing-portal";
 import { useToast } from "../../components/Toast";
 
 interface BillingUsage {
@@ -35,9 +36,12 @@ interface BillingSubscription {
 
 // Pull plan limits from the shared 5-tier source of truth in @ai-company-os/core.
 // Earlier this file hardcoded a stale 3-tier list (FREE / PRO $49 / ENTERPRISE)
-// that disagreed with /pricing's 5-tier offer ($19 / $39 / $99). One import,
+// that disagreed with the public pricing page. One import,
 // one source, no drift.
-import { PLAN_LIMITS as SHARED_PLAN_LIMITS, PLAN_PRICING, PLAN_LABEL, PLAN_ORDER } from "@ai-company-os/core";
+import { PLAN_LIMITS as SHARED_PLAN_LIMITS } from "@ai-company-os/core";
+import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
+import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
+import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, type EntitlementView } from "../../lib/subscription-line";
 
 const PLAN_LIMITS: Record<string, { runs: number; companies: number }> = Object.fromEntries(
   (Object.keys(SHARED_PLAN_LIMITS) as Array<keyof typeof SHARED_PLAN_LIMITS>).map((plan) => [
@@ -136,6 +140,7 @@ function SettingsContent() {
   const displayLocale = useDisplayLocale();
   const uiText = useLegacyTranslations("uiCopy");
   const t = useTranslations();
+  const publicCopy = useTranslations("publicPreview");
   const router = useRouter();
   const { token, hydrated } = useAuthGuard();
   const tenantId = useAppStore((s) => s.tenantId);
@@ -165,14 +170,33 @@ function SettingsContent() {
   }, []);
 
   const [active, setActive] = useState("profile");
+  // BRA-273 (R1): on a phone the menu stacks above the panel, so a tap must bring the panel into view (instant when the reader
+  // prefers reduced motion). Only a tap does this: the first load and a ?tab= deep link never move the page by themselves.
+  const panelRef = useRef<HTMLDivElement>(null);
+  function selectSection(id: string) {
+    setActive(id);
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function" || !window.matchMedia("(max-width: 639px)").matches) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => {
+      panelRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+      // BRA-324: keyboard/screen-reader focus follows the tap to the panel's heading (tabIndex -1; the global :focus-visible
+      // ring still draws). preventScroll: the scroll above owns the movement.
+      panelRef.current?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+    });
+  }
   useEffect(() => { if (typeof window === "undefined") return; const tab = settingsTabFromSearch(window.location.search, NAV_ITEMS.map((n) => n.id), ""); if (tab) setActive(tab); }, []);
   const [billingUsage, setBillingUsage] = useState<BillingUsage | null>(null);
   const [subscription, setSubscription] = useState<BillingSubscription | null>(null);
+  const [entitlement, setEntitlement] = useState<EntitlementView | null>(null);
+  /** BRA-274: the three billing reads have all finished (ok or failed) — only then may "can't be shown right now" appear. */
+  const [billingSettled, setBillingSettled] = useState(false);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
   const [referral, setReferral] = useState<{ code: string; stats: any } | null>(null);
   const [redeemCode, setRedeemCode] = useState("");
   const [redeemResult, setRedeemResult] = useState<string | null>(null);
   const [billingError, setBillingError] = useState<string | null>(null);
+  const [portalLoading, setPortalLoading] = useState(false);
+  const portalBusy = useRef(false);
   const [saved, setSaved] = useState(false);
   const [notifs, setNotifs] = useState({
     runCompleted: true, spendApproval: true, pipelineErrors: true,
@@ -231,8 +255,10 @@ function SettingsContent() {
     let active = true;
     const initialDraft = { ...aiDraft.current };
     const publish = () => active && current();
-    api.billingUsage(token).then(value => { if (publish()) setBillingUsage(value); }).catch(() => {});
-    api.billingSubscription(token).then(value => { if (publish()) setSubscription(value); }).catch(() => {});
+    const usageRead = api.billingUsage(token).then(value => { if (publish()) setBillingUsage(value); }).catch(() => {});
+    const subscriptionRead = api.billingSubscription(token).then(value => { if (publish()) setSubscription(value); }).catch(() => {});
+    const entitlementRead = api.billingEntitlement(token).then(value => { if (publish()) setEntitlement(value); }).catch(() => {});
+    void Promise.all([usageRead, subscriptionRead, entitlementRead]).then(() => { if (publish()) setBillingSettled(true); });
     api.getReferral(token).then(value => { if (publish()) setReferral(value); }).catch(() => {});
     api.listProviders(token).then(value => { if (publish()) setProviders(value); }).catch(() => {});
     api.users.me(token).then((u) => {
@@ -242,7 +268,7 @@ function SettingsContent() {
         email: u.email,
         emailVerified: !!u.emailVerifiedAt,
         tenantName: u.tenant?.name ?? "Workspace",
-        memberSince: new Date(u.createdAt).getFullYear().toString(),
+        memberSince: memberSinceYear(u.createdAt),
       });
       setProfileName(u.name ?? "");
     }).catch(() => {});
@@ -343,6 +369,7 @@ function SettingsContent() {
     </div>
   );
 
+  // Hidden in the UI (BRA-006); the checkout endpoint is kept for later.
   async function handleUpgrade(plan: "CREATOR" | "PRO" | "BUSINESS" | "ENTERPRISE") {
     if (!current()) return;
     setUpgradeLoading(true);
@@ -352,10 +379,19 @@ function SettingsContent() {
     if (current()) setUpgradeLoading(false);
   }
 
+  // BRA-326: go to the portal only for an absolute https address; otherwise stay here and say so.
   async function handleManageBilling() {
+    if (portalBusy.current) return;
+    portalBusy.current = true;
+    setPortalLoading(true);
     setBillingError(null);
-    try { const { url } = await api.billingPortal(token!); if (current()) window.location.href = url; }
-    catch (err) { if (current()) setBillingError(describeFailure(err)); }
+    const navigated = await openBillingPortal({
+      request: () => api.billingPortal(token!),
+      navigate: (url) => { window.location.href = url; },
+      fail: (err) => setBillingError(describeFailure(err, t("app.billing.portalUnavailable"))),
+      active: current,
+    });
+    if (!navigated) { portalBusy.current = false; if (current()) setPortalLoading(false); }
   }
 
   async function handleSaveProfile() {
@@ -488,11 +524,19 @@ function SettingsContent() {
 
   const currentPlan = billingUsage?.plan ?? "FREE";
   const limits = PLAN_LIMITS[currentPlan] ?? PLAN_LIMITS.FREE;
+  // BRA-273: the raw plan code (FREE/MANUAL_REVIEW) is never reader copy. `currentPlan` stays for entitlement checks only.
+  // BRA-274: a failed/late read of either subscription record never turns into "No subscription".
+  const planView = guardPlanView(planLabelView(billingUsage != null, billingUsage?.plan), { subscription: subscription != null, entitlement: entitlement != null });
+  const planIsUnavailable = planUnavailable(planView, billingSettled);
+  const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : null;
+  // BRA-274: same rule as /billing (source from the records, "Ended" for a finished one, no guessed date).
+  const settingsLine = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named", planNone: planView.kind === "none" });
 
   return (
     <div className="bv-dash-shell min-h-screen">
       {/* Top bar */}
-      <header className="sticky top-0 z-40 flex items-center justify-between px-6 h-14 glass-panel border-b border-outline-variant/20">
+      {/* BRA-324: ps-16 clears the phone menu button (fixed, start-4, z-40) and z-30 keeps this bar under it; pe-[var(--bv-bell-clearance)] clears the notification button (fixed, end-5) at every width */}
+      <header className="sticky top-0 z-30 flex items-center justify-between ps-16 lg:ps-6 pe-[var(--bv-bell-clearance)] h-14 glass-panel border-b border-outline-variant/20">
         <div className="flex items-center gap-4">
           {/* breadcrumb */}
           <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.08em] uppercase text-on-surface-variant">
@@ -502,9 +546,10 @@ function SettingsContent() {
         </div>
         <button
           onClick={() => { void api.signOut(); router.replace("/login"); }}
-          className="bv-btn bv-btn-sm bv-btn-danger flex items-center gap-1.5"
+          data-testid="settings-sign-out"
+          className="bv-btn bv-btn-sm bv-btn-danger flex items-center gap-1.5 max-sm:min-h-[44px]! max-sm:min-w-[44px]"
         >
-          <span className="material-symbols-outlined" style={{ fontSize: 15 }}>logout</span>
+          <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 15 }}>logout</span>
           {t("app.settings.signOut")}
         </button>
       </header>
@@ -522,14 +567,15 @@ function SettingsContent() {
         </div>
 
         {/* Two-column settings wrap */}
-        <div className="grid gap-7" style={{ gridTemplateColumns: "200px 1fr", alignItems: "start" }}>
+        <div className="grid gap-7 grid-cols-1 sm:grid-cols-[200px_minmax(0,1fr)]" style={{ alignItems: "start" }}>
 
-          {/* Sticky subnav */}
-          <nav className="flex flex-col gap-0.5" style={{ position: "sticky", top: "80px" }}>
+          {/* Sticky subnav (BRA-273: on a phone it stacks above the panel instead of pushing the panel off-screen) */}
+          <nav data-testid="settings-nav" className="flex flex-col gap-0.5 sm:sticky sm:top-[80px]">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}
-                onClick={() => setActive(item.id)}
+                onClick={() => selectSection(item.id)}
+                aria-current={active === item.id ? "page" : undefined}
                 className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all text-left"
                 style={{
                   color: active === item.id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)",
@@ -537,13 +583,14 @@ function SettingsContent() {
                   borderInlineStart: `2px solid ${active === item.id ? "var(--color-primary)" : "transparent"}`,
                 }}
               >
-                <span className="material-symbols-outlined" style={{ fontSize: 16, opacity: active === item.id ? 1 : 0.6 }}>{item.icon}</span>
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16, opacity: active === item.id ? 1 : 0.6 }}>{item.icon}</span>
                 {t(`app.settings.${item.labelKey}`)}
               </button>
             ))}
             {/* Danger zone */}
             <button
-              onClick={() => setActive("danger")}
+              onClick={() => selectSection("danger")}
+              aria-current={active === "danger" ? "page" : undefined}
               className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all text-left mt-2"
               style={{
                 color: active === "danger" ? "var(--color-error)" : "var(--color-on-surface-variant)",
@@ -551,11 +598,11 @@ function SettingsContent() {
                 borderInlineStart: `2px solid ${active === "danger" ? "var(--color-error)" : "transparent"}`,
               }}
             >
-              <span className="material-symbols-outlined" style={{ fontSize: 16, color: "var(--color-error)", opacity: active === "danger" ? 1 : 0.6 }}>warning</span>{uiText("m2255caa19025")}</button>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16, color: "var(--color-error)", opacity: active === "danger" ? 1 : 0.6 }}>warning</span>{uiText("m2255caa19025")}</button>
           </nav>
 
           {/* Section panels */}
-          <div className="animate-fade-in">
+          <div ref={panelRef} className="animate-fade-in min-w-0 scroll-mt-20" data-testid="settings-panel">
 
             {/* ── Profile ── */}
             {active === "profile" && (
@@ -569,9 +616,11 @@ function SettingsContent() {
                     {profile?.memberSince && (
                       <p className="bv-caption mt-0.5">{t("app.settings.memberSince", { year: profile.memberSince })}</p>
                     )}
-                    <span className="bv-pill bv-pill-cyan mt-1.5 inline-flex">
-                      {currentPlan}
+                    {planName && (
+                    <span className="bv-pill bv-pill-cyan mt-1.5 inline-flex" data-testid="settings-plan-badge">
+                      {planName}
                     </span>
+                    )}
                   </div>
                 </div>
 
@@ -648,25 +697,27 @@ function SettingsContent() {
             {active === "billing" && (
               <ForgeSection title={t("app.settings.billingTitle")} subtitle={t("app.settings.billingSubtitle")} icon="credit_card">
                 {billingError && (
-                  <div className="mb-4 px-4 py-3 rounded-xl bg-error-container/20 border border-error/25 text-error text-sm">
+                  <div role="alert" className="mb-4 px-4 py-3 rounded-xl bg-error-container/20 border border-error/25 text-error text-sm">
                     {billingError}
                   </div>
                 )}
 
                 <div className="flex items-center justify-between mb-5 pb-5 border-b border-outline-variant/15">
                   <div className="flex items-center gap-3">
-                    <span className="bv-pill bv-pill-cyan">{currentPlan}{" "}{uiText("m5836e3f6f284")}</span>
-                    {subscription?.subscription && (
+                    {planName && (
+                    <span className="bv-pill bv-pill-cyan">{planName}{planView.kind === "named" && <>{" "}{uiText("m5836e3f6f284")}</>}</span>
+                    )}
+                    {planIsUnavailable && <span className="bv-caption" data-testid="settings-plan-unavailable">{t("app.billing.planUnavailable")}</span>}
+                    {settingsLine && (
                       <span className="bv-caption">
-                        {subscription.subscription.cancelAtPeriodEnd
-                          ? t("surface.billing.cancels", { date: formatDisplayDateTime(subscription.subscription.currentPeriodEnd, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }) })
-                          : t("surface.billing.renews", { date: formatDisplayDateTime(subscription.subscription.currentPeriodEnd, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }) })}
+                        {subscriptionLineText(settingsLine, t, (iso) => formatDisplayDateTime(iso, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }))}
                       </span>
                     )}
                   </div>
                   {subscription?.stripeCustomerId && (
                     <button
                       onClick={handleManageBilling}
+                      disabled={portalLoading}
                       className="text-xs font-semibold text-primary hover:opacity-80 transition-opacity"
                     >
                       {t("app.settings.manageBilling")}
@@ -684,72 +735,10 @@ function SettingsContent() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                  {PLAN_ORDER.map((id) => {
-                    const planLimits = SHARED_PLAN_LIMITS[id];
-                    const pricing = PLAN_PRICING[id];
-                    const isFree = id === "FREE";
-                    const isEnt = id === "ENTERPRISE";
-                    const price = isFree ? "$0" : isEnt ?uiText("m81a36cd86bb2") : runtimeCopy("m9d5e808eecb2", { value0: pricing.monthlyUsd });
-                    const features: string[] = [
-                      planLimits.maxCompanies === -1 ?uiText("m70488646d660") : runtimeCopy("workspaces", { count: planLimits.maxCompanies }),
-                      planLimits.maxRunsPerMonth === -1 ?uiText("mc6572473d51f") : runtimeCopy("m26f640894104", { count: planLimits.maxRunsPerMonth }),
-                      planLimits.maxConnectedAutomations === -1 ?uiText("m18629becb717") : runtimeCopy("connectedAutomations", { count: planLimits.maxConnectedAutomations }),
-                      ...(planLimits.localProvider ? [runtimeCopy("m5e369d5a7fd5")] : []),
-                      ...planLimits.features.includes("crm_sync") ? ["CRM sync"] : [],
-                      ...planLimits.features.includes("sso") ? ["SSO"] : [],
-                      ...planLimits.features.includes("sla") ? ["SLA"] : [],
-                    ].slice(0, 5);
-                    const popular = id === "PRO";
-                    return { name: PLAN_LABEL[id], price, id, popular, features };
-                  }).map((plan) => (
-                    <div
-                      key={plan.id}
-                      className="bv-glass rounded-xl p-3.5 flex flex-col"
-                      style={{
-                        background: currentPlan === plan.id
-                          ? "rgba(59,130,246,0.06)"
-                          : "var(--bv-glass-bg)",
-                        borderColor: currentPlan === plan.id
-                          ? "rgba(59,130,246,0.3)"
-                          : "var(--bv-glass-border)",
-                      }}
-                    >
-                      {plan.popular && currentPlan !== plan.id && (
-                        <span className="bv-pill bv-pill-cyan mb-2 self-start">
-                          {t("app.settings.mostPopular")}
-                        </span>
-                      )}
-                      <p className="font-headline font-semibold text-sm text-on-surface mb-0.5">{plan.name}</p>
-                      <p className="bv-numeric text-lg text-primary mb-2">{plan.price}</p>
-                      {currentPlan === plan.id && (
-                        <span className="bv-pill bv-pill-cyan mb-2 self-start">{uiText("m9d2f4b435f53")}</span>
-                      )}
-                      <ul className="text-xs space-y-1 mb-3.5 flex-1 text-on-surface-variant">
-                        {plan.features.map((f) => (
-                          <li key={f} className="flex items-center gap-1.5">
-                            <div className="w-1 h-1 rounded-full bg-primary flex-shrink-0" />
-                            {f}
-                          </li>
-                        ))}
-                      </ul>
-                      {currentPlan !== plan.id && plan.id !== "FREE" && (
-                        plan.id === "ENTERPRISE" ? (
-                          <a
-                            href="mailto:founder@braavolabs.com?subject=Enterprise%20plan%20inquiry"
-                            className="bv-btn bv-btn-primary bv-btn-sm w-full justify-center"
-                          >{uiText("m55b34f1cdcf3")}</a>
-                        ) : (
-                          <button
-                            onClick={() => handleUpgrade(plan.id as "CREATOR" | "PRO" | "BUSINESS")}
-                            disabled={upgradeLoading}
-                            className="bv-btn bv-btn-primary bv-btn-sm w-full justify-center disabled:opacity-50"
-                          >{uiText("m245c12189d91")}</button>
-                        )
-                      )}
-                    </div>
-                  ))}
-                </div>
+                {/* Web checkout is hidden (BRA-006): subscriptions are sold in the iOS app. */}
+                {showAppSubscribeBox(billingUsage != null, billingUsage?.plan) && subscription != null && entitlement != null && (
+                  <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} />
+                )}
               </ForgeSection>
             )}
 
@@ -934,7 +923,7 @@ function SettingsContent() {
                   {/* Provider selector */}
                   <div>
                     <p className="bv-micro text-outline mb-3">{uiText("mf1fd0aaf6045")}</p>
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                       {Object.entries(PROVIDER_LABELS).map(([id, info]) => {
                         const planAllowsLocal = planAllowsLocalProvider(currentPlan);
                         const locked = !!info.local && !planAllowsLocal;
@@ -949,21 +938,22 @@ function SettingsContent() {
                               setAiProvider(id);
                               setAiModel(modelsFor(id)[0] ?? "");
                             }}
-                            className="flex items-center gap-2.5 p-3.5 rounded-xl text-left transition-all"
+                            className="flex min-w-0 items-center gap-2.5 p-3.5 rounded-xl text-left transition-all"
                             style={{
                               background: aiProvider === id ? "rgba(59,130,246,0.08)" : "var(--color-surface-container)",
                               border: `1px solid ${aiProvider === id ? "rgba(59,130,246,0.4)" : "var(--color-outline-variant)"}`,
                               opacity: locked ? 0.5 : 1,
                               cursor: locked ? "not-allowed" : "pointer",
                             }}
-                            title={locked ? t("app.settings.localPlanRequired") : ""}
+                            title={locked ? t("app.settings.localPlanRequired") : info.label}
                             disabled={locked}
                             aria-pressed={aiProvider === id}
                           >
                             <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: info.color }} />
-                            <span className="text-xs font-semibold truncate" style={{ color: aiProvider === id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)" }}>
-                              {info.label}
-                              {locked && <span className="ml-1 text-primary"> · {t("app.settings.planRequired")}</span>}
+                            <span className="min-w-0 text-xs font-semibold" style={{ color: aiProvider === id ? "var(--color-on-surface)" : "var(--color-on-surface-variant)" }}>
+                              <span className="line-clamp-2 break-words">{info.label}</span>
+                              {/* BRA-324 r3: the plan note sits outside the two-line clamp, so it is never cut */}
+                              {locked && <span className="block break-words text-primary" data-testid="provider-plan-required">{t("app.settings.planRequired")}</span>}
                             </span>
                           </button>
                         );
@@ -1156,7 +1146,8 @@ function SettingsContent() {
                           onClick={handleTestAiConfig}
                           disabled={aiTesting || !canTest}
                           title={canTest ? "" :uiText("m6f1791e21588")}
-                          className="bv-btn bv-btn-ghost disabled:opacity-40"
+                          data-testid="ai-test-connection"
+                          className="bv-btn bv-btn-ghost disabled:opacity-50"
                         >
                           {aiTesting ? t("app.settings.aiTesting") : t("app.settings.testConnection")}
                         </button>
@@ -1265,9 +1256,9 @@ function SettingsContent() {
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-primary/4 border border-primary/15">
+                  <div className="p-4 rounded-xl bg-primary/4 border border-primary/15 min-w-0">
                     <p className="text-xs font-semibold mb-2 text-primary">{uiText("mef57c1e54f93")}</p>
-                    <code className="bv-mono block text-on-surface-variant">
+                    <code className="bv-mono block text-on-surface-variant break-all">
                       curl -X POST {typeof window !== "undefined" ? window.location.origin : ""}/api/v1/hooks/YOUR_COMPANY/test \
                     </code>
                     <code className="bv-mono block ml-4 text-on-surface-variant">
@@ -1299,15 +1290,16 @@ function SettingsContent() {
                         >{uiText("mf516b06d11bf")}</button>
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-2 gap-2 min-[481px]:grid-cols-3 sm:gap-3">
                       {[
                         { label: runtimeCopy("m797c03ac6662"), value: referral.stats.totalReferred },
                         { label: runtimeCopy("ma571fa84edbc"), value: referral.stats.converted },
                         { label: runtimeCopy("m48fa986d975f"), value: referral.stats.rewardsApplied },
                       ].map((s) => (
-                        <div key={s.label} className="text-center p-4 rounded-xl bv-glass">
+                        <div key={s.label} className="min-w-0 text-center p-2.5 sm:p-4 rounded-xl bv-glass">
                           <p className="bv-numeric text-2xl text-primary">{s.value}</p>
-                          <p className="bv-caption mt-0.5">{s.label}</p>
+                          {/* BRA-324: break between words only. This is a div, not a p: the unlayered globals.css rule `h1,h2,h3,p,label { overflow-wrap: anywhere }` beats any Tailwind (layered) utility on a p. */}
+                          <div className="bv-caption mt-0.5 [overflow-wrap:normal]" data-testid="referral-stat-label">{s.label}</div>
                         </div>
                       ))}
                     </div>
@@ -1319,7 +1311,7 @@ function SettingsContent() {
                           value={redeemCode}
                           onChange={(e) => setRedeemCode(e.target.value)}
                           placeholder={"AICOS-XXXXXXXX"}
-                          className="flex-1 px-3.5 py-2.5 rounded-xl text-sm font-mono bg-surface-container border border-outline-variant/30 text-on-surface outline-none focus:border-primary/50 transition-colors"
+                          className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl text-sm font-mono bg-surface-container border border-outline-variant/30 text-on-surface outline-none focus:border-primary/50 transition-colors"
                         />
                         <button
                           onClick={async () => {
@@ -1330,7 +1322,7 @@ function SettingsContent() {
                               setRedeemResult(res.reward); setRedeemCode("");
                             } catch (err) { if (current()) setRedeemResult(describeFailure(err)); }
                           }}
-                          className="bv-btn bv-btn-primary"
+                          className="bv-btn bv-btn-primary shrink-0 whitespace-nowrap"
                         >{uiText("m0a34e3a598e6")}</button>
                       </div>
                       {redeemResult && <p className="text-sm mt-2 text-primary">{redeemResult}</p>}
@@ -1347,7 +1339,7 @@ function SettingsContent() {
               <div className="bv-glass rounded-2xl p-6" style={{ borderColor: "rgba(255,77,77,0.3)", background: "rgba(255,77,77,0.03)" }}>
                 <div className="flex items-center gap-2 mb-1.5">
                   <span className="material-symbols-outlined text-error" style={{ fontSize: 20 }}>warning</span>
-                  <h2 className="bv-title font-headline font-bold uppercase text-error" style={{ fontSize: 16, letterSpacing: "0.04em" }}>{uiText("m2255caa19025")}</h2>
+                  <h2 tabIndex={-1} className="bv-title font-headline font-bold uppercase text-error" style={{ fontSize: 16, letterSpacing: "0.04em" }}>{uiText("m2255caa19025")}</h2>
                 </div>
                 <p className="bv-caption mb-5">{uiText("mcde607c76c72")}</p>
 
@@ -1382,13 +1374,20 @@ function SettingsContent() {
 
 /* ── Helpers ─────────────────────────────────────────────────── */
 
+/** BRA-324: "Member since" shows a year only for a real, plausible date; missing/garbled → "" (the row hides: when in doubt, say nothing). */
+function memberSinceYear(createdAt: unknown): string {
+  if (typeof createdAt !== "string" || createdAt.trim() === "") return "";
+  const year = new Date(createdAt).getFullYear();
+  return Number.isFinite(year) && year >= 2000 && year <= new Date().getFullYear() + 1 ? String(year) : "";
+}
+
 function ForgeSection({ title, subtitle, icon, children }: { title: string; subtitle: string; icon?: string; children: React.ReactNode }) {
   return (
     <div className="bv-glass rounded-2xl p-6 bv-rise">
       <div className="mb-5 pb-4 border-b border-outline-variant/15">
         <div className="flex items-center gap-2 mb-0.5">
           {icon && <span className="material-symbols-outlined text-primary" style={{ fontSize: 18 }}>{icon}</span>}
-          <h2 className="bv-title font-headline font-bold uppercase" style={{ fontSize: 15, letterSpacing: "0.04em" }}>{title}</h2>
+          <h2 tabIndex={-1} className="bv-title font-headline font-bold uppercase" style={{ fontSize: 15, letterSpacing: "0.04em" }}>{title}</h2>
         </div>
         <p className="bv-caption">{subtitle}</p>
       </div>

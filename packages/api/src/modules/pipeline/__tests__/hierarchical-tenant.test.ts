@@ -20,15 +20,17 @@ const prismaMock = vi.hoisted(() => ({
   agent: { findUnique: vi.fn() },
   run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
   runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
-  activityLog: { create: vi.fn() },
+  activityLog: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
+  toolCall: { findMany: vi.fn().mockResolvedValue([]) },
 }));
-vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
+// BRA-212: the governance engine reads the run via a tenant-scoped findFirst (include.steps); route it to the findUnique fake these tests already drive.
+vi.mock("../../../lib/db", () => ({ prisma: { ...prismaMock, run: { ...prismaMock.run, findFirst: (a: any) => (a?.include?.steps ? prismaMock.run.findUnique(a) : prismaMock.run.findFirst(a)) } } }));
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 
 vi.mock("../hierarchical", () => ({
   buildManagerContext: () => "team context",
   loadWorkers: async () => [],
-  recordManagerDispatch: async () => {},
+  recordManagerDispatch: async () => "mgr-step-1",
   resolveWorker: async () => ({
     id: "worker-1",
     name: "Researcher",
@@ -113,6 +115,12 @@ describe("hierarchical runner — worker tenant propagation (D-011)", () => {
     expect(workerCall.tenantId).toBe("tenant-1");
     expect(workerCall.systemPrompt).toBe("You are a worker.");
     expect(workerCall.model).toBe("llama-3.3-70b-versatile");
+
+    // BRA-212: the governance engine (per-delegation check + final job-budget check) reads the run bound to the
+    // run's tenant. The db mock routes the engine's include-read to run.findUnique; every such read must carry it.
+    const engineReads = prismaMock.run.findUnique.mock.calls.map((c) => (c[0] as { where: { id: string; pipeline?: { company?: { tenantId?: string } } }; include?: unknown }));
+    expect(engineReads.length).toBeGreaterThanOrEqual(2); // delegation check + final check
+    for (const r of engineReads) expect(r.where).toEqual({ id: "run-1", pipeline: { company: { tenantId: "tenant-1" } } });
 
     // Run completes normally with the worker cost folded in
     expect(prismaMock.run.updateMany).toHaveBeenCalledWith(

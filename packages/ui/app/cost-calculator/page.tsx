@@ -1,7 +1,8 @@
 import { getTranslations as getSeoTranslations } from "next-intl/server";
 
-import { useTranslations as useLegacyTranslations } from "next-intl";
+import { useLocale, useTranslations as useLegacyTranslations } from "next-intl";
 import type { Metadata } from "next";
+import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import { brandTitle } from "../../lib/brand-title";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -20,21 +21,10 @@ export async function generateMetadata(): Promise<Metadata> {
 };
 }
 
-const PLANNED_PLANS = [
-  {
-    name: "Individual",
-    price: "$19.99/month",
-    audience: "For one person using tenant-owned BYOK or a local model route.",
-  },
-  {
-    name: "Team",
-    price: "$39/active-user/month",
-    audience: "For teams using tenant-owned BYOK or a local model route.",
-  },
-] as const;
-
 export default function CostCalculatorPage() {
   const uiText = useLegacyTranslations("uiCopy");
+  const publicCopy = useLegacyTranslations("publicPreview");
+  const box = appSubscribeCopy(publicCopy, useLocale(), { signInHint: false });
   return (
     <div className="min-h-screen bv-mesh">
       <nav
@@ -81,22 +71,7 @@ export default function CostCalculatorPage() {
           <p className="text-lg leading-relaxed" style={{ color: "var(--color-on-surface-variant)" }}>{uiText("mfdf38497de3a")}</p>
         </header>
 
-        <section className="mt-12 grid gap-5 md:grid-cols-2" aria-label={uiText("m0a048a01849e")}>
-          {PLANNED_PLANS.map((plan) => (
-            <article key={plan.name} className="bv-glass p-7">
-              <p className="bv-micro mb-3" style={{ color: "var(--color-outline)" }}>{uiText("m865128d3e4d4")}</p>
-              <h2 className="font-headline text-2xl font-bold" style={{ color: "var(--color-on-surface)" }}>
-                {plan.name}
-              </h2>
-              <p className="bv-mono mt-3 text-xl" style={{ color: "var(--color-primary)" }}>
-                {plan.price}
-              </p>
-              <p className="mt-4 leading-relaxed" style={{ color: "var(--color-on-surface-variant)" }}>
-                {plan.audience}
-              </p>
-            </article>
-          ))}
-        </section>
+        <AppSubscribeBox copy={box} className="mt-12" />
 
         <aside className="bv-glass mt-8 p-7" aria-label={uiText("m4d17edf4bcc6")}>
           <h2 className="font-headline text-xl font-bold" style={{ color: "var(--color-on-surface)" }}>{uiText("m17a77e8ea42f")}</h2>

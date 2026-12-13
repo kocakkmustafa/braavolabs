@@ -19,7 +19,7 @@ vi.mock("../../../middleware/rateLimit", () => ({
 vi.mock("../builder", () => ({ startBuildSession: vi.fn(), continueBuildSession: vi.fn(), confirmBuild: vi.fn(), getSession: vi.fn() }));
 const composeAgent = vi.hoisted(() => vi.fn());
 vi.mock("../../agent/composer", async (orig) => ({ ...(await orig<typeof import("../../agent/composer")>()), composeAgent }));
-vi.mock("../../agent/registry", () => ({ getToolNames: () => ["web_search"], getTool: vi.fn() }));
+vi.mock("../../agent/registry", () => ({ getToolNames: () => ["web_search"], getTool: vi.fn(), getToolMeta: () => undefined, isMoneyTouching: () => false }));
 vi.mock("../company-capacity", () => ({ assertCompanyCapacity: vi.fn() }));
 vi.mock("../../billing/entitlement-ledger.service", () => ({ getEffectivePlan: vi.fn() }));
 
@@ -34,7 +34,7 @@ function paths() {
 async function call(path: string, body: any, tenantId = "tenant-a") {
   const out: any = { status: 200, body: undefined, error: undefined };
   const res = { status(c: number) { out.status = c; return this; }, json(v: any) { out.body = v; return this; } };
-  await route(path)({ params: { id: "company-a" }, auth: { tenantId, userId: "u1" }, body }, res, (e: any) => { out.error = e; });
+  await route(path)({ params: { id: "company-a" }, auth: { tenantId, userId: "u1", role: "OWNER" }, body }, res, (e: any) => { out.error = e; });
   return out;
 }
 

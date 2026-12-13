@@ -335,25 +335,25 @@ dashboardRouter.get("/finance", async (req, res, next) => {
     const now = new Date();
     const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const runs = await prisma.run.findMany({
+    // Summed in the database; the month's rows are never loaded.
+    const agg = await prisma.run.aggregate({
       where: {
         createdAt: { gte: periodStart },
         pipeline: { company: { tenantId } },
         costUsd: { not: null },
       },
-      select: { costUsd: true },
+      _sum: { costUsd: true },
+      _count: { _all: true },
     });
 
-    const totalCost = runs.reduce(
-      (sum, r) => sum + Number(r.costUsd ?? 0),
-      0,
-    );
+    const totalCost = Number(agg._sum.costUsd ?? 0);
+    const runCount = agg._count._all;
 
     res.json({
       period: { start: periodStart.toISOString(), end: now.toISOString() },
       totalCostUsd: totalCost,
-      runCount: runs.length,
-      avgCostPerRun: runs.length > 0 ? totalCost / runs.length : 0,
+      runCount,
+      avgCostPerRun: runCount > 0 ? totalCost / runCount : 0,
     });
   } catch (err) { next(err); }
 });

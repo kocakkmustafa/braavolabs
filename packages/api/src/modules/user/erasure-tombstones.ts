@@ -20,6 +20,7 @@
  */
 import { createHash } from "node:crypto";
 import { appendFile } from "node:fs/promises";
+import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { runWithoutTenant } from "../../lib/tenant-context";
 
@@ -44,29 +45,43 @@ export function tombstonesFor(subjects: ErasureSubject[], now: Date): Tombstone[
   });
 }
 
+async function insertTombstones(tx: { $executeRaw: (s: TemplateStringsArray, ...v: any[]) => Promise<unknown> }, tombstones: Tombstone[]) {
+  for (const t of tombstones) {
+    await tx.$executeRaw`INSERT INTO erasure_tombstones (subject_kind, subject_hash, erased_at, expires_at)
+      VALUES (${t.kind}, ${t.hash}, ${t.erasedAt}, ${t.expiresAt})
+      ON CONFLICT (subject_kind, subject_hash)
+      DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at)`;
+  }
+}
+
+/** Append tombstones to the external ledger (no-op without a path). */
+export async function appendErasureLedger(tombstones: Tombstone[], ledgerPath?: string): Promise<void> {
+  if (!ledgerPath || tombstones.length === 0) return;
+  const lines = tombstones.map((t) => JSON.stringify({ kind: t.kind, hash: t.hash,
+    erasedAt: t.erasedAt.toISOString(), expiresAt: t.expiresAt.toISOString() }) + "\n").join("");
+  await appendFile(ledgerPath, lines, { mode: 0o600 });
+}
+
 /**
- * Persist tombstones (idempotent) and append them to the external ledger when
- * configured. Call BEFORE deleting the rows: if the deletion then fails, the
- * tombstone only re-applies an erasure the account holder already requested.
+ * Persist tombstones (idempotent). Call BEFORE deleting the rows.
+ *
+ * - Without `tx` (previous behaviour): own transaction, then the ledger file
+ *   is appended when `ledgerPath` is set.
+ * - With `tx`: the row is written on the caller's transaction (one connection,
+ *   commits or rolls back with the deletion) and NO ledger file is written;
+ *   the caller appends it with `appendErasureLedger` after commit.
  */
 export async function recordErasureTombstones(
   subjects: ErasureSubject[],
-  options: { now?: Date; ledgerPath?: string } = {},
+  options: { now?: Date; ledgerPath?: string; tx?: any } = {},
 ): Promise<Tombstone[]> {
   const tombstones = tombstonesFor(subjects, options.now ?? new Date());
-  await tenantTx(async (tx) => {
-    for (const t of tombstones) {
-      await tx.$executeRaw`INSERT INTO erasure_tombstones (subject_kind, subject_hash, erased_at, expires_at)
-        VALUES (${t.kind}, ${t.hash}, ${t.erasedAt}, ${t.expiresAt})
-        ON CONFLICT (subject_kind, subject_hash)
-        DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at)`;
-    }
-  });
-  if (options.ledgerPath) {
-    const lines = tombstones.map((t) => JSON.stringify({ kind: t.kind, hash: t.hash,
-      erasedAt: t.erasedAt.toISOString(), expiresAt: t.expiresAt.toISOString() }) + "\n").join("");
-    await appendFile(options.ledgerPath, lines, { mode: 0o600 });
+  if (options.tx) {
+    await insertTombstones(options.tx, tombstones);
+    return tombstones;
   }
+  await tenantTx(async (tx) => { await insertTombstones(tx, tombstones); });
+  await appendErasureLedger(tombstones, options.ledgerPath);
   return tombstones;
 }
 
@@ -90,26 +105,58 @@ export function parseLedger(text: string): Tombstone[] {
 
 export interface ReapplyResult { ledgerMerged: number; tenantsDeleted: number; usersDeleted: number; tombstonesPurged: number }
 
+/** The only client surface the re-application needs: an interactive transaction. */
+export interface ReapplyClient {
+  $transaction<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>, options?: { timeout?: number; maxWait?: number }): Promise<T>;
+}
+
 /**
  * Restore-time re-application. Runs as an explicit all-tenant maintenance
  * path in one transaction: merge ledger tombstones, delete matching tenants
  * (cascade) and users, then purge expired tombstones. Idempotent.
+ *
+ * Deleting a tenant row is allowed only for the tenant bound to the session
+ * (row-level security on `tenants`), and an unbound maintenance session may
+ * not delete at all. Under the restricted runtime role that DELETE therefore
+ * matches 0 rows without an error, and an erased account would silently come
+ * back. The restore script passes `client` connected as the schema owner
+ * (MIGRATE_DATABASE_URL), which is exempt. Whatever the connection, the matches
+ * are counted first and a short delete is an error, never a silent 0.
  */
-export async function reapplyErasures(options: { ledger?: Tombstone[]; now?: Date } = {}): Promise<ReapplyResult> {
+export async function reapplyErasures(
+  options: { ledger?: Tombstone[]; now?: Date; client?: ReapplyClient } = {},
+): Promise<ReapplyResult> {
   const now = options.now ?? new Date();
   const ledger = options.ledger ?? [];
-  return runWithoutTenant("maintenance:erasure-reapply", () => tenantTx(async (tx) => {
+  const run = async (tx: Prisma.TransactionClient): Promise<ReapplyResult> => {
     for (const t of ledger) {
       await tx.$executeRaw`INSERT INTO erasure_tombstones (subject_kind, subject_hash, erased_at, expires_at)
         VALUES (${t.kind}, ${t.hash}, ${t.erasedAt}, ${t.expiresAt})
         ON CONFLICT (subject_kind, subject_hash)
         DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at)`;
     }
+    const tenantsDue = await tx.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM tenants t
+      JOIN erasure_tombstones e ON e.subject_kind = 'tenant' AND e.subject_hash = encode(sha256(convert_to(t.id, 'UTF8')), 'hex')`;
     const tenantsDeleted = await tx.$executeRaw`DELETE FROM tenants t USING erasure_tombstones e
       WHERE e.subject_kind = 'tenant' AND e.subject_hash = encode(sha256(convert_to(t.id, 'UTF8')), 'hex')`;
+    assertNothingSkipped("tenants", tenantsDue[0]?.n ?? 0, tenantsDeleted);
+    // Counted after the tenant delete: users removed by the cascade are already gone.
+    const usersDue = await tx.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM users u
+      JOIN erasure_tombstones e ON e.subject_kind = 'user' AND e.subject_hash = encode(sha256(convert_to(u.id, 'UTF8')), 'hex')`;
     const usersDeleted = await tx.$executeRaw`DELETE FROM users u USING erasure_tombstones e
       WHERE e.subject_kind = 'user' AND e.subject_hash = encode(sha256(convert_to(u.id, 'UTF8')), 'hex')`;
+    assertNothingSkipped("users", usersDue[0]?.n ?? 0, usersDeleted);
     const tombstonesPurged = await tx.$executeRaw`DELETE FROM erasure_tombstones WHERE expires_at < ${now}`;
     return { ledgerMerged: ledger.length, tenantsDeleted, usersDeleted, tombstonesPurged };
-  }, { timeout: 120_000 }));
+  };
+  return runWithoutTenant("maintenance:erasure-reapply", () =>
+    options.client ? options.client.$transaction(run, { timeout: 120_000 }) : tenantTx(run, { timeout: 120_000 }));
+}
+
+function assertNothingSkipped(kind: string, due: number, deleted: number): void {
+  if (deleted < due) {
+    throw new Error(
+      `Erasure re-application deleted ${deleted} of ${due} matching ${kind}; the connection role is not allowed to delete them ` +
+      "(run it with the schema-owner connection, MIGRATE_DATABASE_URL). Nothing was changed.");
+  }
 }

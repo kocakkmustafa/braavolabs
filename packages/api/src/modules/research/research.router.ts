@@ -17,6 +17,7 @@ import { rateLimit } from "../../middleware/rateLimit";
 import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { startCompare, startResearch } from "./research.service";
+import { RESEARCH_LIMITS } from "./research-limits";
 import { runTenantCascade, runTenantSelectedCascade } from "./cascade.service";
 import { listCompareSelectionOptions } from "../../services/compare-options";
 
@@ -35,9 +36,9 @@ const startLimiter = rateLimit({
 const startSchema = z.object({
   companyId: z.string().min(1),
   query: z.string().min(5).max(1000),
-  maxRounds: z.number().int().min(1).max(6).optional(),
-  maxSources: z.number().int().min(5).max(40).optional(),
-  maxCostUsd: z.number().min(0.1).max(10).optional(),
+  maxRounds: z.number().int().min(RESEARCH_LIMITS.maxRounds.min).max(RESEARCH_LIMITS.maxRounds.max).optional(),
+  maxSources: z.number().int().min(RESEARCH_LIMITS.maxSources.min).max(RESEARCH_LIMITS.maxSources.max).optional(),
+  maxCostUsd: z.number().min(RESEARCH_LIMITS.maxCostUsd.min).max(RESEARCH_LIMITS.maxCostUsd.max).optional(),
   // E2/T8: augment the final synthesis with a multi-model compare across
   // the tenant's configured providers (embedded in findings.multiModel).
   multiModel: z.boolean().optional(),

@@ -20,6 +20,8 @@ export interface AgentConfig {
 export interface NLEditRequest {
   instruction: string;
   currentConfig: AgentConfig;
+  /** BRA-261: the tool names the registry knows (a tool is only ever added under one of these names). */
+  registeredTools: ReadonlySet<string>;
 }
 
 export interface ConfigChange {
@@ -33,6 +35,8 @@ export interface NLEditResult {
   updatedConfig: AgentConfig;
   changes: ConfigChange[];
   summary: string;
+  /** BRA-261: tools the instruction asked for that are not available (unregistered, or not allowed for this user / plan). */
+  droppedTools: string[];
 }
 
 // ─── Known model aliases ──────────────────────────────────
@@ -65,7 +69,36 @@ const MODEL_ALIASES: Record<string, string> = {
 
 // ─── Known tool names ─────────────────────────────────────
 
-const TOOL_ALIASES: Record<string, string> = {
+// BRA-261: every target is a tool NAME THE REGISTRY HAS (agent/registry.ts). The earlier table invented names
+// (post_to_linkedin, send_email, hubspot_crm, ...) that do not exist, so "apply" failed with 400 AGENT_TOOLS_INVALID
+// and the whole edit was lost. A phrase with no unambiguous registered tool is simply NOT listed here: it is
+// reported back as an unavailable tool (droppedTools) instead of being turned into an invented name.
+export const TOOL_ALIASES: Record<string, string> = {
+  "linkedin posting": "social_create_post",
+  "linkedin post": "social_create_post",
+  "linkedin": "social_create_post",
+  "tiktok posting": "social_create_post",
+  "tiktok post": "social_create_post",
+  "tiktok": "social_create_post",
+  "twitter posting": "social_create_post",
+  "twitter post": "social_create_post",
+  "twitter": "social_create_post",
+  "email sending": "email_send",
+  "email send": "email_send",
+  "email": "email_send",
+  "web search": "web_search",
+  "search": "web_search",
+  "generate post": "generate_post",
+  "post generation": "generate_post",
+  "schedule": "schedule_content",
+  "scheduling": "schedule_content",
+  "image generation": "generate_image",
+  "image": "generate_image",
+};
+
+// The invented names v0.2.8 stored for these phrases. Used ONLY to recognise a name an agent may still carry, so
+// "remove <phrase>" keeps finding it; nothing is ever ADDED under one of these names.
+const LEGACY_TOOL_ALIASES: Record<string, string> = {
   "linkedin posting": "post_to_linkedin",
   "linkedin post": "post_to_linkedin",
   "linkedin": "post_to_linkedin",
@@ -78,17 +111,11 @@ const TOOL_ALIASES: Record<string, string> = {
   "email sending": "send_email",
   "email send": "send_email",
   "email": "send_email",
-  "web search": "web_search",
-  "search": "web_search",
-  "generate post": "generate_post",
-  "post generation": "generate_post",
   "hubspot": "hubspot_crm",
   "crm": "hubspot_crm",
   "analytics": "run_analytics",
   "schedule": "schedule_post",
   "scheduling": "schedule_post",
-  "image generation": "generate_image",
-  "image": "generate_image",
   "seo": "seo_analysis",
   "seo analysis": "seo_analysis",
   "content calendar": "content_calendar",
@@ -139,7 +166,48 @@ const LANGUAGE_MAP: Record<string, string> = {
 
 // ─── Rule-based parser ────────────────────────────────────
 
-type Rule = (instruction: string, config: AgentConfig) => ConfigChange | null;
+/** What a rule may report besides its change: tool names the instruction asked for that cannot be added. */
+interface RuleContext {
+  registeredTools: ReadonlySet<string>;
+  dropped: Array<{ name: string }>;
+}
+
+/** Words after "add" that belong to the emoji / hashtag / prompt rules. */
+const NOT_A_TOOL_REQUEST = /^(?:more_)?(?:emojis?|hashtags?)$|^(?:to_)?(?:system_)?(?:prompt|instructions?)(?:_|$)/;
+
+type Rule = (instruction: string, config: AgentConfig, ctx: RuleContext) => ConfigChange | null;
+
+/** Ordinary sentence words: a short "add ..." phrase containing one of them is prose, not a tool name (BRA-266 D2). */
+const PROSE_WORDS: ReadonlySet<string> = new Set([
+  "to", "of", "for", "in", "on", "with", "by", "from", "at", "about", "into", "that", "your", "our", "my", "this", "these",
+  "those", "some", "any", "more", "an", "a", "the", "it", "its", "as",
+]);
+
+/** A phrase that can be a tool name (letters, digits, underscore) once its spaces became underscores. */
+const TOOL_NAME_LIKE = /^[a-z][a-z0-9_.-]{1,146}$/; // static names are [a-z0-9_]; connector names may carry . and -
+
+/**
+ * True when the first phrase after "add" is no tool: not a name the registry knows or the agent holds, and it reads like the
+ * emoji / hashtag / prompt / instruction rules' text (or any prose: a colon, function words, more than three words).
+ */
+function firstPhraseIsNotAToolList(first: string, config: AgentConfig, ctx: RuleContext): boolean {
+  const requested = normalizePhrase(first.replace(/^(?:also\s+)?(?:add\s+)?(?:the\s+)?(?:a\s+)?/i, ""));
+  const name = TOOL_ALIASES[requested] || requested.replace(/\s+/g, "_");
+  if (ctx.registeredTools.has(name) || config.tools.some((t) => t.toLowerCase() === name)) return false;
+  const words = requested.split(/\s+/);
+  return (
+    /^(?:more\s+)?(?:emojis?|hashtags?)\b/.test(requested) ||
+    /^(?:to\s+)?(?:the\s+)?(?:system\s+)?(?:prompt|instructions?)\b/.test(requested) ||
+    requested.includes(":") ||
+    words.length > 3 ||
+    words.some((w) => PROSE_WORDS.has(w))
+  );
+}
+
+/** Trim, lower-case, and drop the combining dot a Turkish capital İ leaves behind ("LİNKEDİN" -> "linkedin"). */
+function normalizePhrase(text: string): string {
+  return text.trim().toLowerCase().replace(/̇/g, "");
+}
 
 function appendToSystemPrompt(config: AgentConfig, addition: string): string {
   const current = config.systemPrompt.trim();
@@ -301,20 +369,53 @@ const rules: Rule[] = [
   },
 
   // ── Add tool ────────────────────────────────────────────
-  (inst, config) => {
-    const match = inst.match(/\badd\s+(?:the\s+)?(?:a\s+)?(.+?)(?:\s+tool)?$/i);
+  (inst, config, ctx) => {
+    const match = inst.match(/\badd\s+(?:the\s+)?(?:a\s+)?(.+?)(?:\s+tools?)?$/i);
     if (!match) return null;
 
-    const requested = match[1].trim().toLowerCase();
-    // Check aliases
-    const toolName = TOOL_ALIASES[requested] || requested.replace(/\s+/g, "_");
-
-    if (config.tools.includes(toolName)) return null;
+    // The tool phrases end at a comma / semicolon / "and" / "then": "add web search and email" names two tools; a later
+    // part that is ANOTHER instruction ("add linkedin posting tool and use sonnet") is not taken for a tool (below) and
+    // is handled by its own rule.
+    let parts = match[1].split(/\s*[,;]\s*|\s+(?:and|then)\s+/i).map((p) => p.trim()).filter(Boolean);
+    const saidTool = /\s+tools?$/i.test(parts[0] ?? "") || /\s+tools?$/i.test(match[0]);
+    // teyit #406 (1): when the FIRST phrase is not a tool list at all (an emoji / hashtag / prompt / instruction request, or prose
+    // that never said "tool"), the words after "and" / "," are part of THAT instruction's text ("add instruction: discuss search
+    // and email"): they are never taken for tool names (the prompt and emoji rules handle the sentence).
+    if (!saidTool && parts.length > 1 && firstPhraseIsNotAToolList(parts[0], config, ctx)) parts = [parts[0]];
+    const heldLower = new Set(config.tools.map((t) => t.toLowerCase()));
+    const toAdd: string[] = [];
+    parts.forEach((part, i) => {
+      // each part may repeat the verb: "add X tool and add Y tool", "add X and also add Y" (teyit #406 (2))
+      const requested = normalizePhrase(part.replace(/^(?:also\s+)?(?:add\s+)?(?:also\s+)?(?:the\s+)?(?:a\s+)?/i, "").replace(/\s+tools?$/i, ""));
+      if (!requested) return;
+      // Check aliases
+      const alias = TOOL_ALIASES[requested];
+      const toolName = alias || requested.replace(/\s+/g, "_");
+      // BRA-266 D1: connector names are case-sensitive and the phrase was lower-cased: a tool the agent already holds
+      // (whatever its case) is not added a second time and produces no "Added" row.
+      if (heldLower.has(toolName) || toAdd.includes(toolName)) return;
+      // BRA-261: only a name the registry knows may be added. Anything else is dropped here and reported, never
+      // written into the preview (it would fail the whole apply with a 400).
+      if (ctx.registeredTools.has(toolName)) {
+        toAdd.push(toolName);
+        return;
+      }
+      // Reported as "not an available tool" only when it reads like a tool request. The first phrase: the word "tool" was said,
+      // or it is short and plain ("add sentiment analysis"); BRA-266 D2: a short phrase made of ordinary sentence words ("add a
+      // call to action") is prose, not a tool. A LATER part is reported only when the sentence said "tool" (otherwise it is
+      // most likely another instruction).
+      const words = requested.split(/\s+/);
+      const prose = words.some((w) => PROSE_WORDS.has(w));
+      // (the trailing "tool" of the sentence belongs to the LAST part only; the first part's own "tool" is `saidTool`)
+      const asked = i === 0 ? saidTool || (words.length <= 3 && !prose) : i === parts.length - 1 && /\s+tools?$/i.test(match[0]);
+      if (TOOL_NAME_LIKE.test(toolName) && asked) ctx.dropped.push({ name: toolName });
+    });
+    if (toAdd.length === 0) return null;
     return {
       field: "tools",
       oldValue: [...config.tools],
-      newValue: [...config.tools, toolName],
-      reason: `Added "${toolName}" to the tools list`,
+      newValue: [...config.tools, ...toAdd],
+      reason: toAdd.length === 1 ? `Added "${toAdd[0]}" to the tools list` : `Added ${toAdd.map((t) => `"${t}"`).join(", ")} to the tools list`,
     };
   },
 
@@ -323,11 +424,17 @@ const rules: Rule[] = [
     const match = inst.match(/\b(?:remove|delete|disable)\s+(?:the\s+)?(?:a\s+)?(.+?)(?:\s+tool)?$/i);
     if (!match) return null;
 
-    const requested = match[1].trim().toLowerCase();
-    const toolName = TOOL_ALIASES[requested] || requested.replace(/\s+/g, "_");
-
-    // Try exact match first, then fuzzy
-    let idx = config.tools.indexOf(toolName);
+    const requested = normalizePhrase(match[1]);
+    // Exact names first: the registered alias target, the invented name v0.2.8 stored for the same phrase (an agent
+    // may still carry it), then the phrase itself with underscores; then a fuzzy match on the phrase.
+    const candidates = [TOOL_ALIASES[requested], LEGACY_TOOL_ALIASES[requested], requested.replace(/\s+/g, "_")].filter(
+      (c): c is string => typeof c === "string" && c.length > 0,
+    );
+    let idx = -1;
+    for (const candidate of candidates) {
+      idx = config.tools.indexOf(candidate);
+      if (idx !== -1) break;
+    }
     if (idx === -1) {
       idx = config.tools.findIndex((t) => t.toLowerCase().includes(requested.replace(/\s+/g, "_")));
     }
@@ -507,15 +614,17 @@ export function applyNaturalLanguageEdit(req: NLEditRequest): NLEditResult {
     return {
       updatedConfig: { ...currentConfig },
       changes: [],
+      droppedTools: [],
       summary: "No instruction provided — no changes made.",
     };
   }
 
   const changes: ConfigChange[] = [];
   let config: AgentConfig = { ...currentConfig, tools: [...currentConfig.tools] };
+  const ctx: RuleContext = { registeredTools: req.registeredTools, dropped: [] };
 
   for (const rule of rules) {
-    const change = rule(normalizedInstruction, config);
+    const change = rule(normalizedInstruction, config, ctx);
     if (change) {
       changes.push(change);
       // Apply the change to the running config so subsequent rules see updated state
@@ -523,21 +632,29 @@ export function applyNaturalLanguageEdit(req: NLEditRequest): NLEditResult {
     }
   }
 
-  if (changes.length === 0) {
-    return {
-      updatedConfig: config,
-      changes: [],
-      summary: `Could not interpret instruction: "${normalizedInstruction}". Try commands like "make the tone more formal", "add LinkedIn posting tool", "use sonnet", "set temperature to 0.5", or "respond in Turkish".`,
-    };
-  }
-
-  const summary = changes.length === 1
-    ? changes[0].reason
-    : `Applied ${changes.length} changes: ${changes.map((c) => c.reason).join("; ")}`;
+  // Tools the instruction asked for that cannot be added. "add emojis" / "add hashtags" / "add instruction ..." are the
+  // style rules' phrasing, not a request for a tool: they are never reported as an unavailable tool.
+  const droppedTools = [...new Set(ctx.dropped.map((d) => d.name).filter((n) => !NOT_A_TOOL_REQUEST.test(n)))];
 
   return {
     updatedConfig: config,
     changes,
-    summary,
+    droppedTools,
+    summary: summarizeEdit(changes, droppedTools, normalizedInstruction),
   };
+}
+
+/** The one-line summary of an edit (also rebuilt by the preview when the tool policy drops a requested tool). */
+export function summarizeEdit(changes: readonly ConfigChange[], droppedTools: readonly string[], instruction: string): string {
+  if (changes.length === 0) {
+    return droppedTools.length > 0
+      ? `No changes made: ${droppedTools.join(", ")} ${droppedTools.length === 1 ? "is" : "are"} not an available tool.`
+      : `Could not interpret instruction: "${instruction}". Try commands like "make the tone more formal", "add LinkedIn posting tool", "use sonnet", "set temperature to 0.5", or "respond in Turkish".`;
+  }
+  const baseSummary = changes.length === 1
+    ? changes[0].reason
+    : `Applied ${changes.length} changes: ${changes.map((c) => c.reason).join("; ")}`;
+  return droppedTools.length > 0
+    ? `${baseSummary}. Not added (not an available tool): ${droppedTools.join(", ")}`
+    : baseSummary;
 }

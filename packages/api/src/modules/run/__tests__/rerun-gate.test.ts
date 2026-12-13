@@ -106,6 +106,23 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: { id: "rs-1" }, data: expect.objectContaining({ status: "FAILED" }) });
   });
 
+  it("teyit #391 r3 Y-r3-2: başka işçi adımı zaten bitirdiyse (lateCompleted, stepId dolu) RunStep RUNNING'de kalmaz, önceki durumuna döner", async () => {
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+    seed("Gönder", 1, [SAFE, RISKY]);
+    m.executeStep.mockResolvedValue({ stepId: "rs-old", status: "COMPLETED", lateCompleted: true });
+    const { err } = await rerun();
+    expect(err).toBeUndefined();
+    expect(m.stepUpdate).toHaveBeenCalledTimes(2); // RUNNING'e alma + geri yazma
+    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: { id: "rs-1" }, data: expect.objectContaining({ status: "FAILED" }) });
+  });
+
+  it("lateCompleted olmayan normal tamamlanma: satır geri yazılmaz (canlı davranış aynı)", async () => {
+    seed("Gönder", 1, [SAFE, RISKY]);
+    m.executeStep.mockResolvedValue({ stepId: "rs-1", status: "COMPLETED" });
+    await rerun();
+    expect(m.stepUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it("kapı kapalı: eski gevşek eşleşme değişir DEĞİL ve executeStep'e config VERİLMEZ (prompt birebir eski)", async () => {
     seed("Gönder", 1, [SAFE, RISKY]);
     const { err } = await rerun();

@@ -11,7 +11,7 @@ const backupAndOffsite = compose.split('\n  postgres-backup:\n')[1]?.split('\nvo
 assert.ok(backupAndOffsite, 'actual backup service exists');
 // BRA-169/170: the dump service and the off-site copier are separate services.
 const [dumpPart, offsiteBody] = backupAndOffsite.split('\n  postgres-backup-offsite:\n');
-const service = dumpPart?.split('\n\n  # Off-site copy of the backups')[0]; // the dump service only, without the next service's comment block
+const service = dumpPart?.split('\n  # Off-site copy of the backups')[0]; // the dump service only, without the next service's comment block
 const offsiteService = offsiteBody === undefined ? undefined : '\n' + offsiteBody;
 assert.ok(service && offsiteService, 'dump service and off-site copier both exist');
 const command = service.match(/    entrypoint: \|\n      sh -c '\n([\s\S]*?)\n      '\n/)?.[1];
@@ -348,4 +348,26 @@ test('BRA-169/170: separation of duties between the dump service and the off-sit
   assert.match(service, /\n      postgres-backup-offsite:\n        condition: service_started\n/, 'deploy `up -d postgres-backup` starts the copier too');
   for (const text of [service, offsiteService]) assert.match(text, /\n    profiles:\n      - backup\n/);
   assert.match(offsiteService, /AWS_DEFAULT_REGION: \$\{BACKUP_S3_REGION:-\$\{AWS_DEFAULT_REGION:-eu-central-1\}\}/, 'BRA-172: default region is Frankfurt');
+});
+
+test('BRA-170: the pinned copier image is pre-pulled by the deploy script (it pre-pulls every `backup`-profile image before cut-over)', () => {
+  const deploy = readFileSync(new URL('./deploy-platform.sh', import.meta.url), 'utf8');
+  assert.match(deploy, /--profile backup config --images/, 'the deploy script lists the images of the whole backup profile');
+  assert.match(offsiteService, /\n    profiles:\n      - backup\n/, 'the copier is in that profile, so its image is pulled before the cut-over');
+  assert.match(offsiteService, /\n    image: amazon\/aws-cli:[^\n]*@sha256:[0-9a-f]{64}\n/);
+});
+
+test('BRA-254: the backup container memory ceiling is 384M, within sane bounds, and the other services are untouched', () => {
+  const limit = service.match(/\n    deploy:\n      resources:\n        limits:\n(?:          #[^\n]*\n)*          memory: (\d+)M\n/);
+  assert.ok(limit, 'the backup service has a deploy.resources.limits.memory in M');
+  assert.equal(Number(limit[1]), 384);
+  assert.ok(Number(limit[1]) >= 256 && Number(limit[1]) <= 1024, 'between the old limit and the postgres ceiling');
+  assert.doesNotMatch(service, /reservations:/, 'a ceiling, not a reservation');
+  // the other services keep their ceilings (this change touches only the backup container)
+  const limitsOf = (name, next) => compose.split(`\n  ${name}:\n`)[1].split(`\n  ${next}:\n`)[0].match(/limits:\n\s+memory: (\w+)/)?.[1];
+  assert.equal(limitsOf('postgres', 'redis'), '1G');
+  assert.equal(limitsOf('redis', 'api'), '512M');
+  assert.equal(limitsOf('api', 'ui'), '1G');
+  assert.equal(limitsOf('ui', 'otel-collector'), '512M');
+  assert.equal(limitsOf('otel-collector', 'postgres-backup'), '256M');
 });

@@ -1,6 +1,6 @@
 # YULAlab — yerel Codex girişi
 
-Önce [ortak bağlam girişini](../../../AGENTS.md), ardından [bu reponun tek yerel ürün/güvenlik kaynağını](CLAUDE.md) oku. CLAUDE.md içindeki yerel bilgiler Codex ve Claude için aynıdır; teknik yöntemi model seçer, dosya işlem yetkisi üretmez.
+[Bu reponun tek yerel ürün/güvenlik kaynağını](CLAUDE.md) oku. CLAUDE.md içindeki yerel bilgiler Codex ve Claude için aynıdır; teknik yöntemi model seçer, dosya işlem yetkisi üretmez.
 
 Bu dosya Codex ve diğer kod ajanları içindir. Kısa tutulur; ayrıntı `CLAUDE.md`'dedir, çelişkide `CLAUDE.md` doğrudur.
 
@@ -21,5 +21,5 @@ Bu dosya Codex ve diğer kod ajanları içindir. Kısa tutulur; ayrıntı `CLAUD
 ## Dokunulmaz
 - Prod deploy: `v*` etiketi ya da elle workflow_dispatch — yalnız kurucu onayıyla; etiket itme ve deploy tetikleme yok.
 - Prisma göçleri (`packages/db`) ve RLS politikaları — yalnız açık talimatla.
-- Sır dosyaları (`.env*`, anahtarlar, `~/.secrets`); fiyat/abonelik kimlikleri.
-- Burun Farkı ve Iron Bank.
+- Sır dosyaları (`.env*`, anahtarlar, ev dizinindeki sır klasörleri); fiyat/abonelik kimlikleri.
+- Bu depo dışındaki diğer şirket depoları.

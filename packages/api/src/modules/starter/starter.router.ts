@@ -24,6 +24,7 @@ import { logger } from "../../lib/logger";
 import { assertCompanyCapacity } from "../company/company-capacity";
 import { assertAgentBatchCapacity } from "../company/agent-capacity";
 import { seedCreatorAsOwner } from "../company/owner-seed";
+import { assertSystemToolsRegistered } from "../agent/tool-policy";
 import {
   STARTER_TEMPLATES,
   STARTER_TEMPLATE_IDS,
@@ -164,7 +165,7 @@ starterRouter.post("/:id/clone", authMiddleware, async (req, res, next) => {
             name: agentDef.name,
             role: agentDef.role,
             systemPrompt: agentDef.systemPrompt,
-            tools: agentDef.tools as unknown as object,
+            tools: assertSystemToolsRegistered(agentDef.tools, "starter.create") as unknown as object,
             // model + maxTokens use the schema defaults (sonnet-4 + 4096),
             // but the trial path overrides at execution time to route
             // through Groq llama-3.3-70b-versatile. So we don't need to

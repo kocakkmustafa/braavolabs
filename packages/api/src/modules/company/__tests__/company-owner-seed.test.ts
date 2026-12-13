@@ -109,12 +109,12 @@ describe("oluşturan OWNER olur", () => {
   });
 
   it("materialiseTemplate (marketplace install) kullanıcı verilince", async () => {
-    await materialiseTemplate("tpl", "tenant-9", snapshot, {}, "user-9");
+    await materialiseTemplate("tpl", "tenant-9", snapshot, {}, "user-9", { role: "OWNER" });
     expect(state.members).toEqual([expect.objectContaining({ tenantId: "tenant-9", userId: "user-9", role: "OWNER" })]);
   });
 
   it("sistem yolu: materialiseTemplate kullanıcısız -> OWNER eklenmez", async () => {
-    await materialiseTemplate("tpl", "tenant-9", snapshot);
+    await materialiseTemplate("tpl", "tenant-9", snapshot, {}, undefined, { role: "OWNER" });
     expect(state.members).toEqual([]);
   });
 

@@ -23,9 +23,9 @@ function handler(router: any, method: string, path: string) {
   return router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods[method]).route.stack.at(-1).handle;
 }
 async function invoke(router: any, method: string, path: string) {
-  const res = { statusCode: 200, body: undefined as unknown, status(code: number) { this.statusCode = code; return this; }, json(value: unknown) { this.body = value; return this; }, redirect: vi.fn() };
+  const res = { statusCode: 200, body: undefined as unknown, status(code: number) { this.statusCode = code; return this; }, json(value: unknown) { this.body = value; return this; }, redirect: vi.fn(), cookie: vi.fn(), clearCookie: vi.fn() };
   let error: unknown;
-  await handler(router, method, path)({ auth: { tenantId: "tenant-A", userId: "user-A", role: "OWNER" }, params: { tenantSlug: "local-workspace" }, query: { code: "local-idp-code", state: "local-state" }, body: { issuer: "https://idp.example.invalid", clientId: "local-client", clientSecret: "local-test-secret", redirectUri: "https://api.braavolabs.com/api/v1/auth/sso/local-workspace/callback" } }, res, (err: unknown) => { error = err; });
+  await handler(router, method, path)({ headers: { cookie: "bv_sso_state=local-state" }, auth: { tenantId: "tenant-A", userId: "user-A", role: "OWNER" }, params: { tenantSlug: "local-workspace" }, query: { code: "local-idp-code", state: "local-state" }, body: { issuer: "https://idp.example.invalid", clientId: "local-client", clientSecret: "local-test-secret", redirectUri: "https://api.braavolabs.com/api/v1/auth/sso/local-workspace/callback" } }, res, (err: unknown) => { error = err; });
   return { res, error };
 }
 beforeEach(() => {
@@ -41,6 +41,9 @@ describe("SSO consults current paid authority before effects", () => {
   it("denies config upsert after ledger expiry despite a stale legacy Business plan", async () => {
     db.events.mockResolvedValue([expired]); const { error } = await invoke(ssoConfigRouter, "put", "/oidc");
     expect(error).toMatchObject({ statusCode: 402 }); expect(sso.upsert).not.toHaveBeenCalled(); expect(db.activity).not.toHaveBeenCalled();
+    // BRA-255: no web pricing page (web does not sell); status code unchanged
+    expect((error as Error).message).toBe("Enterprise SSO is not available on current plans.");
+    expect((error as Error).message).not.toMatch(/pricing/i);
     expect(db.events).toHaveBeenCalledWith({ where: { tenantId: "tenant-A" } });
   });
   it("denies public init after expiry before an IdP redirect", async () => {

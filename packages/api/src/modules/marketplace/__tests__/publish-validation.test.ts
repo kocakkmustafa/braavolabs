@@ -34,6 +34,7 @@ vi.mock("../../../lib/db", () => ({
       upsert: (...a: unknown[]) => connectorUpsert(...a),
       count: (...a: unknown[]) => connectorCount(...a),
     },
+    tenantConnector: { updateMany: async () => ({ count: 0 }) },
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },
     tenant: { findUnique: (...a: unknown[]) => tenantFindUnique(...a) },
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
@@ -236,6 +237,7 @@ describe("POST /publish — plan / quota / admin gate (T6)", () => {
       id: "c1",
       slug: "acme-crm",
       publisherTenantId: "pub-1",
+      mcpServerUrl: "https://mcp.acme.example/rpc",
       isApproved: true,
       version: "1.0.0",
     });

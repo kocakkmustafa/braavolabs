@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
   runAgentLoop: vi.fn(),
   transition: vi.fn(),
   activityCreate: vi.fn(),
+  deleteWheres: [] as Array<Record<string, unknown>>,
+  runReads: [] as Array<Record<string, unknown>>,
 }));
 
 function match(row: Row, where: Row): boolean {
@@ -23,7 +25,7 @@ function match(row: Row, where: Row): boolean {
 vi.mock("../../../lib/db", () => ({
   prisma: {
     run: {
-      findUnique: async () => ({
+      findUnique: async (args?: Record<string, unknown>) => (h.runReads.push(args ?? {}), {
         id: "run-1", budgetUsd: 1, input: {}, status: h.runStatus,
         pipeline: { company: { id: "co-1", name: "c", tenantId: "t-1", agents: [
           { id: "ag", name: "Op", role: "operator", systemPrompt: "s", tools: [], model: "m", maxTokens: 10, autonomy: "AUTONOMOUS" },
@@ -42,7 +44,7 @@ vi.mock("../../../lib/db", () => ({
       },
       findFirst: async ({ where }: any) => h.approvals.find((r) => match(r, where)) ?? null,
       create: async ({ data }: any) => { const r = { id: `ap-${++h.seq}`, consumedAt: null, decidedAt: null, ...data }; h.approvals.push(r); return r; },
-      deleteMany: async ({ where }: any) => { const n = h.approvals.length; h.approvals = h.approvals.filter((r) => !match(r, where)); return { count: n - h.approvals.length }; },
+      deleteMany: async ({ where }: any) => { h.deleteWheres.push(where); const n = h.approvals.length; h.approvals = h.approvals.filter((r) => !match(r, where)); return { count: n - h.approvals.length }; },
     },
   },
 }));
@@ -80,7 +82,7 @@ function approveLatest() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  h.approvals = []; h.seq = 0; h.runStatus = "RUNNING";
+  h.approvals = []; h.seq = 0; h.runStatus = "RUNNING"; h.deleteWheres = []; h.runReads = [];
   h.runStepCreate.mockResolvedValue({ id: "rs-1", startedAt: new Date() });
   h.runStepUpdate.mockResolvedValue({});
   h.transition.mockImplementation(async () => { h.runStatus = "WAITING_APPROVAL"; return { ok: true }; });
@@ -189,6 +191,16 @@ describe("STEP_APPROVAL_GATE açık", () => {
     expect(r.status).toBe("FAILED");
     expect(h.runAgentLoop).not.toHaveBeenCalled();
     expect(h.approvals).toHaveLength(0);
+  });
+
+  it("PR-1b: geri çekme (deleteMany) ve gate'in koşu okuması kiracı kapsamlı", async () => {
+    h.transition.mockResolvedValue({ ok: false, reason: "illegal_transition" });
+    h.runStatus = "COMPLETED";
+    await executeStep("run-1", GATED, 1, {});
+    expect(h.deleteWheres).toHaveLength(1);
+    expect(h.deleteWheres[0]).toMatchObject({ status: "PENDING", tenantId: "t-1" });
+    // the gate's own status re-read (after the transition failed) is the last run read and names the tenant
+    expect(h.runReads.at(-1)).toMatchObject({ where: { id: "run-1", pipeline: { company: { tenantId: "t-1" } } } });
   });
 
   it("paralel kardeş koşuyu zaten bekletiyorsa ikinci kapı da bekler (çalışmaz)", async () => {

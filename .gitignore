@@ -72,3 +72,6 @@ HOLDING_CORE/
 
 # Release artifacts (generated)
 /dist-release/
+
+# Live e2e evidence (local only)
+findings-e*/

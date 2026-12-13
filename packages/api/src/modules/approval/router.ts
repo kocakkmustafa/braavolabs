@@ -2,11 +2,13 @@ import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
+import { isExactActionApprovalEnabled } from "./exact-action";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
-import { decideResume, type JobState } from "../run/job-state";
+import { decideResume, isTerminal, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { z } from "zod";
@@ -61,17 +63,26 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
     });
     const runToCompany = new Map(runs.map((r) => [r.id, r.pipeline.companyId]));
 
+    // The lookup depends only on the company, so it runs once per distinct company
+    // (approvals of the same company share the answer); each query is its own
+    // RLS-bound transaction, so one per approval was an N+1 on the connection pool.
+    const draftByCompany = new Map<string, Promise<Parameters<typeof artifactFromDraft>[0] | null>>();
     for (const o of needsDraft) {
       const companyId = runToCompany.get(o.runId);
       if (!companyId) continue;
       // Most recent pending/approved draft for this company is the best guess at
       // "the content this approval is about". Tenant isolation holds because the
       // company was reached only through this tenant's run.
-      const draft = await prisma.draft.findFirst({
-        where: { companyId, status: { in: ["PENDING", "APPROVED"] } },
-        orderBy: { createdAt: "desc" },
-        select: { type: true, title: true, channel: true, content: true },
-      });
+      let pending = draftByCompany.get(companyId);
+      if (!pending) {
+        pending = prisma.draft.findFirst({
+          where: { companyId, status: { in: ["PENDING", "APPROVED"] } },
+          orderBy: { createdAt: "desc" },
+          select: { type: true, title: true, channel: true, content: true },
+        });
+        draftByCompany.set(companyId, pending);
+      }
+      const draft = await pending;
       if (draft) o.artifact = artifactFromDraft(draft);
     }
   }
@@ -108,9 +119,10 @@ approvalRouter.get("/", async (req, res, next) => {
       },
       select: APPROVAL_LIST_SELECT,
       orderBy: LIST_ORDER,
-      ...(paged ? { take: limit + 1 } : {}),
+      // Unpaged callers keep the array shape but never load more than the list cap.
+      take: paged ? limit + 1 : LIST_TAKE,
     });
-    const page = paged ? approvals.slice(0, limit) : approvals;
+    const page = paged ? approvals.slice(0, limit) : capRows(res, approvals);
     const nextCursor = paged && approvals.length > limit ? encodeCursor(page[page.length - 1]) : null;
     // BRA-SEC-01: strip Company.config secrets (webhookSecret etc.) from the nested company.
     const safe = page.map((ap) => ({
@@ -194,6 +206,31 @@ export async function driveApprovedRun(
   tenantId: string,
 ): Promise<{ enqueue: boolean; from: JobState }> {
   if (!isJobStateDualWriteEnabled()) {
+    // BRA-227 PR-1a: the legacy write below is unchecked (transitionRun skips the graph while the flag is off), so
+    // an approval decided on a run that already ENDED (/stop, completed) used to move it back to RUNNING and
+    // enqueue it: a cancelled run came back to life. A finished run is never started by a decision; the decision
+    // itself stands (same as the flag-ON path, where decideResume refuses it). Every other state keeps the legacy
+    // behaviour (A/B, PAUSED, FAILED, already RUNNING) unchanged.
+    // teyit #391 r3 Y-1 (mixed flags, EXACT on + DUAL_WRITE off): without this, EVERY decision of a parallel group enqueues a job and
+    // two such jobs take each other's rows as "lost": the run stays RUNNING with no carrier. With EXACT on only the LAST decision
+    // starts a job (run lock + other-gate check, as in the flag-on path below). EXACT off (live): none of this runs.
+    if (isExactActionApprovalEnabled()) {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
+      }
+      const pendingGate = await tx.approval.findFirst({
+        where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
+        select: { id: true },
+      });
+      if (pendingGate) {
+        const waiting = await readRunState(tx, runId, tenantId);
+        if (!waiting) throw new AppError(404, "Run not found");
+        return { enqueue: false, from: waiting };
+      }
+    }
+    const cur = await readRunState(tx, runId, tenantId);
+    if (!cur) throw new AppError(404, "Run not found");
+    if (isTerminal(cur)) return { enqueue: false, from: cur };
     const r = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: false });
     return { enqueue: true, from: r.from };
   }
@@ -208,7 +245,8 @@ export async function driveApprovedRun(
     await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
   }
   const otherGate = await tx.approval.findFirst({
-    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" } },
+    // tenant scope through the run (approvals.tenant_id is nullable for legacy rows)
+    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
     select: { id: true },
   });
   if (otherGate) return { enqueue: false, from: "NEEDS_APPROVAL" };
@@ -270,7 +308,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     const result = await tenantTx(async (tx) => {
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
-        where: { id: approval.id, status: "PENDING" },
+        where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
         data: {
           status: decision,
           decidedBy: req.auth!.userId,
@@ -304,7 +342,19 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             assertTransitioned(o, { status: 409, message: "Run cannot be failed from its current state" });
           }
         }
-        // APPROVED: leave the run as-is; the post-tx claim block drives it.
+        // APPROVED: leave the run as-is; the post-tx claim block drives it. A run that is ALREADY CANCELLED when this decision
+        // commits is not taken over: the claim above rolls back with this error and the proposal stays PENDING until it
+        // expires (BRA-227 PR-1b(b), DÜŞÜK-1). NOT covered (pre-existing, separate follow-up): a /stop that lands in the few
+        // milliseconds between this transaction and resumeToRunning below can still be undone by the takeover.
+        if (decision === "APPROVED") {
+          const cur = (await tx.run.findFirst({
+            where: { id: approval.runId, pipeline: { company: { tenantId } } },
+            select: { status: true },
+          })) as { status: string } | null;
+          if (cur?.status === "CANCELLED") {
+            throw new AppError(409, "Run was stopped; the takeover was not started");
+          }
+        }
       } else if (decision === "APPROVED") {
         ({ enqueue, from } = await driveApprovedRun(tx, approval.id, approval.runId, tenantId));
       } else if (approval.type === "SANDBOX_ESCAPE") {
@@ -341,7 +391,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             ? (approval.metadata as Record<string, unknown>)
             : {};
         await tx.approval.update({
-          where: { id: approval.id },
+          where: { id: approval.id, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
           data: { metadata: { ...prevMeta, note: note.trim() } as any },
         });
         if (approval.type === "INPUT" && decision === "APPROVED") {
@@ -360,7 +410,19 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     });
 
     if (!result.won) {
-      throw new AppError(409, "Approval was just decided by another admin");
+      // Lost the claim. A human admin who decided leaves decided_by set; /stop and the expiry cron close an approval with
+      // decided_by NULL (it is a FK to users), so those must not be reported as "another admin" (BRA-227 PR-1b(b), -5).
+      let closedBySystem = false;
+      try {
+        const now = await prisma.approval.findFirst({
+          where: { id: approval.id, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
+          select: { decidedBy: true },
+        });
+        closedBySystem = !!now && now.decidedBy === null;
+      } catch { /* the text is cosmetic: keep the status code and the old wording */ }
+      throw new AppError(409, closedBySystem
+        ? "Approval was closed by the system (the run was stopped or the approval expired)"
+        : "Approval was just decided by another admin");
     }
 
     // EXTERNAL_CONTROL: the approved decision is a control command on a
@@ -413,9 +475,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // claimable. Best-effort — the run FAILED state is the source of truth.
         if (handoffId) {
           await prisma.handoffLedger
-            .updateMany({ where: { id: handoffId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } })
+            .updateMany({ where: { id: handoffId, status: "OPEN", tenantId: req.auth!.tenantId, runId: approval.runId }, data: { status: "CANCELLED", completedAt: new Date() } })
             .catch((err) =>
-              logger.warn({ handoffId, err: (err as Error).message }, "HANDOFF reject: ledger cancel failed (non-fatal)"),
+              logger.warn({ handoffId, err }, "HANDOFF reject: ledger cancel failed (non-fatal)"),
             );
         }
         return res.json({ success: true, decision });
@@ -457,7 +519,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           } else {
             if (claimed?.claimedAt instanceof Date) {
               await reopenClaimedHandoff(claimed.id, claimed.claimedAt).catch((re) =>
-                logger.warn({ handoffId, err: (re as Error).message }, "HANDOFF approve: ledger reopen failed (non-fatal)"));
+                logger.warn({ handoffId, err: re }, "HANDOFF approve: ledger reopen failed (non-fatal)"));
             }
             throw e;
           }
@@ -474,7 +536,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             ).catch(() => false);
             if (reverted && claimed?.claimedAt instanceof Date) {
               await reopenClaimedHandoff(claimed.id, claimed.claimedAt).catch((re) =>
-                logger.warn({ handoffId, err: (re as Error).message }, "HANDOFF approve: ledger reopen after enqueue failure failed"));
+                logger.warn({ handoffId, err: re }, "HANDOFF approve: ledger reopen after enqueue failure failed"));
             }
             throw new EnqueueFailedError((enqueueErr as Error).message);
           }
@@ -495,7 +557,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // Note the failure on the approval for the operator.
         const prevMeta = { ...meta };
         await prisma.approval
-          .update({ where: { id: approval.id }, data: { metadata: { ...prevMeta, claimError: reason } as any } })
+          .update({ where: { id: approval.id, run: { pipeline: { company: { tenantId } } } }, data: { metadata: { ...prevMeta, claimError: reason } as any } })
           .catch(() => { /* audit best-effort */ });
         return res.json({ success: true, decision, claimFailed: true, error: reason });
       }
@@ -523,7 +585,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           revertRunAfterEnqueueFailure(tx, approval.runId, req.auth!.tenantId, result.from),
         ).catch(() => false);
         logger.error(
-          { runId: approval.runId, reverted, err: err instanceof Error ? err.message : String(err) },
+          { runId: approval.runId, reverted, err },
           "Failed to re-enqueue run after approval — run put back, manual /resume required",
         );
       }

@@ -33,6 +33,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
+import { RESEARCH_LIMITS } from "./research-limits";
 import { summarizeCompareMetrics, stripUntrustedMetrics } from "../../services/compare-metrics";
 import { compareAcrossModels, validateModelSelections, type ModelSelection } from "../../services/multi-model";
 
@@ -107,6 +108,15 @@ class BraveProvider implements SearchProvider {
       snippet: r.description ?? "",
     }));
   }
+}
+
+/**
+ * Fail fast (503) when no search provider key is configured. Callers that must
+ * not report success for work that cannot run (the web_research_deep tool) call
+ * this before starting a session.
+ */
+export function assertSearchProviderConfigured(): void {
+  getSearchProvider();
 }
 
 function getSearchProvider(): SearchProvider {
@@ -281,14 +291,16 @@ export interface RunResearchOptions {
 }
 
 export async function startResearch(opts: RunResearchOptions): Promise<{ sessionId: string }> {
+  // Callers bound the limits: the HTTP route validates them against
+  // RESEARCH_LIMITS, the agent tool clamps with clampResearchLimits.
   const session = await prisma.webResearchSession.create({
     data: {
       tenantId: opts.tenantId,
       companyId: opts.companyId,
       query: opts.query,
-      maxRounds: opts.maxRounds ?? 3,
-      maxSources: opts.maxSources ?? 20,
-      maxCostUsd: opts.maxCostUsd ?? 1.0,
+      maxRounds: opts.maxRounds ?? RESEARCH_LIMITS.maxRounds.default,
+      maxSources: opts.maxSources ?? RESEARCH_LIMITS.maxSources.default,
+      maxCostUsd: opts.maxCostUsd ?? RESEARCH_LIMITS.maxCostUsd.default,
       initiatedByRunStepId: opts.initiatedByRunStepId,
       status: "PENDING",
     },
@@ -432,10 +444,37 @@ export async function augmentFindingsWithMultiModel(
       addedCostUsd: compare.totalCostUsd };
   } catch (err) {
     logger.warn(
-      { sessionId: session.id, err: (err as Error).message },
+      { sessionId: session.id, err },
       "multiModel augment failed (non-fatal) — research findings stand without it",
     );
     return { findings: stripUntrustedMetrics(findings), addedCostUsd: 0 };
+  }
+}
+
+/**
+ * True when the run that started this session (via its step) was cancelled —
+ * either the legacy status or the job state. A failing lookup never stops the
+ * research (same stance as the agent loop's turn-boundary check).
+ *
+ * Tenant-scoped (BRA-213a): the step is only read when its run belongs to the
+ * session's own, verified tenant (run → pipeline → company → tenantId, the same
+ * chain the approval and agent paths use). A step of another tenant is "not
+ * cancelled" (false), exactly like a step that does not exist. Exported for tests.
+ */
+export async function isOriginRunCancelled(
+  initiatedByRunStepId: string | null | undefined,
+  tenantId: string,
+): Promise<boolean> {
+  if (!initiatedByRunStepId) return false;
+  try {
+    const step = await prisma.runStep.findFirst({
+      where: { id: initiatedByRunStepId, run: { pipeline: { company: { tenantId } } } },
+      select: { run: { select: { status: true, state: true } } },
+    });
+    return step?.run?.status === "CANCELLED" || step?.run?.state === "CANCELLED";
+  } catch (err) {
+    logger.warn({ initiatedByRunStepId, err }, "research cancel check failed (non-fatal — continuing)");
+    return false;
   }
 }
 
@@ -461,15 +500,33 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
     where: { id: sessionId },
     data: { status: "RUNNING", startedAt: new Date() },
   });
-  const provider = getSearchProvider();
   let cost = 0;
   let totalSources = 0;
   let unsafeRejectedSources = 0;
   let currentQueries = [session.query];
   let allSources: Array<{ id: string; url: string; title: string | null; content: string; relevance: number }> = [];
 
+  // Stop paid work once the run that started this session is cancelled.
+  const stopIfCancelled = async (): Promise<boolean> => {
+    if (!(await isOriginRunCancelled(session.initiatedByRunStepId, tenantId))) return false;
+    await prisma.webResearchSession.update({
+      where: { id: sessionId },
+      data: {
+        status: "CANCELLED",
+        error: "Research stopped: the run that started it was cancelled.",
+        costUsd: cost,
+        completedAt: new Date(),
+      },
+    });
+    return true;
+  };
+
   try {
+    // Inside the try so a missing provider key FAILs the session with a clear
+    // message instead of leaving it RUNNING forever (the call is fire-and-forget).
+    const provider = getSearchProvider();
     for (let round = 0; round < session.maxRounds; round++) {
+      if (await stopIfCancelled()) return;
       if (totalSources >= session.maxSources) break;
       if (cost >= Number(session.maxCostUsd)) break;
 
@@ -526,6 +583,9 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
       // Unsafe search results must never become stored source records or an
       // ungrounded LLM prompt after the socket-bound guard rejects them.
       if (allSources.length === 0 && unsafeRejectedSources > 0) continue;
+
+      // About to spend LLM money: a cancel that landed during search/fetch stops here.
+      if (await stopIfCancelled()) return;
 
       // Ask Claude: have we got enough to answer, or do we need
       // more queries? The reply schema is strict JSON so we can
@@ -607,6 +667,7 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
 
     // Ran out of rounds / sources / budget. Synthesise from what we
     // have so the caller still gets something usable.
+    if (await stopIfCancelled()) return;
     const final = await runAgentLoop({
       systemPrompt:
         `Summarise the gathered sources as a concise answer to: "${session.query}". ` +

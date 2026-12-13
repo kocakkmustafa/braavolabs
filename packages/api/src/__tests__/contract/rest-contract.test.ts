@@ -118,13 +118,13 @@ describe("openapi-draft.yaml ↔ zod sözleşmesi", () => {
     }
     expect(doc.paths["/runs"].get.responses["200"].content["application/json"].schema.$ref).toBe("#/components/schemas/RunsListResponse");
     const ok = doc.paths["/approvals"].get.responses["200"];
-    expect(Object.keys(ok.headers)).toEqual([NEXT_CURSOR_HEADER]);
+    expect(Object.keys(ok.headers)).toEqual([NEXT_CURSOR_HEADER, "X-Result-Truncated"]);
     expect(ok.content["application/json"].schema.oneOf).toHaveLength(2);
   });
 
   it("sözleşme sabitleri üretimle aynı: inbox kovaları ve CORS exposedHeaders", () => {
     expect([...INBOX_BUCKET_VALUES]).toEqual([...INBOX_BUCKETS]);
-    expect(readFileSync(join(__dirname, "../../lib/cors.ts"), "utf8")).toContain(`exposedHeaders: ["${NEXT_CURSOR_HEADER}"]`);
+    expect(readFileSync(join(__dirname, "../../lib/cors.ts"), "utf8")).toContain(`exposedHeaders: ["${NEXT_CURSOR_HEADER}", "X-Result-Truncated"]`);
   });
 });
 
@@ -202,12 +202,13 @@ describe("GET /runs yanıt zarfı", () => {
 });
 
 describe("GET /approvals yanıt zarfı", () => {
-  it("parametresiz: sayfalama YOK (take yok → tüm kayıtlar), düz dizi, başlık yok", async () => {
+  it("parametresiz: sayfalama YOK (yalnız 100 satır tavanı), düz dizi, başlık yok", async () => {
     approvalFindMany.mockResolvedValue(Array.from({ length: 30 }, (_, i) => apRow(i + 1)));
     const { res, headers } = await call(approvalRouter, {});
     expect(res.body).toHaveLength(30); // varsayılan 25 DEĞİL
-    expect(approvalFindMany.mock.calls[0][0].take).toBeUndefined();
+    expect(approvalFindMany.mock.calls[0][0].take).toBe(101); // BRA-121: tavan 100 + kesildi mi diye 1 fazla satır
     expect(headers[NEXT_CURSOR_HEADER]).toBeUndefined();
+    expect(headers["X-Result-Truncated"]).toBeUndefined();
     expect(ApprovalsArrayResponseSchema.parse(res.body)).toHaveLength(30);
   });
 

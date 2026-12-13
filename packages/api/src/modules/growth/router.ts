@@ -8,7 +8,9 @@ import { Router } from "express";
 import { z } from "zod";
 import crypto from "crypto";
 import { authMiddleware } from "../../middleware/auth";
-import { prisma } from "../../lib/db";
+import { Prisma } from "@prisma/client";
+import { prisma, tenantTx } from "../../lib/db";
+import { runAsTenantFor } from "../../lib/tenant-context";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 
@@ -133,7 +135,12 @@ growthRouter.post("/referral/redeem", async (req, res, next) => {
       throw new AppError(404, "Referral code not found");
     }
 
-    if (referral.status !== "PENDING") {
+    // A redeem that stopped half-way (referrer rewarded, redeemer not yet) is finished by the
+    // same tenant redeeming the same code again; only the redeemer's side runs then.
+    const resuming =
+      referral.status === "CONVERTED" && referral.referredTenantId === tenantId && !referral.rewardApplied;
+
+    if (referral.status !== "PENDING" && !resuming) {
       throw new AppError(400, "This referral code has already been used");
     }
 
@@ -141,78 +148,99 @@ growthRouter.post("/referral/redeem", async (req, res, next) => {
       throw new AppError(400, "You cannot redeem your own referral code");
     }
 
-    // Mark as converted
-    await prisma.referral.update({
-      where: { id: referral.id },
-      data: {
-        referredTenantId: tenantId,
-        status: "CONVERTED",
-        convertedAt: new Date(),
-        rewardType: "extra_runs",
-      },
-    });
-
-    // Apply reward: give both referrer and referred extra runs
     const now = new Date();
     const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const periodEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
-    // Bonus runs for referrer
-    await prisma.usageMeter.upsert({
-      where: {
-        tenantId_metric_periodStart: {
-          tenantId: referral.referrerTenantId,
-          metric: "bonus_runs",
-          periodStart,
-        },
-      },
-      update: { value: { increment: 5 } },
-      create: {
-        tenantId: referral.referrerTenantId,
-        metric: "bonus_runs",
-        value: 5,
-        periodStart,
-        periodEnd,
-      },
-    });
+    // Step 1: claim the code and reward the REFERRER. These rows belong to the referrer, and under
+    // the restricted runtime role they can only be written while the connection is bound to the
+    // referrer, so this runs in the referrer's context (the id comes from the referral row, never
+    // from the request). One transaction: if any write fails the claim is rolled back and the code
+    // stays usable.
+    if (!resuming) {
+      let claimed: boolean;
+      try {
+        claimed = await runAsTenantFor(referral.referrerTenantId, "growth:referral-redeem:referrer", () =>
+          tenantTx(async (tx) => {
+            const claim = await tx.referral.updateMany({
+              where: { id: referral.id, status: "PENDING" },
+              data: {
+                referredTenantId: tenantId,
+                status: "CONVERTED",
+                convertedAt: new Date(),
+                rewardType: "extra_runs",
+              },
+            });
+            if (claim.count !== 1) return false; // someone else claimed it first
+            await tx.usageMeter.upsert({
+              where: {
+                tenantId_metric_periodStart: {
+                  tenantId: referral.referrerTenantId,
+                  metric: "bonus_runs",
+                  periodStart,
+                },
+              },
+              update: { value: { increment: 5 } },
+              create: {
+                tenantId: referral.referrerTenantId,
+                metric: "bonus_runs",
+                value: 5,
+                periodStart,
+                periodEnd,
+              },
+            });
+            await tx.activityLog.create({
+              data: {
+                tenantId: referral.referrerTenantId,
+                actor: "system",
+                action: "growth.referral_converted",
+                resource: "referral",
+                resourceId: referral.id,
+                details: { reward: "5 bonus runs", referredTenantId: tenantId },
+              },
+            });
+            return true;
+          }),
+        );
+      } catch (err) {
+        // The referrer's tenant no longer exists (foreign key): the code cannot be honoured.
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2003") {
+          throw new AppError(400, "This referral code can no longer be used");
+        }
+        throw err;
+      }
+      if (!claimed) {
+        throw new AppError(400, "This referral code has already been used");
+      }
+    }
 
-    // Bonus runs for referred
-    await prisma.usageMeter.upsert({
-      where: {
-        tenantId_metric_periodStart: {
+    // Step 2: reward the REDEEMER, in the redeemer's own (request) context. `rewardApplied` means
+    // "the redeemer's reward was applied": the claim below makes this step run at most once.
+    await tenantTx(async (tx) => {
+      const mark = await tx.referral.updateMany({
+        where: { id: referral.id, referredTenantId: tenantId, rewardApplied: false },
+        data: { rewardApplied: true },
+      });
+      if (mark.count !== 1) return;
+      await tx.usageMeter.upsert({
+        where: {
+          tenantId_metric_periodStart: {
+            tenantId,
+            metric: "bonus_runs",
+            periodStart,
+          },
+        },
+        update: { value: { increment: 5 } },
+        create: {
           tenantId,
           metric: "bonus_runs",
+          value: 5,
           periodStart,
+          periodEnd,
         },
-      },
-      update: { value: { increment: 5 } },
-      create: {
-        tenantId,
-        metric: "bonus_runs",
-        value: 5,
-        periodStart,
-        periodEnd,
-      },
-    });
-
-    // Mark reward as applied
-    await prisma.referral.update({
-      where: { id: referral.id },
-      data: { rewardApplied: true },
-    });
-
-    // Log activity for both
-    await prisma.activityLog.createMany({
-      data: [
-        {
-          tenantId: referral.referrerTenantId,
-          actor: "system",
-          action: "growth.referral_converted",
-          resource: "referral",
-          resourceId: referral.id,
-          details: { reward: "5 bonus runs", referredTenantId: tenantId },
-        },
-        {
+      });
+      await tx.activityLog.create({
+        data: {
           tenantId,
           actor: req.auth!.userId,
           action: "growth.referral_redeemed",
@@ -220,7 +248,7 @@ growthRouter.post("/referral/redeem", async (req, res, next) => {
           resourceId: referral.id,
           details: { reward: "5 bonus runs", referrerTenantId: referral.referrerTenantId },
         },
-      ],
+      });
     });
 
     logger.info(
