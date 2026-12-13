@@ -58,7 +58,7 @@ describe("push ownership adapter — parameterized synthetic SQL model", () => {
   it("pins the canonical user before the session to match account-erasure FK lock order", async () => {
     await login(A); store.trace.length = 0;
     await register(A);
-    expect(store.trace.slice(0, 3).map(t => t.sql)).toEqual([SQL.registerLock, SQL.userLock, SQL.session]);
+    expect(store.trace.slice(0, 2).map(t => t.sql)).toEqual([SQL.userLock, SQL.session]);
   });
   it("denies delayed A POST, retries, and exact duplicates after B claims the same token across tenants", async () => {
     await login(A); await login(B);

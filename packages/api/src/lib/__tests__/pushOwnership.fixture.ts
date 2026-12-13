@@ -10,7 +10,6 @@ import type { PushActor, PushDevice } from "../pushOwnership";
 const normalize = (sql: string) => sql.replace(/\s+/g, " ").trim();
 export const SQL = Object.fromEntries(Object.entries({
   advisory: "SELECT pg_advisory_xact_lock(1934884, 1)",
-  registerLock: "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
   userLock: "SELECT id FROM users WHERE id = $1 AND tenant_id = $2 FOR KEY SHARE",
   create: `INSERT INTO push_sessions (id, user_id, tenant_id, expires_at)
     SELECT $1, id, tenant_id, $2 FROM users WHERE id = $3 AND tenant_id = $4 RETURNING id`,
@@ -67,7 +66,7 @@ export const SQL = Object.fromEntries(Object.entries({
     AND s.revision = d.push_revision AND f.revision = d.push_revision`,
   deadDelete: `DELETE FROM devices WHERE id = $1 AND user_id = $2 AND push_session_id = $3 AND push_revision = $4`,
 }).map(([key, sql]) => [key, normalize(sql)])) as Record<
-  "advisory" | "registerLock" | "userLock" | "create" | "renew" | "gcSessions" | "gcFences" | "session" | "fenceInsert" | "fence" |
+  "advisory" | "userLock" | "create" | "renew" | "gcSessions" | "gcFences" | "session" | "fenceInsert" | "fence" |
   "live" | "duplicate" | "advanceSession" | "advanceFence" | "deletePrevious" | "upsert" | "retireLock" |
   "retire" | "locale" | "legacyDelete" | "current" | "deliverySession" | "deliveryFence" | "deliveryLive" | "deadDelete", string>;
 
@@ -235,7 +234,6 @@ export class PushSqlStore {
   }
   private async execute(tx: Transaction, sql: string, p: unknown[]): Promise<unknown> {
     if (sql === SQL.advisory) { await this.lock(tx, "authority-order"); return 1; }
-    if (sql === SQL.registerLock) { await this.lock(tx, `register:${p[0]}`); return 1; }
     if (sql === SQL.userLock) {
       this.scope(tx, p[1]);
       if (!this.visible(tx, String(p[0])) || this.users.get(String(p[0])) !== p[1]) return [];

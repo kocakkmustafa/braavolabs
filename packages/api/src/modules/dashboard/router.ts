@@ -10,6 +10,11 @@ export function clampLimit(raw: unknown): number {
   if (!Number.isFinite(n) || n === 0) return 50;
   return Math.min(Math.max(n, 1), 100);
 }
+/** BRA-121: `skip` from the client, always a non-negative integer (fractions floor, negative / non-numeric become 0). */
+export function clampOffset(raw: unknown): number {
+  const n = Math.floor(Number(raw));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 dashboardRouter.use(authMiddleware);
 
 // GET /api/v1/dashboard/health — system health
@@ -77,9 +82,9 @@ dashboardRouter.get("/runs", async (req, res, next) => {
   try {
     const tenantId = req.auth!.tenantId;
     const limit = clampLimit(req.query.limit);
-    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const offset = clampOffset(req.query.offset);
 
-    // BRA-121: rows and total in one transaction (also one consistent snapshot).
+    // BRA-121: rows and total in one transaction (one BEGIN/COMMIT; READ COMMITTED, so the two statements are not one snapshot).
     const { runs, total } = await tenantTx(async (tx) => ({
       runs: await tx.run.findMany({
         where: { pipeline: { company: { tenantId } } },
@@ -133,7 +138,7 @@ dashboardRouter.get("/activity", async (req, res, next) => {
   try {
     const tenantId = req.auth!.tenantId;
     const limit = clampLimit(req.query.limit);
-    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const offset = clampOffset(req.query.offset);
     const includeReads = req.query.includeReads === "1" || req.query.includeReads === "true";
 
     const where = buildActivityWhere(tenantId, includeReads);

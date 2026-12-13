@@ -20,8 +20,8 @@
   {
     "file": "packages/api/src/lib/pushOwnership.ts",
     "kind": "executeRaw",
-    "count": 15,
-    "reason": "Push-ownership fences and device writes need advisory locks (BRA-121: one more per-(tenant, token) registration lock), FOR UPDATE and clock_timestamp(), which the model API cannot express; every call is inside tenantTx (tenant bound); tagged templates with bound parameters."
+    "count": 14,
+    "reason": "Push-ownership fences and device writes need advisory locks, FOR UPDATE and clock_timestamp(), which the model API cannot express; every call is inside tenantTx (tenant bound); tagged templates with bound parameters."
   },
   {
     "file": "packages/api/src/lib/pushOwnership.ts",

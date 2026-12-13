@@ -105,17 +105,14 @@ export interface PushRegistration {
 }
 
 export async function registerPushDevice(actor: PushActor, input: PushRegistration): Promise<{ success: true; revision: number }> {
-  const hash = tokenDigest(input.token);
   return tenantTx(async tx => {
-    // BRA-121: concurrent registrations of the same (tenant, token) queue here
-    // first, before any row lock, so they never interleave their lock sequence.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${actor.tenantId}:${hash}`}, 0))`;
     // User erasure locks the user then cascades into its sessions. Match that
     // order before taking a session lock and inserting a Device with a user FK.
     const users = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM users WHERE id = ${actor.userId} AND tenant_id = ${actor.tenantId} FOR KEY SHARE`;
     if (!users[0]) throw changed();
     const session = await lockSession(tx, actor);
+    const hash = tokenDigest(input.token);
     const fence = await lockFence(tx, hash);
     await stillLive(tx, actor);
     if (session.loginOrder < fence.loginOrder ||
