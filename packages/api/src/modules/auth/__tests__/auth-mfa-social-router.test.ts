@@ -202,6 +202,28 @@ describe("second factor needs a verified email", () => {
     expect(revokeAllMock).not.toHaveBeenCalled();
   });
 
+  it("POST /mfa/enroll/confirm revokes every refresh session after a successful confirmation", async () => {
+    dbMock.userFindUnique.mockResolvedValue({ ...baseUser, emailVerifiedAt: new Date("2026-01-01T00:00:00Z") });
+    mfaSvc.confirmEnrollment.mockResolvedValue({ recoveryCodes: ["AAAA-BBBB"] });
+    revokeAllMock.mockResolvedValue(undefined);
+    const { res, nextErr } = await invoke(getHandler(authRouter, "post", "/mfa/enroll/confirm"), {
+      auth, body: { code: "123456" },
+    });
+    expect(nextErr).toBeUndefined();
+    expect(revokeAllMock).toHaveBeenCalledWith("u1");
+    expect(res.body).toMatchObject({ recoveryCodes: ["AAAA-BBBB"], otherSessionsSignedOut: true });
+  });
+
+  it("POST /mfa/enroll/confirm with a wrong code (service throws) revokes nothing", async () => {
+    dbMock.userFindUnique.mockResolvedValue({ ...baseUser, emailVerifiedAt: new Date("2026-01-01T00:00:00Z") });
+    mfaSvc.confirmEnrollment.mockRejectedValue(Object.assign(new Error("Invalid verification code"), { statusCode: 401 }));
+    const { nextErr } = await invoke(getHandler(authRouter, "post", "/mfa/enroll/confirm"), {
+      auth, body: { code: "000000" },
+    });
+    expect(nextErr).toMatchObject({ statusCode: 401 });
+    expect(revokeAllMock).not.toHaveBeenCalled();
+  });
+
   it("POST /mfa/enroll proceeds for a verified account and hands the service only the identity fields", async () => {
     dbMock.userFindUnique.mockResolvedValue({ ...baseUser, emailVerifiedAt: new Date("2026-01-01T00:00:00Z") });
     mfaSvc.beginEnrollment.mockResolvedValue({ secret: "s", otpauthUrl: "otpauth://x" });

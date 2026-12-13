@@ -25,7 +25,8 @@ import {
   createMfaChallenge,
   discardMfaChallenge,
   peekMfaChallenge,
-  recordSecondFactorFailure,
+  reserveSecondFactorAttempt,
+  lockSecondFactorIfExhausted,
   userHasMfa,
   type SecondFactorInput,
 } from "./mfa.service";
@@ -707,9 +708,10 @@ export async function completeMfaLogin(
   if (!subject) throw new AppError(401, "Verification session expired. Sign in again.");
 
   await assertSecondFactorNotLocked(subject.userId);
+  const attempt = await reserveSecondFactorAttempt(subject.userId);
   const factor = await checkSecondFactor({ id: subject.userId, tenantId: subject.tenantId }, data);
   if (!factor) {
-    const locked = await recordSecondFactorFailure(subject.userId, subject.tenantId);
+    const locked = await lockSecondFactorIfExhausted(subject.userId, attempt, subject.tenantId);
     if (locked) await discardMfaChallenge(data.mfaToken);
     throw new AppError(401, "Invalid verification code");
   }

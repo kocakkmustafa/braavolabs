@@ -100,27 +100,48 @@ export async function assertSecondFactorNotLocked(userId: string): Promise<void>
   }
 }
 
-/** Counts one wrong code; at the limit the user's second factor is locked. Returns true when it just locked. */
-export async function recordSecondFactorFailure(userId: string, tenantId?: string): Promise<boolean> {
-  let locked = false;
+/**
+ * Reserves one attempt BEFORE the code is checked. INCR is atomic, so N parallel
+ * requests cannot all slip past the limit: only the first MFA_MAX_FAILURES reach
+ * the verifier, the rest get 429 (and the lock is set). Returns the reserved count.
+ */
+export async function reserveSecondFactorAttempt(userId: string): Promise<number> {
+  let attempt: number;
   try {
-    const fails = await redis.incr(failKey(userId));
-    if (fails === 1) await redis.expire(failKey(userId), MFA_FAILURE_WINDOW_SECONDS);
-    if (fails >= MFA_MAX_FAILURES) {
+    attempt = await redis.incr(failKey(userId));
+    if (attempt === 1) await redis.expire(failKey(userId), MFA_FAILURE_WINDOW_SECONDS);
+    if (attempt > MFA_MAX_FAILURES) {
       await redis.set(lockKey(userId), "1", "EX", MFA_LOCK_SECONDS);
-      await redis.del(failKey(userId));
-      locked = true;
     }
   } catch {
     throw redisUnavailable();
   }
-  if (locked && tenantId) {
+  if (attempt > MFA_MAX_FAILURES) {
+    throw new AppError(429, "Too many incorrect verification codes. Try again in 15 minutes.");
+  }
+  return attempt;
+}
+
+/**
+ * Called after a wrong code whose attempt was already reserved (no second INCR).
+ * When the reserved number reached the limit, the user's second factor is locked.
+ * Returns true when it just locked.
+ */
+export async function lockSecondFactorIfExhausted(userId: string, attempt: number, tenantId?: string): Promise<boolean> {
+  if (attempt < MFA_MAX_FAILURES) return false;
+  try {
+    await redis.set(lockKey(userId), "1", "EX", MFA_LOCK_SECONDS);
+    await redis.del(failKey(userId));
+  } catch {
+    throw redisUnavailable();
+  }
+  if (tenantId) {
     // Audit trail: repeated wrong codes (possible guessing, or a stolen session probing).
     await prisma.activityLog.create({
       data: { tenantId, actor: userId, action: "auth.mfa_locked", resource: "user", resourceId: userId },
     });
   }
-  return locked;
+  return true;
 }
 
 export async function clearSecondFactorFailures(userId: string): Promise<void> {
@@ -181,16 +202,17 @@ export async function checkSecondFactor(
   return redeemed.count === 1 ? "recovery" : null;
 }
 
-/** lock check → factor check → failure bookkeeping. Throws 401/429; returns the factor used. */
+/** lock check → atomic attempt reservation → factor check → lock on exhaustion. Throws 401/429; returns the factor used. */
 export async function requireSecondFactor(
   user: MfaUser,
   input: SecondFactorInput,
   options: { allowPending?: boolean } = {},
 ): Promise<"totp" | "recovery"> {
   await assertSecondFactorNotLocked(user.id);
+  const attempt = await reserveSecondFactorAttempt(user.id);
   const factor = await checkSecondFactor(user, input, options);
   if (!factor) {
-    await recordSecondFactorFailure(user.id, user.tenantId);
+    await lockSecondFactorIfExhausted(user.id, attempt, user.tenantId);
     throw new AppError(401, "Invalid verification code");
   }
   await clearSecondFactorFailures(user.id);

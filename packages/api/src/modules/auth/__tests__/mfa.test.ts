@@ -107,6 +107,7 @@ import {
   disableMfa,
   getMfaStatus,
   regenerateRecoveryCodes,
+  requireSecondFactor,
   userHasMfa,
 } from "../mfa.service";
 import { base32Decode, totpAt } from "../../../lib/totp";
@@ -490,5 +491,60 @@ describe("disable and recovery-code regeneration", () => {
     await expect(disableMfa({ id: USER.id, tenantId: "other-tenant", email: USER.email }, { code: totpAt(secret, nextWindow(1)) }))
       .rejects.toMatchObject({ statusCode: 401 }); // row not usable under another tenant
     expect(await userHasMfa(USER.id)).toBe(true);
+  });
+});
+
+describe("parallel wrong codes: the attempt is reserved before verification", () => {
+  /** Counts how many attempts actually reach the verifier (it reads the MFA row first). */
+  function countVerifierCalls() {
+    const orig = db.userMfa.findUnique;
+    let n = 0;
+    db.userMfa.findUnique = async (a: Row) => { n++; return orig(a); };
+    return { calls: () => n, restore: () => { db.userMfa.findUnique = orig; } };
+  }
+  const statuses = (rs: PromiseSettledResult<unknown>[]) =>
+    rs.map((r) => (r.status === "rejected" ? (r.reason as { statusCode: number }).statusCode : 200));
+
+  it("requireSecondFactor: 8 concurrent wrong codes reach the verifier at most 5 times, the rest get 429", async () => {
+    await enrolled();
+    vi.setSystemTime(nextWindow(1));
+    const spy = countVerifierCalls();
+    try {
+      const rs = await Promise.allSettled(Array.from({ length: 8 }, () => requireSecondFactor(USER, { code: "000000" })));
+      const st = statuses(rs);
+      expect(spy.calls()).toBeLessThanOrEqual(5);
+      expect(st.filter((c) => c === 401).length).toBeLessThanOrEqual(5);
+      expect(st.filter((c) => c === 429).length).toBeGreaterThanOrEqual(3);
+      expect(store.redis.has("mfa:lock:u1")).toBe(true);
+      expect(store.logs.filter((l) => l.action === "auth.mfa_locked")).toHaveLength(1);
+    } finally { spy.restore(); }
+  });
+
+  it("completeMfaLogin: 8 concurrent wrong codes reach the verifier at most 5 times, the rest get 429 or an expired challenge", async () => {
+    await enrolled();
+    vi.setSystemTime(nextWindow(1));
+    const ch = (await login({ email: USER.email, password: "x" }, "1.1.1.1")) as { mfaToken: string };
+    const spy = countVerifierCalls();
+    try {
+      const rs = await Promise.allSettled(Array.from({ length: 8 }, () => completeMfaLogin({ mfaToken: ch.mfaToken, code: "000000" })));
+      const st = statuses(rs);
+      expect(spy.calls()).toBeLessThanOrEqual(5);
+      expect(st.filter((c) => c === 401).length).toBeLessThanOrEqual(5);
+      expect(st.filter((c) => c === 429).length).toBeGreaterThanOrEqual(3);
+      expect(store.redis.has("mfa:lock:u1")).toBe(true);
+    } finally { spy.restore(); }
+  });
+});
+
+describe("TOTP replay guard under parallel requests", () => {
+  it("the same valid code sent twice at once succeeds exactly once; the other gets 401", async () => {
+    const { secret } = await enrolled();
+    vi.setSystemTime(nextWindow(1));
+    const code = totpAt(secret, nextWindow(1));
+    const rs = await Promise.allSettled([requireSecondFactor(USER, { code }), requireSecondFactor(USER, { code })]);
+    expect(rs.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = rs.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.reason).toMatchObject({ statusCode: 401 });
   });
 });
