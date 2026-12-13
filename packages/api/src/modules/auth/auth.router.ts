@@ -442,6 +442,9 @@ authRouter.post("/oauth/exchange", systemScope("route:auth"), refreshRateLimit, 
   try {
     const { code } = z.object({ code: z.string().min(1).max(128) }).parse(req.body);
     const bundle = await redeemOAuthExchange(code);
+    // OAuth and OIDC SSO sign-ins both land here; mint the httpOnly auth
+    // cookies (no-op unless AUTH_COOKIE_MODE is on; body unchanged).
+    setAuthCookies(res, bundle);
     res.json(bundle);
   } catch (err) { next(err); }
 });

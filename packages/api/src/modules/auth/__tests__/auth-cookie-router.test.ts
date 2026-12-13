@@ -23,6 +23,7 @@ const revokeAllMock = vi.hoisted(() => vi.fn());
 const userIdFromRefreshMock = vi.hoisted(() => vi.fn());
 const passwordResetMock = vi.hoisted(() => vi.fn());
 const resendVerifyMock = vi.hoisted(() => vi.fn());
+const redeemExchangeMock = vi.hoisted(() => vi.fn());
 
 // Mock the whole service module — only the functions the tested handlers
 // call need real behavior; the rest are referenced only inside untested
@@ -35,6 +36,7 @@ vi.mock("../auth.service", () => ({
   userIdFromRefreshToken: (...a: unknown[]) => userIdFromRefreshMock(...a),
   requestPasswordReset: (...a: unknown[]) => passwordResetMock(...a),
   resendVerifyEmail: (...a: unknown[]) => resendVerifyMock(...a),
+  redeemOAuthExchange: (...a: unknown[]) => redeemExchangeMock(...a),
 }));
 // Handler fixtures must not instantiate the production Redis client through
 // the router's rate-limit dependency. No socket is needed for cookie contracts.
@@ -150,6 +152,26 @@ describe("POST /register", () => {
     const { nextErr } = await invoke(handler, { body, headers: { "accept-language": "zh-Hant;q=1,pt-PT;q=0.9" } });
     expect(nextErr).toBeUndefined();
     expect(registerMock).toHaveBeenCalledWith(body, "pt-BR");
+  });
+});
+
+describe("POST /oauth/exchange", () => {
+  const handler = getHandler(authRouter, "post", "/oauth/exchange");
+
+  it("sets auth cookies with the redeemed bundle (no-op when the flag is off) and keeps the body", async () => {
+    redeemExchangeMock.mockResolvedValue(BUNDLE);
+    const { res, nextErr } = await invoke(handler, { body: { code: "one-time-code" } });
+    expect(nextErr).toBeUndefined();
+    expect(redeemExchangeMock).toHaveBeenCalledWith("one-time-code");
+    expect(setAuthCookiesMock).toHaveBeenCalledWith(res, BUNDLE);
+    expect(res.body).toBe(BUNDLE);
+  });
+
+  it("does not set cookies when the code is invalid", async () => {
+    redeemExchangeMock.mockRejectedValue(new Error("invalid"));
+    const { nextErr } = await invoke(handler, { body: { code: "bad" } });
+    expect(nextErr).toBeDefined();
+    expect(setAuthCookiesMock).not.toHaveBeenCalled();
   });
 });
 
