@@ -498,6 +498,10 @@ authRouter.post("/google/mobile/code", systemScope("route:auth"), loginRateLimit
 const githubMobileSchema = z.object({
   code: z.string().min(1).max(512),
   redirectUri: z.string().min(1).max(256),
+  // RFC 7636 code_verifier: 43-128 unreserved characters. Optional at the
+  // schema level so a missing value reaches the service and yields the
+  // stable PKCE_REQUIRED code; a present but malformed value is a 400.
+  codeVerifier: z.string().regex(/^[A-Za-z0-9\-._~]{43,128}$/, "Invalid PKCE code verifier").optional(),
 });
 authRouter.post(
   "/github/mobile", systemScope("route:auth"),
@@ -505,8 +509,8 @@ authRouter.post(
   validate(githubMobileSchema),
   async (req, res, next) => {
     try {
-      const { code, redirectUri } = githubMobileSchema.parse(req.body);
-      const result = await githubMobileSignIn(code, redirectUri);
+      const { code, redirectUri, codeVerifier } = githubMobileSchema.parse(req.body);
+      const result = await githubMobileSignIn(code, redirectUri, codeVerifier);
       res.json(result);
     } catch (err) { next(err); }
   },
