@@ -14,6 +14,17 @@ export function resetShuttingDownForTests(): void {
   shuttingDown = false;
 }
 
+/**
+ * How long SIGTERM waits (after flipping /ready to 503) before closing the
+ * HTTP server, so the proxy sees the 503 first. Default 3s, capped at 10s.
+ */
+export function readyDrainDelayMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.READY_DRAIN_DELAY_MS);
+  if (env.READY_DRAIN_DELAY_MS === undefined || env.READY_DRAIN_DELAY_MS === "") return 3000;
+  if (!Number.isFinite(n) || n < 0) return 3000;
+  return Math.min(Math.floor(n), 10_000);
+}
+
 export interface HealthDeps {
   checkDatabase: () => Promise<unknown>;
   checkRedis: () => Promise<unknown>;

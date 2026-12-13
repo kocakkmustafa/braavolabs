@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createHealthHandlers,
   markShuttingDown,
+  readyDrainDelayMs,
   resetShuttingDownForTests,
 } from "../health.js";
 
@@ -180,6 +181,17 @@ describe("hardening", () => {
       const r = await rawGet(p, { "x-health-probe-key": KEY });
       expect(r.cacheControl).toBe("no-store");
     }
+  });
+});
+
+describe("readyDrainDelayMs", () => {
+  it("defaults to 3s, parses values, caps at 10s, rejects junk", () => {
+    expect(readyDrainDelayMs({})).toBe(3000);
+    expect(readyDrainDelayMs({ READY_DRAIN_DELAY_MS: "500" })).toBe(500);
+    expect(readyDrainDelayMs({ READY_DRAIN_DELAY_MS: "0" })).toBe(0);
+    expect(readyDrainDelayMs({ READY_DRAIN_DELAY_MS: "999999" })).toBe(10000);
+    expect(readyDrainDelayMs({ READY_DRAIN_DELAY_MS: "-5" })).toBe(3000);
+    expect(readyDrainDelayMs({ READY_DRAIN_DELAY_MS: "abc" })).toBe(3000);
   });
 });
 

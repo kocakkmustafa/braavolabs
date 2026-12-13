@@ -1,6 +1,7 @@
 // Sentry + OpenTelemetry must be initialized before other imports — both
 // patch the http/express modules at load time. Sentry first so unhandled
 // errors during telemetry init are captured too.
+import { createHttpCloser } from "./lib/graceful-shutdown.js";
 import { initSentry, sentryRequestHandler, sentryErrorHandler, captureException } from "./lib/sentry";
 initSentry();
 
@@ -57,7 +58,7 @@ import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
 import { opsRouter, serverFlagState } from "./modules/ops/router";
-import { createHealthHandlers, markShuttingDown } from "./lib/health";
+import { createHealthHandlers, markShuttingDown, isShuttingDown, readyDrainDelayMs } from "./lib/health";
 import { seedBenchSuites } from "./modules/bench/bench.service";
 import { userRouter } from "./modules/user/user.router";
 import { deviceRouter } from "./modules/device/router";
@@ -292,7 +293,7 @@ app.use("/api/v1", api);
 app.use(sentryErrorHandler);
 app.use(errorHandler);
 
-app.listen(env.API_PORT, env.API_HOST, () => {
+const server = app.listen(env.API_PORT, env.API_HOST, () => {
   logger.info(`Braavolabs API running on ${env.API_HOST}:${env.API_PORT}`);
 
   // Initialize pipeline runner (BullMQ worker)
@@ -359,7 +360,17 @@ process.on("uncaughtException", (err: Error) => {
 });
 
 // Graceful shutdown
+const closeHttpServer = createHttpCloser(server, {
+  timeoutMs: 8_000,
+  onTimeout: () => logger.warn("HTTP drain timed out — dropping remaining connections"),
+});
+let shuttingDown = false;
 process.on("SIGTERM", async () => {
+  if (shuttingDown || isShuttingDown()) {
+    logger.info("SIGTERM received again — shutdown already in progress");
+    return;
+  }
+  shuttingDown = true;
   markShuttingDown(); // /ready now returns 503 so the proxy stops routing here
   logger.info("SIGTERM received — shutting down gracefully");
 
@@ -369,6 +380,13 @@ process.on("SIGTERM", async () => {
     process.exit(1);
   }, 30_000);
   forceTimeout.unref();
+
+  // Give the proxy a moment to observe /ready = 503 and stop routing here.
+  const drainDelay = readyDrainDelayMs();
+  if (drainDelay > 0) await new Promise((r) => setTimeout(r, drainDelay));
+
+  // Stop accepting new connections and let in-flight requests finish (bounded).
+  await closeHttpServer();
 
   stopScheduledPipelines();
   stopConsolidationCron();
