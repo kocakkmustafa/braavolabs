@@ -19,7 +19,7 @@
  *  - Redis failure fails closed (503), like the password path.
  */
 import crypto from "node:crypto";
-import bcrypt from "bcryptjs";
+import { comparePassword } from "./password-hash";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
 import { env } from "../../config/env";
@@ -284,7 +284,7 @@ async function requirePasswordIfSet(user: MfaUser & { passwordHash?: string | nu
     if (err instanceof AppError) throw err;
     throw redisUnavailable();
   }
-  const ok = typeof password === "string" && password.length > 0 && password.length <= 128 && (await bcrypt.compare(password, user.passwordHash));
+  const ok = typeof password === "string" && password.length > 0 && password.length <= 128 && (await comparePassword(password, user.passwordHash));
   if (!ok) {
     try {
       const n = await redis.incr(key);

@@ -88,7 +88,7 @@ const redisMock = vi.hoisted(() => ({
   expire: async () => 1,
   call: async (cmd: string, k: string) => { if (cmd !== "GETDEL") throw new Error(cmd); const v = store.redis.get(k) ?? null; store.redis.delete(k); return v; },
 }));
-const bcryptCompare = vi.hoisted(() => vi.fn());
+const comparePasswordMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../config/env", () => ({ env: envMock }));
 vi.mock("../../../lib/db", () => ({ prisma: db, tenantTx: (fn: (tx: any) => unknown) => fn(db) }));
@@ -96,7 +96,8 @@ vi.mock("../../../lib/redis", () => ({ redis: redisMock }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 vi.mock("../../../lib/pushOwnership", () => ({ createPushSession: async () => true, renewPushSession: async () => true }));
 vi.mock("../../../integrations/email-templates", () => ({ sendWelcomeEmail: vi.fn(), sendPasswordResetEmail: vi.fn(), sendVerifyEmail: vi.fn() }));
-vi.mock("bcryptjs", () => ({ default: { hashSync: () => "dummy", hash: vi.fn(), compare: (...a: unknown[]) => bcryptCompare(...a) } }));
+vi.mock("bcryptjs", () => ({ default: { hashSync: () => "dummy", hash: vi.fn(), compare: vi.fn() } }));
+vi.mock("../password-hash", () => ({ comparePassword: (...a: unknown[]) => comparePasswordMock(...a), hashPassword: vi.fn() }));
 vi.mock("google-auth-library", () => ({ OAuth2Client: class {} }));
 vi.mock("jose", () => ({ createRemoteJWKSet: () => "jwks", jwtVerify: vi.fn() }));
 
@@ -137,7 +138,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   store.mfa.clear(); store.codes.length = 0; store.users.clear(); store.logs.length = 0; store.redis.clear();
-  bcryptCompare.mockReset().mockResolvedValue(true);
+  comparePasswordMock.mockReset().mockResolvedValue(true);
   addUser();
 });
 
@@ -203,7 +204,7 @@ describe("password login with MFA enabled", () => {
 
   it("a wrong password still returns 401 before any challenge is created", async () => {
     await enrolled();
-    bcryptCompare.mockResolvedValue(false);
+    comparePasswordMock.mockResolvedValue(false);
     await expect(login({ email: USER.email, password: "bad" }, "1.1.1.1")).rejects.toMatchObject({ statusCode: 401 });
     expect([...store.redis.keys()].some((k) => k.startsWith("mfa:chal:"))).toBe(false);
   });
@@ -309,13 +310,25 @@ describe("hardening from the independent review", () => {
   const USER_PW = { ...USER, passwordHash: "stored-hash" };
 
   it("an account with a password must re-enter it to start enrolment; a stolen access token alone cannot", async () => {
-    bcryptCompare.mockResolvedValue(false);
+    comparePasswordMock.mockResolvedValue(false);
     await expect(beginEnrollment(USER_PW, "wrong")).rejects.toMatchObject({ statusCode: 401 });
     await expect(beginEnrollment(USER_PW)).rejects.toMatchObject({ statusCode: 401 });
     expect(store.mfa.size).toBe(0);
-    bcryptCompare.mockResolvedValue(true);
+    comparePasswordMock.mockResolvedValue(true);
     await expect(beginEnrollment(USER_PW, "right")).resolves.toHaveProperty("secret");
     expect(store.mfa.size).toBe(1);
+  });
+
+  it("MFA password check goes through the worker pool helper", async () => {
+    comparePasswordMock.mockResolvedValue(true);
+    await expect(beginEnrollment(USER_PW, "right")).resolves.toHaveProperty("secret");
+    expect(comparePasswordMock).toHaveBeenCalledWith("right", "stored-hash");
+  });
+
+  it("a worker pool failure during the MFA password check propagates and never passes", async () => {
+    comparePasswordMock.mockRejectedValue(new Error("synthetic worker failure"));
+    await expect(beginEnrollment(USER_PW, "right")).rejects.toThrow("synthetic worker failure");
+    expect(store.mfa.size).toBe(0);
   });
 
   it("an OAuth-only account (no password) can enrol without one", async () => {
@@ -323,9 +336,9 @@ describe("hardening from the independent review", () => {
   });
 
   it("repeated wrong passwords on enrolment lock that path (429) and never touch the second-factor counter", async () => {
-    bcryptCompare.mockResolvedValue(false);
+    comparePasswordMock.mockResolvedValue(false);
     for (let i = 0; i < 5; i++) await expect(beginEnrollment(USER_PW, "wrong")).rejects.toMatchObject({ statusCode: 401 });
-    bcryptCompare.mockResolvedValue(true);
+    comparePasswordMock.mockResolvedValue(true);
     await expect(beginEnrollment(USER_PW, "right")).rejects.toMatchObject({ statusCode: 429 });
     expect(store.redis.has("mfa:fail:u1")).toBe(false);
     expect(store.redis.has("mfa:lock:u1")).toBe(false);
