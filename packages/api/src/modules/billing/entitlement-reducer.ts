@@ -220,16 +220,6 @@ function isEffectivelyGranting(s: StreamState, now: Date): boolean {
   if (!isCurrentlyGranting(s.status)) return false;
   if (normalizePlanForEntitlement(s.planTier) === "MANUAL_REVIEW") return false;
   if (s.status === "active" && s.expiresAt && s.expiresAt.getTime() <= now.getTime()) return false;
-  // BRA-327: the mobile stores DO give a grace end (the extended expiry the mappers carry), and a lapsed
-  // grace sends no event of its own at that moment, so it is checked at read time. Stripe stays event-driven.
-  if (
-    s.status === "in_grace_period" &&
-    (s.source === "apple" || s.source === "google") &&
-    s.expiresAt &&
-    s.expiresAt.getTime() <= now.getTime()
-  ) {
-    return false;
-  }
   return true;
 }
 

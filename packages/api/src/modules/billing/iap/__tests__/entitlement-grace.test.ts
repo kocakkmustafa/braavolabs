@@ -123,12 +123,29 @@ describe("Apple grace: the extended end is carried", () => {
     }
   });
 
-  it("a subscriber in Apple grace keeps the right until the grace end, then drops", async () => {
+  it("a subscriber in Apple grace keeps the right (the lapse after grace stays event-driven)", async () => {
     stubApple(appleResponse(4, LAPSED, { gracePeriodExpiresDate: GRACE_END.getTime() }));
     const receipt = await verifyAppleReceipt("local-transaction", PRODUCT);
     const state = stateOf(mapIapVerify("apple", receipt, "INDIVIDUAL"));
+    expect(state.status).toBe("in_grace_period");
     expect(resolveAt(state, NOW)).toBe("INDIVIDUAL");
-    expect(resolveAt(state, AFTER_GRACE)).toBe("MANUAL_REVIEW");
+  });
+
+  it("a legacy Apple grace event (period-end expiresAt, already past) is still in grace and entitled", () => {
+    const state = foldStream([{
+      id: "legacy", source: "apple", streamId: "apple:legacy", type: "grace", sourceTimestamp: LAPSED,
+      planTier: "INDIVIDUAL", expiresAt: LAPSED, autoRenew: true,
+    }])!;
+    expect(state.status).toBe("in_grace_period");
+    expect(resolveAt(state, NOW)).toBe("INDIVIDUAL");
+    expect(presentEntitlement(state)).toEqual({ status: "in_grace_period", gracePeriodExpiresAt: LAPSED });
+  });
+
+  it("an Apple grace without a store grace end maps exactly as before (expiresAt = period end)", async () => {
+    stubApple(appleResponse(4, LAPSED, {}));
+    const receipt = await verifyAppleReceipt("local-transaction", PRODUCT);
+    expect(receipt.gracePeriodExpiresAt).toBeUndefined();
+    expect(mapIapVerify("apple", receipt, "INDIVIDUAL")).toMatchObject({ type: "grace", expiresAt: LAPSED });
   });
 
   it("an active Apple subscription is unchanged and carries no grace end", async () => {
@@ -143,12 +160,23 @@ describe("Apple grace: the extended end is carried", () => {
 });
 
 describe("Google grace: the extended expiry is the grace end", () => {
-  it("keeps the right during grace and drops after the extended expiry", () => {
+  it("carries the extended expiry and keeps the right", () => {
     const event = mapIapVerify("google", googleGrace(GRACE_END), "INDIVIDUAL", GOOGLE_ALIAS);
     expect(event).toMatchObject({ type: "grace", expiresAt: GRACE_END });
-    const state = stateOf(event);
-    expect(resolveAt(state, NOW)).toBe("INDIVIDUAL");
-    expect(resolveAt(state, AFTER_GRACE)).toBe("MANUAL_REVIEW");
+    expect(resolveAt(stateOf(event), NOW)).toBe("INDIVIDUAL");
+  });
+});
+
+describe("event ids outside an Apple grace-with-end are unchanged (idempotency)", () => {
+  it("Apple verify ids for active and expired receipts equal the pre-change values", async () => {
+    stubApple(appleResponse(1, FUTURE, {}));
+    const active = await verifyAppleReceipt("local-transaction", PRODUCT);
+    stubApple(appleResponse(2, LAPSED, {}));
+    const expired = await verifyAppleReceipt("local-transaction", PRODUCT);
+    expect(mapIapVerify("apple", active, "INDIVIDUAL").sourceEventId).toBe("verify:24437c29d3ce8365f048914e640affa9ca546749bc40079a6242f90939f434b2");
+    expect(mapIapVerify("apple", expired, "INDIVIDUAL").sourceEventId).toBe("verify:7c3a9e16ae0250eea068824ec34233100937bbf698de31f8accf44953181a3c6");
+    expect(mapAppleReverify(active, "INDIVIDUAL", NOW).sourceEventId).toBe("reverify:5cc7050b9edd408d59e8eece2f88f6af23d9e3e44cdab34fefccde72648b6560");
+    expect(mapAppleNotify({ notificationUUID: "n-1", signedDate: NOW, productId: PRODUCT }, active, "INDIVIDUAL").sourceEventId).toBe("n-1");
   });
 });
 
