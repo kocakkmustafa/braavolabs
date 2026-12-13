@@ -1,4 +1,4 @@
-import type { Job } from "bullmq";
+import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
 import { prisma } from "../../lib/db";
@@ -45,7 +45,13 @@ interface RunJobData {
   // in-flight jobs queued before this field was introduced — those
   // skip the assertion and rely on the existing per-row tenant scope.
   tenantId?: string;
+  /** BRA-211: how many times this job was handed back because another job held the run lease. */
+  leaseWaits?: number;
 }
+
+/** BRA-211: a job refused by the lease is re-delayed this long, at most MAX times (6 x 15 s covers the 60 s lease TTL). */
+const LEASE_WAIT_DELAY_MS = 15_000;
+const MAX_LEASE_WAITS = 6;
 
 /**
  * Hard wall-clock limit for a single pipeline run. Prevents a wedged Claude
@@ -74,7 +80,7 @@ const MAX_STEPS_PER_RUN = 50;
  * 5. Update run status throughout
  */
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
-async function processRunTracked(job: Job<RunJobData>): Promise<void> {
+async function processRunTracked(job: Job<RunJobData>, token?: string): Promise<void> {
   try {
     // BRA-211: per-run lease. Redis down => acquire throws => the job fails and BullMQ retries it (fail closed:
     // a delayed run is better than a double execution). A job that does not get the lease returns without
@@ -82,8 +88,21 @@ async function processRunTracked(job: Job<RunJobData>): Promise<void> {
     const lease = await acquireRunLease(job.data.runId);
     if (!lease) {
       noteLeaseRefused();
-      logger.warn({ runId: job.data.runId, jobId: job.id }, "Pipeline runner: run lease held by another job — not executing");
-      return;
+      const waits = job.data.leaseWaits ?? 0;
+      logger.warn({ runId: job.data.runId, jobId: job.id, waits }, "Pipeline runner: run lease held by another job — not executing");
+      if (waits >= MAX_LEASE_WAITS) {
+        // Give up quietly: the holder either finished the run or the stale-run recovery owns it from here.
+        logger.error({ runId: job.data.runId, jobId: job.id }, "Pipeline runner: run lease still held after the wait cap — dropping this job");
+        return;
+      }
+      // Hand the job back, delayed, WITHOUT consuming an attempt: a crashed owner's redelivery that lands
+      // before the lease TTL lapses must not leave the run orphaned in RUNNING. When the holder finished,
+      // the woken job meets the terminal state and the state barrier refuses it. No token (not a Worker
+      // call) => plain throw so the queue's own attempts/backoff retry it.
+      if (!token) throw new Error("run lease held by another job");
+      await job.updateData({ ...job.data, leaseWaits: waits + 1 });
+      await job.moveToDelayed(Date.now() + LEASE_WAIT_DELAY_MS, token);
+      throw new DelayedError();
     }
     try {
       await processRun(job, lease);
@@ -233,6 +252,7 @@ async function processRun(job: Job<RunJobData>, lease: RunLease): Promise<void> 
       tenantId,
       pipeline: run.pipeline,
       input: run.input,
+      lease,
     });
     return;
   }

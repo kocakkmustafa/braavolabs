@@ -34,7 +34,7 @@ const h = vi.hoisted(() => {
   };
   return {
     fake,
-    processor: null as null | ((job: unknown) => Promise<void>),
+    processor: null as null | ((job: unknown, token?: string) => Promise<void>),
     row: {} as Record<string, any>,
     statusWrites: [] as string[],
     executeStep: vi.fn(),
@@ -46,7 +46,7 @@ vi.mock("../../../lib/redis", () => ({ redis: h.fake }));
 vi.mock("../../../lib/queue", () => ({
   runQueue: { add: vi.fn() },
   scheduleQueue: { add: vi.fn() },
-  createWorker: (_q: string, p: (job: unknown) => Promise<void>) => {
+  createWorker: (_q: string, p: (job: unknown, token?: string) => Promise<void>) => {
     h.processor = p;
   },
 }));
@@ -110,10 +110,19 @@ vi.mock("../../../lib/telemetry", () => {
   };
 });
 
+import { DelayedError } from "bullmq";
 import { initPipelineRunner } from "../runner";
 import { acquireRunLease, runLeaseKey, getLeaseRefusedCount, RUN_LEASE_TTL_MS } from "../run-lease";
 
-const job = (id: string) => ({ id, data: { runId: "run-1", tenantId: "t1" } });
+const delayed: Array<{ id: string; ts: number }> = [];
+const job = (id: string, leaseWaits = 0) => ({
+  id,
+  data: { runId: "run-1", tenantId: "t1", leaseWaits } as Record<string, unknown>,
+  updateData: vi.fn(async function (this: any, d: Record<string, unknown>) {
+    this.data = d;
+  }),
+  moveToDelayed: vi.fn(async (ts: number) => void delayed.push({ id, ts })),
+});
 const okStep = { stepId: "st1", status: "COMPLETED", reasoning: "r", output: { x: 1 }, costUsd: 0, toolCallIds: [] };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -138,11 +147,14 @@ describe("BRA-211 run lease", () => {
       await gate;
       return okStep;
     });
-    const a = h.processor!(job("j1"));
-    const b = h.processor!(job("j2"));
+    const a = h.processor!(job("j1"), "tok");
+    const b = h.processor!(job("j2"), "tok");
+    const settled = Promise.allSettled([a, b]); // attach handlers now (b rejects early)
     await sleep(20);
     release();
-    await Promise.all([a, b]);
+    const [ra, rb] = await settled;
+    expect(ra.status).toBe("fulfilled");
+    expect(rb.status === "rejected" && rb.reason instanceof DelayedError).toBe(true);
     // 2 steps, one execution of the run => 2 executeStep calls (not 4)
     expect(h.executeStep).toHaveBeenCalledTimes(2);
     expect(h.statusWrites.filter((s) => s === "COMPLETED")).toHaveLength(1);
@@ -157,9 +169,9 @@ describe("BRA-211 run lease", () => {
       await gate;
       return okStep;
     });
-    const first = h.processor!(job("j1"));
+    const first = h.processor!(job("j1"), "tok");
     await sleep(20);
-    await h.processor!(job("resume-dup")); // returns without executing
+    await expect(h.processor!(job("resume-dup"), "tok")).rejects.toBeInstanceOf(DelayedError);
     expect(h.executeStep).toHaveBeenCalledTimes(1); // only the first job's step 1, still blocked
     release();
     await first;
@@ -167,20 +179,20 @@ describe("BRA-211 run lease", () => {
   });
 
   it("releases the lease after the run so a later legit job (resume) can execute", async () => {
-    await h.processor!(job("j1"));
+    await h.processor!(job("j1"), "tok");
     expect(h.fake.store.has(runLeaseKey("run-1"))).toBe(false);
     h.row.status = "RUNNING";
-    await h.processor!(job("j2"));
+    await h.processor!(job("j2"), "tok");
     expect(h.executeStep).toHaveBeenCalledTimes(4);
   });
 
   it("owner crash (no renewal): after the TTL a new job takes over", async () => {
     // a crashed owner left its key and never renews
     await h.fake.set(runLeaseKey("run-1"), "dead-owner", "PX", 50, "NX");
-    await h.processor!(job("j-early")); // within TTL: refused
+    await expect(h.processor!(job("j-early"), "tok")).rejects.toBeInstanceOf(DelayedError); // within TTL: refused, retryable
     expect(h.executeStep).not.toHaveBeenCalled();
     await sleep(70);
-    await h.processor!(job("j-redelivered"));
+    await h.processor!(job("j-redelivered"), "tok");
     expect(h.executeStep).toHaveBeenCalledTimes(2);
   });
 
@@ -214,7 +226,7 @@ describe("BRA-211 run lease", () => {
       await gate;
       return okStep;
     });
-    const p = h.processor!(job("j1"));
+    const p = h.processor!(job("j1"), "tok");
     await vi.advanceTimersByTimeAsync(RUN_LEASE_TTL_MS / 3 + 10);
     release();
     await p;
@@ -223,9 +235,53 @@ describe("BRA-211 run lease", () => {
     expect(h.fake.store.get(runLeaseKey("run-1"))?.v).toBe("usurper"); // not deleted by us
   });
 
+  it("redelivery of a crashed owner's job before the TTL lapses is handed back for retry (delayed), then runs after the TTL", async () => {
+    h.row.status = "RUNNING";
+    delayed.length = 0;
+    await h.fake.set(runLeaseKey("run-1"), "dead-owner", "PX", 80, "NX");
+    const redelivered = { ...job("j-stalled"), attemptsMade: 0, attemptsStarted: 2 };
+    await expect(h.processor!(redelivered, "tok")).rejects.toBeInstanceOf(DelayedError);
+    expect(delayed).toHaveLength(1);
+    expect(delayed[0].ts).toBeGreaterThan(Date.now());
+    expect(redelivered.data.leaseWaits).toBe(1);
+    expect(h.executeStep).not.toHaveBeenCalled();
+    await sleep(120); // owner never renewed: TTL lapsed
+    await h.processor!(redelivered, "tok");
+    expect(h.executeStep).toHaveBeenCalledTimes(2);
+  });
+
+  it("duplicate job: once the first finished, the delayed second sees the terminal state and does not execute", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    h.executeStep.mockImplementation(async () => {
+      await gate;
+      return okStep;
+    });
+    const first = h.processor!(job("j1"), "tok");
+    await sleep(20);
+    const second = job("j2");
+    await expect(h.processor!(second, "tok")).rejects.toBeInstanceOf(DelayedError);
+    release();
+    await first;
+    expect(h.row.status).toBe("COMPLETED");
+    const callsAfterFirst = h.executeStep.mock.calls.length;
+    const writesAfterFirst = h.statusWrites.length;
+    await h.processor!(second, "tok"); // delayed job wakes up
+    expect(h.executeStep.mock.calls.length).toBe(callsAfterFirst);
+    expect(h.statusWrites.length).toBe(writesAfterFirst);
+  });
+
+  it("lease wait is bounded: after the cap the job gives up (no endless re-delay)", async () => {
+    await h.fake.set(runLeaseKey("run-1"), "someone", "PX", 60_000, "NX");
+    delayed.length = 0;
+    await h.processor!(job("j-capped", 100), "tok"); // returns, does not throw
+    expect(delayed).toHaveLength(0);
+    expect(h.executeStep).not.toHaveBeenCalled();
+  });
+
   it("Redis down: fail closed (job throws for BullMQ retry, nothing executes)", async () => {
     h.fake.down = true;
-    await expect(h.processor!(job("j1"))).rejects.toThrow("redis down");
+    await expect(h.processor!(job("j1"), "tok")).rejects.toThrow("redis down");
     expect(h.executeStep).not.toHaveBeenCalled();
     expect(h.statusWrites).toEqual([]);
   });

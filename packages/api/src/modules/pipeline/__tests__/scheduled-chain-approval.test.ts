@@ -41,6 +41,11 @@ vi.mock("../../../lib/queue", () => ({
 vi.mock("../../../lib/redis", () => ({
   redis: { set: async (k: string) => { if (h.redisStore.has(k)) return null; h.redisStore.set(k, "1"); return "OK"; } },
 }));
+// BRA-211: the lease is covered in runner-lease.test.ts; here it always grants (the redis mock has no Lua).
+vi.mock("../run-lease", () => ({
+  acquireRunLease: async () => ({ token: "t", lost: false, release: async () => {} }),
+  noteLeaseRefused: () => {},
+}));
 vi.mock("../../../config/env", () => ({ env: { SCHEDULER_TZ: "UTC" } }));
 vi.mock("../../billing/metering", () => ({ incrementMeter: vi.fn(), checkQuota: vi.fn(), claimQuota: (...a: unknown[]) => h.claimQuota(...a) }));
 

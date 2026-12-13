@@ -58,6 +58,8 @@ interface DelegationContext {
    * status the operator (or the approval gate) put it in — never finalized by this runner.
    */
   runStop: { status: string | null };
+  /** BRA-211: the run lease held by this job; once `lost`, no new delegation starts and nothing is written. */
+  lease?: { readonly lost: boolean };
   /** BRA-111: acting company + governance identity for the loops' tool calls. */
   companyId: string;
   /** BRA-111: the `manager:dispatch` run-step; the manager loop's tool calls are recorded on it. */
@@ -235,6 +237,8 @@ function ensureDelegateToolRegistered(): void {
       // own check; if a check throws, only that call rejects (as before) and the
       // waiting calls run their own check, same as the pre-02c-5 behaviour.
       const decide = async (): Promise<string | null> => {
+        // BRA-211: lease lost => another owner drives the run; start nothing (the runner exits without writing).
+        if (ctx.lease?.lost) return "Run lease lost";
         if (ctx.runStop.status !== null) return `Run is ${ctx.runStop.status}`;
         if (ctx.budgetStop.reason !== null) return ctx.budgetStop.reason;
         // BRA-111: "Durdur" — the same external-stop check the sequential runner makes before
@@ -470,9 +474,10 @@ export async function processHierarchicalRun(opts: {
   tenantId: string;
   pipeline: Pipeline;
   input: unknown;
+  lease?: { readonly lost: boolean };
 }): Promise<void> {
   ensureDelegateToolRegistered();
-  const { runId, tenantId, pipeline, input } = opts;
+  const { runId, tenantId, pipeline, input, lease } = opts;
 
   if (!pipeline.managerAgentId) {
     logger.error({ runId, pipelineId: pipeline.id }, "Hierarchical pipeline missing managerAgentId");
@@ -533,6 +538,7 @@ export async function processHierarchicalRun(opts: {
     totalCost: { value: startingCost(resume) },
     budgetStop: { reason: null },
     runStop: { status: null },
+    lease,
     companyId: pipeline.companyId,
     managerStepId,
     budgetGate: { tail: Promise.resolve() },
@@ -565,6 +571,11 @@ export async function processHierarchicalRun(opts: {
       return result.finalContent;
     });
   } catch (err) {
+    // BRA-211: lease lost => no state write from this job (the new owner decides the outcome).
+    if (lease?.lost) {
+      logger.warn({ runId }, "Run lease lost — hierarchical run stopping without writing state");
+      return;
+    }
     // BRA-111: a turn-boundary interrupt (pause / cancel / handoff) is NOT a failure: leave the run
     // in the status the operator set, exactly like the sequential runner does.
     if (isTurnBoundaryInterrupt(err)) {
@@ -625,6 +636,12 @@ export async function processHierarchicalRun(opts: {
         logger.warn({ runId, err: (err as Error).message }, "manager dispatch row close failed (non-fatal)");
       }
     }
+  }
+
+  // BRA-211: lease lost while the manager worked: stop here, before any cost / lifecycle write.
+  if (lease?.lost) {
+    logger.warn({ runId }, "Run lease lost — hierarchical run not finalized");
+    return;
   }
 
   // BRA-111 ("Durdur"): the run was paused / cancelled / put to WAITING_APPROVAL while the manager was
