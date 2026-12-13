@@ -362,6 +362,44 @@ export function planResume(
   return { skip, seededCost };
 }
 
+/** BRA-211: a RUNNING row younger than this belongs to a live delivery; an older one is a dead worker's (taken over as before). */
+const LIVE_STEP_ROW_MS = 10 * 60_000;
+
+/**
+ * BRA-211: create a FRESH step row and claim it exactly once. Two deliveries for the same run reaching the same step each insert a row,
+ * then read the live RUNNING rows of that step: the OLDEST one (created_at, then id) owns the step; any other deliverer deletes its own
+ * just-created row (nothing hangs on it yet) and returns null so the caller stands down. Insert-then-check is race-free: of two
+ * concurrent inserts at least the later one sees the earlier, and the order is total. Not a run-level lease: no lock is held. A redelivery
+ * (attempt > 0) or crash-recovery delivery is exempt (the earlier row is its own dead attempt's), as is a row older than LIVE_STEP_ROW_MS.
+ * Best effort: a failure of the check itself never blocks the step (it proceeds as before).
+ */
+async function createStepRowOnce(data: Prisma.RunStepUncheckedCreateInput, tenantId: string, delivery: StepDelivery) {
+  const row = await prisma.runStep.create({ data });
+  const attempt = Number(String(delivery.workerId ?? "").split("#")[1] ?? 0);
+  if (delivery.recoveryGeneration !== undefined || (Number.isFinite(attempt) && attempt > 0)) return row;
+  try {
+    const live = await prisma.runStep.findMany({
+      where: {
+        runId: data.runId,
+        stepIndex: data.stepIndex,
+        status: "RUNNING",
+        createdAt: { gt: new Date(Date.now() - LIVE_STEP_ROW_MS) },
+        run: { pipeline: { company: { tenantId } } },
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true },
+      take: 1,
+    });
+    if (live.length > 0 && live[0].id !== row.id) {
+      await prisma.runStep.delete({ where: { id: row.id, run: { pipeline: { company: { tenantId } } } } });
+      return null;
+    }
+  } catch (err) {
+    logger.warn({ runId: data.runId, stepIndex: data.stepIndex, err: err instanceof Error ? err.message : String(err) }, "Step claim check failed — proceeding");
+  }
+  return row;
+}
+
 /**
  * Execute a single pipeline step using the assigned agent.
  * Handles tool call logging, reasoning enforcement, and cost tracking.
@@ -520,8 +558,8 @@ export async function executeStep(
     ? await prisma.runStep.findUniqueOrThrow({
         where: { id: resumed.rowId, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
       })
-    : await prisma.runStep.create({
-        data: {
+    : await createStepRowOnce(
+        {
           runId,
           agentId: agent.id,
           stepIndex,
@@ -531,7 +569,14 @@ export async function executeStep(
           input: input as any,
           startedAt: new Date(),
         },
-      });
+        run.pipeline.company.tenantId,
+        delivery,
+      );
+  if (runStep === null) {
+    // BRA-211: another live delivery already owns this step (a duplicate job for the same run): this one never starts it.
+    logger.warn({ runId, stepIndex, by: delivery.workerId }, "Step is already running under another delivery — standing down (no second execution)");
+    return { stepId: "", status: "INTERRUPTED", reasoning: "Step is already running under another delivery", output: null, costUsd: 0, toolCallIds: [] };
+  }
 
   // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far
   // r3 W1: the ownership key is what THIS worker's claim wrote (`resumed.claimedAt`), never a re-read of the row: a hand-over between the
