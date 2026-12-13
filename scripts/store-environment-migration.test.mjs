@@ -50,6 +50,18 @@ test("the migration passes the deploy gate's real generic eligibility rule", () 
   assert.equal(r.status, 0, r.stderr);
 });
 
+test("the missing_indexes migration passes the gate's generic rule and sorts after every other migration", () => {
+  const dirs = readdirSync(MIGRATIONS).filter((d) => /^\d/.test(d));
+  const idx = dirs.filter((d) => /^\d+_missing_indexes$/.test(d));
+  assert.equal(idx.length, 1, "exactly one missing_indexes migration");
+  assert.equal([...dirs].sort().at(-1), idx[0], "it is the newest migration by name");
+  const sql = readFileSync(join(MIGRATIONS, idx[0], "migration.sql"), "utf8");
+  assert.ok(statements(sql).length > 0);
+  for (const s of statements(sql)) assert.match(s, /^CREATE INDEX IF NOT EXISTS \w+ ON \w+\(.+\)$/, s);
+  const r = runGate(sql);
+  assert.equal(r.status, 0, r.stderr);
+});
+
 test("the gate refuses the CHECK / ADD CONSTRAINT variants (why this migration carries no database CHECK)", () => {
   for (const sql of [
     `${SQL}\nALTER TABLE mobile_subscriptions ADD CONSTRAINT mobile_subscriptions_store_environment_chk CHECK (store_environment IS NULL OR store_environment IN ('production','sandbox','test','other'));\n`,
