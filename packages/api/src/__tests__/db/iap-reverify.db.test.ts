@@ -620,6 +620,25 @@ d("Apple re-verification sweeper (real Postgres)", () => {
     expect((await eventTypes(s.tenantId)).length).toBe(before);
   });
 
+  it("BRA-297b CAS: a /verify write that only moved lastVerifiedAt while Apple was being read wins: the mirror keeps /verify's row", async () => {
+    await reset();
+    const s = await seedSub("cas-lv", { endsInMs: H });
+    const verifiedAt = new Date(Date.now() - 1000);
+    answers.set(s.otx, async () => {
+      // /verify re-reads the purchase and stamps the row: same status, end and autoRenew, newer lastVerifiedAt
+      await db.mobileSubscription.updateMany({ where: { id: s.rowId, tenantId: s.tenantId }, data: { lastVerifiedAt: verifiedAt } });
+      return { status: "active", expiresAt: new Date(Date.now() + 30 * DAY), autoRenew: true, storeEnvironment: "production" };
+    });
+    const before = (await eventTypes(s.tenantId)).length;
+    const r = await run({ tenantId: s.tenantId });
+    expect(r.skippedChanged).toBe(1);
+    expect(r.updated).toBe(0);
+    const after = await rowOf(s.rowId);
+    expect(after.expiresAt.getTime()).toBe(s.expiresAt.getTime());
+    expect(after.lastVerifiedAt.getTime()).toBe(verifiedAt.getTime());
+    expect((await eventTypes(s.tenantId)).length).toBe(before);
+  });
+
   it("K1: recovery is asked after every other group (shared budget), and tenant A's recovery never touches tenant B", async () => {
     await reset();
     const recent = await seedSub("rec-ord-recent", { endsInMs: -2 * H });
