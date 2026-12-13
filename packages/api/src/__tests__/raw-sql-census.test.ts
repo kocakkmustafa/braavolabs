@@ -52,10 +52,6 @@ const ALLOWED: Record<string, Allowed> = {
     count: 1,
     reason: "/health liveness probe `SELECT 1`: touches no tenant row; must answer even when tenant context is unhappy (same exclusion as route-marker-census).",
   },
-  "modules/billing/iap/router.ts:prisma.$queryRaw": {
-    count: 1,
-    reason: "BRA-302: reads only the database session setting `current_setting('app.rls_fail_closed', true)` to decide whether a missing subscription row can be trusted; touches no tenant row (same kind of exclusion as the /health `SELECT 1`). Runs on the rare missing-row path of the Apple notification worker.",
-  },
   "modules/skills-registry/skills.router.ts:prisma.$transaction": {
     count: 3,
     reason: "Skill registry tables (skill_packages/versions/reports) are tenantless global registry rows with no RLS policy; no tenant variable to bind.",

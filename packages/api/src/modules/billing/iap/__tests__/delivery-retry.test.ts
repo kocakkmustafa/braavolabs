@@ -1055,10 +1055,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
   }
 
   it("BRA-302: a transaction without a local row answers 503 until attempt N, then records POISONED and answers 200", async () => {
-    const { statuses, row, note, body } = await runMissingRow("1", 3, {
-      bindSystemScope: false,
-      rawRows: [{ v: null }],
-    });
+    const { statuses, row, note, body } = await runMissingRow("1", 3, { bindSystemScope: true });
     expect(statuses).toEqual([503, 503, 200]);
     expect(JSON.stringify(body)).not.toContain("P2025");
     expect(row).toMatchObject({ status: "POISONED", attempts: 3, failureCode: "ORPHAN_TRANSACTION" });
@@ -1072,21 +1069,19 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
 
   /**
    * Drives `attempts` deliveries of one notification whose subscription row is "not found" (P2025) and restores
-   * the shared mocks. `rawRows` is what the fail-closed setting read returns; `rawError` makes that read fail.
+   * the shared mocks. `rawCalls` is how many times `$queryRaw` ran during those deliveries.
    */
   async function runMissingRow(
     id: string,
     attempts: number,
-    setup: { bindSystemScope: boolean; rawRows?: unknown[]; rawError?: Error; warnThrows?: boolean },
+    setup: { bindSystemScope: boolean | undefined; warnThrows?: boolean },
   ) {
     const note = appleOrphanNote(id);
     const update = (routeMocks.prisma.mobileSubscription as { update: ReturnType<typeof vi.fn> }).update;
     const defaultImplementation = update.getMockImplementation();
     update.mockRejectedValue(Object.assign(new Error("record not found"), { code: "P2025" }));
     const queryRaw = routeMocks.prisma.$queryRaw as ReturnType<typeof vi.fn>;
-    const defaultRaw = queryRaw.getMockImplementation();
-    if (setup.rawError) queryRaw.mockRejectedValue(setup.rawError);
-    else queryRaw.mockResolvedValue(setup.rawRows ?? []);
+    queryRaw.mockClear();
     (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = setup.bindSystemScope;
     routeMocks.logger.warn.mockClear();
     if (setup.warnThrows) {
@@ -1104,60 +1099,38 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
       }
     } finally {
       update.mockImplementation(defaultImplementation!);
-      queryRaw.mockReset();
-      queryRaw.mockImplementation(defaultRaw!);
       if (setup.warnThrows) routeMocks.logger.warn.mockImplementation(() => undefined);
       (env as Record<string, unknown>).RLS_BIND_SYSTEM_SCOPE = undefined;
     }
+    const rawCalls = queryRaw.mock.calls.length;
     const row = [...db.rows.values()].find((r) => r.deliveryId === note.notificationUUID);
-    return { statuses, row, note, body };
+    return { statuses, row, note, body, rawCalls };
   }
 
-  it("BRA-302 r2: fail-closed switch on and system scope not bound -> a missing row stays 503 past N, never POISONED", async () => {
-    const { statuses, row } = await runMissingRow("rls-on", 4, { bindSystemScope: false, rawRows: [{ v: "on" }] });
-    expect(statuses).toEqual([503, 503, 503, 503]);
-    expect(row).toMatchObject({ status: "RETRYABLE", attempts: 4, failureCode: "APPLE_PERSISTENCE_FAILED" });
-  });
-
-  it("BRA-302 r2: system scope bound -> the missing row is an orphan at attempt N even with the switch on", async () => {
-    const { statuses, row } = await runMissingRow("rls-bound", 3, { bindSystemScope: true, rawRows: [{ v: "on" }] });
+  it("BRA-302 r4: system scope bound -> the missing row is an orphan at attempt N and no raw query runs", async () => {
+    const { statuses, row, rawCalls } = await runMissingRow("rls-bound", 3, { bindSystemScope: true });
     expect(statuses).toEqual([503, 503, 200]);
     expect(row).toMatchObject({ status: "POISONED", failureCode: "ORPHAN_TRANSACTION" });
+    expect(rawCalls).toBe(0);
   });
 
-  it("BRA-302 r2: switch off -> orphan at attempt N", async () => {
-    const { statuses, row } = await runMissingRow("rls-off", 3, { bindSystemScope: false, rawRows: [{ v: "off" }] });
-    expect(statuses).toEqual([503, 503, 200]);
-    expect(row).toMatchObject({ status: "POISONED" });
-  });
-
-  it("BRA-302 r3: an unknown switch value ('true', '1', 'ON') is cannot-tell -> 503 past N", async () => {
-    for (const value of ["true", "1", "ON"]) {
-      const { statuses, row } = await runMissingRow(`rls-unknown-${value}`, 4, {
-        bindSystemScope: false,
-        rawRows: [{ v: value }],
-      });
+  it("BRA-302 r4: flag false or unset -> a missing row stays 503 past N, never POISONED", async () => {
+    for (const [name, flag] of [["false", false], ["unset", undefined]] as const) {
+      const { statuses, row } = await runMissingRow(`rls-${name}`, 4, { bindSystemScope: flag });
       expect(statuses).toEqual([503, 503, 503, 503]);
-      expect(row).toMatchObject({ status: "RETRYABLE" });
+      expect(row).toMatchObject({ status: "RETRYABLE", attempts: 4, failureCode: "APPLE_PERSISTENCE_FAILED" });
+      expect(row?.status).not.toBe("POISONED");
     }
   });
 
-  it("BRA-302 r3: no row or no `v` column, or an unreadable setting -> 503 (fail-safe)", async () => {
-    for (const [name, setup] of [
-      ["no-row", { rawRows: [] }],
-      ["no-v", { rawRows: [{ other: "x" }] }],
-      ["broken", { rawError: new Error("cannot read") }],
-    ] as const) {
-      const { statuses, row } = await runMissingRow(`rls-${name}`, 4, { bindSystemScope: false, ...setup });
-      expect(statuses).toEqual([503, 503, 503, 503]);
-      expect(row).toMatchObject({ status: "RETRYABLE" });
-    }
+  it("BRA-302 r4: with the flag off the orphan check never calls $queryRaw", async () => {
+    const { rawCalls } = await runMissingRow("rls-no-raw", 4, { bindSystemScope: false });
+    expect(rawCalls).toBe(0);
   });
 
   it("BRA-302 r3: a throwing logger does not change the answer (200 + POISONED)", async () => {
     const { statuses, row } = await runMissingRow("log-throws", 3, {
-      bindSystemScope: false,
-      rawRows: [{ v: null }],
+      bindSystemScope: true,
       warnThrows: true,
     });
     expect(statuses).toEqual([503, 503, 200]);
