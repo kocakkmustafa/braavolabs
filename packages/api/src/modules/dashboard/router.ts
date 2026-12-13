@@ -233,13 +233,18 @@ dashboardRouter.get("/agent-performance", async (req, res, next) => {
       });
 
       // Tool calls count per agent
+      // Real table/column names (@@map/@map): tool_calls, run_steps, run_step_id, agent_id, created_at. Tenant-filtered through
+      // agents -> companies on top of the tenantTx RLS binding and the agent id list.
       const toolCallCountsByAgent = await tx.$queryRaw<Array<{ agentId: string; count: bigint }>>`
-        SELECT rs."agentId", COUNT(tc.id) as count
-        FROM "ToolCall" tc
-        JOIN "RunStep" rs ON tc."runStepId" = rs.id
-        WHERE rs."agentId" = ANY(${agentIds})
-          AND rs."createdAt" >= ${periodStart}
-        GROUP BY rs."agentId"
+        SELECT rs.agent_id AS "agentId", COUNT(tc.id) AS count
+        FROM tool_calls tc
+        JOIN run_steps rs ON tc.run_step_id = rs.id
+        JOIN agents ag ON ag.id = rs.agent_id
+        JOIN companies co ON co.id = ag.company_id
+        WHERE co.tenant_id = ${tenantId}
+          AND rs.agent_id = ANY(${agentIds})
+          AND rs.created_at >= ${periodStart}
+        GROUP BY rs.agent_id
       `;
       return { agents, stepGroups, stepDurations, toolCallsByAgent, toolCallCountsByAgent };
     });

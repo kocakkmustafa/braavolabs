@@ -7,7 +7,7 @@
  *   2. The dashboard `limit` is clamped to [1, 100] (a negative / huge / fractional value never reaches `take`).
  *   3. Push registration serializes per (tenant, token) on a `pg_advisory_xact_lock`, inside the tenantTx.
  */
-import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import { randomUUID, createHash } from "node:crypto";
@@ -43,17 +43,19 @@ d("BRA-121 tenant transaction batching on a real Postgres", () => {
   let db: PrismaClient;
   let a: Seed;
   let router: Router;
+  let agentId: string;
   const tenants: string[] = [];
-  let txSpy: ReturnType<typeof vi.spyOn>;
+  let txCalls = 0;
+  let restoreTx: () => void = () => undefined;
   const measured: Array<{ endpoint: string; transactions: number }> = [];
 
   /** Number of interactive transactions (BEGIN..COMMIT) one request opens on the raw client. */
   async function txCount(path: string, query: Record<string, unknown> = {}) {
-    txSpy.mockClear();
+    txCalls = 0;
     const r = await invoke(getHandler(router, "get", path), query, a.tenantId);
     expect(r.nextErr).toBeUndefined();
-    measured.push({ endpoint: `GET /dashboard${path}`, transactions: txSpy.mock.calls.length });
-    return { count: txSpy.mock.calls.length, body: r.res.body as Record<string, unknown> };
+    measured.push({ endpoint: `GET /dashboard${path}`, transactions: txCalls });
+    return { count: txCalls, body: r.res.body as Record<string, unknown> };
   }
 
   beforeAll(async () => {
@@ -61,15 +63,31 @@ d("BRA-121 tenant transaction batching on a real Postgres", () => {
     a = await seedTenant(db, "bra121");
     tenants.push(a.tenantId);
     await seedRun(db, a, "RUNNING");
-    await seedRun(db, a, "COMPLETED");
+    const doneRun = await seedRun(db, a, "COMPLETED");
+    agentId = randomUUID();
+    await db.agent.create({ data: { id: agentId, companyId: a.companyId, name: "probe-agent", role: "writer", systemPrompt: "x" } });
+    const t0 = new Date(Date.now() - 4_000);
+    const step = (stepIndex: number, status: "COMPLETED" | "FAILED", costUsd: string) => db.runStep.create({
+      data: { id: randomUUID(), runId: doneRun, agentId, stepIndex, name: `s${stepIndex}`, status, reasoning: "probe", costUsd, startedAt: t0, completedAt: new Date(t0.getTime() + 2_000) },
+    });
+    const s1 = await step(0, "COMPLETED", "0.5");
+    await step(1, "COMPLETED", "0.25");
+    const s3 = await step(2, "FAILED", "0.25");
+    for (const [rs, toolName] of [[s1.id, "web"], [s1.id, "web"], [s3.id, "mail"]] as const) {
+      await db.toolCall.create({ data: { id: randomUUID(), runStepId: rs, toolName } });
+    }
     ({ dashboardRouter: router } = await import("../../modules/dashboard/router"));
     const base = (globalThis as unknown as { basePrisma?: { $transaction: unknown } }).basePrisma;
     if (!base) throw new Error("raw client not exposed (NODE_ENV must not be production)");
-    txSpy = vi.spyOn(base as { $transaction: (...a: unknown[]) => unknown }, "$transaction");
+    // Count by wrapping, not vi.spyOn: the spy swallowed the interactive transaction's return value on this client.
+    const holder = base as { $transaction: (...a: unknown[]) => unknown };
+    const original = holder.$transaction.bind(base);
+    holder.$transaction = (...a: unknown[]) => { txCalls += 1; return original(...a); };
+    restoreTx = () => { holder.$transaction = original; };
   });
   afterAll(async () => {
     console.log(`BRA-121 transactions per request (after):\n${measured.map((m) => `  ${m.endpoint}  ${m.transactions}`).join("\n")}`);
-    txSpy?.mockRestore();
+    restoreTx();
     await dropTenants(db, tenants);
     await db.$disconnect();
   });
@@ -98,7 +116,9 @@ d("BRA-121 tenant transaction batching on a real Postgres", () => {
   it("GET /agent-performance opens one transaction (was 5)", async () => {
     const r = await txCount("/agent-performance");
     expect(r.count).toBe(1);
-    expect(r.body).toMatchObject({ agents: [] });
+    const agent = (r.body.agents as Array<Record<string, unknown>>)[0];
+    expect(agent).toMatchObject({ agentId, totalRuns: 3, completedRuns: 2, failedRuns: 1, totalCostUsd: 1, totalToolCalls: 3, avgDurationMs: 2000 });
+    expect(r.body.toolDistribution).toEqual([{ toolName: "web", count: 2 }, { toolName: "mail", count: 1 }]);
   });
 
   it("clamps the client limit to [1, 100] and a negative offset to 0", async () => {
