@@ -97,7 +97,7 @@ function ensurePool(): Slot[] {
 function pump(): void {
   if (!slots) return;
   for (const s of slots) {
-    if (queue.length === 0) return;
+    if (queue.length === 0) break; // fall through to the unref sweep below
     if (s.current) continue;
     const job = queue.shift()!;
     s.current = job;
@@ -129,6 +129,15 @@ export async function comparePassword(password: string, hash: string): Promise<b
   const out = await submit("compare", password, hash);
   return out === true;
 }
+
+/** Test-only hooks; not used on the production path. */
+export const __testing = {
+  /** Terminate worker `i` abruptly (simulates a crash). Pool must reopen it. */
+  killWorker(i: number): Promise<number> {
+    if (!slots || !slots[i]) throw new Error("no such worker");
+    return slots[i].worker.terminate();
+  },
+};
 
 /** Terminate the pool (tests, graceful shutdown). Pending jobs are rejected. */
 export async function shutdownPasswordPool(): Promise<void> {
