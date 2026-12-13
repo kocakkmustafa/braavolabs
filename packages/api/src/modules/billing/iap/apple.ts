@@ -32,6 +32,11 @@ export interface VerifiedReceipt {
   status: "active" | "in_grace_period" | "expired" | "revoked" | "paused";
   startedAt: Date;
   expiresAt: Date;
+  /**
+   * BRA-327: while the store retries a failed renewal (status "in_grace_period") it extends the right to this
+   * date; `expiresAt` stays the lapsed period end. Absent outside grace, or when the store did not send it.
+   */
+  gracePeriodExpiresAt?: Date;
   autoRenew: boolean;
   /** BRA-253: store environment when the store told us (a mark only; absent = unknown, stored as NULL). */
   storeEnvironment?: StoreEnvironment;
@@ -148,6 +153,7 @@ interface AppleRenewalPayload {
   autoRenewStatus?: 0 | 1;
   expirationIntent?: number;
   recentSubscriptionStartDate?: number;
+  gracePeriodExpiresDate?: number;
 }
 
 async function callAppleSubscriptionApi(
@@ -236,11 +242,17 @@ export async function verifyAppleReceipt(
 
     const expiresAt = new Date(tx.expiresDate ?? Date.now());
     const startedAt = new Date(tx.originalPurchaseDate);
+    const status = mapAppleStatus(last.status, expiresAt);
+    const graceEnd =
+      status === "in_grace_period" && typeof renewal.gracePeriodExpiresDate === "number"
+        ? new Date(renewal.gracePeriodExpiresDate)
+        : null;
     return {
       originalTransactionId: tx.originalTransactionId,
-      status: mapAppleStatus(last.status, expiresAt),
+      status,
       startedAt,
       expiresAt,
+      ...(graceEnd && !Number.isNaN(graceEnd.getTime()) ? { gracePeriodExpiresAt: graceEnd } : {}),
       autoRenew: renewal.autoRenewStatus === 1,
       // the signed transaction's own environment wins; else the base that answered
       storeEnvironment: appleStoreEnvironment(tx.environment, answeringBase),

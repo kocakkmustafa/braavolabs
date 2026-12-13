@@ -39,7 +39,8 @@ function serverResponse(status: number, expiresAt: Date) {
           purchaseDate: new Date("2026-09-01T00:00:00Z").getTime(),
           expiresDate: expiresAt.getTime(),
         }),
-        signedRenewalInfo: jws({ autoRenewStatus: 1 }),
+        // BRA-327: in grace Apple sends the extended end; the transaction expiry stays the lapsed period end.
+        signedRenewalInfo: jws({ autoRenewStatus: 1, gracePeriodExpiresDate: new Date("2026-10-04T00:00:00Z").getTime() }),
       }],
     }],
   };
@@ -83,7 +84,7 @@ describe("Apple Server API status → receipt → ledger entitlement", () => {
       const winner = combineStreams(state ? [state] : [], NOW);
       expect(resolveEntitlement(winner, NOW)).toBe(expectedPlan);
       if (code === 3) expect(event).toMatchObject({ type: "revoke", planTier: null, expiresAt: null, autoRenew: false });
-      if (code === 4) expect(event).toMatchObject({ type: "grace", planTier: "INDIVIDUAL", expiresAt: EXPIRED });
+      if (code === 4) expect(event).toMatchObject({ type: "grace", planTier: "INDIVIDUAL", expiresAt: new Date("2026-10-04T00:00:00Z") });
     }
   });
 });
