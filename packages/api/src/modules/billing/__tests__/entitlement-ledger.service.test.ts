@@ -55,6 +55,7 @@ import {
 } from "../entitlement-ledger.service";
 import { iapLedgerStreamId, mapIapVerify } from "../entitlement-mapping";
 import { prisma } from "../../../lib/db";
+import { logger } from "../../../lib/logger";
 
 const mockCreate = prisma.entitlementEvent.create as unknown as ReturnType<typeof vi.fn>;
 const mockFindMany = prisma.entitlementEvent.findMany as unknown as ReturnType<typeof vi.fn>;
@@ -573,10 +574,31 @@ describe("recordEntitlementEvent", () => {
       mockFindMany.mockImplementation(async () => events);
       return events;
     }
-    const verifyOnce = (autoRenew: boolean, at: string) => {
-      const mapped = mapIapVerify("apple", verifiedFor(autoRenew), "TEAM");
+    const verifyOnce = (autoRenew: boolean, at: string, observedAt?: string) => {
+      const mapped = mapIapVerify("apple", verifiedFor(autoRenew), "TEAM", undefined, observedAt ? new Date(observedAt) : undefined);
       return recordEntitlementEvent({ tenantId: TENANT, ...mapped, sourceTimestamp: new Date(at) });
     };
+
+    it("BRA-330: a refund signed after the read started but before the event was stamped blocks the :after: write, with a digest-only warning and no observedAt stored", async () => {
+      const events = fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      events.push(row({
+        id: "notify-refund", source: "apple", streamId: events[0]!.streamId, sourceEventId: "notification-uuid-2",
+        type: "refund", planTier: null, expiresAt: null, autoRenew: false,
+        sourceTimestamp: new Date("2026-03-04T12:00:00Z"),
+      }));
+      // read started 03-04 00:00, refund signed 03-04 12:00, event stamped 03-05 (after the refund)
+      await verifyOnce(true, "2026-03-05T00:00:00Z", "2026-03-04T00:00:00Z");
+      expect(events).toHaveLength(3);
+      const warn = (logger.warn as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)!;
+      expect(JSON.stringify(warn)).not.toContain(TENANT);
+      expect(warn[0].tenantDigest).toMatch(/^[0-9a-f]{12}$/);
+      // a later read that began after the refund writes normally and never stores observedAt
+      await verifyOnce(true, "2026-03-07T00:00:00Z", "2026-03-06T00:00:00Z");
+      expect(events).toHaveLength(4);
+      for (const call of mockCreateMany.mock.calls) expect(call[0].data[0]).not.toHaveProperty("observedAt");
+    });
 
     it("auto-renew on -> off -> on writes three distinct events and ends with autoRenew=true; off again is a fourth", async () => {
       const events = fakeLedger();

@@ -64,6 +64,8 @@ export interface AppendEntitlementEventInput {
   autoRenew: boolean;
   /** BRA-253: store environment when known (a mark only, never changes the plan); omitted = unknown, stored as NULL. */
   storeEnvironment?: StoreEnvironment;
+  /** BRA-330: Apple /verify only; the moment before the store read. Used as a freshness fence, never stored. */
+  observedAt?: Date;
 }
 
 /** Digest-only proof of which Google replacement chain was provider-verified. */
@@ -390,7 +392,8 @@ const APPLE_VERIFY_EVENT_PREFIX = "verify:";
  * verification of the same state keeps the same identity (no double write).
  * A latest event that is not older than this read wins; nothing is written.
  */
-async function appendAppleVerifyEvent(input: AppendEntitlementEventInput): Promise<void> {
+async function appendAppleVerifyEvent(fullInput: AppendEntitlementEventInput): Promise<void> {
+  const { observedAt, ...input } = fullInput;
   await tenantTx(async (tx) => {
     await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${input.tenantId} FOR UPDATE`;
     const latest = await tx.entitlementEvent.findFirst({
@@ -411,11 +414,12 @@ async function appendAppleVerifyEvent(input: AppendEntitlementEventInput): Promi
         throw new Error("Apple entitlement event identity crossed streams");
       }
       if (existing) {
-        // Same guard as the re-verify sweeper: an event not older than our
-        // read (input.sourceTimestamp is taken right after the store read) is
-        // fresher than this answer. Never stack a stale answer on top of it
-        // (e.g. a newer refund/revoke notification); nothing is written.
-        if (latest.sourceTimestamp.getTime() >= input.sourceTimestamp.getTime()) {
+        // Same guard as the re-verify sweeper: an event not older than the
+        // moment our store read STARTED (observedAt; falls back to the event
+        // timestamp for callers that do not carry it) is fresher than this
+        // answer. Never stack a stale answer on top of it (e.g. a newer
+        // refund/revoke notification); nothing is written.
+        if (latest.sourceTimestamp.getTime() >= (observedAt ?? input.sourceTimestamp).getTime()) {
           logger.warn(
             { tenantDigest: idDigest(input.tenantId), source: input.source },
             "Apple /verify answer is older than the latest ledger event — not written",

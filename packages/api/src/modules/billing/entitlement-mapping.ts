@@ -330,6 +330,7 @@ export function mapIapVerify(
   verified: VerifiedReceipt,
   planTier: PlanTier,
   currentGoogleAlias?: string,
+  observedAt?: Date,
 ): EntitlementEventInput {
   if (source === "google" && !/^google:[0-9a-f]{64}$/.test(currentGoogleAlias ?? "")) {
     throw new Error("Google verify requires the current verified purchase identity");
@@ -361,6 +362,8 @@ export function mapIapVerify(
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
     ...withStoreEnvironment(verified),
+    // BRA-330: Apple only; moment before the store read (never part of the event id or stored).
+    ...(source === "apple" && observedAt ? { observedAt } : {}),
   };
 }
 
