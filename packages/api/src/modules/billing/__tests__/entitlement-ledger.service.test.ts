@@ -187,6 +187,31 @@ describe("appendEntitlementEvent", () => {
     expect(inserted).toBe(false);
   });
 
+  it("BRA-331: the duplicate-append log carries a tenant digest, never the raw tenant id", async () => {
+    const { logger } = await import("../../../lib/logger");
+    vi.mocked(logger.info).mockClear();
+    mockCreate.mockRejectedValue(Object.assign(new Error("Unique constraint failed"), { code: "P2002" }));
+
+    await appendEntitlementEvent({
+      tenantId: TENANT,
+      source: "stripe",
+      streamId: "sub-1",
+      sourceEventId: "evt-1",
+      sourceTimestamp: new Date(),
+      type: "purchase",
+      planTier: "TEAM",
+      expiresAt: null,
+      autoRenew: true,
+    });
+
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    const fields = vi.mocked(logger.info).mock.calls[0]![0] as Record<string, unknown>;
+    expect(fields).not.toHaveProperty("tenantId");
+    expect(JSON.stringify(fields)).not.toContain(TENANT);
+    expect(fields.tenantDigest).toMatch(/^[0-9a-f]{12}$/);
+    expect(fields).toMatchObject({ source: "stripe", sourceEventId: "evt-1" });
+  });
+
   it("re-throws a non-duplicate DB error so the webhook 5xx's and the source retries", async () => {
     mockCreate.mockRejectedValue(new Error("connection terminated unexpectedly"));
 
