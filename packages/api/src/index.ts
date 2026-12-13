@@ -391,7 +391,7 @@ process.on("uncaughtException", (err: Error) => {
 
 // Graceful shutdown
 const closeHttpServer = createHttpCloser(server, {
-  timeoutMs: 12_000,
+  timeoutMs: 8_000,
   onTimeout: () => logger.warn("HTTP drain timed out — dropping remaining connections"),
 });
 let shuttingDown = false;

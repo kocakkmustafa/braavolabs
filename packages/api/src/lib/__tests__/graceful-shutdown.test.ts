@@ -17,6 +17,10 @@ function portOf(s: http.Server): number {
   return (s.address() as AddressInfo).port;
 }
 
+function requestArrived(s: http.Server): Promise<void> {
+  return new Promise((resolve) => s.once("request", () => resolve()));
+}
+
 function get(port: number): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const req = http.get(
@@ -44,8 +48,9 @@ describe("createHttpCloser", () => {
       setTimeout(() => res.end("done"), 300);
     });
     const port = portOf(s);
+    const arrived = requestArrived(s);
     const inflight = get(port);
-    await new Promise((r) => setTimeout(r, 50));
+    await arrived;
     const closed = createHttpCloser(s, { timeoutMs: 5000 })();
     const r = await inflight;
     expect(r).toEqual({ status: 200, body: "done" });
@@ -58,8 +63,9 @@ describe("createHttpCloser", () => {
       setTimeout(() => res.end("done"), 300);
     });
     const port = portOf(s);
+    const arrived = requestArrived(s);
     const inflight = get(port);
-    await new Promise((r) => setTimeout(r, 50));
+    await arrived;
     const closed = createHttpCloser(s, { timeoutMs: 5000 })();
     await expect(get(port)).rejects.toMatchObject({ code: "ECONNREFUSED" });
     await inflight;
@@ -71,8 +77,9 @@ describe("createHttpCloser", () => {
       /* never responds, like a long SSE stream */
     });
     const port = portOf(s);
+    const arrived = requestArrived(s);
     const hung = get(port).catch(() => "reset");
-    await new Promise((r) => setTimeout(r, 50));
+    await arrived;
     const started = Date.now();
     await createHttpCloser(s, { timeoutMs: 200 })();
     expect(Date.now() - started).toBeLessThan(2000);

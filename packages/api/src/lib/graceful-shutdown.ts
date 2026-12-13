@@ -16,7 +16,7 @@ export function createHttpCloser(
   server: Server,
   opts: HttpCloserOptions = {},
 ): () => Promise<void> {
-  const timeoutMs = opts.timeoutMs ?? 12_000;
+  const timeoutMs = opts.timeoutMs ?? 8_000;
   let pending: Promise<void> | null = null;
 
   return () => {
