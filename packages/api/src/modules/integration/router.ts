@@ -5,6 +5,7 @@ import { encryptForTenant, decryptForTenant } from "../../lib/encryption";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { authMiddleware } from "../../middleware/auth";
+import { requirePermission } from "../../middleware/require-permission";
 import { validate } from "../../middleware/validate";
 import { assertSafeExternalUrl } from "../../lib/ssrf";
 import { PROVIDER_INFO, getRequiredProviders, getMissingIntegrations, TOOL_PROVIDER_MAP } from "./checker";
@@ -111,7 +112,7 @@ integrationRouter.get("/:companyId", async (req, res, next) => {
 /**
  * POST /integrations/:companyId — create or update an integration
  */
-integrationRouter.post("/:companyId", validate(saveIntegrationSchema), async (req, res, next) => {
+integrationRouter.post("/:companyId", requirePermission("integration:credentials-manage"), validate(saveIntegrationSchema), async (req, res, next) => {
   try {
     const companyId = req.params.companyId as string;
     const ownerCheck = await prisma.company.findFirst({
@@ -262,7 +263,7 @@ integrationRouter.post("/:companyId/test", validate(testIntegrationSchema), asyn
 /**
  * DELETE /integrations/:companyId/:provider — remove an integration
  */
-integrationRouter.delete("/:companyId/:provider", async (req, res, next) => {
+integrationRouter.delete("/:companyId/:provider", requirePermission("integration:credentials-manage"), async (req, res, next) => {
   try {
     const { companyId, provider } = req.params;
     const ownerCheck = await prisma.company.findFirst({

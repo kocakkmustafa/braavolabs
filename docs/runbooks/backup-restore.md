@@ -14,7 +14,7 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
 | One dump when the container starts, then one per loop of dump time plus 86400 s. A restart of the container resets the clock. | same, `sleep 86400` |
 | The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. The nightly container itself takes no dump around a deploy; instead the deploy script takes its own mandatory pre-migration dump (BRA-123, see section 2). A release that changes the backup service's definition or environment recreates the container, and its first dump then comes after that release's migration. The script's resume path does not start it at all. The release health check requires the `aicos-backup` container to be running, and the rollback path also runs `up -d postgres-backup`. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
 | Local retention: files older than `BACKUP_RETENTION_DAYS` (default 14; `find -mtime`, so about 15 days) are removed from the named volume `postgres_backup_data`, i.e. from the same host as the database, but only **after a verified new dump**, and the newest `BACKUP_KEEP_MIN` (default 7) files are always kept. Before PR #290 (merge `f7321d1f`) the cleanup ran every loop whether or not the dump succeeded, so 15 days of silent dump failures left no local file; a server running a compose file from before that merge still behaves that way until the backup container is recreated by a release that carries it. The compose file sets no retention rule on the S3 side (a bucket lifecycle rule may exist; not knowable from the repository). | compose |
-| Off-site copy to S3 only when `BACKUP_S3_BUCKET` and `AWS_ACCESS_KEY_ID` are set (the secret key and a successful `aws-cli` install are needed too; a failed install or upload is only a log line, the local copy stays). Whether it is configured in production is not knowable from the repository (read it from the server: BRA-008). | compose |
+| Off-site copy to S3 by the separate `postgres-backup-offsite` service, only when `BACKUP_S3_BUCKET`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are set; the tool comes from a pinned image (nothing is installed at start-up), a failed upload raises an alarm (see section 6) and the local copy stays. Whether it is configured in production is not knowable from the repository (read it from the server: BRA-008). | compose |
 | A failed dump is logged (`ERROR: backup creation failed`) and the loop sleeps until the next day. Nothing alerts on it. | compose |
 | Integrity: the script sets `pipefail`, so a failing `pg_dump` fails the step, and `gzip -t` checks that the file is a valid gzip. Nothing checks that the SQL restores. (That `sh` in the alpine image honours `pipefail` was not verified, and `scripts/backup-service.test.mjs` runs the script body under `bash`, so the failure-path tests, `gzip -t` included, do not prove the alpine `sh` behaviour.) | compose |
 
@@ -82,9 +82,9 @@ Does **not** bring back, because of `--no-owner --no-acl`:
    denied` (so a restore without step 5 fails closed, it does not leak). After the
    grants were re-issued with the BRA-174 setup script the query worked again and the
    verify script's output was identical to the source database's. Not measured: the
-   path on a NEW server where the role does not exist yet (the script creates it
-   `NOLOGIN`; that is read from the script, not run, and will be covered by the CI step
-   listed in section 6, which is not written yet).
+   path on a NEW server where the role does not exist yet is covered by the real-PostgreSQL
+   test `scripts/app-role-setup-realpg.test.mjs` (BRA-163): the setup creates the role
+   `NOLOGIN` without a password, and the restore script of step 5 passes its smoke query.
 2. **Ownership.** Every object is owned by the role that ran the restore. This
    matters once `FORCE ROW LEVEL SECURITY` is on: the owner is then filtered by the
    tenant policies like anyone else.
@@ -162,7 +162,27 @@ default privileges expect.
    where you restored it, connected as the owner role `aicos` (the new server's
    `aicos_prod`, or on the same server as a live database the other name from step 2;
    never the live database).
-5. Re-issue the runtime role's grants and default privileges. Run as the owner role
+5. Re-issue the runtime role's grants and default privileges.
+
+   **One command (BRA-163), replacing steps 3, 4 and 5 and the checks of step 7 below** on a NEW server:
+   the empty target database must exist (`CREATE DATABASE <database>`, or on a NEW server the empty
+   `aicos_prod` that the postgres container creates). The script refuses a name that is not a plain database
+   name and a target that already has tables, and refuses `aicos_prod` unless `--new-server` is given. As the
+   owner role with `PGHOST`, `PGPORT` and `PGUSER` pointing at the new server (the script prints them first; check
+   them, an unset `PGHOST` may mean the live server):
+
+       packages/db/scripts/restore-with-grants.sh --new-server <dump.sql.gz> aicos_prod
+
+   On a NEW server this is the only way (the compose files fix the name `aicos_prod`, so no step 9 renaming is
+   needed). On a server that hosts a live `aicos_prod` (a trial restore) use another name and leave the flag out;
+   the cluster-wide role WARNING below applies there. A non-empty `aicos_prod` is refused even with the flag.
+
+   It loads the dump in one transaction (stops at the first error), runs `ANALYZE`, applies
+   `app-role-setup.sql`, compares the `app-role-verify.sql` output with
+   `app-role-verify.expected-nologin.txt` line by line, and runs `app-role-smoke.sql` (a tenant-context
+   `SELECT` and an `INSERT` as `aicos_app`, rolled back). It prints `result=PASS` (exit 0), `FAIL` (exit 1) or
+   `NOT-RUN` (exit 2, nothing written). It sets no password and never enables `LOGIN`; the WARNING below
+   about the same server as a live database applies to it unchanged. The manual form follows. Run as the owner role
    `aicos` (the same role that ran step 3; the script refuses to run when a public
    table belongs to someone else, and it must never run as the runtime role):
    Target of both commands in this step, written here because the commands carry no
@@ -212,7 +232,9 @@ default privileges expect.
 7. Verify: row counts of the tables you care about against the last known numbers
    (`runs`, `approvals`, `users`, `tenants`), and one tenant-scoped query through the
    API role (not the owner), so a missing grant shows up now and not in production
-   (`42501 permission denied` here means step 5 was skipped or failed).
+   (`42501 permission denied` here means step 5 was skipped or failed). The one-command
+   script of step 5 already ran such a smoke query (`app-role-smoke.sql`, one `SELECT` and one
+   rolled-back `INSERT` on `tenants` as `aicos_app`); it does not replace the row-count comparison.
 8. Re-apply account erasures, before any traffic: `MIGRATE_DATABASE_URL` must point at the restored
    database (schema-owner role; the restricted role cannot delete tenant rows across tenants), then run
    `node packages/api/dist/scripts/reapply-erasures.js --ledger <erasure-ledger-file>` from `/app` in the
@@ -309,21 +331,34 @@ name, `docker system prune`, deleting the lock file, a `psql` call without `-d`.
 - Grants after a restore (BRA-163): decided 2026-12-02 to keep `--no-owner --no-acl` and
   re-issue the grants in step 5 (dumping the ACLs would make a restore onto a server
   without the role fail as a whole under `-1`; dumping roles would put password hashes
-  into the backup). A CI step that dumps, restores, runs the setup and compares the
-  verify output on PostgreSQL 16 is the follow-up (after #308). The production restore
+  into the backup). Done: `packages/db/scripts/restore-with-grants.sh` does the restore, setup,
+  verify comparison and smoke query as `aicos_app`, and `scripts/app-role-setup-realpg.test.mjs`
+  (in the real-PostgreSQL CI step, which uses the runner's server) covers it: red without the
+  setup (`42501`), green after it, verify output equal to the expected file. Still open: a run of
+  the script on a NEW server with a real dump, and the same test on PostgreSQL 16 specifically
+  (the local run used the developer machine's server). The production restore
   drill (BRA-007) deliberately does not run the setup: it restores into a throw-away
   database inside the production cluster, and the setup script changes cluster-wide
   role attributes. The 2026-12-02 measurement was PostgreSQL 18, not the production 16.
 
 - Pre-deploy dump (BRA-123): implemented in `scripts/deploy-platform.sh`; the first live use still needs the read-only checks from the PR.
-- Alert when a dump fails or is older than 26 h; today a failure is only a log line.
+- Alerting (BRA-169, in code, effective once a release carries `postgres-backup-offsite`):
+  a failed upload logs an `ERROR` line, increments a counter, sends a Sentry event (when
+  `SENTRY_DSN` is set) and turns the copier `unhealthy`; it is also `unhealthy` when no
+  dump is newer than 26 h or no clean upload cycle finished for 26 h. A failed dump is
+  still only a log line plus the dump container's own 26 h health check. The Sentry path
+  is not verified end to end (`BACKUP_OFFSITE_TEST_ALARM=1` on the first deploy).
 - Done in #290: cleanup only after a verified dump and the newest 7 dumps always kept
   (effective once a release recreates the backup container).
 - Restoring a database with a pgvector HNSW index rebuilds that index; its time and
   memory on the real data were never measured (the drill data has no vectors), and a
   restore drill on the small production server must not rebuild it unmeasured.
-- Confirm on the server whether S3 off-site sync is configured and when the last
-  object was written (read-only, BRA-008).
+- Confirm on the server whether the S3 off-site copy is configured and when the last
+  object was written (read-only, BRA-008). The copier is the separate
+  `postgres-backup-offsite` service (pinned `amazon/aws-cli` image, `aws s3 cp`, PutObject
+  only, read-only view of the backups, no database access); it is idle and healthy while
+  the bucket or keys are unset. Check it with `docker inspect -f '{{.State.Health.Status}}' aicos-backup-offsite`
+  and `/state/last_ok`, `/state/fails`.
 - Restore test of an off-site object, and the real database size, for a real RTO.
 - A dump taken by a non-superuser owner fails on `FORCE`d tables (`pg_dump` runs with
   row security off): once `FORCE` is enabled, keep the backup role a superuser or a
