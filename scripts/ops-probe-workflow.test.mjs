@@ -22,7 +22,9 @@ const envTs = readFileSync(join(ROOT, "packages/api/src/config/env.ts"), "utf8")
 const DOCKER_WRITE_VERBS = "restart|stop|start|kill|rm|rmi|prune|update|create|run|exec|pause|unpause|rename|cp|commit|load|import|pull|push|tag|build|connect|disconnect|save|attach|wait";
 const DOCKER_SUB_VERBS = `${DOCKER_WRITE_VERBS}|install|enable|disable|upgrade|set|scale|rollback|deploy|init|join|leave|use`;
 // docker global options (`--context x`, `-H unix:///..`, `--log-level error`) may sit before the verb
-const DOCKER = String.raw`\bdocker(?:\s+-{1,2}[\w-]+(?:=\S+)?(?:\s+[^\s-]\S*)?)*\s+`;
+// `(?!-)` after the dashes makes each option parse one way only; without it `--a` can split as `-`+`-a` or `--`+`a`,
+// and a run of n options backtracks 2^n times (the cause of a test run that hung).
+const DOCKER = String.raw`\bdocker(?:\s+-{1,2}(?!-)[\w-]+(?:=\S+)?(?:\s+[^\s-]\S*)?)*\s+`;
 const WRITE_FORMS = [
   // plain `docker exec` is pinned separately (exactly four read-only uses), so it is not in this list; `docker container exec` is.
   ["docker <verb>", new RegExp(`${DOCKER}(?:${DOCKER_WRITE_VERBS.replace("|exec|", "|")})\\b`)],
@@ -33,7 +35,7 @@ const WRITE_FORMS = [
   ["/etc/init.d/<name>", /\/etc\/init\.d\/\S+/],
   ["invoke-rc.d", /\binvoke-rc\.d\b/],
   ["rc-service", /\brc-service\b/],
-  ["systemctl write verb", /\bsystemctl\s+(?:--?\S+\s+)*(?:restart|stop|start|reload|kill|enable|disable|mask|unmask|reboot|poweroff|halt|isolate|daemon-reload)\b/],
+  ["systemctl write verb", /\bsystemctl\s+(?:--?(?!-)\S+\s+)*(?:restart|stop|start|reload|kill|enable|disable|mask|unmask|reboot|poweroff|halt|isolate|daemon-reload)\b/],
   ["systemd-run", /\bsystemd-run\b/],
   ["nginx -s", /\bnginx\s+(?:-\S+\s+)*-s\s*(?:reload|stop|quit|reopen)\b/],
   ["fuser -k", /\bfuser\s+(?:-\S+\s+)*-[a-zA-Z]*k/],
@@ -44,8 +46,13 @@ const WRITE_FORMS = [
   ["killall", /\bkillall\b/],
   ["reboot/shutdown/halt/poweroff", /(?<![\w.-])(?:reboot|shutdown|halt|poweroff)(?![\w.-])/],
   // a variable used as the command (`$d restart`) or a command name stored in a variable (`d=docker`)
+  // a quoted or defaulted variable as the command (`"$d" restart`, `${d:-docker} restart`): only at command position, so an
+  // argument such as `ev "$pg" start` (a helper called with a name) is not flagged
+  ["quoted $var <write verb>", /(?:^|[;&|({]|\b(?:do|then|else|exec|sudo(?:\s+-\S+)*))\s*"?\$(?:\{\w+(?::?[-=+?][^}]*)?\}|\w+)"?\s+(?:restart|stop|start|kill|rm|rmi|prune|update|down|up)\b/m],
   ["$var <write verb>", /\$\{?\w+\}?\s+(?:restart|stop|start|kill|rm|rmi|prune|update|down|up)\b/],
-  ["var=<command name>", /(?<=\w)=\s*["']?(?:docker|systemctl|service|kill|pkill|killall)\b/],
+  // `(?<=\w)` keeps this to a real assignment (`name=value`, `name+=value`, `name=(value)`): the `=` must directly follow
+  // an identifier character, so a test comparison such as `[ "$x" = docker ]` or `==` is not flagged.
+  ["var=<command name>", /(?<=\w)\+?=\s*\(?\s*["']?(?:docker|systemctl|service|kill|pkill|killall)\b/],
 ];
 const stripComments = (text) => text.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
 const writeForms = (text) => {
@@ -468,6 +475,11 @@ const NEW_BAD_FORMS = [
   "$d restart x",
   "${d} stop x",
   "d=docker",
+  '"$d" restart x',
+  "${d:-docker} restart x",
+  'for d in docker; do "$d" restart x; done',
+  "d+=docker",
+  "a=(docker)",
   'c="systemctl"',
   "docker plugin install x",
   "docker service scale x=3",
@@ -501,6 +513,18 @@ test("BRA-554 forbidden write forms: every remote body and the whole workflow ar
   for (const bad of NEW_BAD_FORMS) assert.notDeepEqual(writeForms(`${workflow}\n${bad}`), [], `workflow: ${bad}`);
   // comment lines are ignored
   assert.deepEqual(writeForms("# docker container restart x\n# kill"), []);
+});
+
+// YENI-45: consecutive long options must not cause catastrophic backtracking in the option-skipping patterns.
+test("YENI-45 forbidden-forms patterns stay linear on many consecutive options", () => {
+  const opts = Array.from({ length: 40 }, (_, i) => `--opt${i}`).join(" ");
+  for (const text of [`docker ${opts} ps`, `systemctl ${opts} status x`, `docker ${opts} restart x`]) {
+    const t0 = performance.now();
+    const found = writeForms(text);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 1000, `took ${Math.round(ms)} ms: ${text.slice(0, 30)}`);
+    if (/restart/.test(text)) assert.notDeepEqual(found, [], "write verb after many options is still caught");
+  }
 });
 
 test("BRA-554 the two proven breakages are caught: docker container restart in the memory body, service nginx restart in the backup-health body", () => {
