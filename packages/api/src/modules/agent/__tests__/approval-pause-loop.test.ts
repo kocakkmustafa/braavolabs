@@ -36,7 +36,11 @@ vi.mock("../../../lib/db", () => ({
     tenant: { findUnique: (...a: unknown[]) => db.tenantFindUnique(...a) },
     activityLog: { create: (...a: unknown[]) => db.activityLogCreate(...a) },
     steeringMessage: { findMany: (...a: unknown[]) => db.steeringFindMany(...a), updateMany: (...a: unknown[]) => db.steeringUpdateMany(...a) },
-    runStep: { update: (...a: unknown[]) => db.runStepUpdate(...a) },
+    runStep: {
+      update: (...a: unknown[]) => db.runStepUpdate(...a),
+      // the turn checkpoint is a tenant-bound updateMany (BRA-225); recorded on the same spy
+      updateMany: async (...a: unknown[]) => { await db.runStepUpdate(...a); return { count: 1 }; },
+    },
   },
 }));
 vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));

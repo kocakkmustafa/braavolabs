@@ -38,6 +38,7 @@ import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
+import { ownRunStep } from "../run/own-run-step";
 import { createPaidSpend, type PaidSpend } from "../approval/paid-spend";
 
 /**
@@ -620,10 +621,17 @@ async function persistTurnCheckpoint(
   checkpoint: TranscriptCheckpoint,
 ): Promise<void> {
   try {
-    await prisma.runStep.update({
-      where: { id: govContext.runStepId },
+    // Tenant-bound write (rule #10): a step of another tenant is never touched.
+    const { count } = await prisma.runStep.updateMany({
+      where: { id: govContext.runStepId, ...ownRunStep(govContext.tenantId) },
       data: { transcript: checkpoint as any },
     });
+    if (count === 0) {
+      logger.warn(
+        { runId: govContext.runId, runStepId: govContext.runStepId },
+        "turn checkpoint not persisted: no run step of this tenant matched (non-fatal — next turn retries)",
+      );
+    }
   } catch (err) {
     logger.warn(
       { runId: govContext.runId, runStepId: govContext.runStepId, err },
@@ -700,7 +708,7 @@ async function checkTurnBoundaryInterrupt(
     let completedStepNames: string[] = [];
     try {
       const completed = await prisma.runStep.findMany({
-        where: { runId: govContext.runId, status: "COMPLETED" },
+        where: { runId: govContext.runId, status: "COMPLETED", ...ownRunStep(govContext.tenantId) },
         orderBy: { stepIndex: "asc" },
         select: { name: true },
       });

@@ -17,7 +17,7 @@ vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(),
 const m = vi.hoisted(() => ({
   agentFindFirst: vi.fn(), agentFindUnique: vi.fn(), agentFindMany: vi.fn(), aiCfgFindMany: vi.fn(), tenantFindUnique: vi.fn(),
   run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
-  runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
+  runStep: { create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
   approvalCreate: vi.fn(), approvalFindMany: vi.fn(), approvalUpdateMany: vi.fn(), toolCallCreate: vi.fn(), ledgerFindFirst: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => {
@@ -113,6 +113,12 @@ beforeEach(() => {
   m.runStep.update.mockImplementation(async ({ where, data }: any) => {
     if (!checkScope("runStep.update", where)) throw new Error("P2025: record to update not found (another tenant's row)");
     const r = steps.find((s) => s.id === where.id); if (r) Object.assign(r, data); return {};
+  });
+  // The turn checkpoint is a tenant-bound updateMany (BRA-225): a foreign tenant's predicate matches nothing (count 0).
+  m.runStep.updateMany.mockImplementation(async ({ where, data }: any) => {
+    if (!checkScope("runStep.updateMany", where)) return { count: 0 };
+    const r = steps.find((s) => s.id === where.id); if (!r) return { count: 0 };
+    Object.assign(r, data); return { count: 1 };
   });
   m.runStep.findFirst.mockImplementation(async (a: any) => (checkScope("runStep.findFirst", a?.where) && steps.length ? { id: steps[steps.length - 1].id } : null));
   m.runStep.findMany.mockImplementation(async (a: any) => {
