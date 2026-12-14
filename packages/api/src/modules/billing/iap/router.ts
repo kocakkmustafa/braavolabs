@@ -1336,16 +1336,15 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
 /**
  * BRA-300 (B3): make a refused scope visible. A genuine Production notification must NEVER be refused for its
  * bundle id (a wrong APPLE_BUNDLE_ID would silently swallow every real event, and Apple does not resend a 200),
- * so a bundle mismatch is logged at error level; an unaccepted environment is expected noise (warn). Counted by
- * fixed code and route mode. Only the fixed code is ever written, never a value from the payload.
+ * so a refusal of a Production notification is logged at error level, and a refusal of any other environment
+ * (Sandbox, Xcode, LocalTesting, unknown or missing) is expected noise (warn). BRA-538: the level follows the
+ * environment of the VERIFIED payload (carried by the error as a fixed label), not the refusal code. Counted by
+ * fixed code and route mode. Only the fixed code and the environment label are ever written, never a raw value.
  */
 function reportAppleScopeRefusal(error: AppleNotificationScopeError, mode: "reliable" | "legacy"): void {
-  const fields = { provider: "apple", code: error.code, mode, event: "iap.apple.scope_refused" };
-  if (error.code === "APPLE_BUNDLE_MISMATCH") {
-    logger.error(fields, "Apple notification refused: bundle id does not match APPLE_BUNDLE_ID");
-  } else if (error.code === "APPLE_APP_ID_MISMATCH" || error.code === "APPLE_APP_ID_MISSING") {
-    // a wrong APPLE_APP_APPLE_ID swallows every genuine Production notification: as loud as a bundle mismatch
-    logger.error(fields, "Apple notification refused: app id does not match APPLE_APP_APPLE_ID");
+  const fields = { provider: "apple", code: error.code, environment: error.environment, mode, event: "iap.apple.scope_refused" };
+  if (error.environment === "Production") {
+    logger.error(fields, "Apple Production notification refused");
   } else {
     logger.warn(fields, "Apple notification refused");
   }

@@ -19,7 +19,8 @@ vi.mock("../../../../config/env", () => ({ env: state.env }));
 vi.mock("../../../../lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 import { parseAppleNotification } from "../apple";
-import { AppleNotificationScopeError } from "../apple-scope";
+import { AppleNotificationScopeError, assertAppleNotificationScope } from "../apple-scope";
+import type { AppleScopeConfig, AppleScopeInput } from "../apple-scope";
 
 function setup(over: { data?: Record<string, unknown>; tx?: Record<string, unknown> } = {}) {
   state.jws = {
@@ -87,6 +88,21 @@ describe("parseAppleNotification scope check (BRA-300)", () => {
     expect((await refusal()).code).toBe("APPLE_ENVIRONMENT_NOT_ACCEPTED");
   });
 
+  it("the refusal carries the environment label of the verified payload (BRA-538)", async () => {
+    setup({ data: { bundleId: "com.other.app" } });
+    expect((await refusal()).environment).toBe("Production");
+    setup({ data: { bundleId: "com.other.app", environment: "Sandbox" }, tx: { environment: "Sandbox" } });
+    expect((await refusal()).environment).toBe("Sandbox");
+    // either part saying Production wins, so a disagreement cannot hide a Production event
+    setup({ data: { environment: "Sandbox" }, tx: { environment: "Production" } });
+    expect((await refusal()).environment).toBe("Production");
+    // an unknown value is reduced to the fixed label, never echoed
+    setup({ data: { environment: "weird-value" }, tx: { environment: "weird-value" } });
+    const e = await refusal();
+    expect(e.environment).toBe("unknown");
+    expect(JSON.stringify(e)).not.toContain("weird-value");
+  });
+
   describe("appAppleId (BRA-303)", () => {
     beforeEach(() => {
       state.env.APPLE_APP_APPLE_ID = undefined;
@@ -123,6 +139,82 @@ describe("parseAppleNotification scope check (BRA-300)", () => {
       state.env.APPLE_APP_APPLE_ID = "1234567890";
       setup({ data: { environment: "Sandbox" }, tx: { environment: "Sandbox" } });
       await expect(parseAppleNotification("outer")).resolves.toMatchObject({ notificationUUID: "uuid-1" });
+    });
+  });
+});
+
+// BRA-538: every throw point of assertAppleNotificationScope carries the environment label of the verified payload
+// (it decides the log level). Called directly: the function is pure.
+describe("assertAppleNotificationScope environment label on every refusal (BRA-538)", () => {
+  const BUNDLE = "com.example.app";
+  const ALL = new Set(["Production", "Sandbox", "Xcode", "LocalTesting"]);
+  const base = { dataBundleId: BUNDLE, txBundleId: BUNDLE, dataEnvironment: "Production", txEnvironment: "Production" };
+  const caught = (input: Record<string, unknown>, cfg: Partial<AppleScopeConfig> = {}): AppleNotificationScopeError => {
+    try {
+      assertAppleNotificationScope(input as unknown as AppleScopeInput, { bundleId: BUNDLE, acceptedEnvironments: ALL, ...cfg });
+    } catch (e) {
+      if (e instanceof AppleNotificationScopeError) return e;
+      throw e;
+    }
+    throw new Error("expected AppleNotificationScopeError");
+  };
+  const sandbox = { dataEnvironment: "Sandbox", txEnvironment: "Sandbox" };
+
+  it.each([
+    ["Production", {}],
+    ["Sandbox", sandbox],
+  ] as const)("APPLE_BUNDLE_NOT_CONFIGURED keeps the label (%s)", (label, over) => {
+    const e = caught({ ...base, ...over }, { bundleId: undefined });
+    expect(e).toMatchObject({ code: "APPLE_BUNDLE_NOT_CONFIGURED", retryable: true, environment: label });
+  });
+
+  it.each([
+    ["Production", {}],
+    ["Sandbox", sandbox],
+  ] as const)("outer bundle mismatch keeps the label (%s)", (label, over) => {
+    const e = caught({ ...base, ...over, dataBundleId: "com.other.app" });
+    expect(e).toMatchObject({ code: "APPLE_BUNDLE_MISMATCH", environment: label });
+  });
+
+  it.each([
+    ["Production", {}],
+    ["Sandbox", sandbox],
+  ] as const)("inner (transaction) bundle mismatch keeps the label (%s)", (label, over) => {
+    const e = caught({ ...base, ...over, txBundleId: "com.other.app" });
+    expect(e).toMatchObject({ code: "APPLE_BUNDLE_MISMATCH", environment: label });
+  });
+
+  it("environment not accepted (first check) keeps the label (Production and Sandbox)", () => {
+    expect(caught(base, { acceptedEnvironments: new Set(["Sandbox"]) })).toMatchObject({
+      code: "APPLE_ENVIRONMENT_NOT_ACCEPTED",
+      environment: "Production",
+    });
+    expect(caught({ ...base, ...sandbox }, { acceptedEnvironments: new Set(["Production"]) })).toMatchObject({
+      code: "APPLE_ENVIRONMENT_NOT_ACCEPTED",
+      environment: "Sandbox",
+    });
+  });
+
+  it("outer/inner environment disagreement keeps the label (Production wins, else the outer part)", () => {
+    expect(caught({ ...base, dataEnvironment: "Production", txEnvironment: "Sandbox" })).toMatchObject({
+      code: "APPLE_ENVIRONMENT_NOT_ACCEPTED",
+      environment: "Production",
+    });
+    expect(caught({ ...base, dataEnvironment: "Sandbox", txEnvironment: "Xcode" })).toMatchObject({
+      code: "APPLE_ENVIRONMENT_NOT_ACCEPTED",
+      environment: "Sandbox",
+    });
+  });
+
+  // The appAppleId check runs for Production only, so its refusals can only carry "Production".
+  it("APPLE_APP_ID_MISSING keeps the Production label", () => {
+    expect(caught(base, { appAppleId: "1234567890" })).toMatchObject({ code: "APPLE_APP_ID_MISSING", environment: "Production" });
+  });
+
+  it("APPLE_APP_ID_MISMATCH keeps the Production label", () => {
+    expect(caught({ ...base, dataAppAppleId: 42 }, { appAppleId: "1234567890" })).toMatchObject({
+      code: "APPLE_APP_ID_MISMATCH",
+      environment: "Production",
     });
   });
 });
