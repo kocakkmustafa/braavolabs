@@ -23,6 +23,7 @@ import { getReleaseInfo } from "./lib/release-info";
 import { errorHandler } from "./middleware/error";
 import { securityHeaders } from "./middleware/security";
 import { requestId } from "./middleware/requestId";
+import { clientErrorMetrics } from "./middleware/clientErrorMetrics";
 import { companyRouter } from "./modules/company/router";
 import { pipelineRouter } from "./modules/pipeline/router";
 import { runRouter } from "./modules/run/router";
@@ -103,6 +104,7 @@ app.set("trust proxy", trustProxyHops);
 
 // Global middleware
 app.use(requestId);
+app.use(clientErrorMetrics);
 // Sentry request scope — sets requestId/path tags so captured exceptions
 // downstream can be filtered. No-op when SENTRY_DSN unset.
 app.use(sentryRequestHandler);
