@@ -134,8 +134,25 @@ describe("BRA-315 · the action ran but its record cannot be written", () => {
     const r = await executeTool("paid_x", input, makeCtx({ replayApproved: true, replayApprovalId: "ap-1" }));
     expect(r.status).toBe("FAILED");
     expect(r.error).toBe("provider said no");
+    expect(r.outcomeUnknown).toBeUndefined();
+    expect(JSON.stringify(resultRows()[0])).toMatch(/failed/);
     expect(resultRows()).toHaveLength(1);
     expect(handler).toHaveBeenCalledTimes(1);
+    expect(recordLogged()).toBe(true);
+  });
+
+  it("(ii-c) paid handler that RETURNS unknown + record throws -> FAILED with outcomeUnknown true, settled once as unknown, error logged", async () => {
+    handler.mockResolvedValue({ status: "UNKNOWN", error: "no answer in time" });
+    toolCallCreate.mockRejectedValue(new Error("db down"));
+    const r = await executeTool("paid_x", input, makeCtx({ replayApproved: true, replayApprovalId: "ap-1" }));
+    expect(r.status).toBe("FAILED");
+    expect(r.outcomeUnknown).toBe(true);
+    expect(r.error).toMatch(/unknown/);
+    expect(r.toolCallId).toBeUndefined();
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(resultRows()).toHaveLength(1);
+    expect(JSON.stringify(resultRows()[0])).toMatch(/unknown/);
+    expect(recordLogged()).toBe(true);
   });
 
   it("(iii) replay of an approved call: the grant is spent once, the handler runs once, the result says it ran", async () => {
