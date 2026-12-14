@@ -85,7 +85,19 @@ export interface StreamState {
   planTier: string | null;
   expiresAt: Date | null;
   autoRenew: boolean;
+  /** When the current grace spell began (source timestamp of its first
+   * `grace` event); null/absent outside grace. Drives the hard cap. */
+  graceStartedAt?: Date | null;
 }
+
+/**
+ * Hard upper bound on a payment-grace spell, in days. 16 is Apple's longest
+ * billing grace period; Stripe past_due and Google carry no longer window we
+ * want to honour. The cap is only an upper bound: a provider-reported grace
+ * end that comes earlier still wins.
+ */
+export const GRACE_MAX_DAYS = 16;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function sortKey(e: EntitlementEvent): [number, string] {
   return [e.sourceTimestamp.getTime(), e.id];
@@ -127,6 +139,7 @@ export function foldStream(events: EntitlementEvent[]): StreamState | null {
   let planTier: string | null = null;
   let expiresAt: Date | null = null;
   let autoRenew = true;
+  let graceStartedAt: Date | null = null;
 
   for (const e of sorted) {
     switch (e.type) {
@@ -134,6 +147,7 @@ export function foldStream(events: EntitlementEvent[]): StreamState | null {
       case "renewal":
       case "restore":
         status = "active";
+        graceStartedAt = null;
         planTier = normalizePlanForEntitlement(e.planTier);
         expiresAt = e.expiresAt;
         autoRenew = e.autoRenew;
@@ -144,6 +158,9 @@ export function foldStream(events: EntitlementEvent[]): StreamState | null {
         autoRenew = false;
         break;
       case "grace":
+        // Only the first grace event of a spell starts the clock, so repeated
+        // grace notices cannot push the cap out.
+        if (status !== "in_grace_period" || graceStartedAt === null) graceStartedAt = e.sourceTimestamp;
         status = "in_grace_period";
         // A restore can discover a subscription for the first time while the
         // provider already has it in grace. Carry verified tier/expiry when
@@ -153,12 +170,14 @@ export function foldStream(events: EntitlementEvent[]): StreamState | null {
         autoRenew = e.autoRenew;
         break;
       case "refund":
+        graceStartedAt = null;
         status = "refunded";
         planTier = null;
         expiresAt = null;
         autoRenew = false;
         break;
       case "revoke":
+        graceStartedAt = null;
         status = "revoked";
         planTier = null;
         expiresAt = null;
@@ -167,7 +186,7 @@ export function foldStream(events: EntitlementEvent[]): StreamState | null {
     }
   }
 
-  return { streamId, source, status, planTier, expiresAt, autoRenew };
+  return { streamId, source, status, planTier, expiresAt, autoRenew, graceStartedAt };
 }
 
 /**
@@ -196,7 +215,8 @@ function isCurrentlyGranting(status: StreamStatus): boolean {
  * Only "active" streams are checked against their own expiresAt: nothing
  * sends a webhook at the exact moment a subscription's paid period
  * silently lapses, so that fact has to be checked at read time. "grace"
- * streams are deliberately NEVER wall-clock-gated — none of the 3 sources
+ * streams are not gated by their own expiresAt for Stripe (BRA-304 adds a
+ * hard cap and a provider-end gate for Apple/Google, see below) — none of the 3 sources
  * hand us a fully reliable "grace truly ends at X" timestamp (Stripe's
  * past_due in particular carries no such field at all; its
  * current_period_end is simply the already-past-or-current period that
@@ -220,6 +240,21 @@ function isEffectivelyGranting(s: StreamState, now: Date): boolean {
   if (!isCurrentlyGranting(s.status)) return false;
   if (normalizePlanForEntitlement(s.planTier) === "MANUAL_REVIEW") return false;
   if (s.status === "active" && s.expiresAt && s.expiresAt.getTime() <= now.getTime()) return false;
+  if (s.status === "in_grace_period") {
+    // BRA-304: grace is event-driven but never open-ended. Past the hard cap
+    // the right closes at read time even if no further event arrives.
+    if (s.graceStartedAt && now.getTime() >= s.graceStartedAt.getTime() + GRACE_MAX_DAYS * DAY_MS) return false;
+    // Apple/Google report the real end of the extension in expiresAt (BRA-327);
+    // an earlier provider end wins over the cap. Stripe past_due carries no
+    // such deadline (expiresAt is the lapsed period end), so it is not gated.
+    // Legacy grace events carry the lapsed period end (not after the grace
+    // start); those are not a provider deadline and stay ungated.
+    if (
+      s.source !== "stripe" && s.graceStartedAt && s.expiresAt
+      && s.expiresAt.getTime() > s.graceStartedAt.getTime()
+      && s.expiresAt.getTime() <= now.getTime()
+    ) return false;
+  }
   return true;
 }
 
