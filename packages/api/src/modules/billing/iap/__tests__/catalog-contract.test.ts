@@ -1052,6 +1052,23 @@ describe("POST /billing/iap/verify catalog boundary", () => {
     );
   });
 
+  it("BRA-330: /verify stamps observedAt before the store read starts, then writes the event carrying it", async () => {
+    let readStartedAt = 0;
+    mocks.verifyAppleReceipt.mockImplementation(async () => {
+      readStartedAt = Date.now();
+      await new Promise((r) => setTimeout(r, 25));
+      return verifiedReceipt("apple-order-transaction");
+    });
+    const result = await postVerify("apple", "com.braavolabs.individual.monthly");
+    expect(result.status).toBe(200);
+    const event = mocks.recordEntitlementEvent.mock.calls[0]![0] as { observedAt?: Date };
+    expect(event.observedAt).toBeInstanceOf(Date);
+    expect(event.observedAt!.getTime()).toBeLessThanOrEqual(readStartedAt);
+    expect(mocks.verifyAppleReceipt.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.recordEntitlementEvent.mock.invocationCallOrder[0],
+    );
+  });
+
   it("keeps a legacy Creator restore response fail-closed for mobile manual review", async () => {
     mocks.verifyAppleReceipt.mockResolvedValue(
       verifiedReceipt("apple-legacy-creator-transaction"),
@@ -1585,6 +1602,21 @@ describe("manual-review operator decision boundary", () => {
   it("requires authentication before body handling or service work", async () => {
     expect((await postManualReviewDecision()).status).toBe(401);
     expect(mocks.transitionManualReviewCase).not.toHaveBeenCalled();
+  });
+
+  it("BRA-330: the Apple decision stamps observedAt before the provider read starts and hands it to the ledger", async () => {
+    let readStartedAt = 0;
+    mocks.verifyAppleReceipt.mockImplementation(async () => {
+      readStartedAt = Date.now();
+      await new Promise((r) => setTimeout(r, 25));
+      return verifiedReceipt("operator-apple-identity");
+    });
+    mocks.mobileSubscriptionUpdateMany.mockResolvedValue({ count: 1 });
+    const result = await postManualReviewDecision("OWNER");
+    expect(result.status).toBe(200);
+    const event = mocks.recordEntitlementEvent.mock.calls[0]![0] as { observedAt?: Date };
+    expect(event.observedAt).toBeInstanceOf(Date);
+    expect(event.observedAt!.getTime()).toBeLessThanOrEqual(readStartedAt);
   });
 
   it("allows OWNER and passes the authenticated tenant to append-only transition", async () => {

@@ -985,6 +985,8 @@ iapRouter.post(
       // approved_mapping and expired both require a fresh provider read. The
       // receipt stays ephemeral and is never forwarded to the review store.
       const googleReadStartedAt = current.provider === "google" ? new Date() : null;
+      // BRA-330: moment BEFORE the store read (Apple only consumes it), same as /verify.
+      const decisionObservedAt = new Date();
       const verified = await verifyNativeReceipt(current.provider, body.receipt, current.productId, tenantId);
       const googleReadCompletedAt = current.provider === "google" ? new Date() : null;
       validateManualReviewReason(reason, [body.receipt, verified.originalTransactionId]);
@@ -1089,7 +1091,7 @@ iapRouter.post(
       const currentGoogleAlias = current.provider === "google"
         ? normalizedGoogleAliases(verified as VerifiedGoogleReceipt)[0]
         : undefined;
-      const mappedEvent = mapIapVerify(current.provider, verified, body.targetTier, currentGoogleAlias);
+      const mappedEvent = mapIapVerify(current.provider, verified, body.targetTier, currentGoogleAlias, decisionObservedAt);
       if (!mappedEvent) throw new AppError(409, "Verified receipt is not eligible for entitlement");
 
       let decided;
