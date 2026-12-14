@@ -87,6 +87,21 @@ describe("parseAppleNotification scope check (BRA-300)", () => {
     expect((await refusal()).code).toBe("APPLE_ENVIRONMENT_NOT_ACCEPTED");
   });
 
+  it("the refusal carries the environment label of the verified payload (BRA-538)", async () => {
+    setup({ data: { bundleId: "com.other.app" } });
+    expect((await refusal()).environment).toBe("Production");
+    setup({ data: { bundleId: "com.other.app", environment: "Sandbox" }, tx: { environment: "Sandbox" } });
+    expect((await refusal()).environment).toBe("Sandbox");
+    // either part saying Production wins, so a disagreement cannot hide a Production event
+    setup({ data: { environment: "Sandbox" }, tx: { environment: "Production" } });
+    expect((await refusal()).environment).toBe("Production");
+    // an unknown value is reduced to the fixed label, never echoed
+    setup({ data: { environment: "weird-value" }, tx: { environment: "weird-value" } });
+    const e = await refusal();
+    expect(e.environment).toBe("unknown");
+    expect(JSON.stringify(e)).not.toContain("weird-value");
+  });
+
   describe("appAppleId (BRA-303)", () => {
     beforeEach(() => {
       state.env.APPLE_APP_APPLE_ID = undefined;

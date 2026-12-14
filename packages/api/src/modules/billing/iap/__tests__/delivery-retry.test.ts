@@ -554,7 +554,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
   // BRA-300: a correctly signed notification of ANOTHER app or an unaccepted environment is refused for good
   // (200, recorded as poison with a fixed code), while an incomplete configuration is retried (503).
   it("terminally refuses an Apple notification of another bundle or an unaccepted environment, with a fixed code", async () => {
-    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH", false, "Production"));
     const other = await post("/apple/notify", { signedPayload: "jws-other-bundle" });
     expect(other.status).toBe(200);
     expect(other.body).toMatchObject({ ok: false, reason: "apple_bundle_mismatch" });
@@ -595,7 +595,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
 
   it("still records a SIGNED refusal (Apple really sent it) as poison, once, under a redacted fingerprint", async () => {
     const before = db.writes.length;
-    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+    routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH", false, "Production"));
     const r = await post("/apple/notify", { signedPayload: "signed-but-other-app-xyz" });
     expect(r.status).toBe(200);
     expect(db.writes.length).toBeGreaterThan(before);
@@ -629,7 +629,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
       const apiCalls = routeMocks.verifyAppleReceipt.mock.calls.length;
       routeMocks.logger.error.mockClear();
       routeMocks.appleScopeRefusedCounter.add.mockClear();
-      routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+      routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH", false, "Production"));
       const r = await post("/apple/notify", { signedPayload: "reliable-mismatch-payload" });
       expect(r.status).toBe(200);
       expect(poisonRow("reliable-mismatch-payload")).toMatchObject({ status: "POISONED", failureCode: "APPLE_BUNDLE_MISMATCH" });
@@ -668,7 +668,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
           const apiCalls = routeMocks.verifyAppleReceipt.mock.calls.length;
           routeMocks.logger.error.mockClear();
           routeMocks.appleScopeRefusedCounter.add.mockClear();
-          routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+          routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH", false, "Production"));
           const r = await post("/apple/notify", { signedPayload: "legacy-mismatch-payload" });
           expect(r).toEqual({ status: 200, body: { ok: false, reason: "apple_bundle_mismatch" } });
           expect(poisonRow("legacy-mismatch-payload")).toMatchObject({ status: "POISONED", failureCode: "APPLE_BUNDLE_MISMATCH" });
@@ -701,7 +701,7 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
         withFlagOff(async () => {
           routeMocks.appleScopeRefusedCounter.add.mockClear();
           db.failTerminalWrite();
-          routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH"));
+          routeMocks.parseAppleNotification.mockRejectedValueOnce(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH", false, "Production"));
           const r = await post("/apple/notify", { signedPayload: "legacy-ledger-down-payload" });
           expect(r).toEqual({ status: 200, body: { ok: false, reason: "apple_bundle_mismatch" } });
           expect(routeMocks.appleScopeRefusedCounter.add).toHaveBeenCalledTimes(1);

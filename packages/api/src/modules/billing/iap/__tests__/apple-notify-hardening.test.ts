@@ -268,12 +268,58 @@ describe("Apple notify route hardening (BRA-303)", () => {
     });
   });
 
-  describe("app id refusals are logged at error level", () => {
+  describe("app id refusals (Production only) are logged at error level", () => {
     it.each(["APPLE_APP_ID_MISMATCH", "APPLE_APP_ID_MISSING"] as const)("%s", async (code) => {
-      m.parseAppleNotification.mockRejectedValue(new AppleNotificationScopeError(code));
+      m.parseAppleNotification.mockRejectedValue(new AppleNotificationScopeError(code, false, "Production"));
       await post();
       expect(m.logger.error).toHaveBeenCalledWith(expect.objectContaining({ code }), expect.any(String));
     });
+  });
+
+  // BRA-538: the level of a scope refusal follows the environment of the verified payload.
+  describe("scope refusal log level by environment (BRA-538)", () => {
+    const refusalFields = (fn: { mock: { calls: unknown[][] } }) =>
+      fn.mock.calls.map((c) => c[0] as Record<string, unknown>).filter((f) => f.event === "iap.apple.scope_refused");
+
+    for (const reliable of [true, false]) {
+      const path = reliable ? "reliable path" : "legacy path";
+
+      it(`${path}: Production is logged at error level`, async () => {
+        m.env.IAP_DELIVERY_RELIABILITY_ENABLED = reliable;
+        m.parseAppleNotification.mockRejectedValue(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH", false, "Production"));
+        await post();
+        expect(refusalFields(m.logger.error)).toHaveLength(1);
+        expect(refusalFields(m.logger.error)[0]).toMatchObject({ code: "APPLE_BUNDLE_MISMATCH", environment: "Production" });
+        expect(refusalFields(m.logger.warn)).toHaveLength(0);
+      });
+
+      it(`${path}: Sandbox is logged at warn level, even for a bundle mismatch`, async () => {
+        m.env.IAP_DELIVERY_RELIABILITY_ENABLED = reliable;
+        m.parseAppleNotification.mockRejectedValue(new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH", false, "Sandbox"));
+        await post();
+        expect(refusalFields(m.logger.warn)).toHaveLength(1);
+        expect(refusalFields(m.logger.warn)[0]).toMatchObject({ code: "APPLE_BUNDLE_MISMATCH", environment: "Sandbox" });
+        expect(refusalFields(m.logger.error)).toHaveLength(0);
+      });
+
+      it(`${path}: a missing environment is warn with the label "unknown"`, async () => {
+        m.env.IAP_DELIVERY_RELIABILITY_ENABLED = reliable;
+        m.parseAppleNotification.mockRejectedValue(new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED"));
+        await post();
+        expect(refusalFields(m.logger.warn)[0]).toMatchObject({ environment: "unknown" });
+        expect(refusalFields(m.logger.error)).toHaveLength(0);
+      });
+
+      it(`${path}: a raw environment value is never logged, only "unknown"`, async () => {
+        m.env.IAP_DELIVERY_RELIABILITY_ENABLED = reliable;
+        m.parseAppleNotification.mockRejectedValue(
+          new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED", false, "secret-env-value-123"),
+        );
+        await post();
+        expect(refusalFields(m.logger.warn)[0]).toMatchObject({ environment: "unknown" });
+        expect(loggedText()).not.toContain("secret-env-value-123");
+      });
+    }
   });
 
   describe("TEST notification", () => {

@@ -9,6 +9,19 @@
  * passed in by the caller (apple.ts reads them from `env`).
  *
  * Errors carry a FIXED code only and never echo the offending value (the log may be public).
+ *
+ * ACCEPTED RISKS (BRA-538), documented here, behaviour unchanged:
+ *  - ALL_APPLE_ENVIRONMENTS is the default of APPLE_ASN_ACCEPTED_ENVIRONMENTS, so with the variable unset the
+ *    Xcode and LocalTesting environments are accepted as well as Production and Sandbox. This was accepted so that
+ *    a store-side environment or a test build never loses a genuine notification (Apple does not resend a 200).
+ *    A signed non-Production event is accepted and marked by the store environment stamp (see
+ *    store-environment-write.ts); the signature still has to verify.
+ *    Setting APPLE_ASN_ACCEPTED_ENVIRONMENTS (for example "Production,Sandbox", or "Production") narrows what is
+ *    accepted; the refused rest is recorded as a permanent scope refusal.
+ *  - The Apple certificate chain is checked for structure, markers, anchoring to the pinned root, name linkage,
+ *    signatures and validity windows, but there is NO OCSP or revocation (CRL) check. The effect: a leaf or
+ *    intermediate certificate that Apple revoked early would still verify until it expires. The exposure is
+ *    limited to what Apple's own signing keys could sign, and the chain is pinned to exactly three certificates.
  */
 
 /** Apple's documented environments. Other strings are refused. */
@@ -29,12 +42,26 @@ export class AppleNotificationScopeError extends Error {
   /** true = our configuration is incomplete: the delivery must be retried (503), never acknowledged and dropped. */
   readonly retryable: boolean;
 
-  constructor(code: AppleScopeCode, retryable = false) {
+  /**
+   * BRA-538: the environment of the VERIFIED payload, reduced to one of Apple's four names or "unknown". Only this
+   * label is ever logged, never the raw value. Errors thrown without a verified payload carry "unknown".
+   */
+  readonly environment: AppleEnvironment | "unknown";
+
+  constructor(code: AppleScopeCode, retryable = false, environment: unknown = undefined) {
     super(`Apple notification refused (${code})`);
     this.name = "AppleNotificationScopeError";
     this.code = code;
     this.retryable = retryable;
+    this.environment = appleEnvironmentLabel(environment);
   }
+}
+
+/** A known Apple environment name, otherwise "unknown" (a raw value is never passed on). */
+export function appleEnvironmentLabel(value: unknown): AppleEnvironment | "unknown" {
+  return typeof value === "string" && (ALL_APPLE_ENVIRONMENTS as readonly string[]).includes(value)
+    ? (value as AppleEnvironment)
+    : "unknown";
 }
 
 export interface AppleScopeConfig {
@@ -84,31 +111,39 @@ function isNonEmptyString(v: unknown): v is string {
  * never a pass.
  */
 export function assertAppleNotificationScope(input: AppleScopeInput, cfg: AppleScopeConfig): void {
+  // BRA-538: the environment label for the log level. "Production" if either signed part says so (a mismatch
+  // between the parts must not hide a Production event), else the outer part, else the inner one.
+  const envLabel =
+    input.dataEnvironment === "Production" || input.txEnvironment === "Production"
+      ? "Production"
+      : appleEnvironmentLabel(input.dataEnvironment) !== "unknown"
+        ? input.dataEnvironment
+        : input.txEnvironment;
   if (!isNonEmptyString(cfg.bundleId)) {
-    throw new AppleNotificationScopeError("APPLE_BUNDLE_NOT_CONFIGURED", true);
+    throw new AppleNotificationScopeError("APPLE_BUNDLE_NOT_CONFIGURED", true, envLabel);
   }
   if (!isNonEmptyString(input.dataBundleId) || input.dataBundleId !== cfg.bundleId) {
-    throw new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH");
+    throw new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH", false, envLabel);
   }
   if (!isNonEmptyString(input.txBundleId) || input.txBundleId !== cfg.bundleId) {
-    throw new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH");
+    throw new AppleNotificationScopeError("APPLE_BUNDLE_MISMATCH", false, envLabel);
   }
   if (!isNonEmptyString(input.txEnvironment) || !cfg.acceptedEnvironments.has(input.txEnvironment)) {
-    throw new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED");
+    throw new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED", false, envLabel);
   }
   // the two signed parts must agree
   if (input.dataEnvironment !== input.txEnvironment) {
-    throw new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED");
+    throw new AppleNotificationScopeError("APPLE_ENVIRONMENT_NOT_ACCEPTED", false, envLabel);
   }
   // BRA-303: the app's numeric Apple id, only when configured and only for Production (Apple does not send it in
   // the Sandbox). Same refusal path as a bundle mismatch: a signed, permanent refusal with a fixed code.
   if (isNonEmptyString(cfg.appAppleId) && input.dataEnvironment === "Production") {
     const got = input.dataAppAppleId;
     if ((typeof got !== "number" && typeof got !== "string") || String(got) === "") {
-      throw new AppleNotificationScopeError("APPLE_APP_ID_MISSING");
+      throw new AppleNotificationScopeError("APPLE_APP_ID_MISSING", false, envLabel);
     }
     if (String(got) !== cfg.appAppleId) {
-      throw new AppleNotificationScopeError("APPLE_APP_ID_MISMATCH");
+      throw new AppleNotificationScopeError("APPLE_APP_ID_MISMATCH", false, envLabel);
     }
   }
 }

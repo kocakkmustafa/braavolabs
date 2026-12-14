@@ -197,6 +197,28 @@ d("verifyAppleJws", () => {
       await expect(verify(jws)).rejects.toThrow(/exactly 3/i);
     });
 
+    // BRA-538: a valid chain with ONE extra certificate pushed in at each possible position (length 4). The
+    // extra certificate is a FOREIGN CA (its own self-signed root): the exact length check must refuse it
+    // before any marker, anchoring or pair check is reached.
+    it("rejects a valid chain with a foreign intermediate inserted at any position (length 4)", async () => {
+      const ssl = (args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "pipe" });
+      ssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "foreign.key"]);
+      ssl(["req", "-x509", "-new", "-key", "foreign.key", "-sha256", "-days", "3650", "-subj", "/CN=Foreign CA",
+        "-addext", `basicConstraints=critical,CA:TRUE`, "-out", "foreign.pem"]);
+      const foreign = readFileSync(join(dir, "foreign.pem"), "utf8");
+      // genuine pieces: leaf (signed by the real intermediate), real intermediate, pinned root
+      const positions: string[][] = [
+        [b(leafPem), b(foreign), b(intPem), b(rootPem)], // between leaf and intermediate
+        [b(leafPem), b(intPem), b(foreign), b(rootPem)], // between intermediate and root
+        [b(foreign), b(leafPem), b(intPem), b(rootPem)], // in front of the leaf
+      ];
+      for (const x5c of positions) {
+        await expect(verify(await signJws({ forged: 1 }, x5c))).rejects.toThrow(/exactly 3/i);
+      }
+      // the same genuine chain without the extra certificate still verifies (the test is not vacuous)
+      await expect(verify(await signJws({ ok: 1 }, [b(leafPem), b(intPem), b(rootPem)]))).resolves.toMatchObject({ ok: 1 });
+    });
+
     it("rejects a three certificate chain whose intermediate is NOT signed directly by the pinned root", async () => {
       const jws = await signJws({ forged: 1 }, [b(leafFromAtk1.pem), b(atk1.pem), b(rootPem)], leafFromAtk1.pk8);
       await expect(verify(jws)).rejects.toThrow(/chain is broken/i);
