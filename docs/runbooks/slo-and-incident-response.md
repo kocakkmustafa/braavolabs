@@ -16,8 +16,11 @@ Status of this document (2026-12-15, written against `main` `de68305f`):
 - Roles used below: **the founder** (decides rollbacks, data restores, user
   communication, anything that needs approval) and **the on-call operator**
   (first responder; read-only investigation). No person is named.
-- Every command that touches the live host or a live URL is marked
-  **only with approval**. Read-only commands come first.
+- Rule for live access: a read-only, keyless `GET` to the public `/health` and
+  `/ready` endpoints is observation and needs no approval. Everything else that
+  touches the live host or a live URL (a keyed request, any command on the
+  server, anything that changes state) is marked **only with approval**.
+  Read-only commands come first.
 
 ## 1. Service level objectives
 
@@ -143,9 +146,10 @@ Live commands. Plain public `GET`s are observation (no approval); keyed detail
 and anything on the server is **only with approval**:
 
 ```bash
-curl -fsS https://<api-host>/health                 # read-only observation, no approval
-curl -fsS https://<api-host>/ready                  # read-only observation, no approval
-curl -fsS -H "x-health-probe-key: $HEALTH_PROBE_KEY" https://<api-host>/ready   # only with approval; read-only, keyed detail
+# No -f: a 503 body (status, commit, version, checks) must stay visible.
+curl -sS -w '\nHTTP %{http_code}\n' https://<api-host>/health   # read-only observation, no approval
+curl -sS -w '\nHTTP %{http_code}\n' https://<api-host>/ready    # read-only observation, no approval
+curl -sS -w '\nHTTP %{http_code}\n' -H "x-health-probe-key: $HEALTH_PROBE_KEY" https://<api-host>/ready   # only with approval; read-only, keyed detail
 ssh <deploy-user>@<host> 'docker ps --format "{{.Names}} {{.Status}}"'   # only with approval; read-only
 # Anything that restarts, redeploys or rolls back (deploy-rollback.md 3b): only with approval, founder decides.
 ```
