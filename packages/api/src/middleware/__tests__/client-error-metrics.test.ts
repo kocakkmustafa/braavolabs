@@ -159,5 +159,35 @@ describe("clientErrorMetrics", () => {
       expect(calls.map((c) => c[1])).toEqual([{ status: "404", route: "/api/v1/companies/:companyId/things/:id" }]);
       expect(JSON.stringify(calls)).not.toMatch(/acme-corp-77|zzz-42/);
     });
+
+    function buildPrefixApp(counter: ReturnType<typeof makeCounter>["counter"], opts: { merge: boolean; sameName: boolean }) {
+      const app = express();
+      app.use(createClientErrorMetrics(counter));
+      const r = express.Router({ mergeParams: opts.merge });
+      r.get(opts.sameName ? "/:tenant" : "/:id", (_req, _res, next) => next(Object.assign(new Error("nope"), { status: 404 })));
+      const api = express.Router();
+      api.use("/x/:tenant", r);
+      app.use("/api/v1", api);
+      app.use((err: { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        res.status(err.status ?? 500).json({ e: 1 });
+      });
+      return app;
+    }
+
+    it("(i) parameterised mount WITHOUT mergeParams: no value in the label", async () => {
+      const { counter, calls } = makeCounter();
+      const base = await start(buildPrefixApp(counter, { merge: false, sameName: false }));
+      await fetch(`${base}/api/v1/x/SECRETTENANT/abc`);
+      expect(calls.map((c) => c[1])).toEqual([{ status: "404", route: "/api/v1/x/:tenant/:id" }]);
+      expect(JSON.stringify(calls)).not.toContain("SECRETTENANT");
+    });
+
+    it("(ii) route param with the same name as the mount param: no value in the label", async () => {
+      const { counter, calls } = makeCounter();
+      const base = await start(buildPrefixApp(counter, { merge: true, sameName: true }));
+      await fetch(`${base}/api/v1/x/SECRETTENANT/other`);
+      expect(JSON.stringify(calls)).not.toContain("SECRETTENANT");
+      expect(calls).toHaveLength(1);
+    });
   });
 });

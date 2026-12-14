@@ -8,43 +8,60 @@ interface CounterLike {
 const MAX_TEMPLATE_LENGTH = 120;
 const UNMATCHED = "unmatched";
 
+/** param name -> every value Express has assigned to it during this request */
+type SeenParams = Map<string, Set<string>>;
+
 /**
- * req.baseUrl is the REAL mount path, so a parameterised mount ("/companies/:companyId") shows its value there.
- * Every whole segment equal to a (decoded) value in req.params, other than the route's own parameters, is turned
- * back into ":name". Params of a mount are visible only to routers created with { mergeParams: true }; the one
- * parameterised mount in this API (company members) does so.
+ * req.baseUrl is the REAL mount path, so a parameterised mount ("/x/:tenant") shows its value there. Every whole
+ * baseUrl segment equal to ANY param value seen so far in this request becomes ":name". A value that happens to
+ * equal a literal segment only garbles that label; it cannot leak a value. Fail-closed: if a percent-escape is
+ * still left after masking (an encoded value we could not match), the whole label is "unmatched".
+ *
+ * Depends on Express 4 internals (router/index.js): the router assigns req.params for EVERY layer it matches
+ * (mount layers too, with or without mergeParams) before it descends, and assigns req.route when a route layer
+ * matches, at which point req.baseUrl is that router's mount path. Hence the accessors installed below.
  */
-function prefixTemplate(req: Request, routePath: string): string {
-  const base = req.baseUrl ?? "";
-  const params = (req.params ?? {}) as Record<string, unknown>;
-  const own = new Set([...routePath.matchAll(/:(\w+)/g)].map((m) => m[1]));
-  const prefixKeys = Object.keys(params).filter((k) => !own.has(k) && typeof params[k] === "string");
-  if (prefixKeys.length === 0) return base;
-  return base
+function prefixTemplate(baseUrl: string, seen: SeenParams): string | undefined {
+  const masked = baseUrl
     .split("/")
     .map((seg) => {
+      if (seg === "") return seg;
       let decoded = seg;
       try {
         decoded = decodeURIComponent(seg);
       } catch {
-        // keep the raw segment
+        // keep the raw segment; the "%" check below fails closed
       }
-      const key = seg === "" ? undefined : prefixKeys.find((k) => params[k] === decoded);
-      return key ? `:${key}` : seg;
+      for (const [name, values] of seen) {
+        if (values.has(decoded) || values.has(seg)) return `:${name}`;
+      }
+      return seg;
     })
     .join("/");
+  return masked.includes("%") ? undefined : masked;
 }
 
 /**
- * Template for a matched route: the router's mount path (req.baseUrl) plus the route path, or "unmatched".
- * Only called at the moment Express assigns req.route, so baseUrl is that router's own mount path. Never contains
- * the raw URL, the query string, or parameter values.
+ * Template for a matched route: the router's mount path (req.baseUrl, masked) plus the route path, or
+ * "unmatched". Never contains the raw URL, the query string, or parameter values.
  */
-function templateFor(req: Request, route: unknown): string {
+function templateFor(req: Request, route: unknown, seen: SeenParams): string {
   const path = (route as { path?: unknown } | undefined)?.path;
   if (typeof path !== "string") return UNMATCHED; // array / RegExp route paths
-  const template = `${prefixTemplate(req, path)}${path}`;
+  const prefix = prefixTemplate(req.baseUrl ?? "", seen);
+  if (prefix === undefined) return UNMATCHED;
+  const template = `${prefix}${path}`;
   return template.length > MAX_TEMPLATE_LENGTH ? UNMATCHED : template;
+}
+
+function remember(seen: SeenParams, params: unknown): void {
+  if (!params || typeof params !== "object") return;
+  for (const [name, value] of Object.entries(params as Record<string, unknown>)) {
+    if (typeof value !== "string" || value === "") continue;
+    const set = seen.get(name) ?? new Set<string>();
+    set.add(value);
+    seen.set(name, set);
+  }
 }
 
 /**
@@ -53,12 +70,31 @@ function templateFor(req: Request, route: unknown): string {
  * Express 4 rewinds req.baseUrl when a request leaves a sub-router (e.g. via next(err) or a throw into the
  * app-level error handler) while req.route stays set, so reading baseUrl + route.path at "finish" would give a
  * partial template. Instead the template is captured the moment Express assigns req.route (an accessor on this
- * request only); the getter still returns the route unchanged.
+ * request only); the getter still returns the route unchanged. req.params gets the same kind of accessor so every
+ * assigned params object is recorded for masking.
  */
 export function createClientErrorMetrics(counter: CounterLike) {
   return function clientErrorMetrics(req: Request, res: Response, next: NextFunction) {
     try {
       let template = UNMATCHED;
+      const seen: SeenParams = new Map();
+
+      let params: unknown = req.params;
+      remember(seen, params);
+      Object.defineProperty(req, "params", {
+        configurable: true,
+        enumerable: true,
+        get: () => params,
+        set: (value: unknown) => {
+          params = value;
+          try {
+            remember(seen, value);
+          } catch {
+            // metrics must never affect the request
+          }
+        },
+      });
+
       let route: unknown = (req as { route?: unknown }).route;
       Object.defineProperty(req, "route", {
         configurable: true,
@@ -67,7 +103,7 @@ export function createClientErrorMetrics(counter: CounterLike) {
         set: (value: unknown) => {
           route = value;
           try {
-            template = value ? templateFor(req, value) : UNMATCHED;
+            template = value ? templateFor(req, value, seen) : UNMATCHED;
           } catch {
             template = UNMATCHED;
           }
