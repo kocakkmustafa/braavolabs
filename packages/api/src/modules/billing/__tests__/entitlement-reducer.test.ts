@@ -390,4 +390,23 @@ describe("BRA-304 — hard cap on the payment grace period", () => {
     expect(resolveEntitlement(s, at(60))).toBe("TEAM");
     expect(resolveEntitlement(s, at(101))).toBe("MANUAL_REVIEW");
   });
+
+  for (const source of ["stripe", "apple", "google"] as const) {
+    it(`${source}: exactly 16 x 24h after the grace start the right is gone, 1 ms earlier it is still granted`, () => {
+      const s = graceStream(source, null);
+      const boundary = new Date(GRACE_START.getTime() + 16 * 24 * 60 * 60 * 1000);
+      const justBefore = new Date(boundary.getTime() - 1);
+      expect(resolveEntitlement(s, justBefore)).toBe("TEAM");
+      expect(combineStreams([s], justBefore)).not.toBeNull();
+      expect(resolveEntitlement(s, boundary)).toBe("MANUAL_REVIEW");
+      expect(combineStreams([s], boundary)).toBeNull();
+    });
+  }
+
+  it("stripe is exempt from the provider-end gate: an expiresAt after the grace start does not pull the cap forward", () => {
+    const s = graceStream("stripe", at(5));
+    expect(resolveEntitlement(s, at(6))).toBe("TEAM");
+    expect(resolveEntitlement(s, new Date(at(16).getTime() - 1))).toBe("TEAM");
+    expect(resolveEntitlement(s, at(16))).toBe("MANUAL_REVIEW");
+  });
 });

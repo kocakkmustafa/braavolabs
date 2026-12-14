@@ -123,7 +123,7 @@ describe("Apple grace: the extended end is carried", () => {
     }
   });
 
-  it("a subscriber in Apple grace keeps the right (the lapse after grace stays event-driven)", async () => {
+  it("a subscriber in Apple grace keeps the right while the provider grace window is open", async () => {
     stubApple(appleResponse(4, LAPSED, { gracePeriodExpiresDate: GRACE_END.getTime() }));
     const receipt = await verifyAppleReceipt("local-transaction", PRODUCT);
     const state = stateOf(mapIapVerify("apple", receipt, "INDIVIDUAL"));
@@ -180,7 +180,7 @@ describe("event ids outside an Apple grace-with-end are unchanged (idempotency)"
   });
 });
 
-describe("Stripe grace is still event-driven (not wall-clock gated)", () => {
+describe("Stripe grace is not gated by a provider end (only the grace cap closes it)", () => {
   it("a past_due stream stays granting although its period end is in the past", () => {
     const state = foldStream([
       { id: "e1", source: "stripe", streamId: "sub_1", type: "renewal", sourceTimestamp: LAPSED, planTier: "INDIVIDUAL", expiresAt: LAPSED, autoRenew: true },

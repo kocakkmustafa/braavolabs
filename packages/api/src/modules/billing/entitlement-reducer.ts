@@ -91,10 +91,9 @@ export interface StreamState {
 }
 
 /**
- * Hard upper bound on a payment-grace spell, in days. 16 is Apple's longest
- * billing grace period; Stripe past_due and Google carry no longer window we
- * want to honour. The cap is only an upper bound: a provider-reported grace
- * end that comes earlier still wins.
+ * Hard upper bound on a payment-grace spell, in days: a hard upper bound on
+ * any provider grace window; see product policy. The cap is only an upper
+ * bound: a provider-reported grace end that comes earlier still wins.
  */
 export const GRACE_MAX_DAYS = 16;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -215,15 +214,15 @@ function isCurrentlyGranting(status: StreamStatus): boolean {
  * Only "active" streams are checked against their own expiresAt: nothing
  * sends a webhook at the exact moment a subscription's paid period
  * silently lapses, so that fact has to be checked at read time. "grace"
- * streams are not gated by their own expiresAt for Stripe (BRA-304 adds a
- * hard cap and a provider-end gate for Apple/Google, see below) — none of the 3 sources
- * hand us a fully reliable "grace truly ends at X" timestamp (Stripe's
- * past_due in particular carries no such field at all; its
- * current_period_end is simply the already-past-or-current period that
- * failed to renew, not a retry deadline). Grace is trusted until the
- * SOURCE sends an explicit follow-up event — back to active, or revoked
- * — which all 3 sources reliably eventually do; this is event-driven
- * trust, not time-driven, by design.
+ * streams are not gated by their own expiresAt for Stripe. Two closers
+ * apply (BRA-304, see below): every grace spell ends at the GRACE_MAX_DAYS
+ * hard cap, and Apple/Google additionally end at their reported provider
+ * grace end when that comes earlier. Stripe past_due carries no such
+ * deadline field at all (its current_period_end is simply the
+ * already-past-or-current period that failed to renew, not a retry
+ * deadline), so for Stripe only the cap applies. Within those bounds grace
+ * is trusted until the SOURCE sends an explicit follow-up event — back to
+ * active, or revoked — which all 3 sources reliably eventually do.
  *
  * R2 finding (2026-08-19): the previous split — combineStreams ranking
  * purely by status+tier with no time check, resolveEntitlement checking
