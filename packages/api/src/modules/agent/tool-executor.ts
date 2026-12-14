@@ -1212,6 +1212,8 @@ export async function executeTool(
   }
 
   // --- Execute with tenant-scoped input ---
+  // Set once the handler has RETURNED: from then on the action has run, whatever later fails (settle / record write).
+  let ran: { output: unknown; paidBase: "completed" | "failed" | "unknown"; paidError?: string } | null = null;
   try {
     const output = await runWithToolCallContext(
       { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId },
@@ -1221,14 +1223,15 @@ export async function executeTool(
     // PR-4a (A8): a paid handler reports failure / uncertainty by RETURNING {status:"FAILED"|"UNKNOWN"}: the record says so and the
     // call is NOT "completed" (an approval's execution record then says FAILED, never RAN). The estimate stays counted either way.
     const paidBase = paidReservation ? paidHandlerOutcome(output) : "completed";
-    if (paidReservation) await settlePaidSpend(context, paidReservation, paidBase, output);
-    const durationMs = Date.now() - start;
     const paidError =
       paidBase === "completed"
         ? undefined
         : paidBase === "failed"
           ? String((output as { error?: unknown }).error || "the provider reported a failure")
           : `the outcome of the paid call is unknown (${String((output as { error?: unknown }).error || "no answer in time")}); it may have run. Do not repeat it without asking the user`;
+    ran = { output, paidBase, ...(paidError ? { paidError } : {}) };
+    if (paidReservation) await settlePaidSpend(context, paidReservation, paidBase, output);
+    const durationMs = Date.now() - start;
 
     // Log tool call
     let toolCallId: string | undefined;
@@ -1252,6 +1255,16 @@ export async function executeTool(
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
+    if (ran) {
+      // BRA-315: the handler already returned, so the action RAN. A failure of the spend settlement or of the record write must not
+      // turn it into "failed / retry": report the real outcome, never settle twice, and log that the record is missing.
+      logger.error(
+        { runId: context.runId, runStepId: context.runStepId, toolName, error },
+        "tool ran but its record could not be written",
+      );
+      if (ran.paidError) return { output: ran.output, status: "FAILED", durationMs, error: ran.paidError, ...(ran.paidBase === "unknown" ? { outcomeUnknown: true as const } : {}) };
+      return { output: ran.output, status: "COMPLETED", durationMs };
+    }
     // a timeout leaves the provider side undecided ("unknown"); any other throw is "failed". The estimate stays recorded either way.
     if (paidReservation) {
       const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
@@ -1260,18 +1273,26 @@ export async function executeTool(
 
     let failedCallId: string | undefined;
     if (context.runStepId) {
-      const row = await prisma.toolCall.create({
-        data: {
-          runStepId: context.runStepId,
-          toolName,
-          input: scopedInput as any,
-          output: {} as any,
-          status: "FAILED",
-          durationMs,
-          error,
-        },
-      });
-      failedCallId = row?.id;
+      try {
+        const row = await prisma.toolCall.create({
+          data: {
+            runStepId: context.runStepId,
+            toolName,
+            input: scopedInput as any,
+            output: {} as any,
+            status: "FAILED",
+            durationMs,
+            error,
+          },
+        });
+        failedCallId = row?.id;
+      } catch (recordErr) {
+        // the original error is what the caller needs; the missing record is only logged
+        logger.error(
+          { runId: context.runId, runStepId: context.runStepId, toolName, error: recordErr instanceof Error ? recordErr.message : String(recordErr) },
+          "failed tool call record could not be written",
+        );
+      }
     }
 
     logger.error({ toolName, error }, "Tool execution failed");
