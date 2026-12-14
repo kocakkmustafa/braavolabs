@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import express from "express";
-import type { Server } from "http";
-import type { AddressInfo } from "net";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { createClientErrorMetrics } from "../clientErrorMetrics";
 
 type Call = [number, Record<string, string>];
@@ -22,17 +22,17 @@ function makeCounter(throwOnAdd = false) {
 let server: Server | undefined;
 
 async function start(app: express.Express): Promise<string> {
-  await new Promise<void>((resolve) => {
-    server = app.listen(0, "127.0.0.1", () => resolve());
+  const s = await new Promise<Server>((resolve) => {
+    const created = app.listen(0, "127.0.0.1", () => resolve(created));
   });
-  return `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
+  server = s;
+  return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
 }
 
 afterEach(async () => {
-  if (server) {
-    await new Promise<void>((resolve) => server!.close(() => resolve()));
-    server = undefined;
-  }
+  const s = server;
+  server = undefined;
+  if (s) await new Promise<void>((resolve) => s.close(() => resolve()));
 });
 
 function buildApp(counter: ReturnType<typeof makeCounter>["counter"]) {
@@ -94,13 +94,70 @@ describe("clientErrorMetrics", () => {
     expect(JSON.stringify(calls)).not.toContain("supersecret");
   });
 
-  it("(f) a throwing counter does not alter the response", async () => {
+  it("(f) a throwing counter does not alter the response and raises no uncaught error", async () => {
     const { counter } = makeCounter(true);
     const spy = vi.spyOn(counter, "add");
-    const base = await start(buildApp(counter));
-    const res = await fetch(`${base}/api/v1/things/abc`);
-    expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ e: 1 });
-    expect(spy).toHaveBeenCalled();
+    const uncaught = vi.fn();
+    const prior = process.listeners("uncaughtException");
+    process.removeAllListeners("uncaughtException");
+    process.on("uncaughtException", uncaught);
+    try {
+      const base = await start(buildApp(counter));
+      const res = await fetch(`${base}/api/v1/things/abc`);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ e: 1 });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(spy).toHaveBeenCalled();
+      expect(uncaught).not.toHaveBeenCalled();
+    } finally {
+      process.removeListener("uncaughtException", uncaught);
+      for (const l of prior) process.on("uncaughtException", l);
+    }
+  });
+
+  describe("errors reaching an app-level error handler", () => {
+    function buildErrApp(counter: ReturnType<typeof makeCounter>["counter"]) {
+      const app = express();
+      app.use(createClientErrorMetrics(counter));
+      const mk = (viaNext: boolean) => {
+        const r = express.Router({ mergeParams: true });
+        r.get("/:id", (_req, _res, next) => {
+          const err = Object.assign(new Error("nope"), { status: 404 });
+          if (viaNext) return next(err);
+          throw err;
+        });
+        return r;
+      };
+      const api = express.Router();
+      api.use("/things", mk(false));
+      api.use("/others", mk(true));
+      const scoped = express.Router({ mergeParams: true });
+      scoped.use("/things", mk(false));
+      api.use("/companies/:companyId", scoped);
+      app.use("/api/v1", api);
+      app.use((err: { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        res.status(err.status ?? 500).json({ e: 1 });
+      });
+      return app;
+    }
+
+    it("(g) throw / next(err) keep the full template and routers do not mix", async () => {
+      const { counter, calls } = makeCounter();
+      const base = await start(buildErrApp(counter));
+      expect((await fetch(`${base}/api/v1/things/aaa`)).status).toBe(404);
+      expect((await fetch(`${base}/api/v1/others/bbb`)).status).toBe(404);
+      expect(calls.map((c) => c[1])).toEqual([
+        { status: "404", route: "/api/v1/things/:id" },
+        { status: "404", route: "/api/v1/others/:id" },
+      ]);
+    });
+
+    it("(h) parameterised prefix (mergeParams) puts no value in the label", async () => {
+      const { counter, calls } = makeCounter();
+      const base = await start(buildErrApp(counter));
+      await fetch(`${base}/api/v1/companies/acme-corp-77/things/zzz-42`);
+      expect(calls.map((c) => c[1])).toEqual([{ status: "404", route: "/api/v1/companies/:companyId/things/:id" }]);
+      expect(JSON.stringify(calls)).not.toMatch(/acme-corp-77|zzz-42/);
+    });
   });
 });

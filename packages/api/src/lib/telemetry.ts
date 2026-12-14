@@ -128,7 +128,7 @@ export const clientErrorCounter = meter.createCounter("aicos.http.client_errors"
   description: "Client-caused 4xx responses by status and route template (no values)",
 });
 
-export const toolCallCounter =meter.createCounter("aicos.tool_calls.total", {
+export const toolCallCounter = meter.createCounter("aicos.tool_calls.total", {
   description: "Total number of tool calls executed",
 });
 
