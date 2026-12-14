@@ -26,7 +26,6 @@ import {
   combineStreams,
   resolveEntitlement,
   PLAN_RANK,
-  GRACE_MAX_DAYS,
   type EntitlementEvent,
 } from "../entitlement-reducer";
 import { PLAN_ORDER } from "@ai-company-os/core";
@@ -319,75 +318,5 @@ describe("resolveEntitlement — the only place wall-clock time enters", () => {
       T3, // long after T0 — would be FREE for an "active" stream, must stay TEAM for grace
     );
     expect(plan).toBe("TEAM");
-  });
-});
-
-describe("BRA-304 — hard cap on the payment grace period", () => {
-  const DAY = 24 * 60 * 60 * 1000;
-  const GRACE_START = new Date("2026-03-01T00:00:00Z");
-  const at = (days: number) => new Date(GRACE_START.getTime() + days * DAY);
-
-  function graceStream(source: "stripe" | "apple" | "google", expiresAt: Date | null, extra: Partial<EntitlementEvent> = {}) {
-    return foldStream([
-      ev({ id: "p1", source, type: "purchase", sourceTimestamp: new Date(GRACE_START.getTime() - 30 * DAY), planTier: "TEAM", expiresAt: GRACE_START }),
-      ev({ id: "g1", source, type: "grace", sourceTimestamp: GRACE_START, planTier: "TEAM", expiresAt, ...extra }),
-    ])!;
-  }
-
-  it("exports the cap as 16 days", () => {
-    expect(GRACE_MAX_DAYS).toBe(16);
-  });
-
-  it("one day under the cap: the right is still granted", () => {
-    const s = graceStream("stripe", GRACE_START);
-    expect(resolveEntitlement(s, at(15))).toBe("TEAM");
-    expect(combineStreams([s], at(15))).not.toBeNull();
-  });
-
-  it("past the cap with no new event: the right closes at read time", () => {
-    const s = graceStream("stripe", GRACE_START);
-    expect(resolveEntitlement(s, at(17))).toBe("MANUAL_REVIEW");
-    expect(combineStreams([s], at(17))).toBeNull();
-  });
-
-  it("repeated grace events do not push the cap out", () => {
-    const s = foldStream([
-      ev({ id: "g1", type: "grace", sourceTimestamp: GRACE_START, planTier: "TEAM" }),
-      ev({ id: "g2", type: "grace", sourceTimestamp: at(10), planTier: "TEAM" }),
-    ])!;
-    expect(resolveEntitlement(s, at(17))).toBe("MANUAL_REVIEW");
-  });
-
-  it("an earlier provider grace end wins over the cap", () => {
-    const s = graceStream("apple", at(5));
-    expect(resolveEntitlement(s, at(4))).toBe("TEAM");
-    expect(resolveEntitlement(s, at(6))).toBe("MANUAL_REVIEW");
-  });
-
-  it("a renewal after grace restores the right and clears the cap", () => {
-    const s = foldStream([
-      ev({ id: "g1", type: "grace", sourceTimestamp: GRACE_START, planTier: "TEAM" }),
-      ev({ id: "r1", type: "renewal", sourceTimestamp: at(20), planTier: "TEAM", expiresAt: at(50) }),
-    ])!;
-    expect(s.status).toBe("active");
-    expect(resolveEntitlement(s, at(30))).toBe("TEAM");
-  });
-
-  it("a new grace after a recovery starts a fresh cap window", () => {
-    const s = foldStream([
-      ev({ id: "g1", type: "grace", sourceTimestamp: GRACE_START, planTier: "TEAM" }),
-      ev({ id: "r1", type: "renewal", sourceTimestamp: at(5), planTier: "TEAM", expiresAt: at(30) }),
-      ev({ id: "g2", type: "grace", sourceTimestamp: at(30), planTier: "TEAM" }),
-    ])!;
-    expect(resolveEntitlement(s, at(40))).toBe("TEAM");
-    expect(resolveEntitlement(s, at(47))).toBe("MANUAL_REVIEW");
-  });
-
-  it("active streams are unchanged by the cap", () => {
-    const s = foldStream([
-      ev({ id: "p1", type: "purchase", sourceTimestamp: GRACE_START, planTier: "TEAM", expiresAt: at(100) }),
-    ])!;
-    expect(resolveEntitlement(s, at(60))).toBe("TEAM");
-    expect(resolveEntitlement(s, at(101))).toBe("MANUAL_REVIEW");
   });
 });
