@@ -922,7 +922,8 @@ migration_is_eligible() {
       }
       END { if (bad || block || lit) exit 42 }
     ' "$file")" || return 1
-    # Every statement, the last one included, must be terminated: no file without one.
+    # Every statement, the last one included, must end with a ";": the file must end with one
+    # (trailing whitespace allowed), so a file with an earlier ";" but an unterminated last statement is refused.
     [[ "$normalized" =~ $terminated ]] || return 1
     leading=1 timed=0
     while IFS= read -r statement; do
@@ -949,7 +950,7 @@ migration_is_eligible() {
         case "$upper" in *,*) return 1 ;; esac
         [[ "$upper" =~ $query_word ]] && return 1
         printf '%s' "$upper" | grep -Eiq \
-          '(^|[[:space:]])(NOT[[:space:]]+NULL|REFERENCES|PRIMARY[[:space:]]+KEY|UNIQUE|CHECK)([[:space:]]|$)' && return 1
+          '(^|[^[:alnum:]_])(NOT[[:space:]]+NULL|REFERENCES|PRIMARY[[:space:]]+KEY|UNIQUE|CHECK|CONSTRAINT|SMALLSERIAL|BIGSERIAL|SERIAL[248]?)([^[:alnum:]_]|$)' && return 1
         # A default runs for every existing row: only one plain constant, as the last clause.
         if [[ "$upper" =~ $default_word ]]; then
           [[ "$upper" =~ ^(.*)[[:space:]]DEFAULT[[:space:]]+$default_value$ ]] || return 1
