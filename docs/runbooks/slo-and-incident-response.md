@@ -52,7 +52,7 @@ needed, and tracks the budget per calendar month.
 | Post-deploy probe | Yes. The deploy script waits up to 90 s for api/ui healthy, the backup container running and three HTTPS 200 probes. | `scripts/deploy-platform.sh`, `deploy-rollback.md` section 1 | One-shot check per release, not continuous. |
 | Sentry error events | Yes when `SENTRY_DSN` is set; the SDK is a no-op otherwise. Errors are sampled at 100 %, traces at `SENTRY_TRACES_SAMPLE_RATE` (default 0.05). | `packages/api/src/lib/sentry.ts`, `ENV/compose.prod.yaml` | Counts server errors; does not count requests that never reached the app. |
 | OpenTelemetry metrics | Partly. Business counters and histograms exist (`aicos.runs.*`, `aicos.steps.duration_ms`, `aicos.iap.*`). They are exported only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; otherwise spans go to the console. The `otel-collector` service is under the optional `observability` profile. | `packages/api/src/lib/telemetry.ts`, `ENV/compose.prod.yaml` | Pipeline signals only (see below). |
-| Backup alarms | Yes, for the off-site copy: a failed upload logs an error, sends a Sentry event when `SENTRY_DSN` is set, and turns the copier unhealthy. The Sentry path is not verified end to end. | `docs/runbooks/backup-restore.md` section 6, `ENV/compose.prod.yaml` | Data-protection signal, not an API SLI. |
+| Backup alarms | Yes, for the off-site copy: a failed upload logs an error and sends a Sentry event when `SENTRY_DSN` is set. The copier's container health check turns `unhealthy` only when no dump is newer than 26 h or no clean upload cycle finished for 26 h, so a single failed upload does not flip it at once. The Sentry path is not verified end to end. | `docs/runbooks/backup-restore.md` section 6, `ENV/compose.prod.yaml` | Data-protection signal, not an API SLI. |
 | Manual read-only host probe | Yes. A manually dispatched workflow reads host state (memory, backup health, and others). | `.github/workflows/ops-readonly-probe.yml` | Spot check during an incident (only with approval). |
 | External uptime monitor | **Does not exist.** Planned as BRA-113. | none | Until it exists there is no outside-in availability record. |
 | HTTP server request duration metric | **Not measured yet.** `telemetry.ts` defines no request-duration instrument and the SDK is started without HTTP instrumentations; `@opentelemetry/instrumentation-http` is a dependency of `packages/api` but is not registered anywhere in `packages/api/src`. | `packages/api/package.json`, `packages/api/src/lib/telemetry.ts` | The read p95 has **no measurement path today**. |
@@ -108,12 +108,15 @@ When unsure between two levels, take the higher one and lower it later.
 Read-only first. Do not change anything before step 5.
 
 1. **Note the time** and start the timeline (section 5 template).
-2. **Check the health endpoints** (read-only; the URLs are public production
-   endpoints; the exact hostnames are in `deploy-rollback.md` section 7):
-   `GET /health` and `GET /ready`. Read `status`, `commit` and `version`.
+2. **Check the health endpoints.** A plain read-only `GET` to the public health
+   endpoints is observation and needs no approval (hostnames are in
+   `deploy-rollback.md` section 7): `GET /health` and `GET /ready`. Read
+   `status`, `commit` and `version`. Anything beyond that (the keyed detail
+   with the `x-health-probe-key` header, or any command run on the server) is
+   **only with approval**.
    - 200 `ok`: the API is up; look at section 3.3 for degraded behaviour.
-   - 503 `degraded`: a database or Redis check fails. Send the probe key header
-     (kept outside the repository) to see which one.
+   - 503 `degraded`: a database or Redis check fails. To see which one, ask
+     for approval to send the probe key header (kept outside the repository).
    - No answer: the process, host or proxy is down.
 3. **Check the last release.** Compare `commit` with the latest merge on
    `main` and the latest deploy run. If the problem started at a deploy, a
@@ -126,20 +129,23 @@ Read-only first. Do not change anything before step 5.
      back (exit 69/70, section 2); a release that passed health and turned
      bad is rolled back forward with a revert and a new tag (section 3a);
      the emergency server path (3b) needs the founder.
-   - Data loss or corruption: stop writes if you can, do not restore anything,
-     and follow [`backup-restore.md`](backup-restore.md). A restore is the
-     founder's decision.
+   - Data loss or corruption: do not restore anything and follow
+     [`backup-restore.md`](backup-restore.md). Recommend to the founder that
+     writes be stopped; stopping writes changes the live system, so it is
+     **only with approval**. Until approval arrives, only read-only observation
+     is done. A restore is the founder's decision.
    - Host resource problem: the read-only probe workflow (modes `memory`,
      `backup-health`) can be dispatched **only with approval**.
 6. **Tell the founder** within 15 minutes for SEV1 and SEV2: what is known,
    what is not, what the next step is.
 
-Commands that act on the live system, all **only with approval** and after
-the read-only checks above:
+Live commands. Plain public `GET`s are observation (no approval); keyed detail
+and anything on the server is **only with approval**:
 
 ```bash
-curl -fsS https://<api-host>/health                 # only with approval (live URL); read-only
-curl -fsS https://<api-host>/ready                  # only with approval (live URL); read-only
+curl -fsS https://<api-host>/health                 # read-only observation, no approval
+curl -fsS https://<api-host>/ready                  # read-only observation, no approval
+curl -fsS -H "x-health-probe-key: $HEALTH_PROBE_KEY" https://<api-host>/ready   # only with approval; read-only, keyed detail
 ssh <deploy-user>@<host> 'docker ps --format "{{.Names}} {{.Status}}"'   # only with approval; read-only
 # Anything that restarts, redeploys or rolls back (deploy-rollback.md 3b): only with approval, founder decides.
 ```
