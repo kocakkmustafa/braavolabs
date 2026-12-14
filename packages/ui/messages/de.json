@@ -1954,7 +1954,7 @@
           },
           {
             "title": "9. Beendigung",
-            "body": "Wir können Konten, die gegen diese Bedingungen verstoßen, sperren oder schließen. Du kannst dein Konto jederzeit auf der Einstellungen-Seite löschen."
+            "body": "Wir können Konten, die gegen diese Bedingungen verstoßen, sperren oder schließen. Du kannst dein Konto jederzeit in den Einstellungen der Braavolabs-Mobile-App oder per E-Mail-Anfrage löschen, wie auf der Seite „Kontolöschung“ beschrieben. Die Löschung in der App wird sofort wirksam und kann nicht rückgängig gemacht werden. Die Kündigung eines Abos im Apple App Store oder bei Google Play ist ein separater Schritt, den du in diesem Store selbst ausführst."
           },
           {
             "title": "10. iOS-App und Apple",
@@ -2663,7 +2663,7 @@
     "m3142da1ab41a": "\"Anfrage zur Kontolöschung\"",
     "mc804e0a279e5": ". Gib die Konto-E-Mail-Adresse oder den Benutzernamen an, aber sende niemals ein Passwort, einen API-Schlüssel, ein Zugriffstoken oder Zahlungszugangsdaten.",
     "m38ad53145e92": "Wir können weitere Angaben anfordern, um deine Kontrolle über das Konto zu prüfen. Wir bestätigen die Anfrage und teilen ihren Status über den verifizierten E-Mail-Kanal mit. Gesetzliche Antwortfristen gelten weiterhin; diese Seite verspricht keinen automatischen Abschlusszeitpunkt.",
-    "m29f4515a2181": "Braavolabs veröffentlicht derzeit kein separates Löschformular und verspricht auf dieser öffentlichen Website keine Löschfunktion in der App. Nutze den oben genannten verifizierten E-Mail-Kanal, damit die Anfrage nicht verloren geht oder unter einem unpassenden Kontaktthema eingeht.",
+    "m29f4515a2181": "Diese öffentliche Website veröffentlicht kein separates Löschformular. In der Braavolabs-Mobile-App kannst du dein Konto selbst in der App unter Einstellungen löschen; das wird sofort wirksam und kann nicht rückgängig gemacht werden. Nutze sonst den oben genannten verifizierten E-Mail-Kanal, damit die Anfrage nicht verloren geht oder unter einem unpassenden Kontaktthema eingeht.",
     "mee9120dd9911": "Der Löschumfang hängt von den Kontodatensätzen ab, die der verifizierten anfragenden Person zugeordnet sind. Wir prüfen den Umfang und bestätigen das Ergebnis schriftlich, einschließlich der Datensätze, die rechtlich nicht gelöscht werden dürfen.",
     "m0a13dcea737c": "Kontoidentitäts- und Profildatensätze zur verifizierten Anfrage",
     "m3dd748c0c124": "Mandantenbezogene Inhalte, die gemäß dem Dienst und geltenden Rechtspflichten gelöscht werden dürfen",
@@ -2674,7 +2674,7 @@
     "m665793086a11": "Daten mit gültiger rechtlicher Aufbewahrungssperre oder Bezug zu einem ungeklärten Streitfall",
     "m764489556bb6": "Wir bearbeiten verifizierte Anfragen innerhalb der gesetzlichen Antwortfristen und informieren über den verifizierten E-Mail-Kanal. Prüfbedarf, rechtliche Aufbewahrungssperren und gesetzliche Aufbewahrungspflichten können den Abschluss beeinflussen; Einschränkungen erläutern wir schriftlich.",
     "mc3704343f072": "Eine Kontolöschung und eine Abrechnungskündigung sind getrennte Aktionen. Bei Fragen zur Abrechnung deines Kontos kontaktiere",
-    "m262a258637ac": "und wir nennen dir den aktuell unterstützten Kanal, ohne hier einen Store- oder In-App-Ablauf zu behaupten.",
+    "m262a258637ac": "und wir nennen dir den aktuell unterstützten Kanal. Die Kontolöschung kündigt kein Abo im Apple App Store oder bei Google Play; kündige es selbst in diesem Store.",
     "mb2c239031d04": "Fragen zum Ablauf, zu Aufbewahrungsregeln oder zur Prüfung der abgeschlossenen Löschung:",
     "mcf0d0c778c1f": ". Für weitergehende Datenschutzanfragen (Auskunft, Übertragbarkeit, Berichtigung) siehe unsere",
     "m29492eb1f9b7": "DSGVO-Erklärung",
