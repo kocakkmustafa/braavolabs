@@ -16,7 +16,7 @@
 //                       CONCURRENTLY index must be the only statement in its file; that file is exempt from the
 //                       timeouts rule because it cannot carry a SET (a concurrent build takes no blocking lock).
 //   contract-step       Schema-narrowing statements (DROP TABLE/SCHEMA/TYPE, ALTER TABLE ... DROP [COLUMN] c,
-//                       SET NOT NULL, FOREIGN KEY without NOT VALID, ALTER COLUMN TYPE) need
+//                       SET NOT NULL, FOREIGN KEY without NOT VALID, ALTER COLUMN TYPE, RENAME [COLUMN] / RENAME TO) need
 //                       `-- migration-safety: contract-step <reason>`: the marker documents that rollback images
 //                       were proven against the new schema (expand, migrate, contract). SET NOT NULL and
 //                       FOREIGN KEY on a table created in the same file are not narrowing (no rows yet).
@@ -31,6 +31,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BASELINE_PINS } from "./migration-safety-pins.mjs";
 
 /** Number of migrations frozen in the baseline when the gate was introduced. The baseline may not exceed it. */
 export const BASELINE_MAX = 68;
@@ -163,7 +164,9 @@ function scanStatement(s, { top, created }) {
     (at && /\bDROP\s+(?!CONSTRAINT\b|DEFAULT\b|NOT\s+NULL\b|IDENTITY\b|EXPRESSION\b)\S/i.test(s)) ||
     (at && !onNewTable && /\bALTER\s+(?:COLUMN\s+)?\S+\s+SET\s+NOT\s+NULL\b/i.test(s)) ||
     (at && !onNewTable && /\bADD\s+(?:CONSTRAINT\s+\S+\s+)?FOREIGN\s+KEY\b/i.test(s) && !/\bNOT\s+VALID\b/i.test(s)) ||
-    (at && /\bALTER\s+(?:COLUMN\s+)?\S+\s+(?:SET\s+DATA\s+)?TYPE\b/i.test(s));
+    (at && /\bALTER\s+(?:COLUMN\s+)?\S+\s+(?:SET\s+DATA\s+)?TYPE\b/i.test(s)) ||
+    // A rename breaks a rollback image that still uses the old name (constraint renames do not).
+    (at && !onNewTable && /\bRENAME\s+(?:TO\b|COLUMN\b|(?!CONSTRAINT\b)\S+\s+TO\b)/i.test(s));
   if (narrowing) found.push({ rule: "contract-step", s });
   if (/\bDELETE\s+FROM\b/i.test(s) || /\bTRUNCATE\b/i.test(s) || /\bDROP\s+(?:TABLE|SCHEMA)\b/i.test(s)) {
     found.push({ rule: "data-loss", s });
@@ -267,7 +270,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
 /** Checks a repository root. Returns { problems, baseline, checked }. */
-export function checkMigrationSafety(root) {
+export function checkMigrationSafety(root, pins = BASELINE_PINS) {
   const problems = [];
   const dir = join(root, MIGRATIONS_DIR);
   const names = existsSync(dir)
@@ -290,6 +293,9 @@ export function checkMigrationSafety(root) {
     }
     if (frozen.has(e.name)) problems.push({ rule: "baseline", message: `baseline lists ${e.name} twice` });
     frozen.add(e.name);
+    if (!Object.hasOwn(pins, e.name) || pins[e.name] !== e.sha256) {
+      problems.push({ rule: "baseline-pin", message: `${e.name}: baseline entry is not one of the migrations pinned in migration-safety-pins.mjs (name and SHA-256 must match; the baseline cannot swap or re-hash entries)` });
+    }
     if (!names.includes(e.name)) {
       problems.push({ rule: "baseline", message: `baseline lists ${e.name} but no such migration exists (remove the stale entry)` });
     } else if (sha256(readFileSync(join(dir, e.name, "migration.sql"))) !== e.sha256) {
