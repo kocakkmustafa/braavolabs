@@ -1,16 +1,25 @@
 # Restricted runtime database role (BRA-174): design and cutover
 
-Status: **design only**. Nothing in this document was run against production. Every step
-that touches the live database or the host configuration needs Orchestration approval, and
-the role's password is the founder's (it is never written in the repository, a log or a
-chat; this document names variables and roles only).
+Status: **design; step 1 tooling is on main, the rest is still design**. Nothing in this
+document was run against production by its author. Every step that touches the live
+database or the host configuration needs Orchestration approval, and the role's password
+is the founder's (it is never written in the repository, a log or a chat; this document
+names variables and roles only).
+
+On main today: the workflow `.github/workflows/ops-app-role-setup.yml` (step 1: creates or
+hardens the `NOLOGIN` role, modes `check` and `apply`) with `scripts/app-role-setup-remote.sh`,
+`packages/db/scripts/app-role-verify.expected-nologin.txt`, `packages/db/scripts/app-role-smoke.sql`,
+`packages/db/scripts/restore-with-grants.sh`, and the PostgreSQL 16 `aicos_app` steps in
+`.github/workflows/ci.yml`. Still design only: the password, the `LOGIN` change and the
+switch of the API connection (step 2; `scripts/app-role-cutover-remote.sh` does not exist on
+main yet, so it is planned), and everything that depends on #281.
 
 Builds on the RLS phase 2 migrations of PR #281 (draft, **not on main yet**: every mention of #281, the fail-closed key, FORCE, `docs/rls-phase2.md`, `tests/rls/` and `rls_phase2_fail_closed_switch` below is valid **when #281 merges**) and replaces the
 role-creation block of `docs/security/tenant-rls-stage2-runbook.md`.
 
 ## 1. Why
 
-Live read-out (BRA-159, run 46723354259, 2026-12-01; `scratch/2026-12-01-braavolabs-gozlem/rls-readout-rapor.md`):
+Live read-out (BRA-159, `ops-readonly-probe` mode `rls-readout`, run 46723354259, 2026-12-01):
 
 | Fact | Value |
 |---|---|
@@ -48,8 +57,9 @@ what must not be there: memberships in other roles, `TRUNCATE`/`REFERENCES`/`TRI
 sequence `UPDATE` (also from the default privileges), and `CREATE` on the database and
 schema. It does not reset role-level settings (reported by `app_role_guc_settings`), does
 not touch `PUBLIC`, and cannot remove a membership that another grantor gave (PostgreSQL
-16 and later: it shows up as `app_role_memberships` above 0). The scripts were exercised
-on PostgreSQL 18.6 only; the production image is PostgreSQL 16 (not run there). The
+16 and later: it shows up as `app_role_memberships` above 0). The scripts were first
+exercised on PostgreSQL 18.6; the CI job now also runs them on the production image family
+(`pgvector/pgvector:pg16`, throwaway container), not on the live server. The
 `rls_phase2_fail_closed_switch` migration (#281, when it merges) creates the same `NOLOGIN` role and grants, so
 running both in either order is harmless.
 
@@ -82,7 +92,7 @@ always carries the owner (`aicos`) and is consumed only by the deploy script's m
 So the switch is one host-level variable and no code change. The backup service dumps as
 `aicos` (`PGUSER`), unaffected (and `pg_dump` must keep using a superuser or BYPASSRLS role
 once FORCE is on). Anything else that connects as the owner — the read-only probe,
-maintenance scripts such as `packages/db/scripts/rls-backfill-null-tenant.sql`, ad-hoc
+owner-run maintenance scripts, ad-hoc
 `psql` — is unchanged.
 
 ## 5. Prisma and the connection pool
@@ -107,7 +117,7 @@ maintenance scripts such as `packages/db/scripts/rls-backfill-null-tenant.sql`, 
   with either role. What changes is that the planner now applies the policy expressions
   (`rls_open() OR tenant_id = current_tenant_id()`, or an `EXISTS` through
   `companies`/`runs` for tables without their own `tenant_id`). Those join-through
-  policies are the part worth measuring (BRA-017 p95 run, Gözlem).
+  policies are the part worth measuring (BRA-017 p95 run).
 - **Restart.** Pooled connections keep the old identity: the API must be restarted
   (recreated) after the variable changes, and after any `ALTER DATABASE … SET` change.
 - **Failure signature.** A missing grant shows as SQLSTATE `42501` ("permission denied
@@ -139,8 +149,8 @@ Consequences, in order of importance:
    suites cover the policy shapes as `aicos_app`; they do not prove every production code
    path, so the canary of §8 and the log watch are the real check.
 2. Turning the fail-closed key **on** is a later, separate step. Its precondition is the
-   system-scope binding (`app.system_scope`, branch `chore/rls-system-scope-binding`,
-   flag `RLS_BIND_SYSTEM_SCOPE`, default off) so that every system path declares itself,
+   system-scope binding (`app.system_scope`, flag `RLS_BIND_SYSTEM_SCOPE`, default off;
+   the code is on main in `packages/api/src/config/env.ts` and `lib/db.ts`) so that every system path declares itself,
    plus the unbound-path inventory of BRA-121. That is not part of this cutover.
 3. After FORCE (`rls_force` migration) a table owner that is **not** a superuser or
    BYPASSRLS role is filtered too, and then the owner's maintenance scripts need
@@ -166,8 +176,8 @@ Consequences, in order of importance:
 | `tables_owned_by_connection_role` | 68 | 68 | 68 (counts the probe's role, not the API's) |
 | `tables_rls_enabled` / `tables_rls_forced` | 51 / 0 | 51 / 0 | 51 / 0 (RLS state is not changed by the role) |
 
-Rows only `app-role-verify.sql` has (proposal for a Gözlem read-out mode; workflow edits
-are theirs): after the setup script and again after the switch,
+Rows only `app-role-verify.sql` has (proposal for a read-out mode; the probe workflow
+is not changed here): after the setup script and again after the switch,
 `app_role_inherit=false`, `app_role_memberships=0`, `app_role_guc_settings=0`,
 `app_role_owned_objects=0`, `app_role_db_connect=true`, `app_role_db_create=false`,
 `app_role_schema_usage=true`, `app_role_schema_create=false`,
@@ -176,11 +186,10 @@ missing when ANY one of SELECT/INSERT/UPDATE/DELETE is absent), `app_role_tables
 `app_role_ledger_access=false`, `app_role_sequences_missing=0` (USAGE or SELECT absent),
 `app_role_sequences_update=0`, `app_role_default_acl_tables=true`,
 `app_role_default_acl_sequences=true` (both for the migration owner's default privileges).
-Any other value is a stop (§8). The `api_db_user_matches_probe_role` row comes from the
-probe workflow merged with #285; it is not in this branch's tree, so the expectation for it
-above is taken from that workflow's description, not re-read here. The live figures in §1
-come from the Gözlem read-out note (`scratch/2026-12-01-braavolabs-gozlem/rls-readout-rapor.md`),
-not from this repository.
+Any other value is a stop (§8). The `api_db_user_matches_probe_role` row is printed by
+`.github/workflows/ops-readonly-probe.yml` (`true` when the API's database user equals the
+probe's role, `false` otherwise, `unavailable` when it cannot be read). The live figures in
+§1 come from the read-out run cited there, not from a file in this repository.
 
 Later steps move other rows (each is its own approved step): migration 1 adds the
 `email_suppressions` policy (the table exists live, see §10; `tables_rls_enabled` 51 → 52),
@@ -194,16 +203,30 @@ production PostgreSQL 16.
 Preconditions: BRA-123 backup in place and BRA-007 restore rehearsal evidence; a quiet
 window; the previous `RUNTIME_DATABASE_URL` state (unset) recorded.
 
-1. **Role (owner, once).** Run `app-role-setup.sql` as the owner. Run
-   `app-role-verify.sql` **now, while the role is still `NOLOGIN`**: the §7 column "after
-   the role exists" (`app_role_login=false`); if the schema `CREATE` rows are `true`,
-   resolve them first (§3). Then `\password aicos_app` (founder, interactive) and
+1. **Role (owner, once).** Done through the workflow `ops-app-role-setup.yml`: first mode
+   `check` (writes nothing; guards and the verify reading), then mode `apply`, each run
+   separately approved and typed with the approved commit SHA. `apply` passes only when
+   the verify output equals `app-role-verify.expected-nologin.txt` line for line, so the
+   role is checked while it is still `NOLOGIN` (§7 column "after the role exists",
+   `app_role_login=false`); if the schema `CREATE` rows are `true`, resolve them first
+   (§3). Running `app-role-setup.sql` and `app-role-verify.sql` by hand with `psql` as the
+   owner remains only as a fallback. Then (step 2 of the tooling, not on main yet) `\password aicos_app` (founder, interactive) and
    `ALTER ROLE aicos_app LOGIN;`, and run the verify script again: the only value that
    changes is `app_role_login=true`.
 2. **Disposable rehearsal (before production).** Against a throwaway PostgreSQL 16 with all
-   migrations: create the role with the script, point the API integration tests
-   (`F02_DATABASE_URL`, `cross-tenant.test.ts`) at the role and run them. Not done: no
-   disposable server was run for this PR (no execution in this task).
+   migrations: create the role with the script, then run the suites as the role. The
+   variables, as the CI steps for `aicos_app` in `.github/workflows/ci.yml` set them: the
+   API DB tests (`pnpm --filter @ai-company-os/api test:db`) need `TEST_DATABASE_URL`
+   (schema owner: seeds and assertions) and `TEST_RUNTIME_DATABASE_URL` (`aicos_app`, the
+   code under test); `packages/api/src/lib/pushOwnership.postgres.test.ts` needs
+   `F02_DATABASE_URL` pointing at `aicos_app` and `F02_DATABASE_IS_DISPOSABLE=1`
+   (`F02_DATABASE_URL` alone, or a connection as the owner, would not exercise the
+   restricted role); the cross-tenant matrix (`pnpm --filter @ai-company-os/api
+   test:xtenant`) needs `XTENANT_DATABASE_URL` pointing at `aicos_app` (when unset the
+   matrix is skipped; CI also sets `XTENANT_SEED_DATABASE_URL` to the owner and
+   `REQUIRE_XTENANT_MATRIX=1`). CI already runs this on a throwaway PostgreSQL 16 image;
+   that run is the rehearsal evidence for the database side. A rehearsal of the real API
+   process as `aicos_app` was not done.
 3. **Switch (one window; secret and restart together).** The founder puts
    `RUNTIME_DATABASE_URL` (shape and password rules in §5) into the host `.env` and the API
    container is recreated (`compose up -d --no-deps api`, as the deploy script does for
@@ -232,8 +255,8 @@ separate steps with their own rollbacks (`docs/rls-phase2.md`, #281, when it mer
   restored objects belong to the restoring role. After a restore the role may be missing or
   grantless: re-run `app-role-setup.sql` as the restoring owner, set the password again
   (`\password`, then `LOGIN`), and verify. The restore runbook on `main`
-  (`docs/runbooks/backup-restore.md`, section 3, merged with #292; not in this branch's
-  tree, which predates it) already says that grants are not restored; add this script there.
+  (`docs/runbooks/backup-restore.md`) already says that grants are not restored; the
+  helper `packages/db/scripts/restore-with-grants.sh` is on main for this.
 - **Not verified:** that `pg_hba` lets `aicos_app` connect from the docker network (the
   same rule as the owner is assumed); the real API as `aicos_app` (§8 step 2); how Prisma
   logs `42501`.
@@ -251,7 +274,8 @@ separate steps with their own rollbacks (`docs/rls-phase2.md`, #281, when it mer
 Static classification from the migrations and `schema.prisma` (no database was read). The
 schema has 67 models; 51 get `ENABLE ROW LEVEL SECURITY` in the migrations; the 16 others
 plus `_prisma_migrations` are the 17 of the live read-out (68 total, 51 enabled). The pgTAP
-catalog test (`tests/rls/00_catalog.test.sql`, in #281, when it merges) will pin the same set of 16.
+catalog test (`packages/db/tests/rls/00_catalog.test.sql`, on main) keeps a list of tables
+deliberately without a tenant policy; whether it equals this set of 16 was not compared here.
 
 | Class | Meaning | Tables |
 |---|---|---|
@@ -272,10 +296,9 @@ is needed for the role switch (§8), which changes no row-level security state.
 (`ops-readonly-probe.yml`, `tables_total` and `tables_rls_enabled`) counts every ordinary
 table in schema `public` and does not exclude `_prisma_migrations`, so 68 = 67 models + the
 ledger, and 51 enabled + 17 without = 68 with the ledger among the 17. This also means
-`email_suppressions` exists live (the Yönetim release log shows `email_suppression` was
-applied in v0.2.4; that log is not in this repository, so this is reported, not verified
-here), and the one migration the read-out calls "in the repository but not applied" is
-therefore **not** `email_suppression`; its name was not printed and is not known here.
-Whether the read-out should print table or migration names is Orchestration's decision.
-
-Detail per table with file and line references: `scratch/2026-12-01-braavolabs-veri/bra174/rls-olmayan-17-tablo.md`.
+`email_suppressions` exists live (the migration `20261121100000_email_suppression` is on
+main; that it was applied live is reported by an internal release record that is not in
+this repository, so it is not verified here), and the one migration the read-out calls "in
+the repository but not applied" is therefore **not** `email_suppression`; its name was not
+printed and is not known here. Whether the read-out should print table or migration names
+is Orchestration's decision.
