@@ -33,6 +33,8 @@ d("BRA-145: personal data export is user- and tenant-scoped on a real database",
   const uA2 = randomUUID();
   const uB = randomUUID();
   const tag = randomUUID().slice(0, 8);
+  // mobile_subscriptions_google_identity_format_check: google rows must be `google:` + 64 lowercase hex.
+  const GOOGLE_B_IDENTITY = `google:${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "")}`;
 
   async function exportOf(userId: string, tenantId: string) {
     const { runWithTenant } = await import("../../lib/tenant-context");
@@ -73,6 +75,11 @@ d("BRA-145: personal data export is user- and tenant-scoped on a real database",
     const runB = await seedRun(db, B, "COMPLETED");
     await db.run.update({ where: { id: runA }, data: { ownerUserId: uA } });
     await db.run.update({ where: { id: runB }, data: { ownerUserId: uB } });
+    // The SAME user (uA) also owns a run, decided an approval and acted in tenant B: not part of an export made in tenant A.
+    const runAinB = await seedRun(db, B, "COMPLETED");
+    await db.run.update({ where: { id: runAinB }, data: { ownerUserId: uA } });
+    await db.approval.create({ data: { runId: runAinB, tenantId: B.tenantId, description: `a-in-b-decision-${tag}`, status: "APPROVED", decidedBy: uA, decidedAt: new Date() } });
+    await db.activityLog.create({ data: { tenantId: B.tenantId, actor: uA, action: `other.tenant.action.${tag}`, resource: "run", resourceId: runAinB } });
     await db.approval.create({ data: { runId: runA, tenantId: A.tenantId, description: `a-decision-${tag}`, status: "APPROVED", decidedBy: uA, decidedAt: new Date() } });
     await db.approval.create({ data: { runId: runA, tenantId: A.tenantId, description: `a2-decision-${tag}`, status: "APPROVED", decidedBy: uA2, decidedAt: new Date() } });
     await db.approval.create({ data: { runId: runB, tenantId: B.tenantId, description: `b-decision-${tag}`, status: "REJECTED", decidedBy: uB, decidedAt: new Date() } });
@@ -90,7 +97,7 @@ d("BRA-145: personal data export is user- and tenant-scoped on a real database",
     });
     await db.mobileSubscription.create({
       data: {
-        tenantId: B.tenantId, provider: "google", productId: `prod-b-${tag}`, originalTransactionId: `OTX-B-${tag}`, status: "active", planTier: "INDIVIDUAL",
+        tenantId: B.tenantId, provider: "google", productId: `prod-b-${tag}`, originalTransactionId: GOOGLE_B_IDENTITY, status: "active", planTier: "INDIVIDUAL",
         startedAt: new Date(), expiresAt: new Date(Date.now() + 86_400_000),
       },
     });
@@ -110,16 +117,18 @@ d("BRA-145: personal data export is user- and tenant-scoped on a real database",
     expect(headers["Content-Disposition"]).toMatch(/^attachment; filename="braavolabs-data-export-\d{4}-\d{2}-\d{2}\.json"$/);
     expect(body.profile).toMatchObject({ id: uA, name: `Alice-${tag}`, signInProviders: ["github"] });
     expect(body.tenant).toMatchObject({ id: A.tenantId, role: "OWNER" });
-    expect(body.companyMemberships.some((m: { companyId: string }) => m.companyId === A.companyId)).toBe(true);
+    // Exactly the requester's own row in the session tenant: not the other member's row, not the row in tenant B.
+    expect(body.companyMemberships.map((m: { companyId: string; role: string }) => `${m.companyId}:${m.role}`)).toEqual([`${A.companyId}:OWNER`]);
     expect(body.approvalDecisions).toHaveLength(1);
     expect(body.ownedRuns).toHaveLength(1);
+    expect(body.activity.map((l: { action: string }) => l.action)).toEqual(["user.update"]);
     expect(body.devices.map((x: { deviceName: string }) => x.deviceName)).toEqual([`PhoneA-${tag}`]);
     expect(body.subscription.storeSubscriptions.map((s: { productId: string }) => s.productId)).toEqual([`prod-a-${tag}`]);
   });
 
   it("B's data and the other member's data are absent from A's export", async () => {
     const { json } = await exportOf(uA, A.tenantId);
-    for (const v of [uB, uA2, B.tenantId, B.companyId, `Bob-${tag}`, `Alice2-${tag}`, `PhoneB-${tag}`, `prod-b-${tag}`, "run.start"]) {
+    for (const v of [uB, uA2, B.tenantId, B.companyId, `Bob-${tag}`, `Alice2-${tag}`, `PhoneB-${tag}`, `prod-b-${tag}`, "run.start", `other.tenant.action.${tag}`, `a-in-b-decision-${tag}`]) {
       expect(json, v).not.toContain(v);
     }
   });

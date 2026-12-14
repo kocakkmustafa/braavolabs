@@ -85,7 +85,10 @@ function seed() {
   db.runs = [
     { id: "r1", tenantId: "tA", ownerUserId: "uA", status: "COMPLETED", trigger: "manual", createdAt: new Date(), completedAt: null, deliveryApprovedAt: null, input: { secret: "RUN_INPUT" } },
     { id: "r2", tenantId: "tB", ownerUserId: "uB", status: "FAILED", trigger: "manual", createdAt: new Date(), completedAt: null, deliveryApprovedAt: null },
+    // Same user id, OTHER tenant: must not appear while the session tenant is A.
+    { id: "r3", tenantId: "tB", ownerUserId: "uA", status: "FAILED", trigger: "manual", createdAt: new Date(), completedAt: null, deliveryApprovedAt: null },
   ];
+  db.approvals.push({ id: "ap4", decidedBy: "uA", run: { tenantId: "tB" }, runId: "r3", type: "SPEND", status: "APPROVED", decidedAt: new Date(), createdAt: new Date() });
   db.devices = [
     { id: "d1", userId: "uA", platform: "ios", deviceName: "Phone A", osVersion: "19", locale: "tr", lastSeenAt: new Date(), createdAt: new Date(), pushToken: "ExponentPushToken[SECRET]", pushTokenHash: "H" },
     { id: "d2", userId: "uB", platform: "android", deviceName: "Phone B", osVersion: "16", locale: "en", lastSeenAt: new Date(), createdAt: new Date() },
@@ -99,6 +102,7 @@ function seed() {
     { id: "l1", tenantId: "tA", actor: "uA", action: "user.update", resource: "user", resourceId: "uA", createdAt: new Date(), ip: "10.0.0.1", details: { x: "LOG_DETAIL" } },
     { id: "l2", tenantId: "tA", actor: "uA2", action: "user.update", resource: "user", resourceId: "uA2", createdAt: new Date(), ip: "10.0.0.2" },
     { id: "l3", tenantId: "tB", actor: "uB", action: "run.start", resource: "run", resourceId: "r2", createdAt: new Date() },
+    { id: "l4", tenantId: "tB", actor: "uA", action: "other.tenant.action", resource: "run", resourceId: "r3", createdAt: new Date() },
   ];
   db.mobileSubs = [
     { id: "s1", tenantId: "tA", provider: "apple", productId: "p", status: "active", planTier: "TEAM", startedAt: new Date(), expiresAt: new Date(), autoRenew: true, originalTransactionId: "OTX_SECRET", latestReceipt: "RECEIPT_SECRET" },
@@ -181,9 +185,13 @@ describe("BRA-145: personal data export", () => {
   it("tenant separation: B's rows and the other member's rows are absent from A's export", async () => {
     const { res } = await exportFor("uA", "tA");
     const json = JSON.stringify(res.body);
-    for (const v of ["uB", "b@example.invalid", "Bob", "uA2", "a2@example.invalid", "Phone B", "ap2", "ap3", "\"r2\"", "\"s2\"", "Tenant B\",\"plan\"", "run.start"]) {
-      expect(json, v).not.toContain(v.replace(/^"|"$/g, "") === v ? v : v);
+    for (const v of ["uB", "b@example.invalid", "Bob", "uA2", "a2@example.invalid", "Phone B", "ap2", "ap3", "ap4", "\"r2\"", "\"r3\"", "\"s2\"", "run.start", "other.tenant.action"]) {
+      expect(json, v).not.toContain(v);
     }
+    // The same user's rows in ANOTHER tenant are not exported under tenant A's session.
+    expect(res.body.ownedRuns.map((r: Row) => r.id)).toEqual(["r1"]);
+    expect(res.body.approvalDecisions.map((a: Row) => a.id)).toEqual(["ap1"]);
+    expect(res.body.activity.map((l: Row) => l.action)).toEqual(["user.update"]);
     expect(res.body.tenant.id).toBe("tA");
     expect(res.body.activity.every((l: Row) => l.resource !== "run")).toBe(true);
   });
