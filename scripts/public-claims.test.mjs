@@ -380,7 +380,13 @@ test("public message pruning retains every namespace used by about and changelog
     assert.ok(messages.static?.about, `${locale}: static.about missing`);
     assert.ok(messages.static?.changelog, `${locale}: static.changelog missing`);
     assert.equal(messages.app?.billing?.planCreatorName, "Individual", `${locale}: billing Individual drift`);
-    assert.equal(messages.app?.billing?.planProName, "Team", `${locale}: billing Team drift`);
+    // BRA-288: the Team plan name key was dead (nothing referenced it) and said "Team" in every locale; it is gone.
+    assert.equal(messages.app?.billing?.planProName, undefined, `${locale}: dead billing.planProName is back`);
+    // BRA-288: old Individual-plan card copy in the bare `runtime` namespace shipped in the /pricing payload without being shown
+    // ("5 workspaces", "Single account", "Tenant BYOK or local providers", "/month" ...). None of it may return.
+    for (const id of ["m8502572a269d", "m4d03ba19634f", "m739f35478664", "m5e369d5a7fd5", "m8779b63b388b", "m7ab3157462b0", "m26f640894104", "m9d5e808eecb2", "mdd0763b9fc75", "ma865952c238b"]) {
+      assert.equal(messages.runtime?.[id], undefined, `${locale}: dead Individual-plan runtime.${id} is back`);
+    }
     // BRA-006: the retired 5-tier "pricing" namespace and the Team/preview plan copy are gone;
     // the single subscribe-in-the-app box copy exists in every locale and carries the price slot.
     assert.equal(messages.pricing, undefined, `${locale}: retired pricing namespace remains`);
@@ -414,7 +420,8 @@ test("surface routing denies www authentication before tenant render", () => {
   assert.match(middleware, /x-braavolabs-surface/);
   assert.doesNotMatch(middleware, /request\.cookies\.set|response\.cookies\.set/);
   // Public /status probes the API health endpoint: HTTPS API origin only, never wss.
-  const publicCsp = middleware.match(/const PUBLIC_CSP = \[([\s\S]*?)\]\.join/)?.[1] ?? "";
+  // BRA-018: the public policy is produced by the nonce-aware generator `publicCsp(nonce)`.
+  const publicCsp = middleware.match(/function publicCsp\([^)]*\)[^{]*\{([\s\S]*?)\n\}/)?.[1] ?? "";
   assert.match(publicCsp, /"connect-src 'self' https:\/\/api\.braavolabs\.com https:\/\/cloudflareinsights\.com https:\/\/plausible\.io"/);
   assert.doesNotMatch(publicCsp, /wss:/);
   const selfHostedPublic = middleware.match(/function selfHostedPublicCsp\([^)]*\)[^{]*\{([\s\S]*?)\n\}/)?.[1] ?? "";
@@ -439,6 +446,12 @@ test("production API origin matches the authenticated CSP contract", () => {
   );
 });
 
+test("root layout inline scripts carry the middleware nonce (BRA-018)", () => {
+  const layout = read("packages/ui/app/layout.tsx");
+  assert.match(layout, /const nonce = requestHeaders\.get\("x-nonce"\) \?\? undefined;/);
+  assert.match(layout, /<script id="braavo-theme-init" nonce=\{nonce\}/);
+});
+
 test("shared logo is an explicit exact surface asset", () => {
   const surface = read("packages/ui/lib/surface-domain.ts");
   assert.match(surface, /SHARED_EXACT_PATHS[^;]*["']\/braavolabs-logo\.png["']/s);
@@ -461,7 +474,7 @@ test("next config delegates canonical routing to fail-closed middleware", () => 
   // ikinci örnek (UI_LAB_PORT) aynı derlemeyi UX bayrakları AÇIK sunar.
   assert.match(playwright, /command: process\.env\.E2E_UI_STANDALONE\s*\? `node packages\/ui\/\.next\/standalone\/packages\/ui\/server\.js`\s*:\s*`pnpm --filter @ai-company-os\/ui exec next start --hostname 127\.0\.0\.1 --port \$\{port\}`/);
   assert.match(playwright, /uiServer\(UI_PORT, \{\}\)/);
-  assert.match(playwright, /uiServer\(UI_LAB_PORT, \{ NEXT_PUBLIC_UX_INTENT: "1", NEXT_PUBLIC_UX_JOBS: "1", NEXT_PUBLIC_UX_WORKSPACE: "1", NEXT_PUBLIC_UX_APPROVALS: "1", NEXT_PUBLIC_UX_MODELS: "1", NEXT_PUBLIC_UX_COMPANY: "1", NEXT_PUBLIC_UX_CODE: "1" \}\)/); // BRA-UX-05a: + Niyet Çubuğu; 05c: + İşler bayrağı; 05b: + iş sayfası bayrağı; 05i: + onay merkezi bayrağı; 05h: + modeller bayrağı; 05f: + şirket durumu bayrağı; 05e: + kod değişikliği kartı bayrağı
+  assert.match(playwright, /uiServer\(UI_LAB_PORT, \{ NEXT_PUBLIC_UX_INTENT: "1", NEXT_PUBLIC_UX_JOBS: "1", NEXT_PUBLIC_UX_WORKSPACE: "1", NEXT_PUBLIC_UX_APPROVALS: "1", NEXT_PUBLIC_UX_MODELS: "1", NEXT_PUBLIC_UX_COMPANY: "1", NEXT_PUBLIC_UX_CODE: "1"(?:, CSP_NONCE_MODE: "true")? \}\)/); // BRA-UX-05a: + Niyet Çubuğu; 05c: + İşler bayrağı; 05b: + iş sayfası bayrağı; 05i: + onay merkezi bayrağı; 05h: + modeller bayrağı; 05f: + şirket durumu bayrağı; 05e: + kod değişikliği kartı bayrağı
   // BRA-UX-05e: İşler + iş sayfası AÇIK ama kod değişikliği kartı bayrağı KAPALI örnek (UI_WS_PORT): CODE bayrağı burada OLMAMALI.
   assert.match(playwright, /uiServer\(UI_WS_PORT, \{ NEXT_PUBLIC_UX_JOBS: "1", NEXT_PUBLIC_UX_WORKSPACE: "1" \}\)/);
   assert.doesNotMatch(playwright.match(/uiServer\(UI_WS_PORT[^\n]*/)?.[0] ?? "", /NEXT_PUBLIC_UX_CODE/);
@@ -670,7 +683,8 @@ test("edge proxy configs isolate cookies, CSP, and CORS", () => {
   for (const [name, source] of [["Caddyfile", caddy], ["braavolabs.conf", nginx], ["api", read("packages/api/src/index.ts")]]) {
     assert.doesNotMatch(source, /fonts\.(?:googleapis|gstatic)\.com/, `${name} still allows Google Fonts`);
   }
-  for (const [name, source, count] of [["Caddyfile", caddy, 1], ["braavolabs.conf", nginx, 2]]) {
+  // Only the static-asset responses keep a proxy-set policy (see the HTML CSP test below).
+  for (const [name, source, count] of [["Caddyfile", caddy, 1], ["braavolabs.conf", nginx, 1]]) {
     const publicPolicies = source.match(/connect-src 'self' https:\/\/api\.braavolabs\.com https:\/\/cloudflareinsights\.com https:\/\/plausible\.io[;"]/g) ?? [];
     assert.equal(publicPolicies.length, count, `${name} public connect-src`);
   }
@@ -688,6 +702,40 @@ test("edge proxy configs isolate cookies, CSP, and CORS", () => {
   const middleware = read("packages/ui/middleware.ts");
   assert.match(middleware, /process\.env\.NODE_ENV\s*===\s*["']development["']/);
   assert.match(middleware, /unsafe-eval/);
+});
+
+test("edge proxies let the app CSP through on HTML and only pin static assets", () => {
+  const nginx = read("ENV/nginx/braavolabs.conf");
+  const caddy = read("ENV/nginx/Caddyfile");
+
+  // nginx: outside the static-asset locations no CSP is added or hidden, so the
+  // Next.js middleware policy (Sentry origin included) reaches the browser.
+  const staticBlocks = [...nginx.matchAll(/location \/_next\/static\/ \{([\s\S]*?)^\s{4}\}/gm)];
+  assert.equal(staticBlocks.length, 2);
+  let nginxRest = nginx;
+  for (const [block] of staticBlocks) nginxRest = nginxRest.replace(block, "");
+  assert.doesNotMatch(nginxRest, /Content-Security-Policy/, "nginx HTML responses must not add or hide a CSP");
+  for (const [index, [, body]] of staticBlocks.entries()) {
+    assert.match(body, /proxy_hide_header Content-Security-Policy;/, `static block ${index + 1} must drop the upstream CSP so the strict proxy policy is the only one`);
+    assert.match(body, /add_header Content-Security-Policy "[^"]+" always;/, `static block ${index + 1} keeps its strict CSP`);
+  }
+  // The first static block is the public www site: a child proxy_hide_header
+  // replaces the server-level set, so the cookie and CORS hides must repeat.
+  assert.match(staticBlocks[0][1], /proxy_hide_header Set-Cookie;/, "public static assets must not forward upstream cookies");
+  assert.match(staticBlocks[0][1], /proxy_hide_header Access-Control-Allow-Origin;/, "public static assets must not forward a CORS grant");
+
+  // Caddy: same shape, static handles carry the only proxy CSP.
+  const caddyStatic = [...caddy.matchAll(/handle @nextStatic \{[\s\S]*?\n    \}/g)];
+  assert.equal(caddyStatic.length, 2);
+  let caddyRest = caddy;
+  for (const [block] of caddyStatic) caddyRest = caddyRest.replace(block, "");
+  assert.doesNotMatch(caddyRest, /Content-Security-Policy/, "Caddy HTML responses must not set a CSP");
+  for (const [block] of caddyStatic) {
+    assert.match(block, /header Content-Security-Policy "[^"]+"/);
+    assert.match(block, /header_down -Content-Security-Policy/, "Caddy static handles must drop the upstream CSP");
+  }
+  assert.match(caddyStatic[0][0], /header_down -Set-Cookie/, "public static assets must not forward upstream cookies");
+  assert.match(caddyStatic[0][0], /header_down -Access-Control-Allow-Origin/, "public static assets must not forward a CORS grant");
 });
 
 test("production API receives the explicit APP CORS default and the tested policy", () => {
@@ -758,7 +806,7 @@ test("UI build keeps the Sentry upload token ephemeral", () => {
 
 test("deploy workflow delegates one fail-closed release invocation", () => {
   const workflow = read(".github/workflows/deploy.yml");
-  assert.match(workflow, /actions\/download-artifact@v4/);
+  assert.match(workflow, /actions\/download-artifact@(?:v8|[0-9a-f]{40} # v8\.0\.2)/);
   assert.match(workflow, /scripts\/deploy-platform\.sh/);
   // One release invocation; BRA-096 adds one read-only --resolve-previous call before it.
   assert.equal((workflow.match(/scripts\/deploy-platform\.sh(?! --resolve-previous)/g) ?? []).length, 1);

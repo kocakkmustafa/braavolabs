@@ -3,8 +3,10 @@
  *
  * These tests run ONLY when TEST_DATABASE_URL points at a THROWAWAY database
  * that already has every migration applied (`prisma migrate deploy`, NOT
- * `db push`: the RLS policies live in the migrations). Without the variable
- * each `*.db.test.ts` skips itself, so a laptop `pnpm test` needs no database.
+ * `db push`: the RLS policies live in the migrations). `pnpm test` does NOT run
+ * these files (its script excludes `*.db.test.ts`, so a laptop needs no database);
+ * `pnpm test:db` is required to run them. Without the variable a local `test:db`
+ * skips each file; under CI=true / REQUIRE_DB_TESTS=1 it FAILS instead (see below).
  *
  * HOW TO RUN LOCALLY (throwaway database only, never a real environment):
  *
@@ -36,6 +38,20 @@ export const hasRuntimeRoleDb = Boolean(TEST_DB_URL && TEST_RUNTIME_DB_URL);
 /** `describe` when a test database is configured, `describe.skip` otherwise. */
 export const hasTestDb = Boolean(TEST_DB_URL);
 
+/**
+ * YENI-4: in CI a missing test database (or Redis) must FAIL, never skip. vitest exits 0 when every DB suite skips, so a deleted env var
+ * would turn the whole real-Postgres group into a green no-op. `CI=true` is set by GitHub Actions; `REQUIRE_DB_TESTS=1` is the explicit
+ * switch of the DB gate steps. A laptop (neither set) keeps skipping. This module is imported by every `*.db.test.ts`, so the throw fails each
+ * of those files at collection time. `pnpm test` does NOT run the DB tests (its script excludes `*.db.test.ts`); `pnpm test:db` is required to run them.
+ */
+export const dbTestsRequired = process.env.CI === "true" || process.env.REQUIRE_DB_TESTS === "1";
+if (dbTestsRequired && !TEST_DB_URL) {
+  throw new Error("TEST_DATABASE_URL is unset while CI=true/REQUIRE_DB_TESTS=1: the real-Postgres tests must run in CI, not skip.");
+}
+if (dbTestsRequired && !process.env.TEST_REDIS_URL) {
+  throw new Error("TEST_REDIS_URL is unset while CI=true/REQUIRE_DB_TESTS=1: the Redis-backed DB tests must run in CI, not skip.");
+}
+
 /** Real routers/`env.ts` read DATABASE_URL at import; only point it at the test DB when one is configured. */
 export function bindEnvToTestDb(): void {
   if (!TEST_DB_URL) return;
@@ -51,6 +67,35 @@ export function makeClient(): PrismaClient {
   u.searchParams.set("connection_limit", "12");
   u.searchParams.set("pool_timeout", "20");
   return new PrismaClient({ datasources: { db: { url: u.toString() } } });
+}
+
+/**
+ * The real BullMQ queue name ("pipeline-runs") is fixed and every test file that starts a worker on it gets its own process
+ * (vitest runs files in parallel): two such files at once pick up EACH OTHER's jobs and both go red. A file that drives the
+ * real queue holds this Redis lock from its first hook to its last (waits for the other file to finish; the lock expires by
+ * itself if a process dies). Returns the release function. Other DB tests stay parallel.
+ */
+export async function acquireRealQueueLock(redisUrl: string, ttlMs = 120_000, waitMs = 240_000): Promise<() => Promise<void>> {
+  const { default: IORedis } = await import("ioredis");
+  const r = new IORedis(redisUrl, { maxRetriesPerRequest: 2 });
+  const key = "test:real-queue-lock";
+  const token = randomUUID();
+  const t0 = Date.now();
+  for (;;) {
+    if ((await r.set(key, token, "PX", ttlMs, "NX")) === "OK") break;
+    if (Date.now() - t0 > waitMs) {
+      r.disconnect();
+      throw new Error("timeout waiting for the real-queue test lock");
+    }
+    await new Promise((res) => setTimeout(res, 250));
+  }
+  return async () => {
+    try {
+      if ((await r.get(key)) === token) await r.del(key);
+    } finally {
+      r.disconnect();
+    }
+  };
 }
 
 /** Resolves once `n` callers have reached it (all callers then proceed together). */

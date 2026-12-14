@@ -3,6 +3,18 @@ import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 
 export const dashboardRouter = Router();
+
+/** BRA-121: list page size from the client, always in [1, 100] (default 50). A negative or fractional value never reaches `take`. */
+export function clampLimit(raw: unknown): number {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n === 0) return 50;
+  return Math.min(Math.max(n, 1), 100);
+}
+/** BRA-121: `skip` from the client, always a non-negative integer (fractions floor, negative / non-numeric become 0). */
+export function clampOffset(raw: unknown): number {
+  const n = Math.floor(Number(raw));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 dashboardRouter.use(authMiddleware);
 
 // GET /api/v1/dashboard/health — system health
@@ -10,21 +22,22 @@ dashboardRouter.get("/health", async (req, res, next) => {
   try {
     const tenantId = req.auth!.tenantId;
 
-    const [companyCount, activeRuns, pendingApprovals] = await Promise.all([
-      prisma.company.count({ where: { tenantId, status: "ACTIVE" } }),
-      prisma.run.count({
+    // BRA-121: one transaction (one BEGIN/set_config/COMMIT) instead of three.
+    const { companyCount, activeRuns, pendingApprovals } = await tenantTx(async (tx) => ({
+      companyCount: await tx.company.count({ where: { tenantId, status: "ACTIVE" } }),
+      activeRuns: await tx.run.count({
         where: {
           status: "RUNNING",
           pipeline: { company: { tenantId } },
         },
       }),
-      prisma.approval.count({
+      pendingApprovals: await tx.approval.count({
         where: {
           status: "PENDING",
           run: { pipeline: { company: { tenantId } } },
         },
       }),
-    ]);
+    }));
 
     res.json({
       status: "healthy",
@@ -44,28 +57,15 @@ dashboardRouter.get("/usage", async (req, res, next) => {
     const now = new Date();
     const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const [totalRuns, completedRuns, failedRuns] = await Promise.all([
-      prisma.run.count({
-        where: {
-          createdAt: { gte: periodStart },
-          pipeline: { company: { tenantId } },
-        },
-      }),
-      prisma.run.count({
-        where: {
-          status: "COMPLETED",
-          createdAt: { gte: periodStart },
-          pipeline: { company: { tenantId } },
-        },
-      }),
-      prisma.run.count({
-        where: {
-          status: "FAILED",
-          createdAt: { gte: periodStart },
-          pipeline: { company: { tenantId } },
-        },
-      }),
-    ]);
+    // BRA-121: one transaction instead of three.
+    const { totalRuns, completedRuns, failedRuns } = await tenantTx(async (tx) => {
+      const base = { createdAt: { gte: periodStart }, pipeline: { company: { tenantId } } };
+      return {
+        totalRuns: await tx.run.count({ where: base }),
+        completedRuns: await tx.run.count({ where: { ...base, status: "COMPLETED" } }),
+        failedRuns: await tx.run.count({ where: { ...base, status: "FAILED" } }),
+      };
+    });
 
     res.json({
       period: { start: periodStart.toISOString(), end: now.toISOString() },
@@ -81,23 +81,23 @@ dashboardRouter.get("/usage", async (req, res, next) => {
 dashboardRouter.get("/runs", async (req, res, next) => {
   try {
     const tenantId = req.auth!.tenantId;
-    const limit = Math.min(Number(req.query.limit) || 50, 100);
-    const offset = Number(req.query.offset) || 0;
+    const limit = clampLimit(req.query.limit);
+    const offset = clampOffset(req.query.offset);
 
-    const runs = await prisma.run.findMany({
-      where: { pipeline: { company: { tenantId } } },
-      include: {
-        pipeline: { include: { company: { select: { id: true, name: true } } } },
-        _count: { select: { steps: true } },
-      },
-      orderBy: { createdAt: "desc" },
-      take: limit,
-      skip: offset,
-    });
-
-    const total = await prisma.run.count({
-      where: { pipeline: { company: { tenantId } } },
-    });
+    // BRA-121: rows and total in one transaction (one BEGIN/COMMIT; READ COMMITTED, so the two statements are not one snapshot).
+    const { runs, total } = await tenantTx(async (tx) => ({
+      runs: await tx.run.findMany({
+        where: { pipeline: { company: { tenantId } } },
+        include: {
+          pipeline: { include: { company: { select: { id: true, name: true } } } },
+          _count: { select: { steps: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: limit,
+        skip: offset,
+      }),
+      total: await tx.run.count({ where: { pipeline: { company: { tenantId } } } }),
+    }));
 
     res.json({ runs, total, limit, offset });
   } catch (err) { next(err); }
@@ -137,22 +137,24 @@ export function buildActivityWhere(tenantId: string, includeReads: boolean) {
 dashboardRouter.get("/activity", async (req, res, next) => {
   try {
     const tenantId = req.auth!.tenantId;
-    const limit = Math.min(Number(req.query.limit) || 50, 100);
-    const offset = Number(req.query.offset) || 0;
+    const limit = clampLimit(req.query.limit);
+    const offset = clampOffset(req.query.offset);
     const includeReads = req.query.includeReads === "1" || req.query.includeReads === "true";
 
     const where = buildActivityWhere(tenantId, includeReads);
 
-    const logs = await prisma.activityLog.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      take: limit,
-      skip: offset,
-    });
-
     // Same filter as the rows: a total that counted the reads would make
     // pagination lie about how much there is left to page through.
-    const total = await prisma.activityLog.count({ where });
+    // BRA-121: rows and total share one transaction.
+    const { logs, total } = await tenantTx(async (tx) => ({
+      logs: await tx.activityLog.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        take: limit,
+        skip: offset,
+      }),
+      total: await tx.activityLog.count({ where }),
+    }));
 
     res.json({ logs, total, limit, offset });
   } catch (err) { next(err); }
@@ -162,7 +164,7 @@ dashboardRouter.get("/activity", async (req, res, next) => {
 dashboardRouter.get("/risk-events", async (req, res, next) => {
   try {
     const tenantId = req.auth!.tenantId;
-    const limit = Math.min(Number(req.query.limit) || 50, 100);
+    const limit = clampLimit(req.query.limit);
 
     const events = await prisma.activityLog.findMany({
       where: {
@@ -194,68 +196,63 @@ dashboardRouter.get("/agent-performance", async (req, res, next) => {
     const now = new Date();
     const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    // Get all agents belonging to this tenant
-    const agents = await prisma.agent.findMany({
-      where: { company: { tenantId } },
-      select: {
-        id: true,
-        name: true,
-        role: true,
-        companyId: true,
-        company: { select: { name: true } },
-      },
-    });
+    // BRA-121: the five reads share ONE transaction (one BEGIN/set_config/COMMIT instead of five).
+    const { agents, stepGroups, stepDurations, toolCallsByAgent, toolCallCountsByAgent } = await tenantTx(async (tx) => {
+      // Get all agents belonging to this tenant
+      const agents = await tx.agent.findMany({
+        where: { company: { tenantId } },
+        select: {
+          id: true,
+          name: true,
+          role: true,
+          companyId: true,
+          company: { select: { name: true } },
+        },
+      });
+      const agentIds = agents.map((a) => a.id);
 
-    const agentIds = agents.map((a) => a.id);
+      // Aggregate run steps by agent
+      const stepGroups = await tx.runStep.groupBy({
+        by: ["agentId", "status"],
+        where: { agentId: { in: agentIds }, createdAt: { gte: periodStart } },
+        _count: { id: true },
+        _sum: { costUsd: true },
+      });
 
-    // Aggregate run steps by agent
-    const stepGroups = await prisma.runStep.groupBy({
-      by: ["agentId", "status"],
-      where: {
-        agentId: { in: agentIds },
-        createdAt: { gte: periodStart },
-      },
-      _count: { id: true },
-      _sum: { costUsd: true },
-    });
-
-    // Average duration per agent
-    const stepDurations = await prisma.runStep.findMany({
-      where: {
-        agentId: { in: agentIds },
-        createdAt: { gte: periodStart },
-        startedAt: { not: null },
-        completedAt: { not: null },
-      },
-      select: {
-        agentId: true,
-        startedAt: true,
-        completedAt: true,
-        costUsd: true,
-      },
-    });
-
-    // Tool call distribution per agent
-    const toolCallsByAgent = await prisma.toolCall.groupBy({
-      by: ["toolName"],
-      where: {
-        runStep: {
+      // Average duration per agent
+      const stepDurations = await tx.runStep.findMany({
+        where: {
           agentId: { in: agentIds },
           createdAt: { gte: periodStart },
+          startedAt: { not: null },
+          completedAt: { not: null },
         },
-      },
-      _count: { id: true },
-    });
+        select: { agentId: true, startedAt: true, completedAt: true, costUsd: true },
+      });
 
-    // Tool calls count per agent
-    const toolCallCountsByAgent = await tenantTx((tx) => tx.$queryRaw<Array<{ agentId: string; count: bigint }>>`
-      SELECT rs."agentId", COUNT(tc.id) as count
-      FROM "ToolCall" tc
-      JOIN "RunStep" rs ON tc."runStepId" = rs.id
-      WHERE rs."agentId" = ANY(${agentIds})
-        AND rs."createdAt" >= ${periodStart}
-      GROUP BY rs."agentId"
-    `);
+      // Tool call distribution per agent
+      const toolCallsByAgent = await tx.toolCall.groupBy({
+        by: ["toolName"],
+        where: { runStep: { agentId: { in: agentIds }, createdAt: { gte: periodStart } } },
+        _count: { id: true },
+      });
+
+      // Tool calls count per agent
+      // Real table/column names (@@map/@map): tool_calls, run_steps, run_step_id, agent_id, created_at. Tenant-filtered through
+      // agents -> companies on top of the tenantTx RLS binding and the agent id list.
+      const toolCallCountsByAgent = await tx.$queryRaw<Array<{ agentId: string; count: bigint }>>`
+        SELECT rs.agent_id AS "agentId", COUNT(tc.id) AS count
+        FROM tool_calls tc
+        JOIN run_steps rs ON tc.run_step_id = rs.id
+        JOIN agents ag ON ag.id = rs.agent_id
+        JOIN companies co ON co.id = ag.company_id
+        WHERE co.tenant_id = ${tenantId}
+          AND rs.agent_id = ANY(${agentIds})
+          AND rs.created_at >= ${periodStart}
+        GROUP BY rs.agent_id
+      `;
+      return { agents, stepGroups, stepDurations, toolCallsByAgent, toolCallCountsByAgent };
+    });
 
     // Build per-agent stats map
     const statsMap: Record<string, {

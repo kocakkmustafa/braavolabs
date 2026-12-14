@@ -18,7 +18,7 @@ Status of this document (2026-12-01 revision of the 2026-11-14 original):
   measured or planned then and are marked as such.
 - **Local rehearsal done** (throw-away Postgres, section 9) and the script's
   migration classifier was run in isolation (section 5). Evidence files are in
-  `scratch/2026-11-14-qa-bra-02/` (not committed): `prova.sh`, `rehearse.sh`,
+  a local, uncommitted scratch folder (not committed): `prova.sh`, `rehearse.sh`,
   `seed.sql`, `down-*.sql`, `connector-loss.sql`, `classify.sh`.
 - **Staging rehearsal NOT done.** Steps are in section 10; the founder approves
   running them. Nothing here was run against production or real staging, and the
@@ -86,12 +86,13 @@ new code is *not* revoked for the old code (section 4, `connector_scope_audience
 | 64 | input | Missing/invalid input (e.g. previous commit not 40-hex) | Fix the variable/secret; rerun. No server change. |
 | 65 | host | Static check of the provided `known_hosts` file against `LIGHTSAIL_HOST_KEY_SHA256` failed (`validate_host_identity`, script 1000-1033: format, key type, fingerprint set). It does **not** detect a changed live host key | Stop. Do not bypass; fix the secrets after verifying the key out of band. |
 | 66 | remote | SSH/remote failure, local cleanup failure, a **changed live host key** (strict host key checking makes ssh return 255, reported as `remote preflight failed`), **or the remote compose-identity check failed** (e.g. after a manual rollback, section 3c). The `--resolve-previous` step also exits 66 on SSH preflight, a failed read of the server record, or an unreadable record (`previous-good read failed`, `invalid previous-good release`, `invalid previous-good previousRelease`; script 1144-1154) before anything else runs; so does the main local step (1119-1124) | Read the local log; for the remote cause read the journal and `docker inspect` labels. The remote 66 is silent and does **not** roll the app back. |
-| 67 | image | Image pull/identity verification failed, or this exact release is already recorded as `COMMIT_RELEASE success` | Check GHCR digest; use a new commit/tag for a re-release. A pre-#282 workflow re-run of an older release also ends here when the staged inputs hash differs from the existing release directory (script 858-859). |
+| 67 | image | Image pull/identity verification failed (this includes the pre-cutover pull of any missing stack image, e.g. a new side-service image: `prepull_missing_images`, BRA-178; nothing was migrated or cut over), or this exact release is already recorded as `COMMIT_RELEASE success` | Check GHCR digest; use a new commit/tag for a re-release. A pre-#282 workflow re-run of an older release also ends here when the staged inputs hash differs from the existing release directory (script 858-859). |
 | 68 | migration | Drift (including the four `--resolve-previous` messages: `server commit unknown`, `variable is not an ancestor of server release`, `server release is not an ancestor of candidate`, `server release has no v[0-9]* tag`; script 1160-1163), delta not additive / not reviewed, commit unavailable, **or** `prisma migrate deploy` failed | Section 6. |
 | 69 | cutover | `compose up` failed; app rolled back | Read journal; fix cause. |
 | 70 | health rolled back | Candidate unhealthy; app rolled back | Read candidate container logs; fix forward. |
 | 71 | rollback | Automatic rollback FAILED **or a pre-cutover safety check failed**: last-good record unreadable/invalid (`load_previous_good` needs `result: success`, 40-hex release, digest refs, images present locally), restore of the record failed, running digest not a valid digest ref (`load_previous_good` 739-754, restore 786-788, call sites 844-852, 875) | Page the founder; manual rollback (section 3b). Not always an outage: it can fire before anything was changed. |
 | 72 | journal | Journal/last-good write failed | **Before cutover** (state transitions up to `CUTOVER pending`) there is no rollback: the script just exits 72 and nothing was cut over. **After cutover** the failure goes through `fail_after_cutover` and the app is rolled back (72, or 71 if that fails). Check which state the journal stopped at. |
+| 73 | backup | The mandatory pre-migration `pg_dump` backup could not be taken or verified (BRA-123). The log has exactly one line `predeploy backup: failed reason=<dir\|disk\|dump\|timeout\|gzip\|size\|move\|digest>`. Fresh path only: the migration did not run, the live release is untouched, journal `MIGRATE_CANDIDATE rejected` with `migration: backup-failed`. The resume path never takes a backup and never ends in 73. | Fix the reason (e.g. free disk: at least 1 GiB and 3x the newest backup), then re-run the same job (same images) or push a new commit. Known limit: after 73, re-dispatching the **same commit with different image digests** ends in 67 until a person clears the stale state on the server. |
 | 75 | lock | Another deploy holds the lock | Wait; never delete the lock file by hand. |
 
 Log quirks: the *local* step prints `deploy-platform: <message>` for 64-68
@@ -125,8 +126,8 @@ because the old release directory already exists and its recorded inputs differ
    section 1 (record of the release before).
 2. `git revert` the offending merge on a branch, PR, CI green, normal merge.
 3. Push a **new** `v*` tag on the revert commit (never an existing one), or
-   dispatch Build & Deploy from `main` (`environment` = `production`, or
-   `staging`, but see section 10 preconditions). Both run `main`'s workflow and
+   dispatch Build & Deploy from `main` (production only; the `staging` choice
+   was removed by BRA-123, see section 8). Both run `main`'s workflow and
    the #282 resolver.
 4. Before tagging, confirm the resolver will accept the base (section 6): the
    server record's `release` must carry a `v[0-9]*` tag (so that tag must still
@@ -241,6 +242,11 @@ migrations and `migrate deploy` only moves forward. Additive changes are
 backward compatible for *reading*: the previous image does not read the new
 columns/tables, so rolling back the application leaves harmless extra schema.
 
+To go back to the state before a bad migration, restore the release's oldest
+pre-migration dump: `backup-restore.md` section 4, step 1 ("pre-migration dump").
+A later release's deploy can delete that dump, so if a bad migration is suspected,
+copy it out of the retention folder at once.
+
 Down SQL is for staging/local rehearsal, or a founder-approved planned
 production change with a fresh database backup. Dropping a column destroys data
 written since the migration (measured in section 9).
@@ -303,7 +309,7 @@ tree now holds 66 `migration.sql` files.
 The classifier (`migration_is_eligible`, then at ~478-545, now 612-700) was run in isolation, local
 only, with a harness that sources the script's functions without executing it
 and rebuilds the staged inputs exactly as `stage_release_inputs` does (no server,
-no deploy). Harness: `scratch/2026-11-14-qa-bra-02/classify.sh`.
+no deploy). Harness: `classify.sh` in the local, uncommitted rehearsal folder.
 
 | Case (previous -> candidate) | Delta | Result | Exit |
 |---|---|---|---|
@@ -417,16 +423,22 @@ hostnames, but see section 8.
 
 ## 8. Staging is not proven isolated (precondition for section 10)
 
-- `deploy.yml` only switches the GitHub *environment* (and so the secrets) for
-  `staging`; the script itself targets `/opt/braavolabs` and calls the host it
-  is given.
+> BRA-123: the `staging` choice no longer exists in `deploy.yml`; dispatch and tag
+> deploys always use the `production` environment. The notes below remain as the
+> reason, and as the precondition for any future separate staging host (which
+> needs its own workflow, credentials and probes).
+
+- Before BRA-123, `deploy.yml` only switched the GitHub *environment* (and so the
+  secrets) for `staging`; the script itself targets `/opt/braavolabs` and calls
+  the host it is given.
 - `verify_health` (script 271-301; URLs at 291-293) probes **production** URLs
   (`api/www/app.braavolabs.com`) regardless of the target. A staging run
-  therefore judges success or failure on production endpoints. Per
-  `docs/deployment-github-actions.md` (~21-23) the `staging` choice must not be
-  assumed isolated: prove separate environment credentials and host identity
-  before treating a run as non-production. If staging resolves to the production
-  host, a "staging" rehearsal is a production deploy and must not be run.
+  therefore would judge success or failure on production endpoints. The
+  `staging` choice was removed because it could not be assumed isolated; any
+  future staging host must first prove separate environment credentials and host
+  identity before a run is treated as non-production. If staging resolved to the
+  production host, a "staging" rehearsal would be a production deploy and must
+  not be run.
 - **A staging green (or red) is valid evidence only if a separate staging host
   with its own credentials is proven.** Even then, the three HTTPS probes
   (`api/www/app.braavolabs.com`) check production, not the staging host; only the
@@ -445,7 +457,7 @@ unix socket, port 55432, scratch dir only). Docker CLI present, not used.
 `psql -f migration.sql` in lexical order (same SQL `migrate deploy` runs, but
 without `_prisma_migrations` bookkeeping or the deploy script). Dataset: 20,000
 `runs`, 5,000 `approvals`, 50 `pipelines`, 1 tenant, 1 company. Evidence:
-`scratch/2026-11-14-qa-bra-02/{prova.sh,rehearse.sh,seed.sql,down-*.sql,connector-loss.sql}`
+`{prova.sh,rehearse.sh,seed.sql,down-*.sql,connector-loss.sql}`
 and the console output of those scripts (not committed).
 
 | Step | Result | Time |
@@ -485,7 +497,7 @@ which is itself a useful S-step: record it); operator has SSH and an admin token
 |---|---|---|---|---|
 | S0 | Baseline | `curl -fsS https://<staging-api>/health`; `ssh <staging> sudo cat /opt/braavolabs/releases/previous-good.json` | `status:ok`; record release R0 and its api/ui digests | [ ... ] |
 | S1 | Drift check | compare R0 with the repo variable; `git tag --points-at <R0>`; `git merge-base --is-ancestor <variable> <R0>` | variable equals R0 or is its ancestor; R0 carries a `v*` tag | [ ... ] |
-| S2 | Deploy candidate with the newest migration | Actions -> Build & Deploy -> `environment=staging` on the release commit | green; exit 0 (or 68 if the migration delta is not admitted, section 5: record it and stop). Valid as staging evidence only with a proven separate host; probes hit production (section 8) | [ ... ] total; migrate [ ... ]; health [ ... ] |
+| S2 | Deploy candidate with the newest migration | Build & Deploy on the release commit (the `environment=staging` input was removed by BRA-123; this step needs a separate staging workflow first, section 8) | green; exit 0 (or 68 if the migration delta is not admitted, section 5: record it and stop). Valid as staging evidence only with a proven separate host; probes hit production (section 8) | [ ... ] total; migrate [ ... ]; health [ ... ] |
 | S3 | Journal | `ssh <staging> sudo ls /opt/braavolabs/releases/<sha>/transitions/` | `CAPTURE_PREVIOUS`, `STAGE_RELEASE`, `MIGRATE_CANDIDATE`, `CUTOVER`, `VERIFY_TARGET`, `COMMIT_RELEASE` all complete | [ ... ] |
 | S4 | Verify new release | section 7 commands (staging hostnames) | `commit` == candidate; flags as intended | [ ... ] |
 | S5 | Application rollback, normal path | revert PR merged, then a **new** tag / dispatch from `main` (3a; never the old R0 tag) | the revert release runs; `commit` == the revert commit; the running images behave as R0; the log shows the resolver line if variable != server record; last-good record consistent | [ ... ] |

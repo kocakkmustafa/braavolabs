@@ -62,7 +62,14 @@ function sql(query, db = "aicos_prod") {
   assert.equal(r.status, 0, "psql failed: " + query.slice(0, 200) + " " + r.stderr);
   return r.stdout.trim();
 }
-const freePort = () => new Promise((res, rej) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); s.on("error", rej); });
+const tryPort = (want) => new Promise((res, rej) => { const s = createServer(); s.listen(want, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); s.on("error", rej); });
+// default: any free port. PROBE_PG_PORT_RANGE=3200-3299 keeps a local run inside a project's port range (first free port of the range).
+const freePort = async () => {
+  const m = /^(\d+)-(\d+)$/.exec(process.env.PROBE_PG_PORT_RANGE ?? "");
+  if (!m) return tryPort(0);
+  for (let p = Number(m[1]); p <= Number(m[2]); p++) { try { return await tryPort(p); } catch { /* taken: next */ } }
+  throw new Error("no free port in PROBE_PG_PORT_RANGE");
+};
 const q = (v) => `'${String(v).replaceAll("'", "''")}'`;
 // the five buckets the census prints instead of a number (0 is its own bucket)
 const mask = (n) => (n === 0 ? "0" : n < 5 ? "1-4" : n < 20 ? "5-19" : n < 100 ? "20-99" : "100+");
@@ -84,6 +91,12 @@ users.push({ created: monthStart(0) }, { created: new Date(monthStart(0).getTime
 const EMAIL_FIRST = ["bra-sec-readback-0000000001@example.invalid", "Bra-Sec@Example.INVALID", ...Array.from({ length: 6 }, (_, i) => `t${i}@example.invalid`), ...Array.from({ length: 1 }, (_, i) => `p${i}@yulalab.com`), "Boss@YulaLab.Com", ...Array.from({ length: 4 }, (_, i) => `r${i}@privaterelay.appleid.com`)];
 const EMAIL_TRAPS = (i) => [`a${i}@gmail.com`, `a${i}@yulalab.com.evil.test`, `a${i}@sub.yulalab.com`, `a${i}@example.invalid.test`, `a${i}@privaterelay.appleid.com.evil`, `nodomain${i}`, `a${i}@x@yulalab.com`, `yulalab.com${i}`, `a${i}@yulalab.co`][i % 9];
 users.forEach((u, i) => { u.id = `u${i}`; u.email = i < EMAIL_FIRST.length ? EMAIL_FIRST[i] : EMAIL_TRAPS(i); u.tenant = `t${(i % 12) + 1}`; });
+// BRA-285 audit group: the nine users with an internal (yulalab.com) or Apple-relay address move to their own tenants, each of which also holds a store record.
+// u9 "Boss@YulaLab.Com" and u15 "a15@x@yulalab.com" share t13: the ONLY tenant whose users are all yulalab.com (upper case and the last-@ rule both matter: 1, the lower edge).
+// Relay-only t14 (u10), t16 (u12); relay + yulalab.com t15 (u11, u8) and t17 (u13, u24): with t13 five tenants have only internal or relay users (5, the lower edge).
+// u33 (yulalab.com) stays in t10 with the external u21, and t2 / t5 / t9 keep their external users: four "mixed" tenants that a dropped NOT EXISTS would add.
+const AUDIT_USER_TENANT = { u9: "t13", u15: "t13", u10: "t14", u11: "t15", u8: "t15", u12: "t16", u13: "t17", u24: "t17" };
+users.forEach((u) => { if (AUDIT_USER_TENANT[u.id]) u.tenant = AUDIT_USER_TENANT[u.id]; });
 // activity: hours ago of rows in activity_log (actor) and of devices.last_seen_at; windows are 168 h and 720 h, every value is >= 1 h away
 const PATTERN = [{ act: [2, 500] }, { act: [167] }, { act: [169] }, { dev: 5 }, { dev: 696 }, { act: [744] }, { act: [744], dev: 960 }, {}];
 users.forEach((u, i) => Object.assign(u, PATTERN[i % PATTERN.length]));
@@ -94,7 +107,8 @@ const emailDomain = (e) => { const i = e.lastIndexOf("@"); return i < 0 ? "" : e
 const bucket = (d) => { for (let i = 0; i <= 11; i++) if (d >= monthStart(i)) return String(i); return "older"; };
 
 // ---- fixture: tenants, runs, subscriptions, connections ------------------------------------------------------------
-const TENANTS = Array.from({ length: 12 }, (_, i) => `t${i + 1}`);
+// t13..t17 hold the internal-domain / relay users of the BRA-285 audit group (each has a store record), t18..t21 hold a store record and NO user at all
+const TENANTS = Array.from({ length: 21 }, (_, i) => `t${i + 1}`);
 const COMPANIES = [...TENANTS.slice(0, 10).map((t) => [`c-${t}`, t])];
 const PIPELINES = [...TENANTS.slice(0, 10).map((t) => [`p-${t}`, `c-${t}`]), ["p-t4b", "c-t4"], ["p-orphan", "c-nowhere"]];
 const RUNS = [["r1", "p-t1"], ["r2", "p-t2"], ["r3", "p-t3"], ["r3b", "p-t3"], ["r3c", "p-t3"], ["r4", "p-t4"], ["r4b", "p-t4b"], ["r-orphan", "p-orphan"], ["r-ghost", "p-ghost"]];
@@ -102,11 +116,42 @@ const RUN_TENANTS = new Set(["t1", "t2", "t3", "t4"]); // t5..t10 have a company
 // store subscriptions: [id, tenant, status, plan tier, auto renew, hours since updated_at, hours since last_verified_at]; t5 has five records: 3 tenants but 7 records
 // Values sit at the lower edge of their bucket so a one-off mutation crosses it: auto renew true 5 (the inverse gives 2), updated < 720 h 4 (a 31 day window adds s5 -> 5),
 // verified < 720 h 4 (a 31 day window adds s7 -> 5), paid tier 4 (counting MANUAL_REVIEW as paid adds s7 -> 5), statuses 2 / 1 / 1 / 1 / 1 + one unknown text.
-const SUBS = [["s1", "t2", "active", "CREATOR", true, 10, 10], ["s2", "t5", "active", "PRO", true, 100, 5], ["s3", "t5", "in_grace_period", "PRO", true, 700, 800],
-  ["s4", "t9", "paused", "FREE", true, 2000, 100], ["s5", "t5", "expired", "FREE", false, 730, 1000], ["s6", "t5", "revoked", "BUSINESS", false, 3000, 300],
-  ["s7", "t5", "weird_status", "MANUAL_REVIEW", true, 40, 721]];
-// tenants.plan (default FREE): paid plans on t2, t5 (they have records) and on t1, t3, t4 (no records: the join to the records must matter)
-const TENANT_PLAN = { t1: "PRO", t2: "INDIVIDUAL", t3: "BUSINESS", t4: "CREATOR", t5: "PRO", t6: "MANUAL_REVIEW" };
+// The eighth value (BRA-285) is the hours from now until expires_at (negative = already past). The audit group reads it:
+//   active AND past expiry: s1, s2, s8, s9 = 4 (the lower edge: dropping the expiry test adds s10 -> 5; dropping the status test adds every other past record -> far more).
+//   s10 is active with a FUTURE expiry (+1 h), the other statuses are all past: each one is a trap for one dropped condition.
+// Rows s8..s17 are the BRA-285 additions: they are FREE tier, auto renew off, updated / verified long ago, so every earlier lower-edge value above stays as it was.
+const SUBS = [["s1", "t2", "active", "CREATOR", true, 10, 10, -100], ["s2", "t5", "active", "PRO", true, 100, 5, -1], ["s3", "t5", "in_grace_period", "PRO", true, 700, 800, -50],
+  ["s4", "t9", "paused", "FREE", true, 2000, 100, -3000], ["s5", "t5", "expired", "FREE", false, 730, 1000, -200], ["s6", "t5", "revoked", "BUSINESS", false, 3000, 300, -9000],
+  ["s7", "t5", "weird_status", "MANUAL_REVIEW", true, 40, 721, -10],
+  ["s8", "t10", "active", "FREE", false, 5000, 5000, -100], ["s9", "t18", "active", "FREE", false, 5000, 5000, -48], ["s10", "t19", "active", "FREE", false, 5000, 5000, 1],
+  ["s11", "t20", "expired", "FREE", false, 5000, 5000, -48], ["s12", "t21", "revoked", "FREE", false, 5000, 5000, -48],
+  ...["t13", "t14", "t15", "t16", "t17"].map((t, i) => [`s${13 + i}`, t, "expired", "FREE", false, 5000, 5000, -300]),
+  // 4 more ACTIVE records with a future expiry (so an inverted expiry test gives 5, not 1) and 8 more expired ones: 29 records in all, so that the earlier
+  // mutations keep their teeth with 12 subscribed tenants (count(s.tenant_id) = 29 vs 12 distinct tenants; "not auto_renew" = 24 vs 5)
+  ...Array.from({ length: 4 }, (_, i) => [`s${18 + i}`, "t13", "active", "FREE", false, 5000, 5000, 100 + i]),
+  ...Array.from({ length: 8 }, (_, i) => [`s${22 + i}`, "t13", "expired", "FREE", false, 5000, 5000, -300])];
+// BRA-314: the table has the provider (NOT NULL, as in the real migration) and store_environment (BRA-253) columns the re-verification buckets read. Every SUBS row is an Apple
+// row of no recorded environment (provider 'apple', store_environment NULL); an optional 9th / 10th value overrides them (the extra rows of the BRA-314 test below).
+const subRow = ([id, t, st, tier, auto, upH, verH, expH, provider = "apple", env = null]) => `(${q(id)}, ${q(t)}, ${q(st)}, ${q(tier)}, ${auto}, ${q(tsOf(agoH(upH)))}, ${q(tsOf(agoH(verH)))}, ${q(tsOf(agoH(-expH)))}, ${q(provider)}, ${env === null ? "NULL" : q(env)})`;
+// Independent oracle of the BRA-297a sweeper's candidate groups (reverify-sweeper.ts categoryWhere), over rows of the SUBS shape. Hours: expH = hours until expiry (negative = past), verH = hours since the last verification.
+const reverifyOracle = (rows) => {
+  const apple = rows.filter((s) => (s[8] ?? "apple") === "apple");
+  const open = apple.filter((s) => s[2] === "active" || s[2] === "in_grace_period");
+  return {
+    reverify_candidates_expiring_soon: open.filter((s) => s[7] >= 0 && s[7] <= 2).length,
+    reverify_candidates_lapsed_recent: open.filter((s) => s[7] < 0 && s[7] >= -24).length,
+    reverify_candidates_lapsed_old: open.filter((s) => s[7] < -24).length,
+    reverify_candidates_stale_unverified: apple.filter((s) => s[2] === "active" && s[7] > 2 && s[6] > 7 * 24).length,
+    reverify_candidates_in_grace: apple.filter((s) => s[2] === "in_grace_period").length,
+    reverify_candidates_closed_real_env_60d: apple.filter((s) => s[2] === "expired" && (s[9] ?? null) !== "sandbox" && s[7] <= 0 && s[7] >= -60 * 24).length,
+  };
+};
+// tenants.plan (default FREE): paid plans on t2, t5 (they have records) and on t1, t3, t4 (no records: the join to the records must matter); t7 is paid too (no record)
+const TENANT_PLAN = { t1: "PRO", t2: "INDIVIDUAL", t3: "BUSINESS", t4: "CREATOR", t5: "PRO", t6: "MANUAL_REVIEW", t7: "TEAM" };
+// entitlement_events (BRA-285 audit): a ledger row per tenant is all the audit asks for. Paid plan WITH events: t2, t5 (two rows: a join would double count). t9 is FREE with an event,
+// t6 (MANUAL_REVIEW) has none. Paid plan WITHOUT events: t1, t3, t4, t7 = 4 (the lower edge: dropping the ledger test gives 6, counting MANUAL_REVIEW as paid gives 5).
+const EVENTS = [["ev1", "t2"], ["ev2", "t5"], ["ev3", "t5"], ["ev4", "t9"]];
+const AUDIT_LABELS = ["mobile_subscriptions_active_past_expiry", "tenants_with_store_subscription_only_yulalab_users", "tenants_with_store_subscription_only_yulalab_or_relay_users", "tenants_paid_plan_without_entitlement_events"];
 // Stripe records on tenants (Orchestration 7a): customer id non-blank on t1..t3 (3), blank text on t5 ('') and t6 ('  ') (traps: counting them would give 5);
 // subscription id non-blank on t3, t7, t8 (3), blank text on t9 ('') and t10 ('  ') (traps: 5); either id: t1, t2, t3, t7, t8 = 5 (t3 has both, counts once).
 // The identifiers are placeholders: only the buckets are ever printed.
@@ -114,7 +159,7 @@ const STRIPE_CUS = { t1: "test-placeholder-c1", t2: "test-placeholder-c2", t3: "
 const STRIPE_SUB = { t3: "test-placeholder-s3", t7: "test-placeholder-s7", t8: "test-placeholder-s8", t9: "", t10: "  " };
 const STRIPE_LABELS = ["tenants_with_stripe_customer_id", "tenants_with_stripe_subscription_id", "tenants_with_stripe_record"];
 const nonBlank = (v) => v !== undefined && v.trim() !== "";
-const SUB_LABELS = ["mobile_subscriptions_total", "mobile_subscriptions_status_active", "mobile_subscriptions_status_in_grace_period", "mobile_subscriptions_status_expired", "mobile_subscriptions_status_revoked", "mobile_subscriptions_status_paused", "mobile_subscriptions_status_other", "mobile_subscriptions_auto_renew", "mobile_subscriptions_updated_30d", "mobile_subscriptions_verified_30d", "mobile_subscriptions_plan_tier_paid", "tenants_with_store_subscription_plan_paid"];
+const SUB_LABELS = ["mobile_subscriptions_total", "mobile_subscriptions_status_active", "mobile_subscriptions_status_in_grace_period", "mobile_subscriptions_status_expired", "mobile_subscriptions_status_revoked", "mobile_subscriptions_status_paused", "mobile_subscriptions_status_other", "mobile_subscriptions_auto_renew", "mobile_subscriptions_updated_30d", "mobile_subscriptions_verified_30d", "mobile_subscriptions_plan_tier_paid", "tenants_with_store_subscription_plan_paid", ...AUDIT_LABELS];
 const PAID = (p) => !["FREE", "MANUAL_REVIEW", ""].includes(String(p).trim().toUpperCase());
 const SUB_TENANTS = new Set(SUBS.map((s) => s[1]));
 const CONNS = [["e1", "t1", "http://a.example"], ["e2", "t1", "HTTP://B.example"], ["e3", "t2", "  http://c.example  "], ["e4", "t2", "http://d.example:8080/x"], ["e5", "t3", "http://localhost"], ["e6", "t3", "https://e.example"], ["e7", "t3", "ws://f.example"], ["e8", "t4", ""]];
@@ -204,7 +249,15 @@ function expected() {
   e.mobile_subscriptions_updated_30d = SUBS.filter((s) => s[5] < 720).length;
   e.mobile_subscriptions_verified_30d = SUBS.filter((s) => s[6] < 720).length;
   e.mobile_subscriptions_plan_tier_paid = SUBS.filter((s) => PAID(s[3])).length;
+  Object.assign(e, reverifyOracle(SUBS));
   e.tenants_with_store_subscription_plan_paid = [...SUB_TENANTS].filter((t) => PAID(TENANT_PLAN[t] ?? "FREE")).length;
+  // BRA-285 audit group (independent of the SQL: Date arithmetic and string rules over the same fixture)
+  e.mobile_subscriptions_active_past_expiry = SUBS.filter((s) => s[2] === "active" && s[7] < 0).length;
+  const usersOf = (t) => users.filter((u) => u.tenant === t);
+  const onlyDomains = (t, allowed) => usersOf(t).length > 0 && usersOf(t).every((u) => allowed.includes(emailDomain(u.email)));
+  e.tenants_with_store_subscription_only_yulalab_users = [...SUB_TENANTS].filter((t) => onlyDomains(t, ["yulalab.com"])).length;
+  e.tenants_with_store_subscription_only_yulalab_or_relay_users = [...SUB_TENANTS].filter((t) => onlyDomains(t, ["yulalab.com", "privaterelay.appleid.com"])).length;
+  e.tenants_paid_plan_without_entitlement_events = TENANTS.filter((t) => PAID(TENANT_PLAN[t] ?? "FREE") && !EVENTS.some((ev) => ev[1] === t)).length;
   e.tenants_with_stripe_customer_id = TENANTS.filter((t) => nonBlank(STRIPE_CUS[t])).length;
   e.tenants_with_stripe_subscription_id = TENANTS.filter((t) => nonBlank(STRIPE_SUB[t])).length;
   e.tenants_with_stripe_record = TENANTS.filter((t) => nonBlank(STRIPE_CUS[t]) || nonBlank(STRIPE_SUB[t])).length;
@@ -254,7 +307,8 @@ before(async () => {
     CREATE TABLE pipelines (id text PRIMARY KEY, company_id text NOT NULL);
     CREATE TYPE "RunStatus" AS ENUM ('PENDING', 'RUNNING', 'PAUSED', 'WAITING_APPROVAL', 'COMPLETED', 'FAILED', 'CANCELLED');
     CREATE TABLE runs (id text PRIMARY KEY, pipeline_id text NOT NULL, status "RunStatus" NOT NULL DEFAULT 'PENDING');
-    CREATE TABLE mobile_subscriptions (id text PRIMARY KEY, tenant_id text NOT NULL, status text NOT NULL, plan_tier text NOT NULL, auto_renew boolean NOT NULL DEFAULT true, updated_at timestamp(3) NOT NULL, last_verified_at timestamp(3) NOT NULL);
+    CREATE TABLE mobile_subscriptions (id text PRIMARY KEY, tenant_id text NOT NULL, status text NOT NULL, plan_tier text NOT NULL, auto_renew boolean NOT NULL DEFAULT true, updated_at timestamp(3) NOT NULL, last_verified_at timestamp(3) NOT NULL, expires_at timestamp(3) NOT NULL, provider text NOT NULL, store_environment text);
+    CREATE TABLE entitlement_events (id text PRIMARY KEY, tenant_id text NOT NULL);
     CREATE TABLE external_connections (id text PRIMARY KEY, tenant_id text NOT NULL, base_url text NOT NULL);
     CREATE TABLE company_templates (id text PRIMARY KEY, slug text, name text, visibility "TemplateVisibility" NOT NULL DEFAULT 'PRIVATE', is_approved boolean NOT NULL DEFAULT false, snapshot jsonb NOT NULL);
     CREATE TABLE agent_versions (id text PRIMARY KEY, agent_id text, version int, snapshot jsonb NOT NULL);
@@ -271,7 +325,8 @@ before(async () => {
   ins("companies", COMPANIES.map(([id, t]) => `(${q(id)}, ${q(t)})`));
   ins("pipelines", PIPELINES.map(([id, c]) => `(${q(id)}, ${q(c)})`));
   ins("runs", RUNS.map(([id, p]) => `(${q(id)}, ${q(p)}, ${q(RUN_STATUS[id])})`));
-  ins("mobile_subscriptions", SUBS.map(([id, t, st, tier, auto, upH, verH]) => `(${q(id)}, ${q(t)}, ${q(st)}, ${q(tier)}, ${auto}, ${q(tsOf(agoH(upH)))}, ${q(tsOf(agoH(verH)))})`));
+  ins("mobile_subscriptions", SUBS.map(subRow));
+  ins("entitlement_events", EVENTS.map(([id, t]) => `(${q(id)}, ${q(t)})`));
   ins("external_connections", CONNS.map(([id, t, u]) => `(${q(id)}, ${q(t)}, ${q(u)})`));
   ins("company_templates", ALL_TEMPLATES.map((t) => `(${q(t.id)}, ${q("slug-" + t.id)}, ${q("name-" + t.id)}, ${q(t.vis)}, ${t.ok}, ${q(JSON.stringify(t.snapshot))}::jsonb)`));
   ins("agent_versions", VERSIONS.map(([id, s], i) => `(${q(id)}, 'a${i}', ${i + 1}, ${q(JSON.stringify(s))}::jsonb)`));
@@ -302,7 +357,7 @@ function runCensus({ script = SCRIPT, containers } = {}) {
   assert.equal(f.status, 0, f.stderr);
   return { raw: r.stdout, out: f.stdout, kv: Object.fromEntries(f.stdout.split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)])) };
 }
-const tableDigest = () => sql(`SELECT md5(concat_ws('|', ${["approvals", "tenants", "users", "activity_log", "devices", "companies", "pipelines", "runs", "mobile_subscriptions", "external_connections", "company_templates", "agent_versions"].map((t) => `(SELECT count(*) || md5(string_agg(x::text, '|' ORDER BY x::text)) FROM ${t} x)`).join(", ")}))`);
+const tableDigest = () => sql(`SELECT md5(concat_ws('|', ${["approvals", "tenants", "users", "activity_log", "devices", "companies", "pipelines", "runs", "mobile_subscriptions", "entitlement_events", "external_connections", "company_templates", "agent_versions"].map((t) => `(SELECT count(*) || md5(string_agg(x::text, '|' ORDER BY x::text)) FROM ${t} x)`).join(", ")}))`);
 
 test("the fixture exercises every case: four of the five buckets, exactly 5, empty buckets, every e-mail class", T, () => {
   const e = expected();
@@ -382,7 +437,7 @@ test("no postgres container, or two of them, gives unavailable for every number 
 
 test("an empty database prints 0 everywhere (0 is its own bucket), and the template / version groups survive empty tables", T, () => {
   sql("CREATE DATABASE empty_census OWNER aicos TEMPLATE aicos_prod", "postgres"); // same schema
-  const tables = ["approvals", "tenants", "users", "activity_log", "devices", "companies", "pipelines", "runs", "mobile_subscriptions", "external_connections", "company_templates", "agent_versions"];
+  const tables = ["approvals", "tenants", "users", "activity_log", "devices", "companies", "pipelines", "runs", "mobile_subscriptions", "entitlement_events", "external_connections", "company_templates", "agent_versions"];
   sql(`TRUNCATE ${tables.join(", ")}`, "empty_census");
   const env = { ...process.env, PATH: `${shims}:${PGBIN}:${process.env.PATH}`, PGHOST: "127.0.0.1", PGPORT: String(port) };
   // the shim runs psql with the script's own -d aicos_prod: point that name at the empty copy through PGDATABASE-free rename
@@ -452,7 +507,7 @@ test("the store subscription groups failing (SQLC3, SQLC8) hide exactly their la
     const { kv } = runCensus();
     const exp = expectedMasked();
     // SQLC3 (store subscription tenants) and SQLC8 read mobile_subscriptions: exactly their labels go (SQLC9 reads tenants only)
-    const hidden = ["tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", ...SUB_LABELS];
+    const hidden = ["tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", ...SUB_LABELS, ...REVERIFY_LABELS]; // the BRA-314 groups (SQLC11, SQLC12) read mobile_subscriptions too
     for (const l of hidden) assert.equal(kv[l], "unavailable", l);
     for (const l of LABELS.filter((x) => !hidden.includes(x))) assert.equal(kv[l], exp[l], l);
     for (const l of STRIPE_LABELS) assert.equal(kv[l], exp[l], l);
@@ -460,14 +515,13 @@ test("the store subscription groups failing (SQLC3, SQLC8) hide exactly their la
     sql("ALTER TABLE mobile_subscriptions_gone RENAME TO mobile_subscriptions");
   }
 });
-test("the Stripe group (the LAST group, SQLC9) failing hides exactly its labels, the script still exits 0, and without the trailing `true` it would not", T, () => {
+test("the Stripe group (SQLC9, no longer the last) failing hides exactly its labels and the later audit group still prints", T, () => {
   sql("ALTER TABLE tenants RENAME COLUMN stripe_customer_id TO stripe_customer_id_gone");
   try {
     const { kv } = runCensus();
     const exp = expectedMasked();
     for (const l of STRIPE_LABELS) assert.equal(kv[l], "unavailable", l);
     for (const l of LABELS.filter((x) => !STRIPE_LABELS.includes(x))) assert.equal(kv[l], exp[l], l);
-    assert.throws(() => runCensus({ script: mutated("fi\ntrue\n", "fi\n") }), /remote script failed/);
   } finally {
     sql("ALTER TABLE tenants RENAME COLUMN stripe_customer_id_gone TO stripe_customer_id");
   }
@@ -537,14 +591,173 @@ test("mutation: the store subscription group - window, status, auto renew, paid 
   assert.ok(differs(mutated("where status = 'active'", "where true"), ["mobile_subscriptions_status_active"]).length > 0);
   assert.ok(differs(mutated(" and exists (select 1 from public.mobile_subscriptions s where s.tenant_id = t.id)", ""), ["tenants_with_store_subscription_plan_paid"]).length > 0);
 });
-test("the store subscription fixture sits at the lower edge of its buckets, and no environment label exists (the table has no such column)", T, () => {
+test("the store subscription fixture sits at the lower edge of its buckets, and only the BRA-314 closed bucket (SQLC12) reads the environment", T, () => {
   const e = expected();
-  assert.equal(e.mobile_subscriptions_total, 7);
+  assert.equal(e.mobile_subscriptions_total, 29);
   assert.equal(e.mobile_subscriptions_auto_renew, 5);
   assert.equal(e.mobile_subscriptions_updated_30d, 4);
   assert.equal(e.mobile_subscriptions_verified_30d, 4);
   assert.equal(e.mobile_subscriptions_plan_tier_paid, 4);
   assert.equal(e.tenants_with_store_subscription_plan_paid, 2);
   assert.ok(!LABELS.some((l) => /environment|sandbox|production|test_purchase/i.test(l)));
-  assert.ok(!/environment|sandbox/i.test(SCRIPT.replace(/#[^\n]*/g, "")), "no environment filter in the SQL");
+  // the environment is read by exactly one group: SQLC12 (closed_real_env_60d); every other group, SQLC11 included, runs on a table without store_environment
+  const code = SCRIPT.replace(/#[^\n]*/g, "");
+  const groupsWithEnv = [...code.matchAll(/pgq <<'(SQLC\d+)'\n([\s\S]*?)\n\1\n/g)].filter((m) => /environment|sandbox/i.test(m[2])).map((m) => m[1]);
+  assert.deepEqual(groupsWithEnv, ["SQLC12"], "environment filter only in SQLC12");
+});
+
+// ---- BRA-314: the re-verification candidate buckets (SQLC11 + SQLC12) -------------------------------------------------------------------
+// Extra rows (inserted, counted, deleted again inside the test) that put every sweeper condition on both sides: the provider trap (a Google row), the window ends, the status set
+// (OPEN = active + in_grace_period), the stale threshold (7 days), the environment of the closed bucket (sandbox out; none, production and 'other' in) and the 60 day end.
+// The census prints BUCKETS, so a single wrong row only shows when a count sits on a bucket edge. The fixture alone gives soon 1, recent 1, old 4, stale 4, grace 1, closed 15.
+// PHASE 1 brings the counts to the UPPER edge of their bucket (4, 4, 4, 4, 4 and 19), with every trap row present: one wrongly COUNTED row (Google, sandbox, wrong window, wrong status)
+// pushes a count over the edge. PHASE 2 adds exactly one more legitimate row each (5, 5, 5, 5, 5 and 20: the LOWER edge of the next bucket): one wrongly DROPPED row, or a window one
+// side too narrow, pulls a count back under it.
+const REVERIFY_PHASE1 = [
+  ["x1", "t13", "active", "FREE", false, 5000, 5000, 1], // expiring (1 h ahead)
+  ["x1b", "t13", "active", "FREE", false, 5000, 5000, 0.5], // expiring
+  ["x2", "t13", "in_grace_period", "FREE", false, 5000, 5000, 1.5], // expiring: OPEN includes grace; also in_grace
+  ["x3", "t13", "active", "FREE", false, 5000, 1, 3], // trap: 3 h ahead is outside the 2 h window, and verified recently, so not stale either
+  ["x4", "t13", "active", "FREE", false, 5000, 5000, 1, "google"], // trap: provider
+  ["x5", "t13", "active", "FREE", false, 5000, 5000, -23], // lapsed recent
+  ["x5b", "t13", "active", "FREE", false, 5000, 5000, -12], // lapsed recent
+  ["x6", "t13", "in_grace_period", "FREE", false, 5000, 5000, -23], // lapsed recent (grace); also in_grace
+  ["x9", "t13", "expired", "FREE", false, 5000, 5000, -25], // trap for the OPEN groups (not open); counts as closed (no environment recorded = real)
+  ["x10", "t13", "active", "FREE", false, 5000, 167, 100], // trap: verified 167 h ago is NOT stale
+  ["x12", "t13", "in_grace_period", "FREE", false, 5000, 5000, 100], // grace, ends far ahead: in no sweeper group, but in_grace counts it
+  ["x13", "t13", "expired", "FREE", false, 5000, 5000, -100, "apple", "sandbox"], // trap: sandbox is out of the closed bucket
+  ["x14", "t13", "expired", "FREE", false, 5000, 5000, -100, "apple", "production"], // closed
+  ["x15", "t13", "expired", "FREE", false, 5000, 5000, -100, "apple", "other"], // closed ('other' counts as real)
+  ["x16", "t13", "expired", "FREE", false, 5000, 5000, -1439, "apple", "production"], // closed 59.96 days ago
+  ["x17", "t13", "expired", "FREE", false, 5000, 5000, -1441, "apple", "production"], // trap: 60.04 days ago
+  ["x18", "t13", "expired", "FREE", false, 5000, 5000, -100, "google", "production"], // trap: provider
+  ["x19", "t13", "expired", "FREE", false, 5000, 5000, 5, "apple", "production"], // trap: expired with a FUTURE end
+  ["x21", "t13", "in_grace_period", "FREE", false, 5000, 5000, 100, "google"], // trap: provider (grace)
+];
+const REVERIFY_PHASE2 = [
+  ["x1c", "t13", "active", "FREE", false, 5000, 5000, 1.9], // expiring, close to the 2 h edge
+  ["x5c", "t13", "active", "FREE", false, 5000, 5000, -23.5], // lapsed recent, close to the 24 h edge
+  ["x8", "t13", "in_grace_period", "FREE", false, 5000, 5000, -25], // lapsed old (grace); also in_grace
+  ["x11", "t13", "active", "FREE", false, 5000, 169, 100], // verified 169 h ago: stale
+  ["x20", "t13", "expired", "FREE", false, 5000, 5000, -1430, "apple", ""], // closed, EMPTY environment counts as real
+];
+const REVERIFY_EXTRA = [...REVERIFY_PHASE1, ...REVERIFY_PHASE2];
+const REVERIFY_LABELS = Object.keys(reverifyOracle([]));
+test("BRA-314: the re-verification buckets count exactly the sweeper's candidate conditions (all four categories, the grace bound, the closed bucket) against a real schema", T, () => {
+  const before = runCensus().kv;
+  const exp0 = reverifyOracle(SUBS);
+  for (const l of REVERIFY_LABELS) assert.equal(before[l], mask(exp0[l]), `fixture only: ${l}`);
+  assert.deepEqual(REVERIFY_LABELS.map((l) => exp0[l]), [1, 1, 4, 4, 1, 15], "the fixture alone");
+  const insert = (rows) => sql(`INSERT INTO mobile_subscriptions VALUES ${rows.map(subRow).join(",\n")}`);
+  try {
+    // phase 1: every count on the UPPER edge of its bucket (a wrongly counted row crosses it)
+    insert(REVERIFY_PHASE1);
+    const exp1 = reverifyOracle([...SUBS, ...REVERIFY_PHASE1]);
+    assert.deepEqual(REVERIFY_LABELS.map((l) => exp1[l]), [4, 4, 4, 4, 4, 19], "phase 1 numbers");
+    const k1 = runCensus().kv;
+    assert.deepEqual(REVERIFY_LABELS.map((l) => k1[l]), ["1-4", "1-4", "1-4", "1-4", "1-4", "5-19"], "phase 1 buckets");
+    // phase 2: one more legitimate row each, every count on the LOWER edge of the next bucket (a wrongly dropped row, a window too narrow, pulls it back)
+    insert(REVERIFY_PHASE2);
+    const exp2 = reverifyOracle([...SUBS, ...REVERIFY_EXTRA]);
+    assert.deepEqual(REVERIFY_LABELS.map((l) => exp2[l]), [5, 5, 5, 5, 5, 20], "phase 2 numbers");
+    const k2 = runCensus().kv;
+    assert.deepEqual(REVERIFY_LABELS.map((l) => k2[l]), ["5-19", "5-19", "5-19", "5-19", "5-19", "20-99"], "phase 2 buckets");
+    for (const l of REVERIFY_LABELS) assert.equal(k2[l], mask(exp2[l]), l);
+  } finally {
+    sql(`DELETE FROM mobile_subscriptions WHERE id IN (${REVERIFY_EXTRA.map((r) => q(r[0])).join(", ")})`);
+  }
+});
+
+test("BRA-314 mutation: a wrongly counted row (phase 1 edges) or a window one side too narrow (phase 2 edges) changes the printed bucket of the mutated label", T, () => {
+  const L = (name) => `reverify_candidates_${name}`;
+  const mutRe = (re, to) => { assert.match(SCRIPT, re); return SCRIPT.replace(re, to); };
+  const flips = (script, label, bucket) => assert.notEqual(runCensus({ script }).kv[label], bucket, `${label} must leave bucket ${bucket}`);
+  const ids = REVERIFY_EXTRA.map((r) => q(r[0])).join(", ");
+  const insert = (rows) => sql(`INSERT INTO mobile_subscriptions VALUES ${rows.map(subRow).join(",\n")}`);
+  try {
+    insert(REVERIFY_PHASE1); // counts on the upper edge: 4, 4, 4, 4, 4, 19
+    flips(mutRe(/(reverify_candidates_expiring_soon'[^;]*?)provider = 'apple' and /, "$1"), L("expiring_soon"), "1-4"); // the Google row x4 would count
+    flips(mutRe(/(reverify_candidates_closed_real_env_60d'[^;]*?)coalesce\(store_environment, ''\) <> 'sandbox' and /, "$1"), L("closed_real_env_60d"), "5-19"); // the sandbox row x13
+    flips(mutRe(/expires_at <= \(now\(\) at time zone 'utc'\) and expires_at >= \(now\(\) at time zone 'utc'\) - interval '60 days'/, "expires_at >= (now() at time zone 'utc') - interval '60 days'"), L("closed_real_env_60d"), "5-19"); // x19, a future end
+    flips(mutated("interval '7 days'", "interval '6 days'"), L("stale_unverified"), "1-4"); // x10, verified 167 h ago
+    insert(REVERIFY_PHASE2); // counts on the lower edge: 5, 5, 5, 5, 5, 20
+    flips(mutRe(/expires_at >= \(now\(\) at time zone 'utc'\) - interval '24 hours'/, "expires_at >= (now() at time zone 'utc') - interval '23 hours'"), L("lapsed_recent"), "5-19"); // x5c, 23.5 h
+    flips(mutRe(/expires_at <= \(now\(\) at time zone 'utc'\) \+ interval '2 hours'/, "expires_at <= (now() at time zone 'utc') + interval '1 hour'"), L("expiring_soon"), "5-19"); // x1c, 1.9 h
+    flips(mutated("interval '7 days'", "interval '8 days'"), L("stale_unverified"), "5-19"); // x11, 169 h
+    flips(mutated("interval '60 days'", "interval '59 days'"), L("closed_real_env_60d"), "20-99"); // x16 and x20
+    assert.equal(runCensus().kv[L("expiring_soon")], "5-19", "the unmutated script still prints the edge bucket");
+  } finally {
+    sql(`DELETE FROM mobile_subscriptions WHERE id IN (${ids})`);
+  }
+});
+
+test("BRA-314: without the store_environment column only closed_real_env_60d is unavailable; the five other re-verification buckets are still printed (real schema)", T, () => {
+  sql("ALTER TABLE mobile_subscriptions RENAME COLUMN store_environment TO store_environment_gone");
+  try {
+    const { kv } = runCensus();
+    const exp = reverifyOracle(SUBS);
+    for (const l of REVERIFY_LABELS) assert.equal(kv[l], l === "reverify_candidates_closed_real_env_60d" ? "unavailable" : mask(exp[l]), l);
+    for (const l of LABELS.filter((x) => !REVERIFY_LABELS.includes(x))) assert.equal(kv[l], expectedMasked()[l], l); // nothing else is touched
+    // the answer to "which labels are unavailable on a schema without store_environment (live today, until the v0.2.10 migration)": exactly one
+    assert.deepEqual(Object.entries(kv).filter(([, v]) => v === "unavailable").map(([k]) => k), ["reverify_candidates_closed_real_env_60d"]);
+    // SQLC12 is now the LAST group: its failing is why the trailing `true` is needed; without it the script would not exit 0
+    assert.throws(() => runCensus({ script: mutated("fi\ntrue\n", "fi\n") }), /remote script failed/);
+  } finally {
+    sql("ALTER TABLE mobile_subscriptions RENAME COLUMN store_environment_gone TO store_environment");
+  }
+});
+
+// ---- BRA-285: the store subscription AUDIT group (SQLC10, the LAST group) ---------------------------------------------------------------
+test("the audit group (SQLC10, no longer the last: the BRA-314 groups follow) failing hides exactly its four labels and the groups after it still print", T, () => {
+  sql("ALTER TABLE entitlement_events RENAME TO entitlement_events_gone");
+  try {
+    const { kv } = runCensus();
+    const exp = expectedMasked();
+    for (const l of AUDIT_LABELS) assert.equal(kv[l], "unavailable", l);
+    for (const l of LABELS.filter((x) => !AUDIT_LABELS.includes(x))) assert.equal(kv[l], exp[l], l);
+  } finally {
+    sql("ALTER TABLE entitlement_events_gone RENAME TO entitlement_events");
+  }
+});
+test("the audit group prints the oracle's buckets, and the fixture sits at the lower edge of its buckets (a one-off change crosses it)", T, () => {
+  const e = expected();
+  const { kv } = runCensus();
+  for (const l of AUDIT_LABELS) assert.equal(kv[l], mask(e[l]), l);
+  assert.equal(e.mobile_subscriptions_active_past_expiry, 4);
+  assert.equal(e.tenants_with_store_subscription_only_yulalab_users, 1);
+  assert.equal(e.tenants_with_store_subscription_only_yulalab_or_relay_users, 5);
+  assert.equal(e.tenants_paid_plan_without_entitlement_events, 4);
+  // the traps exist: an active record that has not expired, subscribed tenants with no user at all, an event-less MANUAL_REVIEW tenant
+  assert.ok(SUBS.some((s) => s[2] === "active" && s[7] > 0));
+  assert.equal(SUB_TENANTS.size - [...SUB_TENANTS].filter((t) => users.some((u) => u.tenant === t)).length, 4);
+  assert.equal(TENANT_PLAN.t6, "MANUAL_REVIEW");
+  assert.ok(!EVENTS.some((ev) => ev[1] === "t6"));
+});
+test("mutation: active past expiry - no expiry test, no status test or an inverted expiry each give different numbers", T, () => {
+  const L = ["mobile_subscriptions_active_past_expiry"];
+  const base = "where status = 'active' and expires_at < (now() at time zone 'utc')";
+  assert.ok(differs(mutated(base, "where status = 'active'"), L).length > 0);
+  assert.ok(differs(mutated(base, "where expires_at < (now() at time zone 'utc')"), L).length > 0);
+  assert.ok(differs(mutated(base, "where status = 'active' and expires_at > (now() at time zone 'utc')"), L).length > 0);
+});
+test("mutation: only internal / relay users - case, last-@ rule, the user-exists test, the NOT EXISTS and the relay list each have teeth", T, () => {
+  const L = ["tenants_with_store_subscription_only_yulalab_users", "tenants_with_store_subscription_only_yulalab_or_relay_users"];
+  assert.ok(differs(mutated("lower(coalesce(substring(u.email from '@([^@]*)$'), ''))", "coalesce(substring(u.email from '@([^@]*)$'), '')"), L).length > 0, "case");
+  assert.ok(differs(mutated("substring(u.email from '@([^@]*)$')", "substring(u.email from '@(.*)$')"), L).length > 0, "first @");
+  assert.ok(differs(mutated("      and exists (select 1 from public.users u where u.tenant_id = t.id)\n", ""), L).length > 0, "users exist");
+  assert.ok(differs(mutated("      and not exists (select 1 from public.users u where u.tenant_id = t.id and", "      and exists (select 1 from public.users u where u.tenant_id = t.id and"), L).length > 0, "not exists");
+  assert.ok(differs(mutated("not in ('yulalab.com', 'privaterelay.appleid.com')", "<> 'yulalab.com'"), L).length > 0, "relay list dropped");
+  assert.ok(differs(mutated("<> 'yulalab.com'", "not in ('yulalab.com', 'privaterelay.appleid.com')"), L).length > 0, "relay list added to the first label");
+});
+test("mutation: paid plan without ledger rows - no ledger test, a ledger test on the wrong key, MANUAL_REVIEW counted as paid, or FREE counted as paid", T, () => {
+  const L = ["tenants_paid_plan_without_entitlement_events"];
+  assert.ok(differs(mutated("      and not exists (select 1 from public.entitlement_events e where e.tenant_id = t.id)", ""), L).length > 0, "no ledger test");
+  assert.ok(differs(mutated("e.tenant_id = t.id)\n) as r;", "true)\n) as r;"), L).length > 0, "wrong key");
+  assert.ok(differs(mutated("t.plan::text not in ('FREE', 'MANUAL_REVIEW')", "t.plan::text not in ('FREE')"), L).length > 0, "MANUAL_REVIEW paid");
+  assert.ok(differs(mutated("t.plan::text not in ('FREE', 'MANUAL_REVIEW')", "t.plan::text not in ('MANUAL_REVIEW')"), L).length > 0, "FREE paid");
+});
+test("the audit SQL reads no address, domain, id or text: only counts of rows and of tenants", T, () => {
+  const sqlc10 = SCRIPT.match(/<<'SQLC10'\n([\s\S]*?)\nSQLC10\n/)[1];
+  assert.doesNotMatch(sqlc10, /\bselect\s+(u|t|e|s)\.(email|id|plan|tenant_id)\b/i);
+  assert.doesNotMatch(sqlc10, /\bgroup by\b|string_agg|array_agg/i);
 });

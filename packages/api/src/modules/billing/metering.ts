@@ -10,6 +10,7 @@ import { logger } from "../../lib/logger";
 import { PLAN_LIMITS } from "@ai-company-os/core";
 import { env } from "../../config/env";
 import { getEffectivePlan } from "./entitlement-ledger.service";
+import { idDigest } from "./log-digest";
 
 /**
  * Increment a usage meter for the current billing period.
@@ -59,7 +60,7 @@ export async function incrementMeter(
 
   if (exceeded) {
     logger.warn(
-      { tenantId, metric, value: meter.value, limit },
+      { tenantDigest: idDigest(tenantId), metric, value: meter.value, limit },
       "Usage limit exceeded",
     );
   }
@@ -104,7 +105,7 @@ export async function claimQuota(
   }
 
   if (limit === 0) {
-    logger.warn({ tenantId, metric, value: 0, limit }, "Quota claim refused — manual review required");
+    logger.warn({ tenantDigest: idDigest(tenantId), metric, value: 0, limit }, "Quota claim refused — manual review required");
     return { claimed: false, value: 0, limit };
   }
 
@@ -141,7 +142,7 @@ export async function claimQuota(
       select: { value: true },
     });
     const value = current?.value ?? limit;
-    logger.warn({ tenantId, metric, value, limit }, "Quota claim refused — over limit");
+    logger.warn({ tenantDigest: idDigest(tenantId), metric, value, limit }, "Quota claim refused — over limit");
     return { claimed: false, value, limit };
   }
 
@@ -169,7 +170,7 @@ export async function releaseQuota(tenantId: string, metric: string, amount = 1)
     `);
   } catch (err) {
     // Non-fatal — the meter will self-correct at the next period rollover.
-    logger.warn({ err, tenantId, metric }, "releaseQuota failed");
+    logger.warn({ err, tenantDigest: idDigest(tenantId), metric }, "releaseQuota failed");
   }
 }
 

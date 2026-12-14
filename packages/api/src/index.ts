@@ -1,18 +1,19 @@
 // Sentry + OpenTelemetry must be initialized before other imports — both
 // patch the http/express modules at load time. Sentry first so unhandled
 // errors during telemetry init are captured too.
+import { createHttpCloser } from "./lib/graceful-shutdown.js";
 import { initSentry, sentryRequestHandler, sentryErrorHandler, captureException } from "./lib/sentry";
 initSentry();
 
 import { initTelemetry, shutdownTelemetry } from "./lib/telemetry";
 initTelemetry();
 
-import crypto from "node:crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import pinoHttp from "pino-http";
+import { httpLogRedact } from "./lib/http-log-redact";
 import { env } from "./config/env";
 import { createCorsOptions } from "./lib/cors";
 import { logger } from "./lib/logger";
@@ -31,12 +32,14 @@ import { approvalRouter } from "./modules/approval/router";
 import { memoryRouter } from "./modules/memory/router";
 import { draftRouter } from "./modules/draft/router";
 import { dashboardRouter } from "./modules/dashboard/router";
+import { inboxRouter } from "./modules/inbox/router";
 import { crmRouter } from "./modules/crm/router";
 import { outreachRouter } from "./modules/outreach/router";
 import { unsubscribeRouter } from "./modules/outreach/unsubscribe.router";
 import { webhookRouter, webhookTemplateRouter } from "./modules/webhook/router";
 import { billingRouter, stripeWebhookRouter } from "./modules/billing/router";
 import { iapRouter } from "./modules/billing/iap/router";
+import { appleNotifyBodyParser } from "./modules/billing/iap/limits";
 import { automationImporterRouter } from "./modules/automation-importer/router";
 import { externalRouter } from "./modules/external/router";
 import { relayRouter } from "./modules/relay/router";
@@ -54,7 +57,8 @@ import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
-import { opsRouter } from "./modules/ops/router";
+import { opsRouter, serverFlagState } from "./modules/ops/router";
+import { createHealthHandlers, markShuttingDown, isShuttingDown, readyDrainDelayMs } from "./lib/health";
 import { seedBenchSuites } from "./modules/bench/bench.service";
 import { userRouter } from "./modules/user/user.router";
 import { deviceRouter } from "./modules/device/router";
@@ -74,6 +78,7 @@ import { initOutreachWorker } from "./modules/outreach/sequence-runner";
 import { initConsolidationCron, stopConsolidationCron } from "./modules/memory/consolidation-cron";
 import { initApprovalExpiryCron, stopApprovalExpiryCron } from "./modules/approval/expiry-cron";
 import { initPendingSweeper, stopPendingSweeper } from "./modules/run/pending-sweeper";
+import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
 
 // Import tool registry to trigger tool registration on startup
 import "./modules/agent/registry";
@@ -130,71 +135,11 @@ app.use(compression());
 app.use(pinoHttp({
   logger,
   // Redact sensitive fields from request/response logs (defense-in-depth).
-  // Covers credentials (auth headers, passwords, API keys, tokens) AND
-  // PII (email, name, phone) — pino-http logs full request bodies on
-  // errors and 4xx responses, so an unsanitized log stream would leak
-  // both auth material and personal data into Loki/Cloudwatch (a GDPR/
-  // KVKK problem on its own, even before the auth-leak risk).
-  redact: {
-    paths: [
-      // Headers — both names + array-indexed access for the proxy paths
-      // pino-http sometimes uses.
-      "req.headers.authorization",
-      "req.headers.cookie",
-      "req.headers['x-api-key']",
-      "req.headers['x-health-probe-key']",
-      "req.headers['stripe-signature']",
-      "req.headers['x-webhook-signature']",
-      "res.headers['set-cookie']",
-      // Direct secret-carrying body fields.
-      "req.body.password",
-      "req.body.passwordHash",
-      "req.body.token",
-      "req.body.refreshToken",
-      "req.body.accessToken",
-      "req.body.apiKey",
-      "req.body.encryptedApiKey",
-      "req.body.receipt",
-      // Wildcard-style globs catch *any* nested field whose key encodes
-      // a secret — pino's redact accepts the `*` glob inside paths. The
-      // earlier hand-rolled allowlist (req.body.user.email, contact.email
-      // …) drifted out of sync every time a new endpoint added a sub-
-      // object; the wildcards stay correct as the surface grows.
-      "req.body.*.password",
-      "req.body.*.passwordHash",
-      "req.body.*.token",
-      "req.body.*.refreshToken",
-      "req.body.*.apiKey",
-      "req.body.*.encryptedApiKey",
-      "req.body.*.receipt",
-      "req.body.*.email",
-      "req.body.*.name",
-      "req.body.*.phone",
-      // BRA-P2-02e: worktree plan requests carry patch CONTENT and a work dir path (ADR-0008 "gozetim yok").
-      "req.body.patches",
-      "req.body.root",
-      "req.body.subPath",
-      // Credentials JSON blobs from integration save / settings save.
-      "req.body.credentials",
-      "req.body.credentials.*",
-      "req.body.config",
-      "req.body.config.*",
-      // PII at the top level.
-      "req.body.email",
-      "req.body.name",
-      "req.body.phone",
-      // Query strings can carry secrets (one-time tokens, OAuth state /
-      // exchange codes, reset tokens). Redact wholesale rather than
-      // allowlist — easier to keep tight as routes grow.
-      "req.query.token",
-      "req.query.code",
-      "req.query.state",
-      "req.query.refreshToken",
-      "req.query.accessToken",
-      "req.query.apiKey",
-    ],
-    censor: "[REDACTED]",
-  },
+  // The standard pino-http req serializer does not write the request body, so
+  // the `req.body.*` paths are protective only: they matter if a custom
+  // serializer or customProps ever adds the body. Headers (authorization,
+  // cookies, signatures) are the live risk. See lib/http-log-redact.ts.
+  redact: httpLogRedact,
 }));
 
 // Webhook routers MUST be mounted BEFORE the global JSON parser. They sign
@@ -218,6 +163,12 @@ app.use("/hooks", stripeWebhookRouter);
 // otherwise allow an attacker to mutate a captured signed payload).
 app.use("/hooks", webhookRouter);
 
+// BRA-301: the Apple notification endpoint is public; its real body is about 19 KB. Its own parser (128 kb) comes
+// BEFORE the global one (which skips a body that is already parsed), so a request cannot make us read 1 MB. It is
+// mounted without a path on purpose: it matches every spelling Express would still route to the handler (doubled
+// slash, trailing slash, letter case), not only the canonical one.
+app.use(appleNotifyBodyParser());
+
 // JSON body limit tightened to 1mb — typical API payloads are <100KB.
 // Larger-than-necessary limit is a DoS vector (memory exhaustion via oversized POSTs).
 app.use(express.json({ limit: "1mb" }));
@@ -227,55 +178,25 @@ app.use(express.json({ limit: "1mb" }));
 // canonical API path). Same handler, two routes — cheap to ship, expensive
 // to forget when an external monitor expects /api/v1/health and silently
 // false-pages.
-async function healthHandler(req: express.Request, res: express.Response) {
-  const checks: Record<string, string> = {};
-
-  // Check database
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    checks.database = "ok";
-  } catch {
-    checks.database = "error";
-  }
-
-  // Check Redis
-  try {
-    await redis.ping();
-    checks.redis = "ok";
-  } catch {
-    checks.redis = "error";
-  }
-
-  const healthy = Object.values(checks).every((v) => v === "ok");
-
-  // Don't leak per-dependency state to unauthenticated callers. The
-  // monitoring system (UptimeRobot, BetterStack, k8s liveness) only
-  // needs the rollup; an attacker probing /health to figure out which
-  // backing service is broken should see the same thing as the
-  // monitoring system does. An operator with a probe header drilled in
-  // via env (HEALTH_PROBE_KEY) sees the full breakdown.
-  const probeKey = process.env.HEALTH_PROBE_KEY;
-  const presentedKey = req.headers["x-health-probe-key"];
-  const trusted =
-    !!probeKey &&
-    typeof presentedKey === "string" &&
-    presentedKey.length === probeKey.length &&
-    crypto.timingSafeEqual(Buffer.from(presentedKey), Buffer.from(probeKey));
-
-  res.status(healthy ? 200 : 503).json({
-    status: healthy ? "ok" : "degraded",
-    ...(trusted ? { checks } : {}),
-    timestamp: new Date().toISOString(),
-    ...getReleaseInfo(),
-  });
-}
+//
+// /ready (and /api/v1/ready) is the readiness probe: 503 when db/redis is
+// down or the process is shutting down. Docker's healthcheck stays on /health.
+// Per-dependency detail and on/off flag state require x-health-probe-key.
+const { healthHandler, readyHandler } = createHealthHandlers({
+  checkDatabase: () => prisma.$queryRaw`SELECT 1`,
+  checkRedis: () => redis.ping(),
+  flagState: () => serverFlagState(),
+  release: () => getReleaseInfo(),
+});
 
 app.get("/health", healthHandler);
+app.get("/ready", readyHandler);
 
 // API routes
 const api = express.Router();
 // /api/v1/health alias (same handler as /health) for external probes.
 api.get("/health", healthHandler);
+api.get("/ready", readyHandler);
 // Public one-click unsubscribe (signed token, no auth). Own prefix, mounted
 // before any general router.
 api.use("/public/unsubscribe", unsubscribeRouter);
@@ -321,6 +242,8 @@ api.use("/approvals", approvalRouter);
 api.use("/memory", memoryRouter);
 api.use("/drafts", draftRouter);
 api.use("/dashboard", dashboardRouter);
+// BRA-240 PR-B: tenant-wide "waiting on you" counts (bell, sidebar badge, inbox strip).
+api.use("/inbox", inboxRouter);
 api.use("/crm", crmRouter);
 api.use("/outreach", outreachRouter);
 // Mobile IAP entitlement bridge — mounted under /billing/iap so the path
@@ -370,14 +293,18 @@ app.use("/api/v1", api);
 app.use(sentryErrorHandler);
 app.use(errorHandler);
 
-app.listen(env.API_PORT, env.API_HOST, () => {
+const server = app.listen(env.API_PORT, env.API_HOST, () => {
   logger.info(`Braavolabs API running on ${env.API_HOST}:${env.API_PORT}`);
 
   // Initialize pipeline runner (BullMQ worker)
   initPipelineRunner();
 
   // Initialize the scheduled-tick worker — consumes JobScheduler-produced
-  // scheduled-run jobs. Coupled to this process alongside initPipelineRunner.
+  // scheduled-run jobs. Deliberately NOT switched off by RUN_WORKER_ENABLED=false: a tick only
+  // creates a Run and enqueues an execute-run job (the pipeline-runs consumer, i.e. the dedicated
+  // worker when there is one, executes it). The dedicated worker also starts this consumer, so the
+  // pipeline-schedules queue then has two; BullMQ hands each job to one of them and claimTickSlot
+  // de-duplicates the tick slot. Coupled to this process alongside initPipelineRunner.
   initScheduledTickWorker();
 
   // Reconcile scheduled pipelines against Redis (register desired, drop
@@ -405,6 +332,7 @@ app.listen(env.API_PORT, env.API_HOST, () => {
   // BRA-P0-03e: PENDING koşu süpürücüsü (5 dk) — enqueue öncesi süreç ölümünde kuyruksuz kalan
   // PENDING koşuyu yeniden kuyruğa alır (≤24 sa) ya da FAILED yapar (>24 sa).
   initPendingSweeper();
+  initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
 
   // Initialize the external-automation poller (30s tick) — mirrors connected
   // n8n/Make/Zapier executions into ExternalRun for the unified dashboard.
@@ -436,7 +364,18 @@ process.on("uncaughtException", (err: Error) => {
 });
 
 // Graceful shutdown
+const closeHttpServer = createHttpCloser(server, {
+  timeoutMs: 8_000,
+  onTimeout: () => logger.warn("HTTP drain timed out — dropping remaining connections"),
+});
+let shuttingDown = false;
 process.on("SIGTERM", async () => {
+  if (shuttingDown || isShuttingDown()) {
+    logger.info("SIGTERM received again — shutdown already in progress");
+    return;
+  }
+  shuttingDown = true;
+  markShuttingDown(); // /ready now returns 503 so the proxy stops routing here
   logger.info("SIGTERM received — shutting down gracefully");
 
   // Force exit after 30s if graceful shutdown hangs
@@ -446,10 +385,18 @@ process.on("SIGTERM", async () => {
   }, 30_000);
   forceTimeout.unref();
 
+  // Give the proxy a moment to observe /ready = 503 and stop routing here.
+  const drainDelay = readyDrainDelayMs();
+  if (drainDelay > 0) await new Promise((r) => setTimeout(r, drainDelay));
+
+  // Stop accepting new connections and let in-flight requests finish (bounded).
+  await closeHttpServer();
+
   stopScheduledPipelines();
   stopConsolidationCron();
   stopApprovalExpiryCron();
   stopPendingSweeper();
+  stopIapReverifySweeper();
   stopExternalPoller();
 
   // Drain BullMQ workers first: stop taking jobs and let in-flight runs finish

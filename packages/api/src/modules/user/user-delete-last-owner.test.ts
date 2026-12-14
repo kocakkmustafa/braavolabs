@@ -23,6 +23,8 @@ vi.mock("../../lib/db", () => {
   const tx = {
     $queryRaw: vi.fn(async (strings: TemplateStringsArray, ...vals: any[]) => {
       const q = strings.join("?");
+      if (/FROM tenants[\s\S]*FOR UPDATE/.test(q)) return [{ id: vals[0] }];
+      if (/FROM users WHERE id = \?\s+AND tenant_id = \?\s*$/.test(q)) return [{ id: vals[0] }];
       if (/FROM users[\s\S]*FOR UPDATE/.test(q)) { st.order.push(`lock-user:${vals[0]}`); return [{ id: vals[0] }]; }
       if (/FROM companies[\s\S]*FOR UPDATE/.test(q)) { st.order.push(`lock-company:${vals[0]}`); return [{ id: vals[0] }]; }
       if (/FROM users[\s\S]*FOR SHARE SKIP LOCKED/.test(q)) {
@@ -43,7 +45,9 @@ vi.mock("../../lib/db", () => {
         if (hit) Object.assign(hit, update); else st.members.push({ ...create });
       }),
     },
+    tenant: { delete: (...a: unknown[]) => prismaMock.tenant.delete(...a) },
     user: {
+      count: (...a: unknown[]) => prismaMock.user.count(...a),
       findMany: vi.fn(async ({ where, take }: any) => {
         const rank: Record<string, number> = { OWNER: 0, ADMIN: 1, MEMBER: 2 };
         return st.users
@@ -57,7 +61,10 @@ vi.mock("../../lib/db", () => {
         st.members = st.members.filter((m: M) => m.userId !== where.id); // FK cascade
       }),
     },
-    activityLog: { create: vi.fn(async ({ data }: any) => { st.logs.push(data); }) },
+    activityLog: { create: vi.fn(async ({ data }: any) => {
+      if (data.action === "user.delete_request") return prismaMock.activityLog.create({ data }); // audit row, not an ownership log
+      st.logs.push(data);
+    }) },
   };
   return { prisma: prismaMock, tenantTx: async (fn: any) => fn(tx) };
 });
@@ -69,7 +76,10 @@ vi.mock("./apple-revocation", async (orig) => ({
   ...(await orig<typeof import("./apple-revocation")>()),
   revokeAppleAccess: vi.fn().mockResolvedValue("NOT_APPLICABLE"),
 }));
-vi.mock("./erasure-tombstones", () => ({ recordErasureTombstones: (...a: unknown[]) => tombstoneMock(...a) }));
+vi.mock("./erasure-tombstones", () => ({
+  recordErasureTombstones: (...a: unknown[]) => tombstoneMock(...a),
+  appendErasureLedger: vi.fn(async () => undefined),
+}));
 
 const { userRouter } = await import("./user.router");
 

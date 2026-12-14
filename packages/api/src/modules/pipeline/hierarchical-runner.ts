@@ -37,6 +37,7 @@ import { loadDelegationResumePlan, startingCost, takeInterrupted, takeReusable, 
 // dispatcher seeds the context before invoking the manager loop.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ownRunStep } from "../run/own-run-step";
+import { APPROVAL_PAUSE_ERROR } from "../agent/approval-pause";
 
 interface DelegationContext {
   runId: string;
@@ -92,7 +93,7 @@ async function stoppedFromOutside(runId: string, tenantId: string, opts: { stric
 }
 
 /** executeTool's PENDING_APPROVAL surfaces to the loop as this error text (claude.ts executeToolCalls). */
-const APPROVAL_PAUSE_ERROR = /^Action paused — waiting for spend approval/;
+// (the matcher lives with the text it matches: agent/approval-pause.ts)
 
 type DelegationAutonomy = NonNullable<AgentGovContext["autonomy"]>;
 
@@ -246,7 +247,7 @@ function ensureDelegateToolRegistered(): void {
         // BRA-111: the full governance engine (job budget + the five risk stops), same call
         // and same audit/push as the sequential runner's per-group check.
         const { runGovernanceChecks } = await import("../governance/engine");
-        const verdict = await runGovernanceChecks(ctx.runId, ctx.totalCost.value);
+        const verdict = await runGovernanceChecks(ctx.runId, ctx.tenantId, ctx.totalCost.value);
         if (verdict.allowed) return null;
         ctx.budgetStop.reason ??= verdict.reason ?? "Governance stop";
         return ctx.budgetStop.reason;
@@ -650,7 +651,7 @@ export async function processHierarchicalRun(opts: {
   // end), so re-check the FINAL total strictly: a real overshoot also fails the run.
   if (ctx.budgetStop.reason === null) {
     const { runJobBudgetCheck } = await import("../governance/engine");
-    const finalBudget = await runJobBudgetCheck(runId, ctx.totalCost.value, undefined, { finalCheck: true });
+    const finalBudget = await runJobBudgetCheck(runId, tenantId, ctx.totalCost.value, undefined, { finalCheck: true });
     if (!finalBudget.allowed) ctx.budgetStop.reason = finalBudget.reason ?? "Job budget exceeded";
   }
   if (ctx.budgetStop.reason !== null) {

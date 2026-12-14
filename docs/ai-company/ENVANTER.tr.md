@@ -9,15 +9,15 @@ Hazırlanış: 2026-10-31, salt-okunur. Hiçbir repoda checkout/commit/pull/inst
 | Repo | Yerel dal @ SHA | origin/main | İnventerlenen ağaç | Not |
 |---|---|---|---|---|
 | platform (`kocakkmustafa/braavolabs`) | `main` @ `33c2c44` (29 Eki) | `300e17d` (30 Eki, **canlı üretim**) | **origin/main `300e17d`** | Yerel 5 commit geride: `52f04fc/70efb4f` (Apple EULA terms), `c6dee70` (B-06: outbound e-posta/outreach/voice varsayılan KAPALI) |
-| desktop (`braavolabs-desktop`) | `codex/desktop-night-acceptance-20261016` @ `a16e803` (27 Eki) | `f7a8879` (29 Eki) | **origin/main `f7a8879`** (daha yeni) | origin/main = `a16e803` ağacı (PR #24 merge `4cdd202`) + `8178a09` zod 4.6.7 (PR #25). Yerel 3 commit geride, fonksiyonel fark yalnız zod 4 |
-| cli (`braavolabs-cli`) | `ekip1/license-yula-lab` @ `0fd8f4a` (24 Eki) | `0fd8f4a` | **`0fd8f4a`** (eş) | package.json 0.2.0; npm'de yayınlı son: 0.1.1 (VENTURE.md 25 Eyl) |
-| mobile (`braavolabs-mobile`) | `consolidation/mobile-5384bde6` @ `75ca72c` (27 Eki) | `b62a1bb` (23 Eyl, eski) | **PR #32 head `262654b`** (30 Eki) | 262654b = 75ca72c + 2 commit (`f14c62b` decode-uri-component, `262654b` "Send email" build flag arkasında, B-06). Yerel, origin/main'den 27 commit ileride |
+| desktop (`braavolabs-desktop`) | yerel iş dalı @ `a16e803` (27 Eki) | `f7a8879` (29 Eki) | **origin/main `f7a8879`** (daha yeni) | origin/main = `a16e803` ağacı (PR #24 merge `4cdd202`) + `8178a09` zod 4.6.7 (PR #25). Yerel 3 commit geride, fonksiyonel fark yalnız zod 4 |
+| cli (`braavolabs-cli`) | yerel bayat dal @ `0fd8f4a` (24 Eki) | `0fd8f4a` | **`0fd8f4a`** (eş) | package.json 0.2.0; npm'de yayınlı son: 0.1.1 (25 Eyl) |
+| mobile (`braavolabs-mobile`) | yerel birleştirme dalı @ `75ca72c` (27 Eki) | `b62a1bb` (23 Eyl, eski) | **PR #32 head `262654b`** (30 Eki) | 262654b = 75ca72c + 2 commit (`f14c62b` decode-uri-component, `262654b` "Send email" build flag arkasında, B-06). Yerel, origin/main'den 27 commit ileride |
 
-Ayrıca okundu: `ventures/braavolabs/VENTURE.md` (son giriş 2026-10-20), `workspace/HANDOFF-2026-10-27.tr.md` (guncelleme 2026-10-28).
+Ayrıca okundu: depo dışı proje belgeleri (2026-10-20, 2026-10-28).
 
 Sırlar — yalnız yol (içerik okunmadı): `platform/.env`, `platform/.env.example`, `mobile/.env.example`, `mobile/android/app/debug.keystore`. Handoff'a göre `GITHUB_MOBILE_CLIENT_SECRET` host `.env`'inde.
 
-Durum (HANDOFF 27 Eki): yayın kapıları kurucu/Yönetim manuel görevlerinde (Y2 Actions bütçesi, Y7 npm publish, Y8 değişken/ACL/yedek/notary/EAS, Y17 geri alınamaz migration onayı, BRV-15 deploy). Zod 3→4 (K-12) platform+desktop'ta merge edilmiş görünüyor: platform api `zod ^4.6.7`, desktop `zod ^4.6.7`.
+Durum (27 Eki): yayın kapıları elle yapılacak sahip görevlerinde (Actions bütçesi, npm publish, değişken/ACL/yedek/notary/EAS, geri alınamaz migration onayı, deploy). Zod 3→4 (K-12) platform+desktop'ta merge edilmiş görünüyor: platform api `zod ^4.6.7`, desktop `zod ^4.6.7`.
 
 ---
 
@@ -75,7 +75,7 @@ Web sayfaları (`packages/ui/app`): dashboard, companies(+new, [id], runs/[runId
 ### 1.5 Veri modeli (ajan/koşu/görev/bellek ile ilgili Prisma modelleri)
 `Tenant`, `User`, `UserAIConfig`, `Company` (status DRAFT/ACTIVE/PAUSED/ARCHIVED, `primitives[]`, `config` JSONB), `Agent`, `AgentVersion` (snapshot + NL edit, `modules/agent/version-control.ts`, `nl-editor.ts`), `Pipeline` (SEQUENTIAL/HIERARCHICAL, trigger MANUAL/SCHEDULED/WEBHOOK/EVENT, `schedule`, `lastRunAt`, `steps` JSON), `Run` (status PENDING…WAITING_APPROVAL…CANCELLED, `costUsd`, `budgetUsd`, `resumeCursor`), `RunStep` (`reasoning` zorunlu, token sayıları, `transcript` JSON checkpoint), `ToolCall`, `Approval`, `SteeringMessage`, `HandoffLedger`, `MemoryItem` (EPISODIC/SEMANTIC/PROCEDURAL; CANDIDATE/APPROVED/DEPRECATED; confidence/useCount), `MemoryEmbedding` (`vector(1536)`, HNSW index migration `20260423_pgvector_hnsw_index`), `MemoryEdge` (graf), `ActivityLog`, `Draft`, `UsageMeter`, `EvalResult`, `BenchSuite/BenchRun`, `ExternalConnection/ExternalRun`, `Connector/TenantConnector`, `WebResearchSession/Source`, `Device/PushSession/PushTokenFence/NotificationPref`.
 - **Eksik**: Agent'ta `status`, `parentAgentId/reportsTo` (org şeması), `provider`, `reasoningEffort` alanı yok; sohbet/konuşma (Conversation/Message) modeli yok; Task (pipeline'dan bağımsız tekil görev) modeli yok.
-- RLS: Prisma sarmalayıcısı `set_config(app.tenant_id)` aynı batch transaction içinde (`lib/db.ts:16-26`); HANDOFF/VENTURE'a göre Stage-2 RLS canlı kabulü ayrı iş (`workspace/RLS-STAGE2-RUNBOOK.md`).
+- RLS: Prisma sarmalayıcısı `set_config(app.tenant_id)` aynı batch transaction içinde (`lib/db.ts:16-26`); yönetim belgelerine göre Stage-2 RLS canlı kabulü ayrı iş (depo dışı runbook).
 
 ### 1.6 Bellek / bağlam yönetimi
 - `packages/memory`: episodic/semantic/procedural/graph/vault/search modülleri; ajan araçları `store_memory`, `recall_memory`, `consolidate_memories`, `knowledge_base_search` (`registry.ts:513-660,1126`).
@@ -104,7 +104,7 @@ Web sayfaları (`packages/ui/app`): dashboard, companies(+new, [id], runs/[runId
 ### 2.1 Stack
 - **Tauri v2** (Rust host, `src-tauri/Cargo.toml`: tauri 2, tauri-plugin-dialog, tokio, **portable-pty 0.9**, tokio-tungstenite 0.21 (CDP), `keyring` yalnız macOS/Windows) + webview frontend **framework'süz TypeScript** + Vite 6.4.5, Vitest 4. Tek bağımlılık zod 4.6.7 (`package.json`). Sürüm 0.1.1.
 - Büyük dosyalar: `src/ui.ts` 2.462, `src-tauri/src/lib.rs` 3.897, `sandbox.rs` 1.047, `browser.rs` 763, `pty.rs` 645 satır.
-- CI: `.github/workflows/{ci,release-linux}.yml`; mac universal build script'leri (imza/notary manuel Y8).
+- CI: `.github/workflows/{ci,release-linux}.yml`; mac universal build script'leri (imza/notary manuel).
 
 ### 2.2 Ürün bölümleri
 Üç yüzey: **Chat / Code / Company** (`src/ui.ts:494-499,1177`).
@@ -131,7 +131,7 @@ Web sayfaları (`packages/ui/app`): dashboard, companies(+new, [id], runs/[runId
 - SQLite/DB **yok**. Keychain (token + BYOK), app-data dosyaları (`keys-index.json`, `mcp.json`, 0600 audit log), localStorage (sohbet oturumları, apiUrl, tercih/tema/dil — `src/prefs.ts`, `sessions.ts`).
 
 ### 2.5 Güvenlik
-- OS sandbox: `src-tauri/src/sandbox.rs` — macOS `sandbox-exec` SBPL profili, Linux `bwrap`; varsayılan politika: okuma = sistem seti + cwd, yazma = yalnız cwd, **ağ KAPALI**; kökler `canonicalize` ile symlink/firmlink çözülür, çözülemeyen yazma kökü fail-closed (`sandbox.rs:1-28,42-65`). Windows'ta sandbox/MCP fail-closed HOLD (VENTURE.md 20 Eki).
+- OS sandbox: `src-tauri/src/sandbox.rs` — macOS `sandbox-exec` SBPL profili, Linux `bwrap`; varsayılan politika: okuma = sistem seti + cwd, yazma = yalnız cwd, **ağ KAPALI**; kökler `canonicalize` ile symlink/firmlink çözülür, çözülemeyen yazma kökü fail-closed (`sandbox.rs:1-28,42-65`). Windows'ta sandbox/MCP fail-closed HOLD (20 Eki).
 - Governance hard-deny: `rm -rf`, `mkfs`, `dd if=` vb. yıkıcı komut; path traversal; non-http(s) navigasyon; PTY'de izin-atlatma bayrakları (ör. permission-skip) ve sistem/sır dizinlerinde cwd (`governance.ts:109-113,262-295`).
 - Auto-allow yalnız `probe.detect`, `local.dispatch`, `server.dispatch` (`governance.ts:103-107`); diğer her şey insan onayı.
 - Relay'den gelen approve ile native dialog yarışı modellenmiş/test edilmiş (`relay-bridge.ts:20-30`).

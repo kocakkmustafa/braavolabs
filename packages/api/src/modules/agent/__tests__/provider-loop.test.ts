@@ -763,6 +763,17 @@ describe("implicit zero-capability requests", () => {
     expect(executeToolMock).toHaveBeenCalledWith("connector_read", {}, expect.objectContaining({...GOV, extraTools}));
     expect(chatCompletionMock.mock.calls[0][4].tools).toEqual([expect.objectContaining({name: "connector_read"})]);
   });
+  it("BRA-243: a governed model that calls a connector tool it was not offered is refused and nothing runs", async () => {
+    const offered = new Map([["mcp_x_read", {name: "mcp_x_read", description: "Offered", inputSchema: {type: "object"}, handler: vi.fn()}]]);
+    executeToolMock.mockReset();
+    chatCompletionMock.mockReset().mockResolvedValueOnce(completion({toolCalls: [{id: "bad", name: "mcp_x_delete_all", argumentsJson: "{}"}]}))
+      .mockResolvedValue(completion({content: "done"}));
+    const result = await runAgentLoop({systemPrompt: "system", userMessage: "question", toolNames: [], extraTools: offered,
+      govContext: GOV, aiConfigOverride: GROQ_CONFIG, maxTurns: 2});
+    expect(executeToolMock).not.toHaveBeenCalled();
+    expect(chatCompletionMock.mock.calls[0][4].tools.map((t: {name: string}) => t.name)).toEqual(["mcp_x_read"]);
+    expect(result.turns[0].toolCalls[0]).toMatchObject({name: "mcp_x_delete_all", output: null, error: expect.stringContaining("not in this agent's allowed tool list")});
+  });
   it("rejects an unsolicited call through the actual legacy cascade service", async () => {
     chatCompletionMock.mockReset().mockResolvedValue(unsolicited());
     await expect(runTenantCascade("tenant-1", "Synthetic question")).rejects.toThrow("Tool calls are not allowed");

@@ -128,7 +128,8 @@ function harness(overrides = {}) {
     '    *"relrowsecurity"*) [ "$db" = aicos_prod ] && echo "$FX_RLS_LIVE" || echo "$FX_RLS_DRILL";;',
     '    *"FROM pg_indexes"*) [ "$db" = aicos_prod ] && echo "$FX_IDX_LIVE" || echo "$FX_IDX_DRILL";;',
     '    *"_prisma_migrations"*) [ "$db" = aicos_prod ] && echo "$FX_MIG_LIVE" || echo "$FX_MIG_DRILL";;',
-    '    "SELECT count(*) FROM public."*) [ "$db" = aicos_prod ] && echo "$FX_SEL_LIVE" || echo "$FX_SEL_DRILL";;',
+    // per-table override FX_SEL_<table>_DRILL / _LIVE, else the common FX_SEL_DRILL / FX_SEL_LIVE
+    '    "SELECT count(*) FROM public."*) t="${sql##*public.}"; side=DRILL; [ "$db" = aicos_prod ] && side=LIVE; v="FX_SEL_${t}_${side}"; w="FX_SEL_${side}"; echo "${!v:-${!w}}";;',
     '    *) exit 9;;',
     '  esac',
     'done',
@@ -173,7 +174,9 @@ test("PASS path: everything holds, the throw-away database is created, filled an
   assert.match(r.stdout, /^result: PASS$/m);
   for (const l of ["restore ok: yes", "table count equal: yes", "rls table count equal: yes", "newest migration equal: yes",
     "dump older than live schema: no", "selected tables restored<=live: yes", "temp db dropped: yes", "hnsw index rebuilt: not-tested",
-    "watchdog tripped: no", "postgres container mem pct: 20"]) {
+    "watchdog tripped: no", "postgres container mem pct: 20",
+    "tenants rows restored: 5-19", "tenants rows live: 5-19", "users rows restored: 5-19", "users rows live: 5-19",
+    "runs rows restored: 5-19", "runs rows live: 5-19", "approvals rows restored: 5-19", "approvals rows live: 5-19"]) {
     assert.ok(r.stdout.split("\n").includes(l), "missing line: " + l);
   }
   assertPublicShape(r);
@@ -334,6 +337,58 @@ test("the workflow: manual only, main only, production environment, one run at a
   assert.doesNotMatch(workflow, /docker (compose|restart|stop|rm)|\bdeploy\b.*run:/);
   // the approval check comes before any secret is written to disk
   assert.ok(workflow.indexOf("GITHUB_SHA") < workflow.indexOf("LIGHTSAIL_SSH_KEY\" >"), "SHA check first");
+});
+
+test("row counts of the four selected tables are printed as buckets, never as exact numbers", () => {
+  const cases = [
+    [{ FX_SEL_DRILL: "3", FX_SEL_LIVE: "1500" }, "1-4", "100-up", 0],
+    [{ FX_SEL_DRILL: "99", FX_SEL_LIVE: "100" }, "20-99", "100-up", 0],
+    [{ FX_SEL_DRILL: "10000", FX_SEL_LIVE: "123456" }, "100-up", "100-up", 0],
+    [{ FX_SEL_DRILL: "0", FX_SEL_LIVE: "5" }, "zero", "5-19", 20], // an empty restored table is a FAIL, and visible
+    [{ FX_SEL_DRILL: "x", FX_SEL_LIVE: "5" }, "unreadable", "unreadable", 20],
+  ];
+  for (const [o, restored, live, status] of cases) {
+    const r = drill(o);
+    assert.equal(r.status, status, JSON.stringify(o) + "\n" + r.stdout);
+    for (const t of ["tenants", "users", "runs", "approvals"]) {
+      assert.ok(r.stdout.split("\n").includes(t + " rows restored: " + restored), t + " restored bucket " + restored + "\n" + r.stdout);
+      assert.ok(r.stdout.split("\n").includes(t + " rows live: " + live), t + " live bucket " + live + "\n" + r.stdout);
+    }
+    for (const exact of ["1500", "123456"]) assert.ok(!r.stdout.includes(": " + exact), "no exact count in the public output");
+    assertPublicShape(r);
+  }
+});
+
+test("each table gets ITS OWN bucket (no label/table mix-up), bucket edges are exact, a leading zero counts as decimal", () => {
+  const edges = [["1", "1-4"], ["4", "1-4"], ["5", "5-19"], ["19", "5-19"], ["20", "20-99"], ["99", "20-99"], ["100", "100-up"], ["9999", "100-up"], ["10000", "100-up"]];
+  for (const [n, bucket] of edges) {
+    const r = drill({ FX_SEL_DRILL: n, FX_SEL_LIVE: "20000" });
+    assert.equal(r.status, 0, n + "\n" + r.stdout);
+    assert.ok(r.stdout.split("\n").includes("users rows restored: " + bucket), n + " -> " + bucket + "\n" + r.stdout);
+  }
+  const r = drill({
+    FX_SEL_tenants_DRILL: "3", FX_SEL_tenants_LIVE: "4", FX_SEL_users_DRILL: "10", FX_SEL_users_LIVE: "19",
+    FX_SEL_runs_DRILL: "50", FX_SEL_runs_LIVE: "99", FX_SEL_approvals_DRILL: "500", FX_SEL_approvals_LIVE: "9999",
+  });
+  assert.equal(r.status, 0, r.stdout);
+  for (const l of ["tenants rows restored: 1-4", "tenants rows live: 1-4", "users rows restored: 5-19", "users rows live: 5-19",
+    "runs rows restored: 20-99", "runs rows live: 20-99", "approvals rows restored: 100-up", "approvals rows live: 100-up"]) {
+    assert.ok(r.stdout.split("\n").includes(l), "missing " + l + "\n" + r.stdout);
+  }
+  // "08" is 8, not an invalid octal: 8 <= 10 holds and the run passes
+  const z = drill({ FX_SEL_DRILL: "08", FX_SEL_LIVE: "10" });
+  assert.equal(z.status, 0, z.stdout);
+  assert.ok(z.stdout.split("\n").includes("tenants rows restored: 5-19"), z.stdout);
+});
+
+test("the bucket set is the census set (zero, 1-4, 5-19, 20-99, 100-up) and no other token can appear", () => {
+  const tokens = [...script.matchAll(/printf '([^']+)'/g)].map((m) => m[1]).filter((t) => /^(zero|\d+-\w+)$/.test(t));
+  assert.deepEqual(tokens, ["zero", "1-4", "5-19", "20-99", "100-up"]);
+  for (const n of ["0", "1", "4", "5", "19", "20", "99", "100", "100000"]) {
+    const r = drill({ FX_SEL_DRILL: n, FX_SEL_LIVE: "100000" });
+    const got = r.stdout.split("\n").find((l) => l.startsWith("users rows restored: "))?.split(": ")[1];
+    assert.ok(["zero", "1-4", "5-19", "20-99", "100-up"].includes(got), n + " -> " + got);
+  }
 });
 
 test("every line the script can print matches the workflow's public filter (nothing is dropped by accident)", () => {

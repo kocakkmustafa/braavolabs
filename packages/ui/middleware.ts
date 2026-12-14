@@ -7,12 +7,27 @@ import {
   parseSelfHostedSurfaceHosts,
   surfaceForHost,
 } from "./lib/surface-domain";
+import { sentryConnectSources } from "./lib/sentry-csp";
 
 const DEVELOPMENT_SCRIPT_EVAL = process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : "";
 
-const PUBLIC_CSP = [
+// Browser Sentry posts events to the DSN's ingest origin (baked in at build
+// time); connect-src must name exactly that origin. Empty without a valid DSN.
+const SENTRY_CONNECT = sentryConnectSources(process.env.NEXT_PUBLIC_SENTRY_DSN);
+
+// Appends the Sentry origin to the connect-src directive of a finished policy.
+function withSentryConnect(policy: string): string {
+  if (SENTRY_CONNECT.length === 0) return policy;
+  return policy
+    .split("; ")
+    .map((directive) => (directive.startsWith("connect-src ") ? `${directive} ${SENTRY_CONNECT.join(" ")}` : directive))
+    .join("; ");
+}
+
+function publicCsp(nonce: string | null): string {
+  return [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL} https://static.cloudflareinsights.com https://plausible.io`,
+  `script-src ${scriptSources(nonce)} https://static.cloudflareinsights.com https://plausible.io`,
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
   "img-src 'self' data:",
@@ -21,11 +36,13 @@ const PUBLIC_CSP = [
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self' https://app.braavolabs.com",
-].join("; ");
+  ].join("; ");
+}
 
-const AUTHENTICATED_CSP = [
+function authenticatedCsp(nonce: string | null): string {
+  return [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL}`,
+  `script-src ${scriptSources(nonce)}`,
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
   "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
@@ -33,30 +50,62 @@ const AUTHENTICATED_CSP = [
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
-].join("; ");
+  ].join("; ");
+}
+
+// The policies actually served: the base ones above plus the Sentry origin.
+const PUBLIC_CSP_SERVED = withSentryConnect(publicCsp(null));
+function publicCspServed(nonce: string | null): string {
+  return nonce === null ? PUBLIC_CSP_SERVED : withSentryConnect(publicCsp(nonce));
+}
+function authenticatedCspServed(nonce: string | null): string {
+  return withSentryConnect(authenticatedCsp(nonce));
+}
+
+// CSP_NONCE_MODE (server-side, read per request; unset/anything else = off).
+// On: every HTML response gets a fresh nonce and script-src drops 'unsafe-inline'.
+function nonceModeEnabled(): boolean {
+  const value = process.env.CSP_NONCE_MODE?.trim().toLowerCase();
+  return value === "true" || value === "1" || value === "on";
+}
+
+function generateNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+// Script sources: nonce mode swaps 'unsafe-inline' for nonce + strict-dynamic.
+function scriptSources(nonce: string | null): string {
+  return nonce === null
+    ? `'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL}`
+    : `'self' 'nonce-${nonce}' 'strict-dynamic'${DEVELOPMENT_SCRIPT_EVAL}`;
+}
 
 // Self-hosted public pages may reach only the configured API's HTTPS origin
 // (the /status health probe); its websocket origin stays authenticated-only.
-function selfHostedPublicCsp(apiSources: readonly string[] | null): string {
+function selfHostedPublicCsp(apiSources: readonly string[] | null, nonce: string | null = null): string {
   const apiOrigin = (apiSources ?? []).filter((source) => source.startsWith("https://"));
   return [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL} https://static.cloudflareinsights.com https://plausible.io`,
+    `script-src ${scriptSources(nonce)} https://static.cloudflareinsights.com https://plausible.io`,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
     "img-src 'self' data:",
-    `connect-src ${["'self'", ...apiOrigin, "https://cloudflareinsights.com", "https://plausible.io"].join(" ")}`,
+    `connect-src ${["'self'", ...apiOrigin, "https://cloudflareinsights.com", "https://plausible.io", ...SENTRY_CONNECT].join(" ")}`,
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
   ].join("; ");
 }
 
-function selfHostedAuthenticatedCsp(apiSources: readonly string[]): string {
-  const connectSources = ["'self'", ...apiSources].join(" ");
+function selfHostedAuthenticatedCsp(apiSources: readonly string[], nonce: string | null = null): string {
+  const connectSources = ["'self'", ...apiSources, ...SENTRY_CONNECT].join(" ");
   return [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline'${DEVELOPMENT_SCRIPT_EVAL}`,
+    `script-src ${scriptSources(nonce)}`,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
     "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
@@ -73,7 +122,7 @@ function misdirectedRequest() {
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-store",
-      "Content-Security-Policy": PUBLIC_CSP,
+      "Content-Security-Policy": PUBLIC_CSP_SERVED,
       "X-Content-Type-Options": "nosniff",
     },
   });
@@ -121,25 +170,32 @@ export function middleware(request: NextRequest) {
           "Content-Type": "text/plain; charset=utf-8",
           "Cache-Control": "no-store",
           "x-braavolabs-surface": "public",
-          "Content-Security-Policy": selfHostedHost ? selfHostedPublicCsp(selfHostedApiSources) : PUBLIC_CSP,
+          "Content-Security-Policy": selfHostedHost ? selfHostedPublicCsp(selfHostedApiSources) : PUBLIC_CSP_SERVED,
           "X-Content-Type-Options": "nosniff",
         },
       },
     );
   }
 
+  const nonce = nonceModeEnabled() ? generateNonce() : null;
+  const contentSecurityPolicy = selfHostedHost
+    ? surface === "public"
+      ? selfHostedPublicCsp(selfHostedApiSources, nonce)
+      : selfHostedAuthenticatedCsp(selfHostedApiSources ?? [], nonce)
+    : surface === "public"
+      ? publicCspServed(nonce)
+      : authenticatedCspServed(nonce);
+
   const forwardedHeaders = new Headers(request.headers);
+  if (nonce !== null) {
+    // Next.js App Router reads the nonce from the request CSP header to tag its own scripts.
+    forwardedHeaders.set("x-nonce", nonce);
+    forwardedHeaders.set("content-security-policy", contentSecurityPolicy);
+  }
   forwardedHeaders.set("x-braavolabs-pathname", request.nextUrl.pathname);
   forwardedHeaders.set("x-braavolabs-surface", surface);
   const response = NextResponse.next({ request: { headers: forwardedHeaders } });
   response.headers.set("x-braavolabs-surface", surface);
-  const contentSecurityPolicy = selfHostedHost
-    ? surface === "public"
-      ? selfHostedPublicCsp(selfHostedApiSources)
-      : selfHostedAuthenticatedCsp(selfHostedApiSources ?? [])
-    : surface === "public"
-      ? PUBLIC_CSP
-      : AUTHENTICATED_CSP;
   response.headers.set("Content-Security-Policy", contentSecurityPolicy);
   response.headers.set("Cross-Origin-Resource-Policy", "same-origin");
   response.headers.set("X-Content-Type-Options", "nosniff");

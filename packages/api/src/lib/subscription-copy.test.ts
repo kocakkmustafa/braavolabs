@@ -6,9 +6,8 @@ import { planLimitHint, SUBSCRIBE_IN_APP_COPY } from "./subscription-copy";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-// BRA-269: pipeline/router.ts is in open PR #380 (Onay); its two-line change follows after that merges.
-// This list may only shrink.
-const PENDING_FILES = new Set(["modules/pipeline/router.ts"]);
+// BRA-269: files still carrying the old "Upgrade your plan" copy. This list may only shrink; it is empty now.
+const PENDING_FILES = new Set<string>();
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {

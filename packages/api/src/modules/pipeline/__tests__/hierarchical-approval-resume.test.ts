@@ -23,7 +23,7 @@ const m = vi.hoisted(() => ({
 vi.mock("../../../lib/db", () => {
   const base: any = {
     agent: { findFirst: m.agentFindFirst, findUnique: m.agentFindUnique, findMany: m.agentFindMany },
-    run: m.run, runStep: m.runStep,
+    run: { ...m.run, findFirst: (a: any) => (a?.include?.steps ? m.run.findUnique(a) : m.run.findFirst(a)) }, runStep: m.runStep,
     approval: { create: m.approvalCreate, findMany: m.approvalFindMany, findFirst: vi.fn().mockResolvedValue(null), updateMany: m.approvalUpdateMany, deleteMany: vi.fn() },
     activityLog: { create: vi.fn().mockResolvedValue({}), findFirst: vi.fn().mockResolvedValue(null) },
     toolCall: { findMany: vi.fn().mockResolvedValue([]), create: m.toolCallCreate },

@@ -10,11 +10,6 @@ const withNextIntl = createNextIntlPlugin("./i18n/request.ts");
 // Monorepo root (two levels up from packages/ui)
 const MONOREPO_ROOT = path.resolve(__dirname, "../..");
 
-// Next.js dev HMR (Fast Refresh / webpack eval-source-maps) requires
-// `'unsafe-eval'` in script-src to run — without it `next dev` fails to
-// hydrate. Prod CSP must stay strict, so this only ever applies in dev.
-const isDev = process.env.NODE_ENV === "development";
-
 const nextConfig: NextConfig = {
   transpilePackages: ["@ai-company-os/core"],
   productionBrowserSourceMaps: false,
@@ -28,10 +23,6 @@ const nextConfig: NextConfig = {
   // outputFileTracingRoot ensures monorepo workspace packages get copied
   // into the standalone bundle (otherwise runtime module resolution fails).
   outputFileTracingRoot: MONOREPO_ROOT,
-  eslint: {
-    // ESLint is run separately in CI — don't block prod build on lint warnings.
-    ignoreDuringBuilds: true,
-  },
   // Setting turbopack.root to the monorepo root matches what Next.js
   // auto-detects, suppressing the secondary-lockfile scan that otherwise
   // picks up git worktrees and tries to compile them.
@@ -50,29 +41,16 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   async headers() {
     return [
+      // HTML CSP has a single source: middleware.ts (per-request, optionally
+      // nonce-based). Only the static asset paths that middleware skips keep a
+      // strict policy here.
+      {
+        source: "/_next/static/:path*",
+        headers: [{ key: "Content-Security-Policy", value: "default-src 'none'; frame-ancestors 'none'" }],
+      },
       {
         source: "/(.*)",
         headers: [
-          {
-            key: "Content-Security-Policy",
-            value: [
-              "default-src 'self'",
-              // Cloudflare auto-injects beacon.min.js for analytics on
-              // proxied sites — add the static CDN host so the script
-              // loads instead of being silently blocked. Plausible is
-              // gated on NEXT_PUBLIC_PLAUSIBLE_DOMAIN at render time but
-              // CSP needs the host pre-allowed so we don't have to flip
-              // CSP at the same time the env var lands.
-              `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://static.cloudflareinsights.com https://plausible.io`,
-              "style-src 'self' 'unsafe-inline'",
-              "font-src 'self'",
-              "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
-              `connect-src 'self' ${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:*"} https://cloudflareinsights.com https://plausible.io`,
-              "frame-ancestors 'none'",
-              "base-uri 'self'",
-              "form-action 'self'",
-            ].join("; "),
-          },
           { key: "X-Frame-Options", value: "DENY" },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

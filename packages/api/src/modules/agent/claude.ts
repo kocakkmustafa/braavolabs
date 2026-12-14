@@ -3,8 +3,9 @@ import type { MessageParam } from "@anthropic-ai/sdk/resources/messages";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 import { getTool, type ToolDefinition } from "./registry";
-import { executeTool, guardUngovernedTenantScope, withActingTenant, type ToolExecResult } from "./tool-executor";
+import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant, type ToolExecResult } from "./tool-executor";
 import { runLocalAgentLoop } from "./claude-local";
+import { approvalIdFromPauseError, approvalPauseText } from "./approval-pause";
 import { assertReasoningEffortSupported, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
 import {
   chatCompletion,
@@ -37,6 +38,7 @@ import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
+import { createPaidSpend, type PaidSpend } from "../approval/paid-spend";
 
 /**
  * Governance context threaded from pipeline executor → agent loop → tool execution.
@@ -71,6 +73,50 @@ export interface AgentGovContext {
    * Absent (sequential runner, bare calls) = unchanged behaviour.
    */
   hierarchical?: "manager" | "worker";
+  /**
+   * BRA-227 PR-1: set by the sequential executor ONLY while EXACT_ACTION_APPROVAL is ON. A turn in which a tool call
+   * opened an approval ends the loop at the turn boundary (checkpoint persisted, tool results included) by throwing
+   * ApprovalPauseInterrupt, so the executor can keep the step PENDING and resume it after the decision instead of
+   * writing it COMPLETED (BRA-226: the approved call never ran). Absent/false = the historical loop, unchanged.
+   * Ignored for hierarchical loops (they have their own gate handling).
+   */
+  stopOnApproval?: boolean;
+  /**
+   * BRA-227 PR-3: set by the sequential executor ONLY while EXACT_ACTION_APPROVAL is ON. The money the loop may spend on PAID
+   * tool calls: `limitMicros` = min(run budget, job budget) in micro-dollars (null = undefined/unreadable: every paid call is
+   * refused), `seedMicros` = earlier steps' cost + this step's paused leg. The loop turns it into `spend`. Absent = flag off:
+   * the loop does not build anything and the tool path is exactly the historical one.
+   */
+  spendBudget?: { limitMicros: number | null; seedMicros: number };
+  /** Built by the loop from `spendBudget`; carried into executeTool. Never set by callers. */
+  spend?: PaidSpend;
+  /**
+   * BRA-227 PR-4a: set to `true` ONLY by the sequential executor while EXACT_ACTION_APPROVAL is ON (with `spendBudget`). A paid tool
+   * runs only when this is `true` AND `spend` exists AND the loop is not hierarchical (`executeTool` checks all three).
+   */
+  sequential?: true;
+  /**
+   * BRA-335 PR-1: notification only. The loop calls this with the amount (USD) of every PAID LLM turn (right after the provider
+   * answered, before that turn's tools run) and of every paid tool charge. The sequential executor adds them up so a step that
+   * FAILS or is CUT still reports what it already paid. A callback that throws never breaks the loop (see `notifyPaidDelta`).
+   */
+  onPaid?: (deltaUsd: number) => void;
+}
+
+/**
+ * BRA-335 PR-1 (M1): report one paid amount to `govContext.onPaid`. A delta that is not a finite number >= 0 counts as 0 (and a
+ * warning is logged): a bad figure must never REDUCE a total. A callback that throws is swallowed and logged: the loop goes on.
+ */
+export function notifyPaidDelta(cb: ((deltaUsd: number) => void) | undefined, delta: unknown, ctx: { runStepId?: string } = {}): void {
+  if (typeof cb !== "function") return;
+  let d = 0;
+  if (typeof delta === "number" && Number.isFinite(delta) && delta >= 0) d = delta;
+  else logger.warn({ runStepId: ctx.runStepId }, "onPaid: the paid amount is not a finite number >= 0; counted as 0");
+  try {
+    cb(d);
+  } catch (err) {
+    logger.warn({ runStepId: ctx.runStepId, err }, "onPaid callback threw (ignored; the loop goes on)");
+  }
 }
 
 const isLocalMode = env.LLM_PROVIDER === "local";
@@ -162,6 +208,8 @@ export interface AgentTurnResult {
     output: unknown;
     durationMs: number;
     error?: string;
+    /** The tool_calls row executeTool already wrote for this call (governed path): the pipeline executor must not write it again. */
+    toolCallId?: string;
   }>;
   inputTokens: number;
   outputTokens: number;
@@ -346,7 +394,7 @@ async function executeToolCalls(
       });
       const errorMsg =
         result.status === "PENDING_APPROVAL"
-          ? `Action paused — waiting for spend approval (approval id ${result.approvalId})`
+          ? approvalPauseText(result.approvalId)
           : result.error;
       return {
         id: call.id,
@@ -355,6 +403,7 @@ async function executeToolCalls(
         output: result.output,
         durationMs: result.durationMs,
         ...(errorMsg ? { error: errorMsg } : {}),
+        ...(result.toolCallId ? { toolCallId: result.toolCallId } : {}),
       };
     }
 
@@ -405,6 +454,12 @@ async function executeToolCalls(
         durationMs: Date.now() - start,
         error: scopeError,
       };
+    }
+
+    // BRA-227 PR-4a (A9): after the scope refusal, an explicit one: a paid tool does not run on the ungoverned path
+    const paidError = ungovernedPaidRefusal(registeredTool.meta, call.name);
+    if (paidError) {
+      return { id: call.id, name: call.name, input, output: null, durationMs: Date.now() - start, error: paidError };
     }
 
     try {
@@ -534,6 +589,26 @@ export class HandoffInterrupt extends Error {
         `${handoffLedgerId ? `, open handoff ${handoffLedgerId}` : ""})`,
     );
     this.name = "HandoffInterrupt";
+  }
+}
+
+/**
+ * BRA-227 PR-1: a sequential loop that stops because a tool call opened an approval (govContext.stopOnApproval).
+ * It IS a HandoffInterrupt (same graceful-exit contract: checkpoint already persisted, no failure, runner exits without
+ * finalizing), so every existing `instanceof HandoffInterrupt` branch parks the step PENDING; the executor additionally
+ * records the approval ids so the step resumes on its own row after the decision.
+ */
+export class ApprovalPauseInterrupt extends HandoffInterrupt {
+  constructor(
+    runId: string,
+    /** Ids of every approval the stopping turn opened (a turn can open several). */
+    public readonly approvalIds: readonly string[],
+    costSoFarUsd: number = 0,
+    /** Every turn of this leg (tool calls incl. the paused one): the executor writes them to tool_calls, an exception carries no result. */
+    public readonly turns: readonly AgentTurnResult[] = [],
+  ) {
+    super(runId, "WAITING_APPROVAL", null, costSoFarUsd);
+    this.name = "ApprovalPauseInterrupt";
   }
 }
 
@@ -1068,6 +1143,28 @@ async function runProviderAgentLoopInner(
   const turns: AgentTurnResult[] = [];
   let totalCost = 0;
 
+  // BRA-227 PR-3 (EXACT_ACTION_APPROVAL on only: the executor sets spendBudget only then): the loop's share of the budget for PAID
+  // tool calls. A charge lands in the BRA-210 ledger and in the running total at once (before the handler runs), so a handler that
+  // throws or a loop that dies later in the turn still carries it (withCostSoFar), and the step cost, run total, later steps' seed
+  // and the budget stop all see it through the same path as LLM cost.
+  let paidMicros = 0;
+  const toolGov: AgentGovContext | undefined = govContext?.spendBudget
+    ? {
+        ...govContext,
+        spend: createPaidSpend({
+          limitMicros: govContext.spendBudget.limitMicros,
+          seedMicros: govContext.spendBudget.seedMicros,
+          loopLlmMicros: () => Math.max(0, Math.round(ledger.usd * 1_000_000) - paidMicros),
+          onCharge: (micros) => {
+            paidMicros += micros;
+            ledger.usd += micros / 1_000_000;
+            totalCost += micros / 1_000_000;
+            notifyPaidDelta(govContext.onPaid, micros / 1_000_000, { runStepId: govContext.runStepId });
+          },
+        }),
+      }
+    : govContext;
+
   // E3/T2: base-prompt fingerprint — travels in every checkpoint (§2.1).
   const systemPromptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 16);
   const buildCheckpoint = (): TranscriptCheckpoint =>
@@ -1206,6 +1303,8 @@ async function runProviderAgentLoopInner(
     // BRA-210: this turn is PAID the moment the provider answered. Record it before anything below can throw
     // (tool executor DB writes, forbidden-tools check): a loop that dies later in the turn still carries it.
     ledger.usd = totalCost + costUsd;
+    // BRA-335 PR-1: tell the executor now (before the tools run), so a step that fails or is cut later still reports this turn
+    notifyPaidDelta(govContext?.onPaid, costUsd, { runStepId: govContext?.runStepId });
 
     const requestedCalls = result.toolCalls ?? [];
     if (toolsForbidden && requestedCalls.length > 0) {
@@ -1213,7 +1312,7 @@ async function runProviderAgentLoopInner(
     }
     const toolCallResults = await executeToolCalls(
       requestedCalls,
-      govContext,
+      toolGov,
       extraTools,
       { allowedNames: new Set(effectiveToolNames), tenantId: toolTenant },
     );
@@ -1284,6 +1383,18 @@ async function runProviderAgentLoopInner(
         govContext,
         serializeCheckpoint(checkpointMessages, turns.length, toolUseMode, totalCost, systemPromptHash),
       );
+    }
+
+    // BRA-227 PR-1: a tool call opened an approval and the executor can resume this step (flag ON): stop HERE, at
+    // the turn boundary, after the checkpoint above (the paused call's result is in it) — never ask the model again
+    // while the human has not decided. Parallel calls of this turn have already finished. Not for hierarchical loops.
+    if (govContext?.stopOnApproval && !govContext.hierarchical) {
+      const pausedIds = toolCallResults
+        .map((tc) => approvalIdFromPauseError(tc.error))
+        .filter((id): id is string => id !== null);
+      if (pausedIds.length > 0) {
+        throw new ApprovalPauseInterrupt(govContext.runId, pausedIds, totalCost, [...turns]);
+      }
     }
 
     // Budget check

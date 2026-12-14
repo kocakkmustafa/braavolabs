@@ -72,13 +72,13 @@ vi.mock("../../../lib/db", () => {
     }),
     update: vi.fn(async () => ({})),
   };
-  return {
-    prisma: {
-      run,
-      runStep: { findMany: vi.fn(async () => []) },
-      activityLog: { create: vi.fn(async (a: any) => h.activity.push(a.data.action)) },
-    },
+  const prisma = {
+    run,
+    runStep: { findMany: vi.fn(async () => []), aggregate: vi.fn(async () => ({ _sum: { costUsd: null } })) },
+    activityLog: { create: vi.fn(async (a: any) => h.activity.push(a.data.action)) },
   };
+  // BRA-555: the run-cost seed reads rows and sum in one `tenantTx`
+  return { prisma, tenantTx: async (fn: (tx: unknown) => unknown) => fn(prisma) };
 });
 
 vi.mock("../executor", () => ({

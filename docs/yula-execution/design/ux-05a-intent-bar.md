@@ -1,6 +1,6 @@
 # BRA-UX-05a — Başlangıç / Niyet Çubuğu (gerçek `/start`)
 
-Kaynak: `04-design.md` §5.1–5.2, §11–12 ve `DECISIONS.md` ADR-0004. Prototip: `ux-04-prototype.md` (`IntentBar`, `PlanPanel`).
+Kaynak: `04-design.md` §5.1–5.2, §11–12 ve `DECISIONS.md` ADR-0004. Prototip kaldırıldı (geçmişte duruyor).
 Kapsam: `/start` ekranında bayrak arkasında Niyet Çubuğu + plan kartı + ajan isteği. **Yeni API ucu, migration, sözleşme değişikliği yok.**
 
 ## Açma / kapama

@@ -295,7 +295,7 @@ async function postAppleNotification() {
   const response = await fetch(`${baseUrl}/api/v1/billing/iap/apple/notify`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ signedPayload: "apple-signed-notification" }),
+    body: JSON.stringify({ signedPayload: `${Buffer.from("apple-signed-notification").toString("base64url")}.e30.${"A".repeat(86)}` }),
   });
   return { status: response.status, body: await response.json() as Record<string, unknown> };
 }
@@ -1052,6 +1052,23 @@ describe("POST /billing/iap/verify catalog boundary", () => {
     );
   });
 
+  it("BRA-330: /verify stamps observedAt before the store read starts, then writes the event carrying it", async () => {
+    let readStartedAt = 0;
+    mocks.verifyAppleReceipt.mockImplementation(async () => {
+      readStartedAt = Date.now();
+      await new Promise((r) => setTimeout(r, 25));
+      return verifiedReceipt("apple-order-transaction");
+    });
+    const result = await postVerify("apple", "com.braavolabs.individual.monthly");
+    expect(result.status).toBe(200);
+    const event = mocks.recordEntitlementEvent.mock.calls[0]![0] as { observedAt?: Date };
+    expect(event.observedAt).toBeInstanceOf(Date);
+    expect(event.observedAt!.getTime()).toBeLessThanOrEqual(readStartedAt);
+    expect(mocks.verifyAppleReceipt.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.recordEntitlementEvent.mock.invocationCallOrder[0],
+    );
+  });
+
   it("keeps a legacy Creator restore response fail-closed for mobile manual review", async () => {
     mocks.verifyAppleReceipt.mockResolvedValue(
       verifiedReceipt("apple-legacy-creator-transaction"),
@@ -1369,6 +1386,25 @@ describe("POST /billing/iap/verify catalog boundary", () => {
     expect(mocks.recordEntitlementEvent).not.toHaveBeenCalled();
     expect(mocks.activityLogCreate).not.toHaveBeenCalled();
   });
+
+  it("BRA-331: the different-owner rejection log carries a caller tenant digest, never the raw tenant id", async () => {
+    const callerTenant = "tenant-raw-caller-4711";
+    mocks.verifyAppleReceipt.mockResolvedValue(verifiedReceipt("apple-other-owner-transaction"));
+    mocks.mobileSubscriptionCreate.mockRejectedValue({
+      code: "P2002",
+      meta: { target: ["originalTransactionId"] },
+    });
+
+    const result = await postVerify("apple", "com.braavolabs.individual.monthly", { tenantId: callerTenant });
+
+    expect(result.status).toBe(409);
+    const call = mocks.loggerWarn.mock.calls.find(([, message]) => /different tenant/.test(String(message)));
+    expect(call).toBeDefined();
+    const fields = call![0] as Record<string, unknown>;
+    expect(fields).not.toHaveProperty("callerTenantId");
+    expect(JSON.stringify(mocks.loggerWarn.mock.calls)).not.toContain(callerTenant);
+    expect(fields.callerTenantDigest).toMatch(/^[0-9a-f]{12}$/);
+  });
 });
 
 describe("GET /billing/iap/entitlement catalog boundary", () => {
@@ -1396,6 +1432,8 @@ describe("GET /billing/iap/entitlement catalog boundary", () => {
         provider: "google",
         autoRenew: false,
         hasManualReview: true,
+        status: "active",
+        gracePeriodExpiresAt: null,
       },
     });
     expect(mocks.getEntitlementProjection).toHaveBeenCalledWith("tenant-1");
@@ -1421,6 +1459,36 @@ describe("GET /billing/iap/entitlement catalog boundary", () => {
         provider: null,
         autoRenew: null,
         hasManualReview: true,
+        status: "inactive",
+        gracePeriodExpiresAt: null,
+      },
+    });
+  });
+
+  it("reports the store grace period and its end, still entitled", async () => {
+    const graceEnd = new Date("2026-10-04T00:00:00.000Z");
+    mocks.getEntitlementProjection.mockResolvedValue({
+      effectiveTier: "INDIVIDUAL",
+      winner: {
+        source: "apple",
+        streamId: "apple:individual",
+        status: "in_grace_period",
+        expiresAt: graceEnd,
+        autoRenew: true,
+      },
+      hasManualReview: false,
+    });
+
+    const result = await getEntitlement();
+
+    expect(result).toMatchObject({
+      status: 200,
+      body: {
+        hasActiveMobileSubscription: true,
+        effectiveTier: "INDIVIDUAL",
+        expiresAt: graceEnd.toISOString(),
+        status: "in_grace_period",
+        gracePeriodExpiresAt: graceEnd.toISOString(),
       },
     });
   });
@@ -1534,6 +1602,21 @@ describe("manual-review operator decision boundary", () => {
   it("requires authentication before body handling or service work", async () => {
     expect((await postManualReviewDecision()).status).toBe(401);
     expect(mocks.transitionManualReviewCase).not.toHaveBeenCalled();
+  });
+
+  it("BRA-330: the Apple decision stamps observedAt before the provider read starts and hands it to the ledger", async () => {
+    let readStartedAt = 0;
+    mocks.verifyAppleReceipt.mockImplementation(async () => {
+      readStartedAt = Date.now();
+      await new Promise((r) => setTimeout(r, 25));
+      return verifiedReceipt("operator-apple-identity");
+    });
+    mocks.mobileSubscriptionUpdateMany.mockResolvedValue({ count: 1 });
+    const result = await postManualReviewDecision("OWNER");
+    expect(result.status).toBe(200);
+    const event = mocks.recordEntitlementEvent.mock.calls[0]![0] as { observedAt?: Date };
+    expect(event.observedAt).toBeInstanceOf(Date);
+    expect(event.observedAt!.getTime()).toBeLessThanOrEqual(readStartedAt);
   });
 
   it("allows OWNER and passes the authenticated tenant to append-only transition", async () => {

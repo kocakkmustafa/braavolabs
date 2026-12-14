@@ -10,7 +10,7 @@
  * below). Callers pass in whatever "now" or already-fetched DB row they
  * have; nothing in this file reaches out on its own.
  */
-import type { EntitlementEventType, EntitlementSource } from "./entitlement-reducer";
+import type { EntitlementEventType, EntitlementSource, StreamState } from "./entitlement-reducer";
 import type { AppendEntitlementEventInput } from "./entitlement-ledger.service";
 import type { VerifiedReceipt } from "./iap/apple";
 import { normalizePlanForEntitlement, type Plan } from "@ai-company-os/core";
@@ -283,6 +283,39 @@ export function mapStripeChargeRefunded(
  * and unrecognized-plan-tier fallbacks elsewhere in this module) until a
  * product decision says otherwise.
  */
+/**
+ * BRA-327: the date up to which a granting receipt keeps the right. In store grace the store has moved the
+ * end past the lapsed period end (Apple: `gracePeriodExpiresAt`); Google already reports the extended expiry
+ * as `expiresAt`. Every other state keeps `expiresAt`.
+ */
+function grantExpiry(verified: VerifiedReceipt): Date {
+  return verified.status === "in_grace_period" && verified.gracePeriodExpiresAt
+    ? verified.gracePeriodExpiresAt
+    : verified.expiresAt;
+}
+
+/** Extra digest input only when a grace end exists, so every id made before BRA-327 stays byte-identical. */
+function graceDigestPart(verified: VerifiedReceipt): string[] {
+  return verified.status === "in_grace_period" && verified.gracePeriodExpiresAt
+    ? [`grace:${verified.gracePeriodExpiresAt.getTime()}`]
+    : [];
+}
+
+/**
+ * BRA-327: fields GET /billing/iap/entitlement adds to its response (additive; no existing field changes).
+ * `status` is the governing stream's state, `gracePeriodExpiresAt` the end of the extension while in grace.
+ */
+export function presentEntitlement(
+  winner: Pick<StreamState, "status" | "expiresAt"> | null,
+  entitled: boolean = winner !== null,
+): { status: "active" | "in_grace_period" | "inactive"; gracePeriodExpiresAt: Date | null } {
+  if (!entitled) return { status: "inactive", gracePeriodExpiresAt: null };
+  if (winner?.status === "in_grace_period") {
+    return { status: "in_grace_period", gracePeriodExpiresAt: winner.expiresAt };
+  }
+  return { status: "active", gracePeriodExpiresAt: null };
+}
+
 function mobileStatusToEventType(status: VerifiedReceipt["status"]): EntitlementEventType {
   switch (status) {
     case "active":
@@ -320,11 +353,17 @@ function mobileStatusToEventType(status: VerifiedReceipt["status"]): Entitlement
  * the same expiry and tier, yet must produce a new grant after an old-token
  * revoke on the shared root stream.
  */
+/** BRA-253: the environment is a mark only; the key is left out entirely when unknown (stored as NULL). */
+function withStoreEnvironment(verified: VerifiedReceipt): { storeEnvironment?: NonNullable<VerifiedReceipt["storeEnvironment"]> } {
+  return verified.storeEnvironment === undefined ? {} : { storeEnvironment: verified.storeEnvironment };
+}
+
 export function mapIapVerify(
   source: EntitlementSource,
   verified: VerifiedReceipt,
   planTier: PlanTier,
   currentGoogleAlias?: string,
+  observedAt?: Date,
 ): EntitlementEventInput {
   if (source === "google" && !/^google:[0-9a-f]{64}$/.test(currentGoogleAlias ?? "")) {
     throw new Error("Google verify requires the current verified purchase identity");
@@ -341,6 +380,7 @@ export function mapIapVerify(
     canonicalPlan,
     String(verified.autoRenew),
     ...(source === "google" ? [currentGoogleAlias!] : []),
+    ...graceDigestPart(verified),
   )}`;
   return {
     source,
@@ -353,8 +393,11 @@ export function mapIapVerify(
         ? "grace"
         : "revoke",
     planTier: granting ? canonicalPlan : null,
-    expiresAt: granting ? verified.expiresAt : null,
+    expiresAt: granting ? grantExpiry(verified) : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
+    // BRA-330: Apple only; moment before the store read (never part of the event id or stored).
+    ...(source === "apple" && observedAt ? { observedAt } : {}),
   };
 }
 
@@ -382,8 +425,62 @@ export function mapAppleNotify(
     sourceTimestamp: note.signedDate,
     type,
     planTier: granting ? normalizePlanForEntitlement(planTier) : null,
-    expiresAt: granting ? verified.expiresAt : null,
+    expiresAt: granting ? grantExpiry(verified) : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
+  };
+}
+
+/**
+ * BRA-297a — periodic Apple re-verification sweeper (iap/reverify-sweeper.ts). Same trust model as /verify:
+ * only the fresh Server API answer decides the type and the grant.
+ *
+ * `observedAt` is the moment BEFORE the Apple read started, never "now": a /verify renewal that lands while
+ * the sweeper is still writing then sorts AFTER this event, so a stale "revoked/expired" read can never
+ * overwrite a fresher renewal in the reducer's (sourceTimestamp, id) order.
+ *
+ * Event id is content-derived (`reverify:` prefix, own domain) like `verify:`: a repeated sweep over an
+ * unchanged answer dedupes on @@unique(source, sourceEventId); any real change is a new event.
+ *
+ * BRA-297b (b): content alone repeats when autoRenew goes off → on → off inside one period (same status, same end,
+ * same plan): the third event would get the first one's id and be dropped by the unique key. `supersedes` is the
+ * `sourceEventId` of the stream's latest ledger event at the moment of writing; it is mixed into the digest (own domain
+ * `v2`) so the third event differs from the first, yet a re-delivery of the same change — which sees the same latest
+ * event — still derives the same id. WITHOUT `supersedes` the id is byte-identical to every id made before this change.
+ */
+export function mapAppleReverify(
+  verified: VerifiedReceipt,
+  planTier: PlanTier,
+  observedAt: Date,
+  supersedes?: string,
+): EntitlementEventInput {
+  const type = mobileStatusToEventType(verified.status);
+  const granting = type === "renewal" || type === "grace";
+  const canonicalPlan = normalizePlanForEntitlement(planTier);
+  const streamId = iapLedgerStreamId("apple", verified.originalTransactionId);
+  const content = [
+    "apple",
+    streamId,
+    verified.status,
+    String(verified.expiresAt.getTime()),
+    canonicalPlan,
+    String(verified.autoRenew),
+    ...graceDigestPart(verified),
+  ];
+  return {
+    source: "apple",
+    streamId,
+    sourceEventId: `reverify:${
+      supersedes === undefined
+        ? domainDigest("braavo:iap:reverify-event:v1", ...content)
+        : domainDigest("braavo:iap:reverify-event:v2", ...content, supersedes)
+    }`,
+    sourceTimestamp: observedAt,
+    type,
+    planTier: granting ? canonicalPlan : null,
+    expiresAt: granting ? grantExpiry(verified) : null,
+    autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }
 
@@ -405,5 +502,6 @@ export function mapGoogleNotify(
     planTier: granting ? normalizePlanForEntitlement(planTier) : null,
     expiresAt: granting ? verified.expiresAt : null,
     autoRenew: granting ? verified.autoRenew : false,
+    ...withStoreEnvironment(verified),
   };
 }

@@ -7,6 +7,7 @@ if (r1.error) {
 }
 
 import { z } from "zod";
+import { parseAcceptedEnvironments } from "../modules/billing/iap/apple-scope";
 
 const envShape = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
@@ -211,7 +212,40 @@ const envShape = z.object({
   // (e.g. via a secrets-mount that preserves newlines), the replace is a
   // no-op.
   APPLE_PRIVATE_KEY: z.string().optional().transform((v) => (v ? v.replace(/\\n/g, "\n") : v)),
-  APPLE_BUNDLE_ID: z.string().optional(),
+  // Trimmed: a stray space or newline from a secret manager must not turn every genuine Apple notification into a
+  // bundle mismatch (BRA-300). Whitespace only = unset.
+  APPLE_BUNDLE_ID: z.string().optional().transform((v) => v?.trim()),
+  // BRA-300: which Apple environments the notification endpoint accepts (comma separated: Production, Sandbox,
+  // Xcode, LocalTesting). Unset = all four (a Sandbox event keeps being accepted and only marked). Checked
+  // together with APPLE_BUNDLE_ID against the signed payload; a typo fails at boot, not at the first event.
+  APPLE_ASN_ACCEPTED_ENVIRONMENTS: z
+    .string()
+    .optional()
+    .refine(
+      (v) => {
+        try {
+          parseAcceptedEnvironments(v);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { message: "APPLE_ASN_ACCEPTED_ENVIRONMENTS must be a comma separated list of: Production, Sandbox, Xcode, LocalTesting" },
+    ),
+  // BRA-303: source address check of the Apple notification endpoint. off (default) = no check; log = a request
+  // from outside Apple's 17.0.0.0/8 is logged and counted and still processed; enforce = refused with 403 before
+  // any signature work. The address is req.ip only (Express trust proxy = TRUST_PROXY_HOPS), never a header.
+  APPLE_NOTIFY_SOURCE_IP_MODE: z.enum(["off", "log", "enforce"]).default("off"),
+  // BRA-303: oldest accepted signedDate of a verified notification, in hours (also 5 minutes of clock skew into the
+  // future). Apple retries a failed delivery for roughly 72 hours, so the window must stay wider than that.
+  APPLE_NOTIFY_MAX_AGE_HOURS: z.coerce.number().positive().max(24 * 365).default(168),
+  // BRA-303: the app's numeric Apple id (digits only). When set, a Production notification must carry the same
+  // data.appAppleId. Unset = no check. Sandbox notifications are never checked (Apple does not send the id there).
+  APPLE_APP_APPLE_ID: z
+    .string()
+    .optional()
+    .transform((v) => (v?.trim() ? v.trim() : undefined))
+    .refine((v) => v === undefined || /^[0-9]+$/.test(v), { message: "APPLE_APP_APPLE_ID must be a digit string" }),
   // Legacy verifyReceipt fallback (pre-StoreKit 2 builds):
   APPLE_SHARED_SECRET: z.string().optional(),
   // Google Play Developer API:
@@ -250,6 +284,17 @@ const envShape = z.object({
   // create an infinite store-redelivery loop. The final validated attempt is
   // durably poisoned with a bounded code and terminally acknowledged.
   IAP_DELIVERY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  // BRA-297a: periodic Apple re-verification sweeper (modules/billing/iap/reverify-sweeper.ts).
+  // OFF by default: with ENABLED unset/false the API behaves exactly as before (no timer, no query,
+  // no Apple call). While ENABLED=true the sweeper stays in DRY-RUN (counts only, buckets in the log,
+  // no Apple call, no write) until DRY_RUN is set to the literal "false": both switches are separate
+  // operator decisions. BATCH = most rows re-verified per tick; INTERVAL_MIN = minutes between ticks.
+  IAP_REVERIFY_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
+  IAP_REVERIFY_DRY_RUN: z.string().optional().default("true").transform((v) => v !== "false"),
+  // With DRY_RUN=true: SHADOW=true asks Apple and logs bucketed would-close/would-update counts (no write); false = counts only.
+  IAP_REVERIFY_SHADOW: z.string().optional().default("false").transform((v) => v === "true"),
+  IAP_REVERIFY_BATCH: z.coerce.number().int().min(1).max(200).default(50),
+  IAP_REVERIFY_INTERVAL_MIN: z.coerce.number().int().min(5).max(1440).default(60),
   // RevenueCat (optional unified path covering both stores):
   REVENUECAT_WEBHOOK_SECRET: z.string().optional(),
   // ── Outbound-contact gates (legal finding B-06) ──

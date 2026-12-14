@@ -12,7 +12,7 @@
  *   POST   /marketplace/connectors/:slug/revoke    destroy credentials + disable
  *   POST   /marketplace/connectors/:slug/uninstall
  *
- * Publisher surfaces (auth required):
+ * Publisher surfaces (auth + ADMIN, marketplace:connector-manage):
  *   POST   /marketplace/publish              upsert a connector (own tenant)
  *   PATCH  /marketplace/connectors/:slug     update metadata (publisher only)
  *
@@ -24,6 +24,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
+import { requirePermission } from "../../middleware/require-permission";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
 import { encrypt, decrypt } from "../../lib/encryption";
@@ -139,7 +140,7 @@ tenantRouter.get("/installed", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/install", async (req, res, next) => {
+tenantRouter.post("/connectors/:slug/install", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const body = installSchema.parse(req.body);
     const connector = await prisma.connector.findUnique({ where: { slug: req.params.slug } });
@@ -256,21 +257,21 @@ tenantRouter.post("/connectors/:slug/install", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/refresh", async (req, res, next) => {
+tenantRouter.post("/connectors/:slug/refresh", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const { toolCount } = await refreshInstall(req.auth!.tenantId, req.params.slug);
     res.json({ success: true, toolCount });
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/revoke", async (req, res, next) => {
+tenantRouter.post("/connectors/:slug/revoke", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const { revokedAt } = await revokeInstall(req.auth!.tenantId, req.auth!.userId, req.params.slug);
     res.json({ success: true, revokedAt });
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/uninstall", async (req, res, next) => {
+tenantRouter.post("/connectors/:slug/uninstall", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     await uninstallInstall(req.auth!.tenantId, req.auth!.userId, req.params.slug);
     res.json({ success: true });
@@ -326,7 +327,7 @@ function isAdminEmail(email: string | null | undefined): boolean {
   return adminEmails.includes(email.toLowerCase());
 }
 
-tenantRouter.post("/publish", async (req, res, next) => {
+tenantRouter.post("/publish", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const body = publishSchema.parse(req.body);
     const tenantId = req.auth!.tenantId;
@@ -464,6 +465,16 @@ tenantRouter.post("/publish", async (req, res, next) => {
       tools: toolsManifest,
     });
 
+    // YENI-47: legacy installs have audience NULL. Bind them to the CURRENT (old)
+    // origin before the connector row can be re-pointed, otherwise the first call
+    // after a re-point would pin the NEW origin and send the stored credential there.
+    if (existing) {
+      await prisma.tenantConnector.updateMany({
+        where: { connectorId: existing.id, audience: null },
+        data: { audience: audienceOf(existing.mcpServerUrl) },
+      });
+    }
+
     const upserted = await prisma.connector.upsert({
       where: { slug: body.slug },
       create: {
@@ -593,7 +604,7 @@ const patchSchema = z.object({
   documentationUrl: z.string().url().max(500).nullable().optional(),
 });
 
-tenantRouter.patch("/connectors/:slug", async (req, res, next) => {
+tenantRouter.patch("/connectors/:slug", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const body = patchSchema.parse(req.body);
     const connector = await prisma.connector.findUnique({ where: { slug: req.params.slug } });

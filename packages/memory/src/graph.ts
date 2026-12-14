@@ -1,5 +1,5 @@
 import type { MemoryEdgeInput } from "@ai-company-os/core";
-import { prisma, assertTenantId, type MemoryDb, type TenantScoped } from "./db";
+import { assertTenantId, type MemoryDb, type TenantScoped } from "./db";
 import { logger } from "./logger";
 
 /**
@@ -13,7 +13,7 @@ import { logger } from "./logger";
  */
 export async function addEdge(
   input: TenantScoped<MemoryEdgeInput>,
-  db: MemoryDb = prisma,
+  db: MemoryDb,
 ): Promise<string> {
   assertTenantId("addEdge", input.tenantId);
   const { tenantId } = input;
@@ -58,7 +58,7 @@ export async function removeEdge(
   fromId: string,
   toId: string,
   relation: string,
-  db: MemoryDb = prisma,
+  db: MemoryDb,
 ): Promise<void> {
   assertTenantId("removeEdge", tenantId);
   await db.memoryEdge.deleteMany({
@@ -79,9 +79,9 @@ export async function removeEdge(
 export async function getRelatedMemories(
   tenantId: string,
   memoryItemId: string,
-  relation?: string,
+  relation: string | undefined,
   direction: "outgoing" | "incoming" | "both" = "both",
-  db: MemoryDb = prisma,
+  db: MemoryDb,
 ): Promise<
   Array<{
     id: string;
@@ -155,7 +155,7 @@ export async function getRelatedMemories(
 export async function findContradictions(
   tenantId: string,
   memoryItemId: string,
-  db: MemoryDb = prisma,
+  db: MemoryDb,
 ): Promise<Array<{ id: string; content: string }>> {
   const related = await getRelatedMemories(tenantId, memoryItemId, "contradicts", "both", db);
   return related.map((r) => ({ id: r.id, content: r.content }));
@@ -168,7 +168,7 @@ export async function getSubgraph(
   tenantId: string,
   memoryItemId: string,
   maxDepth = 2,
-  db: MemoryDb = prisma,
+  db: MemoryDb,
 ): Promise<Map<string, Array<{ targetId: string; relation: string; weight: number }>>> {
   assertTenantId("getSubgraph", tenantId);
   const graph = new Map<string, Array<{ targetId: string; relation: string; weight: number }>>();

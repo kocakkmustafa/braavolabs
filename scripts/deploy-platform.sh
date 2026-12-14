@@ -3,7 +3,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 readonly EXIT_INPUT=64 EXIT_HOST=65 EXIT_REMOTE=66 EXIT_IMAGE=67 EXIT_MIGRATION=68
 readonly EXIT_CUTOVER=69 EXIT_HEALTH_ROLLED_BACK=70 EXIT_ROLLBACK=71
-readonly EXIT_JOURNAL=72 EXIT_LOCK=75
+readonly EXIT_JOURNAL=72 EXIT_BACKUP=73 EXIT_LOCK=75
 readonly COMPOSE_PROJECT='env'
 readonly COMPOSE_NETWORK='env_default'
 readonly REVIEWED_PLAN_PREVIOUS_RELEASE='fd2b3c3ad7795f20a1cf93d3506c72cbf3a5424b'
@@ -83,6 +83,14 @@ readonly REVIEWED_V023_TENANT_REPOS_SHA256='4145fa65e39c02954a9e88d463cbfa8e35a3
 readonly REVIEWED_V023_SKILL_REGISTRY_PATH='packages/db/prisma/migrations/20261118300000_skill_registry/migration.sql'
 readonly REVIEWED_V023_SKILL_REGISTRY_SHA256='f7d435c27d89a1bd41da8b889ca2305e58a01fb1ca8c15bf0ff06cab67f94cf2'
 readonly REVIEWED_V023_MIGRATION_TREE_SHA256='a5f250afa342bf153deeaf965010a8d410b52ee6910a631d7d7ba3a591dadf21'
+# Tenants delete policy (BRA-359). RLS statements (ENABLE ROW LEVEL SECURITY, CREATE POLICY) are never
+# admitted by the generic rule below, which stays strict. This one file is admitted only as exactly itself
+# (a single Add, pinned sha256), against the pinned live release v0.2.11 and the exact reviewed 69-file
+# candidate migration tree. Any other delta, release or byte yields exit 68. Any change needs a new review.
+readonly REVIEWED_TENANTS_POLICY_PREVIOUS_RELEASE='2f79a920eff70eef74f43bf5cf3592e4e4234ad8'
+readonly REVIEWED_TENANTS_POLICY_PATH='packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql'
+readonly REVIEWED_TENANTS_POLICY_SHA256='8ead94593df5ce8990a599b808de4b1c806a752eda735ae6955771d96213e114'
+readonly REVIEWED_TENANTS_POLICY_MIGRATION_TREE_SHA256='6a936503517506f4b0cc14330874cb33aaf163a3d81138a9645e3eb6a30c3d94'
 
 die() { local code="$1"; shift; printf 'deploy-platform: %s\n' "$*" >&2; exit "$code"; }
 require_value() { test -n "${!1:-}" || die "$EXIT_INPUT" "missing required input: $1"; }
@@ -115,18 +123,148 @@ verify_pulled_ref() {
   test "$(printf '%s\n' "$refs" | grep -Fxc -- "$expected")" = 1
 }
 
+# Every image the cutover and the backup profile will start must be on the host
+# BEFORE the cutover: a pull failure after `up -d` would trigger a rollback of a
+# healthy release. Images already present (digest-pinned api/ui, pinned sidecars)
+# are left alone; a mutable tag that exists locally is not re-pulled, so a deploy
+# never silently changes a running side service. Needs the override written first.
+# Time limits (seconds, variables so tests can shorten them): image list 60, each
+# pull 300, each inspection 30 (all capped by the remaining budget), whole step 900,
+# checked before every return: an inspection that ends after the budget is a stop. A limit hit, or no usable `timeout`, returns 1 (the caller
+# exits 67 before any migration or cutover); a limit is never read as success. After
+# a timed-out pull the image is still inspected and must be present.
+prepull_inspect() {
+  # 0 present · 1 absent, failed or timed out (never read as present) · 2 no budget left (inspect not called)
+  local image="$1" deadline="$2" inspect_limit="$3" remaining limit
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 2
+  limit="$inspect_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+  timeout -k 10 "$limit" docker image inspect -- "$image" >/dev/null 2>&1 || return 1
+}
+
+prepull_missing_images() {
+  local images image list_limit pull_limit total_limit inspect_limit deadline remaining limit rc=0 irc
+  list_limit="${PREPULL_LIST_TIMEOUT:-60}"; pull_limit="${PREPULL_PULL_TIMEOUT:-300}"
+  total_limit="${PREPULL_TOTAL_TIMEOUT:-900}"; inspect_limit="${PREPULL_INSPECT_TIMEOUT:-30}"
+  for limit in "$list_limit" "$pull_limit" "$total_limit" "$inspect_limit"; do
+    case "$limit" in ""|*[!0-9]*|0) return 1 ;; esac
+  done
+  command -v timeout >/dev/null 2>&1 || return 1
+  deadline=$((SECONDS + total_limit))
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  limit="$list_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+  if test "${worker_mode:-off}" = on; then
+    # The worker image (same digest as the api) must be on the host before the cutover too.
+    images="$(timeout -k 10 "$limit" docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+      -f "$compose_file" -f "$override_file" --profile worker --profile backup config --images)" || return 1
+  else
+    images="$(timeout -k 10 "$limit" docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+      -f "$compose_file" -f "$override_file" --profile backup config --images)" || return 1
+  fi
+  test -n "$(printf '%s\n' "$images" | sed '/^[[:space:]]*$/d')" || return 1
+  remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  while IFS= read -r image; do
+    test -n "$image" || continue
+    irc=0; prepull_inspect "$image" "$deadline" "$inspect_limit" || irc=$?
+    case "$irc" in
+      0) remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1; continue ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+    remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+    limit="$pull_limit"; test "$remaining" -ge "$limit" || limit="$remaining"
+    rc=0
+    timeout -k 10 "$limit" docker pull -- "$image" >/dev/null || rc=$?
+    case "$rc" in 0|124|137) ;; *) return 1 ;; esac
+    prepull_inspect "$image" "$deadline" "$inspect_limit" || return 1
+    remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
+  done <<EOF
+$images
+EOF
+}
+
+# Optional dedicated worker (BRA-117). SEPARATE_WORKER=true in the host .env turns it on;
+# unset or false leaves every code path below exactly as it was (worker_mode=off).
+# worker_mode is "on" or "off". The value is read with a key-only grep; no other .env line is read.
+#
+# env_file_value KEY: the last "KEY=value" line (an `export ` prefix and spaces around the equals sign
+# are accepted), trimmed and unquoted; empty when the key is absent. Only that key's line is read.
+env_file_value() {
+  local line value
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" "$env_file" | tail -n 1 || true)"
+  value="${line#*=}"
+  value="${value%$'\r'}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  value="${value#\"}"; value="${value%\"}"
+  value="${value#\'}"; value="${value%\'}"
+  printf '%s' "$value"
+}
+
+# Longest drain the worker service's stop_grace_period (40 s in compose.prod.yaml) covers: the drain wait,
+# the 5 s force-exit margin in runStandaloneWorker and 5 s for closing Redis/Prisma/telemetry.
+readonly WORKER_MAX_DRAIN_MS=30000
+
+resolve_worker_mode() {
+  local value drain
+  worker_mode=off
+  value="$(env_file_value SEPARATE_WORKER)"
+  case "$value" in
+    ''|false) return 0 ;;
+    true) worker_mode=on ;;
+    *) return 1 ;;
+  esac
+  drain="$(env_file_value RUN_WORKER_DRAIN_TIMEOUT_MS)"
+  # Fail closed: the worker reads this with Number(), so "4.5e4" means 45000 there; anything that is not
+  # plain digits stops the release instead of skipping the stop-grace check.
+  case "$drain" in
+    '') ;;
+    *[!0-9]*) return 1 ;;
+    *) test "$drain" -le "$WORKER_MAX_DRAIN_MS" || return 1 ;;
+  esac
+}
+
+# A container named aicos-worker must belong to this compose project's worker service before the script
+# stops or removes it, or reads its image as the rollback target.
+verify_worker_labels() {
+  test "$(container_label aicos-worker com.docker.compose.project)" = "$COMPOSE_PROJECT" &&
+  test "$(container_label aicos-worker com.docker.compose.service)" = worker
+}
+
+# With a worker image the API is told to leave the pipeline-runs queue to the worker; without one the
+# override is byte-for-byte the historical api/ui pair.
 write_override() {
-  local api="$1" ui="$2" destination="$3" source
+  local api="$1" ui="$2" destination="$3" worker="${4:-}" source
   source="${destination}.source.$$"
   umask 077
-  printf 'services:\n  api:\n    image: %s\n  ui:\n    image: %s\n' "$api" "$ui" > "$source" || return 1
+  if test -n "$worker"; then
+    printf 'services:\n  api:\n    image: %s\n    environment:\n      RUN_WORKER_ENABLED: "false"\n  ui:\n    image: %s\n  worker:\n    image: %s\n' \
+      "$api" "$ui" "$worker" > "$source" || return 1
+  else
+    printf 'services:\n  api:\n    image: %s\n  ui:\n    image: %s\n' "$api" "$ui" > "$source" || return 1
+  fi
   atomic_file "$destination" "$source" || { safe_rm "$source"; return 1; }
   safe_rm "$source"
 }
 
 compose() {
-  docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
-    -f "$compose_file" -f "$override_file" "$@"
+  if test "${worker_mode:-off}" = on; then
+    docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+      -f "$compose_file" -f "$override_file" --profile worker "$@"
+  else
+    docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+      -f "$compose_file" -f "$override_file" "$@"
+  fi
+}
+
+# Before any migration or cutover: the candidate must really define the worker AND the API must really
+# be off the queue, otherwise two consumers (or none) would be started. The rendered config is only
+# counted, never printed (it holds secret values).
+verify_worker_topology() {
+  local rendered
+  rendered="$(compose config 2>/dev/null)" || return 1
+  printf '%s\n' "$rendered" | grep -Eq '^  worker:$' || return 1
+  test "$(printf '%s\n' "$rendered" | grep -Ec '^[[:space:]]+RUN_WORKER_ENABLED:')" = 1 || return 1
+  printf '%s\n' "$rendered" | grep -Eq '^[[:space:]]+RUN_WORKER_ENABLED: "?false"?$' || return 1
 }
 
 container_label() {
@@ -231,15 +369,20 @@ verify_compose_identity() {
 now_utc() { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
 
 journal_transition() {
-  local state="$1" result="$2" source="$journal_dir/.record.$$" record
+  local state="$1" result="$2" source="$journal_dir/.record.$$" record worker_extra=''
   transition_seq=$((transition_seq + 1))
   record="$journal_dir/$(printf '%04d' "$transition_seq")-${state}.json"
   umask 077
-  printf '{"schema":1,"sequence":%d,"at":"%s","release":"%s","tuple":"%s","api":"%s","ui":"%s","previousApi":"%s","previousUi":"%s","previousApiContainer":"%s","previousUiContainer":"%s","migration":"%s","cutover":"%s","health":"%s","backup":"%s","rollback":"%s","state":"%s","result":"%s"}\n' \
+  # Worker fields exist only when the dedicated worker is on; off keeps the record byte-identical.
+  if test "${worker_mode:-off}" = on; then
+    printf -v worker_extra ',"worker":"%s","previousWorker":"%s","previousWorkerContainer":"%s"' \
+      "$api_ref" "$previous_worker" "$previous_worker_container"
+  fi
+  printf '{"schema":1,"sequence":%d,"at":"%s","release":"%s","tuple":"%s","api":"%s","ui":"%s","previousApi":"%s","previousUi":"%s","previousApiContainer":"%s","previousUiContainer":"%s","migration":"%s","cutover":"%s","health":"%s","backup":"%s","rollback":"%s"%s,"state":"%s","result":"%s"}\n' \
     "$transition_seq" "$(now_utc)" "$release_commit" "$release_tuple" "$api_ref" "$ui_ref" \
     "$previous_api" "$previous_ui" "$previous_api_container" "$previous_ui_container" \
     "$migration_result" "$cutover_result" "$health_result" "$backup_result" \
-    "$rollback_result" "$state" "$result" > "$source" || return 1
+    "$rollback_result" "$worker_extra" "$state" "$result" > "$source" || return 1
   atomic_file "$record" "$source" "transition-$state-record" || { safe_rm "$source"; return 1; }
   atomic_file "$journal" "$record" "transition-$state-current" || { safe_rm "$source"; return 1; }
   safe_rm "$source" || return 1
@@ -269,7 +412,7 @@ health_https_200() {
 }
 
 verify_health() {
-  local deadline=$((SECONDS + 90)) attempt state starting pause api_state ui_state backup_running
+  local deadline=$((SECONDS + 90)) attempt state starting pause api_state ui_state backup_running worker_state
   local health_format='{{.State.Running}}:{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}'
   # One shared deadline covers Docker polling and all HTTPS probes. Only a
   # running, explicitly starting container is retryable; missing/error/unhealthy
@@ -279,8 +422,12 @@ verify_health() {
     ui_state="$(health_inspect aicos-ui "$deadline" "$health_format")" || return 1
     backup_running="$(health_inspect aicos-backup "$deadline" '{{.State.Running}}')" || return 1
     test "$backup_running" = true || return 1
+    worker_state=''
+    if test "${health_worker:-0}" = 1; then
+      worker_state="$(health_inspect aicos-worker "$deadline" "$health_format")" || return 1
+    fi
     starting=0
-    for state in "$api_state" "$ui_state"; do
+    for state in "$api_state" "$ui_state" ${worker_state:+"$worker_state"}; do
       case "$state" in
         true:healthy) ;;
         true:starting) starting=1 ;;
@@ -303,12 +450,32 @@ verify_health() {
 rollback_application() {
   rollback_result=pending
   journal_transition ROLLBACK_APPLICATION pending || return 1
-  write_override "$previous_api" "$previous_ui" "$override_file" || return 1
-  compose up -d --no-deps api ui || return 1
+  if test "${worker_mode:-off}" = on && test -n "$previous_worker"; then
+    # A worker was already running before this release: it comes back on its previous image and the
+    # API stays off the queue.
+    health_worker=1
+    write_override "$previous_api" "$previous_ui" "$override_file" "$previous_worker" || return 1
+    compose up -d --no-deps api ui worker || return 1
+  elif test "${worker_mode:-off}" = on; then
+    # First enablement: back to the in-process topology. Stop the worker first so it never overlaps
+    # with an API that consumes the queue again.
+    health_worker=0
+    write_override "$previous_api" "$previous_ui" "$override_file" || return 1
+    compose rm -sf worker || return 1
+    compose up -d --no-deps api ui || return 1
+  else
+    write_override "$previous_api" "$previous_ui" "$override_file" || return 1
+    # A stale worker (switch turned off after a deploy with it on) stays removed.
+    if test "${worker_stale:-0}" = 1; then compose --profile worker rm -sf worker || return 1; fi
+    compose up -d --no-deps api ui || return 1
+  fi
   compose --profile backup up -d postgres-backup || return 1
   verify_health || return 1
   test "$(resolve_running_ref aicos-api ghcr.io/kocakkmustafa/braavolabs/api)" = "$previous_api" || return 1
   test "$(resolve_running_ref aicos-ui ghcr.io/kocakkmustafa/braavolabs/ui)" = "$previous_ui" || return 1
+  if test "${health_worker:-0}" = 1; then
+    test "$(resolve_running_ref aicos-worker ghcr.io/kocakkmustafa/braavolabs/api)" = "$previous_worker" || return 1
+  fi
   atomic_file "$previous_good" "$previous_good_backup" rollback-previous-good || return 1
   rollback_result=restored
   journal_transition ROLLBACK_APPLICATION restored
@@ -494,6 +661,37 @@ reviewed_job_ux_delta() {
   test "$tree_hash" = "$REVIEWED_JOBUX_MIGRATION_TREE_SHA256"
 }
 
+reviewed_tenants_policy_delta() {
+  local staged="$1" delta_manifest="$2" path tree_hash
+  local discovery="$staged/migration-delta.name-status" meta="$staged/migration-delta.meta"
+  local reviewed_previous="${delta_previous_release:-${PREVIOUS_RELEASE_COMMIT:-}}"
+  local reviewed_candidate="${release_commit:-${RELEASE_COMMIT:-}}"
+  local reviewed_api="${api_ref:-${API_IMAGE_REF:-}}" reviewed_ui="${ui_ref:-${UI_IMAGE_REF:-}}"
+  test "$reviewed_previous" = "$REVIEWED_TENANTS_POLICY_PREVIOUS_RELEASE" || return 1
+  [[ "$reviewed_candidate" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ "$reviewed_api" =~ ^ghcr[.]io/kocakkmustafa/braavolabs/api@sha256:[0-9a-f]{64}$ ]] || return 1
+  [[ "$reviewed_ui" =~ ^ghcr[.]io/kocakkmustafa/braavolabs/ui@sha256:[0-9a-f]{64}$ ]] || return 1
+  for path in "$delta_manifest" "$discovery" "$meta" "$staged/$REVIEWED_TENANTS_POLICY_PATH"; do
+    test -f "$path" && test ! -L "$path" || return 1
+  done
+  for path in packages packages/db packages/db/prisma packages/db/prisma/migrations; do
+    test -d "$staged/$path" && test ! -L "$staged/$path" || return 1
+  done
+  test -z "$(find "$staged/packages/db/prisma/migrations" -type l -print -quit)" || return 1
+  # Exactly the one reviewed file, byte for byte, as an Add.
+  cmp -s "$delta_manifest" <(printf '%s  %s\n' "$REVIEWED_TENANTS_POLICY_SHA256" "$REVIEWED_TENANTS_POLICY_PATH") || return 1
+  cmp -s "$discovery" <(printf 'A\t%s\n' "$REVIEWED_TENANTS_POLICY_PATH") || return 1
+  test "$(sha256sum "$staged/$REVIEWED_TENANTS_POLICY_PATH" | awk '{print $1}')" = "$REVIEWED_TENANTS_POLICY_SHA256" || return 1
+  cmp -s "$meta" <(printf 'previousRelease=%s\ncandidateRelease=%s\napi=%s\nui=%s\ndiscoverySha256=%s\ndeltaSha256=%s\n' \
+    "$reviewed_previous" "$reviewed_candidate" "$reviewed_api" "$reviewed_ui" \
+    "$(sha256sum "$discovery" | awk '{print $1}')" \
+    "$(sha256sum "$delta_manifest" | awk '{print $1}')") || return 1
+  tree_hash="$(cd "$staged" &&
+    find packages/db/prisma/migrations -type f -name migration.sql -print0 |
+      LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')" || return 1
+  test "$tree_hash" = "$REVIEWED_TENANTS_POLICY_MIGRATION_TREE_SHA256"
+}
+
 reviewed_connector_delta() {
   local staged="$1" delta_manifest="$2" path tree_hash
   local discovery="$staged/migration-delta.name-status" meta="$staged/migration-delta.meta"
@@ -610,7 +808,15 @@ delta_discovery_matches_manifest() {
 }
 
 migration_is_eligible() {
-  local staged="$1" delta_manifest="$2" relative file normalized statement upper
+  local staged="$1" delta_manifest="$2" relative file normalized statement upper leading timed
+  local timeout_set="^SET[[:space:]]+LOCAL[[:space:]]+(LOCK_TIMEOUT|STATEMENT_TIMEOUT)([[:space:]]*=[[:space:]]*|[[:space:]]+TO[[:space:]]+)'[1-9][0-9]*(MS|S|MIN)'\$"
+  # Postgres units are case-sensitive: the original text must carry the lower-case unit.
+  local timeout_unit="'[1-9][0-9]*(ms|s|min)'\$"
+  # Words that would bring a query, row data or another table into an expand statement.
+  local query_word="(^|[^A-Z0-9_])(AS|SELECT|WITH|EXECUTE|RETURNING|INSERT|MERGE|VALUES|INHERITS|PARTITION)([^A-Z0-9_]|\$)"
+  local terminated=";[[:space:]]*\$"
+  local default_word="(^|[^A-Z0-9_])DEFAULT([^A-Z0-9_]|\$)"
+  local default_value="('([^']|'')*'(::[A-Z_][A-Z0-9_]*)?|-?[0-9]+(\\.[0-9]+)?|TRUE|FALSE|NULL|CURRENT_TIMESTAMP|CURRENT_DATE)"
   test -f "$delta_manifest" || return 1
   if reviewed_subscription_plan_bundle "$staged" "$delta_manifest"; then
     return 0
@@ -628,6 +834,13 @@ migration_is_eligible() {
        -e "$REVIEWED_V023_SANDBOX_ESCAPE_PATH" -e "$REVIEWED_V023_TENANT_REPOS_PATH" \
        -e "$REVIEWED_V023_SKILL_REGISTRY_PATH" "$staged/migration-delta.name-status"; then
     reviewed_v023_delta "$staged" "$delta_manifest"
+    return "$?"
+  fi
+  # The tenants delete-policy migration is admitted only as exactly itself; if its path
+  # shows up, nothing else (reviewed or generic) may apply.
+  if grep -Fq -e "$REVIEWED_TENANTS_POLICY_PATH" "$delta_manifest" ||
+     grep -Fq -e "$REVIEWED_TENANTS_POLICY_PATH" "$staged/migration-delta.name-status"; then
+    reviewed_tenants_policy_delta "$staged" "$delta_manifest"
     return "$?"
   fi
   # The connector scope/audience migration is admitted only as exactly itself; if
@@ -667,36 +880,90 @@ migration_is_eligible() {
     case "$relative" in packages/db/prisma/migrations/*/migration.sql) ;; *) return 1 ;; esac
     file="$staged/$relative"
     test -f "$file" && test ! -L "$file" || return 1
-    normalized="$(awk '
-      BEGIN { inblock=0 }
+    # A NUL byte ends a line early in some awk builds: refuse it.
+    tr -d '\000' < "$file" | cmp -s - "$file" || return 1
+    # Strip comments the way SQL lexes them, left to right: a -- comment ends the line and
+    # comment markers inside a '...' literal are literal text. Fail closed (exit 42) on
+    # whatever cannot be lexed with certainty here: dollar quotes, quoted identifiers,
+    # backslashes, nested or stray block markers, /* or */ inside a -- comment, and
+    # ; -- /* */ inside a literal (those would change how statements are split below).
+    normalized="$(awk -v q="'" '
+      BEGIN { block=0; lit=0; bad=0 }
       {
-        line=$0
-        while (1) {
-          if (inblock) {
-            if (match(line,/\*\//)) { line=substr(line,RSTART+RLENGTH); inblock=0 } else { line=""; break }
-          } else if (match(line,/\/\*/)) {
-            before=substr(line,1,RSTART-1); line=substr(line,RSTART+RLENGTH); inblock=1; printf "%s ",before
-          } else { sub(/--.*/,"",line); print line; break }
+        line=$0; out=""; n=length(line); i=1
+        # Postgres also ends a -- comment at a bare CR; only a CRLF line end is accepted.
+        if (index(substr(line,1,n-1),"\r")) { bad=1; exit }
+        while (i <= n) {
+          c=substr(line,i,1); d=substr(line,i,2)
+          if (block) {
+            if (d == "/*") { bad=1; exit }
+            if (d == "*/") { block=0; out=out " "; i+=2; continue }
+            i++; continue
+          }
+          if (lit) {
+            if (c == q) {
+              if (substr(line,i+1,1) == q) { out=out q q; i+=2; continue }
+              lit=0; out=out c; i++; continue
+            }
+            if (c == ";" || c == "\\" || d == "--" || d == "/*" || d == "*/") { bad=1; exit }
+            out=out c; i++; continue
+          }
+          if (d == "--") {
+            rest=substr(line,i)
+            if (index(rest,"/*") || index(rest,"*/")) { bad=1; exit }
+            break
+          }
+          if (d == "/*") { block=1; out=out " "; i+=2; continue }
+          if (d == "*/" || c == "\"" || c == "$" || c == "\\") { bad=1; exit }
+          if (c == q) lit=1
+          out=out c; i++
         }
+        print out
       }
-      END { if (inblock) exit 42 }
+      END { if (bad || block || lit) exit 42 }
     ' "$file")" || return 1
+    # Every statement, the last one included, must end with a ";": the file must end with one
+    # (trailing whitespace allowed), so a file with an earlier ";" but an unterminated last statement is refused.
+    [[ "$normalized" =~ $terminated ]] || return 1
+    leading=1 timed=0
     while IFS= read -r statement; do
       statement="$(printf '%s' "$statement" | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ //;s/ $//')"
       test -z "$statement" && continue
       upper="$(printf '%s' "$statement" | tr '[:lower:]' '[:upper:]')"
+      # Only before any other statement of the file: a transaction-local, bounded lock/statement
+      # timeout (the CI migration-safety gate requires both). SET LOCAL ends with the file's
+      # implicit transaction, so it never reaches a later migration. Anywhere else it is refused.
+      if test "$leading" = 1 && [[ "$upper" =~ $timeout_set ]] && [[ "$statement" =~ $timeout_unit ]]; then
+        timed=1
+        continue
+      fi
+      leading=0
+      # CREATE INDEX CONCURRENTLY cannot run inside the transaction a SET LOCAL file implies.
+      if test "$timed" = 1 && [[ "$upper" =~ ^CREATE[[:space:]]+INDEX[[:space:]]+CONCURRENTLY ]]; then
+        return 1
+      fi
       if [[ "$upper" =~ ^CREATE[[:space:]]+TABLE[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
-        :
+        # A query or another table cannot ride along (CREATE TABLE ... AS (WITH ... DELETE ...)).
+        [[ "$upper" =~ $query_word ]] && return 1
       elif [[ "$upper" =~ ^ALTER[[:space:]]+TABLE[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ADD[[:space:]]+COLUMN[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+.+$ ]]; then
+        # One action only: a comma could chain another action (", DROP COLUMN ...").
+        case "$upper" in *,*) return 1 ;; esac
+        [[ "$upper" =~ $query_word ]] && return 1
         printf '%s' "$upper" | grep -Eiq \
-          '(^|[[:space:]])(NOT[[:space:]]+NULL|REFERENCES|PRIMARY[[:space:]]+KEY|UNIQUE|CHECK)([[:space:]]|$)' && return 1
+          '(^|[^[:alnum:]_])(NOT[[:space:]]+NULL|REFERENCES|PRIMARY[[:space:]]+KEY|UNIQUE|CHECK|CONSTRAINT|SMALLSERIAL|BIGSERIAL|SERIAL[248]?)([^[:alnum:]_]|$)' && return 1
+        # A default runs for every existing row: only one plain constant, as the last clause.
+        if [[ "$upper" =~ $default_word ]]; then
+          [[ "$upper" =~ ^(.*)[[:space:]]DEFAULT[[:space:]]+$default_value$ ]] || return 1
+          [[ "${BASH_REMATCH[1]}" =~ $default_word ]] && return 1
+        fi
       elif [[ "$upper" =~ ^CREATE[[:space:]]+INDEX([[:space:]]+CONCURRENTLY)?[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ON[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
-        :
+        [[ "$upper" =~ $query_word ]] && return 1
       else
         return 1
       fi
     done < <(printf '%s\n' "$normalized" | awk 'BEGIN{RS=";"}{gsub(/[\r\n]+/," "); print}')
   done < <(awk '{print $2}' "$delta_manifest")
+  return 0
 }
 
 verify_manifest_membership() {
@@ -803,7 +1070,11 @@ signal_remote() {
 
 verify_candidate_running() {
   test "$(resolve_running_ref aicos-api ghcr.io/kocakkmustafa/braavolabs/api)" = "$api_ref" &&
-  test "$(resolve_running_ref aicos-ui ghcr.io/kocakkmustafa/braavolabs/ui)" = "$ui_ref"
+  test "$(resolve_running_ref aicos-ui ghcr.io/kocakkmustafa/braavolabs/ui)" = "$ui_ref" || return 1
+  # The worker runs the API image: it must be exactly the API digest of this release.
+  if test "${worker_mode:-off}" = on; then
+    test "$(resolve_running_ref aicos-worker ghcr.io/kocakkmustafa/braavolabs/api)" = "$api_ref" || return 1
+  fi
 }
 
 run_candidate_migration() {
@@ -811,9 +1082,171 @@ run_candidate_migration() {
     'test -n "${MIGRATE_DATABASE_URL:-}"; export DATABASE_URL="$MIGRATE_DATABASE_URL"; cd /app/packages/db; exec npx prisma migrate deploy'
 }
 
+# Mandatory pre-migration logical backup (BRA-123). The dump lives under
+# $app_root/predeploy-backups (mutable state, outside the sealed release input).
+# Output is limited to fixed words, whole MiB (rounded down) and sha256; never a
+# path, file name, connection string or command output. Every failure prints ONE
+# line: `predeploy backup: failed reason=<dir|disk|dump|timeout|gzip|size|move|digest>`.
+#
+# Only plain files whose name matches EXACTLY
+#   predeploy-<40 hex>-<YYYYMMDDTHHMMSSZ>.sql.gz   (and its .part.<digits> form)
+# are ever read, counted or deleted; nothing else in the directory is touched.
+#
+# Argument "resume" (release already cut over; its migration was applied by the
+# earlier run): NO new dump is taken and a backup problem can never fail the
+# deploy or roll back. A verified backup of this release is reported if present.
+# Fresh path: a NEW dump is ALWAYS taken (never reused, whatever the age of an
+# earlier one) after a free-space check. Retention keeps the newest three plus
+# the OLDEST verified dump of this release, the true "pre-migration" one (later
+# dumps of the same release may contain a half-applied migration). A later
+# release's deploy can delete it (protection covers only the release being deployed).
+
+# Prints "<stamp> <name>" for each exact-pattern plain file ($1 = commit filter,
+# $2 = max age in minutes; both optional). Needs $dir.
+backup_candidates() {
+  local commit="${1:-}" maxmin="${2:-}" file base
+  { if test -n "$maxmin"; then
+      find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz' -mmin "-$maxmin" -print0
+    else
+      find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz' -print0
+    fi; } 2>/dev/null | while IFS= read -r -d '' file; do
+    base="${file##*/}"
+    [[ "$base" =~ ^predeploy-([0-9a-f]{40})-([0-9]{8}T[0-9]{6}Z)\.sql\.gz$ ]] || continue
+    test -z "$commit" || test "${BASH_REMATCH[1]}" = "$commit" || continue
+    printf '%s %s\n' "${BASH_REMATCH[2]}" "$base"
+  done || :
+}
+
+# Sets reuse_size / reuse_digest / reuse_path from the newest verified backup of
+# this release ($1 = max age in minutes, empty = any age; $2 = "oldest" picks the
+# oldest verified one instead of the newest).
+find_verified_backup() {
+  local list line path size digest order=-r
+  test "${2:-}" != oldest || order=''
+  # shellcheck disable=SC2086
+  list="$(backup_candidates "$release_commit" "${1:-}" | sort $order || :)"
+  test -n "$list" || return 1
+  while IFS= read -r line; do
+    path="$dir/${line#* }"
+    if test -f "$path" && ! test -L "$path" && gzip -t "$path" 2>/dev/null; then
+      size="$(wc -c 2>/dev/null < "$path" | tr -d ' ')"
+      digest="$(sha256sum "$path" 2>/dev/null | awk '{print $1}')"
+      if [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024 && [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+        reuse_size="$size"; reuse_digest="$digest"; reuse_path="$path"
+        return 0
+      fi
+    fi
+  done <<< "$list"
+  return 1
+}
+
+# Keep the newest three exact-pattern backups, plus ($1 = the dump taken in this
+# run) and the OLDEST verified dump of this release (a corrupt oldest one is not
+# protected; the next verified one is). Normally at most four files remain; if the
+# server clock went backwards, five (disk space only, no data loss). Drops
+# exact-pattern .part leftovers older than a day. Never blocks.
+backup_retention() {
+  local protect="${1:-}" oldest='' list line path kept=0 file base
+  if find_verified_backup '' oldest; then oldest="$reuse_path"; fi
+  list="$(backup_candidates | sort -r || :)"
+  if test -n "$list"; then
+    while IFS= read -r line; do
+      kept=$((kept + 1))
+      test "$kept" -gt 3 || continue
+      path="$dir/${line#* }"
+      test "$path" != "$protect" || continue
+      test -z "$oldest" || test "$path" != "$oldest" || continue
+      rm -f -- "$path" 2>/dev/null || :
+    done <<< "$list"
+  fi
+  find "$dir" -maxdepth 1 -type f -name 'predeploy-*.sql.gz.part.*' -mtime +1 -print0 2>/dev/null |
+    while IFS= read -r -d '' file; do
+      base="${file##*/}"
+      [[ "$base" =~ ^predeploy-[0-9a-f]{40}-[0-9]{8}T[0-9]{6}Z\.sql\.gz\.part\.[0-9]+$ ]] || continue
+      rm -f -- "$file" 2>/dev/null || :
+    done || :
+}
+
+predeploy_backup() {
+  local mode="${1:-new}" dir="$app_root/predeploy-backups" stamp final part size digest prev_umask
+  local reuse_size='' reuse_digest='' reuse_path='' first_of_release=yes newest newest_size free_kib need_kib reason rcs=()
+  prev_umask="$(umask)"
+  umask 077
+  if test "$mode" = resume; then
+    if test -d "$dir" && ! test -L "$dir" && find_verified_backup ''; then
+      printf 'predeploy backup: size_mib=%s sha256=%s reused=yes\n' "$((reuse_size / 1048576))" "$reuse_digest"
+    else
+      printf 'predeploy backup: none (resume)\n'
+    fi
+    umask "$prev_umask"
+    return 0
+  fi
+  if test -L "$dir" || ! install -d -m 0700 "$dir" 2>/dev/null; then
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=dir\n'; return 1
+  fi
+  # Fresh path never reuses: note only whether this release already has a
+  # verified backup (decided before the new dump exists).
+  if find_verified_backup ''; then first_of_release=no; fi
+  # Free-space check (backup directory's file system): at least 1 GiB and three
+  # times the newest existing backup; otherwise no dump is attempted.
+  newest_size=0
+  newest="$(backup_candidates | sort -r | head -n 1 || :)"
+  if test -n "$newest"; then
+    newest_size="$(wc -c 2>/dev/null < "$dir/${newest#* }" | tr -d ' ')"
+    [[ "$newest_size" =~ ^[0-9]+$ ]] || newest_size=0
+  fi
+  need_kib=$(( (newest_size * 3 + 1023) / 1024 ))
+  test "$need_kib" -ge 1048576 || need_kib=1048576
+  free_kib="$(df -Pk "$dir" 2>/dev/null | awk 'NR==2 {print $4}' || :)"
+  if ! [[ "$free_kib" =~ ^[0-9]+$ ]] || test "$free_kib" -lt "$need_kib"; then
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=disk\n'; return 1
+  fi
+  stamp="$(date -u '+%Y%m%dT%H%M%SZ')"
+  final="$dir/predeploy-${release_commit}-${stamp}.sql.gz"
+  part="${final}.part.$$"
+  # Two time limits: `timeout 600` inside the postgres container, and an outer
+  # `timeout -k 10 660` so a hung docker client cannot hold the deploy lock.
+  reason=''
+  timeout -k 10 660 docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+    -f "$compose_file" -f "$override_file" \
+    exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod </dev/null 2>/dev/null |
+    gzip 2>/dev/null > "$part" 2>/dev/null || { rcs=("${PIPESTATUS[@]}"); reason=dump; }
+  if test -n "$reason"; then
+    case "${rcs[0]:-0}" in
+      124|137) reason=timeout ;;
+      0|141) reason=gzip ;;
+    esac
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=%s\n' "$reason"; return 1
+  fi
+  if ! gzip -t "$part" 2>/dev/null; then
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=gzip\n'; return 1
+  fi
+  size="$(wc -c 2>/dev/null < "$part" | tr -d ' ')"
+  if ! { [[ "$size" =~ ^[0-9]+$ ]] && test "$size" -gt 1024; }; then
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=size\n'; return 1
+  fi
+  if ! mv -f -- "$part" "$final" 2>/dev/null; then
+    rm -f -- "$part" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=move\n'; return 1
+  fi
+  digest="$(sha256sum "$final" 2>/dev/null | awk '{print $1}')"
+  if ! [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+    rm -f -- "$final" 2>/dev/null || :
+    umask "$prev_umask"; printf 'predeploy backup: failed reason=digest\n'; return 1
+  fi
+  printf 'predeploy backup: size_mib=%s sha256=%s first_of_release=%s\n' "$((size / 1048576))" "$digest" "$first_of_release"
+  backup_retention "$final"
+  umask "$prev_umask"
+  return 0
+}
+
 remote_main() {
   release_commit="$1"; api_ref="$2"; ui_ref="$3"; app_root="$4"; incoming="$5"
   test "$app_root" = /opt/braavolabs || test "${DEPLOY_HERMETIC_TEST:-0}" = 1 || exit "$EXIT_INPUT"
+  [[ "$release_commit" =~ ^[0-9a-f]{40}$ ]] || exit "$EXIT_INPUT"
   is_digest_ref "$api_ref" && is_digest_ref "$ui_ref" || exit "$EXIT_INPUT"
   case "$incoming" in "$app_root/incoming/$release_commit."[0-9]*) ;; *) exit "$EXIT_INPUT" ;; esac
   release_root="$app_root/releases/$release_commit"
@@ -837,6 +1270,9 @@ remote_main() {
   exec 9>"$app_root/deploy.lock"
   flock -n 9 || exit "$EXIT_LOCK"
   test -f "$env_file" || exit "$EXIT_REMOTE"
+  previous_worker=''; previous_worker_container=''; health_worker=0; worker_stale=0
+  resolve_worker_mode || exit "$EXIT_REMOTE"
+  if test "$worker_mode" = on; then health_worker=1; fi
   install -d -m 0700 "$release_root" "$journal_dir"
   durable_candidate_seen=0
   if test -f "$previous_good" && test "$(json_field release "$previous_good")" = "$release_commit"; then
@@ -874,6 +1310,22 @@ remote_main() {
   previous_ui_container="$(docker inspect --format '{{.Id}}' aicos-ui)" || exit "$EXIT_REMOTE"
   is_digest_ref "$active_api" && is_digest_ref "$active_ui" || exit "$EXIT_ROLLBACK"
   verify_compose_identity || exit "$EXIT_REMOTE"
+  if test "$worker_mode" = on; then
+    # What the worker runs now (empty when there is no worker container yet): the rollback target.
+    if previous_worker_container="$(docker inspect --format '{{.Id}}' aicos-worker 2>/dev/null)"; then
+      verify_worker_labels || exit "$EXIT_REMOTE"
+      previous_worker="$(resolve_running_ref aicos-worker ghcr.io/kocakkmustafa/braavolabs/api)" || exit "$EXIT_REMOTE"
+      is_digest_ref "$previous_worker" || exit "$EXIT_REMOTE"
+    else
+      previous_worker_container=''
+    fi
+  elif docker inspect --format '{{.Id}}' aicos-worker >/dev/null 2>&1; then
+    # Switch turned off again after a deploy with it on: that worker (old image) would keep consuming
+    # next to an API that consumes the queue again. It is stopped and removed in the cutover step,
+    # right before the API comes up, so a failing migration leaves the working topology untouched.
+    verify_worker_labels || exit "$EXIT_REMOTE"
+    worker_stale=1
+  fi
 
   recorded_release=''; recorded_tuple=''; recorded_api=''; recorded_ui=''
   recorded_result=''; recorded_state=''; resume_candidate=0
@@ -888,6 +1340,13 @@ remote_main() {
     if test "$recorded_state" = COMMIT_RELEASE &&
        { test "$recorded_result" = pending || test "$recorded_result" = success; }; then
       journal_identity_matches_candidate || exit "$EXIT_IMAGE"
+    fi
+    if test "$worker_mode" = on && grep -q '"previousWorker":"' "$journal"; then
+      # This release already recorded the worker it replaced: that record, not the (possibly
+      # already replaced) live container, is the rollback target.
+      previous_worker="$(json_field previousWorker "$journal")"
+      previous_worker_container="$(json_field previousWorkerContainer "$journal")"
+      test -z "$previous_worker" || is_digest_ref "$previous_worker" || exit "$EXIT_REMOTE"
     fi
   fi
 
@@ -910,7 +1369,19 @@ remote_main() {
   fi
 
   verify_pulled_ref "$api_ref" && verify_pulled_ref "$ui_ref" || exit "$EXIT_IMAGE"
-  write_override "$api_ref" "$ui_ref" "$override_file" || exit "$EXIT_JOURNAL"
+  if test "$worker_mode" = on; then
+    # The worker runs the API image: one digest, verified above like the api's.
+    is_digest_ref "$api_ref" || exit "$EXIT_IMAGE"
+    write_override "$api_ref" "$ui_ref" "$override_file" "$api_ref" || exit "$EXIT_JOURNAL"
+    verify_worker_topology || exit "$EXIT_REMOTE"
+  else
+    write_override "$api_ref" "$ui_ref" "$override_file" || exit "$EXIT_JOURNAL"
+  fi
+  # Resume path: the candidate is already cut over and running; a pull failure or
+  # abort must not roll back a healthy candidate, so nothing is pre-pulled here.
+  if test "$resume_candidate" = 0; then
+    prepull_missing_images || exit "$EXIT_IMAGE"
+  fi
   migration_is_eligible "$staged_root" "$staged_root/migration-delta.sha256" || {
     migration_result=manual-review-required
     journal_transition MIGRATE_CANDIDATE rejected || exit "$EXIT_JOURNAL"
@@ -919,6 +1390,9 @@ remote_main() {
 
   if test "$resume_candidate" = 1; then
     verify_candidate_running || { fail_after_cutover "$EXIT_IMAGE"; exit "$?"; }
+    # Resume: the migration was already applied; no new dump, and a missing
+    # backup never fails or rolls back this release (always returns 0).
+    predeploy_backup resume
     migration_result=pending
     run_candidate_migration || { fail_after_cutover "$EXIT_MIGRATION"; exit "$?"; }
     migration_result=no-op
@@ -939,6 +1413,11 @@ remote_main() {
 
   journal_transition CAPTURE_PREVIOUS complete || exit "$EXIT_JOURNAL"
   journal_transition STAGE_RELEASE complete || exit "$EXIT_JOURNAL"
+  predeploy_backup || {
+    migration_result=backup-failed
+    journal_transition MIGRATE_CANDIDATE rejected || exit "$EXIT_JOURNAL"
+    exit "$EXIT_BACKUP"
+  }
   migration_result=pending
   journal_transition MIGRATE_CANDIDATE pending || exit "$EXIT_JOURNAL"
   run_candidate_migration || {
@@ -951,7 +1430,14 @@ remote_main() {
   cutover_result=pending
   journal_transition CUTOVER pending || exit "$EXIT_JOURNAL"
   cutover_active=1
-  compose up -d --no-deps api ui || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
+  if test "$worker_stale" = 1; then
+    compose --profile worker rm -sf worker || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
+  fi
+  if test "$worker_mode" = on; then
+    compose up -d --no-deps api ui worker || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
+  else
+    compose up -d --no-deps api ui || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
+  fi
   cutover_result=complete
   after_cutover_transition CUTOVER complete || exit "$?"
   backup_result=pending

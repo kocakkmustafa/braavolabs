@@ -37,6 +37,13 @@ export const TOOL_TIERS_BY_PLAN: Readonly<Record<ToolPolicyPlan, Readonly<Record
  */
 export const LAZY_REGISTERED_OPEN_TOOLS: readonly string[] = ["delegate"];
 
+/**
+ * BRA-217 (e): tools that are ELEVATED by name, whatever their registry meta says. `email_send` and
+ * `social_create_post` reach outside the company (a send, or a draft that can become a public post), so only an
+ * ADMIN may assign them. Their handler behaviour is not part of this policy.
+ */
+export const ALWAYS_ELEVATED_TOOLS: readonly string[] = ["email_send", "social_create_post"];
+
 /** A tool name is 1-64 chars of [a-z0-9_]. Anything else is refused as malformed before any lookup. */
 export const TOOL_NAME_PATTERN = /^[a-z0-9_]{1,64}$/;
 

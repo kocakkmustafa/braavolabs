@@ -8,6 +8,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Router } from "express";
+import { logger } from "../../lib/logger";
 
 const prismaMock = vi.hoisted(() => ({
   user: { findUnique: vi.fn(), count: vi.fn(), delete: vi.fn() },
@@ -16,14 +17,20 @@ const prismaMock = vi.hoisted(() => ({
 }));
 const revokeMock = vi.hoisted(() => vi.fn());
 const tombstoneMock = vi.hoisted(() => vi.fn());
+const qr = vi.hoisted(() => ({ rows: [{ id: "row" }] as unknown[] }));
 
 vi.mock("../../lib/db", () => ({
   prisma: prismaMock,
   // BRA-P2-07: silme tenantTx içinde; sahte tx aynı mock'lara yönlenir, devir adayı/sahiplik yok.
   tenantTx: (fn: (tx: unknown) => unknown) => fn({
-    $queryRaw: vi.fn().mockResolvedValue([]),
+    $queryRaw: vi.fn(async () => qr.rows),
     companyMember: { findMany: vi.fn().mockResolvedValue([]) },
-    user: { delete: (...a: unknown[]) => prismaMock.user.delete(...a) },
+    user: {
+      count: (...a: unknown[]) => prismaMock.user.count(...a),
+      delete: (...a: unknown[]) => prismaMock.user.delete(...a),
+    },
+    tenant: { delete: (...a: unknown[]) => prismaMock.tenant.delete(...a) },
+    activityLog: { create: (...a: unknown[]) => prismaMock.activityLog.create(...a) },
   }),
 }));
 vi.mock("../../middleware/auth", () => ({ authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next() }));
@@ -39,7 +46,11 @@ vi.mock("./apple-revocation", async (importOriginal) => ({
   revokeAppleAccess: (...args: unknown[]) => revokeMock(...args),
 }));
 
-vi.mock("./erasure-tombstones", () => ({ recordErasureTombstones: (...args: unknown[]) => tombstoneMock(...args) }));
+const ledgerMock = vi.hoisted(() => vi.fn());
+vi.mock("./erasure-tombstones", () => ({
+  recordErasureTombstones: (...args: unknown[]) => tombstoneMock(...args),
+  appendErasureLedger: (...args: unknown[]) => ledgerMock(...args),
+}));
 
 const { userRouter } = await import("./user.router");
 
@@ -73,6 +84,9 @@ beforeEach(() => {
   prismaMock.tenant.delete.mockResolvedValue({});
   prismaMock.activityLog.create.mockResolvedValue({});
   tombstoneMock.mockResolvedValue([]);
+  qr.rows = [{ id: "row" }];
+  ledgerMock.mockReset();
+  ledgerMock.mockResolvedValue(undefined);
 });
 
 describe("DELETE /users/me Apple revocation outcome", () => {
@@ -139,7 +153,8 @@ describe("DELETE /users/me Apple revocation outcome", () => {
     });
     await invoke({ confirm: "DELETE" });
     expect(tombstoneMock).toHaveBeenCalledExactlyOnceWith(
-      [{ kind: "user", id: "u1" }, { kind: "tenant", id: "t1" }], { ledgerPath: "/synthetic/erasure-ledger.jsonl" });
+      [{ kind: "user", id: "u1" }, { kind: "tenant", id: "t1" }], { tx: expect.anything() });
+    expect(ledgerMock).toHaveBeenCalledWith([], "/synthetic/erasure-ledger.jsonl"); // after commit, outside the transaction
     expect(prismaMock.tenant.delete).toHaveBeenCalledTimes(1);
   });
 
@@ -149,7 +164,7 @@ describe("DELETE /users/me Apple revocation outcome", () => {
     prismaMock.user.delete.mockResolvedValue({});
     revokeMock.mockResolvedValue("NOT_LINKED");
     await invoke({ confirm: "DELETE" });
-    expect(tombstoneMock).toHaveBeenCalledExactlyOnceWith([{ kind: "user", id: "u1" }], expect.anything());
+    expect(tombstoneMock).toHaveBeenCalledExactlyOnceWith([{ kind: "user", id: "u1" }], { tx: expect.anything() });
     expect(prismaMock.user.delete).toHaveBeenCalledTimes(1);
     expect(prismaMock.tenant.delete).not.toHaveBeenCalled();
   });
@@ -161,6 +176,27 @@ describe("DELETE /users/me Apple revocation outcome", () => {
     expect(nextErr).toBeDefined();
     expect(prismaMock.tenant.delete).not.toHaveBeenCalled();
     expect(prismaMock.user.delete).not.toHaveBeenCalled();
+    expect(ledgerMock).not.toHaveBeenCalled(); // rolled back: no ledger entry
+  });
+
+  it("writes no e-mail to the audit row or to logger.info arguments", async () => {
+    prismaMock.user.findUnique.mockResolvedValue({ ...user(null), email: "synthetic@example.invalid" });
+    revokeMock.mockResolvedValue("NOT_LINKED");
+    await invoke({ confirm: "DELETE" });
+    expect(prismaMock.activityLog.create).toHaveBeenCalled();
+    expect(JSON.stringify(prismaMock.activityLog.create.mock.calls)).not.toMatch(/@|email/i);
+    expect(vi.mocked(logger.info)).toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toMatch(/@|email/i);
+  });
+
+  it("answers 404 (not 500) and erases nothing when the lock query finds no row (double click)", async () => {
+    prismaMock.user.findUnique.mockResolvedValue(user(null));
+    qr.rows = [];
+    const { nextErr } = await invoke({ confirm: "DELETE" });
+    expect(nextErr).toMatchObject({ statusCode: 404 });
+    expect(prismaMock.tenant.delete).not.toHaveBeenCalled();
+    expect(prismaMock.user.delete).not.toHaveBeenCalled();
+    expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
   });
 });
 

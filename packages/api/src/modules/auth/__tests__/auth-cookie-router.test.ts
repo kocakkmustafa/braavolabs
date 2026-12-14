@@ -23,6 +23,7 @@ const revokeAllMock = vi.hoisted(() => vi.fn());
 const userIdFromRefreshMock = vi.hoisted(() => vi.fn());
 const passwordResetMock = vi.hoisted(() => vi.fn());
 const resendVerifyMock = vi.hoisted(() => vi.fn());
+const redeemExchangeMock = vi.hoisted(() => vi.fn());
 
 // Mock the whole service module — only the functions the tested handlers
 // call need real behavior; the rest are referenced only inside untested
@@ -35,6 +36,7 @@ vi.mock("../auth.service", () => ({
   userIdFromRefreshToken: (...a: unknown[]) => userIdFromRefreshMock(...a),
   requestPasswordReset: (...a: unknown[]) => passwordResetMock(...a),
   resendVerifyEmail: (...a: unknown[]) => resendVerifyMock(...a),
+  redeemOAuthExchange: (...a: unknown[]) => redeemExchangeMock(...a),
 }));
 // Handler fixtures must not instantiate the production Redis client through
 // the router's rate-limit dependency. No socket is needed for cookie contracts.
@@ -53,12 +55,14 @@ const clearAuthCookiesMock = vi.hoisted(() => vi.fn());
 const getCookieAccessTokenMock = vi.hoisted(() => vi.fn());
 const getCookieRefreshTokenMock = vi.hoisted(() => vi.fn());
 const csrfOkMock = vi.hoisted(() => vi.fn());
+const bodyMock = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/authCookies", () => ({
   setAuthCookies: (...a: unknown[]) => setAuthCookiesMock(...a),
   clearAuthCookies: (...a: unknown[]) => clearAuthCookiesMock(...a),
   getCookieAccessToken: (...a: unknown[]) => getCookieAccessTokenMock(...a),
   getCookieRefreshToken: (...a: unknown[]) => getCookieRefreshTokenMock(...a),
   csrfOkForCookieAuth: (...a: unknown[]) => csrfOkMock(...a),
+  authResponseBody: (...a: unknown[]) => bodyMock(...a),
 }));
 
 import { authRouter } from "../auth.router";
@@ -111,6 +115,7 @@ const BUNDLE = {
 beforeEach(() => {
   vi.clearAllMocks();
   csrfOkMock.mockReturnValue(true);
+  bodyMock.mockImplementation((_req: unknown, b: unknown) => b);
   getCookieAccessTokenMock.mockReturnValue(null);
   getCookieRefreshTokenMock.mockReturnValue(null);
 });
@@ -151,6 +156,47 @@ describe("POST /register", () => {
     expect(nextErr).toBeUndefined();
     expect(registerMock).toHaveBeenCalledWith(body, "pt-BR");
   });
+});
+
+describe("POST /oauth/exchange", () => {
+  const handler = getHandler(authRouter, "post", "/oauth/exchange");
+
+  it("sets auth cookies with the redeemed bundle (no-op when the flag is off) and keeps the body", async () => {
+    redeemExchangeMock.mockResolvedValue(BUNDLE);
+    const { res, nextErr } = await invoke(handler, { body: { code: "one-time-code" } });
+    expect(nextErr).toBeUndefined();
+    expect(redeemExchangeMock).toHaveBeenCalledWith("one-time-code");
+    expect(setAuthCookiesMock).toHaveBeenCalledWith(res, BUNDLE);
+    expect(res.body).toBe(BUNDLE);
+  });
+
+  it("does not set cookies when the code is invalid", async () => {
+    redeemExchangeMock.mockRejectedValue(new Error("invalid"));
+    const { nextErr } = await invoke(handler, { body: { code: "bad" } });
+    expect(nextErr).toBeDefined();
+    expect(setAuthCookiesMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("web response bodies carry no tokens in cookie mode (BRA-018 v)", () => {
+  const SAFE = { user: BUNDLE.user, tenant: BUNDLE.tenant };
+  const cases: Array<[string, string, () => void, Record<string, unknown>]> = [
+    ["/login", "login", () => loginMock.mockResolvedValue(BUNDLE), { email: "a@b.com", password: "x" }],
+    ["/register", "register", () => registerMock.mockResolvedValue(BUNDLE), { email: "a@b.com", password: "Strong1Pass", name: "A", tenantName: "Acme" }],
+    ["/refresh", "refresh", () => refreshTokensMock.mockResolvedValue(BUNDLE), { refreshToken: "r" }],
+    ["/oauth/exchange", "exchange", () => redeemExchangeMock.mockResolvedValue(BUNDLE), { code: "c" }],
+  ];
+  for (const [path, label, arm, body] of cases) {
+    it(`${label}: responds with the filtered body while cookies get the full bundle`, async () => {
+      arm();
+      bodyMock.mockReturnValue(SAFE);
+      const { res, nextErr } = await invoke(getHandler(authRouter, "post", path), { body });
+      expect(nextErr).toBeUndefined();
+      expect(setAuthCookiesMock).toHaveBeenCalledWith(res, BUNDLE);
+      expect(bodyMock).toHaveBeenCalledWith(expect.anything(), BUNDLE);
+      expect(res.body).toBe(SAFE);
+    });
+  }
 });
 
 describe("transactional auth presentation metadata", () => {

@@ -97,9 +97,9 @@ export async function refreshInstall(tenantId: string, slug: string): Promise<{ 
   // disabled or re-pointed (audience-mismatched) server.
   if (install.revokedAt) throw new AppError(409, "Connector has been revoked");
   if (!install.isEnabled) throw new AppError(409, "Connector is disabled");
+  await pinAudienceIfUnset({ ...install, connector });
   const denied = checkConnectorCallAllowed({ ...install, connector }, null);
   if (denied) throw new AppError(409, denied);
-  await pinAudienceIfUnset({ ...install, connector });
   let creds: Record<string, string> | undefined;
   try {
     creds = JSON.parse(decrypt(install.encryptedCredentials, connectorAad(tenantId, connector.id)));

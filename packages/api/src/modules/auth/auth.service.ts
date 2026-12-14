@@ -3,6 +3,7 @@
  */
 
 import bcrypt from "bcryptjs";
+import { comparePassword, hashPassword } from "./password-hash";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -379,7 +380,7 @@ export async function register(data: {
     throw new AppError(409, "Email already registered");
   }
 
-  const passwordHash = await bcrypt.hash(data.password, 12);
+  const passwordHash = await hashPassword(data.password, 12);
 
   // Create tenant + user in transaction
   const result = await tenantTx(async (tx) => {
@@ -540,7 +541,7 @@ export async function login(
   // (~1-2s on cost-12 bcryptjs). This is the constant-time defense against
   // the timing oracle.
   const hashToCompare = user?.passwordHash ?? DUMMY_PASSWORD_HASH;
-  const passwordMatches = await bcrypt.compare(data.password, hashToCompare);
+  const passwordMatches = await comparePassword(data.password, hashToCompare);
   const valid = passwordMatches && !!user && !!user.passwordHash;
 
   if (!valid) {
@@ -879,7 +880,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
 
   if (!user) throw new AppError(400, "Invalid or expired reset token");
 
-  const passwordHash = await bcrypt.hash(newPassword, 12);
+  const passwordHash = await hashPassword(newPassword, 12);
 
   const reset = await prisma.user.updateMany({
     where: {
@@ -1452,6 +1453,7 @@ export async function googleMobileCodeSignIn(code: string): Promise<{ token: str
 export async function githubMobileSignIn(
   code: string,
   redirectUri: string,
+  codeVerifier?: string,
 ): Promise<{ token: string; refreshToken: string; user: any; tenant: any }> {
   if (!env.GITHUB_MOBILE_CLIENT_ID || !env.GITHUB_MOBILE_CLIENT_SECRET) {
     throw new AppError(503, "GitHub OAuth not configured for mobile");
@@ -1460,6 +1462,12 @@ export async function githubMobileSignIn(
   // Only accept the exact native scheme we ship — defence in depth.
   if (redirectUri !== "braavolabs://oauth/github/callback") {
     throw new AppError(400, "Unexpected mobile redirect URI");
+  }
+
+  // PKCE (RFC 7636) is mandatory for the mobile exchange: the app sends the
+  // S256 challenge with the authorization request and the matching verifier here.
+  if (!codeVerifier) {
+    throw new AppError(400, "PKCE code verifier is required", undefined, "PKCE_REQUIRED");
   }
 
   const tokenResp = await fetch("https://github.com/login/oauth/access_token", {
@@ -1474,6 +1482,7 @@ export async function githubMobileSignIn(
       client_secret: env.GITHUB_MOBILE_CLIENT_SECRET,
       code,
       redirect_uri: redirectUri,
+      code_verifier: codeVerifier,
     }),
   });
   if (!tokenResp.ok) {

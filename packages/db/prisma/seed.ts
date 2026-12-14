@@ -1,4 +1,7 @@
 import { PrismaClient } from "@prisma/client";
+import { assertSeedAllowed } from "./seed-guard.mjs";
+
+assertSeedAllowed(process.env);
 
 const prisma = new PrismaClient();
 

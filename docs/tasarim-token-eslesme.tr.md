@@ -1,6 +1,6 @@
 # Braavolabs tasarım token eşlemesi (web / masaüstü / mobil)
 
-Bilet: CORE-BRA-01 · Tarih: 2026-11-14 · Bağlam: vault notu "CORE-P1-01 — Ortak tasarım tokenları (2026-11-08)".
+Bilet: CORE-BRA-01 · Tarih: 2026-11-14 · Bağlam: iç not "CORE-P1-01 — Ortak tasarım tokenları (2026-11-08)".
 Kapsam: yalnız doküman ve test. **Hiçbir renk değeri değişmedi** (CSS/JSON diff'i 0). Paket yok; her yüzey kendi değerini taşır.
 
 Kaynaklar (salt-okunur):

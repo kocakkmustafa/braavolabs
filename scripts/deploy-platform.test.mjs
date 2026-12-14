@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, lstatSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -17,6 +18,7 @@ const AUTHORITATIVE_PREVIOUS_RELEASE = "fd2b3c3ad7795f20a1cf93d3506c72cbf3a5424b
 const REAL_MIGRATION_CANDIDATE = "1a8e966c8739d05a917d90941c19ce18398f714e";
 const API = "ghcr.io/kocakkmustafa/braavolabs/api@sha256:" + "a".repeat(64);
 const UI = "ghcr.io/kocakkmustafa/braavolabs/ui@sha256:" + "b".repeat(64);
+const SIDECAR = "ghcr.io/example/sidecar:1@sha256:" + "e".repeat(64);
 const PREVIOUS_API = "ghcr.io/kocakkmustafa/braavolabs/api@sha256:" + "c".repeat(64);
 const PREVIOUS_UI = "ghcr.io/kocakkmustafa/braavolabs/ui@sha256:" + "d".repeat(64);
 const KEY_A = "AAAAC3NzaC1lZDI1NTE5AAAAIEtleUFTeXN0aGV0aWNLZXlB"; // gitleaks:allow — synthetic public key fixture
@@ -102,6 +104,7 @@ function remoteEnvironment(h, overrides = {}) {
     UI_IMAGE_REF: UI,
     PREVIOUS_API_REF: PREVIOUS_API,
     PREVIOUS_UI_REF: PREVIOUS_UI,
+    FAKE_SIDECAR_IMAGE: SIDECAR,
     HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", NO_PROXY: "*", no_proxy: "*",
     ...overrides,
   };
@@ -303,22 +306,43 @@ function makeHarness() {
   writeFileSync(h.key, "synthetic-key\n", { mode: 0o600 });
   writeKnownHosts(h, [`deploy.example.test ssh-ed25519 ${KEY_A}`]);
 
-  primitive(h, "flock", `[ "${'${FAIL_PRIMITIVE:-}'}" = flock ] && exit 1; exit 0`);
+  primitive(h, "gzip", `
+if [ "${'${FAIL_PRIMITIVE:-}'}" = gzip-test ] && [ "${'${1:-}'}" = -t ]; then echo "gzip: ${'${2:-}'}: not in gzip format" >&2; exit 1; fi
+real=/usr/bin/gzip; [ -x "$real" ] || real=/bin/gzip
+[ "${'${FAIL_PRIMITIVE:-}'}" = gzip-pipe ] && [ "$#" -eq 0 ] && exit 1
+exec "$real" "$@"`);
+  primitive(h, "flock",`[ "${'${FAIL_PRIMITIVE:-}'}" = flock ] && exit 1; exit 0`);
   // Readiness uses the real bounded loop with injectable command primitives;
   // only explicit signal-test pauses sleep in wall-clock time.
   primitive(h, "sleep", `[ "$1" = 30 ] && exec /bin/sleep "$@"; exit 0`);
-  primitive(h, "timeout", `test "$1" = --signal=KILL; shift 2; exec "$@"`);
-  primitive(h, "date", `printf '%s\\n' 2026-08-29T00:00:00Z`);
+  // FAKE_TIMEOUT_MISSING=1: the command is not usable (127). FAKE_TIMEOUT_REAL=1: the duration is enforced (124 on expiry).
+  primitive(h, "timeout", `case "$1" in --signal=KILL) d="$2"; shift 2 ;; -k) d="$3"; shift 3 ;; *) exit 98 ;; esac
+[ "${'${FAKE_TIMEOUT_MISSING:-0}'}" = 1 ] && exit 127
+if [ "${'${FAKE_TIMEOUT_REAL:-0}'}" = 1 ]; then
+  "$@" & pid=$!
+  ( /bin/sleep "$d"; kill -9 $pid ) >/dev/null 2>&1 & watcher=$!
+  wait $pid 2>/dev/null; rc=$?
+  kill $watcher >/dev/null 2>&1
+  [ "$rc" = 137 ] && exit 124
+  exit $rc
+fi
+exec "$@"`);
+  primitive(h, "date", `case "$*" in *%Y%m%dT%H%M%SZ*) exec /bin/date "$@" ;; esac; printf '%s\\n' 2026-08-29T00:00:00Z`);
+  primitive(h, "df", `
+if [ -n "${'${FAKE_DF_KIB:-}'}" ]; then printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfake 9999999 1 %s 1%% /\\n' "$FAKE_DF_KIB"; exit 0; fi
+exec /bin/df "$@"`);
   primitive(h, "sync", `
 [ "${'${PAUSE_AT:-}'}" = journal-finalize ] && case "${'${DEPLOY_WRITE_PHASE:-}'}" in commit-release-*) sleep 30 ;; esac
 [ -n "${'${FAIL_WRITE_PHASE:-}'}" ] && [ "${'${FAIL_WRITE_PHASE:-}'}" = "${'${DEPLOY_WRITE_PHASE:-}'}" ] && exit 1
 exit 0`);
   primitive(h, "sha256sum", `
 if [ "${'${1:-}'}" = -c ]; then shift; exec /usr/bin/shasum -a 256 -c "$@"; fi
+[ "${'${FAIL_PRIMITIVE:-}'}" = digest ] && case "$*" in *predeploy-*.sql.gz) exit 1 ;; esac
 exec /usr/bin/shasum -a 256 "$@"`);
   for (const [tool, real] of [["cp", "/bin/cp"], ["mv", "/bin/mv"], ["rm", "/bin/rm"]]) {
     primitive(h, tool, `
 [ -n "${'${FAIL_WRITE_PHASE:-}'}" ] && [ "${'${FAIL_WRITE_PHASE:-}'}" = "${'${DEPLOY_WRITE_PHASE:-}'}" ] && exit 1
+if [ "${tool}" = mv ] && [ "${'${FAIL_PRIMITIVE:-}'}" = move ]; then case "$*" in *.sql.gz.part.*) exit 1 ;; esac; fi
 ${real} "$@"
 if [ "${tool}" = cp ] && [ -n "${'${FAKE_STAGE_MUTATION_MODE:-}'}" ]; then
   target=''; for arg in "$@"; do target="$arg"; done
@@ -418,13 +442,40 @@ case "$*" in
     value=env; [ "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" = project-mismatch ] && value=wrong
     identity_value "$value" FAKE_COMPOSE_PROJECT; exit 0 ;;
   *'com.docker.compose.service'*)
-    case "$container" in aicos-api) service=api ;; aicos-ui) service=ui ;; aicos-postgres) service=postgres ;; aicos-redis) service=redis ;; *) service=unknown ;; esac
+    case "$container" in aicos-api) service=api ;; aicos-ui) service=ui ;; aicos-worker) service=worker ;; aicos-postgres) service=postgres ;; aicos-redis) service=redis ;; *) service=unknown ;; esac
     [ "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" = service-mismatch ] && service=wrong
     identity_value "$service" FAKE_COMPOSE_SERVICE; exit 0 ;;
   *'NetworkSettings.Networks'*)
     value=present; [ "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" = network-mismatch ] && value=''
     identity_value "$value" FAKE_COMPOSE_NETWORK; exit 0 ;;
-  *'pull '*) [ "${'${PAUSE_AT:-}'}" = pull ] && sleep 30; [ "${'${FAIL_PRIMITIVE:-}'}" = pull ] && exit 1; exit 0 ;;
+  *'config --images'*)
+    [ "${'${FAKE_COMPOSE_IMAGES_HANG:-0}'}" = 1 ] && exec /bin/sleep 15
+    [ "${'${FAKE_COMPOSE_IMAGES_DELAY:-0}'}" != 0 ] && /bin/sleep "$FAKE_COMPOSE_IMAGES_DELAY"
+    if [ "${'${FAKE_COMPOSE_IMAGES+x}'}" = x ]; then printf '%b' "$FAKE_COMPOSE_IMAGES"; exit "${'${FAKE_COMPOSE_IMAGES_EXIT:-0}'}"; fi
+    # like the real compose: the backup-profile services (and their images) are listed only with --profile backup
+    case " $* " in
+      *' --profile backup '*) printf '%s\\n%s\\n%s\\n' "$API_IMAGE_REF" "$UI_IMAGE_REF" "$FAKE_SIDECAR_IMAGE" ;;
+      *) printf '%s\\n%s\\n' "$API_IMAGE_REF" "$UI_IMAGE_REF" ;;
+    esac
+    exit 0 ;;
+  *'pull '*)
+    [ "${'${PAUSE_AT:-}'}" = pull ] && sleep 30
+    [ "${'${FAIL_PRIMITIVE:-}'}" = pull ] && exit 1
+    if [ "$container" = "$FAKE_SIDECAR_IMAGE" ]; then
+      [ "${'${FAKE_PREPULL_HANG:-0}'}" = 1 ] && exec /bin/sleep 15
+      [ "${'${FAIL_PRIMITIVE:-}'}" = prepull ] && exit 1
+      [ "${'${FAKE_SIDECAR_PULL_LEAVES_ABSENT:-0}'}" = 1 ] || printf '%s\\n' "$container" >> "$FAKE_STATE_ROOT/pulled-sidecar"
+    fi
+    exit 0 ;;
+  *'image inspect'*sidecar*)
+    [ "${'${FAKE_INSPECT_DELAY:-0}'}" != 0 ] && /bin/sleep "$FAKE_INSPECT_DELAY"
+    case "${'${FAKE_INSPECT_HANG:-}'}" in
+      first) [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ] || exec /bin/sleep 15 ;;
+      after) [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ] && exec /bin/sleep 15 ;;
+    esac
+    # present only when already on the host (FAKE_SIDECAR_PRESENT=1) or pulled during this run
+    if [ "${'${FAKE_SIDECAR_PRESENT:-0}'}" = 1 ] || [ -f "$FAKE_STATE_ROOT/pulled-sidecar" ]; then printf '%s\\n' "$container"; exit 0; fi
+    exit 1 ;;
   *'image inspect'*"$API_IMAGE_REF"*) printf '%s\\n' "$API_IMAGE_REF"; exit 0 ;;
   *'image inspect'*"$UI_IMAGE_REF"*) printf '%s\\n' "$UI_IMAGE_REF"; exit 0 ;;
   *'image inspect'*"$PREVIOUS_API_REF"*) [ "${'${PREVIOUS_IMAGES_MISSING:-0}'}" = 1 ] && exit 1; printf '%s\\n' "$PREVIOUS_API_REF"; exit 0 ;;
@@ -435,10 +486,15 @@ case "$*" in
   *'image inspect'*ui-active*) printf '%s\\n' "$ui"; exit 0 ;;
   *'inspect --format {{.Id}}'*aicos-api*) printf api-container; exit 0 ;;
   *'inspect --format {{.Id}}'*aicos-ui*) printf ui-container; exit 0 ;;
+  *'inspect --format {{.Id}}'*aicos-worker*) [ -f "$FAKE_STATE_ROOT/active-worker" ] || exit 1; printf worker-container; exit 0 ;;
+  *'inspect --format {{.Image}}'*aicos-worker*) [ -f "$FAKE_STATE_ROOT/active-worker" ] || exit 1; printf '%s\\n' worker-active; exit 0 ;;
+  *'image inspect'*worker-active*) cat "$FAKE_STATE_ROOT/active-worker"; printf '\\n'; exit 0 ;;
   *'State.Health'*aicos-*)
     phase=ROLLBACK; [ "$api" = "$API_IMAGE_REF" ] && phase=TARGET
-    service=UI; [ "$container" = aicos-api ] && service=API
+    service=UI; [ "$container" = aicos-api ] && service=API; [ "$container" = aicos-worker ] && service=WORKER
     case "$phase:$service" in
+      TARGET:WORKER) health="${'${FAKE_TARGET_WORKER_HEALTH:-healthy}'}" ;;
+      ROLLBACK:WORKER) health="${'${FAKE_ROLLBACK_WORKER_HEALTH:-healthy}'}" ;;
       TARGET:API) health="${'${FAKE_TARGET_API_HEALTH:-healthy}'}" ;;
       TARGET:UI) health="${'${FAKE_TARGET_UI_HEALTH:-healthy}'}" ;;
       ROLLBACK:API) health="${'${FAKE_ROLLBACK_API_HEALTH:-healthy}'}" ;;
@@ -466,6 +522,16 @@ case "$*" in
     [ "$running" = error ] && { printf true; exit 1; }
     [ "$running" = empty ] || printf '%s' "$running"
     exit 0 ;;
+  *'compose'*'exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod'*)
+    case "${'${FAIL_PRIMITIVE:-}'}" in
+      pg_dump) printf 'partial'; exit 1 ;;
+      pg_dump-timeout) printf 'partial'; exit 124 ;;
+      pg_dump-killed) printf 'partial'; exit 137 ;;
+      pg_dump-tiny) printf 'x'; exit 0 ;;
+      pg_dump-late) head -c 8192 /dev/urandom | base64; exit 1 ;;
+      pg_dump-stderr) printf 'pg_dump: error: /opt/braavolabs/predeploy-backups/leak.sql.gz postgresql://u:p@h/db\\n' >&2; exit 1 ;;
+    esac
+    head -c 8192 /dev/urandom | base64; exit 0 ;;
   *'compose'*'run --rm --no-deps api'*)
     count=$(( $(cat "$FAKE_STATE_ROOT/migrate-count") + 1 )); printf '%s' "$count" > "$FAKE_STATE_ROOT/migrate-count"
     [ "${'${FAIL_MIGRATION_LEDGER:-0}'}" = 1 ] && exit 1
@@ -482,9 +548,15 @@ case "$*" in
     test -n "$override" && test -f "$override"
     if grep -q -- '--header=Host:www.braavolabs.com' "$compose_file"; then probe=trusted; else probe=untrusted; fi
     printf '%s' "$probe" > "$FAKE_STATE_ROOT/applied-ui-probe"
-    next_api=$(awk '$1=="image:" && index($2,"/api@sha256:") {print $2}' "$override")
+    next_api=$(awk '$1=="image:" && index($2,"/api@sha256:") {print $2}' "$override" | head -1)
     next_ui=$(awk '$1=="image:" && index($2,"/ui@sha256:") {print $2}' "$override")
     test -n "$next_api" && test -n "$next_ui"
+    if [ "$container" = worker ]; then
+      next_worker=$(awk '$1=="worker:" {w=1; next} w && $1=="image:" {print $2; exit}' "$override")
+      test -n "$next_worker"
+      [ "${'${FAKE_DIGEST_MISMATCH:-}'}" = worker ] && next_worker="$PREVIOUS_API_REF"
+      printf '%s' "$next_worker" > "$FAKE_STATE_ROOT/active-worker"
+    fi
     count=$(( $(cat "$FAKE_STATE_ROOT/cutover-count") + 1 )); printf '%s' "$count" > "$FAKE_STATE_ROOT/cutover-count"
     if [ "${'${FAIL_INITIAL_CUTOVER:-0}'}" = 1 ] && [ "$count" = 1 ]; then exit 1; fi
     if [ "${'${FAIL_PARTIAL_CUTOVER:-0}'}" = 1 ] && [ "$count" = 1 ]; then
@@ -497,6 +569,19 @@ case "$*" in
     printf '%s' "$next_api" > "$FAKE_STATE_ROOT/active-api"
     printf '%s' "$next_ui" > "$FAKE_STATE_ROOT/active-ui"
     basename "$(dirname "$override")" > "$FAKE_STATE_ROOT/active-compose-release"
+    exit 0 ;;
+  *'compose'*'rm -sf worker'*) rm -f "$FAKE_STATE_ROOT/active-worker"; exit 0 ;;
+  *'compose'*' --profile worker'*' config')
+    # Rendered config of the candidate. Prints only what the topology check reads, never a secret.
+    compose_file=''; override=''; previous=''
+    for arg in "$@"; do
+      if [ "$previous" = -f ]; then [ -n "$compose_file" ] || compose_file="$arg"; override="$arg"; previous=''; else previous="$arg"; fi
+    done
+    printf 'services:\\n'
+    if [ "${'${FAKE_WORKER_SERVICE_MISSING:-0}'}" != 1 ] && grep -q '^  worker:$' "$compose_file"; then printf '  worker:\\n    image: x\\n'; fi
+    printf '  api:\\n    environment:\\n'
+    if [ "${'${FAKE_RENDER_API_CONSUMES:-0}'}" = 1 ]; then printf '      RUN_WORKER_ENABLED: "true"\\n'
+    elif grep -q 'RUN_WORKER_ENABLED: "false"' "$override"; then printf '      RUN_WORKER_ENABLED: "false"\\n'; fi
     exit 0 ;;
   *'compose'*'postgres-backup'*) [ "${'${PAUSE_AT:-}'}" = backup ] && sleep 30; [ "${'${FAIL_PRIMITIVE:-}'}" = backup ] && exit 1; exit 0 ;;
   *) exit 0 ;;
@@ -699,6 +784,185 @@ test("cutover persists candidate digests and success journal", () => withHarness
   assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), UI);
   assert.equal(readCurrentRecord(h).result, "success");
   assertNoExternalNetwork(h);
+}));
+
+test("a missing side-service image is pulled BEFORE migration and cutover", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.calls.split("\n");
+  const pull = lines.findIndex((line) => line.includes(`docker pull -- ${SIDECAR}`));
+  const migrate = lines.findIndex((line) => line.includes("run --rm --no-deps api"));
+  const cutover = lines.findIndex((line) => line.includes("up -d --no-deps api ui"));
+  assert.ok(pull >= 0, "sidecar image was pulled");
+  assert.ok(migrate > pull && cutover > pull, "pull precedes migration and cutover");
+  assert.equal(readFileSync(join(h.state, "pulled-sidecar"), "utf8").trim(), SIDECAR);
+}));
+
+test("the image list is read with the backup profile and api/ui are not pulled a second time", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /docker compose .*--profile backup config --images/);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull ${API}`)).length, 1);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull ${UI}`)).length, 1);
+}));
+
+test("images already on the host are inspected and not pulled again", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, new RegExp(`docker image inspect -- ${SIDECAR.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(`docker pull -- ${SIDECAR}`)).length, 0);
+}));
+
+test("a pull that succeeds but leaves the image absent still stops the release (67)", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PULL_LEAVES_ABSENT: "1" });
+  assert.equal(result.status, 67, result.stderr);
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+}));
+
+test("a failed side-image pull stops the release before migration and cutover (67)", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "prepull" });
+  assert.equal(result.status, 67, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
+}));
+
+test("an unreadable or empty compose image list stops the release before migration and cutover (67)", async () => {
+  for (const env of [{ FAKE_COMPOSE_IMAGES: "" }, { FAKE_COMPOSE_IMAGES: "\n \n" }, { FAKE_COMPOSE_IMAGES: "x\n", FAKE_COMPOSE_IMAGES_EXIT: "1" }]) {
+    await withHarness((h) => {
+      const result = runRemote(h, env);
+      assert.equal(result.status, 67, JSON.stringify(env) + result.stderr);
+      assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+      assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+    });
+  }
+});
+
+// BRA-178 r2: time limits, resume path, behaviour of a failed pre-pull, `--` before image names.
+const reEscape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const PREPULL_LIMITS = { FAKE_TIMEOUT_REAL: "1", PREPULL_LIST_TIMEOUT: "60", PREPULL_PULL_TIMEOUT: "1", PREPULL_TOTAL_TIMEOUT: "900" };
+function assertStoppedBeforeAnything(h, result, status = 67) {
+  assert.equal(result.status, status, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}
+test("D1: a hanging pull is cut at its limit, inspected anyway, and stops the release (67)", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, FAKE_PREPULL_HANG: "1" });
+  assert.ok(Date.now() - t0 < 8000, "the hanging pull must not run to its natural end");
+  assertStoppedBeforeAnything(h, result);
+  const lines = result.calls.split("\n");
+  assert.match(result.calls, new RegExp(`timeout -k 10 1 docker pull -- ${reEscape(SIDECAR)}`));
+  const pull = lines.findIndex((line) => line.includes(`docker pull -- ${SIDECAR}`));
+  const after = lines.findIndex((line, i) => i > pull && line.includes(`docker image inspect -- ${SIDECAR}`));
+  assert.ok(pull >= 0 && after > pull, "image inspect still runs after the timed-out pull");
+}));
+test("D1: the whole step is bounded by the total limit even when each pull limit is larger (67)", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_PULL_TIMEOUT: "30", PREPULL_TOTAL_TIMEOUT: "1", FAKE_PREPULL_HANG: "1" });
+  assert.ok(Date.now() - t0 < 8000, "total limit applies");
+  assertStoppedBeforeAnything(h, result);
+}));
+test("D1: a hanging image-list command is cut at its limit (67)", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_LIST_TIMEOUT: "1", FAKE_COMPOSE_IMAGES_HANG: "1" });
+  assert.ok(Date.now() - t0 < 8000, "list limit applies");
+  assertStoppedBeforeAnything(h, result);
+}));
+test("D1: default limits are 60 s for the list and 300 s per pull", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /timeout -k 10 60 docker compose .*config --images/);
+  assert.match(result.calls, new RegExp(`timeout -k 10 300 docker pull -- ${reEscape(SIDECAR)}`));
+}));
+test("D1: a missing or unusable timeout command is a stop (67), never a pass", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_TIMEOUT_MISSING: "1" });
+  assertStoppedBeforeAnything(h, result);
+}));
+// BRA-178 r3: every image inspection is bounded by min(remaining budget, PREPULL_INSPECT_TIMEOUT); the total deadline is checked before every return.
+const inspectCalls = (result, image) => result.calls.split("\n").filter((line) => line === `docker image inspect -- ${image}`).length;
+test("D5: a hanging first inspection is cut at its limit, counted as absent, and the pull is tried", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_INSPECT_TIMEOUT: "1", FAKE_INSPECT_HANG: "first" });
+  assert.ok(Date.now() - t0 < 8000, "a hanging inspection must be cut");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, new RegExp(`timeout -k 10 1 docker image inspect -- ${reEscape(SIDECAR)}`));
+  assert.ok(result.calls.includes(`docker pull -- ${SIDECAR}`), "pull attempted after the cut inspection");
+}));
+test("D5: a hanging inspection after the pull stops the release (67) without cutover or migration", () => withHarness((h) => {
+  const t0 = Date.now();
+  const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_INSPECT_TIMEOUT: "1", FAKE_INSPECT_HANG: "after" });
+  assert.ok(Date.now() - t0 < 8000, "a hanging inspection must be cut");
+  assertStoppedBeforeAnything(h, result);
+  assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
+}));
+test("D5: an inspection that outlives the total limit is a stop (67) even though the image is present", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1", FAKE_INSPECT_DELAY: "2", PREPULL_LIST_TIMEOUT: "60", PREPULL_PULL_TIMEOUT: "300", PREPULL_TOTAL_TIMEOUT: "1" });
+  assertStoppedBeforeAnything(h, result);
+}));
+test("D5: with every image present and fast, behaviour and call list are as before", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_SIDECAR_PRESENT: "1" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes("docker pull -- ")).length, 0);
+  assert.equal(inspectCalls(result, API), 1);
+  assert.equal(inspectCalls(result, UI), 1);
+  assert.equal(inspectCalls(result, SIDECAR), 1);
+  assert.match(result.calls, new RegExp(`timeout -k 10 30 docker image inspect -- ${reEscape(SIDECAR)}`));
+}));
+test("D5: no budget left after the image list means no inspection at all (67)", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_COMPOSE_IMAGES_DELAY: "2", PREPULL_LIST_TIMEOUT: "60", PREPULL_PULL_TIMEOUT: "300", PREPULL_TOTAL_TIMEOUT: "1" });
+  assertStoppedBeforeAnything(h, result);
+  assert.equal(inspectCalls(result, API) + inspectCalls(result, UI) + inspectCalls(result, SIDECAR), 0);
+  assert.doesNotMatch(result.calls, /docker pull -- /);
+}));
+// BRA-346 Y4: a limit of 0 must stop the release (67), never run unbounded (GNU `timeout 0` means "no limit").
+// The fake timeout (no FAKE_TIMEOUT_REAL) runs the command with no limit, as `timeout 0` would.
+for (const name of ["PREPULL_LIST_TIMEOUT", "PREPULL_PULL_TIMEOUT", "PREPULL_TOTAL_TIMEOUT", "PREPULL_INSPECT_TIMEOUT"]) {
+  test(`Y4: ${name}=0 stops the release before anything is changed (67), it never runs without a limit`, () => withHarness((h) => {
+    const result = runRemote(h, { [name]: "0" });
+    assertStoppedBeforeAnything(h, result);
+    assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
+    assert.equal(result.calls.split("\n").filter((line) => line.includes("docker pull -- ")).length, 0, "no pull is started");
+  }));
+}
+test("D2: on the resume path the pre-pull is skipped (no image-list read, no side-image call)", () => withHarness((h) => {
+  const result = resumeCandidate(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.calls, /config --images/);
+  assert.equal(result.calls.split("\n").filter((line) => line.includes(SIDECAR)).length, 0);
+}));
+test("D2: a failing pre-pull cannot roll back a healthy resumed candidate", () => withHarness((h) => {
+  const result = resumeCandidate(h, { FAIL_PRIMITIVE: "prepull" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), API);
+}));
+test("D2: on the normal path the pre-pull does run", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.match(result.calls, /config --images/);
+  assert.ok(result.calls.includes(`docker pull -- ${SIDECAR}`));
+}));
+test("D3: a failed pre-pull touches nothing: no backup, migration, journal step, rollback or live-container command", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "prepull" });
+  assertStoppedBeforeAnything(h, result);
+  assert.doesNotMatch(result.calls, /pg_dump/);
+  assert.doesNotMatch(result.calls, /run --rm --no-deps api/);
+  assert.deepEqual(readTransitions(h), []);
+  for (const line of result.calls.split("\n")) {
+    assert.doesNotMatch(line, /^docker compose .*\s(up|stop|rm|down|restart|kill|start|create)\s/, line);
+    assert.doesNotMatch(line, /^docker (stop|rm|kill|restart|start|rename|update)\s/, line);
+  }
+  assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
+}));
+test("D4: docker pull and docker image inspect take `--` before every image name", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.calls.split("\n");
+  assert.ok(lines.some((line) => line === `docker image inspect -- ${API}`), "api inspected with --");
+  assert.ok(lines.some((line) => line === `docker image inspect -- ${UI}`), "ui inspected with --");
+  for (const line of lines.filter((l) => l.includes(SIDECAR))) assert.match(line, /^(timeout .* )?docker (pull|image inspect) -- /, line);
 }));
 
 for (const [name, container, env] of [
@@ -945,7 +1209,389 @@ test("idempotent tuple proves candidate digests migration no-op and health", () 
   assert.doesNotMatch(result.calls, /up -d --no-deps api ui/);
 }));
 
-test("backup-shaped unmanifested release input is still rejected on retry", () => withHarness((h) => {
+test("predeploy backup runs before migration and logs only size and sha256", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0);
+  const dump = result.calls.indexOf("pg_dump --no-owner --no-acl -U aicos -d aicos_prod");
+  const migrate = result.calls.indexOf("run --rm --no-deps api");
+  assert.ok(dump >= 0 && migrate > dump, "pg_dump must precede migration");
+  const dir = join(h.appRoot, "predeploy-backups");
+  const files = readdirSync(dir);
+  assert.equal(files.length, 1);
+  assert.match(files[0], new RegExp(`^predeploy-${RELEASE}-.*\\.sql\\.gz$`));
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(join(dir, files[0])).mode & 0o777, 0o600);
+  const size = statSync(join(dir, files[0])).size;
+  const line = result.stdout.split("\n").find((l) => l.startsWith("predeploy backup:"));
+  assert.equal(line, `predeploy backup: size_mib=${Math.floor(size / 1048576)} sha256=${sha256File(join(dir, files[0]))} first_of_release=yes`);
+  assert.doesNotMatch(result.stdout, /size_bytes/);
+  assert.equal(result.stdout.includes(files[0]), false);
+  assert.equal(result.stdout.includes(dir), false);
+  assert.equal(existsSync(join(h.appRoot, "releases", RELEASE, "input", "predeploy-backups")), false);
+  assertNoExternalNetwork(h);
+}));
+
+for (const [name, primitiveName, reason] of [
+  ["pg_dump failure", "pg_dump", "dump"],
+  ["gzip integrity failure", "gzip-test", "gzip"],
+  ["too-small dump", "pg_dump-tiny", "size"],
+]) test(`${name} stops deploy with 73 before migration and cutover`, () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: primitiveName });
+  assert.equal(result.status, 73);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /run --rm --no-deps api|up -d --no-deps api ui|curl /);
+  assert.deepEqual(result.stdout.split("\n").filter((l) => l.startsWith("predeploy backup:")),
+    [`predeploy backup: failed reason=${reason}`]);
+  assert.doesNotMatch(result.stdout, /size_mib|sha256=/);
+  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+  const last = readTransitions(h).at(-1);
+  assert.equal(last.state, "MIGRATE_CANDIDATE");
+  assert.equal(last.result, "rejected");
+  assert.equal(last.migration, "backup-failed");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+
+test("predeploy backup retention keeps the newest three dumps", () => withHarness((h) => {
+  const dir = join(h.appRoot, "predeploy-backups");
+  mkdirSync(dir, { recursive: true });
+  for (let i = 1; i <= 4; i += 1) {
+    const file = join(dir, backupName(HEX_A, `20260101T00000${i}Z`));
+    writeFileSync(file, "old");
+    const when = new Date(2026, 0, 1, 0, 0, i);
+    utimesSync(file, when, when);
+  }
+  writeFileSync(join(dir, "keep-me.txt"), "unrelated");
+  assert.equal(runRemote(h).status, 0);
+  const names = readdirSync(dir).sort();
+  assert.equal(names.filter((n) => n.startsWith("predeploy-")).length, 3);
+  assert.ok(names.includes("keep-me.txt"));
+  assert.ok(!names.includes(backupName(HEX_A, "20260101T000001Z")));
+  assert.ok(!names.includes(backupName(HEX_A, "20260101T000002Z")));
+}));
+
+test("resume path reuses the release's verified fresh-path backup instead of dumping a migrated database", () => withHarness((h) => {
+  seedSuccessfulJournal(h);
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+  const dir = join(h.appRoot, "predeploy-backups");
+  mkdirSync(dir, { recursive: true });
+  const existing = join(dir, `predeploy-${RELEASE}-20260101T000000Z.sql.gz`);
+  writeFileSync(existing, gzipSync(randomBytes(4096)));
+  const result = runRemote(h);
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.calls, /pg_dump --no-owner/);
+  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64} reused=yes$/m);
+  assert.doesNotMatch(result.stdout, /predeploy-|\.sql\.gz/);
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith("predeploy-")).length, 1);
+  assert.match(result.calls, /run --rm --no-deps api/);
+}));
+
+test("T1: fresh path takes a NEW dump even when this release has a verified 1 h old backup", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const existing = join(dir, backupName(RELEASE, "20260101T000000Z"));
+  writeFileSync(existing, gzipSync(randomBytes(4096)));
+  setAge(existing, 1);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /pg_dump --no-owner/);
+  assert.doesNotMatch(result.stdout, /reused=/);
+  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64} first_of_release=no$/m);
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith("predeploy-")).length, 2);
+  assert.ok(existsSync(existing));
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
+}));
+
+test("S2: a backup older than 24 h is not reused; a new one is taken", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const existing = join(dir, backupName(RELEASE, "20260101T000000Z"));
+  writeFileSync(existing, gzipSync(randomBytes(4096)));
+  setAge(existing, 30);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /pg_dump --no-owner/);
+  assert.doesNotMatch(result.stdout, /reused=yes/);
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith("predeploy-")).length, 2);
+}));
+
+const releaseDumps = (dir, stamps, { corruptFirst = false } = {}) => stamps.map((st, i) => {
+  const name = backupName(RELEASE, st);
+  writeFileSync(join(dir, name), corruptFirst && i === 0 ? randomBytes(4096) : gzipSync(randomBytes(4096)));
+  return name;
+});
+const otherDumps = (dir, stamps) => stamps.map((st) => {
+  const name = backupName(HEX_A, st);
+  writeFileSync(join(dir, name), gzipSync(randomBytes(4096)));
+  return name;
+});
+const newDumps = (dir, before) => readdirSync(dir).filter((n) => /^predeploy-[0-9a-f]{40}-\d{8}T\d{6}Z\.sql\.gz$/.test(n) && !before.includes(n));
+
+test("T2: retention keeps the newest three plus this release's oldest verified dump (exact list)", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const mine = releaseDumps(dir, ["20250101T000001Z", "20250101T000002Z", "20250101T000003Z", "20250101T000004Z"]);
+  const other = otherDumps(dir, ["20260101T000001Z", "20260101T000002Z"]);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const fresh = newDumps(dir, [...mine, ...other]);
+  assert.equal(fresh.length, 1);
+  assert.deepEqual(readdirSync(dir).sort(), [mine[0], other[0], other[1], fresh[0]].sort());
+  assert.match(result.stdout, /first_of_release=no$/m);
+}));
+
+test("T2: a corrupt oldest dump is not protected; the next verified one is", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const mine = releaseDumps(dir, ["20250101T000001Z", "20250101T000002Z", "20250101T000003Z", "20250101T000004Z"], { corruptFirst: true });
+  const other = otherDumps(dir, ["20260101T000001Z", "20260101T000002Z"]);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const fresh = newDumps(dir, [...mine, ...other]);
+  assert.deepEqual(readdirSync(dir).sort(), [mine[1], other[0], other[1], fresh[0]].sort());
+}));
+
+test("T2: the dump taken in this run is never deleted and four files is the worst case", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const mine = releaseDumps(dir, ["20250101T000001Z", "20250101T000002Z"]);
+  const other = otherDumps(dir, ["20260101T000001Z", "20260101T000002Z", "20260101T000003Z"]);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const fresh = newDumps(dir, [...mine, ...other]);
+  assert.equal(fresh.length, 1);
+  const left = readdirSync(dir).filter((n) => n.startsWith("predeploy-"));
+  assert.equal(left.length, 4);
+  assert.ok(left.includes(fresh[0]) && left.includes(mine[0]));
+}));
+
+test("T3: first_of_release=yes when this release has no verified backup (other release / corrupt / tiny do not count)", () => withHarness((h) => {
+  const dir = backupDir(h);
+  otherDumps(dir, ["20260101T000001Z"]);
+  writeFileSync(join(dir, backupName(RELEASE, "20260101T000002Z")), randomBytes(4096));
+  writeFileSync(join(dir, backupName(RELEASE, "20260101T000003Z")), gzipSync("tiny"));
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64} first_of_release=yes$/m);
+}));
+
+test("S7: the compose exec call is wrapped in an outer timeout -k 10 660 (call text only)", () => withHarness((h) => {
+  const ok = runRemote(h);
+  assert.match(ok.calls, /^timeout -k 10 660 docker compose .* exec -T postgres timeout 600 pg_dump /m);
+}));
+
+test("dump timeout (timeout 600 exits 124) stops deploy with 73 before migration", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump-timeout" });
+  assert.equal(result.status, 73);
+  assert.match(result.calls, /exec -T postgres timeout 600 pg_dump /);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+  assert.match(result.stdout, /^predeploy backup: failed reason=timeout$/m);
+}));
+
+test("T5: exit 137 from the dump pipeline is reported as reason=timeout (exit code really tested)", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump-killed" });
+  assert.equal(result.status, 73);
+  assert.match(result.stdout, /^predeploy backup: failed reason=timeout$/m);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+}));
+
+for (const [primitiveName, reason] of [["move", "move"], ["digest", "digest"], ["gzip-pipe", "gzip"]]) {
+  test(`T5: failing ${primitiveName} step reports reason=${reason}, exits 73 and leaves no file`, () => withHarness((h) => {
+    const result = runRemote(h, { FAIL_PRIMITIVE: primitiveName });
+    assert.equal(result.status, 73);
+    assert.deepEqual(result.stdout.split("\n").filter((l) => l.startsWith("predeploy backup:")),
+      [`predeploy backup: failed reason=${reason}`]);
+    assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+    assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+  }));
+}
+
+test("T5: df that returns no number stops with 73 reason=disk and takes no dump", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_DF_KIB: "garbage" });
+  assert.equal(result.status, 73);
+  assert.match(result.stdout, /^predeploy backup: failed reason=disk$/m);
+  assert.doesNotMatch(result.calls, /pg_dump/);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+}));
+
+test("unwritable backup target stops deploy with 73 before migration", () => withHarness((h) => {
+  // A regular file where the backup directory must be makes `install -d` fail.
+  writeFileSync(join(h.appRoot, "predeploy-backups"), "not a directory");
+  const result = runRemote(h);
+  assert.equal(result.status, 73);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /pg_dump|run --rm --no-deps api/);
+  assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /predeploy-backups/);
+  assert.match(result.stdout, /^predeploy backup: failed reason=dir$/m);
+  assert.equal(readTransitions(h).at(-1).migration, "backup-failed");
+}));
+
+for (const mode of ["pg_dump", "pg_dump-tiny", "pg_dump-timeout", "gzip-test"]) {
+  test(`failed backup (${mode}) leaks no dump path, file name or connection string`, () => withHarness((h) => {
+    const result = runRemote(h, { FAIL_PRIMITIVE: mode });
+    assert.equal(result.status, 73);
+    const output = `${result.stdout}\n${result.stderr}`;
+    assert.doesNotMatch(output, /predeploy-|\.sql\.gz|\.part\.|predeploy-backups/);
+    assert.doesNotMatch(output, /postgres(?:ql)?:\/\/|DATABASE_URL=/);
+  }));
+}
+
+test("backup is taken on every deploy that reaches the migration step (no pending-migration detection)", () => withHarness((h) => {
+  // The gate does not try to detect whether `prisma migrate deploy` has work to
+  // do: a dump is taken before every migration invocation, even a no-op one.
+  const result = runRemote(h);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /^predeploy backup: size_mib=\d+ sha256=[0-9a-f]{64} first_of_release=yes$/m);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
+}));
+
+// ---- BRA-123 review closure (S1, S2, S3, S5, S7, S8) ----
+const HEX_A = "a".repeat(40);
+const backupName = (commit, stamp) => `predeploy-${commit}-${stamp}.sql.gz`;
+const setAge = (file, hoursAgo) => {
+  const when = new Date(Date.now() - hoursAgo * 3600 * 1000);
+  utimesSync(file, when, when);
+};
+const seedResume = (h) => {
+  seedSuccessfulJournal(h);
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+};
+const backupDir = (h) => {
+  const dir = join(h.appRoot, "predeploy-backups");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+
+test("S1: resume path never takes a backup and a failing dump neither rolls back nor exits 73", () => withHarness((h) => {
+  seedResume(h);
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.calls, /pg_dump/);
+  assert.doesNotMatch(result.calls, /up -d --no-deps api ui/);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), API);
+  assert.match(result.stdout, /^predeploy backup: none \(resume\)$/m);
+  assert.equal(existsSync(join(h.appRoot, "predeploy-backups")), false);
+}));
+
+test("S3: backup is not attempted below 1 GiB free and exits 73 with reason=disk", () => withHarness((h) => {
+  const result = runRemote(h, { FAKE_DF_KIB: "1048575" });
+  assert.equal(result.status, 73);
+  assert.match(result.stdout, /^predeploy backup: failed reason=disk$/m);
+  assert.doesNotMatch(result.calls, /pg_dump|run --rm --no-deps api|up -d --no-deps api ui/);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+
+test("S3: free space must also cover three times the newest existing backup", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const big = join(dir, backupName(HEX_A, "20260101T000000Z"));
+  writeFileSync(big, "");
+  truncateSync(big, 400 * 1024 * 1024); // sparse: 400 MiB, needs 1200 MiB free
+  const low = runRemote(h, { FAKE_DF_KIB: String(1100 * 1024) });
+  assert.equal(low.status, 73);
+  assert.match(low.stdout, /^predeploy backup: failed reason=disk$/m);
+  assert.doesNotMatch(low.calls, /pg_dump/);
+}));
+
+test("S3: enough free space lets the backup proceed", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const big = join(dir, backupName(HEX_A, "20260101T000000Z"));
+  writeFileSync(big, "");
+  truncateSync(big, 400 * 1024 * 1024);
+  const ok = runRemote(h, { FAKE_DF_KIB: String(1300 * 1024) });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.calls, /pg_dump/);
+}));
+
+test("S5: retention and .part cleanup only touch exact-pattern plain files", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const stamps = ["20260101T000001Z", "20260101T000002Z", "20260101T000003Z", "20260101T000004Z"];
+  const valid = stamps.map((st) => backupName(HEX_A, st));
+  valid.forEach((name, i) => { writeFileSync(join(dir, name), "old"); setAge(join(dir, name), 400 - i); });
+  const bystanders = ["predeploy-elle.sql.gz", "predeploy-*.sql.gz", "predeploy-a b.sql.gz", "predeploy-elle.sql.gz.part.1", "keep-me.txt"];
+  for (const name of bystanders) { writeFileSync(join(dir, name), "keep"); setAge(join(dir, name), 1000); }
+  mkdirSync(join(dir, "predeploy-subdir.sql.gz"));
+  writeFileSync(join(dir, "predeploy-subdir.sql.gz", "inside"), "keep");
+  const stalePart = `${backupName(HEX_A, "20250101T000000Z")}.part.4242`;
+  writeFileSync(join(dir, stalePart), "x"); setAge(join(dir, stalePart), 72);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const names = readdirSync(dir);
+  for (const name of bystanders) assert.ok(names.includes(name), `${name} must survive`);
+  assert.ok(names.includes("predeploy-subdir.sql.gz"));
+  assert.ok(existsSync(join(dir, "predeploy-subdir.sql.gz", "inside")));
+  assert.ok(!names.includes(stalePart), "exact-pattern stale .part is removed");
+  const kept = names.filter((n) => /^predeploy-[0-9a-f]{40}-\d{8}T\d{6}Z\.sql\.gz$/.test(n));
+  assert.equal(kept.length, 3);
+  assert.ok(!names.includes(valid[0]) && !names.includes(valid[1]));
+  assert.ok(names.includes(valid[3]) && names.includes(valid[2]));
+}));
+
+test("S5b: an exact-pattern NAMED symbolic link is never a retention candidate (it and its target stay)", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const target = join(h.state, "symlink-target.bin");
+  writeFileSync(target, "target");
+  const link = backupName(HEX_A, "20200101T000000Z");
+  symlinkSync(target, join(dir, link));
+  const valid = ["20260101T000001Z", "20260101T000002Z", "20260101T000003Z", "20260101T000004Z"].map((st) => backupName(HEX_A, st));
+  valid.forEach((name, i) => { writeFileSync(join(dir, name), "old"); setAge(join(dir, name), 400 - i); });
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(readdirSync(dir).includes(link), "the named symbolic link must stay");
+  assert.ok(lstatSync(join(dir, link)).isSymbolicLink());
+  assert.ok(existsSync(target), "its target must stay");
+  assert.ok(!readdirSync(dir).includes(valid[0]), "plain files beyond the newest three are still removed");
+}));
+
+test("S5c: the dump taken in this run survives three future-stamped dumps of another release (clock skew)", () => withHarness((h) => {
+  const dir = backupDir(h);
+  const mine = releaseDumps(dir, ["20250101T000001Z"]);
+  const future = otherDumps(dir, ["20990101T000001Z", "20990101T000002Z", "20990101T000003Z"]);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const fresh = newDumps(dir, [...mine, ...future]);
+  assert.equal(fresh.length, 1, "this run's dump must not be deleted");
+  assert.deepEqual(readdirSync(dir).sort(), [mine[0], ...future, fresh[0]].sort());
+}));
+
+test("S8 (M5): a dump that is large enough but exits 1 is rejected with 73 reason=dump", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump-late" });
+  assert.equal(result.status, 73);
+  assert.match(result.stdout, /^predeploy backup: failed reason=dump$/m);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.deepEqual(readdirSync(join(h.appRoot, "predeploy-backups")), []);
+}));
+
+test("S8 (M7): a valid backup of another release is never reused", () => withHarness((h) => {
+  seedResume(h);
+  const dir = backupDir(h);
+  writeFileSync(join(dir, backupName("9".repeat(40), "20260101T000000Z")), gzipSync(randomBytes(4096)));
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /reused=yes/);
+  assert.match(result.stdout, /^predeploy backup: none \(resume\)$/m);
+}));
+
+test("S8 (M8): a corrupt or tiny backup of this release is never reused", () => withHarness((h) => {
+  seedResume(h);
+  const dir = backupDir(h);
+  writeFileSync(join(dir, backupName(RELEASE, "20260101T000000Z")), randomBytes(4096));
+  writeFileSync(join(dir, backupName(RELEASE, "20260101T000001Z")), gzipSync("tiny"));
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /reused=yes/);
+  assert.match(result.stdout, /^predeploy backup: none \(resume\)$/m);
+}));
+
+test("S8 (M9): dump stderr carrying paths and connection strings never reaches the output", () => withHarness((h) => {
+  const result = runRemote(h, { FAIL_PRIMITIVE: "pg_dump-stderr" });
+  assert.equal(result.status, 73);
+  const output = `${result.stdout}\n${result.stderr}`;
+  assert.doesNotMatch(output, /leak\.sql\.gz|postgres(?:ql)?:\/\/|\/opt\/braavolabs|predeploy-/);
+}));
+
+test("backup-shaped unmanifested release input is still rejected on retry",() => withHarness((h) => {
   assert.equal(runRemote(h).status, 0);
   const backups = join(h.appRoot, "releases", RELEASE, "input", "ENV", "backups");
   mkdirSync(backups);
@@ -1495,6 +2141,101 @@ const migrationCases = [
   ["constraint", "ALTER TABLE subscription ADD CONSTRAINT tenant_fk FOREIGN KEY (tenant_id) REFERENCES tenant(id);", 68],
   ["unknown", "DO $$ BEGIN RAISE NOTICE 'manual'; END $$;", 68],
   ["unterminated comment", "/* broken", 68],
+  // Leading timeouts (required by the CI migration-safety gate) are admitted only as the
+  // first statements of the file, only as SET LOCAL (it ends with the file's implicit
+  // transaction), only for lock_timeout/statement_timeout, only as a quoted positive integer
+  // with an explicit ms, s or min unit. Everything else stays refused.
+  ["leading timeouts", "SET LOCAL lock_timeout = '5s';\nSET LOCAL statement_timeout = '60s';\n-- expand\nCREATE TABLE IF NOT EXISTS user_extra (id TEXT NOT NULL PRIMARY KEY);", 0],
+  ["leading timeouts lower case TO", "set local lock_timeout to '5000ms';\nset local statement_timeout to '1min';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 0],
+  ["leading timeout before plain index", "SET LOCAL statement_timeout = '1min';\nCREATE INDEX IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id);", 0],
+  ["session-level timeout", "SET lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["explicit session timeout", "SET SESSION lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["bare number timeout", "SET LOCAL statement_timeout = 2000;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["unitless quoted timeout", "SET LOCAL statement_timeout = '2000';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout after ddl", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER;\nSET LOCAL lock_timeout = '5s';", 68],
+  ["timeout between ddl", "SET LOCAL lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN a INTEGER;\nSET LOCAL statement_timeout = '60s';\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
+  ["zero quoted timeout", "SET LOCAL statement_timeout = '0ms';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["leading-zero timeout", "SET LOCAL statement_timeout = '05s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["default timeout", "SET LOCAL lock_timeout TO DEFAULT;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["hour timeout", "SET LOCAL statement_timeout = '1h';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["other setting", "SET LOCAL search_path = public;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["set role", "SET ROLE postgres;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with trailing clause", "SET LOCAL lock_timeout = '5s' SELECT 1;", 68],
+  ["timeout without semicolon before drop", "SET LOCAL lock_timeout = '5s'\nDROP TABLE users;", 68],
+  ["other timeout setting", "SET LOCAL idle_in_transaction_session_timeout = '5s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["upper-case unit", "SET LOCAL lock_timeout = '5S';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with trailing quote text", "SET LOCAL lock_timeout = '5s' || 'x';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["reset timeout", "SET LOCAL lock_timeout = '5s';\nRESET lock_timeout;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with concurrent index", "SET LOCAL lock_timeout = '5s';\nCREATE INDEX CONCURRENTLY IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id);", 68],
+  // Comment stripping must follow SQL lexing: comment markers inside literals are not
+  // comments, and a line comment hides a later block opener. Anything the gate cannot
+  // lex with certainty (dollar quotes, quoted identifiers, backslashes, nested or stray
+  // comment markers, risky characters inside a literal) is refused.
+  ["string default", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'it''s ok';", 0],
+  ["comment after statement with quote", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x'; -- it's fine; really", 0],
+  ["block markers inside a line comment", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x'; -- fine /* really */", 68],
+  ["drop hidden by dashes in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT '--'; DROP TABLE users; --'\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
+  ["drop hidden by block markers in literals", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT '/*'; DROP TABLE users; ALTER TABLE subscription ADD COLUMN b TEXT DEFAULT '*/';", 68],
+  ["drop hidden by block opener inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER -- /*\n;DROP TABLE users;\n-- */\n;", 68],
+  ["drop hidden by dashes in a dollar quote", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT $q$--$q$; DROP TABLE users;\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
+  ["drop hidden by dashes in a quoted identifier, valid tail", "CREATE TABLE IF NOT EXISTS extra (a TEXT, \"b--\" TEXT); DROP TABLE users;\nCREATE TABLE IF NOT EXISTS extra2 (c TEXT);", 68],
+  ["statement text inside a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a;ALTER TABLE subscription ADD COLUMN b TEXT';", 68],
+  ["dashes inside a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a--b';", 68],
+  // Expand statements cannot carry a query, row data or a per-row function call.
+  ["create table as query", "CREATE TABLE IF NOT EXISTS extra (a) AS (WITH d AS (DELETE FROM users RETURNING 1) SELECT count(*) FROM d);", 68],
+  ["create table inherits", "CREATE TABLE IF NOT EXISTS extra (a TEXT) INHERITS (users);", 68],
+  ["create table with defaults", "CREATE TABLE IF NOT EXISTS extra (id TEXT NOT NULL PRIMARY KEY, n INTEGER DEFAULT 0, at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, u TEXT REFERENCES users (id) ON DELETE CASCADE ON UPDATE NO ACTION);", 0],
+  ["index with query word", "CREATE INDEX IF NOT EXISTS extra_idx ON subscription (tenant_id) WITH (fillfactor = 70);", 68],
+  ["volatile default", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT pg_terminate_backend(0);", 68],
+  ["parenthesised default", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT(random());", 68],
+  ["default then another clause", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT 1 NULL;", 68],
+  ["two defaults", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT random() DEFAULT 1;", 68],
+  // One case per fail-closed lexer branch, each admitted if that branch alone were removed.
+  ["block opener inside a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a/*b';", 68],
+  ["block close inside a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a*/b';", 68],
+  ["backslash inside a plain literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a\\b';", 68],
+  ["backslash outside a literal", "ALTER TABLE subscription ADD COLUMN a INTEGER \\;", 68],
+  ["stray block close alone", "ALTER TABLE subscription ADD COLUMN a INTEGER */;", 68],
+  ["nested block opener alone", "/* a /* b */ALTER TABLE subscription ADD COLUMN a INTEGER;", 68],
+  ["unterminated literal at end", "CREATE TABLE IF NOT EXISTS extra (a TEXT, b TEXT DEFAULT 'x)", 68],
+  ["block close inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER; -- note */", 68],
+  ["block opener inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER; -- note /*", 68],
+  ["drop hidden by dashes in a dollar quote, create table", "CREATE TABLE IF NOT EXISTS x (a TEXT DEFAULT $$ -- $$); DROP TABLE users; CREATE TABLE IF NOT EXISTS y (b TEXT\n);", 68],
+  ["statement split inside a literal, create table", "CREATE TABLE IF NOT EXISTS x (a TEXT DEFAULT '(b);CREATE TABLE IF NOT EXISTS y (c)');", 68],
+  // The result never depends on the last command's status: every file ends with a terminated statement.
+  ["unterminated last index", "CREATE INDEX IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id)", 68],
+  ["unterminated last column", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER", 68],
+  ["comment-only file", "-- nothing to do\n/* still nothing */", 68],
+  ["terminated last column", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER;\n", 0],
+  ["plain defaults", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT -1;\nALTER TABLE subscription ADD COLUMN b BOOLEAN DEFAULT false;\nALTER TABLE subscription ADD COLUMN c TIMESTAMPTZ(3) DEFAULT CURRENT_TIMESTAMP;\nALTER TABLE subscription ADD COLUMN d TEXT DEFAULT 'x'::text;", 0],
+  ["generated column", "ALTER TABLE subscription ADD COLUMN a INTEGER GENERATED ALWAYS AS (quota * 2) STORED;", 68],
+  ["dollar quote alone", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT $q$x$q$;", 68],
+  ["drop hidden after a bare CR", "ALTER TABLE subscription ADD COLUMN a INTEGER; -- note\rDROP TABLE users;", 68],
+  ["CRLF line ends", "-- expand\r\nALTER TABLE subscription ADD COLUMN a INTEGER;\r\n", 0],
+  // Constraint words are matched on word boundaries: a following "(" counts, a column NAME that merely contains one does not.
+  ["check without a space", "ALTER TABLE subscription ADD COLUMN a INTEGER CHECK(pg_sleep(1) IS NULL);", 68],
+  ["named constraint with check", "ALTER TABLE subscription ADD COLUMN a INTEGER CONSTRAINT c CHECK(a > 0);", 68],
+  ["named constraint alone", "ALTER TABLE subscription ADD COLUMN a INTEGER CONSTRAINT c NULL;", 68],
+  ["unique with parenthesis", "ALTER TABLE subscription ADD COLUMN a INTEGER UNIQUE(a);", 68],
+  ["references with parenthesis", "ALTER TABLE subscription ADD COLUMN a INTEGER REFERENCES(id);", 68],
+  ["references table column", "ALTER TABLE subscription ADD COLUMN a INTEGER REFERENCES tenant(id);", 68],
+  ["primary key with parenthesis", "ALTER TABLE subscription ADD COLUMN a INTEGER PRIMARY KEY(a);", 68],
+  ["not null before a parenthesis", "ALTER TABLE subscription ADD COLUMN a INTEGER NOT NULL(x);", 68],
+  ["serial", "ALTER TABLE subscription ADD COLUMN a SERIAL;", 68],
+  ["smallserial", "ALTER TABLE subscription ADD COLUMN a SMALLSERIAL;", 68],
+  ["lower case bigserial", "ALTER TABLE subscription ADD COLUMN a bigserial;", 68],
+  ["serial2", "ALTER TABLE subscription ADD COLUMN a SERIAL2;", 68],
+  ["serial4", "ALTER TABLE subscription ADD COLUMN a SERIAL4;", 68],
+  ["serial8", "ALTER TABLE subscription ADD COLUMN a SERIAL8;", 68],
+  ["column names containing constraint words", "ALTER TABLE subscription ADD COLUMN checked_at TIMESTAMPTZ(3);\nALTER TABLE subscription ADD COLUMN serial_no INTEGER;\nALTER TABLE subscription ADD COLUMN unique_key TEXT;\nALTER TABLE subscription ADD COLUMN references_count INTEGER;", 0],
+  ["unterminated last statement after a semicolon", "ALTER TABLE a ADD COLUMN x INTEGER;\nALTER TABLE b ADD COLUMN y INTEGER", 68],
+  ["second action chained by a comma","ALTER TABLE subscription ADD COLUMN a INTEGER, DROP COLUMN tenant_id;", 68],
+  ["drop hidden by dashes in a quoted identifier", "CREATE TABLE IF NOT EXISTS extra (a TEXT, \"b--\" TEXT); DROP TABLE users; CREATE TABLE IF NOT EXISTS extra2 (\"c\" TEXT);", 68],
+  ["nested block comment", "/* outer /* inner */ DROP TABLE users; */\nALTER TABLE subscription ADD COLUMN a INTEGER;", 68],
+  ["stray block close", "ALTER TABLE subscription ADD COLUMN a INTEGER; */", 68],
+  ["semicolon in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a;b';", 68],
+  ["backslash in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT E'\\\\'';", 68],
+  ["unterminated literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x;", 68],
 ];
 for (const [name, sql, status] of migrationCases) test(`migration policy ${name}`, () => withHarness((h) => {
   const result = runRemote(h, { MIGRATION_SQL: sql });
@@ -2127,6 +2868,128 @@ for (const [name, mutate] of [
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
 }));
 
+// Tenants delete policy (BRA-359). RLS statements never pass the generic rule; this one file is admitted only as
+// exactly itself, against the pinned live release v0.2.11, with the exact reviewed candidate migration tree
+// (the migration tree of this checkout, so adding any later migration needs a new review of the pinned digest).
+const TENANTS_POLICY_PATH = "packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql";
+const TENANTS_POLICY_PREVIOUS = "2f79a920eff70eef74f43bf5cf3592e4e4234ad8";
+const TENANTS_POLICY_EXTRA = "packages/db/prisma/migrations/20991231000000_extra/migration.sql";
+function sealTenantsPolicyDelta(input, { previous = TENANTS_POLICY_PREVIOUS, candidate = RELEASE, api = API, ui = UI } = {}) {
+  writeFileSync(join(input, "migration-delta.meta"), [
+    `previousRelease=${previous}`, `candidateRelease=${candidate}`, `api=${api}`, `ui=${ui}`,
+    `discoverySha256=${sha256File(join(input, "migration-delta.name-status"))}`,
+    `deltaSha256=${sha256File(join(input, "migration-delta.sha256"))}`, "",
+  ].join("\n"));
+}
+function writeTenantsPolicyDelta(input, paths = [TENANTS_POLICY_PATH], options = {}) {
+  writeFileSync(join(input, "migration-delta.name-status"), paths.map((path) => `A\t${path}\n`).join(""));
+  writeFileSync(join(input, "migration-delta.sha256"), paths.map((path) => `${sha256File(join(input, path))}  ${path}\n`).join(""));
+  sealTenantsPolicyDelta(input, options);
+}
+function buildTenantsPolicyInput(h) {
+  const input = join(h.root, "tenants-policy-input");
+  mkdirSync(join(input, "packages/db/prisma"), { recursive: true });
+  cpSync(join(ROOT, "packages/db/prisma/migrations"), join(input, "packages/db/prisma/migrations"), { recursive: true });
+  writeTenantsPolicyDelta(input);
+  return input;
+}
+function runTenantsPolicyGuard(h, input, { previous = TENANTS_POLICY_PREVIOUS, remote, ...overrides } = {}) {
+  const source = readFileSync(SCRIPT, "utf8");
+  const entrypoint = source.lastIndexOf('\nif test "${1:-}" = --remote;');
+  assert.ok(entrypoint > 0, "isolate definitions without invoking a deployment entrypoint");
+  // `remote`: the previous release arrives through the remote path variable (delta_previous_release), which wins over the environment.
+  const remoteLine = remote === undefined ? "" : `delta_previous_release='${remote}'\n`;
+  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n${remoteLine}` +
+    'migration_is_eligible "$TP_INPUT" "$TP_INPUT/migration-delta.sha256" || exit "$EXIT_MIGRATION"'], {
+    cwd: ROOT, encoding: "utf8", timeout: 20_000,
+    env: remoteEnvironment(h, { PREVIOUS_RELEASE_COMMIT: previous, TP_INPUT: input, RELEASE_COMMIT: RELEASE, API_IMAGE_REF: API, UI_IMAGE_REF: UI, ...overrides }),
+  });
+  assertNoExternalNetwork(h);
+  return result;
+}
+
+test("tenants policy SQL is the reviewed bytes the deploy script pins", () => {
+  assert.ok(readFileSync(SCRIPT, "utf8").includes(`${sha256File(join(ROOT, TENANTS_POLICY_PATH))}'`));
+  assert.ok(readFileSync(join(ROOT, TENANTS_POLICY_PATH), "utf8").includes("CREATE POLICY"));
+});
+test("tenants policy: an unpinned RLS migration (CREATE POLICY) is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  const unpinned = "packages/db/prisma/migrations/20991231000000_other_policy/migration.sql";
+  mkdirSync(dirname(join(input, unpinned)));
+  writeFileSync(join(input, unpinned), "ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;\nCREATE POLICY p ON tenants FOR DELETE USING (true);\n");
+  writeTenantsPolicyDelta(input, [unpinned]);
+  const result = runTenantsPolicyGuard(h, input);
+  assert.equal(result.status, 68, result.stderr);
+}));
+test("tenants policy: the pinned migration with the right previous release and tree passes", () => withHarness((h) => {
+  const result = runTenantsPolicyGuard(h, buildTenantsPolicyInput(h));
+  assert.equal(result.status, 0, result.stderr);
+}));
+test("tenants policy: a single changed byte in the SQL is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  writeFileSync(join(input, TENANTS_POLICY_PATH), readFileSync(join(input, TENANTS_POLICY_PATH), "utf8") + "\n");
+  writeTenantsPolicyDelta(input);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+test("tenants policy: a different previous release is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  const other = "3".repeat(40);
+  sealTenantsPolicyDelta(input, { previous: other });
+  assert.equal(runTenantsPolicyGuard(h, input, { previous: other }).status, 68);
+}));
+test("tenants policy: a second migration in the delta is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  mkdirSync(dirname(join(input, TENANTS_POLICY_EXTRA)));
+  writeFileSync(join(input, TENANTS_POLICY_EXTRA), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
+  writeTenantsPolicyDelta(input, [TENANTS_POLICY_PATH, TENANTS_POLICY_EXTRA]);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+test("tenants policy: an extra unmanifested migration in the tree is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  mkdirSync(dirname(join(input, TENANTS_POLICY_EXTRA)));
+  writeFileSync(join(input, TENANTS_POLICY_EXTRA), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+
+test("tenants policy: an unpinned migration with only CREATE POLICY is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  const unpinned = "packages/db/prisma/migrations/20991231000000_only_policy/migration.sql";
+  mkdirSync(dirname(join(input, unpinned)));
+  writeFileSync(join(input, unpinned), "CREATE POLICY p ON tenants FOR DELETE USING (true);\n");
+  writeTenantsPolicyDelta(input, [unpinned]);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+test("tenants policy: an unpinned migration with only ENABLE ROW LEVEL SECURITY is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  const unpinned = "packages/db/prisma/migrations/20991231000000_only_enable/migration.sql";
+  mkdirSync(dirname(join(input, unpinned)));
+  writeFileSync(join(input, unpinned), 'ALTER TABLE "x" ENABLE ROW LEVEL SECURITY;\n');
+  writeTenantsPolicyDelta(input, [unpinned]);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+for (const [name, options] of [
+  ["candidate", { candidate: "4".repeat(40) }],
+  ["api digest", { api: `ghcr.io/kocakkmustafa/braavolabs/api@sha256:${"5".repeat(64)}` }],
+  ["ui digest", { ui: `ghcr.io/kocakkmustafa/braavolabs/ui@sha256:${"6".repeat(64)}` }],
+]) {
+  test(`tenants policy: a seal that disagrees with the ${name} is refused with 68`, () => withHarness((h) => {
+    const input = buildTenantsPolicyInput(h);
+    sealTenantsPolicyDelta(input, options);
+    assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+  }));
+}
+test("tenants policy: the previous release arriving through the remote path variable passes, and wins over the environment", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  assert.equal(runTenantsPolicyGuard(h, input, { previous: "", remote: TENANTS_POLICY_PREVIOUS }).status, 0);
+  assert.equal(runTenantsPolicyGuard(h, input, { previous: TENANTS_POLICY_PREVIOUS, remote: "3".repeat(40) }).status, 68);
+}));
+test("tenants policy: the pinned file arriving as a modification (M) is refused with 68", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  writeFileSync(join(input, "migration-delta.name-status"), `M\t${TENANTS_POLICY_PATH}\n`);
+  sealTenantsPolicyDelta(input);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
+
 // v0.2.3 ten-migration package (live v0.2.1 ca36025 -> candidate 92473e8). Only
 // these exact ten files, against the pinned live release and the exact 65-file tree.
 const V023_CANDIDATE = "92473e8e7769292f57846ed5df62a90ed945cf1f";
@@ -2305,3 +3168,321 @@ test("EXIT_HEALTH_ROLLED_BACK 70 on the resume path: unhealthy candidate after t
   assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
   assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
 }));
+
+// ─── BRA-117: optional dedicated worker service ────────────────────────────
+// SEPARATE_WORKER=true in the host .env turns the topology on. Unset or false: the script behaves as before.
+const composeText = () => readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
+function serviceBlock(name) {
+  const lines = composeText().split("\n");
+  const start = lines.findIndex((line) => line === `  ${name}:`);
+  assert.ok(start >= 0, `service ${name} exists`);
+  let end = start + 1;
+  while (end < lines.length && !/^  [a-z][a-z0-9-]*:/.test(lines[end]) && !/^[a-z]/.test(lines[end])) end += 1;
+  return lines.slice(start, end).join("\n");
+}
+const envValue = (block, key) => block.match(new RegExp(`^      ${key}: (.*)$`, "m"))?.[1];
+const setEnvLines = (h, lines) => writeFileSync(join(h.appRoot, "app/.env"),
+  `MIGRATE_DATABASE_URL=postgresql://hermetic\n${lines.map((line) => `${line}\n`).join("")}`);
+const setWorkerFlag = (h, value) => setEnvLines(h, value === undefined ? [] : [`SEPARATE_WORKER=${value}`]);
+const overrideText = (h) => readFileSync(join(h.appRoot, "releases", RELEASE, "compose.digest-override.yaml"), "utf8");
+const cutoverLines = (result) => result.calls.split("\n").filter((line) => /^docker compose .* up -d --no-deps api ui/.test(line));
+const assertStoppedBeforeCutover = (h, result, status = 66) => {
+  assert.equal(result.status, status, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /up -d --no-deps/);
+};
+
+test("BRA-117 compose: worker service is in the worker profile, runs the API image with the worker entry", () => {
+  const worker = serviceBlock("worker");
+  const api = serviceBlock("api");
+  assert.equal(envValue(worker, "NODE_ENV"), "production");
+  assert.equal(worker.match(/^    image: (.*)$/m)[1], api.match(/^    image: (.*)$/m)[1]);
+  assert.match(worker, /^    command: \["node", "packages\/api\/dist\/worker\.js"\]$/m);
+  assert.match(worker, /^    profiles:\n      - worker$/m);
+  assert.match(worker, /^    restart: unless-stopped$/m);
+  assert.match(worker, /^    logging: \*default-logging$/m);
+  assert.match(worker, /^    read_only: true$/m);
+  assert.match(worker, /no-new-privileges:true/);
+  assert.doesNotMatch(worker, /^    ports:/m);
+  const order = composeText().split("\n").filter((line) => /^  [a-z][a-z0-9-]*:$/.test(line));
+  assert.deepEqual(order.slice(order.indexOf("  ui:"), order.indexOf("  otel-collector:") + 1),
+    ["  ui:", "  worker:", "  otel-collector:"]);
+});
+
+test("BRA-117 compose: worker uses the same database, RLS and queue values as the API and carries no HTTP/billing/OAuth values", () => {
+  const worker = serviceBlock("worker");
+  const api = serviceBlock("api");
+  for (const key of ["DATABASE_URL", "TENANT_CONTEXT_FAIL_CLOSED", "RLS_BIND_SYSTEM_SCOPE", "REDIS_URL", "JWT_SECRET",
+    "ENCRYPTION_KEY", "APP_URL", "LLM_PROVIDER", "ANTHROPIC_API_KEY", "CLAUDE_MODEL", "GROQ_API_KEY", "GROQ_TRIAL_MODEL",
+    "EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "JOB_STATE_DUAL_WRITE", "SENTRY_DSN", "SENTRY_RELEASE",
+    "SENTRY_TRACES_SAMPLE_RATE", "OTEL_EXPORTER_OTLP_ENDPOINT", "LOG_LEVEL", "SENDGRID_API_KEY", "SENDGRID_FROM_EMAIL",
+    // lib/outbound-gates.ts and the footer are read by agent tools (runner side), so the legal texts must match.
+    "OUTBOUND_LEGAL_SENDER_ADDRESS", "OUTBOUND_LEGAL_UNSUBSCRIBE_TEXT", "VOICE_AI_DISCLOSURE_TEXT", "VOICE_CALL_WINDOW"]) {
+    assert.ok(envValue(worker, key), `worker sets ${key}`);
+    assert.equal(envValue(worker, key), envValue(api, key), key);
+  }
+  assert.match(envValue(worker, "OTEL_SERVICE_NAME"), /^\$\{OTEL_WORKER_SERVICE_NAME:-ai-company-os-worker\}$/);
+  for (const key of ["API_HOST", "ALLOWED_ORIGINS", "STRIPE_SECRET_KEY", "GOOGLE_CLIENT_SECRET", "APPLE_PRIVATE_KEY", "MARKETPLACE_ADMIN_EMAILS", "RUN_WORKER_ENABLED", "MIGRATE_DATABASE_URL"]) {
+    assert.equal(envValue(worker, key), undefined, `worker must not carry ${key}`);
+  }
+});
+
+test("BRA-117 compose: worker memory does not exceed the API's, health check is not HTTP, stop grace covers the drain", () => {
+  const worker = serviceBlock("worker");
+  const api = serviceBlock("api");
+  const mem = (block) => {
+    const [, n, unit] = block.match(/limits:\n(?:\s+#.*\n)*\s+memory: (\d+)([MG])/);
+    return Number(n) * (unit === "G" ? 1024 : 1);
+  };
+  assert.ok(mem(worker) > 0 && mem(worker) <= mem(api), `worker ${mem(worker)}M vs api ${mem(api)}M`);
+  const probe = worker.match(/^    healthcheck:\n      test: (.*)$/m)?.[1];
+  assert.ok(probe, "worker overrides the image's HTTP health check");
+  assert.doesNotMatch(probe, /wget|curl|http|8080/);
+  const drain = Number(envValue(worker, "RUN_WORKER_DRAIN_TIMEOUT_MS").match(/:-(\d+)\}/)[1]);
+  const grace = Number(worker.match(/^    stop_grace_period: (\d+)s$/m)?.[1]) * 1000;
+  // runStandaloneWorker force-exits at drain + 5 s; the grace period must outlast that, with a margin.
+  assert.ok(drain >= 1_000 && drain <= 120_000);
+  assert.ok(grace >= drain + 5_000 + 2_000, `grace ${grace} ms vs drain ${drain} ms`);
+});
+
+test("BRA-117 compose: a worker crash cannot take the API down and merging changes nothing live", () => {
+  const api = serviceBlock("api");
+  const ui = serviceBlock("ui");
+  const worker = serviceBlock("worker");
+  assert.doesNotMatch(api, /^\s+worker:/m);
+  assert.doesNotMatch(ui, /^\s+worker:/m);
+  assert.doesNotMatch(worker, /^\s+api:/m);
+  assert.match(worker, /depends_on:\n\s+postgres:\n\s+condition: service_healthy\n\s+redis:\n\s+condition: service_healthy/);
+  // Default topology: the API compose block does not mention the switch, so in-process workers stay on.
+  assert.doesNotMatch(api, /RUN_WORKER_ENABLED|SEPARATE_WORKER/);
+});
+
+test("BRA-117 off: unset or false keeps the cutover, override, journal and health exactly as before", async () => {
+  for (const value of [undefined, "false", ""]) {
+    await withHarness((h) => {
+      setWorkerFlag(h, value);
+      const result = runRemote(h);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(cutoverLines(result).length, 1);
+      assert.match(cutoverLines(result)[0], / up -d --no-deps api ui$/);
+      // The only worker-related call in the off path is the single "is there a stale worker" probe.
+      assert.deepEqual(result.calls.split("\n").filter((line) => /worker/.test(line)),
+        ["docker inspect --format {{.Id}} aicos-worker"]);
+      assert.equal(overrideText(h), `services:\n  api:\n    image: ${API}\n  ui:\n    image: ${UI}\n`);
+      assert.doesNotMatch(readFileSync(join(h.appRoot, "releases", RELEASE, "release.json"), "utf8"), /orker/);
+      assert.equal(existsSync(join(h.state, "active-worker")), false);
+    });
+  }
+});
+
+test("BRA-117 on: the cutover includes the worker with the API digest, the API stops consuming, journal records the worker", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(cutoverLines(result)[0], / --profile worker up -d --no-deps api ui worker$/);
+  assert.equal(overrideText(h),
+    `services:\n  api:\n    image: ${API}\n    environment:\n      RUN_WORKER_ENABLED: "false"\n  ui:\n    image: ${UI}\n  worker:\n    image: ${API}\n`);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), API);
+  const record = readCurrentRecord(h);
+  assert.equal(record.worker, API);
+  assert.equal(record.previousWorker, "");
+  assert.equal(record.result, "success");
+  assertNoExternalNetwork(h);
+}));
+
+test("BRA-117 on: the image list read before the cutover includes the worker profile", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /docker compose .*--profile worker --profile backup config --images/);
+  const lines = result.calls.split("\n");
+  assert.ok(lines.findIndex((l) => l.includes("config --images")) < lines.findIndex((l) => l.includes("up -d --no-deps")));
+}));
+
+test("BRA-117 on: readiness waits for the worker and a worker that is not healthy rolls the release back", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_WORKER_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.match(result.calls, /docker inspect --format \{\{\.State\.Running\}\}:.* aicos-worker/);
+}));
+
+test("BRA-117 on: a worker that starts slowly is waited for", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_WORKER_HEALTH: "starting-once" });
+  assert.equal(result.status, 0, result.stderr);
+}));
+
+test("BRA-117 on: a worker running another digest than the API is a stop after cutover and is rolled back", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_DIGEST_MISMATCH: "worker" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+
+test("BRA-117 on: rollback brings the previous worker image back and keeps the API off the queue", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), PREVIOUS_API);
+  assert.equal(overrideText(h),
+    `services:\n  api:\n    image: ${PREVIOUS_API}\n    environment:\n      RUN_WORKER_ENABLED: "false"\n  ui:\n    image: ${PREVIOUS_UI}\n  worker:\n    image: ${PREVIOUS_API}\n`);
+  assert.equal(readTransitions(h).find((t) => t.state === "CUTOVER").previousWorker, PREVIOUS_API);
+  assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
+}));
+
+test("BRA-117 on: first enablement that fails rolls back to the in-process topology (worker removed, API consuming again)", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.match(result.calls, / rm -sf worker$/m);
+  assert.equal(existsSync(join(h.state, "active-worker")), false);
+  assert.equal(overrideText(h), `services:\n  api:\n    image: ${PREVIOUS_API}\n  ui:\n    image: ${PREVIOUS_UI}\n`);
+  assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
+}));
+
+test("BRA-117 on: an API that would still consume the queue stops the release before migration and cutover", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  assertStoppedBeforeCutover(h, runRemote(h, { FAKE_RENDER_API_CONSUMES: "1" }));
+}));
+
+test("BRA-117 on: a staged compose without the worker service stops the release before migration and cutover", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  assertStoppedBeforeCutover(h, runRemote(h, { FAKE_WORKER_SERVICE_MISSING: "1" }));
+}));
+
+test("BRA-117 on: an unknown SEPARATE_WORKER value stops the release before anything runs", () => withHarness((h) => {
+  setWorkerFlag(h, "yes");
+  const result = runRemote(h);
+  assertStoppedBeforeCutover(h, result);
+  assert.doesNotMatch(result.calls, /docker pull|config --images/);
+}));
+
+// Turning the switch off again after a deploy with it on: a worker with the old image must not keep
+// consuming next to an API that consumes the queue again. The worker is removed in the cutover step
+// (worker first, then the API comes up consuming), not earlier: a migration that fails leaves the
+// working topology untouched instead of leaving the queue without any consumer.
+const workerCalls = (result) => result.calls.split("\n");
+test("BRA-117 off after on: a stale worker is removed right before the API comes back up consuming", () => withHarness((h) => {
+  setWorkerFlag(h, "false");
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const lines = workerCalls(result);
+  const rm = lines.findIndex((l) => / --profile worker rm -sf worker$/.test(l));
+  const up = lines.findIndex((l) => / up -d --no-deps api ui$/.test(l));
+  const migrate = lines.findIndex((l) => l.includes("run --rm --no-deps api"));
+  assert.ok(migrate >= 0 && rm > migrate && up > rm, `migrate ${migrate} < rm ${rm} < up ${up}`);
+  assert.equal(existsSync(join(h.state, "active-worker")), false);
+  assert.equal(overrideText(h), `services:\n  api:\n    image: ${API}\n  ui:\n    image: ${UI}\n`);
+}));
+
+test("BRA-117 off after on: a failing migration leaves the stale worker alone (no consumer gap)", () => withHarness((h) => {
+  setWorkerFlag(h, undefined);
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h, { FAIL_PRIMITIVE: "migrate" });
+  assert.equal(result.status, 68, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), PREVIOUS_API);
+  assert.doesNotMatch(result.calls, /rm -sf worker/);
+}));
+
+test("BRA-117 off after on: a failed cutover rolls back with the worker still removed", () => withHarness((h) => {
+  setWorkerFlag(h, "false");
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(existsSync(join(h.state, "active-worker")), false);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
+}));
+
+test("BRA-117 off after on: a container named aicos-worker of another compose project stops the release before anything runs (66)", () => withHarness((h) => {
+  setWorkerFlag(h, undefined);
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  assertStoppedBeforeCutover(h, runRemote(h, { FAKE_COMPOSE_IDENTITY_MISMATCH_CONTAINER: "aicos-worker", FAKE_COMPOSE_PROJECT: "other" }));
+}));
+
+test("BRA-117 on: `export` and spaces around the equals sign are parsed, not silently read as off", async () => {
+  for (const line of ["export SEPARATE_WORKER=true", "SEPARATE_WORKER = true", 'SEPARATE_WORKER="true"', "  SEPARATE_WORKER=true  "]) {
+    await withHarness((h) => {
+      setEnvLines(h, [line]);
+      const result = runRemote(h);
+      assert.equal(result.status, 0, `${line}: ${result.stderr}`);
+      assert.match(cutoverLines(result)[0], / --profile worker up -d --no-deps api ui worker$/, line);
+    });
+  }
+});
+
+test("BRA-117 on: the last SEPARATE_WORKER line wins and an inline comment value is refused", async () => {
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true", "SEPARATE_WORKER=false"]);
+    const result = runRemote(h);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(cutoverLines(result)[0], / up -d --no-deps api ui$/);
+  });
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true # worker"]);
+    assertStoppedBeforeCutover(h, runRemote(h));
+  });
+});
+
+test("BRA-117 on: a drain timeout longer than the compose stop grace allows stops the release (66); off ignores it", async () => {
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true", "RUN_WORKER_DRAIN_TIMEOUT_MS=45000"]);
+    assertStoppedBeforeCutover(h, runRemote(h));
+  });
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true", "RUN_WORKER_DRAIN_TIMEOUT_MS=30000"]);
+    assert.equal(runRemote(h).status, 0);
+  });
+  await withHarness((h) => {
+    setEnvLines(h, ["RUN_WORKER_DRAIN_TIMEOUT_MS=45000"]);
+    assert.equal(runRemote(h).status, 0);
+  });
+});
+
+test("YENI-12: production compose leaves SENTRY_RELEASE empty by default so the image commit names the release", () => {
+  const compose = readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
+  const lines = compose.match(/^\s+SENTRY_RELEASE:.*$/gm) ?? [];
+  assert.equal(lines.length, 3, "api, ui and worker each pass SENTRY_RELEASE");
+  for (const line of lines) assert.match(line, /^\s+SENTRY_RELEASE: \$\{SENTRY_RELEASE:-\}$/, `no fixed release default: ${line.trim()}`);
+});
+
+test("BRA-117 on: a drain timeout the script cannot read as plain digits stops the release (66), fail-closed", async () => {
+  // Number("4.5e4") is 45000 in the worker, above the stop grace; the guard must not skip it.
+  for (const value of ["4.5e4", "45000ms", "-1", "3e4", "0x7530"]) {
+    await withHarness((h) => {
+      setEnvLines(h, ["SEPARATE_WORKER=true", `RUN_WORKER_DRAIN_TIMEOUT_MS=${value}`]);
+      assertStoppedBeforeCutover(h, runRemote(h));
+    });
+  }
+});
+
+test("BRA-117 on: first-enablement rollback removes the worker BEFORE the API comes back up consuming", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  const lines = workerCalls(result);
+  const rm = lines.findIndex((l) => / rm -sf worker$/.test(l));
+  const ups = lines.map((l, i) => (/ up -d --no-deps api ui$/.test(l) ? i : -1)).filter((i) => i >= 0);
+  assert.equal(ups.length, 1, "only the rollback brings the API up without the worker");
+  assert.ok(rm >= 0 && rm < ups[0], `rm ${rm} before rollback up ${ups[0]}`);
+}));
+
+test("BRA-117 on: after a restart the rollback target is the worker recorded in the journal, not the already replaced live one", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  seedSuccessfulJournal(h);
+  const journal = join(h.appRoot, "releases", RELEASE, "release.json");
+  const record = JSON.parse(readFileSync(journal, "utf8"));
+  writeFileSync(journal, JSON.stringify({ ...record, worker: API, previousWorker: PREVIOUS_API, previousWorkerContainer: "old-worker" }) + "\n");
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+  writeFileSync(join(h.state, "active-worker"), API);
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+

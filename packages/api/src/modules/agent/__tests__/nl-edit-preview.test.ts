@@ -70,6 +70,14 @@ describe("connector (mcp_) tools through the preview", () => {
       expect(new Set(nv).size).toBe(nv.length);
     }
   });
+  // BRA-266 D1
+  it("re-adding a connector tool the agent already holds is a no-op: no tools change, no fake 'Added' summary", async () => {
+    const held = ["web_search", "mcp_github_Create-Issue"];
+    const r = await run("add mcp_github_create-issue tool", "OWNER", held);
+    expect(r.updatedConfig.tools).toEqual(held);
+    expect(r.changes.filter((c) => c.field === "tools")).toEqual([]);
+    expect(r.summary).not.toMatch(/Added/);
+  });
   it("an unreadable connector list is logged (warn) and treated as 'no connector tools' (fail-closed, unchanged)", async () => {
     h.connectors.mockRejectedValue(new Error("connector store down"));
     const r = await run("add mcp_github_create-issue tool");

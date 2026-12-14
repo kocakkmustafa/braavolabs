@@ -83,6 +83,17 @@ emit() {
   printf '%s: %s\n' "$label" "$value" >&3
 }
 
+# Row count -> fixed bucket token. The public log never shows an exact count (K-98).
+bucket() { # $1 = non-negative integer
+  local n="$1"
+  if (( n == 0 )); then printf 'zero'
+  elif (( n < 5 )); then printf '1-4'
+  elif (( n < 20 )); then printf '5-19'
+  elif (( n < 100 )); then printf '20-99'
+  else printf '100-up'
+  fi
+}
+
 # stdin is /dev/null: this script itself arrives on stdin (`bash -s`), no child may eat the rest of it.
 dk() { sudo -n docker "$@" 2>/dev/null </dev/null 3>&-; }
 
@@ -331,7 +342,21 @@ if [[ "$restore_ok" == yes ]]; then
   for t in $SELECTED_TABLES; do
     case "$t" in tenants | users | runs | approvals) ;; *) sel=no; continue ;; esac
     a="$(pgq "$DRILL_DB" "SELECT count(*) FROM public.$t" || true)"; b="$(pgq "$LIVE_DB" "SELECT count(*) FROM public.$t" || true)"
-    if ! [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]] || (( a == 0 || a > b )); then sel=no; fi
+    if ! [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]]; then
+      sel=no; bk_drill=unreadable; bk_live=unreadable
+    else
+      a=$((10#$a)); b=$((10#$b))   # decimal even for a count with a leading zero
+      if (( a == 0 || a > b )); then sel=no; fi
+      bk_drill="$(bucket "$a")"; bk_live="$(bucket "$b")"
+    fi
+    # Evidence that the restored tables are FILLED: row-count buckets of the restored copy and of the live
+    # database, per table (fixed labels; no exact counts, no values).
+    case "$t" in
+      tenants) emit "tenants rows restored" "$bk_drill"; emit "tenants rows live" "$bk_live" ;;
+      users) emit "users rows restored" "$bk_drill"; emit "users rows live" "$bk_live" ;;
+      runs) emit "runs rows restored" "$bk_drill"; emit "runs rows live" "$bk_live" ;;
+      approvals) emit "approvals rows restored" "$bk_drill"; emit "approvals rows live" "$bk_live" ;;
+    esac
   done
   emit "selected tables restored<=live" "$sel"
   [[ "$sel" == yes ]] || verdict=FAIL

@@ -1,4 +1,4 @@
-import { prisma, assertTenantId } from "./db";
+import { assertTenantId } from "./db";
 import { logger } from "./logger";
 import { generateEmbedding, storeEmbedding, type TenantTxRunner } from "./embedding";
 import { addEdge } from "./graph";
@@ -21,13 +21,9 @@ import { addEdge } from "./graph";
  * Tenant scope (BRA-221): every query carries the tenant itself (`company: { tenantId }`)
  * and not only a companyId taken from an earlier query, and every database step runs
  * through `runInTx`. The API passes its `tenantTx` so each step runs on the connection
- * with `app.tenant_id` bound (RLS); without it the package falls back to its own plain
- * client (no RLS binding, legacy behaviour). The embedding provider (network) is never
+ * with `app.tenant_id` bound (RLS); the runner is REQUIRED (the package has no client of its own). The embedding provider (network) is never
  * called inside a transaction (BRA-202): reads/writes are separate short transactions.
  */
-
-/** Legacy runner: this package's own client, no `app.tenant_id` binding. */
-const unboundRunner: TenantTxRunner = (fn) => fn(prisma);
 
 export interface ConsolidationResult {
   promoted: number;
@@ -42,7 +38,7 @@ export interface ConsolidationResult {
  */
 export async function runConsolidation(
   tenantId: string,
-  runInTx: TenantTxRunner = unboundRunner,
+  runInTx: TenantTxRunner,
 ): Promise<ConsolidationResult> {
   // An undefined/empty tenantId would turn `where: { tenantId }` into "no filter" in Prisma
   // (every tenant's companies); refuse it here like every other entry point.
@@ -197,6 +193,11 @@ async function consolidateCompany(
       await runInTx((tx) => storeEmbedding(tenantId, item.id, embedding, tx));
       embeddingsGenerated++;
     } catch (err) {
+      if ((err as { code?: unknown }).code === "MEMORY_SEARCH_DISABLED") {
+        // No provider key: every remaining item would fail the same way. Skip, do not spam errors.
+        logger.warn({ companyId }, "Memory search disabled (no embedding key): embedding step skipped");
+        break;
+      }
       logger.error(
         { memoryId: item.id, error: (err as Error).message },
         "Failed to generate embedding during consolidation",

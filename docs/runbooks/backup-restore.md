@@ -12,9 +12,9 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
 |---|---|
 | A dump loop in its own container: `pg_dump --no-owner --no-acl \| gzip`, then `gzip -t`, written as a `.part` file and renamed. Plain SQL, one database. | `ENV/compose.prod.yaml` `postgres-backup` |
 | One dump when the container starts, then one per loop of dump time plus 86400 s. A restart of the container resets the clock. | same, `sleep 86400` |
-| The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. So a deploy normally takes no dump, neither before nor after its migration. Exception: a release that changes the backup service's definition or environment recreates it, and its first dump then comes after that release's migration. The script's resume path does not start it at all. The release health check requires the `aicos-backup` container to be running, and the rollback path also runs `up -d postgres-backup`. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
+| The deploy script runs the migration first, then cutover, then `compose --profile backup up -d postgres-backup`. `up -d` starts the container only if it is absent or its configuration changed; a container that is already running keeps its own schedule. The nightly container itself takes no dump around a deploy; instead the deploy script takes its own mandatory pre-migration dump (BRA-123, see section 2). A release that changes the backup service's definition or environment recreates the container, and its first dump then comes after that release's migration. The script's resume path does not start it at all. The release health check requires the `aicos-backup` container to be running, and the rollback path also runs `up -d postgres-backup`. | `scripts/deploy-platform.sh` (migrate, cutover, backup start) |
 | Local retention: files older than `BACKUP_RETENTION_DAYS` (default 14; `find -mtime`, so about 15 days) are removed from the named volume `postgres_backup_data`, i.e. from the same host as the database, but only **after a verified new dump**, and the newest `BACKUP_KEEP_MIN` (default 7) files are always kept. Before PR #290 (merge `f7321d1f`) the cleanup ran every loop whether or not the dump succeeded, so 15 days of silent dump failures left no local file; a server running a compose file from before that merge still behaves that way until the backup container is recreated by a release that carries it. The compose file sets no retention rule on the S3 side (a bucket lifecycle rule may exist; not knowable from the repository). | compose |
-| Off-site copy to S3 only when `BACKUP_S3_BUCKET` and `AWS_ACCESS_KEY_ID` are set (the secret key and a successful `aws-cli` install are needed too; a failed install or upload is only a log line, the local copy stays). Whether it is configured in production is not knowable from the repository (read it from the server: BRA-008). | compose |
+| Off-site copy to S3 by the separate `postgres-backup-offsite` service, only when `BACKUP_S3_BUCKET`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are set; the tool comes from a pinned image (nothing is installed at start-up), a failed upload raises an alarm (see section 6) and the local copy stays. Whether it is configured in production is not knowable from the repository (read it from the server: BRA-008). | compose |
 | A failed dump is logged (`ERROR: backup creation failed`) and the loop sleeps until the next day. Nothing alerts on it. | compose |
 | Integrity: the script sets `pipefail`, so a failing `pg_dump` fails the step, and `gzip -t` checks that the file is a valid gzip. Nothing checks that the SQL restores. (That `sh` in the alpine image honours `pipefail` was not verified, and `scripts/backup-service.test.mjs` runs the script body under `bash`, so the failure-path tests, `gzip -t` included, do not prove the alpine `sh` behaviour.) | compose |
 
@@ -23,11 +23,25 @@ throwaway local database with `packages/db/scripts/backup-restore-drill.sh`.
 - **RPO (data you can lose): up to 24 h** (a loop is dump time plus 86400 s), plus
   whatever time passed since the last *successful* dump if dumps have been failing
   silently. Off-site copies are as old as the last upload.
-- **No dump is taken before a migration.** The deploy migrates first and only then
-  makes sure the backup container is up (it does not restart a running one), so the
-  dump that would protect a release from its own bad migration does not exist; the
-  newest one is up to a day old and from before the release. A pre-deploy dump is
-  BRA-123.
+- **A dump is taken before every migration (BRA-123).** On the fresh deploy path the
+  script takes a `pg_dump` into `/opt/braavolabs/predeploy-backups` (mode 0700, same
+  server and disk as the database, never copied off-site) before `prisma migrate
+  deploy`; if it cannot be taken or verified the deploy stops with exit 73 and
+  nothing is migrated. Every fresh run takes a NEW dump (an earlier dump is never
+  reused, whatever its age); the newest three are kept, plus the OLDEST verified
+  dump of the release being deployed right now (normally at most four files remain;
+  if the server clock has gone backwards it can be five, which only costs disk space,
+  no data is lost). That protection holds only for the release being deployed: a
+  later release's deploy can delete that dump (at the latest after three fresh
+  deploys; if the release has several dumps, already on the next release's first
+  deploy). See section 4, step 1, if a migration is suspected. A free-space check (at least 1 GiB and 3x the newest dump) runs first. The one
+  exception is the resume path (the release is already cut over): it takes no dump.
+  Known limit: the dump itself is time-limited (600 s in the container, 660 s outside),
+  but the checks after it (`gzip -t`, the size check, the sha256) are NOT; on a very
+  large dump they can take long and the deploy waits for them while holding the deploy
+  lock. A time limit would be a behaviour change and is a separate piece of work.
+  The log prints only whole MiB, a sha256 and `first_of_release=yes|no`. Not yet tried against the live
+  server: see the read-only checks listed in the PR before the first live deploy.
 - **RTO (time to be back):** detection + decision + restore + app restart. Only the
   restore step is measured below.
 
@@ -68,9 +82,9 @@ Does **not** bring back, because of `--no-owner --no-acl`:
    denied` (so a restore without step 5 fails closed, it does not leak). After the
    grants were re-issued with the BRA-174 setup script the query worked again and the
    verify script's output was identical to the source database's. Not measured: the
-   path on a NEW server where the role does not exist yet (the script creates it
-   `NOLOGIN`; that is read from the script, not run, and will be covered by the CI step
-   listed in section 6, which is not written yet).
+   path on a NEW server where the role does not exist yet is covered by the real-PostgreSQL
+   test `scripts/app-role-setup-realpg.test.mjs` (BRA-163): the setup creates the role
+   `NOLOGIN` without a password, and the restore script of step 5 passes its smoke query.
 2. **Ownership.** Every object is owned by the role that ran the restore. This
    matters once `FORCE ROW LEVEL SECURITY` is on: the owner is then filtered by the
    tenant policies like anyone else.
@@ -90,17 +104,106 @@ default privileges expect.
 
 1. Pick the dump: newest `aicos_prod_<timestamp>.sql.gz` in the backup volume, or the
    S3 object with the same name. Check it: `gzip -t <file>`.
+
+   **Option: pre-migration dump (BRA-123)**, to go back to the state just before a
+   migration that corrupted data:
+   1. *Where and who:* `/opt/braavolabs/predeploy-backups` on the server's own file
+      system (mode 0700, owner root). It is NOT in the Docker volume, so pipe it in
+      from the server. Run this ONLY AFTER the empty target database has been created
+      (step 2), with the same flags as step 3 (single transaction, stop at the first
+      error), against the NEW database; here the new database is called
+      `aicos_restore` (use the name you created in step 2). The command below
+      runs in the LIVE container `aicos-postgres`, so on the same server as the live
+      database the name you created in step 2 MUST be different from the live
+      database name `aicos_prod`:
+
+          gunzip -c <file> | docker exec -i aicos-postgres psql -X -v ON_ERROR_STOP=1 -1 -U aicos -d aicos_restore
+
+      A full live database must NEVER be piped into, and the single-transaction and
+      stop-at-first-error flags are never dropped (`-1` and `ON_ERROR_STOP=1` stay, and
+      the target is never `aicos_prod` on the live container). Do not copy step 3's
+      command with its `aicos_prod` target for this option. If `aicos_prod` were
+      written after `-d` above anyway, the run is expected to stop at the first
+      statement that already exists (for example `CREATE TABLE`) and roll back as a
+      whole, because of `-1` and `ON_ERROR_STOP=1`; this is read from the flags and was
+      not tried, so do not rely on it. On a NEW server, first copy the dump there (for
+      example `scp <file> <user>@<new-server>:<path>`, placeholders only; no address,
+      user name or secret belongs in this document), then run the step 3 command on
+      that server against its new `aicos_prod`.
+   2. *Which file:* the name is `predeploy-<release sha>-<UTC stamp>.sql.gz`. To return
+      to the state before the migration, take the OLDEST dump of the release that was
+      migrated. The script protects it only while that release is the one being
+      deployed; later releases can remove it. Example: release X was deployed three
+      times (X1, X2, X3); then release Y is deployed once (Y1). Kept: Y1, X3, X2;
+      X1 is deleted. So if a bad migration is suspected, copy that dump AT ONCE,
+      without waiting, to a place on the server OUTSIDE the retention folder (done
+      by whoever performs the manual steps of this runbook; this adds no new
+      authority) and compare it with the deploy log's `sha256=`. Newer dumps of the same release may
+      contain a half-applied migration, but they carry newer writes. Compare the
+      deploy log's `sha256=` with `sha256sum <file>` and run `gzip -t <file>`.
+   3. *Format:* same as the nightly dump (`--no-owner --no-acl`, plain SQL), so steps
+      2-8 apply unchanged. The dump is from BEFORE the migration, so in step 6 run
+      the PREVIOUS release's API and UI images.
+   4. *What is lost:* every write after the dump's stamp. Compare that stamp with the
+      newest nightly dump and take the one that loses less.
 2. Create the target on a NEW PostgreSQL 16 server with pgvector available
    (`pgvector/pgvector:pg16`) and name it `aicos_prod` (the migration job and the
    backup service connect to that name). On the same server as a live `aicos_prod`
-   use another name and follow step 8 for every connection string. The dump
+   use another name and follow step 9 for every connection string. The dump
    runs `CREATE EXTENSION vector`, which the image superuser may do.
-3. Restore in one transaction, stop at the first error:
+3. Restore in one transaction, stop at the first error. Target: the NEW PostgreSQL
+   server of step 2, run as the owner role `aicos` (the connection of the `psql` on that
+   server, not the live container), into the NEW empty database `aicos_prod` there. It
+   is a test (restore) target, never the live database. This command is for a NEW server
+   only: on the same server as a live `aicos_prod` do not run it as written; use the
+   `docker exec` form of the pre-migration option in step 1 with the other name from step 2:
    `gunzip -c <file> | psql -X -v ON_ERROR_STOP=1 -1 aicos_prod`
-4. `ANALYZE` the new database.
-5. Re-issue the runtime role's grants and default privileges. Run as the owner role
+4. `ANALYZE` the new database. Target: the restored database of step 3 on the server
+   where you restored it, connected as the owner role `aicos` (the new server's
+   `aicos_prod`, or on the same server as a live database the other name from step 2;
+   never the live database).
+5. Re-issue the runtime role's grants and default privileges.
+
+   **One command (BRA-163), replacing steps 3, 4 and 5 and the checks of step 7 below** on a NEW server:
+   the empty target database must exist (`CREATE DATABASE <database>`, or on a NEW server the empty
+   `aicos_prod` that the postgres container creates). The script refuses a name that is not a plain database
+   name and a target that already has tables, and refuses `aicos_prod` unless `--new-server` is given. As the
+   owner role with `PGHOST`, `PGPORT` and `PGUSER` pointing at the new server (the script prints them first; check
+   them, an unset `PGHOST` may mean the live server):
+
+       packages/db/scripts/restore-with-grants.sh --new-server <dump.sql.gz> aicos_prod
+
+   On a NEW server this is the only way (the compose files fix the name `aicos_prod`, so no step 9 renaming is
+   needed). On a server that hosts a live `aicos_prod` (a trial restore) use another name and leave the flag out;
+   the cluster-wide role WARNING below applies there. A non-empty `aicos_prod` is refused even with the flag.
+
+   It loads the dump in one transaction (stops at the first error), runs `ANALYZE`, applies
+   `app-role-setup.sql`, compares the `app-role-verify.sql` output with
+   `app-role-verify.expected-nologin.txt` line by line, and runs `app-role-smoke.sql` (a tenant-context
+   `SELECT` and an `INSERT` as `aicos_app`, rolled back). It prints `result=PASS` (exit 0), `FAIL` (exit 1) or
+   `NOT-RUN` (exit 2, nothing written). It sets no password and never enables `LOGIN`; the WARNING below
+   about the same server as a live database applies to it unchanged. The manual form follows. Run as the owner role
    `aicos` (the same role that ran step 3; the script refuses to run when a public
    table belongs to someone else, and it must never run as the runtime role):
+   Target of both commands in this step, written here because the commands carry no
+   `-h` or `-U`: the server is `<new-server>` (the server where you restored in step 3),
+   the user is the owner role `aicos`, the database is `<database>`, the restored (test)
+   database: the NEW server's `aicos_prod`, or on the same server as a live database the
+   other name from step 2. `psql` connects where your shell's `PGHOST`, `PGUSER` and
+   `PGDATABASE` (or the default socket) point, so check them first. `<database>` can
+   never be the live database's name (`aicos_prod`) on the same server as the live one.
+   The path `packages/db/scripts/...` is a path in a checkout of this repository on the
+   machine running `psql`, not a path inside a container.
+
+   **WARNING, same server as the live database:** the setup script sets role attributes
+   on the cluster-wide role `aicos_app` (`ALTER ROLE aicos_app NOSUPERUSER NOBYPASSRLS
+   NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT`, plus `ALTER ROLE ... LOGIN` is never
+   run by it), and roles belong to the whole server, so running this step there also
+   changes the role the live application may be using. The attributes are the values
+   the role should already have, so no effect is expected, but that was not verified.
+   On the same server as a live database do not run this step without a separate
+   approval of the Orchestration session (the production restore drill leaves it out for
+   the same reason, section 6); a restore on a NEW server is not affected.
    `psql -X -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql <database>`
    (BRA-174; idempotent, carries no secret). It creates `aicos_app` as `NOLOGIN` if the
    server does not have it (roles are not in the dump), then `CONNECT`, `USAGE` on the
@@ -109,7 +212,7 @@ default privileges expect.
    <database>` with `packages/db/scripts/app-role-verify.expected-nologin.txt`
    (`app_role_login=true` instead of `false` when the role can log in; the `tables_*`
    and `current_user_is_superuser` lines are not part of the comparison). On a NEW
-   server the role has no login and no password: enabling it (`\password aicos_app`,
+   server (same target `<database>` as above) the role has no login and no password: enabling it (`\password aicos_app`,
    `ALTER ROLE aicos_app LOGIN`) is a secret and stays with the founder; the dump
    never contains it and must not. Until the BRA-174 files are on `main` (the two scripts
    are in #302, the expected-output file only in #308) the script is not there; use the
@@ -129,8 +232,17 @@ default privileges expect.
 7. Verify: row counts of the tables you care about against the last known numbers
    (`runs`, `approvals`, `users`, `tenants`), and one tenant-scoped query through the
    API role (not the owner), so a missing grant shows up now and not in production
-   (`42501 permission denied` here means step 5 was skipped or failed).
-8. Only then switch the application: `DATABASE_URL`, `RUNTIME_DATABASE_URL` (if set),
+   (`42501 permission denied` here means step 5 was skipped or failed). The one-command
+   script of step 5 already ran such a smoke query (`app-role-smoke.sql`, one `SELECT` and one
+   rolled-back `INSERT` on `tenants` as `aicos_app`); it does not replace the row-count comparison.
+8. Re-apply account erasures, before any traffic: `MIGRATE_DATABASE_URL` must point at the restored
+   database (schema-owner role; the restricted role cannot delete tenant rows across tenants), then run
+   `node packages/api/dist/scripts/reapply-erasures.js --ledger <erasure-ledger-file>` from `/app` in the
+   API image (the ledger is kept outside the database backups, `ERASURE_LEDGER_PATH`). If no ledger file
+   survives, run it without `--ledger`: only the tombstones inside the restored database are applied, so
+   erasures made after the backup point cannot be re-applied (note that in the restore record). It prints counts only. A non-zero exit means stop: do not open
+   traffic until it succeeds (it is idempotent, so it can be run again).
+9. Only then switch the application: `DATABASE_URL`, `RUNTIME_DATABASE_URL` (if set),
    `MIGRATE_DATABASE_URL` and the backup service's `PGDATABASE` all have to point at
    the new database; restart the API. Keep the old database untouched until the new
    one has served traffic.
@@ -152,26 +264,101 @@ password through `PGPASSWORD` or `~/.pgpass`, not the URL. A drill on **staging*
 copy of production-sized data (restore time, the grants step, an application smoke
 test) is not done and needs approval; its time boxes belong in section 2.
 
+## 5b. Host restore drill that was cut off: manual cleanup (BRA-007)
+
+`scripts/restore-drill-remote.sh` (workflow `ops-restore-drill`) restores into the throw-away database
+`aicos_restore_probe` inside the live PostgreSQL. Its EXIT trap drops that database on every normal failure,
+on TERM/INT/HUP and on the 25 minute limit. A SIGKILL (the outer `timeout -k 60` after the TERM, a cancelled run
+that kills the runner, an out-of-memory kill) skips the trap and the database stays; the next run then stops
+with `not run reason: temp-db-exists` and does NOT delete it. Everything the drill leaves behind:
+
+| Left behind | Where | Harm | Removed by |
+|---|---|---|---|
+| database `aicos_restore_probe` (restored copy, about the size of the live database) | `postgres_data` volume of the live cluster | disk, shared memory | step B below |
+| in-container `gunzip \| grep \| psql` pipeline of the cut-off restore | `aicos-backup` container, at most 1200 s (`timeout`) | none once the database is dropped (its session ends) | ends by itself |
+| `~/.aicos-restore-drill.lock` (empty file) | SSH user's home | none (`flock` is released with the process) | stays, never delete by hand |
+| `~/.aicos-restore-drill.tripped` (empty flag) | SSH user's home | none (a `full` run deletes it before it starts) | next `full` run |
+
+How to read a `full` run's row-count evidence: for `tenants`, `users`, `runs` and `approvals` the public log shows
+`<table> rows restored` (the throw-away copy) and `<table> rows live` as buckets (`zero`, `1-4`, `5-19`, `20-99`,
+`100-up`: the same set as the row census; never an exact count). `zero` in the restored copy is a FAIL (a restored table that is empty);
+`unreadable` means the count could not be read (also a FAIL). The live bucket is read after the dump, so it may be
+equal or higher, never lower than the restored one without `selected tables restored<=live: no`. These four tables are
+the only per-table row-count comparison; the other tables are covered by the table, RLS and index counts only.
+
+No dump copy and no other temporary file is written on the host (the dump is streamed). Needed only when the
+output of a `full` run lacks `temp db dropped: yes` (timeout, cancel, exit 124/137/255, no `result:` line), or
+`temp db dropped: no`, or a later run says `temp-db-exists`. Do not start before 30 minutes after the run began.
+
+This manual cleanup is run ONLY with a SEPARATE approval of the Orchestration session and only by the founder or
+Holding by hand; no project session runs it on its own, and a failed or cut-off drill run alone is not that approval.
+
+Before the first command, prove that no drill run is still in progress, because a running drill owns the database
+and the drop would pull it out from under that run: (1) `gh run list --workflow ops-restore-drill.yml --limit 5` shows
+no run in state `in_progress` or `queued`; (2) on the host, `sudo -n docker ps --filter name=drill` lists no drill
+container (a normal drill leaves none after it ends). If either shows a run, stop and wait for it; do not clean up
+under a live run.
+
+Every command names the maintenance database `postgres` with `-d` and empties `PGDATABASE` (the backup container
+has `PGDATABASE=aicos_prod`, so a call without `-d` would hit production). The only write is the `DROP` of the
+constant name; `WITH (FORCE)` ends sessions of that one database only. None of the lines mentions `aicos_prod`
+(a test checks this and runs the lines against a real PostgreSQL). Run on the host as the deploy user.
+
+```bash cleanup-drill
+# A1 exists? 0 = nothing to clean, stop here
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'aicos_restore_probe'"
+# A2 sessions still connected to it? (> 0: the cut-off restore is still running, wait up to 20 minutes, repeat A1/A2)
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_stat_activity WHERE datname = 'aicos_restore_probe'"
+# A3 size in MB (compare with the live size in the run output; far off = stop and ask)
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT (pg_database_size('aicos_restore_probe') + 1048575) / 1048576"
+# B the only write: drop the throw-away database (same statement as drop_drill_db in the script)
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS aicos_restore_probe WITH (FORCE)"
+# C proof: must print 0. If not, do NOT retry blindly: report it
+sudo -n docker exec -e PGDATABASE= aicos-backup psql -X -q -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'aicos_restore_probe'"
+```
+
+Sessions still connected at 40 minutes (A2 above 0 that long after the run began, although the in-container
+`timeout` is 1200 s): ENGEL. Do not run B and do not kill anything by hand; report it to the project management
+session with the A1 to A3 output, because something other than the cut-off drill is using that database.
+
+After B: wait for the in-container pipeline to end by itself (never kill it by hand; at most 20 minutes). Then
+read free disk (`df -Pm "$(sudo -n docker info -f '{{.DockerRootDir}}')"`; the drill's own floor is 1024 MB) and
+run a `check` run (`result: PRECHECK-PASS`) before any new `full` run. Never: `dropdb`, a `DROP` of any other
+name, `docker system prune`, deleting the lock file, a `psql` call without `-d`.
+
 ## 6. Open items
 
 - Grants after a restore (BRA-163): decided 2026-12-02 to keep `--no-owner --no-acl` and
   re-issue the grants in step 5 (dumping the ACLs would make a restore onto a server
   without the role fail as a whole under `-1`; dumping roles would put password hashes
-  into the backup). A CI step that dumps, restores, runs the setup and compares the
-  verify output on PostgreSQL 16 is the follow-up (after #308). The production restore
+  into the backup). Done: `packages/db/scripts/restore-with-grants.sh` does the restore, setup,
+  verify comparison and smoke query as `aicos_app`, and `scripts/app-role-setup-realpg.test.mjs`
+  (in the real-PostgreSQL CI step, which uses the runner's server) covers it: red without the
+  setup (`42501`), green after it, verify output equal to the expected file. Still open: a run of
+  the script on a NEW server with a real dump, and the same test on PostgreSQL 16 specifically
+  (the local run used the developer machine's server). The production restore
   drill (BRA-007) deliberately does not run the setup: it restores into a throw-away
   database inside the production cluster, and the setup script changes cluster-wide
   role attributes. The 2026-12-02 measurement was PostgreSQL 18, not the production 16.
 
-- Pre-deploy dump (BRA-123): the dump that protects a release from its own migration.
-- Alert when a dump fails or is older than 26 h; today a failure is only a log line.
+- Pre-deploy dump (BRA-123): implemented in `scripts/deploy-platform.sh`; the first live use still needs the read-only checks from the PR.
+- Alerting (BRA-169, in code, effective once a release carries `postgres-backup-offsite`):
+  a failed upload logs an `ERROR` line, increments a counter, sends a Sentry event (when
+  `SENTRY_DSN` is set) and turns the copier `unhealthy`; it is also `unhealthy` when no
+  dump is newer than 26 h or no clean upload cycle finished for 26 h. A failed dump is
+  still only a log line plus the dump container's own 26 h health check. The Sentry path
+  is not verified end to end (`BACKUP_OFFSITE_TEST_ALARM=1` on the first deploy).
 - Done in #290: cleanup only after a verified dump and the newest 7 dumps always kept
   (effective once a release recreates the backup container).
 - Restoring a database with a pgvector HNSW index rebuilds that index; its time and
   memory on the real data were never measured (the drill data has no vectors), and a
   restore drill on the small production server must not rebuild it unmeasured.
-- Confirm on the server whether S3 off-site sync is configured and when the last
-  object was written (read-only, BRA-008).
+- Confirm on the server whether the S3 off-site copy is configured and when the last
+  object was written (read-only, BRA-008). The copier is the separate
+  `postgres-backup-offsite` service (pinned `amazon/aws-cli` image, `aws s3 cp`, PutObject
+  only, read-only view of the backups, no database access); it is idle and healthy while
+  the bucket or keys are unset. Check it with `docker inspect -f '{{.State.Health.Status}}' aicos-backup-offsite`
+  and `/state/last_ok`, `/state/fails`.
 - Restore test of an off-site object, and the real database size, for a real RTO.
 - A dump taken by a non-superuser owner fails on `FORCE`d tables (`pg_dump` runs with
   row security off): once `FORCE` is enabled, keep the backup role a superuser or a

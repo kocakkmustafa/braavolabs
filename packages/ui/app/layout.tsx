@@ -20,6 +20,7 @@ import "@fontsource-variable/space-grotesk/index.css";
 import "@fontsource-variable/material-symbols-outlined/fill.css";
 import "./globals.css";
 import { PUBLIC_MESSAGE_MANIFEST } from "../lib/public-message-manifest.generated";
+import { uxInboxEnabled } from "../lib/ux-inbox/flag";
 
 const PUBLIC_ORIGIN = "https://www.braavolabs.com";
 const AUTHENTICATED_ORIGIN = "https://app.braavolabs.com";
@@ -256,8 +257,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     ? process.env.NEXT_PUBLIC_PLAUSIBLE_DOMAIN
     : undefined;
   const pathname = requestHeaders.get("x-braavolabs-pathname") || "/";
+  // Set by middleware only when CSP_NONCE_MODE is on; undefined renders no attribute.
+  const nonce = requestHeaders.get("x-nonce") ?? undefined;
   const providerMessages = isPublic ? publicMessagesForPath(messages, pathname) : messages;
-  const content = isPublic ? children : <AuthLayout>{children}</AuthLayout>;
+  const content = isPublic ? children : <AuthLayout uxInbox={uxInboxEnabled()}>{children}</AuthLayout>;
 
   return (
     <html
@@ -268,7 +271,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       data-scroll-behavior="smooth"
     >
       <head>
-        <script id="braavo-theme-init" dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script id="braavo-theme-init" nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         {isPublic && (
           <script
             type="application/ld+json"

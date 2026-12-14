@@ -778,6 +778,9 @@ html.light ::selection {
  * ───────────────────────────────────────────────────────────────── */
 
 :root {
+  /* BRA-324: the fixed notification button's inset (NotificationBell) and the space a top bar must leave for it (44px button + 12px gap) */
+  --bv-bell-inset: 20px;
+  --bv-bell-clearance: calc(var(--bv-bell-inset) + 44px + 12px);
   /* Cobalt — the logo's rim light (web didn't have these before) */
   --bv-cobalt-glow: #3B82F6;
   --bv-cobalt-deep: #2563EB;
@@ -1472,4 +1475,13 @@ h1, h2, h3, p, label { overflow-wrap: anywhere; }
   .ac-sheet { animation: ac-sheet-in 180ms ease-out; }
   @media (min-width: 1024px) { .ac-sheet { animation: ac-sheet-in-side 180ms ease-out; } }
   [dir="rtl"] .ac-sheet { animation-name: ac-sheet-in; }
+}
+
+/* BRA-272: while the cookie banner is shown the page keeps bottom space of its height (set by CookieConsent), so the banner never
+   permanently hides content; on phones the banner is also compact (smaller padding and type, buttons side by side). */
+body { padding-bottom: var(--cookie-banner-h, 0px); }
+@media (max-width: 640px) {
+  .bv-cookie-banner { left: 8px !important; right: 8px !important; bottom: 8px !important; padding: 10px 12px !important; border-radius: 12px !important; font-size: 12px !important; line-height: 1.4 !important; }
+  .bv-cookie-banner > div { gap: 8px !important; }
+  .bv-cookie-banner button { flex: 1 1 0; min-width: 0; padding: 8px 10px !important; font-size: 12px !important; }
 }

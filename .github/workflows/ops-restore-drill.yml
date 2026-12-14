@@ -98,7 +98,7 @@ jobs:
           # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's
           # emit() can write; a test keeps the two lists equal) and whose value is one short plain token
           # reach the public log. Everything else is dropped.
-          grep -E '^(result|not run reason|dump age hours|dump size mb|live db mb|free disk mb|needed disk mb|free memory mb|postgres container mem pct|kernel oom lines 24h|restore seconds|run mode|restore ok|watchdog tripped|hnsw index rebuilt|restored db mb|table count equal|rls table count equal|non-hnsw index count equal|newest migration equal|dump older than live schema|selected tables restored<=live|temp db dropped): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$drill_out" || true
+          grep -E '^(result|not run reason|dump age hours|dump size mb|live db mb|free disk mb|needed disk mb|free memory mb|postgres container mem pct|kernel oom lines 24h|restore seconds|run mode|restore ok|watchdog tripped|hnsw index rebuilt|restored db mb|table count equal|rls table count equal|non-hnsw index count equal|newest migration equal|dump older than live schema|selected tables restored<=live|tenants rows restored|tenants rows live|users rows restored|users rows live|runs rows restored|runs rows live|approvals rows restored|approvals rows live|temp db dropped): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$drill_out" || true
           {
             echo "### Restore drill (remote exit $remote_rc)"
             echo '```'

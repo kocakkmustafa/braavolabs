@@ -6,6 +6,7 @@ import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
+import { isExactActionApprovalEnabled } from "./exact-action";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
@@ -210,6 +211,23 @@ export async function driveApprovedRun(
     // enqueue it: a cancelled run came back to life. A finished run is never started by a decision; the decision
     // itself stands (same as the flag-ON path, where decideResume refuses it). Every other state keeps the legacy
     // behaviour (A/B, PAUSED, FAILED, already RUNNING) unchanged.
+    // teyit #391 r3 Y-1 (mixed flags, EXACT on + DUAL_WRITE off): without this, EVERY decision of a parallel group enqueues a job and
+    // two such jobs take each other's rows as "lost": the run stays RUNNING with no carrier. With EXACT on only the LAST decision
+    // starts a job (run lock + other-gate check, as in the flag-on path below). EXACT off (live): none of this runs.
+    if (isExactActionApprovalEnabled()) {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
+      }
+      const pendingGate = await tx.approval.findFirst({
+        where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
+        select: { id: true },
+      });
+      if (pendingGate) {
+        const waiting = await readRunState(tx, runId, tenantId);
+        if (!waiting) throw new AppError(404, "Run not found");
+        return { enqueue: false, from: waiting };
+      }
+    }
     const cur = await readRunState(tx, runId, tenantId);
     if (!cur) throw new AppError(404, "Run not found");
     if (isTerminal(cur)) return { enqueue: false, from: cur };
