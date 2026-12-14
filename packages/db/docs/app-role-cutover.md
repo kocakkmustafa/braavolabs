@@ -14,7 +14,7 @@ hardens the `NOLOGIN` role, modes `check` and `apply`) with `scripts/app-role-se
 switch of the API connection (step 2; `scripts/app-role-cutover-remote.sh` does not exist on
 main yet, so it is planned), and everything that depends on #281.
 
-Builds on the RLS phase 2 migrations of PR #281 (draft, **not on main yet**: every mention of #281, the fail-closed key, FORCE, `docs/rls-phase2.md`, `tests/rls/` and `rls_phase2_fail_closed_switch` below is valid **when #281 merges**) and replaces the
+Builds on the RLS phase 2 migrations of PR #281 (draft, **not on main yet**: every mention of #281, the fail-closed key, FORCE, `docs/rls-phase2.md` and `rls_phase2_fail_closed_switch` below is valid **when #281 merges**; the pgTAP suite `packages/db/tests/rls/` is already on main) and replaces the
 role-creation block of `docs/security/tenant-rls-stage2-runbook.md`.
 
 ## 1. Why
@@ -80,7 +80,7 @@ What the runtime code needs beyond DML was checked statically (`packages/api`, `
 `modules/run/chat-reply.ts`; allowed for any role), `set_config('app.tenant_id' | 'app.system_scope', …, true)`
 (any role may set a custom GUC), `SAVEPOINT` through `$executeRawUnsafe`
 (`modules/run/receipt.ts`, `transition.ts`), and a raw `INSERT … ON CONFLICT … ::vector`
-(`packages/memory/src/embedding.ts:60`). pgvector's type, operators and functions are
+(`packages/memory/src/embedding.ts`, the `$executeRaw` insert). pgvector's type, operators and functions are
 `PUBLIC`-executable. **Not verified on a real instance**: the real API against a
 database as `aicos_app` (see §8, step 2).
 
@@ -88,8 +88,9 @@ database as `aicos_app` (see §8, step 2).
 
 `ENV/compose.prod.yaml` already separates the two connections: `MIGRATE_DATABASE_URL`
 always carries the owner (`aicos`) and is consumed only by the deploy script's migrate step
-(`scripts/deploy-platform.sh:811`); `DATABASE_URL` for the API is `${RUNTIME_DATABASE_URL:-<owner URL>}`.
-So the switch is one host-level variable and no code change. The backup service dumps as
+(`run_candidate_migration` in `scripts/deploy-platform.sh`, the `prisma migrate deploy` step);
+`DATABASE_URL` for the `api` service, and for the optional `worker` service, is
+`${RUNTIME_DATABASE_URL:-<owner URL>}`. So the switch is one host-level variable and no code change. The backup service dumps as
 `aicos` (`PGUSER`), unaffected (and `pg_dump` must keep using a superuser or BYPASSRLS role
 once FORCE is on). Anything else that connects as the owner — the read-only probe,
 owner-run maintenance scripts, ad-hoc
@@ -105,12 +106,20 @@ owner-run maintenance scripts, ad-hoc
   URL). The host `.env` is read by compose, which interpolates `$` in values: generate the
   password as hex or alphanumeric only (for example 48 hex characters), so neither `$` nor
   URL reserved characters occur. Later deploys use `--env-file .env` and recreate `api ui`
-  (`scripts/deploy-platform.sh:307`, `:954`), so **the first deploy after the variable is
-  set switches the API by itself**: set the variable only inside the approved switch window
+  (and `worker` when `SEPARATE_WORKER=true`; the `compose up -d --no-deps api ui [worker]`
+  steps of the cutover and rollback functions in `scripts/deploy-platform.sh`), so **the
+  first deploy after the variable is set switches the API (and the worker) by itself**: set the variable only inside the approved switch window
   (§8 step 3), never ahead of it.
-- **No extra connections.** One API container, one pool of 20, same as today; two roles
-  share the server's `max_connections`. Optional hardening (decision for Orchestration):
-  `ALTER ROLE aicos_app CONNECTION LIMIT 40` so a runaway pool cannot starve the owner
+- **No extra connections in the default topology.** One API container, one pool of 20,
+  same as today; two roles share the server's `max_connections`. The optional `worker`
+  service (`ENV/compose.prod.yaml`, started only when the host `.env` sets
+  `SEPARATE_WORKER=true`, see `scripts/deploy-platform.sh`) reads the same
+  `RUNTIME_DATABASE_URL` with the same default pool settings. With it on, the worker
+  moves to `aicos_app` in the same window and there are two pools of 20 (up to 40
+  connections for the runtime role; this is the 40 below). Whether the live host has
+  `SEPARATE_WORKER=true` is not verifiable from the repository: verify at cutover time
+  (read-only). Optional hardening (decision for Orchestration):
+  `ALTER ROLE aicos_app CONNECTION LIMIT 40` (sized for two pools of 20) so a runaway pool cannot starve the owner
   and backup connections. Not in the setup script.
 - **Per-query cost.** Every tenant-scoped query already sets the tenant with
   `set_config(…, true)` in a transaction (`packages/api/src/lib/db.ts`); that is the same
@@ -138,7 +147,7 @@ the key off:
 | request handlers (`tenantTx`, extended `prisma` with a tenant context) | yes | filtered by the policy to that tenant (new: today the owner bypasses it) |
 | login/refresh, OAuth callbacks, webhooks, billing/IAP notifications, workers and cron declared with `runWithoutTenant` | no | admitted, as today (`rls_open()` through "no tenant, key off"); only the privilege limits of §3 apply |
 | run executor / queue workers that bind a run's tenant | yes | filtered to that tenant |
-| raw SQL on the shared client outside `tenantTx` (`$executeRaw*` / `$queryRaw*`, e.g. the memory embedding insert, `packages/memory/src/embedding.ts:60`) | **no**, even inside a tenant request: the tenant extension does not wrap raw queries (`packages/api/src/lib/db.ts`, the `$allModels` handler) | admitted while the key is off; must move into `tenantTx` or declare system scope before the key is turned on |
+| raw SQL on the shared client outside `tenantTx` (`$executeRaw*` / `$queryRaw*`, e.g. the memory embedding insert in `packages/memory/src/embedding.ts`) | **no**, even inside a tenant request: the tenant extension does not wrap raw queries (`packages/api/src/lib/db.ts`, the `$allModels` handler) | admitted while the key is off; must move into `tenantTx` or declare system scope before the key is turned on |
 
 Consequences, in order of importance:
 
@@ -221,28 +230,36 @@ window; the previous `RUNTIME_DATABASE_URL` state (unset) recorded.
    code under test); `packages/api/src/lib/pushOwnership.postgres.test.ts` needs
    `F02_DATABASE_URL` pointing at `aicos_app` and `F02_DATABASE_IS_DISPOSABLE=1`
    (`F02_DATABASE_URL` alone, or a connection as the owner, would not exercise the
-   restricted role); the cross-tenant matrix (`pnpm --filter @ai-company-os/api
+   restricted role). That file is not part of `test:db`; run it with
+   `pnpm --filter @ai-company-os/api exec vitest run src/lib/pushOwnership.postgres.test.ts`.
+   The cross-tenant matrix (`pnpm --filter @ai-company-os/api
    test:xtenant`) needs `XTENANT_DATABASE_URL` pointing at `aicos_app` (when unset the
    matrix is skipped; CI also sets `XTENANT_SEED_DATABASE_URL` to the owner and
-   `REQUIRE_XTENANT_MATRIX=1`). CI already runs this on a throwaway PostgreSQL 16 image;
+   `REQUIRE_XTENANT_MATRIX=1`). Skip gates: CI makes a silent skip a failure with
+   `REQUIRE_DB_TESTS=1`, `REQUIRE_APP_ROLE_TESTS=1` and `TEST_REDIS_URL` (test:db),
+   `REQUIRE_F02_DATABASE_MATRIX=1` (F02 file) and `REQUIRE_XTENANT_MATRIX=1` plus
+   `REQUIRE_XTENANT_SEED_OWNER=1` (matrix). Set the same ones in a manual rehearsal,
+   otherwise the files skip silently and a green run proves nothing. CI already runs this on a throwaway PostgreSQL 16 image;
    that run is the rehearsal evidence for the database side. A rehearsal of the real API
    process as `aicos_app` was not done.
 3. **Switch (one window; secret and restart together).** The founder puts
    `RUNTIME_DATABASE_URL` (shape and password rules in §5) into the host `.env` and the API
    container is recreated (`compose up -d --no-deps api`, as the deploy script does for
-   `api ui`) in the same window: a later deploy would pick the variable up anyway, so it is
+   `api ui`) in the same window; if `SEPARATE_WORKER=true` is on, the `worker` service is
+   recreated too (it reads the same variable) and is watched like the API: a later deploy would pick the variable up anyway, so it is
    never set ahead of the switch. Immediately: `GET /health`, `app-role-verify.sql`, the
    `rls-readout` run (`api_db_user_matches_probe_role=false`).
 4. **Watch (30 min, then daily for a week).** API log for SQLSTATE `42501`, 5xx rate,
    empty-result reports on bound endpoints, pool timeouts; own-tenant create/read/update/delete
    as two test tenants, and the cross-tenant negatives of the stage 2 runbook matrix.
-   There is one API container, so there is no separate canary instance: the rollback is the canary.
+   There is one API container (plus the worker when it is on), so there is no separate canary instance: the rollback is the canary.
 5. **Stop conditions (any one):** `42501`, a 5xx increase, a missing own-tenant row,
    a pool-timeout increase, an unexpected value in §7. → rollback.
 
 **Rollback (about two minutes, no data change):** remove (or comment) `RUNTIME_DATABASE_URL`
 in the host `.env` (it must stay removed: a later deploy would switch again), recreate the
-API container (it falls back to the owner URL), confirm
+API container, and the `worker` service when it is on (both fall back to the owner URL
+together), confirm
 `api_db_user_matches_probe_role=true`. Optionally `ALTER ROLE aicos_app NOLOGIN;`. The role,
 grants and policies stay for review; nothing is dropped. FORCE and the fail-closed key are
 separate steps with their own rollbacks (`docs/rls-phase2.md`, #281, when it merges).
