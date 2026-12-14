@@ -1954,7 +1954,7 @@
           },
           {
             "title": "9. Termination",
-            "body": "We may suspend or terminate accounts that violate these terms. You may delete your account at any time from the Settings page."
+            "body": "We may suspend or terminate accounts that violate these terms. You may delete your account at any time from Settings in the Braavolabs mobile app, or by email request as described on the Account Deletion page. Deletion in the app takes effect immediately and cannot be undone. Cancelling an Apple App Store or Google Play subscription is a separate action you take in that store."
           },
           {
             "title": "10. iOS app and Apple",
@@ -2663,7 +2663,7 @@
     "m3142da1ab41a": "\"Account deletion request\"",
     "mc804e0a279e5": ". Include the account email or username, but never send a password, API key, access token, or payment credential.",
     "m38ad53145e92": "We may ask for additional information needed to verify that you control the account. We will confirm the request and communicate its status through the verified email channel. Applicable statutory response periods continue to apply; this page does not promise an automated completion time.",
-    "m29f4515a2181": "Braavolabs does not currently publish a separate deletion form or promise an in-app deletion control on this public site. Use the verified email channel above so the request is not lost or sent through an unrelated contact topic.",
+    "m29f4515a2181": "This public site does not publish a separate deletion form. In the Braavolabs mobile app you can delete your account yourself in the app under Settings; this takes effect immediately and cannot be undone. Otherwise, use the verified email channel above so the request is not lost or sent through an unrelated contact topic.",
     "mee9120dd9911": "The deletion scope depends on the account records associated with the verified requester. We review that scope and confirm the outcome in writing, including any record that cannot lawfully be deleted.",
     "m0a13dcea737c": "Account identity and profile records associated with the verified request",
     "m3dd748c0c124": "Tenant-scoped content eligible for deletion under the applicable service and legal obligations",
@@ -2674,7 +2674,7 @@
     "m665793086a11": "Data subject to a valid legal hold or an unresolved dispute",
     "m764489556bb6": "We process verified requests under the response periods required by applicable law and provide status updates through the verified email channel. Verification needs, legal holds, and lawful retention obligations can affect completion; any applicable limitation is explained in writing.",
     "mc3704343f072": "An account-deletion request and a billing cancellation are separate actions. If your account has a billing question, contact",
-    "m262a258637ac": "and we will identify the currently supported channel without claiming a store or in-app flow here.",
+    "m262a258637ac": "and we will identify the currently supported channel. Deleting your account does not cancel an Apple App Store or Google Play subscription; cancel it yourself in that store.",
     "mb2c239031d04": "Any question about the process, the retention rules, or how to verify the deletion completed:",
     "mcf0d0c778c1f": ". For broader data-rights inquiries (access, portability, rectification) see our",
     "m29492eb1f9b7": "GDPR Statement",

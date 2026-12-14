@@ -1954,7 +1954,7 @@
           },
           {
             "title": "9. Encerramento",
-            "body": "Podemos suspender ou encerrar contas que violem estes termos. Você pode excluir sua conta a qualquer momento na página Configurações."
+            "body": "Podemos suspender ou encerrar contas que violem estes termos. Você pode excluir sua conta a qualquer momento em Configurações no aplicativo móvel Braavolabs, ou por solicitação por e-mail, conforme descrito na página de exclusão de conta. A exclusão no aplicativo tem efeito imediato e não pode ser desfeita. Cancelar uma assinatura da Apple App Store ou do Google Play é uma ação separada que você faz nessa loja."
           },
           {
             "title": "10. App para iOS e Apple",
@@ -2663,7 +2663,7 @@
     "m3142da1ab41a": "\"Solicitação de exclusão de conta\"",
     "mc804e0a279e5": ". Inclua o e-mail da conta ou nome de usuário, mas nunca envie senha, chave API, token de acesso ou credenciais de pagamento.",
     "m38ad53145e92": "Podemos pedir informações adicionais para verificar que você controla a conta. Confirmaremos a solicitação e comunicaremos seu status pelo canal de e-mail verificado. Os prazos legais aplicáveis continuam válidos; esta página não promete um prazo automático de conclusão.",
-    "m29f4515a2181": "O Braavolabs não publica atualmente um formulário separado de exclusão nem promete um controle de exclusão no aplicativo neste site público. Use o canal de e-mail verificado acima para que a solicitação não se perca nem seja enviada por um assunto de contato sem relação.",
+    "m29f4515a2181": "Este site público não publica um formulário separado de exclusão. No aplicativo móvel Braavolabs você mesmo pode excluir sua conta no aplicativo, em Configurações; isso tem efeito imediato e não pode ser desfeito. Caso contrário, use o canal de e-mail verificado acima para que a solicitação não se perca nem seja enviada por um assunto de contato sem relação.",
     "mee9120dd9911": "O escopo da exclusão depende dos registros de conta associados ao solicitante verificado. Analisamos esse escopo e confirmamos o resultado por escrito, incluindo registros que não possam ser excluídos legalmente.",
     "m0a13dcea737c": "Registros de identidade e perfil da conta associados à solicitação verificada",
     "m3dd748c0c124": "Conteúdo do tenant elegível para exclusão segundo o serviço e as obrigações legais aplicáveis",
@@ -2674,7 +2674,7 @@
     "m665793086a11": "Dados sujeitos a uma obrigação válida de preservação legal ou a uma disputa não resolvida",
     "m764489556bb6": "Processamos solicitações verificadas nos prazos exigidos pela lei e fornecemos atualizações pelo canal de e-mail verificado. A verificação, as obrigações de preservação e de retenção podem afetar a conclusão; qualquer limitação aplicável é explicada por escrito.",
     "mc3704343f072": "Uma solicitação de exclusão de conta e o cancelamento de cobrança são ações separadas. Para dúvidas sobre cobrança da conta, fale com",
-    "m262a258637ac": "e indicaremos o canal atualmente disponível, sem afirmar aqui que exista um fluxo na loja ou no aplicativo.",
+    "m262a258637ac": "e indicaremos o canal atualmente disponível. Excluir a conta não cancela uma assinatura da Apple App Store ou do Google Play; cancele-a você mesmo nessa loja.",
     "mb2c239031d04": "Para dúvidas sobre o processo, as regras de retenção ou como verificar a conclusão da exclusão:",
     "mcf0d0c778c1f": ". Para questões mais amplas sobre direitos de dados (acesso, portabilidade, retificação), consulte nossa",
     "m29492eb1f9b7": "Declaração sobre o GDPR",

@@ -1954,7 +1954,7 @@
           },
           {
             "title": "9. Risoluzione",
-            "body": "Possiamo sospendere o chiudere gli account che violano questi termini. Puoi eliminare il tuo account in qualsiasi momento dalla pagina Impostazioni."
+            "body": "Possiamo sospendere o chiudere gli account che violano questi termini. Puoi eliminare il tuo account in qualsiasi momento da Impostazioni nell’app mobile Braavolabs, oppure con una richiesta via email come descritto nella pagina di eliminazione dell’account. L’eliminazione nell’app ha effetto immediato e non può essere annullata. Annullare un abbonamento Apple App Store o Google Play è un’azione separata che compi tu in quello store."
           },
           {
             "title": "10. App iOS e Apple",
@@ -2663,7 +2663,7 @@
     "m3142da1ab41a": "\"Richiesta di eliminazione dell’account\"",
     "mc804e0a279e5": ". Includi l’email dell’account o il nome utente, ma non inviare mai password, chiavi API, token di accesso o credenziali di pagamento.",
     "m38ad53145e92": "Potremmo richiedere informazioni aggiuntive necessarie a verificare il controllo dell’account. Confermeremo la richiesta e ne comunicheremo lo stato tramite il canale email verificato. Restano applicabili i termini di risposta previsti dalla legge; questa pagina non promette tempi di completamento automatici.",
-    "m29f4515a2181": "Braavolabs attualmente non pubblica un modulo di eliminazione separato e non promette un controllo di eliminazione nell’app su questo sito pubblico. Usa il canale email verificato indicato sopra, così la richiesta non si perde e non viene inviata attraverso un argomento di contatto non pertinente.",
+    "m29f4515a2181": "Questo sito pubblico non pubblica un modulo di eliminazione separato. Nell’app mobile Braavolabs puoi eliminare tu stesso il tuo account nell’app, in Impostazioni; ha effetto immediato e non può essere annullato. Altrimenti usa il canale email verificato indicato sopra, così la richiesta non si perde e non viene inviata attraverso un argomento di contatto non pertinente.",
     "mee9120dd9911": "L’ambito dell’eliminazione dipende dai dati dell’account associati al richiedente verificato. Ne esaminiamo la portata e confermiamo l’esito per iscritto, indicando anche i dati che non possono essere eliminati lecitamente.",
     "m0a13dcea737c": "Dati di identità e profilo dell’account associati alla richiesta verificata",
     "m3dd748c0c124": "Contenuti del tenant eliminabili secondo il servizio e gli obblighi di legge applicabili",
@@ -2674,7 +2674,7 @@
     "m665793086a11": "Dati soggetti a un valido obbligo di conservazione legale o a una controversia irrisolta",
     "m764489556bb6": "Elaboriamo le richieste verificate nei termini previsti dalla legge applicabile e forniamo aggiornamenti tramite il canale email verificato. Le esigenze di verifica, gli obblighi di conservazione legale e le restrizioni lecite possono incidere sul completamento; ogni limitazione applicabile viene spiegata per iscritto.",
     "mc3704343f072": "La richiesta di eliminazione dell’account e l’annullamento della fatturazione sono azioni separate. Per domande sulla fatturazione del tuo account, contatta",
-    "m262a258637ac": "e indicheremo il canale attualmente supportato, senza dichiarare qui un percorso nello store o nell’app.",
+    "m262a258637ac": "e indicheremo il canale attualmente supportato. Eliminare l’account non annulla un abbonamento Apple App Store o Google Play; annullalo tu in quello store.",
     "mb2c239031d04": "Per domande sul processo, sulle regole di conservazione o su come verificare il completamento dell’eliminazione:",
     "mcf0d0c778c1f": ". Per richieste più ampie sui diritti dei dati (accesso, portabilità, rettifica), consulta la nostra",
     "m29492eb1f9b7": "Informativa GDPR",
