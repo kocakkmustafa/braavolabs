@@ -360,6 +360,8 @@ export const api = {
         exhausted: boolean;
       };
     }>("/users/me", { token }),
+    /** Personal data export (JSON document); the caller turns it into a file download. */
+    exportMyData: (token: string) => apiFetch<unknown>("/users/me/export", { token }),
     updateMe: (token: string, data: { name: string }) =>
       apiFetch<{ id: string; email: string; name: string | null }>("/users/me", {
         method: "PATCH",

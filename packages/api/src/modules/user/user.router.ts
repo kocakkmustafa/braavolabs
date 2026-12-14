@@ -33,6 +33,8 @@ import { AppError } from "../../middleware/error";
 import { getTrialStatus } from "../../services/trial-llm";
 import { env } from "../../config/env";
 import { appleAccessRemovalRequired, revokeAppleAccess, type AppleRevocationOutcome } from "./apple-revocation";
+import { rateLimit } from "../../middleware/rateLimit";
+import { buildPersonalExport } from "./personal-export";
 import { appendErasureLedger, recordErasureTombstones } from "./erasure-tombstones";
 
 export const userRouter = Router();
@@ -129,6 +131,35 @@ userRouter.post("/me/ai-consent", async (req, res, next) => {
     });
 
     res.json({ aiConsentAt: user.aiConsentAt });
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/users/me/export — the caller's own personal data as a JSON download
+// (GDPR Art. 15/20, KVKK Art. 11). Tight per-user hourly cap; see personal-export.ts
+// for what is and is never included.
+const exportLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  maxRequests: 5,
+  keyPrefix: "rl:user:export",
+  identify: (req) => (req.auth ? `${req.auth.tenantId}:${req.auth.userId}` : undefined),
+});
+
+userRouter.get("/me/export", exportLimiter, async (req, res, next) => {
+  try {
+    const data = await buildPersonalExport(req.auth!.userId, req.auth!.tenantId);
+    await prisma.activityLog.create({
+      data: {
+        tenantId: req.auth!.tenantId,
+        actor: req.auth!.userId,
+        action: "user.data_export",
+        resource: "user",
+        resourceId: req.auth!.userId,
+      },
+    });
+    const day = new Date().toISOString().slice(0, 10);
+    res.setHeader("Content-Disposition", `attachment; filename="braavolabs-data-export-${day}.json"`);
+    res.setHeader("Cache-Control", "no-store");
+    res.json(data);
   } catch (err) { next(err); }
 });
 
