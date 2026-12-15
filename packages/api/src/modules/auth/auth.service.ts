@@ -9,6 +9,7 @@ import jwt from "jsonwebtoken";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { sendWelcomeEmail, sendPasswordResetEmail, sendVerifyEmail } from "../../integrations/email-templates";
 import { OAuth2Client, type TokenPayload } from "google-auth-library";
+import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
 import { env } from "../../config/env";
@@ -658,7 +659,7 @@ export function getGoogleAuthUrl(state?: string): string {
  * local account whose email was never verified: whoever created that account
  * (by registering with this address and choosing a password) is not the proven
  * owner. The password and any pending reset token are therefore dropped in the
- * same write as the link, and existing sessions are revoked afterwards, so the
+ * same write as the link and session version bump, so the
  * credentials chosen at registration stop working. A verified account keeps its
  * password (the owner linked a provider to an account they already proved).
  */
@@ -677,10 +678,30 @@ function unverifiedAccountResetData(user: { emailVerifiedAt: Date | null; tokenV
  * cascade from their session; the second delete covers legacy rows that never
  * had one. Failures propagate, so a refused cleanup aborts the sign-in.
  */
-async function purgePushStateOfUnverifiedAccount(user: { id: string; emailVerifiedAt?: Date | null }) {
+async function purgePushStateOfUnverifiedAccount(
+  user: { id: string; emailVerifiedAt: Date | null },
+  client: Prisma.TransactionClient,
+) {
   if (user.emailVerifiedAt) return;
-  await prisma.pushSession.deleteMany({ where: { userId: user.id } });
-  await prisma.device.deleteMany({ where: { userId: user.id } });
+  await client.pushSession.deleteMany({ where: { userId: user.id } });
+  await client.device.deleteMany({ where: { userId: user.id } });
+}
+
+// A lost link race must not delete the winning owner's push state. Purge
+// only after winning the conditional write, before making the link visible.
+async function linkProvider(
+  user: { id: string; emailVerifiedAt: Date | null },
+  change: Prisma.UserUpdateManyArgs,
+  provider: string,
+) {
+  await tenantTx(async (tx) => {
+    const linked = await tx.user.updateMany(change);
+    if (linked.count !== 1) {
+      throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
+    }
+    await purgePushStateOfUnverifiedAccount(user, tx);
+  });
+  await cleanupAfterUnverifiedLink(user);
 }
 
 /** The link already revoked access and refresh tokens in its database write. */
@@ -689,7 +710,7 @@ async function cleanupAfterUnverifiedLink(user: { id: string; emailVerifiedAt: D
   await revokeAllRefreshTokens(user.id);
   // Again after the link: a password sign-in that raced the first purge could
   // have created a fresh session; the password no longer works from here on.
-  await purgePushStateOfUnverifiedAccount(user);
+  await tenantTx((tx) => purgePushStateOfUnverifiedAccount(user, tx));
 }
 
 /** Resolve a verified Google token by its stable subject before any email link. */
@@ -728,8 +749,7 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
     }
     if (!user.googleId) {
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
-      await purgePushStateOfUnverifiedAccount(user);
-      const linked = await prisma.user.updateMany({
+      await linkProvider(user, {
         // The verification state we decided on must still hold at write time.
         where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null, tokenVersion: user.tokenVersion },
         data: {
@@ -738,11 +758,7 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
           emailVerifiedAt,
           ...unverifiedAccountResetData(user),
         },
-      });
-      if (linked.count !== 1) {
-        throw new AppError(401, "Sign in to your existing account before linking Google");
-      }
-      await cleanupAfterUnverifiedLink(user);
+      }, "Google");
       user = {
         ...user,
         googleId,
@@ -1045,8 +1061,7 @@ async function resolveVerifiedProviderIdentity(
     }
     if (!user[idField]) {
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
-      await purgePushStateOfUnverifiedAccount(user);
-      const linked = await prisma.user.updateMany({
+      await linkProvider(user, {
         // The verification state we decided on must still hold at write time.
         where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null, tokenVersion: user.tokenVersion },
         data: {
@@ -1055,11 +1070,7 @@ async function resolveVerifiedProviderIdentity(
           emailVerifiedAt,
           ...unverifiedAccountResetData(user),
         },
-      });
-      if (linked.count !== 1) {
-        throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
-      }
-      await cleanupAfterUnverifiedLink(user);
+      }, provider);
       user = {
         ...user,
         [idField]: providerUserId,

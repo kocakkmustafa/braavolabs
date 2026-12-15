@@ -39,7 +39,8 @@ const googleConstructor = vi.hoisted(() => vi.fn());
 const appleVerify = vi.hoisted(() => vi.fn());
 const providerFetch = vi.hoisted(() => vi.fn());
 vi.mock("../../../config/env", () => ({ env: envMock }));
-vi.mock("../../../lib/db", () => ({ prisma: db, tenantTx: (fn: (tx: typeof db) => unknown) => fn(db) }));
+const tenantTx = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/db", () => ({ prisma: db, tenantTx }));
 vi.mock("../../../lib/redis", () => ({ redis: redisMock }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 vi.mock("../../../integrations/email-templates", () => ({
@@ -141,6 +142,7 @@ function githubProfile(
 
 beforeEach(() => {
   vi.resetAllMocks();
+  tenantTx.mockImplementation((fn) => fn(db));
   vi.stubGlobal("fetch", providerFetch);
   providerFetch.mockImplementation(async () => { throw new Error("Unexpected provider request in auth test"); });
   users = [makeUser()];
@@ -716,21 +718,30 @@ describe.each([
     expect(users[1].resetTokenHash).toBe(resetHash);
   });
 
-  it("removes push sessions and devices of the unproven account before and after the link", async () => {
+  it("removes push sessions and devices before and after the link commits", async () => {
     users = [makeUser({ passwordHash: "chosen-at-registration" })];
     profile("owner@gmail.com");
 
+    const tx = {
+      user: { updateMany: vi.fn(db.user.updateMany.getMockImplementation()!) },
+      pushSession: { deleteMany: vi.fn() },
+      device: { deleteMany: vi.fn() },
+    };
+    tenantTx.mockImplementationOnce(async (fn) => {
+      const result = await fn(tx);
+      expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
+      expect(db.device.deleteMany).not.toHaveBeenCalled();
+      return result;
+    });
     await signIn();
 
-    for (const del of [db.pushSession.deleteMany, db.device.deleteMany]) {
-      expect(del).toHaveBeenCalledWith({ where: { userId: "user-a" } });
-      expect(del.mock.calls.length).toBe(2);
+    expect(tx.user.updateMany).toHaveBeenCalledOnce();
+    expect(db.user.updateMany).not.toHaveBeenCalled();
+    for (const client of [tx, db]) {
+      for (const del of [client.pushSession.deleteMany, client.device.deleteMany]) {
+        expect(del).toHaveBeenCalledExactlyOnceWith({ where: { userId: "user-a" } });
+      }
     }
-    // First purge happens before the link is written, the second after it.
-    const link = db.user.updateMany.mock.invocationCallOrder[0]!;
-    const sessionPurges = db.pushSession.deleteMany.mock.invocationCallOrder;
-    expect(sessionPurges[0]!).toBeLessThan(link);
-    expect(sessionPurges[1]!).toBeGreaterThan(link);
   });
 
   it("does not touch push state of an account whose email was already verified", async () => {
@@ -752,6 +763,8 @@ describe.each([
       return write(args);
     });
     await expect(signIn()).rejects.toMatchObject({ statusCode: 401 });
+    expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
+    expect(db.device.deleteMany).not.toHaveBeenCalled();
     expect(users[0]).toMatchObject({
       tokenVersion: 5, passwordHash: "old-password-hash", resetTokenHash: resetHash,
       googleId: null, appleId: null, githubId: null, emailVerifiedAt: null,
