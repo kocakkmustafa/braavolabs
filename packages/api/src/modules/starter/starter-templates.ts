@@ -36,7 +36,6 @@ const SAFE_TOOLS = [
   "recall_memory",
   "store_memory",
   "consolidate_memories",
-  "content_generate",
   "content_generate_image_prompt",
   "create_draft",
   "generate_brand_voice",
@@ -126,7 +125,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     primitives: ["CONTENT", "ANALYTICS", "MEMORY"],
     agents: [
       {
-        name: "Trend Scout",
+        name: "Idea Scout",
         role: "trend_scout",
         systemPrompt:
           "Use the topic and recall_memory to suggest 2–3 angles. Do not claim they are trending. Return a short JSON-style list of {angle, why_it_works}. Be concise. No fluff.",
@@ -136,14 +135,14 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
         name: "Content Writer",
         role: "content_writer",
         systemPrompt:
-          "You are a punchy social-media copywriter. Given suggested angles, write ONE short post (≤180 chars for TikTok, ≤2200 chars for LinkedIn) per platform. Hook first sentence, clear CTA last sentence. Return the post text directly.",
-        tools: ["content_generate"],
+          "You are a punchy social-media copywriter. Given suggested angles, write ONE short post (≤180 chars for TikTok, ≤2200 chars for LinkedIn) per platform. Hook first sentence, clear CTA last sentence. Use recall_memory for brand voice if available. Return the post text directly.",
+        tools: ["recall_memory"],
       },
       {
         name: "Editor",
         role: "editor",
         systemPrompt:
-          "You polish drafts. Tighten hooks, remove cliché phrases (\"in today's fast-paced world\", \"game-changing\"), strengthen CTAs. Return the final post. Use create_draft to persist.",
+          "You polish drafts. Tighten hooks, remove cliché phrases (\"in today's fast-paced world\", \"game-changing\"), strengthen CTAs. Return the final post. Use create_draft with type SOCIAL_POST and the full post text as body.",
         tools: ["create_draft", "store_memory"],
       },
     ],
@@ -152,7 +151,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
         name: "Daily Post",
         description: "Suggest angles → write → polish → save as draft.",
         steps: [
-          { name: "Find trends", agentRole: "trend_scout", order: 0, writeMemoryKey: "trends" },
+          { name: "Suggest angles", agentRole: "trend_scout", order: 0, writeMemoryKey: "trends" },
           { name: "Write post", agentRole: "content_writer", order: 1, readMemoryKeys: ["trends"], writeMemoryKey: "raw_post" },
           { name: "Polish + save", agentRole: "editor", order: 2, readMemoryKeys: ["raw_post"] },
         ],
@@ -345,14 +344,14 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
         role: "repurpose_strategist",
         systemPrompt:
           "Given one source idea or post, pick the 3 strongest angles to repurpose. Consider what travels on each format (X = punchy/threaded, LinkedIn = story + lesson, newsletter = useful + skimmable). Output {angle, format, hook} ×3. Use recall_memory for brand_voice if present.",
-        tools: ["content_generate", "recall_memory"],
+        tools: ["recall_memory"],
       },
       {
         name: "Multi-format Writer",
         role: "multiformat_writer",
         systemPrompt:
-          "Write the 3 pieces from the angles: an X thread (5–7 tweets), a LinkedIn post (≤1500 chars, story → lesson → CTA), and a newsletter blurb (≤120 words). Match the brand voice if provided. Use content_generate, then create_draft to save the pack.",
-        tools: ["content_generate", "create_draft"],
+          "Write the 3 pieces from the angles: an X thread (5–7 tweets), a LinkedIn post (≤1500 chars, story → lesson → CTA), and a newsletter blurb (≤120 words). Match the brand voice if provided. Write the full text directly. Save each piece with create_draft, using its complete text as body and type SOCIAL_POST for X and LinkedIn or EMAIL for the newsletter.",
+        tools: ["create_draft"],
       },
     ],
     pipelines: [

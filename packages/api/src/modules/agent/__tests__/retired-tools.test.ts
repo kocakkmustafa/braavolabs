@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { PRIMITIVES } from "@ai-company-os/core";
 import { getTool, getToolsForAgent } from "../registry";
 import { filterRunnableAgentTools, registeredNames } from "../tool-policy";
 import { applyNaturalLanguageEdit } from "../nl-editor";
@@ -14,6 +15,22 @@ describe("BRA-139 retired tools", () => {
       expect(agent.tools).not.toContain(name);
       expect(agent.systemPrompt).not.toContain(name);
     }
+  });
+
+  it("offers registered content defaults only", () => {
+    const content = PRIMITIVES.find(p => p.id === "CONTENT")!;
+    expect(content.defaultTools).toContain("create_draft");
+    for (const name of content.defaultTools) expect(getTool(name)).toBeDefined();
+  });
+
+  it.each(["content-studio", "content-repurposer"])("%s saves finished text without placeholder drafts", id => {
+    const agents = STARTER_TEMPLATES.find(t => t.id === id)!.agents;
+    for (const agent of agents) {
+      expect(agent.tools).not.toContain("content_generate");
+      expect(agent.systemPrompt).not.toContain("content_generate");
+    }
+    expect(agents.at(-1)!.tools).toContain("create_draft");
+    expect(agents.at(-1)!.systemPrompt).toContain("body");
   });
 
   it("keeps working tools on older agents", async () => {
