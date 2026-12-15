@@ -270,7 +270,7 @@ a Unix host with Bash, Node and gzip.
 PG16_BIN=/path/to/postgresql-16/bin node scripts/restore-pg16.mjs 1000
 ```
 
-The only argument is the number of synthetic 1536-dimensional vectors
+The optional row count sets the number of synthetic 1536-dimensional vectors
 (2–10000, default 1000). The script initializes a temporary, socket-only
 cluster, applies the repository migrations, seeds two tenants and creates
 a compressed plain SQL dump without owners or grants. It restores into an
@@ -288,6 +288,35 @@ restored 68 public tables including the migration ledger, with 1,000 synthetic
 vectors. Dumping took 2.167 s (7,237,671 compressed bytes). The restore with
 grants took 1.966 s. Both tenant reads passed. These local timings do not
 predict production recovery time.
+
+### Measuring the HNSW rebuild (BRA-168)
+
+Use the optional profiler only on the synthetic cluster created by this command.
+
+```sh
+PG16_BIN=/path/to/postgresql-16/bin node scripts/restore-pg16.mjs 5000 --profile-hnsw
+```
+
+The full restore already includes the index. After the restore checks, a
+separate transaction locks the synthetic table, checks the index definition,
+drops it and repeats the restored `CREATE INDEX`. The script checks the new
+index and compares the restored catalog and data again. This isolates the
+index cost on warm data. Do not add it to the restore time.
+
+Local results on 2026-12-15, arm64 macOS, PostgreSQL 16.16, pgvector 1.0.0,
+1536 dimensions, `maintenance_work_mem=64MB`, parallel maintenance workers
+disabled. Each row summarizes three fresh clusters under varying host load.
+
+| Vectors | Restore with grants, median | HNSW build, median (range) | Index bytes | Backend RSS before build, median | Sampled peak RSS, median (range) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 1.946 s | 0.966 s (0.932–1.106) | 8,200,192 | 21,520 KiB | 40,752 KiB (40,032–41,696) |
+| 5,000 | 16.068 s | 12.923 s (10.122–13.555) | 40,968,192 | 57,680 KiB | 91,024 KiB (90,624–115,104) |
+
+The profiler samples the building PostgreSQL process with `ps` every 50 ms
+(18–21 samples for 1,000 rows and 192–261 for 5,000). With no usable samples
+it reports null for peak and delta. RSS includes shared pages, misses short
+peaks and excludes other processes. These numbers cannot establish a safe
+memory limit for the production host. The host drill still skips HNSW.
 
 ## 5b. Host restore drill that was cut off: manual cleanup (BRA-007)
 
@@ -376,7 +405,7 @@ name, `docker system prune`, deleting the lock file, a `psql` call without `-d`.
 - Done in #290: cleanup only after a verified dump and the newest 7 dumps always kept
   (effective once a release recreates the backup container).
 - Restoring a database with a pgvector HNSW index rebuilds that index; its time and
-  memory on the real data were never measured (the drill data has no vectors), and a
+  memory on real data remain unmeasured (section 5 uses synthetic vectors), and a
   restore drill on the small production server must not rebuild it unmeasured.
 - Confirm on the server whether the S3 off-site copy is configured and when the last
   object was written (read-only, BRA-008). The copier is the separate
