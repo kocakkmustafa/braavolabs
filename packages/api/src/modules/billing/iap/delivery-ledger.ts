@@ -90,7 +90,7 @@ export class IapTransientDeliveryError extends Error {
 
 /**
  * BRA-302: the store verified the transaction but we hold no local row for it. This stays a transient (503)
- * failure for the first `maxAttempts - 1` deliveries; the delivery that reaches `maxAttempts` is recorded as
+ * failure until `maxAttempts` consecutive confirmed misses. Only the last one is recorded as
  * POISONED (`ORPHAN_TRANSACTION`) and acknowledged, so Apple stops retrying a row that may never exist.
  * Only this "no row" case is bounded; every other transient failure keeps answering 503.
  */
@@ -142,13 +142,26 @@ async function persistStatus(
   }
 }
 
+// Attempts is also the monotonic lease version. Never reset or interpret it
+// as the number of P2025 observations. The prior retry code carries the
+// consecutive run (1..19) without changing the schema or the public error.
+// Older RETRYABLE rows prove just one miss, regardless of their total attempts.
+function priorOrphans(row: IapDeliveryRow): number {
+  if (row.status !== "RETRYABLE" || !row.failureCode) return 0;
+  if (row.failureCode === "ORPHAN_TRANSACTION") return 1;
+  const match = /^ORPHAN_TRANSACTION_([2-9]|1[0-9])$/.exec(row.failureCode);
+  return match && Number(match[1]) <= row.attempts ? Number(match[1]) : 0;
+}
+
+type DeliveryClaim = IapDeliveryRow & { previousOrphans: number };
+
 async function claimDelivery(
   identity: IapDeliveryIdentity,
   store: IapDeliveryStore,
-): Promise<IapDeliveryRow | IapDeliveryResult> {
+): Promise<DeliveryClaim | IapDeliveryResult> {
   const now = new Date();
   try {
-    return await store.create({
+    const created = await store.create({
       data: {
         provider: identity.provider,
         deliveryId: identity.deliveryId,
@@ -158,6 +171,7 @@ async function claimDelivery(
         processingStartedAt: now,
       },
     });
+    return { ...created, previousOrphans: 0 };
   } catch (err) {
     if (!isUniqueConflict(err)) throw new IapTransientDeliveryError("DELIVERY_LEDGER_UNAVAILABLE");
   }
@@ -190,12 +204,18 @@ async function claimDelivery(
     throw new IapTransientDeliveryError("DELIVERY_IN_FLIGHT");
   }
 
+  if (existing.status !== "RETRYABLE" && existing.status !== "PROCESSING") {
+    throw new IapTransientDeliveryError("DELIVERY_IN_FLIGHT");
+  }
   try {
+    const previousOrphans = priorOrphans(existing);
     const nextAttempts = existing.attempts + 1;
     const changed = await store.updateMany({
       where: {
         id: existing.id,
-        status: { in: ["RETRYABLE", "PROCESSING"] },
+        // A late seal changes PROCESSING to RETRYABLE without incrementing
+        // attempts. Its new evidence must be read before another claim.
+        status: existing.status,
         attempts: existing.attempts,
       },
       data: {
@@ -207,7 +227,7 @@ async function claimDelivery(
       },
     });
     if (changed.count !== 1) throw new Error("delivery already claimed");
-    return { ...existing, status: "PROCESSING", attempts: nextAttempts, processingStartedAt: now };
+    return { ...existing, previousOrphans, status: "PROCESSING", attempts: nextAttempts, processingStartedAt: now };
   } catch {
     throw new IapTransientDeliveryError("DELIVERY_IN_FLIGHT");
   }
@@ -239,11 +259,18 @@ export async function processIapDelivery(
       await persistStatus(store, claim, "POISONED", err.code);
       return { disposition: "poisoned", httpStatus: 200 };
     }
-    if (err instanceof IapOrphanDeliveryError && claim.attempts >= maxAttempts) {
-      await persistStatus(store, claim, "POISONED", err.code);
-      return { disposition: "poisoned", httpStatus: 200, reason: "ORPHAN_TRANSACTION" };
+    if (err instanceof IapOrphanDeliveryError && identity.provider === "apple") {
+      const misses = claim.previousOrphans + 1;
+      if (misses >= maxAttempts) {
+        await persistStatus(store, claim, "POISONED", err.code);
+        return { disposition: "poisoned", httpStatus: 200, reason: "ORPHAN_TRANSACTION" };
+      }
+      await persistStatus(store, claim, "RETRYABLE", misses === 1 ? err.code : `ORPHAN_TRANSACTION_${misses}`);
+      throw new IapTransientDeliveryError(err.code);
     }
-    const code = err instanceof IapTransientDeliveryError ? err.code : "DELIVERY_HANDLER_FAILED";
+    // Only the typed Apple miss above may persist a reserved counter code.
+    const code = err instanceof IapTransientDeliveryError && !err.code.startsWith("ORPHAN_TRANSACTION")
+      ? err.code : "DELIVERY_HANDLER_FAILED";
     // Apart from the bounded "no local row" case handled above (BRA-302), a
     // transient failure never becomes poison/200: Pub/Sub/Apple remain
     // responsible for their external retry and DLQ policy even after our local

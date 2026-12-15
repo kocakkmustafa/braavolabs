@@ -373,6 +373,71 @@ describe("durable IAP delivery reliability", () => {
     expect(await processIapDelivery(appleDelivery, effect, db.store, 3)).toMatchObject({ disposition: "duplicate" });
   });
 
+  it("BRA-302: a provider outage does not spend the orphan retry budget", async () => {
+    const db = memoryStore();
+    const transient = async () => { throw new IapTransientDeliveryError("APPLE_PROVIDER_UNAVAILABLE"); };
+    const missing = async () => { throw new IapOrphanDeliveryError(); };
+    for (const effect of [transient, transient, missing, missing, transient, missing, missing]) {
+      await expect(processIapDelivery(appleDelivery, effect, db.store, 3)).rejects.toMatchObject({ httpStatus: 503 });
+    }
+    expect([...db.rows.values()][0]).toMatchObject({ attempts: 7, status: "RETRYABLE" });
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 3)).resolves.toMatchObject({
+      disposition: "poisoned", reason: "ORPHAN_TRANSACTION",
+    });
+    expect([...db.rows.values()][0]).toMatchObject({ attempts: 8, status: "POISONED", failureCode: "ORPHAN_TRANSACTION" });
+  });
+
+  it("BRA-302: a missing row may appear after unrelated errors, before the bound", async () => {
+    const db = memoryStore();
+    for (const error of [new Error("network"), new IapOrphanDeliveryError()]) {
+      await expect(processIapDelivery(appleDelivery, async () => { throw error; }, db.store, 2))
+        .rejects.toMatchObject({ httpStatus: 503 });
+    }
+    await expect(processIapDelivery(appleDelivery, async () => {}, db.store, 2)).resolves.toMatchObject({ disposition: "processed" });
+    expect([...db.rows.values()][0]).toMatchObject({ attempts: 3, status: "SUCCEEDED", failureCode: null });
+  });
+
+  it("BRA-302: a lost processing lease is not evidence of another missing row", async () => {
+    const db = memoryStore();
+    const missing = async () => { throw new IapOrphanDeliveryError(); };
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 2)).rejects.toMatchObject({ httpStatus: 503 });
+    Object.assign([...db.rows.values()][0], { status: "PROCESSING", attempts: 2, processingStartedAt: new Date(0), failureCode: null });
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 2)).rejects.toMatchObject({ httpStatus: 503 });
+  });
+
+  it("BRA-302: a late seal between lease read and reclaim invalidates the claim", async () => {
+    const db = memoryStore();
+    const missing = async () => { throw new IapOrphanDeliveryError(); };
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 2)).rejects.toMatchObject({ httpStatus: 503 });
+    const row = [...db.rows.values()][0];
+    const stale = { ...row, status: "PROCESSING", processingStartedAt: new Date(0), failureCode: null };
+    // The original worker sealed the row just after the contender read it.
+    const contender = { ...db.store, findUnique: async () => stale };
+    const effect = vi.fn(missing);
+    await expect(processIapDelivery(appleDelivery, effect, contender, 2)).rejects.toMatchObject({ code: "DELIVERY_IN_FLIGHT" });
+    expect(effect).not.toHaveBeenCalled();
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 2)).resolves.toMatchObject({ disposition: "poisoned" });
+  });
+
+  it.each([1, 20])("BRA-302: respects the configured bound %i", async (limit) => {
+    const db = memoryStore();
+    const missing = async () => { throw new IapOrphanDeliveryError(); };
+    for (let i = 1; i < limit; i++) {
+      await expect(processIapDelivery(appleDelivery, missing, db.store, limit)).rejects.toMatchObject({ code: "ORPHAN_TRANSACTION" });
+    }
+    await expect(processIapDelivery(appleDelivery, missing, db.store, limit)).resolves.toMatchObject({ disposition: "poisoned" });
+    expect([...db.rows.values()][0]).toMatchObject({ attempts: limit, failureCode: "ORPHAN_TRANSACTION" });
+  });
+
+  it("BRA-302: an old unsuffixed code proves just one confirmed miss even after many deliveries", async () => {
+    const db = memoryStore();
+    const missing = async () => { throw new IapOrphanDeliveryError(); };
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 3)).rejects.toMatchObject({ httpStatus: 503 });
+    Object.assign([...db.rows.values()][0], { attempts: 99, failureCode: "ORPHAN_TRANSACTION" });
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 3)).rejects.toMatchObject({ httpStatus: 503 });
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 3)).resolves.toMatchObject({ disposition: "poisoned" });
+  });
+
   it("BRA-302: other transient failures are still never poisoned at attempt N", async () => {
     const db = memoryStore();
     const effect = vi.fn(async () => {
@@ -1106,6 +1171,14 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     const row = [...db.rows.values()].find((r) => r.deliveryId === note.notificationUUID);
     return { statuses, row, note, body, rawCalls };
   }
+
+  it("BRA-302: the first P2025 after provider errors remains retryable", async () => {
+    const update = (routeMocks.prisma.mobileSubscription as { update: ReturnType<typeof vi.fn> }).update;
+    update.mockRejectedValueOnce(new Error("temporary outage")).mockRejectedValueOnce(new Error("temporary outage"));
+    const { statuses, row } = await runMissingRow("mixed", 5, { bindSystemScope: true });
+    expect(statuses).toEqual([503, 503, 503, 503, 200]);
+    expect(row).toMatchObject({ status: "POISONED", attempts: 5, failureCode: "ORPHAN_TRANSACTION" });
+  });
 
   it("BRA-302 r4: system scope bound -> the missing row is an orphan at attempt N and no raw query runs", async () => {
     const { statuses, row, rawCalls } = await runMissingRow("rls-bound", 3, { bindSystemScope: true });
