@@ -159,7 +159,7 @@ export async function loadSpendBudget(
   a: {
     tenantId: string;
     runId: string;
-    currentStepId?: string;
+    currentStep?: { id: string; startedAt: Date | null };
     run: { budgetUsd: unknown; jobBudget: unknown; costUsd: unknown };
     priorCostUsd: number;
     priorCostUnreadable?: boolean;
@@ -171,7 +171,7 @@ export async function loadSpendBudget(
   try {
     const groups = await db.runStep.groupBy({
       by: ["status"],
-      where: { ...scope, ...(a.currentStepId === undefined ? {} : { id: { not: a.currentStepId } }) },
+      where: { ...scope, ...(a.currentStep ? { id: { not: a.currentStep.id } } : {}) },
       _sum: { costUsd: true },
       _min: { costUsd: true },
       _count: { _all: true, costUsd: true },
@@ -186,9 +186,11 @@ export async function loadSpendBudget(
       others += amount;
     }
     let prior = a.priorCostUsd;
-    if (a.currentStepId !== undefined) {
+    if (a.currentStep) {
+      // A replacement worker can own the same RUNNING row under a newer timestamp.
+      if (!a.currentStep.startedAt) return refused;
       const current = await db.runStep.findFirst({
-        where: { ...scope, id: a.currentStepId, status: "RUNNING" },
+        where: { ...scope, id: a.currentStep.id, startedAt: a.currentStep.startedAt, status: "RUNNING" },
         select: { costUsd: true },
       });
       if (!current || priorCostUnreadable(current.costUsd)) return refused;

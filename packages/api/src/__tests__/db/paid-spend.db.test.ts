@@ -251,7 +251,8 @@ d("paid-call budget share on a real database", () => {
     const active = await add("RUNNING", 0.12);
     const budget = (priorCostUsd: number, costUsd = 0, currentStepId = active.id) =>
       runWithTenant(seed.tenantId, () => loadSpendBudget(prisma as never, {
-        runId: id, tenantId: seed.tenantId, currentStepId, priorCostUsd, run: { budgetUsd: 1, jobBudget: null, costUsd },
+        runId: id, tenantId: seed.tenantId, currentStep: { id: currentStepId, startedAt: active.startedAt },
+        priorCostUsd, run: { budgetUsd: 1, jobBudget: null, costUsd },
       }));
     expect(await budget(0.12)).toEqual({ limitMicros: 1_000_000, seedMicros: 700_000 });
     expect((await budget(0.1)).seedMicros).toBe(700_000);
@@ -260,6 +261,10 @@ d("paid-call budget share on a real database", () => {
     expect(stored.seedMicros).toBe(800_000);
     expect(remainingBudgetMicros(stored.limitMicros!, stored.seedMicros, 100_000)).toBe(100_000);
     expect((await budget(0.12, 0, "missing")).limitMicros).toBeNull();
+    // A takeover reuses the same step id and RUNNING status.
+    await db.runStep.update({ where: { id: active.id }, data: { startedAt: new Date(active.startedAt!.getTime() + 1000) } });
+    expect((await budget(0.12)).limitMicros).toBeNull();
+    await db.runStep.update({ where: { id: active.id }, data: { startedAt: active.startedAt } });
     await add("FAILED", -0.01);
     expect((await budget(0.12)).limitMicros).toBeNull();
   });
