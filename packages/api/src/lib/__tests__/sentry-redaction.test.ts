@@ -50,6 +50,17 @@ function expectNoRawCredentials(value: unknown): void {
 }
 
 describe("Sentry credential boundary", () => {
+  it("scrubs unsafe request ID headers sampled before Express runs", () => {
+    const scrubbed = sentryOptions.beforeSend({
+      request: { headers: { "X-Request-Id": "fake-private-token" } },
+      tags: { requestId: "fcf0731b-864a-442b-b12c-f1aaaca089fd" },
+      extra: { headers: [["x-request-id", "unsafe-pair-id"]], copy: "unsafe-pair-id" },
+    });
+    expect(scrubbed.request.headers["X-Request-Id"]).toBe(REDACTED);
+    expect(scrubbed.tags.requestId).toBe("fcf0731b-864a-442b-b12c-f1aaaca089fd");
+    expect(JSON.stringify(scrubbed)).not.toContain("unsafe-pair-id");
+  });
+
   it("scrubs request data/body/query/URLs and exception values before sending an error", () => {
     const event = {
       type: undefined,
@@ -58,7 +69,7 @@ describe("Sentry credential boundary", () => {
         method: "POST",
         headers: {
           authorization: `Bearer ${RAW_TOKEN}`,
-          "x-request-id": "request-safe",
+          "x-request-id": "fcf0731b-864a-442b-b12c-f1aaaca089fd",
         },
         data: {
           receipt: RAW_RECEIPT,
@@ -92,7 +103,7 @@ describe("Sentry credential boundary", () => {
 
     expectNoRawCredentials(scrubbed);
     expect(scrubbed.request.headers.authorization).toBe(REDACTED);
-    expect(scrubbed.request.headers["x-request-id"]).toBe("request-safe");
+    expect(scrubbed.request.headers["x-request-id"]).toBe("fcf0731b-864a-442b-b12c-f1aaaca089fd");
     expect(scrubbed.request.query.safe).toBe("query-safe");
     expect(scrubbed.request.query_string[1]).toEqual(["safe", "query-pair-safe"]);
     expect(JSON.stringify(scrubbed)).toContain(REDACTED);

@@ -83,12 +83,12 @@ export function errorHandler(
       err,
       path: req.path,
       method: req.method,
-      requestId: (req as any).requestId,
+      requestId: req.id,
     },
     "Unhandled error",
   );
   res.status(500).json({
     error: "Internal server error",
-    requestId: (req as any).requestId,
+    requestId: req.id,
   });
 }
