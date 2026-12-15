@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
  */
 const m = vi.hoisted(() => ({
   prisma: {} as Record<string, unknown>,
+  verifyAppleJws: vi.fn(),
   parseAppleNotification: vi.fn(),
   verifyAppleReceipt: vi.fn(),
   processIapDelivery: vi.fn(),
@@ -37,6 +38,10 @@ vi.mock("../../../../middleware/system-scope", () => ({
   systemScope: () => (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 vi.mock("../../../../config/env", () => ({ env: m.env }));
+vi.mock("../jws", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../jws")>(),
+  verifyAppleJws: m.verifyAppleJws,
+}));
 vi.mock("../apple", () => ({
   parseAppleNotification: m.parseAppleNotification,
   verifyAppleReceipt: m.verifyAppleReceipt,
@@ -274,6 +279,42 @@ describe("Apple notify route hardening (BRA-303)", () => {
       await post();
       expect(m.logger.error).toHaveBeenCalledWith(expect.objectContaining({ code }), expect.any(String));
     });
+  });
+
+  // Exercise the real parser and both HTTP paths with the production Compose
+  // default. Only the signature boundary supplies synthetic signed contents.
+  describe("Production-only Apple renewals (BRA-538)", () => {
+    for (const reliable of [true, false]) {
+      const mode = reliable ? "reliable" : "legacy";
+      it.each(["Sandbox", "Xcode", "LocalTesting"])(`${mode}: rejects %s before receipt lookup`, async (environment) => {
+        const apple = await vi.importActual<typeof import("../apple")>("../apple");
+        const bundleId = "com.example.app";
+        m.env.IAP_DELIVERY_RELIABILITY_ENABLED = reliable;
+        m.env.APPLE_BUNDLE_ID = bundleId;
+        m.env.APPLE_ASN_ACCEPTED_ENVIRONMENTS = "Production";
+        m.verifyAppleJws.mockResolvedValueOnce({
+          notificationType: "DID_RENEW",
+          notificationUUID: goodNote.notificationUUID,
+          signedDate: Date.now(),
+          data: { bundleId, environment, signedTransactionInfo: "tx" },
+        }).mockResolvedValueOnce({ bundleId, environment, originalTransactionId: "otx-1", productId: "p" });
+        m.parseAppleNotification.mockImplementationOnce(apple.parseAppleNotification);
+        try {
+          expect(await post()).toMatchObject({
+            status: 200,
+            body: { ok: false, reason: "apple_environment_not_accepted" },
+          });
+          expect(m.verifyAppleJws).toHaveBeenCalledTimes(2);
+          expect(m.processIapDelivery).toHaveBeenCalledTimes(1);
+          expect(m.processIapDelivery.mock.calls[0][0].deliveryId).toMatch(/^poison:/);
+          expect(m.verifyAppleReceipt).not.toHaveBeenCalled();
+        } finally {
+          delete m.env.APPLE_BUNDLE_ID;
+          delete m.env.APPLE_ASN_ACCEPTED_ENVIRONMENTS;
+          m.verifyAppleJws.mockReset();
+        }
+      });
+    }
   });
 
   // BRA-538: the level of a scope refusal follows the environment of the verified payload.
