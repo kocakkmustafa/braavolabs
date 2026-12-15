@@ -203,19 +203,19 @@ describe("r3 M2: remainingUsd() never shows more than the safe remainder (own ch
   });
 });
 
-describe("r3 M5 loadSpendBudget reads the completed steps tenant-scoped; a failed read leaves no limit", () => {
+describe("r3 M5 loadSpendBudget reads all attempts tenant-scoped; a failed read leaves no limit", () => {
   const run = { budgetUsd: 1, jobBudget: null, costUsd: 0 };
   it("(a) the step query carries the run id and the tenant condition", async () => {
-    const findMany = vi.fn().mockResolvedValue([{ costUsd: "0.300000" }]);
-    const db = { runStep: { findMany }, activityLog: { findMany: vi.fn().mockResolvedValue([]) } };
+    const groupBy = vi.fn().mockResolvedValue([{ status: "COMPLETED", _sum: { costUsd: "0.300000" }, _min: { costUsd: "0.300000" }, _count: { _all: 1, costUsd: 1 } }]);
+    const db = { runStep: { groupBy }, activityLog: { findMany: vi.fn().mockResolvedValue([]) } };
     const b = await loadSpendBudget(db as never, { tenantId: "tenant-a", runId: "run-9", run, priorCostUsd: 0.2 });
-    expect(findMany.mock.calls[0][0].where).toMatchObject({ runId: "run-9", status: "COMPLETED", run: { pipeline: { company: { tenantId: "tenant-a" } } } });
+    expect(groupBy.mock.calls[0][0].where).toEqual({ runId: "run-9", run: { pipeline: { company: { tenantId: "tenant-a" } } } });
     expect(b).toEqual({ limitMicros: 1_000_000, seedMicros: 500_000 });
   });
   it("(c) a failing step read → limit unknown (every paid call refuses); an unreadable step cost too", async () => {
-    const db = { runStep: { findMany: vi.fn().mockRejectedValue(new Error("db")) }, activityLog: { findMany: vi.fn() } };
+    const db = { runStep: { groupBy: vi.fn().mockRejectedValue(new Error("db")) }, activityLog: { findMany: vi.fn() } };
     expect((await loadSpendBudget(db as never, { tenantId: "t", runId: "r", run, priorCostUsd: 0 })).limitMicros).toBeNull();
-    const bad = { runStep: { findMany: vi.fn().mockResolvedValue([{ costUsd: "junk" }]) }, activityLog: { findMany: vi.fn() } };
+    const bad = { runStep: { groupBy: vi.fn().mockResolvedValue([{ status: "FAILED", _sum: { costUsd: "junk" }, _min: { costUsd: "junk" }, _count: { _all: 1, costUsd: 1 } }]) }, activityLog: { findMany: vi.fn() } };
     expect((await loadSpendBudget(bad as never, { tenantId: "t", runId: "r", run, priorCostUsd: 0 })).limitMicros).toBeNull();
   });
 });

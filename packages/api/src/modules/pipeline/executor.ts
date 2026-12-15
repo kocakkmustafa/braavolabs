@@ -593,7 +593,8 @@ export async function executeStep(
     // told what happened. Never throws: on any failure the step falls back to milestone M (the guidance built at the claim).
     // BRA-227 PR-3 (flag ON only): the paid-call budget share of this loop, every cost counted once (r2 N1); any read failure = no limit
     const spendBudget = exactOn
-      ? await loadSpendBudget(prisma as never, {
+      ? await loadSpendBudget(prisma, {
+          currentStepId: runStep.id,
           tenantId: stepTenantId,
           runId: run.id,
           run: { budgetUsd: run.budgetUsd, jobBudget: (run as { jobBudget?: unknown }).jobBudget, costUsd: (run as { costUsd?: unknown }).costUsd },

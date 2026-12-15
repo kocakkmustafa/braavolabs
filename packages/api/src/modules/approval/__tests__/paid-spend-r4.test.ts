@@ -9,7 +9,12 @@ import { createPaidSpend, evaluateBudgetAndCap, loadSpendBudget, remainingBudget
 
 const run = (costUsd: unknown) => ({ budgetUsd: 1, jobBudget: null, costUsd });
 const stepsDb = (steps: Array<{ costUsd: unknown }>, spendRows: unknown[] = []) => ({
-  runStep: { findMany: vi.fn().mockResolvedValue(steps) },
+  runStep: { groupBy: vi.fn().mockResolvedValue(steps.length ? [{
+    status: "COMPLETED",
+    _count: { _all: steps.length, costUsd: steps.filter(s => s.costUsd !== null).length },
+    _min: { costUsd: steps[0].costUsd },
+    _sum: { costUsd: steps.reduce((total, s) => total + Number(s.costUsd), 0) },
+  }] : []) },
   activityLog: { findMany: vi.fn().mockResolvedValue(spendRows) },
 });
 
