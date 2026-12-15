@@ -9,7 +9,7 @@ import type { Router } from "express";
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const m = vi.hoisted(() => ({
-  stepFindUnique: vi.fn(), cancelHandoff: vi.fn(), stepUpdate: vi.fn(), handoffFindFirst: vi.fn(), activityCreate: vi.fn(), executeStep: vi.fn(),
+  seedCost: vi.fn(), stepFindUnique: vi.fn(), cancelHandoff: vi.fn(), stepUpdate: vi.fn(), handoffFindFirst: vi.fn(), activityCreate: vi.fn(), executeStep: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
@@ -21,6 +21,9 @@ vi.mock("../../../lib/db", () => ({
 }));
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_q: unknown, _s: unknown, next: () => void) => next() }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
+vi.mock("../../pipeline/step-cost", async (original) => ({
+  ...await original<typeof import("../../pipeline/step-cost")>(), readRunCostSeed: m.seedCost,
+}));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 vi.mock("../../pipeline/executor", () => ({ executeStep: (...a: unknown[]) => m.executeStep(...a) }));
 vi.mock("../../../services/ai-client", async (importOriginal) => {
@@ -62,6 +65,7 @@ function seed(stepName: string, stepIndex: number, steps: unknown[], runStatus =
 
 beforeEach(() => {
   vi.clearAllMocks();
+  m.seedCost.mockResolvedValue({ totalUsd: 0, counted: new Map() });
   m.handoffFindFirst.mockResolvedValue(null);
   m.stepUpdate.mockResolvedValue({});
   m.activityCreate.mockResolvedValue({});
@@ -70,6 +74,17 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("rerun × STEP_APPROVAL_GATE", () => {
+  it("BRA-358: exhausted rerun leaves the handoff and the failed row untouched", async () => {
+    seed("Gönder", 0, [SAFE]);
+    m.seedCost.mockResolvedValue({ totalUsd: 1, counted: new Map() });
+    m.handoffFindFirst.mockResolvedValue({ status: "OPEN" });
+    const { err } = await rerun();
+    expect(err?.statusCode).toBe(409);
+    expect(m.cancelHandoff).not.toHaveBeenCalled();
+    expect(m.stepUpdate).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+  });
+
   it("kapı açık: aynı ad, riskli adım stepIndex 1 → riskli config taşınır (gevşek ad eşleşmesi güvenli adımı seçmez)", async () => {
     vi.stubEnv("STEP_APPROVAL_GATE", "true");
     seed("Gönder", 1, [SAFE, RISKY]); // find(name) ilk adım SAFE'i seçerdi

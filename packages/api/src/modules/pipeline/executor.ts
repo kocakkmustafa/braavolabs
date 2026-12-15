@@ -20,6 +20,7 @@ import type { ToolDefinition } from "../agent/registry";
 import { requireStepApproval } from "./step-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
+import { stepAllowanceMicros, type GroupBudget } from "./loop-budget";
 import { createPaidSpend, loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
 import {
   buildApprovalPauseMarker,
@@ -160,6 +161,7 @@ type PausedStepClaim =
  * started_at) instead of standing down.
  */
 export interface StepDelivery {
+  budget?: GroupBudget;
   workerId?: string;
   /** run.retryCount returned by recoverCrashedRun('resumed'); undefined = this delivery was NOT crash-recovered. */
   recoveryGeneration?: number;
@@ -593,6 +595,8 @@ export async function executeStep(
     // executeTool), writes each result into the checkpoint in place of the pause text, and only then asks the model, which is
     // told what happened. Never throws: on any failure the step falls back to milestone M (the guidance built at the claim).
     // BRA-227 PR-3 (flag ON only): the paid-call budget share of this loop, every cost counted once (r2 N1); any read failure = no limit
+    const share = stepAllowanceMicros(run, delivery.budget, runStep.id, priorCostUsd);
+    if (!share) throw new Error("Run budget exhausted before step execution");
     const spendBudget = exactOn
       ? await loadSpendBudget(prisma, {
           currentStep: { id: runStep.id, startedAt: claimStartedAt },
@@ -603,10 +607,16 @@ export async function executeStep(
           priorCostUnreadable: resumed?.priorCostUnreadable ?? false,
         })
       : undefined;
+    // Keep the live paid-call checks (including refusal) and never let replay borrow a sibling's share.
+    let available = share;
+    if (spendBudget && spendBudget.limitMicros !== null) {
+      available = Math.min(share, spendBudget.limitMicros - spendBudget.seedMicros);
+      if (available <= 0) throw new Error("Run budget exhausted before paid replay");
+    }
     // PR-4a (A5): the budget share was loaded ABOVE, before the replay: a replayed paid call spends from a share seeded exactly like the
     // loop's, and what it spends is counted into this leg (replayPaid) through onCharge.
     const replaySpend = spendBudget
-      ? createPaidSpend({ limitMicros: spendBudget.limitMicros, seedMicros: spendBudget.seedMicros, loopLlmMicros: () => 0, onCharge: (micros) => { replayPaid.micros += micros; } })
+      ? createPaidSpend({ loopLimitMicros: available, limitMicros: spendBudget.limitMicros, seedMicros: spendBudget.seedMicros, loopLlmMicros: () => 0, onCharge: (micros) => { replayPaid.micros += micros; } })
       : undefined;
     // ids of the tool_calls rows the replay itself wrote: they belong to this step's usage accounting exactly once, even when the
     // resumed model then calls nothing (Codex #383 P2)
@@ -646,11 +656,13 @@ export async function executeStep(
     // up "from where the leaving provider stopped". Everything else — govContext,
     // tools, budget — is identical, so tool governance still applies to the
     // takeover leg.
+    const remaining = available - replayPaid.micros;
+    if (remaining <= 0) throw new Error("Run budget exhausted after paid replay");
     const modeRun = await runStepWithModelMode({
       agent,
       companyConfig: run.pipeline.company.config,
       runLoop: (p) => runAgentLoop(p),
-      // Koşunun toplam bütçesi (loop budgetUsd ile aynı değer); runner denemelere min() ile paylaştırır.
+      // Keep the original run limit for the minimum escalation threshold.
       runBudgetUsd: Number(run.budgetUsd ?? 1),
       // a resumed step's paused leg(s) already spent part of it: the CASCADE strong attempt gets only what is left (0 otherwise)
       priorSpentUsd: priorCostUsd + replayUsd(),
@@ -661,8 +673,7 @@ export async function executeStep(
         toolNames: agent.tools as string[],
         maxTokens: agent.maxTokens,
         maxTurns: 10,
-        // a resumed step has already spent its paused leg(s): the loop gets what is left of the run budget
-        budgetUsd: Math.max(0, Number(run.budgetUsd ?? 1) - priorCostUsd - replayUsd()),
+        budgetUsd: remaining / 1_000_000,
         tenantId: run.pipeline.company.tenantId,
         ...(extraTools ? { extraTools } : {}),
         ...(takeover

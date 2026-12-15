@@ -24,6 +24,7 @@ import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./tr
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
+import { stepAllowanceMicros } from "../pipeline/loop-budget";
 import { readRunCostSeed, startOfPassUsd } from "../pipeline/step-cost";
 import { toJobReceiptDto } from "./receipt";
 import { assignRunOwner, approveRunDelivery } from "./delivery";
@@ -1253,6 +1254,13 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       throw new AppError(409, "Step requires approval and its run is finished; use /runs/:id/retry (step_gate_requires_retry)");
     }
 
+    // A manual rerun bypasses processRun. Read the same costs before changing the failed row or handoff.
+    const costs = await readRunCostSeed(step.runId, req.auth!.tenantId);
+    const budget = { spentUsd: startOfPassUsd(step.run.costUsd, costs.totalUsd), counted: costs.counted, activeSteps: 1 };
+    if (!stepAllowanceMicros(step.run, budget, step.id, 0)) {
+      throw new AppError(409, "Run budget exhausted; step rerun refused");
+    }
+
     // Stale açık handoff yalnız rerun KABUL edildikten sonra iptal edilir (kimlik/kapı 409'ları durum yazmaz).
     if (relatedHandoff?.status === "OPEN") {
       await cancelOpenHandoffForRun(step.runId, "rerun", req.auth!.userId);
@@ -1274,6 +1282,8 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       stepDef,
       step.stepIndex,
       step.input,
+      undefined,
+      { budget },
     );
 
     // BRA-P0-03d: kapı adımı çalıştırmadı (onay bekliyor): satır RUNNING'te takılı kalmasın.

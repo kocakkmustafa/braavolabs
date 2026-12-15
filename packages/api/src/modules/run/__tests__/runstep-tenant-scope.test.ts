@@ -60,6 +60,10 @@ vi.mock("../../../lib/db", () => ({
 }));
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_q: unknown, _s: unknown, next: () => void) => next() }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
+vi.mock("../../pipeline/step-cost", async (original) => ({
+  ...await original<typeof import("../../pipeline/step-cost")>(),
+  readRunCostSeed: async () => ({ totalUsd: 0.25, counted: new Map() }),
+}));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 vi.mock("../../pipeline/executor", () => ({ executeStep: (...a: unknown[]) => m.executeStep(...a) }));
 vi.mock("../../../services/ai-client", async (importOriginal) => {
@@ -128,6 +132,7 @@ describe.each([["/steps/:id/rollback"], ["/steps/:id/rerun"]])("POST /runs%s", (
   it("the owning tenant's own step still works", async () => {
     const { err } = await call(path, "rs-a", "tenant-a");
     expect(err).toBeUndefined();
+    if (path.endsWith("/rerun")) expect(m.executeStep.mock.calls[0][5].budget.spentUsd).toBe(0.25);
     expect(m.stepUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "rs-a" } }));
     expect(m.activityCreate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ tenantId: "tenant-a", resourceId: "rs-a" }) }),

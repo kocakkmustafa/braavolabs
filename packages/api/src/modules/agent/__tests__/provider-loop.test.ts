@@ -394,7 +394,7 @@ describe("unified loop — assistant chat reply (BRA-UX-API-05b)", () => {
 // ── Budget stop with real pricing ──
 
 describe("unified loop — budget stop (real modelPricing, §2.6)", () => {
-  it("stops after the turn that exceeds budgetUsd even when the model wants more tools", async () => {
+  it.each([1, 2.5])("stops at or above $%s even when the model wants more tools", async (budgetUsd) => {
     // gpt-4-turbo @ $10/$30 per M: 100k in + 50k out = $2.50 > $1 budget
     chatCompletionMock.mockResolvedValue(
       completion({
@@ -417,7 +417,7 @@ describe("unified loop — budget stop (real modelPricing, §2.6)", () => {
       systemPrompt: "sys",
       userMessage: "go",
       toolNames: ["get_time"],
-      budgetUsd: 1.0,
+      budgetUsd,
       tenantId: "tenant-1",
       govContext: GOV,
     });

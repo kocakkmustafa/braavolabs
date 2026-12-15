@@ -141,6 +141,26 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
   });
   afterEach(() => { while (cleanups.length) cleanups.pop()!(); delete process.env.EXACT_ACTION_APPROVAL; delete process.env.JOB_STATE_DUAL_WRITE; claimHook = null; for (const k of Object.keys(claimLookups)) delete claimLookups[Number(k)]; });
 
+  it("BRA-358: the report can spend only what work left in the run", async () => {
+    await setSteps([{ name: "work", order: 0 }, { name: "report", order: 1 }]);
+    const runId = await newRun({ budget: 1 });
+    loopMock.mockResolvedValueOnce(ok(0.15)).mockImplementationOnce(async (p: { budgetUsd: number }) => ok(p.budgetUsd));
+    await pass(runId);
+    expect(loopMock.mock.calls[1][0].budgetUsd).toBeCloseTo(0.85, 6);
+    expect(Number((await runRow(runId)).costUsd)).toBeCloseTo(1, 6);
+    expect(await rowSum(runId)).toBeCloseTo(1, 6);
+  });
+
+  it("BRA-358: only active siblings share the remainder after a restored step", async () => {
+    await setSteps([{ name: "done", order: 0 }, { name: "a", order: 0 }, { name: "b", order: 0 }]);
+    const runId = await newRun({ budget: 1 });
+    await addRow(runId, { stepIndex: 0, name: "done", status: "COMPLETED", cost: 0.1, output: {} });
+    loopMock.mockImplementation(async (p: { budgetUsd: number }) => ok(p.budgetUsd));
+    await pass(runId);
+    expect(loopMock.mock.calls.map(([p]) => p.budgetUsd)).toEqual([0.45, 0.45]);
+    expect(await rowSum(runId)).toBeCloseTo(1, 6);
+  });
+
   // ───────────── [NEW] (1) a: pause at a turn boundary → resume ─────────────
   it("[NEW] (1) a: pause → resume: the run total is >= leg 1 + leg 2 (equal here), and the cost-anomaly stop fires on the REAL total (budget 1, threshold 20% unchanged)", async () => {
     await setSteps([{ name: "work", order: 0 }, { name: "report", order: 1 }]);

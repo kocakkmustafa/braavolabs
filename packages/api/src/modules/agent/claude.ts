@@ -1161,6 +1161,8 @@ async function runProviderAgentLoopInner(
         ...govContext,
         spend: createPaidSpend({
           limitMicros: govContext.spendBudget.limitMicros,
+          // Separate from the shared run limit. Each attempt gets its own remaining allowance.
+          loopLimitMicros: Math.floor(budgetUsd * 1_000_000),
           seedMicros: govContext.spendBudget.seedMicros,
           loopLlmMicros: () => Math.max(0, Math.round(ledger.usd * 1_000_000) - paidMicros),
           onCharge: (micros) => {
@@ -1190,7 +1192,7 @@ async function runProviderAgentLoopInner(
 
   // BRA-UX-API-05b: chat steers consumed so far and not yet answered (carried across tool turns until the tool-free final turn).
   const pendingReplySteers: DrainedSteer[] = [];
-  for (let turn = 0; turn < effectiveMaxTurns; turn++) {
+  for (let turn = 0; turn < effectiveMaxTurns && totalCost < budgetUsd; turn++) {
     // E3/T2 (§2.3a-2): turn-boundary interrupt check — same point as the
     // steering drain. PAUSED/CANCELLED run or an OPEN handoff ledger →
     // persist the transcript, freeze the ledger checkpoint, exit gracefully
@@ -1356,7 +1358,7 @@ async function runProviderAgentLoopInner(
     // exactly as in E2: ONLY when the loop continues (the live array is what
     // the next turn projects from; a final-turn append would change its
     // observable shape).
-    const continuing = totalCost <= budgetUsd && requestedCalls.length > 0;
+    const continuing = totalCost < budgetUsd && requestedCalls.length > 0;
     const toolMessages: ChatMessage[] = toolCallResults.map((tc) => ({
       role: "tool" as const,
       toolCallId: tc.id,
@@ -1406,8 +1408,8 @@ async function runProviderAgentLoopInner(
     }
 
     // Budget check
-    if (totalCost > budgetUsd) {
-      logger.warn({ totalCost, budgetUsd }, "Agent budget exceeded — stopping");
+    if (totalCost >= budgetUsd) {
+      logger.warn({ totalCost, budgetUsd }, "Agent budget reached — stopping");
       break;
     }
 

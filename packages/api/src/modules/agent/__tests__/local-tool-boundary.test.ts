@@ -50,6 +50,17 @@ describe("local platform tool dispatch boundary", () => {
     expect(onPaid).toHaveBeenCalledExactlyOnceWith(0.001);
     expect(onPaid.mock.invocationCallOrder[0]).toBeLessThan(m.handler.mock.invocationCallOrder[0]);
   });
+  it("BRA-210 / BRA-358: an exact-budget turn reports its cost once and never starts another", async () => {
+    const onPaid = vi.fn();
+    m.reply = block({});
+    const result = await runLocalAgentLoop({
+      systemPrompt: "Synthetic system", userMessage: "go", toolNames: ["synthetic_tool"],
+      budgetUsd: 0.001, maxTurns: 2, onPaid,
+    });
+    expect(result.totalCostUsd).toBe(0.001);
+    expect(onPaid).toHaveBeenCalledExactlyOnceWith(0.001);
+    expect(m.spawn).toHaveBeenCalledOnce();
+  });
   it("keeps a clean reply tools-free", async () => {
     const result = await run(); expect(result.finalContent).toBe("Plain reply"); expect(result.totalToolCalls).toBe(0);
     expect(m.handler).not.toHaveBeenCalled(); expect(m.spawn).toHaveBeenCalledOnce();

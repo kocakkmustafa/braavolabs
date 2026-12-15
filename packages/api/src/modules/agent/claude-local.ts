@@ -303,14 +303,14 @@ export async function runLocalAgentLoop(config: {
   let totalCost = 0;
   let conversationHistory = userMessage;
 
-  for (let turn = 0; turn < maxTurns; turn++) {
+  for (let turn = 0; turn < maxTurns && totalCost < budgetUsd; turn++) {
     const result = await executeLocalTurn(systemPrompt, conversationHistory, toolNames, tenantId, config.onPaid);
     turns.push(result);
     totalCost += result.costUsd;
 
     // Budget check
-    if (totalCost > budgetUsd) {
-      logger.warn({ totalCost, budgetUsd }, "Local agent budget exceeded — stopping");
+    if (totalCost >= budgetUsd) {
+      logger.warn({ totalCost, budgetUsd }, "Local agent budget reached — stopping");
       break;
     }
 
