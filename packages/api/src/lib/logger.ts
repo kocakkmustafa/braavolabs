@@ -110,7 +110,7 @@ function scrub(value: unknown, depth: number): unknown {
 
 /** These keys, at the top level or up to three levels deep, are replaced regardless of value (YENI-20). */
 const SENSITIVE_KEYS = [
-  "email", "password", "token", "accessToken", "refreshToken", "idToken", "authorization", "cookie", "secret", "apiKey",
+  "originalTransactionId", "email", "password", "token", "accessToken", "refreshToken", "idToken", "authorization", "cookie", "secret", "apiKey",
 ];
 export const logRedactPaths: string[] = SENSITIVE_KEYS.flatMap((k) => [k, `*.${k}`, `*.*.${k}`, `*.*.*.${k}`]);
 

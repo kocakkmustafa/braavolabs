@@ -35,6 +35,7 @@ import { AppError } from "../../../middleware/error";
 import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
+import { restoreOwnedApple } from "./restore-owned";
 import { AppleNotificationScopeError } from "./apple-scope";
 import { appleSourceIpLabel, isAppleSourceIp, type AppleSourceIpMode } from "./apple-source-ip";
 import { APPLE_CERT_RETRY_WINDOW_MS, APPLE_SIGNED_PAYLOAD_MAX_CHARS, appleSignedInput, countAppleNotifyRejection } from "./limits";
@@ -625,6 +626,28 @@ async function ensureGoogleLineageReview(
     }, tx as unknown as ManualReviewStore);
   });
 }
+
+// A dedicated endpoint is required: older /verify handlers ignore unknown
+// fields and may create ownership. Never fall back to that path for replay.
+const ownedRestoreSchema = z.object({
+  originalTransactionId: z.string().regex(/^[0-9]{1,64}$/),
+  productId: z.string().min(1).max(200),
+}).strict();
+const ownedRestoreLimit = rateLimit({ windowMs: 60_000, maxRequests: 6, keyPrefix: "rl:iap:restore-owned" });
+iapRouter.post("/restore-owned", authMiddleware, ownedRestoreLimit, async (req, res) => {
+  const skip = () => res.json({ outcome: "skipped" });
+  if (!env.IAP_SILENT_RESTORE_ENABLED) return skip();
+  const parsed = ownedRestoreSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid restore request" });
+  try {
+    const restored = await restoreOwnedApple(req.auth!.tenantId, req.auth!.userId, parsed.data);
+    return restored ? res.json({ outcome: "restored" }) : skip();
+  } catch {
+    // Neither provider messages nor database errors may expose the chain.
+    logger.warn({ code: "IAP_RESTORE_UNAVAILABLE" }, "Owned Apple restore skipped");
+    return skip();
+  }
+});
 
 // POST /api/v1/billing/iap/verify — verify a mobile receipt
 iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, next) => {
