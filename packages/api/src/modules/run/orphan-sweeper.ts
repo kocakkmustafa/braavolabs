@@ -78,10 +78,13 @@ export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<
   // Refresh for each claim, with a shared scan budget. A queue snapshot from
   // the previous run cannot rule out a newly enqueued resume or retry.
   let remaining = LIVE_SCAN_LIMIT;
+  let lastScan = 0;
   const sweeperId = newOwnerId();
 
   for (const run of candidates) {
-    if (remaining <= 0) { result.skipped++; continue; }
+    // Claiming moves updatedAt forward. Avoid delaying recovery by another stale
+    // interval if even the last queue size would exhaust this tick's budget.
+    if (remaining <= lastScan) { result.skipped++; continue; }
     const tenantId = run.pipeline?.company?.tenantId;
     if (!tenantId) {
       result.errors++;
@@ -100,7 +103,8 @@ export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<
       // Live/deferred job check BEFORE any retry is spent: a run that already has a live job (or whose queue scan was
       // incomplete) is deferred untouched, so one crash never eats two allowances and maxRetries=1 never fakes retries_exhausted.
       const live = await liveJobRunIds(remaining);
-      remaining -= live.scanned;
+      lastScan = live.scanned;
+      remaining -= lastScan;
       if (live.ids.has(run.id) || remaining <= 0) {
         result.skipped++;
         continue;

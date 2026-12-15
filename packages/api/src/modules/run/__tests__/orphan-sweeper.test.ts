@@ -137,6 +137,15 @@ describe("orphan sweeper", () => {
     expect(h.rows[0].owner).toBeNull();
   });
 
+  it("leaves the next stale row untouched when another complete scan would not fit", async () => {
+    h.rows = [mk("first"), mk("later")];
+    h.liveJobs = Array(2_500).fill("other");
+    const before = h.rows[1].updatedAt;
+    expect(await sweep()).toMatchObject({ requeued: 1, skipped: 1 });
+    expect(h.claimLog).toHaveLength(1);
+    expect(h.rows[1].updatedAt).toEqual(before);
+  });
+
   it("losing the claim before release prevents a redundant enqueue", async () => {
     h.rows = [mk("r1")];
     h.recover.mockImplementationOnce(async () => {
