@@ -869,6 +869,32 @@ async function renderLegalNav(locale, route, options = {}) {
   return {interaction, messages, nodes: interaction.nodes.filter((n) => n !== appearance), providerMessages: provider.props.messages};
 }
 
+const PRIVACY_AUDIENCE = {
+  en: "Braavolabs is not intended for children under 13.",
+  tr: "Braavolabs, 13 yaşından küçük çocuklara yönelik değildir.",
+  "es-419": "Braavolabs no está dirigido a menores de 13 años.",
+  "pt-BR": "O Braavolabs não se destina a menores de 13 anos.",
+  de: "Braavolabs richtet sich nicht an Kinder unter 13 Jahren.",
+  fr: "Braavolabs ne s’adresse pas aux enfants de moins de 13 ans.",
+  ja: "Braavolabs は13歳未満のお子様を対象としていません。",
+  ar: "منصة Braavolabs ليست موجهة للأطفال دون سن 13 عامًا.",
+  it: "Braavolabs non è destinato ai minori di 13 anni.",
+  ko: "Braavolabs는 만 13세 미만의 어린이를 대상으로 하지 않습니다.",
+  id: "Braavolabs tidak ditujukan untuk anak di bawah usia 13 tahun.",
+  pl: "Braavolabs nie jest przeznaczony dla dzieci poniżej 13. roku życia.",
+  hi: "Braavolabs 13 साल से कम उम्र के बच्चों के लिए नहीं है।",
+  "zh-Hans": "Braavolabs 不面向未满 13 岁的儿童。",
+};
+for (const locale of [...SUPPORTED_LOCALES, "es"]) {
+  test(`privacy audience ${locale}: the public policy opens with the under-13 notice`, async () => {
+    const {nodes} = await renderLegalNav(locale, "privacy");
+    const article = navOne(nodes.filter((n) => n.type === "article"), "one privacy article");
+    const [first] = navElements(article, (n) => n.type === "p");
+    const notice = PRIVACY_AUDIENCE[locale === "es" ? "es-419" : locale];
+    assert.ok(navText(first.props.children).startsWith(notice), notice);
+  });
+}
+
 for (const locale of LOCALES) {
   test(`legal page copy ${locale}: neutral presentation labels only`, () => {
     const copy = JSON.parse(read(`packages/ui/messages/${locale}.json`)).static.common.legalPage;
