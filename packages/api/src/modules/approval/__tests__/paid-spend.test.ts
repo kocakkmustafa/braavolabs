@@ -3,7 +3,7 @@
  * the run-time gates (state, budget, call cap) and the spend ledger rows. EXACT_ACTION_APPROVAL gates all of it
  * (see the executor tests); nothing here reads the flag.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MAX_PAID_CALLS_PER_RUN,
   PAID_GATE_ORDER,
@@ -14,6 +14,7 @@ import {
   usdToMicros,
   microsToUsd,
   sumRecordedSpend,
+  recordSpendAdjust,
   buildSpendBudget,
   estimateUsdToMicros,
   remainingBudgetMicros,
@@ -238,19 +239,48 @@ describe("r2 N4: an ESTIMATE rounds up to whole micro-dollars; actuals stay roun
 });
 
 describe("P4 recorded spend: reserve rows minus nothing, adjusted down by min(actual, estimate) only", () => {
+  const scope = { tenantId: "t", runId: "r" };
+  beforeEach(() => { vi.stubEnv("JWT_SECRET", "unit-test-only".repeat(4)); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+  const signed = async (actual: number) => {
+    const create = vi.fn().mockResolvedValue({ id: "adjust" });
+    expect(await recordSpendAdjust({ activityLog: { create, findMany: vi.fn() } }, {
+      ...scope, spendId: "1", estimateMicros: 100, actualUsd: actual / 1_000_000,
+    })).toBe(true);
+    return { id: "adjust", ...create.mock.calls[0][0].data };
+  };
   const reserve = (id: string, micros: number) => ({ id, action: "tool.spend", details: { estimatedMicros: micros } });
   const adjust = (spendId: string, micros: number) => ({ id: `a-${spendId}`, action: "tool.spend.adjust", details: { spendId, actualMicros: micros } });
   it("sums the estimates; counts the calls", () => {
     expect(sumRecordedSpend([reserve("1", 100), reserve("2", 250)])).toEqual({ micros: 350, count: 2 });
   });
-  it("an adjustment lowers one call to min(actual, estimate); a larger 'actual' never raises it", () => {
-    expect(sumRecordedSpend([reserve("1", 100), adjust("1", 40)]).micros).toBe(40);
-    expect(sumRecordedSpend([reserve("1", 100), adjust("1", 900)]).micros).toBe(100);
-    expect(sumRecordedSpend([reserve("1", 100), adjust("1", 60), adjust("1", 40)]).micros).toBe(40);
+  it("accepts the lowest authentic correction once and never raises the estimate", async () => {
+    const row = reserve("1", 100);
+    const low = await signed(40);
+    const high = await signed(60);
+    expect(sumRecordedSpend([row, low], scope).micros).toBe(40);
+    expect(sumRecordedSpend([row, await signed(900)], scope).micros).toBe(100);
+    expect(sumRecordedSpend([row, low, low, high, adjust("1", 0)], scope)).toEqual({ micros: 40, count: 1 });
+  });
+  it("rejects a changed scope, missing key, malformed proof or unsigned legacy row", async () => {
+    const row = reserve("1", 100);
+    const valid = await signed(0);
+    expect(sumRecordedSpend([row, valid], scope).micros).toBe(0);
+    expect(sumRecordedSpend([row, valid], { ...scope, tenantId: "other" }).micros).toBe(100);
+    const moved = { ...valid, details: { ...valid.details, runId: "other" } };
+    expect(sumRecordedSpend([row, moved], { ...scope, runId: "other" }).micros).toBe(100);
+    expect(sumRecordedSpend([row, adjust("1", 0)], scope).micros).toBe(100);
+    expect(sumRecordedSpend([row, { ...valid, details: { ...valid.details, proofV1: "bad" } }], scope).micros).toBe(100);
+    vi.stubEnv("JWT_SECRET", "");
+    expect(sumRecordedSpend([row, valid], scope).micros).toBe(100);
   });
   it("result rows and other actions are not money and not calls", () => {
     const r = sumRecordedSpend([reserve("1", 100), { id: "r", action: "tool.spend.result", details: { spendId: "1", outcome: "failed" } }, { id: "x", action: "other", details: {} }]);
     expect(r).toEqual({ micros: 100, count: 1 });
+  });
+  it("BRA-356: a later adjustment cannot turn an unreadable estimate into a refund", async () => {
+    const r = sumRecordedSpend([{ id: "1", action: "tool.spend", details: { estimatedMicros: "x" } }, await signed(0)], scope);
+    expect(r.micros).toBe(Number.MAX_SAFE_INTEGER);
   });
   it("a reserve row with an unreadable estimate is counted at the cap value so the gate fails closed", () => {
     const r = sumRecordedSpend([{ id: "1", action: "tool.spend", details: { estimatedMicros: "x" } }]);

@@ -401,8 +401,8 @@ async function settlePaidSpend(
     }
     const outcome: SpendOutcome = status === "CANCELLED" ? "cancelled_in_flight" : base;
     await recordSpendResult(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, outcome });
-    // no refund after a cancel: a correction row is only for a call that completed normally
-    const actual = base === "completed" && outcome === "completed" ? reportedCostUsd(output) : null;
+    // A missing status cannot rule out a cancellation. Keep the reservation in that case.
+    const actual = status !== null && outcome === "completed" ? reportedCostUsd(output) : null;
     if (actual !== null) {
       await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
     }

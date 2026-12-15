@@ -15,6 +15,7 @@
  *   tool.spend.adjust   only when the handler reported a real cost: min(actual, estimate); no report → the estimate stays
  * Rows are always read and written with the call's own tenant id.
  */
+import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import type { prisma } from "../../lib/db";
 import { parseJobBudget } from "../run/job-budget";
 import { consumeGrant, type ExpectedGrant, type GrantClient, type GrantRejection } from "./exact-action";
@@ -357,32 +358,49 @@ interface LogRow {
 
 const asObj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-/**
- * Recorded spend of a run from its spend rows: each call counts at its estimate, lowered to the smallest correction row
- * (never raised). A reserve row whose estimate cannot be read counts as unbounded (fail-closed).
- */
-export function sumRecordedSpend(rows: readonly LogRow[]): { micros: number; count: number } {
-  const estimates = new Map<string, number>();
-  let anon = 0;
-  for (const r of rows) {
-    if (r.action !== SPEND_ACTION.reserve) continue;
-    const e = asObj(r.details).estimatedMicros;
-    estimates.set(r.id ?? `anon-${anon++}`, typeof e === "number" && Number.isSafeInteger(e) && e >= 0 ? e : Number.MAX_SAFE_INTEGER);
-  }
-  for (const r of rows) {
-    if (r.action !== SPEND_ACTION.adjust) continue;
-    const d = asObj(r.details);
-    const id = typeof d.spendId === "string" ? d.spendId : null;
-    const actual = d.actualMicros;
-    if (id === null || !estimates.has(id) || typeof actual !== "number" || !Number.isSafeInteger(actual) || actual < 0) continue;
-    estimates.set(id, Math.min(estimates.get(id)!, actual));
-  }
-  let micros = 0;
-  for (const v of estimates.values()) micros = Math.min(Number.MAX_SAFE_INTEGER, micros + v);
-  return { micros, count: estimates.size };
+type SpendScope = { tenantId: string; runId: string };
+
+// BRA-356: a log INSERT alone is not authority to release budget. Derive a
+// purpose-specific key using the same server root as unsubscribe-token.ts.
+// No fallback key. Unsigned history and corrections from an old key retain
+// the reservation amount, as if the handler reported no actual cost.
+function adjustmentProof(scope: SpendScope, spendId: string, estimate: number, actual: number): string | null {
+  const root = process.env.JWT_SECRET;
+  if (!root || root.length < 32) return null;
+  const key = Buffer.from(hkdfSync("sha256", root, "braavolabs-paid-spend", "tool.spend.adjust/v1", 32));
+  const payload = JSON.stringify([scope.tenantId, scope.runId, spendId, estimate, actual]);
+  return createHmac("sha256", key).update(payload).digest("hex");
 }
 
-/** The slices of the Prisma client / transaction this module needs (structural, so the RLS-bound client, a tx and a fake all fit). */
+/** Only a correction authenticated against its original reservation can lower the budget charge. */
+export function sumRecordedSpend(rows: readonly LogRow[], scope?: SpendScope): { micros: number; count: number } {
+  const charges = new Map<string, { estimate: number; amount: number }>();
+  let count = 0;
+  for (const r of rows) {
+    if (r.action !== SPEND_ACTION.reserve) continue;
+    count++;
+    const e = asObj(r.details).estimatedMicros;
+    if (!r.id || charges.has(r.id) || typeof e !== "number" || !Number.isSafeInteger(e) || e < 0) {
+      return { micros: Number.MAX_SAFE_INTEGER, count };
+    }
+    charges.set(r.id, { estimate: e, amount: e });
+  }
+  for (const r of rows) {
+    if (!scope || r.action !== SPEND_ACTION.adjust) continue;
+    const { spendId, runId, actualMicros: actual, proofV1 } = asObj(r.details);
+    if (runId !== scope.runId || typeof spendId !== "string" || typeof proofV1 !== "string" || !/^[0-9a-f]{64}$/.test(proofV1)) continue;
+    const charge = charges.get(spendId);
+    if (!charge || typeof actual !== "number" || !Number.isSafeInteger(actual) || actual < 0 || actual > charge.estimate) continue;
+    const expected = adjustmentProof(scope, spendId, charge.estimate, actual);
+    if (expected && timingSafeEqual(Buffer.from(proofV1, "hex"), Buffer.from(expected, "hex"))) {
+      charge.amount = Math.min(charge.amount, actual);
+    }
+  }
+  let micros = 0;
+  for (const { amount } of charges.values()) micros = Math.min(Number.MAX_SAFE_INTEGER, micros + amount);
+  return { micros, count };
+}
+
 export interface SpendReader {
   activityLog: {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -430,7 +448,7 @@ async function readRecorded(db: SpendReader, tenantId: string, runId: string) {
   });
   // A7: a full page may be cut off → the sum could be too low → unreadable (the callers refuse; before PR-4a this was silent)
   if (rows.length >= SPEND_READ_CAP) throw new Error("spend record read reached its cap");
-  return sumRecordedSpend(rows);
+  return sumRecordedSpend(rows, { tenantId, runId });
 }
 
 export type GateOutcome = { ok: true } | { ok: false; gate: PaidGate; error: string };
@@ -709,8 +727,11 @@ export async function recordSpendAdjust(
   a: { tenantId: string; runId: string; spendId: string; estimateMicros: number; actualUsd: number },
 ): Promise<boolean> {
   const actual = usdToMicros(a.actualUsd);
-  if (actual === null) return false;
+  if (actual === null || !Number.isSafeInteger(a.estimateMicros) || a.estimateMicros < 0) return false;
   try {
+    const actualMicros = Math.min(actual, a.estimateMicros);
+    const proofV1 = adjustmentProof(a, a.spendId, a.estimateMicros, actualMicros);
+    if (!proofV1) return false;
     await db.activityLog.create({
       data: {
         tenantId: a.tenantId,
@@ -718,7 +739,7 @@ export async function recordSpendAdjust(
         action: SPEND_ACTION.adjust,
         resource: "run",
         resourceId: a.runId,
-        details: { spendId: a.spendId, runId: a.runId, actualMicros: Math.min(actual, a.estimateMicros) },
+        details: { spendId: a.spendId, runId: a.runId, actualMicros, proofV1 },
       },
     });
     return true;

@@ -153,6 +153,29 @@ d("paid-call execution core on a real database", () => {
       expect(await consumed(id)).toBeNull();
       expect(handler).not.toHaveBeenCalled();
     });
+    it("BRA-356: only the server correction releases budget for an approved replay", async () => {
+      const { recordSpendAdjust } = await import("../../modules/approval/paid-spend");
+      const tenantId = seed.tenantId;
+      const id = await grantFor(tool, { n: 1 });
+      const log = { tenantId, actor: "system", resource: "run", resourceId: runId };
+      const reserve = await db.activityLog.create({
+        data: { ...log, action: "tool.spend", details: { toolName: "other", estimatedMicros: 999_999 } },
+      });
+      await db.activityLog.create({
+        data: { ...log, action: "tool.spend.adjust", details: { runId, spendId: reserve.id, actualMicros: 0 } },
+      });
+      const replay = () => call(tool, { n: 1 }, { replayApproved: true, replayApprovalId: id, spend: spendFor(1) });
+      expect((await replay()).paidRefused).toBe(true);
+      expect(await consumed(id)).toBeNull();
+      expect(handler).not.toHaveBeenCalled();
+
+      expect(await recordSpendAdjust(db, {
+        tenantId, runId, spendId: reserve.id, estimateMicros: 999_999, actualUsd: 0.5,
+      })).toBe(true);
+      expect((await replay()).status).toBe("COMPLETED");
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(await consumed(id)).not.toBeNull();
+    });
     it("a crash AFTER the commit (before the handler): the grant is burnt, the estimate stays counted, the handler never ran, a later replay says 'may have run' and runs nothing", async () => {
       const t = tool;
       const input = { n: 7 };
