@@ -3,8 +3,8 @@
  *
  * While a store retries a failed renewal it extends the right to a later date (Apple: renewal info
  * `gracePeriodExpiresDate`; Google: the line item expiry while the state is IN_GRACE_PERIOD). The
- * subscriber keeps access until that date, the endpoint must say "in grace" and expose the end, and the
- * right must drop once that end passes.
+ * endpoint displays the end. Legacy rows can carry the already lapsed period end in the same column.
+ * Until those dates can be distinguished, expiry requires a follow-up store event (#519).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -164,6 +164,47 @@ describe("Google grace: the extended expiry is the grace end", () => {
     const event = mapIapVerify("google", googleGrace(GRACE_END), "INDIVIDUAL", GOOGLE_ALIAS);
     expect(event).toMatchObject({ type: "grace", expiresAt: GRACE_END });
     expect(resolveAt(stateOf(event), NOW)).toBe("INDIVIDUAL");
+  });
+});
+
+describe.each(["apple", "google"] as const)("%s grace after the displayed end (BRA-327)", provider => {
+  function history() {
+    const receipt: VerifiedReceipt = provider === "apple"
+      ? { ...googleGrace(LAPSED), originalTransactionId: "apple-root", gracePeriodExpiresAt: GRACE_END }
+      : googleGrace(GRACE_END);
+    const event = (answer: VerifiedReceipt): EntitlementEvent => {
+      const mapped = mapIapVerify(provider, answer, "TEAM", provider === "google" ? GOOGLE_ALIAS : undefined);
+      return { ...mapped, id: mapped.sourceEventId };
+    };
+    const grace = event(receipt);
+    vi.setSystemTime(AFTER_GRACE);
+    const expired = event({ ...receipt, status: "expired", gracePeriodExpiresAt: undefined, autoRenew: false });
+    return { grace, expired, event, receipt };
+  }
+
+  it("keeps the right until a verified expiry and exposes no grace on the closed stream", () => {
+    const { grace, expired } = history();
+    const pending = foldStream([grace])!;
+    expect(resolveAt(pending, GRACE_END)).toBe("TEAM");
+    expect(resolveAt(pending, AFTER_GRACE)).toBe("TEAM");
+    expect(presentEntitlement(pending)).toEqual({ status: "in_grace_period", gracePeriodExpiresAt: GRACE_END });
+    const ended = foldStream([expired, grace])!;
+    expect(resolveAt(ended, AFTER_GRACE)).toBe("MANUAL_REVIEW");
+    expect(presentEntitlement(combineStreams([ended], AFTER_GRACE))).toEqual({ status: "inactive", gracePeriodExpiresAt: null });
+  });
+
+  it("preserves another paid stream after expiry and restores the higher tier on renewal", () => {
+    const { grace, expired, event, receipt } = history();
+    const other = foldStream([{ ...grace, id: "other", streamId: "independent", type: "purchase",
+      planTier: "INDIVIDUAL", expiresAt: FUTURE }])!;
+    const closed = foldStream([grace, expired])!;
+    expect(resolveEntitlement(combineStreams([closed, other], AFTER_GRACE), AFTER_GRACE)).toBe("INDIVIDUAL");
+    vi.advanceTimersByTime(1000);
+    const renewed = event({ ...receipt, status: "active", expiresAt: FUTURE, gracePeriodExpiresAt: undefined });
+    const active = foldStream([renewed, grace, expired])!;
+    const winner = combineStreams([other, active], new Date());
+    expect(resolveEntitlement(winner, new Date())).toBe("TEAM");
+    expect(presentEntitlement(winner)).toEqual({ status: "active", gracePeriodExpiresAt: null });
   });
 });
 
