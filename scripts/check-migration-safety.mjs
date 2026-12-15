@@ -112,11 +112,12 @@ export function stripSql(sql) {
   return tokenize(sql).code.replace(/'\d+'/g, "''");
 }
 
-const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)`;
+// PostgreSQL also accepts non-ASCII characters in unquoted identifiers.
+const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_\x80-\uFFFF][\w$\x80-\uFFFF]*)`;
 const QNAME = String.raw`(?:${IDENT}\s*\.\s*)?${IDENT}`;
 const norm = (raw) => {
   const last = [...raw.matchAll(new RegExp(IDENT, "g"))].pop()[0];
-  return last.startsWith('"') ? last.slice(1, -1) : last.toLowerCase();
+  return last.startsWith('"') ? last.slice(1, -1) : last.replace(/[A-Z]/g, (c) => c.toLowerCase());
 };
 const SET_TIMEOUT = /^SET\s+(?:LOCAL\s+|SESSION\s+)?(lock_timeout|statement_timeout)\s*(?:=|\bTO\b)\s*([\s\S]*)$/i;
 const SET_TIMEOUT_NAME = /^SET\s+(?:LOCAL\s+|SESSION\s+)?(?:lock_timeout|statement_timeout)\b/i;
@@ -127,7 +128,7 @@ const CREATE_INDEX = new RegExp(
 );
 const ALTER_TARGET = String.raw`ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(${QNAME})`;
 const ALTER_TABLE = new RegExp(`^${ALTER_TARGET}`, "i");
-const RENAME = new RegExp(String.raw`\b${ALTER_TARGET}(?:\s*\*\s*|\s+)RENAME(?!\s+CONSTRAINT\b)\s+`, "i");
+const RENAME = new RegExp(String.raw`\b${ALTER_TARGET}(?:\s*\*\s*|\s+|(?<="))RENAME(?!\s+CONSTRAINT\b)(?=\s|")`, "i");
 const CONTRACT_MARKER = /^--[ \t]*migration-safety:[ \t]*contract-step[ \t]+\S/;
 const APPROVED_MARKER = /^--[ \t]*migration-safety:[ \t]*data-loss-approved[ \t]+\S/;
 

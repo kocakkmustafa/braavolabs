@@ -71,6 +71,12 @@ for (const [name, stmt] of [
     assert.ok(!r.includes("contract-step"));
   });
 }
+test("an unquoted Turkish table name still requires a rename marker", () => {
+  assert.deepEqual(rules(`${TIMEOUTS}ALTER TABLE şirketler RENAME TO firmalar;`), ["contract-step"]);
+});
+test("a closing identifier quote can touch the RENAME keyword", () => {
+  assert.deepEqual(rules(`${TIMEOUTS}ALTER TABLE public."t"RENAME COLUMN c TO d;`), ["contract-step"]);
+});
 test("renaming a constraint or a column on a fresh table does not need a contract marker", () => {
   assert.deepEqual(checkSql(`${TIMEOUTS}ALTER TABLE t RENAME CONSTRAINT t_pk TO t_pk_new;`), []);
   assert.deepEqual(checkSql(`${TIMEOUTS}CREATE TABLE t (id INT); ALTER TABLE t RENAME COLUMN id TO n;`), []);
