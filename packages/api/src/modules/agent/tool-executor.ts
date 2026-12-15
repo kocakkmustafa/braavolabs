@@ -591,9 +591,13 @@ export async function executeTool(
       moneyTouching: meta?.moneyTouching ?? false,
     };
   }
-  if (disabledFeature) {
+  const unavailable = dynamicTool ? undefined : tool.unavailableReason;
+  if (disabledFeature || unavailable) {
+    const disabled = disabledFeature
+      ? outboundFeatureDisabledError(disabledFeature)
+      : { code: "TOOL_UNAVAILABLE", message: unavailable };
     let refusalRowId: string | undefined;
-    if (disabledFeature === "deploy_merge" && context.runStepId) {
+    if ((disabledFeature === "deploy_merge" || unavailable) && context.runStepId) {
       // Refusal row for audit; no input/output (never log args or tokens).
       try {
         const row = await prisma.toolCall.create({
@@ -604,15 +608,14 @@ export async function executeTool(
             output: {} as any,
             status: "FAILED",
             durationMs: Date.now() - start,
-            error: "DEPLOY_MERGE_TOOLS_DISABLED",
+            error: disabled.code,
           },
         });
         refusalRowId = row?.id;
       } catch (logErr) {
-        logger.warn({ toolName }, "Could not record refused deploy/merge tool call");
+        logger.warn({ toolName }, "Could not record refused tool call");
       }
     }
-    const disabled = outboundFeatureDisabledError(disabledFeature);
     return {
       output: null,
       status: "FAILED",

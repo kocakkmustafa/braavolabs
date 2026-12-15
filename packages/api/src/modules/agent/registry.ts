@@ -128,6 +128,8 @@ export function requiresApprovalForAutonomy(
 }
 
 export interface ToolDefinition {
+  /** Static tools only. Refuse before an approval can be requested or spent. */
+  unavailableReason?: string;
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
@@ -1172,9 +1174,12 @@ registerTool({
 
 // ─── SPEND TOOLS (require approval) ────────────────────
 
+const AD_SPEND_UNAVAILABLE = "Ad spending is unavailable. No budget was allocated.";
+
 registerTool({
   name: "ad_spend",
-  description: "Allocate budget for paid advertising. Requires human approval.",
+  description: "Ad spending is unavailable. Do not request a budget allocation.",
+  unavailableReason: AD_SPEND_UNAVAILABLE,
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -1188,7 +1193,7 @@ registerTool({
   meta: { requiresApproval: true, riskLevel: "high", moneyTouching: true },
   handler: async () => {
     // A returned object would be logged as COMPLETED on this path, even after approval.
-    throw new Error("Ad spending is unavailable. No budget was allocated.");
+    throw new Error(AD_SPEND_UNAVAILABLE);
   },
 });
 

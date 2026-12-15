@@ -197,3 +197,28 @@ describe('EXACT_ACTION_APPROVAL="true"', () => {
     expect(approvalUpdateMany).not.toHaveBeenCalled();
   });
 });
+
+describe("BRA-139 unavailable ad spending", () => {
+  it.each([
+    { exact: "false", replay: false },
+    { exact: "true", replay: false },
+    { exact: "true", replay: true },
+  ])("fails before opening or consuming approval (exact=$exact, replay=$replay)", async ({ exact, replay }) => {
+    vi.stubEnv("EXACT_ACTION_APPROVAL", exact);
+    toolCallCreate.mockResolvedValue({ id: "refusal" });
+    const result = await executeTool("ad_spend", {
+      companyId: ctx.companyId, platform: "google_ads", budgetUsd: 10, campaign: "test",
+    }, { ...ctx, replayApproved: replay });
+    expect(result).toMatchObject({
+      status: "FAILED", error: expect.stringContaining("Ad spending is unavailable"), toolCallId: "refusal",
+    });
+    expect(approvalCreate).not.toHaveBeenCalled();
+    expect(approvalFindMany).not.toHaveBeenCalled();
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(runUpdate).not.toHaveBeenCalled();
+    expect(toolCallCreate).toHaveBeenCalledOnce();
+    expect(toolCallCreate.mock.calls[0][0].data).toMatchObject({
+      runStepId: ctx.runStepId, toolName: "ad_spend", status: "FAILED", input: {}, output: {},
+    });
+  });
+});

@@ -36,6 +36,7 @@ describe("BRA-139 retired tools", () => {
 
 it("preserves ad_spend approval metadata and refuses execution without a provider", async () => {
   const tool = getTool("ad_spend")!;
+  expect(tool.description).toContain("unavailable");
   expect(tool.meta).toMatchObject({ requiresApproval: true, riskLevel: "high", moneyTouching: true });
   await expect(tool.handler({ companyId: "test", platform: "google_ads", budgetUsd: 10, campaign: "test" }))
     .rejects.toThrow("Ad spending is unavailable");
