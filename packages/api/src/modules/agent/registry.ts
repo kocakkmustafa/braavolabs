@@ -1186,9 +1186,9 @@ registerTool({
     required: ["companyId", "platform", "budgetUsd", "campaign"],
   },
   meta: { requiresApproval: true, riskLevel: "high", moneyTouching: true },
-  handler: async (input) => {
-    // This will be caught by the approval gate in tool-executor
-    return { status: "approved_and_executed", ...(input as object) };
+  handler: async () => {
+    // A returned object would be logged as COMPLETED on this path, even after approval.
+    throw new Error("Ad spending is unavailable. No budget was allocated.");
   },
 });
 
