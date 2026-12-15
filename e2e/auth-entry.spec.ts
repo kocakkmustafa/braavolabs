@@ -251,3 +251,81 @@ for (const [index, locale] of LOCALES.entries()) {
     await expectKeyboardSkipLink(page, nextLocale);
   });
 }
+
+test("password reset: keyboard focus stays in the Turkish dialog and returns on dismissal", async ({ context, page }) => {
+  const { fields, forgot } = messagesFor("tr").auth;
+  await context.addCookies([{ name: "NEXT_LOCALE", value: "tr", url: UI }]);
+  await page.goto(`${UI}/login`);
+  await expect(pageLanguage(page)).toHaveValue("tr");
+  const trigger = page.getByRole("button", { name: forgot.link, exact: true });
+  const dialog = page.getByRole("dialog", { name: forgot.modalTitle });
+  const email = dialog.getByRole("textbox", { name: fields.email });
+  const close = dialog.getByRole("button", { name: forgot.backToLogin });
+  await trigger.press("Enter");
+  await expect(dialog).toHaveAccessibleDescription(forgot.modalDesc);
+  await expect(email).toBeFocused();
+  await expect(dialog.getByRole("button", { name: forgot.submit })).toBeDisabled();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(email).toBeFocused();
+  await email.fill("reset@example.test");
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: forgot.submit })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await page.keyboard.press("Space");
+  await expect(email).toBeFocused();
+  await expect(email).toHaveValue("");
+  await close.click();
+  await expect(trigger).toBeFocused();
+});
+
+test("password reset: Enter submits once, announces a localized error and lets the user retry", async ({ context, page }) => {
+  const { fields, forgot, errors } = messagesFor("en").auth;
+  await context.addCookies([{ name: "NEXT_LOCALE", value: "en", url: UI }]);
+  let attempts = 0;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/api\/v1\/auth\/forgot-password$/, async (route) => {
+    const headers = {
+      "Access-Control-Allow-Origin": UI,
+      "Access-Control-Allow-Credentials": "true",
+      "Access-Control-Allow-Methods": "POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, X-Requested-With",
+    };
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ email: "reset@example.test" });
+    const status = ++attempts === 1 ? 429 : 200;
+    await pending;
+    await route.fulfill({ status, headers, json: { message: "Private server detail" } });
+  });
+
+  await page.goto(`${UI}/login`);
+  await expect(pageLanguage(page)).toHaveValue("en");
+  const trigger = page.getByRole("button", { name: forgot.link, exact: true });
+  await trigger.press("Enter");
+  const dialog = page.getByRole("dialog", { name: forgot.modalTitle });
+  const email = dialog.getByRole("textbox", { name: fields.email });
+  await email.fill("reset@example.test");
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("button", { name: forgot.loading })).toBeDisabled();
+  await page.keyboard.press("Enter");
+  release();
+  await expect(dialog.getByRole("alert")).toHaveText(errors.rateLimited);
+  await expect(email).toBeFocused();
+  expect(attempts).toBe(1);
+  await page.keyboard.press("Enter");
+  const back = dialog.getByText(forgot.backToLogin, { exact: true });
+  await expect(back).toBeFocused();
+  await expect(back).toHaveAccessibleDescription(`${forgot.successTitle} ${forgot.successDesc}`);
+  await expect(dialog).not.toContainText("Private server detail");
+  await page.keyboard.press("Enter");
+  await expect(trigger).toBeFocused();
+  expect(attempts).toBe(2);
+});
