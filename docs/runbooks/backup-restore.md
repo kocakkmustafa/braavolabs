@@ -283,7 +283,11 @@ role setup, grant checks and the runtime smoke test. The script separately
 checks all public table counts, RLS flags, policy and index definitions and a
 digest of the vectors. Each tenant must see exactly its own vectors under
 `aicos_app`. The temporary cluster is stopped and removed on normal exit.
-These local timings do not predict production recovery time.
+On 2026-12-15, a local arm64 run with PostgreSQL 16.16 and pgvector 1.0.0
+restored 68 public tables including the migration ledger, with 1,000 synthetic
+vectors. Dumping took 2.167 s (7,237,671 compressed bytes). The restore with
+grants took 1.966 s. Both tenant reads passed. These local timings do not
+predict production recovery time.
 
 ## 5b. Host restore drill that was cut off: manual cleanup (BRA-007)
 
