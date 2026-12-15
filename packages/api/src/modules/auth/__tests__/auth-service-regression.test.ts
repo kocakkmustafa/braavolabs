@@ -451,7 +451,7 @@ describe.each([
     expect((users[0] as any)[field]).toBe(subject);
     expect(users[0].emailVerifiedAt).toBeInstanceOf(Date);
     expect(db.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "user-a", email: "owner@gmail.com", [field]: null, emailVerifiedAt: null },
+      where: { id: "user-a", email: "owner@gmail.com", [field]: null, emailVerifiedAt: null, tokenVersion: null },
     }));
   });
 
@@ -700,7 +700,8 @@ describe.each([
     expect(users[0].resetTokenExpiresAt).toBeNull();
     expect(users[0].emailVerifiedAt).toBeInstanceOf(Date);
     expect(db.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null }),
+      where: expect.objectContaining({ tokenVersion: null }),
+      data: expect.objectContaining({ passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null, tokenVersion: 1 }),
     }));
     // A session that existed before the link no longer refreshes...
     await expect(refreshTokens(earlierRefresh)).rejects.toMatchObject({ statusCode: 401 });
@@ -740,6 +741,21 @@ describe.each([
 
     expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
     expect(db.device.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("keeps the account unchanged when another revocation wins before the link", async () => {
+    users[0].tokenVersion = 4;
+    profile("owner@gmail.com");
+    const write = db.user.updateMany.getMockImplementation()!;
+    db.user.updateMany.mockImplementationOnce(async (args) => {
+      users[0].tokenVersion = 5;
+      return write(args);
+    });
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 401 });
+    expect(users[0]).toMatchObject({
+      tokenVersion: 5, passwordHash: "old-password-hash", resetTokenHash: resetHash,
+      googleId: null, appleId: null, githubId: null, emailVerifiedAt: null,
+    });
   });
 
   it("does not link or take over when the email became verified between read and write", async () => {
@@ -848,6 +864,27 @@ describe("bulk revocation by per-user token version (BRA-094)", () => {
   it("a tv-less token (presented as 0) logging out from a NULL column bumps to 1", async () => {
     await expect(revokeAllSessions("user-a", 0)).resolves.toBe(1);
     expect(users[0].tokenVersion).toBe(1);
+  });
+
+  it("consumes the reset link and increments a nonzero version in one guarded write", async () => {
+    users[0].tokenVersion = 4;
+    await resetPassword(resetToken, "NewPassword1");
+    expect(db.user.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: expect.objectContaining({ id: "user-a", tokenVersion: 4, resetTokenHash: resetHash }),
+      data: expect.objectContaining({ passwordHash: "test-hash:NewPassword1", resetTokenHash: null, tokenVersion: 5 }),
+    });
+    expect(users[0].tokenVersion).toBe(5);
+  });
+
+  it("keeps the reset link usable if another session change wins during hashing", async () => {
+    hashMock.mockImplementationOnce(async () => {
+      users[0].tokenVersion = 1;
+      return "stale-password-hash";
+    });
+    await expect(resetPassword(resetToken, "NewPassword1")).rejects.toMatchObject({ statusCode: 400 });
+    expect(users[0]).toMatchObject({ passwordHash: "old-password-hash", resetTokenHash: resetHash, tokenVersion: 1 });
+    await resetPassword(resetToken, "NewPassword1");
+    expect(users[0].tokenVersion).toBe(2);
   });
 
   it("password reset bumps the version", async () => {

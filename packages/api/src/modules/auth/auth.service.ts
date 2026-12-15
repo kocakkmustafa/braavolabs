@@ -662,10 +662,12 @@ export function getGoogleAuthUrl(state?: string): string {
  * credentials chosen at registration stop working. A verified account keeps its
  * password (the owner linked a provider to an account they already proved).
  */
-function unverifiedAccountResetData(user: { emailVerifiedAt?: Date | null }) {
+// Each caller guards the same UPDATE by the exact version it read, including
+// NULL. A concurrent revocation must win without consuming the credential.
+function unverifiedAccountResetData(user: { emailVerifiedAt: Date | null; tokenVersion: number | null }) {
   return user.emailVerifiedAt
     ? {}
-    : { passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null };
+    : { passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null, tokenVersion: (user.tokenVersion ?? 0) + 1 };
 }
 
 /**
@@ -681,15 +683,13 @@ async function purgePushStateOfUnverifiedAccount(user: { id: string; emailVerifi
   await prisma.device.deleteMany({ where: { userId: user.id } });
 }
 
-/** Cut off sessions that predate an ownership-proving link (refresh revocation is best effort, like password reset). */
-async function revokeSessionsAfterUnverifiedLink(user: { id: string; emailVerifiedAt?: Date | null }): Promise<number | null> {
-  if (user.emailVerifiedAt) return null;
-  // Returns the new version: the sign-in that follows must mint tokens at it.
-  const version = await revokeAllSessions(user.id);
+/** The link already revoked access and refresh tokens in its database write. */
+async function cleanupAfterUnverifiedLink(user: { id: string; emailVerifiedAt: Date | null }): Promise<void> {
+  if (user.emailVerifiedAt) return;
+  await revokeAllRefreshTokens(user.id);
   // Again after the link: a password sign-in that raced the first purge could
   // have created a fresh session; the password no longer works from here on.
   await purgePushStateOfUnverifiedAccount(user);
-  return version;
 }
 
 /** Resolve a verified Google token by its stable subject before any email link. */
@@ -731,7 +731,7 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
       await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
         // The verification state we decided on must still hold at write time.
-        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null, tokenVersion: user.tokenVersion },
         data: {
           googleId,
           avatarUrl: payload.picture ?? user.avatarUrl,
@@ -742,10 +742,9 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
       if (linked.count !== 1) {
         throw new AppError(401, "Sign in to your existing account before linking Google");
       }
-      const revokedVersion = await revokeSessionsAfterUnverifiedLink(user);
+      await cleanupAfterUnverifiedLink(user);
       user = {
         ...user,
-        ...(revokedVersion !== null ? { tokenVersion: revokedVersion } : {}),
         googleId,
         avatarUrl: payload.picture ?? user.avatarUrl,
         emailVerifiedAt,
@@ -934,26 +933,21 @@ export async function resetPassword(token: string, newPassword: string): Promise
 
   const passwordHash = await hashPassword(newPassword, 12);
 
+  // Consume the reset link, change the password and revoke all existing tokens
+  // in one write. A stale version leaves the link intact for a fresh attempt.
   const reset = await prisma.user.updateMany({
     where: {
       id: user.id,
       resetTokenHash: tokenHash,
       resetTokenExpiresAt: { gt: new Date() },
+      tokenVersion: user.tokenVersion,
     },
-    data: { passwordHash, resetTokenHash: null, resetTokenExpiresAt: null },
+    data: { passwordHash, resetTokenHash: null, resetTokenExpiresAt: null, tokenVersion: (user.tokenVersion ?? 0) + 1 },
   });
   if (reset.count !== 1) throw new AppError(400, "Invalid or expired reset token");
 
-  // Revoke every refresh token issued before this reset. Without this,
-  // an attacker who stole a refresh token before the user reset their
-  // password keeps full access until each token's natural expiry — which
-  // defeats the whole point of resetting. fail-soft: if Redis is down,
-  // the password change still succeeds (the user can self-recover) and
-  // the operator alarm on Redis covers the residual exposure window.
-  // The token-version bump (DB) also kills ACCESS tokens and does not depend on
-  // Redis; only its Redis part is best effort. A DB failure here surfaces as an
-  // error rather than a silent "reset succeeded".
-  await revokeAllSessions(user.id);
+  // Redis cleanup remains best effort. The version above is authoritative.
+  await revokeAllRefreshTokens(user.id);
 
   // Audit the reset so support can confirm the user (not an attacker)
   // initiated it during dispute investigations.
@@ -1054,7 +1048,7 @@ async function resolveVerifiedProviderIdentity(
       await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
         // The verification state we decided on must still hold at write time.
-        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null, tokenVersion: user.tokenVersion },
         data: {
           [idField]: providerUserId,
           avatarUrl: avatarUrl ?? user.avatarUrl,
@@ -1065,10 +1059,9 @@ async function resolveVerifiedProviderIdentity(
       if (linked.count !== 1) {
         throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
       }
-      const revokedVersion = await revokeSessionsAfterUnverifiedLink(user);
+      await cleanupAfterUnverifiedLink(user);
       user = {
         ...user,
-        ...(revokedVersion !== null ? { tokenVersion: revokedVersion } : {}),
         [idField]: providerUserId,
         avatarUrl: avatarUrl ?? user.avatarUrl,
         emailVerifiedAt,
