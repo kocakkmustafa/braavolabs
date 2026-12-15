@@ -4,6 +4,8 @@
 #
 # Produces, into dist-release/:
 #   sbom.cdx.json    CycloneDX 1.6 SBOM of the whole workspace
+#   licenses.json    Installed production dependency versions, declarations and text hashes
+#   NOTICE.txt       Package-root license and notice texts for review
 #   SHA256SUMS       checksums for every artifact, verifiable with `shasum -c`
 #
 # SBOM tooling note: @cyclonedx/cyclonedx-npm does NOT work here — it shells out
@@ -27,6 +29,9 @@ node -e '
   if (n < 50) { console.error(`only ${n} components — the SBOM is probably empty/wrong`); process.exit(1); }
   console.log(`   ${b.bomFormat} ${b.specVersion}, ${n} components`);
 ' "$OUT/sbom.cdx.json"
+
+echo "── production dependency evidence ──"
+node scripts/production-notices.mjs "$OUT"
 
 echo "── artifacts ──"
 # Ship the built server bundle and the SBOM itself. Checksumming the SBOM
