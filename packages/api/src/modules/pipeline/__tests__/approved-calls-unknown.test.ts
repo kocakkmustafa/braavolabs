@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   existingExecution: undefined as unknown,
   updateMany: vi.fn(),
+  checkpoint: vi.fn().mockResolvedValue({ count: 1 }),
   activityCreate: vi.fn(),
   execResult: {} as Record<string, unknown>,
 }));
@@ -20,7 +21,7 @@ vi.mock("../../../lib/db", () => ({
       updateMany: (...a: unknown[]) => h.updateMany(...a),
     },
     run: { findFirst: async () => ({ status: "RUNNING" }) },
-    runStep: { findFirst: async () => ({ transcript: {} }), updateMany: async () => ({ count: 1 }) },
+    runStep: { findFirst: async () => ({ transcript: {} }), updateMany: h.checkpoint },
     activityLog: { create: (...a: unknown[]) => h.activityCreate(...a) },
   },
 }));
@@ -34,9 +35,10 @@ import { runApprovedPausedCalls } from "../approved-calls";
 import { buildApprovalResumeGuidance } from "../approval-resume";
 import { approvalPauseText } from "../../agent/approval-pause";
 
+const claimedAt = new Date();
 const run = () =>
   runApprovedPausedCalls({
-    runId: "run-1", runStepId: "step-1", tenantId: "tenant-a", companyId: "company-a", allowedToolNames: ["generate_image"], approvalIds: [APPROVAL_ID],
+    claimStartedAt: claimedAt, runId: "run-1", runStepId: "step-1", tenantId: "tenant-a", companyId: "company-a", allowedToolNames: ["generate_image"], approvalIds: [APPROVAL_ID],
     messages: [{ role: "user", content: "go" }, { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(APPROVAL_ID) }) }] as never,
   });
 const UNKNOWN_RES = { output: {}, status: "FAILED", durationMs: 1, error: "the provider did not answer in time", outcomeUnknown: true, toolCallId: "tc-1" };
@@ -52,6 +54,9 @@ describe("R1 an UNKNOWN paid outcome is recorded as UNKNOWN", () => {
   it("approval metadata.execution.state = UNKNOWN; log action approval.run_outcome_unknown (not approval.run_skipped)", async () => {
     const out = await run();
     expect(out.outcomes[0].state).toBe("UNKNOWN");
+    expect(h.checkpoint).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: "step-1", status: "RUNNING", startedAt: claimedAt }),
+    }));
     expect(out.outcomes[0].mayHaveRun).toBe(true);
     expect(recordedState()).toBe("UNKNOWN");
     const actions = h.activityCreate.mock.calls.map((c) => (c[0] as { data: { action: string } }).data.action);

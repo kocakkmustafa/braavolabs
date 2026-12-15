@@ -128,6 +128,10 @@ d("BRA-555: the exit writes of a step carry its paid cost without the live tail"
         expect.soft(await rowOf(runId)).toEqual(winner);
         expect.soft(maybeOpenAutoHandoff).not.toHaveBeenCalled();
         expect(result).toMatchObject({ status: "INTERRUPTED", lostOwnership: true, costUsd: 0.4 });
+        const evidence = await db.activityLog.findMany({
+          where: { tenantId: seed.tenantId, resourceId: winner!.id, action: "run_step.lost_claim" },
+        });
+        expect(evidence.map((entry) => entry.details)).toEqual([expect.objectContaining({ runId, observedLegUsd: 0.4 })]);
       },
     );
   }
