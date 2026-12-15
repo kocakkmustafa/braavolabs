@@ -108,11 +108,16 @@ test.describe("negative: unapproved outbound writes are refused", () => {
     expect(pending[0]).toMatchObject({ status: "PENDING", type: "SPEND" });
     await waitForRun(request, t, started.id, ["WAITING_APPROVAL", "COMPLETED", "FAILED", "CANCELLED"]);
 
-    // Not executed: the tool call row is the refusal ("paused"), never COMPLETED; the model only saw the pause.
-    const paused = await getRun(request, t, started.id);
-    const toolCalls = paused.steps.flatMap((s) => s.toolCalls);
-    expect(toolCalls.filter((c) => c.toolName === "social_create_post").map((c) => c.status)).toEqual(["FAILED"]);
-    expect(toolCalls.find((c) => c.toolName === "social_create_post")!.error).toContain("waiting for spend approval");
+    // WAITING_APPROVAL may be visible before the worker persists its tool result.
+    // Wait for the refusal itself before rejecting the pending approval.
+    await expect.poll(async () => {
+      const paused = await getRun(request, t, started.id);
+      return paused.steps.flatMap((s) => s.toolCalls)
+        .filter((c) => c.toolName === "social_create_post")
+        .map(({ status, error }) => ({ status, error }));
+    }, { timeout: 30_000 }).toEqual([
+      { status: "FAILED", error: expect.stringContaining("waiting for spend approval") },
+    ]);
 
     // Rejecting closes the approval and the tool still never runs.
     const decided = await request.post(`${API}/approvals/${pending[0]!.id}/decide`, {
