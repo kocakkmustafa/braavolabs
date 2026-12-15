@@ -3,8 +3,8 @@
 //
 // Migrations that existed when the gate was introduced are frozen in
 // scripts/migration-safety-baseline.json (name + SHA-256 of the file) and exempt. The baseline may only
-// shrink or stay the same: BASELINE_MAX below is the frozen size, so adding an entry is red, and a frozen
-// migration whose content changed is red too (baseline-modified).
+// shrink or stay the same. Check names and digests against the original pins as well as the files on disk,
+// so editing a migration and its baseline digest together cannot grant a new exemption.
 //
 // Rules for a new migration (comments and string literals are ignored when matching):
 //   timeouts            `SET [LOCAL|SESSION] lock_timeout` and `... statement_timeout` with a positive limit
@@ -16,7 +16,7 @@
 //                       CONCURRENTLY index must be the only statement in its file; that file is exempt from the
 //                       timeouts rule because it cannot carry a SET (a concurrent build takes no blocking lock).
 //   contract-step       Schema-narrowing statements (DROP TABLE/SCHEMA/TYPE, ALTER TABLE ... DROP [COLUMN] c,
-//                       SET NOT NULL, FOREIGN KEY without NOT VALID, ALTER COLUMN TYPE) need
+//                       SET NOT NULL, FOREIGN KEY without NOT VALID, ALTER COLUMN TYPE, table or column rename) need
 //                       `-- migration-safety: contract-step <reason>`: the marker documents that rollback images
 //                       were proven against the new schema (expand, migrate, contract). SET NOT NULL and
 //                       FOREIGN KEY on a table created in the same file are not narrowing (no rows yet).
@@ -31,6 +31,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BASELINE_PINS } from "./migration-safety-pins.mjs";
 
 /** Number of migrations frozen in the baseline when the gate was introduced. The baseline may not exceed it. */
 export const BASELINE_MAX = 68;
@@ -111,11 +112,12 @@ export function stripSql(sql) {
   return tokenize(sql).code.replace(/'\d+'/g, "''");
 }
 
-const IDENT = String.raw`(?:"[^"]+"|[A-Za-z_][\w$]*)`;
+// PostgreSQL also accepts non-ASCII characters in unquoted identifiers.
+const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_\x80-\uFFFF][\w$\x80-\uFFFF]*)`;
 const QNAME = String.raw`(?:${IDENT}\s*\.\s*)?${IDENT}`;
 const norm = (raw) => {
   const last = [...raw.matchAll(new RegExp(IDENT, "g"))].pop()[0];
-  return last.startsWith('"') ? last.slice(1, -1) : last.toLowerCase();
+  return last.startsWith('"') ? last.slice(1, -1) : last.replace(/[A-Z]/g, (c) => c.toLowerCase());
 };
 const SET_TIMEOUT = /^SET\s+(?:LOCAL\s+|SESSION\s+)?(lock_timeout|statement_timeout)\s*(?:=|\bTO\b)\s*([\s\S]*)$/i;
 const SET_TIMEOUT_NAME = /^SET\s+(?:LOCAL\s+|SESSION\s+)?(?:lock_timeout|statement_timeout)\b/i;
@@ -124,7 +126,9 @@ const CREATE_INDEX = new RegExp(
   String.raw`^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:(?!ON\b)${QNAME}\s+)?ON\s+(?:ONLY\s+)?(${QNAME})`,
   "i",
 );
-const ALTER_TABLE = new RegExp(String.raw`^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(${QNAME})`, "i");
+const ALTER_TARGET = String.raw`ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(${QNAME})`;
+const ALTER_TABLE = new RegExp(`^${ALTER_TARGET}`, "i");
+const RENAME = new RegExp(String.raw`\b${ALTER_TARGET}(?:\s*\*\s*|\s+|(?<="))RENAME(?!\s+CONSTRAINT\b)(?=\s|")`, "i");
 const CONTRACT_MARKER = /^--[ \t]*migration-safety:[ \t]*contract-step[ \t]+\S/;
 const APPROVED_MARKER = /^--[ \t]*migration-safety:[ \t]*data-loss-approved[ \t]+\S/;
 
@@ -148,7 +152,7 @@ function positiveLimit(raw, strings) {
 }
 
 /** Narrowing and data-destroying findings of one statement. `table` is the ALTER TABLE target (top level only). */
-function scanStatement(s, { top, created }) {
+function scanStatement(s, { top, created, freshTargets }) {
   const found = [];
   let at = null;
   let onNewTable = false;
@@ -158,7 +162,11 @@ function scanStatement(s, { top, created }) {
   } else {
     at = /\bALTER\s+TABLE\b/i.test(s) ? [] : null;
   }
+  // Rollback images still use the old name. Only a definite CREATE of the same qualified
+  // table earlier in this file is exempt. Function bodies can execute after the migration.
+  const rename = at && RENAME.exec(s);
   const narrowing =
+    (rename && (!top || !freshTargets.has(rename[1]))) ||
     /\bDROP\s+(?:TABLE|SCHEMA|TYPE)\b/i.test(s) ||
     (at && /\bDROP\s+(?!CONSTRAINT\b|DEFAULT\b|NOT\s+NULL\b|IDENTITY\b|EXPRESSION\b)\S/i.test(s)) ||
     (at && !onNewTable && /\bALTER\s+(?:COLUMN\s+)?\S+\s+SET\s+NOT\s+NULL\b/i.test(s)) ||
@@ -227,12 +235,16 @@ export function checkSql(sql) {
 
   const findings = [];
   const created = new Set();
+  const freshTargets = new Set();
   for (const s of statements) {
     if (/^DO\b/i.test(s)) {
       problems.push({ rule: "do-block", message: `DO blocks are not reviewable statically; use plain statements: ${snippet(s)}` });
     }
     const ct = CREATE_TABLE.exec(s);
-    if (ct) created.add(norm(ct[1]));
+    if (ct) {
+      created.add(norm(ct[1]));
+      if (!/\bIF\s+NOT\s+EXISTS\b/i.test(ct[0])) freshTargets.add(ct[1]);
+    }
 
     const ix = CREATE_INDEX.exec(s);
     if (ix) {
@@ -243,13 +255,13 @@ export function checkSql(sql) {
         problems.push({ rule: "index-concurrently", message: `CREATE INDEX must use CONCURRENTLY (alone in its own migration): ${snippet(s)}` });
       }
     }
-    findings.push(...scanStatement(s, { top: true, created }));
+    findings.push(...scanStatement(s, { top: true, created, freshTargets }));
   }
   const pending = [...bodies];
   while (pending.length > 0) {
     const inner = tokenize(pending.pop());
     pending.push(...inner.bodies);
-    for (const s of statementsOf(inner.code)) findings.push(...scanStatement(s, { top: false, created }));
+    for (const s of statementsOf(inner.code)) findings.push(...scanStatement(s, { top: false, created, freshTargets }));
   }
 
   for (const f of findings) {
@@ -265,6 +277,10 @@ export function checkSql(sql) {
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+
+function isPinned(entry) {
+  return typeof entry?.name === "string" && Object.hasOwn(BASELINE_PINS, entry.name) && BASELINE_PINS[entry.name] === entry.sha256;
+}
 
 /** Checks a repository root. Returns { problems, baseline, checked }. */
 export function checkMigrationSafety(root) {
@@ -290,6 +306,9 @@ export function checkMigrationSafety(root) {
     }
     if (frozen.has(e.name)) problems.push({ rule: "baseline", message: `baseline lists ${e.name} twice` });
     frozen.add(e.name);
+    if (!isPinned(e)) {
+      problems.push({ rule: "baseline-pin", message: `${e.name}: baseline name and SHA-256 must match the original migration pin` });
+    }
     if (!names.includes(e.name)) {
       problems.push({ rule: "baseline", message: `baseline lists ${e.name} but no such migration exists (remove the stale entry)` });
     } else if (sha256(readFileSync(join(dir, e.name, "migration.sql"))) !== e.sha256) {
@@ -312,9 +331,13 @@ export function listNewMigrations(root) {
   const dir = join(root, MIGRATIONS_DIR);
   const baselineFile = join(root, BASELINE_PATH);
   const entries = existsSync(baselineFile) ? (JSON.parse(readFileSync(baselineFile, "utf8")).migrations ?? []) : [];
-  const frozen = new Set(entries.map((e) => (typeof e === "string" ? e : e?.name)));
+  // Squawk must still see a migration whose exemption is invalid, even when invoked separately.
+  const frozen = new Set(entries.filter(isPinned).map((e) => e.name));
   return readdirSync(dir)
-    .filter((n) => !frozen.has(n) && existsSync(join(dir, n, "migration.sql")))
+    .filter((n) => {
+      const file = join(dir, n, "migration.sql");
+      return existsSync(file) && (!frozen.has(n) || sha256(readFileSync(file)) !== BASELINE_PINS[n]);
+    })
     .sort()
     .map((n) => join(MIGRATIONS_DIR, n, "migration.sql"));
 }
