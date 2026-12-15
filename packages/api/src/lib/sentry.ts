@@ -14,6 +14,7 @@ import * as Sentry from "@sentry/node";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ZodError } from "zod";
 import { AppError } from "../middleware/error";
+import { isRequestId } from "../middleware/requestId";
 import { safeExceptionValue } from "./error-log";
 import { resolveSentryRelease } from "./release-info";
 
@@ -115,9 +116,11 @@ function normalizedCredentialKey(key: string): string {
   return key.replace(/[^a-z0-9]/gi, "").toLowerCase();
 }
 
-function isSensitiveKey(key: string): boolean {
+function isSensitiveField(key: string, value: unknown): boolean {
   const normalized = normalizedCredentialKey(key);
   return (
+    // The SDK can snapshot raw headers before Express assigns req.id.
+    (normalized.endsWith("xrequestid") && !isRequestId(value)) ||
     SENSITIVE_KEY_NAMES.has(normalized) ||
     SENSITIVE_KEY_SUFFIXES.some((suffix) => normalized.endsWith(suffix))
   );
@@ -183,7 +186,7 @@ function collectSentryCredentials(
   seen.add(value);
 
   if (Array.isArray(value)) {
-    if (typeof value[0] === "string" && isSensitiveKey(value[0])) {
+    if (typeof value[0] === "string" && isSensitiveField(value[0], value[1])) {
       collectAllStringLeaves(value[1], secrets, new WeakSet());
     }
     for (const nested of value) collectSentryCredentials(nested, secrets, seen);
@@ -191,7 +194,7 @@ function collectSentryCredentials(
   }
 
   for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-    if (isSensitiveKey(key)) collectAllStringLeaves(nested, secrets, new WeakSet());
+    if (isSensitiveField(key, nested)) collectAllStringLeaves(nested, secrets, new WeakSet());
     collectSentryCredentials(nested, secrets, seen);
   }
 }
@@ -233,7 +236,7 @@ function scrubSentryValue(
   seen.add(value);
 
   if (Array.isArray(value)) {
-    if (typeof value[0] === "string" && isSensitiveKey(value[0]) && value.length > 1) {
+    if (typeof value[0] === "string" && isSensitiveField(value[0], value[1]) && value.length > 1) {
       value[1] = SENTRY_REDACTED;
     }
     for (let index = 0; index < value.length; index += 1) {
@@ -244,7 +247,7 @@ function scrubSentryValue(
 
   const record = value as Record<string, unknown>;
   for (const [key, nested] of Object.entries(record)) {
-    record[key] = isSensitiveKey(key)
+    record[key] = isSensitiveField(key, nested)
       ? SENTRY_REDACTED
       : scrubSentryValue(nested, secrets, seen);
   }
@@ -432,7 +435,7 @@ export function isSentryEnabled(): boolean {
 export const sentryRequestHandler: RequestHandler = (req, _res, next) => {
   if (!initialized) return next();
   Sentry.withScope((scope) => {
-    scope.setTag("requestId", (req as { id?: string }).id ?? "unknown");
+    scope.setTag("requestId", isRequestId(req.id) ? req.id : "unknown");
     scope.setTag("path", req.path);
     next();
   });

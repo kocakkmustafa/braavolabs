@@ -13,6 +13,8 @@ import { logRedactPaths } from "./logger";
 const httpSpecificPaths: string[] = [
       // Headers — both names + array-indexed access for the proxy paths
       // pino-http sometimes uses.
+      // The validated ID is already logged as req.id.
+      "req.headers['x-request-id']",
       "req.headers.authorization",
       "req.headers.cookie",
       "req.headers['x-api-key']",
