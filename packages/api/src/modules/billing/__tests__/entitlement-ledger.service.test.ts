@@ -535,6 +535,7 @@ describe("recordEntitlementEvent", () => {
       source: "google" as const,
       streamId: iapLedgerStreamId("google", rootIdentity),
       sourceEventId: "same-token-active-digest",
+      googleVerification: true as const,
       sourceTimestamp: new Date("2026-08-25T20:00:00Z"),
       type: "purchase" as const,
       planTier: "TEAM",
