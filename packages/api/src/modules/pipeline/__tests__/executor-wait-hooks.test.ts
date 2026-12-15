@@ -73,3 +73,16 @@ describe("executeStep wait hooks (r4)", () => {
     expect(r.lateCompleted).toBe(true);
   });
 });
+
+describe("owned deliveries waiting for a park", () => {
+  it.each([true, false])("does not restart a RUNNING row after a wait (aged out = %s)", async (aged) => {
+    PARK_WAIT.maxMs = 20;
+    stepFindFirst.mockResolvedValue(null);
+    const old = new Date(Date.now() - PARK_WAIT.runningWindowMs - 1);
+    stepFindMany.mockResolvedValue(aged ? [{ ...racing[0], startedAt: old }] : racing);
+    runStepCreate.mockClear();
+    const result = await executeStep("run-1", STEP, 0, undefined, new Map(), { ownerId: "w-test" });
+    expect(result.standDown).toBe(true);
+    expect(runStepCreate).not.toHaveBeenCalled();
+  });
+});

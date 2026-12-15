@@ -179,6 +179,8 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
   // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
   // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
   const stepDelivery: StepDelivery = {
+    ownerId: own.ownerId,
+    ownerLost: () => own.lost,
     workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}`,
     // YENI-49 r3/r4: the wait hooks (yield while EVERY in-flight delivery waits, reclaim when a wait ends) come per call from
     // `own.track(...)` at the two executeStep call sites below.
@@ -506,6 +508,9 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
         }),
       );
 
+      // All siblings have settled. Leave ambiguous waits to the active executor
+      // or the stale-run sweeper, without overwriting the next owner's total.
+      if (own.lost || parallelResults.some((r) => r.status === "fulfilled" && r.value.standDown)) return;
       globalStepIndex += stepsAtOrder.length;
 
       // Collect parallel outputs — merge into an array for next sequential step
@@ -658,8 +663,8 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
         return;
       }
       // r5: the ownership was lost while this job's step was in flight: the executor wrote nothing for it; no run-level write either.
-      if (own.lost && result.status === "INTERRUPTED") {
-        logger.warn({ runId, step: stepDef.name }, "Run ownership lost during the step — standing down without writes");
+      if (own.lost || result.standDown) {
+        logger.warn({ runId, step: stepDef.name }, "Step ownership uncertain — standing down without writes");
         return;
       }
       totalCost += addLeg(result);

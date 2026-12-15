@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => ({
+  update: vi.fn(),
   own: { claim: true, lost: false, finished: 0, beats: 0, beatOk: true, tracked: 0 },
   hooks: { onWaitStart: async () => undefined, onWaitEnd: async () => true },
   processor: null as null | ((job: unknown) => Promise<void>),
@@ -86,7 +87,7 @@ vi.mock("../../../lib/db", () => {
       }
       return { count: 1 };
     }),
-    update: vi.fn(async () => ({})),
+    update: h.update,
   };
   const prisma = {
     run,
@@ -185,6 +186,38 @@ describe("runner × adım-düzeyi onay kapısı", () => {
     expect(h.row.status).not.toBe("COMPLETED");
     expect(h.row.status).not.toBe("FAILED");
     expect(h.events).not.toContain("RUN_COMPLETED");
+  });
+
+  describe("run ownership during a step", () => {
+    afterEach(() => { h.own.lost = false; });
+
+    it.each([1, 2])("does not publish results or persist a stale total after losing ownership (%i steps)", async (count) => {
+      h.steps = Array.from({ length: count }, (_, i) => ({ name: String(i), order: 0, agentRole: "op", config: {} }));
+      setRow({});
+      h.executeStep.mockImplementationOnce(async (...args) => {
+        h.update.mockClear();
+        h.own.lost = true;
+        return args[5].ownerLost?.() ? waiting : okStep;
+      });
+      await run();
+      expect(h.executeStep.mock.calls[0][5].ownerLost?.()).toBe(true);
+      expect(h.update).not.toHaveBeenCalled();
+      expect(h.activity).not.toContain("run_step.complete");
+      expect(h.events).not.toContain("RUN_COMPLETED");
+    });
+
+    it.each([1, 2])("leaves a still-running step to its worker or to stale-run recovery (%i steps)", async (count) => {
+      h.steps = Array.from({ length: count }, (_, i) => ({ name: String(i), order: 0, agentRole: "op", config: {} }));
+      setRow({});
+      h.executeStep.mockImplementationOnce(async () => {
+        h.update.mockClear();
+        return { ...waiting, standDown: true };
+      });
+      await run();
+      expect(h.executeStep.mock.calls[0][5].ownerId).toBe("w-test");
+      expect(h.update).not.toHaveBeenCalled();
+      expect(h.events).not.toContain("RUN_COMPLETED");
+    });
   });
 
   describe("r4: runner × sahiplik bekleme kancaları", () => {
