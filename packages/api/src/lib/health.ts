@@ -97,15 +97,15 @@ export function createHealthHandlers(deps: HealthDeps) {
   // shutting down so the proxy cuts traffic.
   async function readyHandler(req: Request, res: Response) {
     try {
-      // Shutting down: answer 503 immediately, without touching db/redis.
-      if (isShuttingDown()) {
+      // Skip probes during shutdown. SIGTERM can also arrive while the checks are pending.
+      const checks = isShuttingDown() ? null : await runChecks(deps);
+      if (checks === null || isShuttingDown()) {
         res.status(503).json({
           status: "shutting_down",
           timestamp: new Date().toISOString(),
         });
         return;
       }
-      const checks = await runChecks(deps);
       const ready = Object.values(checks).every((v) => v === "ok");
       const trusted = isTrusted(req);
       const detail = trusted ? { checks, flags: flagsOnOff(deps) } : {};

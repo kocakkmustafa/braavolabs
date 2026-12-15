@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHealthHandlers,
   markShuttingDown,
@@ -21,14 +21,14 @@ const flags = () => {
 };
 
 let dbOk = true;
-let redisOk = true;
+const checkRedis = vi.fn<() => Promise<void>>();
 let server: http.Server;
 let port: number;
 const savedKey = process.env.HEALTH_PROBE_KEY;
 
 beforeEach(async () => {
   dbOk = true;
-  redisOk = true;
+  checkRedis.mockReset().mockResolvedValue(undefined);
   flagThrows = false;
   dbCalls = 0;
   resetShuttingDownForTests();
@@ -39,9 +39,7 @@ beforeEach(async () => {
       dbCalls++;
       if (!dbOk) throw new Error("db down");
     },
-    checkRedis: async () => {
-      if (!redisOk) throw new Error("redis down");
-    },
+    checkRedis,
     flagState: flags,
     release: () => ({ version: "test" }),
   });
@@ -108,9 +106,21 @@ describe("/ready", () => {
   });
 
   it("returns 503 on a redis error", async () => {
-    redisOk = false;
+    checkRedis.mockRejectedValueOnce(new Error("redis down"));
     const r = await call("/ready");
     expect(r.status).toBe(503);
+  });
+
+  it("returns 503 when shutdown starts while a successful Redis check is pending", async () => {
+    checkRedis.mockImplementationOnce(async () => {
+      // Let /ready reach its await before initiating shutdown.
+      await Promise.resolve();
+      markShuttingDown();
+    });
+    const r = await call("/ready", { "x-health-probe-key": KEY });
+    expect(checkRedis).toHaveBeenCalledOnce();
+    expect(r.status).toBe(503);
+    expect(r.json).toEqual({ status: "shutting_down", timestamp: expect.any(String) });
   });
 
   it("returns 503 once shutdown has started", async () => {
