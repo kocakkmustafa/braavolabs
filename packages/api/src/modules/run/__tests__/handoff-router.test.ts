@@ -348,6 +348,11 @@ describe("GET /runs/:id/handoffs", () => {
 
 // ── POST /steps/:id/rerun — ledger guard (B6.3) ──
 
+vi.mock("../../pipeline/step-cost", async (original) => ({
+  ...await original<typeof import("../../pipeline/step-cost")>(),
+  readRunCostSeed: async () => ({ totalUsd: 0, counted: new Map() }),
+}));
+
 describe("POST /run-steps/:id/rerun — handoff guard", () => {
   const handler = getHandler(runRouter, "post", "/steps/:id/rerun");
 

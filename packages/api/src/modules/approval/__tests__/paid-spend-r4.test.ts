@@ -65,6 +65,58 @@ describe("r4 P2: an unreadable value on the paid path → limit unknown (every p
 });
 
 describe("r4 P3: remainingUsd() is optimistic before the first record read and NO decision uses it", () => {
+  it("BRA-358: siblings can each reserve 40 cents, but cannot reuse their own share", async () => {
+    const records: Array<{ id: string; action: string; details: unknown }> = [];
+    const tx = {
+      $executeRaw: async () => 1,
+      $queryRaw: async () => [{ status: "RUNNING" }],
+      activityLog: {
+        findMany: async () => records,
+        create: async ({ data }: { data: { action: string; details: unknown } }) => {
+          const row = { id: String(records.length), ...data };
+          records.push(row);
+          return row;
+        },
+      },
+    };
+    const sibling = () => createPaidSpend({
+      limitMicros: 1_000_000, seedMicros: 0, loopLimitMicros: 500_000,
+      loopLlmMicros: () => 50_000, onCharge: () => {},
+    });
+    const reserve = (spend: ReturnType<typeof sibling>, estimateMicros: number) =>
+      reserveSpend({ db: {} as never, tx: (async (fn: (t: unknown) => unknown) => fn(tx)) as never },
+        { tenantId: "t", runId: "r", toolName: "x", approvalId: "a", estimateMicros, spend });
+    const a = sibling(), b = sibling();
+    expect((await reserve(a, 400_000)).ok).toBe(true);
+    expect((await reserve(b, 400_000)).ok).toBe(true);
+    expect(await reserve(a, 50_001)).toMatchObject({ ok: false, gate: "budget" });
+    expect(records).toHaveLength(2);
+  });
+
+  it("BRA-358: a pending reservation holds the share and a rollback releases it", async () => {
+    const spend = createPaidSpend({
+      limitMicros: 1_000_000, seedMicros: 0, loopLimitMicros: 500_000,
+      loopLlmMicros: () => 0, onCharge: () => {},
+    });
+    let pending: number | undefined;
+    const create = vi.fn().mockImplementationOnce(async () => {
+      pending = spend.loopRemainingMicros();
+      throw new Error("rollback");
+    }).mockResolvedValueOnce({ id: "ok" });
+    const tx = {
+      $executeRaw: async () => 1,
+      $queryRaw: async () => [{ status: "RUNNING" }],
+      activityLog: { findMany: async () => [], create },
+    };
+    const reserve = () => reserveSpend({ db: {} as never, tx: (async (fn: (t: unknown) => unknown) => fn(tx)) as never },
+      { tenantId: "t", runId: "r", toolName: "x", approvalId: "a", estimateMicros: 400_000, spend });
+    expect(await reserve()).toMatchObject({ ok: false, gate: "record" });
+    expect(pending).toBe(100_000);
+    expect(spend.loopRemainingMicros()).toBe(500_000);
+    expect((await reserve()).ok).toBe(true);
+    expect(spend.loopRemainingMicros()).toBe(100_000);
+  });
+
   it("the optimistic figure: before any record read a sibling's paid 0.80 is not in remainingUsd()", () => {
     const s = createPaidSpend({ limitMicros: 1_000_000, seedMicros: 0, loopLlmMicros: () => 0, onCharge: () => {} });
     expect(s.remainingUsd()).toBe(1);

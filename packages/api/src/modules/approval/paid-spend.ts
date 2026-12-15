@@ -244,9 +244,14 @@ export interface PaidSpend {
   committedMicros(): number;
   /** The limit in micro-dollars, null = unknown. */
   limitMicros(): number | null;
+  /** This attempt only. Other loops spend against the run limit, never this share. */
+  loopRemainingMicros(): number;
+  /** Hold until commit or rollback, including the gap between database commit and noteWritten. */
+  holdLoopShare(micros: number): () => void;
 }
 
 export interface PaidSpendOptions {
+  loopLimitMicros?: number;
   limitMicros: number | null;
   /** Cost of earlier steps and of the paused leg of this step, micro-dollars. */
   seedMicros: number;
@@ -261,8 +266,20 @@ export function createPaidSpend(o: PaidSpendOptions): PaidSpend {
   let others = 0; // paid spend of OTHER loops of the run as of the last record read (own rows taken out, over-estimated on purpose)
   let ownWritten = 0; // this loop's own spend rows written so far
   const committed = () => o.seedMicros + o.loopLlmMicros();
-  const remainingMicros = () => (o.limitMicros === null ? 0 : o.limitMicros - committed() - charged - others);
+  let held = 0;
+  const loopRemainingMicros = () => o.loopLimitMicros === undefined ? Infinity :
+    o.loopLimitMicros - o.loopLlmMicros() - Math.max(ownWritten, charged) - held;
+  // charge() follows noteWritten, so the current reservation is already in ownWritten at that point.
+  const remainingMicros = () => o.limitMicros === null ? 0 : Math.min(
+    o.limitMicros - committed() - charged - others,
+    (o.loopLimitMicros ?? Infinity) - o.loopLlmMicros() - charged,
+  );
   return {
+    loopRemainingMicros,
+    holdLoopShare(micros) {
+      held += micros;
+      return () => { held -= micros; };
+    },
     ownWrittenMicros: () => ownWritten,
     noteWritten(micros) {
       ownWritten += micros;
@@ -296,6 +313,7 @@ export type GateVerdict = { ok: true } | { ok: false; gate: PaidGate; error: str
 const refuse = (gate: PaidGate, error: string): GateVerdict => ({ ok: false, gate, error });
 
 export interface BudgetCapInput {
+  loopRemainingMicros?: number;
   estimateMicros: number | null;
   limitMicros: number | null;
   committedMicros: number;
@@ -307,7 +325,10 @@ export interface BudgetCapInput {
 export function evaluateBudgetAndCap(i: BudgetCapInput): GateVerdict {
   if (i.estimateMicros === null) return refuse("budget", "the cost of this paid call could not be estimated; the action was not run");
   if (i.limitMicros === null) return refuse("budget", "no budget is defined for this run; a paid call is not run without one");
-  const remaining = remainingBudgetMicros(i.limitMicros, i.committedMicros, i.recordedMicros);
+  const remaining = Math.min(
+    remainingBudgetMicros(i.limitMicros, i.committedMicros, i.recordedMicros),
+    i.loopRemainingMicros ?? Infinity,
+  );
   if (i.estimateMicros > remaining) return refuse("budget", "the estimated cost is above the remaining budget; the action was not run");
   if (i.recordedCount >= MAX_PAID_CALLS_PER_RUN) return refuse("call_cap", `this run already made ${MAX_PAID_CALLS_PER_RUN} paid calls; the action was not run`);
   return { ok: true };
@@ -447,6 +468,7 @@ export async function checkPaidCallGates(
     runStatus,
     estimateMicros: a.estimateMicros,
     limitMicros: a.spend.limitMicros(),
+    loopRemainingMicros: a.spend.loopRemainingMicros(),
     committedMicros: a.spend.committedMicros(),
     recordedMicros: recorded.micros,
     recordedCount: recorded.count,
@@ -473,6 +495,7 @@ export interface ReserveArgs {
  * both pass on a stale read. The row is the only thing written; a failure leaves nothing behind and the handler is not called.
  */
 export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ ok: true; spendId: string } | { ok: false; gate: PaidGate | "record"; error: string }> {
+  let release: (() => void) | undefined;
   try {
     const result = await deps.tx(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.runId}))`;
@@ -489,12 +512,14 @@ export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ o
       const verdict = evaluateBudgetAndCap({
         estimateMicros: a.estimateMicros,
         limitMicros: a.spend.limitMicros(),
+        loopRemainingMicros: a.spend.loopRemainingMicros(),
         // loop-own paid charges are inside `recorded` once written, and are NOT part of committedMicros: no double count
         committedMicros: a.spend.committedMicros(),
         recordedMicros: recorded.micros,
         recordedCount: recorded.count,
       });
       if (!verdict.ok) return verdict;
+      release = a.spend.holdLoopShare(a.estimateMicros);
       const row = await tx.activityLog.create({
         data: {
           tenantId: a.tenantId,
@@ -520,6 +545,8 @@ export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ o
     return result;
   } catch {
     return { ok: false, gate: "record", error: "the spend could not be recorded; the action was not run" };
+  } finally {
+    release?.();
   }
 }
 
@@ -558,6 +585,7 @@ export type ReserveConsumeResult =
  * in every caller (run first, then tenant+tool), so two reservations can never wait for each other. Anything unreadable refuses.
  */
 export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs): Promise<ReserveConsumeResult> {
+  let release: (() => void) | undefined;
   try {
     const result = await deps.tx(async (tx) => {
       // FIRST statement: a lock wait is bounded (SET LOCAL semantics: set_config(..., is_local = true)). On expiry the statement fails, the
@@ -593,6 +621,7 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
         runStatus: "RUNNING",
         estimateMicros: a.estimateMicros,
         limitMicros: a.spend.limitMicros(),
+        loopRemainingMicros: a.spend.loopRemainingMicros(),
         // loop-own paid charges are inside `recorded` once written, and are NOT part of committedMicros: no double count
         committedMicros: a.spend.committedMicros(),
         recordedMicros: recorded.micros,
@@ -600,6 +629,7 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
         rateLimited,
       });
       if (!verdict.ok) return { ok: false as const, kind: "refused" as const, gate: verdict.gate, error: verdict.error };
+      release = a.spend.holdLoopShare(a.estimateMicros);
       // the paid path ALWAYS applies the 30-minute window (not tied to any flag)
       const grant = await consumeGrant(tx, a.expected, now, { useWindow: true, ...(a.grantApprovalId !== undefined ? { approvalId: a.grantApprovalId } : {}) });
       if (!grant.ok) return { ok: false as const, kind: "grant" as const, reason: grant.reason };
@@ -640,6 +670,8 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
     return result;
   } catch {
     return { ok: false, kind: "refused", gate: "record", error: "the spend could not be recorded; the action was not run" };
+  } finally {
+    release?.();
   }
 }
 
