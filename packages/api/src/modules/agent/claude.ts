@@ -1513,6 +1513,7 @@ export async function runAgentLoop(config: {
       maxTurns: config.maxTurns,
       budgetUsd: config.budgetUsd,
       tenantId: config.tenantId,
+      onPaid: (usd) => notifyPaidDelta(config.govContext?.onPaid, usd, { runStepId: config.govContext?.runStepId }),
     });
   }
 

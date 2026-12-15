@@ -163,6 +163,7 @@ async function executeLocalTurn(
   conversationHistory: string,
   toolNames: string[],
   tenantId?: string,
+  onPaid?: (usd: number) => void,
 ): Promise<AgentTurnResult> {
   const start = Date.now();
   const toolsForbidden = toolNames.length === 0;
@@ -170,6 +171,8 @@ async function executeLocalTurn(
   const fullSystem = systemPrompt + toolPrompt;
 
   const cliResult = await callClaudeCLI(conversationHistory, fullSystem);
+  // The response has been billed even if parsing, dispatch or a later turn fails.
+  onPaid?.(cliResult.costUsd);
 
   // Parse tool calls from response
   const parsedCalls = parseToolCalls(cliResult.result);
@@ -285,6 +288,7 @@ export async function runLocalAgentLoop(config: {
   maxTurns?: number;
   budgetUsd?: number;
   tenantId?: string;
+  onPaid?: (usd: number) => void;
 }): Promise<AgentLoopResult> {
   const {
     systemPrompt,
@@ -300,7 +304,7 @@ export async function runLocalAgentLoop(config: {
   let conversationHistory = userMessage;
 
   for (let turn = 0; turn < maxTurns; turn++) {
-    const result = await executeLocalTurn(systemPrompt, conversationHistory, toolNames, tenantId);
+    const result = await executeLocalTurn(systemPrompt, conversationHistory, toolNames, tenantId, config.onPaid);
     turns.push(result);
     totalCost += result.costUsd;
 

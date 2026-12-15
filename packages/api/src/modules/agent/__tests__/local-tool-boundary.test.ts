@@ -36,6 +36,20 @@ describe("local platform tool dispatch boundary", () => {
     m.reply = "```tool_call\n{ invalid }\n```\n" + block({}) + "\n" + block({second: true});
     await expect(run()).rejects.toThrow("Tool calls are not allowed"); expect(m.handler).not.toHaveBeenCalled();
   });
+  it("BRA-210: a second turn failure retains the paid first turn before tool dispatch", async () => {
+    const onPaid = vi.fn();
+    m.reply = block({});
+    m.handler.mockImplementationOnce(async () => {
+      m.spawn.mockImplementationOnce(() => { throw new Error("second turn unavailable"); });
+      return { ok: true };
+    });
+    await expect(runLocalAgentLoop({
+      systemPrompt: "Synthetic system", userMessage: "go", toolNames: ["synthetic_tool"], maxTurns: 2, onPaid,
+    })).rejects.toThrow("second turn unavailable");
+    expect(m.spawn).toHaveBeenCalledTimes(2);
+    expect(onPaid).toHaveBeenCalledExactlyOnceWith(0.001);
+    expect(onPaid.mock.invocationCallOrder[0]).toBeLessThan(m.handler.mock.invocationCallOrder[0]);
+  });
   it("keeps a clean reply tools-free", async () => {
     const result = await run(); expect(result.finalContent).toBe("Plain reply"); expect(result.totalToolCalls).toBe(0);
     expect(m.handler).not.toHaveBeenCalled(); expect(m.spawn).toHaveBeenCalledOnce();
