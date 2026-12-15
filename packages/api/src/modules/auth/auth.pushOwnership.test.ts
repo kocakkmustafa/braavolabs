@@ -82,7 +82,9 @@ describe("push authority across actual auth token issuance and rotation", () => 
     expect(access).toMatchObject(identity);
     expect(isPushSessionId(access.pushSessionId)).toBe(true);
     expect(refresh.pushSessionId).toBe(access.pushSessionId);
-    expect(push.createPushSession).toHaveBeenCalledExactlyOnceWith(identity, access.pushSessionId,
+    expect(access.tv).toBe(0);
+    expect(refresh.tv).toBe(0);
+    expect(push.createPushSession).toHaveBeenCalledExactlyOnceWith({ ...identity, tokenVersion: 0 }, access.pushSessionId,
       new Date(Math.max(access.exp!, refresh.exp!) * 1000));
     expect(push.renewPushSession).not.toHaveBeenCalled();
     expect(result.user.id).toBe(identity.userId);
@@ -116,7 +118,7 @@ describe("push authority across actual auth token issuance and rotation", () => 
     const { access, refresh } = readPair(result);
     expect(access).toMatchObject({ ...identity, role: "MEMBER", pushSessionId: originalSid });
     expect(refresh.pushSessionId).toBe(originalSid);
-    expect(push.renewPushSession).toHaveBeenCalledExactlyOnceWith({ ...identity, role: "MEMBER" }, originalSid,
+    expect(push.renewPushSession).toHaveBeenCalledExactlyOnceWith({ ...identity, role: "MEMBER", tokenVersion: 0 }, originalSid,
       new Date(Math.max(access.exp!, refresh.exp!) * 1000));
     expect(push.createPushSession).not.toHaveBeenCalled();
     await expect(refreshTokens(original.refreshToken)).rejects.toMatchObject({ statusCode: 401 });

@@ -62,9 +62,9 @@ beforeEach(() => {
   vi.clearAllMocks(); env.OFFLINE_MODE = false;
   m.member.mockImplementation(async ({where, select}) => {
     expect(currentTenantContext()).toEqual({kind: "tenant", tenantId: where.tenantId});
-    expect(select).toEqual({id: true, tenantId: true, role: true});
-    if (where.id === "user-a" && where.tenantId === TENANT) return {id: "user-a", tenantId: TENANT, role: "MEMBER"};
-    if (where.id === "user-b" && where.tenantId === "cascade-tenant-b") return {id: "user-b", tenantId: where.tenantId, role: "MEMBER"};
+    expect(select).toEqual({id: true, tenantId: true, role: true, tokenVersion: true});
+    if (where.id === "user-a" && where.tenantId === TENANT) return {id: "user-a", tenantId: TENANT, role: "MEMBER", tokenVersion: null};
+    if (where.id === "user-b" && where.tenantId === "cascade-tenant-b") return {id: "user-b", tenantId: where.tenantId, role: "MEMBER", tokenVersion: null};
     return null;
   });
   m.configs.mockImplementation(async ({where}) => {

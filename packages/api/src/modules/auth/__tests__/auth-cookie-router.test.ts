@@ -46,8 +46,9 @@ vi.mock("../../../lib/redis", () => ({ redis: {} }));
 // lets us drive "valid access" vs "expired access → fall back to refresh"
 // without signing real tokens.
 const jwtVerifyMock = vi.hoisted(() => vi.fn());
+const jwtDecodeMock = vi.hoisted(() => vi.fn());
 vi.mock("jsonwebtoken", () => ({
-  default: { verify: (...a: unknown[]) => jwtVerifyMock(...a) },
+  default: { verify: (...a: unknown[]) => jwtVerifyMock(...a), decode: jwtDecodeMock },
 }));
 
 const setAuthCookiesMock = vi.hoisted(() => vi.fn());
@@ -114,6 +115,7 @@ const BUNDLE = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  jwtDecodeMock.mockReturnValue(null);
   csrfOkMock.mockReturnValue(true);
   bodyMock.mockImplementation((_req: unknown, b: unknown) => b);
   getCookieAccessTokenMock.mockReturnValue(null);
@@ -327,6 +329,7 @@ describe("POST /logout (auth-optional — audit #1)", () => {
   it("does NOT resolve a REFRESH token in the bearer slot via the access path — falls through to the body (typ guard, audit #1)", async () => {
     revokeAllMock.mockResolvedValue(undefined);
     jwtVerifyMock.mockReturnValue({ userId: "attacker-from-access", typ: "refresh" }); // refresh in bearer
+    jwtDecodeMock.mockReturnValueOnce({ tv: 7 });
     userIdFromRefreshMock.mockReturnValue("u9"); // the body token verifies to the real user
     const { nextErr } = await invoke(handler, {
       headers: { authorization: "Bearer a-refresh-token" },
@@ -335,8 +338,8 @@ describe("POST /logout (auth-optional — audit #1)", () => {
     expect(nextErr).toBeUndefined();
     // access path rejected typ:refresh → body path owns the userId
     expect(userIdFromRefreshMock).toHaveBeenCalledWith("same-or-other-refresh");
-    expect(revokeAllMock).toHaveBeenCalledWith("u9");
-    expect(revokeAllMock).not.toHaveBeenCalledWith("attacker-from-access");
+    expect(jwtDecodeMock).toHaveBeenCalledExactlyOnceWith("same-or-other-refresh");
+    expect(revokeAllMock).toHaveBeenCalledExactlyOnceWith("u9", 7);
   });
 
   it("403s a cookie-sourced refresh logout with no CSRF header, without revoking", async () => {
