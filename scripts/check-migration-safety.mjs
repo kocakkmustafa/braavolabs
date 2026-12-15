@@ -3,8 +3,8 @@
 //
 // Migrations that existed when the gate was introduced are frozen in
 // scripts/migration-safety-baseline.json (name + SHA-256 of the file) and exempt. The baseline may only
-// shrink or stay the same: BASELINE_MAX below is the frozen size, so adding an entry is red, and a frozen
-// migration whose content changed is red too (baseline-modified).
+// shrink or stay the same. Check names and digests against the original pins as well as the files on disk,
+// so editing a migration and its baseline digest together cannot grant a new exemption.
 //
 // Rules for a new migration (comments and string literals are ignored when matching):
 //   timeouts            `SET [LOCAL|SESSION] lock_timeout` and `... statement_timeout` with a positive limit
@@ -31,6 +31,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BASELINE_PINS } from "./migration-safety-pins.mjs";
 
 /** Number of migrations frozen in the baseline when the gate was introduced. The baseline may not exceed it. */
 export const BASELINE_MAX = 68;
@@ -266,6 +267,10 @@ export function checkSql(sql) {
 const HEX64 = /^[0-9a-f]{64}$/;
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
+function isPinned(entry) {
+  return typeof entry?.name === "string" && Object.hasOwn(BASELINE_PINS, entry.name) && BASELINE_PINS[entry.name] === entry.sha256;
+}
+
 /** Checks a repository root. Returns { problems, baseline, checked }. */
 export function checkMigrationSafety(root) {
   const problems = [];
@@ -290,6 +295,9 @@ export function checkMigrationSafety(root) {
     }
     if (frozen.has(e.name)) problems.push({ rule: "baseline", message: `baseline lists ${e.name} twice` });
     frozen.add(e.name);
+    if (!isPinned(e)) {
+      problems.push({ rule: "baseline-pin", message: `${e.name}: baseline name and SHA-256 must match the original migration pin` });
+    }
     if (!names.includes(e.name)) {
       problems.push({ rule: "baseline", message: `baseline lists ${e.name} but no such migration exists (remove the stale entry)` });
     } else if (sha256(readFileSync(join(dir, e.name, "migration.sql"))) !== e.sha256) {
@@ -312,9 +320,13 @@ export function listNewMigrations(root) {
   const dir = join(root, MIGRATIONS_DIR);
   const baselineFile = join(root, BASELINE_PATH);
   const entries = existsSync(baselineFile) ? (JSON.parse(readFileSync(baselineFile, "utf8")).migrations ?? []) : [];
-  const frozen = new Set(entries.map((e) => (typeof e === "string" ? e : e?.name)));
+  // Squawk must still see a migration whose exemption is invalid, even when invoked separately.
+  const frozen = new Set(entries.filter(isPinned).map((e) => e.name));
   return readdirSync(dir)
-    .filter((n) => !frozen.has(n) && existsSync(join(dir, n, "migration.sql")))
+    .filter((n) => {
+      const file = join(dir, n, "migration.sql");
+      return existsSync(file) && (!frozen.has(n) || sha256(readFileSync(file)) !== BASELINE_PINS[n]);
+    })
     .sort()
     .map((n) => join(MIGRATIONS_DIR, n, "migration.sql"));
 }

@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { BASELINE_MAX, checkMigrationSafety, checkSql, stripSql } from "./check-migration-safety.mjs";
+import { BASELINE_MAX, MIGRATIONS_DIR, checkMigrationSafety, checkSql, listNewMigrations, stripSql } from "./check-migration-safety.mjs";
+import { BASELINE_PINS } from "./migration-safety-pins.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "check-migration-safety.mjs");
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -183,11 +184,30 @@ function repo({ baseline, files, entries }) {
 }
 const run = (root) => spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
 
-test("baseline migrations are exempt, new ones are checked", () => {
-  const root = repo({ baseline: ["20260101_old"], files: { "20260101_old": "DROP TABLE x;", "20260102_new": `${TIMEOUTS}ALTER TABLE t ADD COLUMN c TEXT;` } });
-  assert.deepEqual(checkMigrationSafety(root).problems, []);
+// Use one genuine frozen file so the CLI fixture exercises the same pins as CI.
+const frozenName = Object.keys(BASELINE_PINS)[0];
+const frozen = { name: frozenName, sha256: BASELINE_PINS[frozenName] };
+const original = readFileSync(join(ROOT, MIGRATIONS_DIR, frozen.name, "migration.sql"));
+
+test("a subset of the pinned baseline is exempt, new migrations are checked", () => {
+  const root = repo({ baseline: [frozen.name], files: { [frozen.name]: original, "20260102_new": `${TIMEOUTS}ALTER TABLE t ADD COLUMN c TEXT;` } });
+  assert.deepEqual(checkMigrationSafety(root), { problems: [], baseline: 1, checked: 1 });
+  assert.deepEqual(listNewMigrations(root), [join(MIGRATIONS_DIR, "20260102_new", "migration.sql")]);
   assert.equal(run(root).status, 0);
 });
+for (const [change, name, sql] of [
+  ["swap a migration name", "20260102_new", original],
+  ["re-hash a changed file", frozen.name, "SELECT 2;"],
+]) {
+  test(`a matching baseline and file cannot ${change}`, () => {
+    const root = repo({ baseline: [name], files: { [name]: sql } });
+    assert.deepEqual(checkMigrationSafety(root).problems.map((p) => p.rule), ["baseline-pin"]);
+    assert.deepEqual(listNewMigrations(root), [join(MIGRATIONS_DIR, name, "migration.sql")]);
+    const r = run(root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /baseline-pin/);
+  });
+}
 test("a new violating migration makes the CLI exit 1 and names the file", () => {
   const root = repo({ baseline: [], files: { "20260102_new": "DROP TABLE x;" } });
   const r = run(root);
@@ -197,11 +217,11 @@ test("a new violating migration makes the CLI exit 1 and names the file", () => 
 });
 test("a baseline entry that is not on disk is red (stale)", () => {
   const root = repo({ baseline: ["20260101_gone"], files: {} });
-  assert.ok(checkMigrationSafety(root).problems.some((p) => /20260101_gone/.test(p.message)));
+  assert.ok(checkMigrationSafety(root).problems.some((p) => p.rule === "baseline" && /20260101_gone/.test(p.message)));
 });
 test("a duplicated baseline entry is red", () => {
   const root = repo({ baseline: ["20260101_a", "20260101_a"], files: { "20260101_a": "" } });
-  assert.ok(checkMigrationSafety(root).problems.length > 0);
+  assert.ok(checkMigrationSafety(root).problems.some((p) => p.rule === "baseline" && /twice/.test(p.message)));
 });
 test("the baseline may not grow beyond the frozen size", () => {
   const names = Array.from({ length: BASELINE_MAX + 1 }, (_, i) => `2026${String(i).padStart(4, "0")}_m`);
@@ -210,11 +230,9 @@ test("the baseline may not grow beyond the frozen size", () => {
 });
 
 test("a frozen migration whose content changed is red", () => {
-  const files = { "20260101_old": "SELECT 1;" };
-  const root = repo({ baseline: ["20260101_old"], files });
-  assert.deepEqual(checkMigrationSafety(root).problems, []);
-  const changed = repo({ baseline: [], files: { "20260101_old": "SELECT 2;" }, entries: [entry("20260101_old", files)] });
-  assert.ok(checkMigrationSafety(changed).problems.some((p) => p.rule === "baseline-modified" && /20260101_old/.test(p.message)));
+  const changed = repo({ entries: [frozen], files: { [frozen.name]: "SELECT 2;" } });
+  assert.deepEqual(checkMigrationSafety(changed).problems.map((p) => p.rule), ["baseline-modified"]);
+  assert.deepEqual(listNewMigrations(changed), [join(MIGRATIONS_DIR, frozen.name, "migration.sql")]);
 });
 test("baseline entries must be objects with a name and a 64-hex digest", () => {
   const files = { "20260101_a": "" };
