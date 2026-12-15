@@ -687,7 +687,7 @@ services:
         done
       '
     healthcheck:
-      test: ["CMD-SHELL", "[ -f /state/unconfigured ] || { [ $$(( $$(date +%s) - $$(cat /state/last_ok 2>/dev/null || echo 0) )) -lt 93600 ] && touch -d '26 hours ago' /tmp/dumpref && for f in /backups/aicos_prod_*.sql.gz; do [ \"$$f\" -nt /tmp/dumpref ] && exit 0; done; exit 1; }"]
+      test: ["CMD-SHELL", "[ -f /state/unconfigured ] || { [ ! -f /state/fails ] && [ $$(( $$(date +%s) - $$(cat /state/last_ok 2>/dev/null || echo 0) )) -lt 93600 ] && touch -d '26 hours ago' /tmp/dumpref && for f in /backups/aicos_prod_*.sql.gz; do [ \"$$f\" -nt /tmp/dumpref ] && exit 0; done; exit 1; }"]
       interval: 5m
       timeout: 10s
       retries: 1
