@@ -7,7 +7,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const [arg = "1000", ...extra] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const profile = args.at(-1) === "--profile-hnsw";
+if (profile) args.pop();
+const [arg = "1000", ...extra] = args;
 const rows = Number(arg);
 assert(!extra.length && /^\d+$/.test(arg) && rows >= 2 && rows <= 10000, "expected 2 to 10000 synthetic rows");
 const bin = process.env.PG16_BIN;
@@ -87,7 +90,15 @@ try {
       ROLLBACK;`);
     assert.equal(visible, Math.floor((rows + tenant) / 2) + "|0");
   }
+  let hnsw;
+  if (profile) {
+    const { profileHnsw } = await import("./hnsw-profile.mjs");
+    hnsw = await profileHnsw({ env, sql });
+    assert.equal(hnsw.rows, rows);
+    assert.deepEqual(snapshot("restored"), original);
+  }
   console.log(JSON.stringify({
+    hnsw,
     version, pgvector: sql("SELECT extversion FROM pg_extension WHERE extname='vector'"),
     tables: original.counts.split("\n").length, rows, dimensions: 1536, tenantsChecked: 2,
     dumpBytes: statSync(dump).size, dumpMs: Math.round(dumped - start),
