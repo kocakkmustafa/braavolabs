@@ -180,12 +180,12 @@ function refuses(list) {
   return false;
 }
 const hasConnector = (list) => Array.isArray(list) && list.some((i) => typeof i === "string" && CONN_RE.test(i));
-const many = Array.from({ length: 201 }, () => "web_search");
+const many = Array.from({ length: 201 }, () => "fetch_metrics");
 const LISTS = {
-  ok: ["web_search", "store_memory"], oldName: ["web_search", "old_tool_name"], objects: [{ name: "web_search" }], notArray: "web_search",
-  upper: ["Web_Search"], hyphen: ["web-search"], tooLong: ["a".repeat(65)], over200: many, exactly200: many.slice(0, 200),
-  connector: ["mcp_github_list_repos", "web_search"], connectorBad: ["mcp_bad name"], connectorAndOld: ["mcp_github_list_repos", "old_tool_name"],
-  nul: null, empty: [], delegate: ["delegate", "ask_user"], numberItem: ["web_search", 7], nullItem: [null], emptyString: [""], mcpOnlyPrefix: ["mcp_"],
+  ok: ["fetch_metrics", "store_memory"], oldName: ["fetch_metrics", "old_tool_name"], objects: [{ name: "fetch_metrics" }], notArray: "fetch_metrics",
+  upper: ["Fetch_Metrics"], hyphen: ["fetch-metrics"], tooLong: ["a".repeat(65)], over200: many, exactly200: many.slice(0, 200),
+  connector: ["mcp_github_list_repos", "fetch_metrics"], connectorBad: ["mcp_bad name"], connectorAndOld: ["mcp_github_list_repos", "old_tool_name"],
+  nul: null, empty: [], delegate: ["delegate", "ask_user"], numberItem: ["fetch_metrics", 7], nullItem: [null], emptyString: [""], mcpOnlyPrefix: ["mcp_"],
 };
 const TEMPLATES = [
   ["p1", "PUBLIC", true, [{ tools: LISTS.ok }]], ["p2", "PUBLIC", true, [{ tools: LISTS.oldName }]], ["p3", "PUBLIC", true, [{ tools: LISTS.objects }]],
@@ -196,7 +196,7 @@ const TEMPLATES = [
   ["p14", "PUBLIC", true, [{ tools: LISTS.delegate }]], ["p15", "PUBLIC", true, [{ tools: LISTS.empty }, { tools: LISTS.hyphen }]],
   ["p16", "PUBLIC", true, [{ tools: LISTS.tooLong }]], ["p17", "PUBLIC", true, [{ tools: LISTS.numberItem }]], ["p18", "PUBLIC", true, [{ tools: LISTS.nullItem }]],
   ["p19", "PUBLIC", true, [{ tools: LISTS.emptyString }]], ["p20", "PUBLIC", true, [{ tools: LISTS.mcpOnlyPrefix }]],
-  ["p21", "PUBLIC", true, ["not-an-object", 5, null, [1]]], ["p22", "PUBLIC", true, [{ tools: { 0: "web_search" } }]],
+  ["p21", "PUBLIC", true, ["not-an-object", 5, null, [1]]], ["p22", "PUBLIC", true, [{ tools: { 0: "fetch_metrics" } }]],
   ["u1", "UNLISTED", true, [{ tools: LISTS.oldName }]], ["u2", "PRIVATE", false, [{ tools: LISTS.objects }]], ["u3", "PUBLIC", false, [{ tools: LISTS.oldName }]],
   ["u4", "UNLISTED", true, [{ tools: LISTS.ok }]], ["u5", "PRIVATE", false, [{ tools: LISTS.connector }]],
 ].map(([id, vis, ok, agents]) => ({ id, vis, ok, snapshot: { name: id, agents } }));
@@ -399,7 +399,7 @@ test("only fixed labels and numbers leave the script: no e-mail, domain, id, slu
   const { raw, out } = runCensus();
   for (const text of [raw, out]) {
     // the label names themselves contain words such as yulalab / http: look at what stands after the "="
-    assert.doesNotMatch(text.replace(/^[a-z0-9_]+=/gm, ""), /@|example|yulalab|appleid|gmail|slug-|name-|old_tool_name|web_search|mcp_|http|\bu\d+\b|\bt\d+\b|ghost|aicos|[a-z]/i);
+    assert.doesNotMatch(text.replace(/^[a-z0-9_]+=/gm, ""), /@|example|yulalab|appleid|gmail|slug-|name-|old_tool_name|fetch_metrics|mcp_|http|\bu\d+\b|\bt\d+\b|ghost|aicos|[a-z]/i);
     for (const l of text.split("\n").filter(Boolean)) assert.match(l, /^[a-z0-9_]+=([0-9]{4}-[0-9]{2}-[0-9]{2}|0|1-4|5-19|20-99|100\+)$/, l);
   }
 });
