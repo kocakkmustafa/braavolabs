@@ -504,3 +504,37 @@ test("check mode also proves the container has the tools a full run needs", () =
   assert.match(script, /for t in timeout gzip gunzip grep psql; do command -v "\$t"/, "one lookup per tool (busybox ash may check only the first of several names)");
   assert.ok(script.indexOf("container-tools") < script.indexOf('if [[ "$MODE" == check ]]'), "checked before check mode stops");
 });
+
+// The PG16 drill is a separate local program. It must never accept a target
+// or reuse a caller's database configuration, even if the shell has one set.
+const localDrill = join(ROOT, "scripts/restore-pg16.mjs");
+
+test("local PG16 drill refuses a target argument and invalid or unbounded row counts", () => {
+  for (const arg of ["postgresql://localhost/test", "1", "0", "3.5", "2e3", "10001", "-2"]) {
+    const r = spawnSync(process.execPath, [localDrill, arg], { encoding: "utf8" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /expected 2 to 10000 synthetic rows/);
+  }
+});
+
+test("local PG16 drill refuses the wrong major before initdb and strips inherited connection settings", () => {
+  const bin = mkdtempSync(join(tmpdir(), "drill-bin-"));
+  try {
+    const fake = join(bin, "postgres");
+    writeFileSync(fake, `#!/bin/sh
+[ "$1" = --version ] || exit 2
+[ -z "$DATABASE_URL$PGHOSTADDR$PGSERVICE$PGOPTIONS$PGPASSWORD" ] || exit 3
+echo 'postgres (PostgreSQL) 18.6'
+`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [localDrill, "2"], {
+      env: { PATH: process.env.PATH, PG16_BIN: bin, DATABASE_URL: "unused", PGHOSTADDR: "unused",
+        PGSERVICE: "unused", PGOPTIONS: "unused", PGPASSWORD: "unused" },
+      encoding: "utf8",
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /expected PostgreSQL 16.*18\.6/);
+    assert.doesNotMatch(r.stderr, /unused/);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+});

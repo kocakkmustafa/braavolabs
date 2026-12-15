@@ -260,6 +260,35 @@ password through `PGPASSWORD` or `~/.pgpass`, not the URL. A drill on **staging*
 copy of production-sized data (restore time, the grants step, an application smoke
 test) is not done and needs approval; its time boxes belong in section 2.
 
+### Synthetic PostgreSQL 16 drill (BRA-007)
+
+From the repository root, install workspace dependencies and point `PG16_BIN`
+at a PostgreSQL 16 installation with pgvector. Run as an unprivileged user on
+a Unix host with Bash, Node and gzip.
+
+```sh
+PG16_BIN=/path/to/postgresql-16/bin node scripts/restore-pg16.mjs 1000
+```
+
+The only argument is the number of synthetic 1536-dimensional vectors
+(2–10000, default 1000). The script initializes a temporary, socket-only
+cluster, applies the repository migrations, seeds two tenants and creates
+a compressed plain SQL dump without owners or grants. It restores into an
+empty second database using `restore-with-grants.sh`, including the HNSW
+index. No existing database or backup is an input.
+
+A successful run reports the versions, compressed bytes and elapsed
+milliseconds. Restore time includes gzip verification, SQL replay, ANALYZE,
+role setup, grant checks and the runtime smoke test. The script separately
+checks all public table counts, RLS flags, policy and index definitions and a
+digest of the vectors. Each tenant must see exactly its own vectors under
+`aicos_app`. The temporary cluster is stopped and removed on normal exit.
+On 2026-12-15, a local arm64 run with PostgreSQL 16.16 and pgvector 1.0.0
+restored 68 public tables including the migration ledger, with 1,000 synthetic
+vectors. Dumping took 2.167 s (7,237,671 compressed bytes). The restore with
+grants took 1.966 s. Both tenant reads passed. These local timings do not
+predict production recovery time.
+
 ## 5b. Host restore drill that was cut off: manual cleanup (BRA-007)
 
 `scripts/restore-drill-remote.sh` (workflow `ops-restore-drill`) restores into the throw-away database
