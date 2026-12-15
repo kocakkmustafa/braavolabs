@@ -4,15 +4,14 @@ Scope: the service level objectives for the Braavolabs API, the error budget
 policy, an incident runbook (severities, first 15 minutes, communication,
 closing) and table-top drill scenarios. Companion to
 [`deploy-rollback.md`](deploy-rollback.md) (release rollback) and
-[`backup-restore.md`](backup-restore.md) (data incidents). This document changes
-no code, workflow, compose file or alert rule.
+[`backup-restore.md`](backup-restore.md) (data incidents).
 
-Status of this document (2026-12-15, written against `main` `de68305f`):
+Status of this document (2026-12-15, based on `main` `de68305f`, read latency
+updated 2026-12-16):
 
-- Every statement about what exists today cites a file at that commit. Where the
-  repository has no evidence, the text says **not measured yet** or **does not
-  exist**. Nothing here was measured on production, no drill was run, and no
-  live system was read to write it.
+- The evidence below describes repository source. Read latency was tested
+  locally with synthetic requests. Production measurement, live export and
+  the incident drill remain unverified.
 - Roles used below: **the founder** (decides rollbacks, data restores, user
   communication, anything that needs approval) and **the on-call operator**
   (first responder; read-only investigation). No person is named.
@@ -47,18 +46,18 @@ needed, and tracks the budget per calendar month.
 
 ### 1.2 What can be measured today
 
-| Signal | Exists on `main`? | Evidence | Use for the SLO |
+| Signal | In source? | Evidence | Use for the SLO |
 |---|---|---|---|
 | Liveness `GET /health` (and `/api/v1/health`) | Yes. Returns 200 `ok` when database and Redis checks pass, 503 `degraded` otherwise; body carries `commit` and `version`. Per-dependency detail only with the `x-health-probe-key` header. | `packages/api/src/lib/health.ts`, `packages/api/src/index.ts` | Binary up/down signal. |
 | Readiness `GET /ready` (and `/api/v1/ready`) | Yes. Same checks, plus 503 while the process shuts down. | `packages/api/src/lib/health.ts`, `packages/api/src/index.ts` | Shows draining or dependency loss. |
 | Container health checks | Yes. The api container probes `/health` on loopback every 10 s; the ui container probes its front page. | `ENV/compose.prod.yaml` | Tells the host a container is unhealthy; keeps no history. |
 | Post-deploy probe | Yes. The deploy script waits up to 90 s for api/ui healthy, the backup container running and three HTTPS 200 probes. | `scripts/deploy-platform.sh`, `deploy-rollback.md` section 1 | One-shot check per release, not continuous. |
 | Sentry error events | Yes when `SENTRY_DSN` is set; the SDK is a no-op otherwise. Errors are sampled at 100 %, traces at `SENTRY_TRACES_SAMPLE_RATE` (default 0.05). | `packages/api/src/lib/sentry.ts`, `ENV/compose.prod.yaml` | Counts server errors; does not count requests that never reached the app. |
-| OpenTelemetry metrics | Partly. Business counters and histograms exist (`aicos.runs.*`, `aicos.steps.duration_ms`, `aicos.iap.*`). They are exported only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; otherwise spans go to the console. The `otel-collector` service is under the optional `observability` profile. | `packages/api/src/lib/telemetry.ts`, `ENV/compose.prod.yaml` | Pipeline signals only (see below). |
+| OpenTelemetry metrics | Optional. The API registers an OTLP metric reader when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The collector service uses the optional `observability` profile. | `packages/api/src/lib/telemetry.ts`, `ENV/compose.prod.yaml` | Business metrics have separate instruments. Their delivery is unverified. |
 | Backup alarms | Yes, for the off-site copy: a failed upload logs an error and sends a Sentry event when `SENTRY_DSN` is set. The copier's container health check turns `unhealthy` only when no dump is newer than 26 h or no clean upload cycle finished for 26 h, so a single failed upload does not flip it at once. The Sentry path is not verified end to end. | `docs/runbooks/backup-restore.md` section 6, `ENV/compose.prod.yaml` | Data-protection signal, not an API SLI. |
 | Manual read-only host probe | Yes. A manually dispatched workflow reads host state (memory, backup health, and others). | `.github/workflows/ops-readonly-probe.yml` | Spot check during an incident (only with approval). |
 | External uptime monitor | **Does not exist.** Planned as BRA-113. | none | Until it exists there is no outside-in availability record. |
-| HTTP server request duration metric | **Not measured yet.** `telemetry.ts` defines no request-duration instrument and the SDK is started without HTTP instrumentations; `@opentelemetry/instrumentation-http` is a dependency of `packages/api` but is not registered anywhere in `packages/api/src`. | `packages/api/package.json`, `packages/api/src/lib/telemetry.ts` | The read p95 has **no measurement path today**. |
+| Server-side read latency | `aicos.http.read.duration_ms`, an OpenTelemetry histogram in ms with a 500 ms upper bucket boundary. Registered after SDK startup only when the OTLP endpoint is set. | `packages/api/src/index.ts`, `packages/api/src/lib/telemetry.ts`, `packages/api/src/middleware/readLatency.ts` | Local instrumentation verified. No production p95 yet. |
 
 Consequences, stated plainly:
 
@@ -68,13 +67,22 @@ Consequences, stated plainly:
    Until BRA-113 lands, an outage is found by a user report, a Sentry event or
    a person running the section 3 checks, and its length is reconstructed from
    timestamps afterwards.
-2. **Read p95 <= 500 ms is a target only: not measured yet.** To measure it the
-   API would need a server-side request-duration metric (for example the HTTP
-   instrumentation already listed as a dependency) exported through the OTLP
-   path in `telemetry.ts`, and a place to query it (the collector is optional
-   and no dashboard or alert rule is in the repository). Sentry transactions at
-   a 5 % sample are a rough cross-check only, not an SLI. Wiring this up is a
-   separate change and is not done here.
+2. **Read p95 <= 500 ms remains unverified in production.** The histogram
+   times successful data `GET` requests from entry to the `/api/v1` router
+   after the probe routes until response `finish`. It covers 2xx responses
+   with a content type, excluding 204, 205, declared zero-length bodies and
+   event streams. Aborts before finish, redirects, errors and pipeline
+   launches (POST) are excluded. Proxy, global middleware and client timings
+   are outside this measurement. No URL, route or request labels are recorded.
+
+   To evaluate a calendar month, first verify export, retention and complete
+   coverage across API instances. Sum the counts through **500 ms inclusive**
+   across instances and divide by all observations. Use per-window increases
+   accounting for counter resets. OTLP explicit buckets are disjoint, so add
+   the buckets through 500 ms. For cumulative-by-boundary data use the 500 ms
+   bucket directly. A share of at least 95% meets the target. Report missing
+   data or zero observations as unknown. There is no dashboard or alert rule
+   here, and sampled Sentry traces provide only a rough cross-check.
 
 ## 2. Error budget policy
 
@@ -162,7 +170,7 @@ ssh <deploy-user>@<host> 'docker ps --format "{{.Names}} {{.Status}}"'   # only 
 | `/health` 503 with database check failing | Database connections and host health; section 4, scenario B. |
 | Deploy stopped with an exit code | `deploy-rollback.md` section 2 table. |
 | Backup alarm (Sentry event or unhealthy backup container) | `backup-restore.md` section 6; section 4, scenario C. |
-| Slow responses, no errors | Not measurable yet (section 1.2); check host memory via the probe workflow (only with approval). |
+| Slow responses, no errors | With approval, check the read histogram if available (section 1.2) and host memory via the probe workflow. |
 
 ### 3.4 Communication
 
