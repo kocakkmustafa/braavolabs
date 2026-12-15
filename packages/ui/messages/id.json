@@ -1887,7 +1887,7 @@
         "sections": [
           {
             "title": "Data yang kami kumpulkan",
-            "body": "Kami mengumpulkan detail akun (nama, email, nama organisasi), konten ruang kerja yang terikat tenant (termasuk prompt, masukan agen dan pipeline, keluaran, catatan eksekusi, pesan pengarahan, laporan, dan aktivitas penggunaan), serta detail perangkat untuk notifikasi (token push, platform, dan versi OS). Untuk langganan Apple App Store atau Google Play, kami menyimpan produk, transaksi atau token pembelian, tanda terima, status, dan tanggal langganan. Kami tidak menerima detail kartu mentah; penagihan toko ditangani oleh Apple atau Google."
+            "body": "Braavolabs tidak ditujukan untuk anak di bawah usia 13 tahun. Kami mengumpulkan detail akun (nama, email, nama organisasi), konten ruang kerja yang terikat tenant (termasuk prompt, masukan agen dan pipeline, keluaran, catatan eksekusi, pesan pengarahan, laporan, dan aktivitas penggunaan), serta detail perangkat untuk notifikasi (token push, platform, dan versi OS). Untuk langganan Apple App Store atau Google Play, kami menyimpan produk, transaksi atau token pembelian, tanda terima, status, dan tanggal langganan. Kami tidak menerima detail kartu mentah; penagihan toko ditangani oleh Apple atau Google."
           },
           {
             "title": "Cara kami menggunakan data Anda",

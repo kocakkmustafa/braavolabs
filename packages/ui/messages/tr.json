@@ -1887,7 +1887,7 @@
         "sections": [
           {
             "title": "Topladığımız Veriler",
-            "body": "Hesap bilgilerini (ad, e-posta, organizasyon adı), tenant'a bağlı çalışma alanı içeriğini (promptlar, ajan ve pipeline girdileri, çıktılar, çalıştırma kayıtları, yönlendirme mesajları, raporlar ve kullanım etkinliği) ve bildirimler için kullanılan cihaz bilgilerini (push token, platform ve işletim sistemi sürümü) topluyoruz. Apple App Store veya Google Play abonelikleri için ürün, işlem ya da satın alma tokenı, makbuz, durum ve abonelik tarihlerini saklarız. Ham kart bilgilerini almayız; mağaza faturalaması Apple veya Google tarafından işlenir."
+            "body": "Braavolabs, 13 yaşından küçük çocuklara yönelik değildir. Hesap bilgilerini (ad, e-posta, organizasyon adı), tenant'a bağlı çalışma alanı içeriğini (promptlar, ajan ve pipeline girdileri, çıktılar, çalıştırma kayıtları, yönlendirme mesajları, raporlar ve kullanım etkinliği) ve bildirimler için kullanılan cihaz bilgilerini (push token, platform ve işletim sistemi sürümü) topluyoruz. Apple App Store veya Google Play abonelikleri için ürün, işlem ya da satın alma tokenı, makbuz, durum ve abonelik tarihlerini saklarız. Ham kart bilgilerini almayız; mağaza faturalaması Apple veya Google tarafından işlenir."
           },
           {
             "title": "Verini Nasıl Kullanıyoruz",

@@ -1887,7 +1887,7 @@
         "sections": [
           {
             "title": "Datos que recopilamos",
-            "body": "Recopilamos datos de la cuenta (nombre, correo y organización), contenido del espacio de trabajo vinculado al tenant (prompts, entradas y salidas de agentes y pipelines, registros de ejecución, mensajes de dirección, informes y actividad de uso) y datos del dispositivo para notificaciones (push token, plataforma y versión del sistema operativo). Para suscripciones de Apple App Store o Google Play conservamos producto, token de transacción o compra, recibo, estado y fechas. No recibimos datos brutos de tarjeta; Apple o Google procesan la facturación de la tienda."
+            "body": "Braavolabs no está dirigido a menores de 13 años. Recopilamos datos de la cuenta (nombre, correo y organización), contenido del espacio de trabajo vinculado al tenant (prompts, entradas y salidas de agentes y pipelines, registros de ejecución, mensajes de dirección, informes y actividad de uso) y datos del dispositivo para notificaciones (push token, plataforma y versión del sistema operativo). Para suscripciones de Apple App Store o Google Play conservamos producto, token de transacción o compra, recibo, estado y fechas. No recibimos datos brutos de tarjeta; Apple o Google procesan la facturación de la tienda."
           },
           {
             "title": "Cómo usamos tus datos",

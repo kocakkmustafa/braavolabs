@@ -1887,7 +1887,7 @@
         "sections": [
           {
             "title": "Data We Collect",
-            "body": "We collect account details (name, email, organization name), tenant-bound workspace content (including prompts, agent and pipeline inputs, outputs, run records, steering messages, reports, and usage activity), and device details used for notifications (push token, platform, and OS version). For Apple App Store or Google Play subscriptions, we retain the product, transaction or purchase token, receipt, status, and subscription dates. We do not receive raw card details; store billing is handled by Apple or Google."
+            "body": "Braavolabs is not intended for children under 13. We collect account details (name, email, organization name), tenant-bound workspace content (including prompts, agent and pipeline inputs, outputs, run records, steering messages, reports, and usage activity), and device details used for notifications (push token, platform, and OS version). For Apple App Store or Google Play subscriptions, we retain the product, transaction or purchase token, receipt, status, and subscription dates. We do not receive raw card details; store billing is handled by Apple or Google."
           },
           {
             "title": "How We Use Your Data",
