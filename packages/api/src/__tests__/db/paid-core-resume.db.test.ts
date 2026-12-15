@@ -155,9 +155,9 @@ dRedis("A5: the replayed paid call has a budget share, and its amount is in the 
     });
   }
 
-  it("approve → the executor runs the paid call ONCE on resume (share loaded before the replay); step cost = paused leg + replayed estimate; the resumed loop's budget is reduced by the same amount; both loops carry `sequential: true`", async () => {
+  it.each([1, 0.32])("BRA-358: $%s budget, approve → the executor runs the paid call ONCE on resume (share loaded before the replay); step cost = paused leg + replayed estimate; the resumed loop's budget is reduced by the same amount; both loops carry `sequential: true`", async (budgetUsd) => {
     const runId = await seedRun(db, seed, "PENDING");
-    await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1, input: { task: "buy" } } });
+    await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd, input: { task: "buy" } } });
     const { runWithTenant } = await import("../../lib/tenant-context");
     const jobId = await runWithTenant(seed.tenantId, () => enqueueRun(runId));
     const approval = await waitFor(async () => db.approval.findFirst({ where: { runId, tenantId: seed.tenantId, status: "PENDING", type: "SPEND" } }), "PENDING approval");
@@ -165,12 +165,17 @@ dRedis("A5: the replayed paid call has a budget share, and its amount is in the 
     expect(paidHandler).not.toHaveBeenCalled();
 
     await decideNow(approval.id, "APPROVED");
-    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "COMPLETED", "run COMPLETED after approve");
+    const exhausted = budgetUsd === 0.32;
+    await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === (exhausted ? "FAILED" : "COMPLETED"), "run settled after approve");
     expect(paidHandler).toHaveBeenCalledTimes(1);
     expect(order.lastIndexOf("loadSpendBudget")).toBeLessThan(order.indexOf("handler")); // the share is loaded for the resumed leg BEFORE the replay
     expect((first[0].govContext as { sequential?: unknown }).sequential).toBe(true);
-    expect((resumed[0].govContext as { sequential?: unknown }).sequential).toBe(true);
-    expect(resumed[0].budgetUsd).toBeCloseTo(1 - 0.02 - PAID_USD, 6);
+    if (exhausted) {
+      expect(resumed).toHaveLength(0);
+    } else {
+      expect((resumed[0].govContext as { sequential?: unknown }).sequential).toBe(true);
+      expect(resumed[0].budgetUsd).toBeCloseTo(1 - 0.02 - PAID_USD, 6);
+    }
     const step = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, run: { tenantId: seed.tenantId } } });
     expect(Number(step.costUsd)).toBeCloseTo(0.02 + PAID_USD, 6);
     expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id, tenantId: seed.tenantId } })).metadata).toMatchObject({ execution: { state: "RAN" } });

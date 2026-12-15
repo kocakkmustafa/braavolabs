@@ -134,7 +134,8 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
   /** Sonraki denemeye verilebilecek bütçe: min(koşu kalanı, cap - harcanan). <=0 ise deneme atlanır. */
   function allowance(legSpent: number): { usd: number; reason?: "budget" | "budget_cap" } {
     const spent = legSpent + Math.max(0, opts.priorSpentUsd ?? 0);
-    const remaining = runBudgetUsd - spent;
+    // The first loop already received a share net of previous steps, paused legs and replay.
+    const remaining = Math.min(runBudgetUsd - spent, (loopParams.budgetUsd ?? Infinity) - legSpent);
     const capLeft = config.budgetUsdCap !== undefined ? config.budgetUsdCap - spent : Infinity;
     // Döngü bütçeyi tur SONUNDA denetler: çok küçük kalanla başlayan deneme yine de en az bir tam tur
     // harcar (kural #8: >%20 aşım). Bu yüzden koşu bütçesinin %5'inin altı "yetersiz" sayılır.

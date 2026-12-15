@@ -449,13 +449,14 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
 
       // which steps of the group are restored from the snapshot taken at this job's start (they ran nowhere in this job)
       const fromSnapshot = stepsAtOrder.map((_s, idx) => priorByIndex.has(globalStepIndex + idx));
+      const budget = { spentUsd: totalCost, counted: seedCounted, activeSteps: fromSnapshot.filter((done) => !done).length };
       const parallelResults = await Promise.allSettled(
         stepsAtOrder.map((stepDef, idx) => {
           const prior = priorByIndex.get(globalStepIndex + idx);
           // Resume: a step already COMPLETED before the pause is restored, not re-run.
           return prior
             ? Promise.resolve(restoredResult(stepDef, prior))
-            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, stepDelivery);
+            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, { ...stepDelivery, budget });
         }),
       );
 
@@ -596,7 +597,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       const priorSeq = priorByIndex.get(globalStepIndex);
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
-        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, stepDelivery);
+        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, {
+            ...stepDelivery, budget: { spentUsd: totalCost, counted: seedCounted, activeSteps: 1 },
+          });
       globalStepIndex += 1;
 
       // BRA-227 PR-2b-2 O1 (sequential group): the step was completed by ANOTHER worker while this one waited for its park. That

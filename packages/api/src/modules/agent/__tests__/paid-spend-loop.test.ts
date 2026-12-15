@@ -214,14 +214,15 @@ const run = () =>
   runAgentLoop({ systemPrompt: "sys", userMessage: "go", toolNames: ["get_time"], tenantId: TENANT, govContext: GOV });
 const costOf = (e: unknown) => (e as { costSoFarUsd?: number }).costSoFarUsd;
 
-type Spend = { charge(u: number): { ok: boolean }; remainingUsd(): number };
+type Spend = { commit(u: number): void; charge(u: number): { ok: boolean }; remainingUsd(): number };
 const PAID = 0.25;
 const GOV_SPEND: AgentGovContext = { ...GOV, spendBudget: { limitMicros: 1_000_000, seedMicros: 100_000 } };
 const runSpend = (gov: AgentGovContext = GOV_SPEND, budgetUsd?: number) =>
   runAgentLoop({ systemPrompt: "sys", userMessage: "go", toolNames: ["get_time"], tenantId: TENANT, govContext: gov, ...(budgetUsd !== undefined ? { budgetUsd } : {}) });
 const chargingTool = (amount: number, after?: () => never) =>
   async (_n: string, _i: unknown, ctx: { spend: Spend }) => {
-    ctx.spend.charge(amount);
+    // As in tool-executor, a reservation already committed must remain on the ledger.
+    if (!ctx.spend.charge(amount).ok) ctx.spend.commit(amount);
     if (after) after();
     return { status: "COMPLETED", output: { ok: true }, durationMs: 1 };
   };
@@ -270,6 +271,17 @@ describe("BRA-227 PR-3 — loop ledger and the budget share", () => {
     const err = await runSpend().then(() => null, (e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect(costOf(err)).toBeCloseTo(oneTurn + PAID, 9);
+  });
+
+  it("BRA-358: a new tool cannot spend more than the loop share even when the run has room", async () => {
+    executeToolMock.mockImplementation(async (_n: string, _i: unknown, ctx: { spend: Spend }) => {
+      expect(ctx.spend.charge(PAID).ok).toBe(false);
+      return { status: "FAILED", output: null, durationMs: 1 };
+    });
+    chatCompletionMock.mockResolvedValueOnce(toolTurn("c1")).mockResolvedValueOnce(finalTurn());
+    const r = await runSpend(GOV_SPEND, 0.2);
+    expect(r.totalCostUsd).toBeLessThan(PAID);
+    expect(executeToolMock).toHaveBeenCalledOnce();
   });
 
   it("the loop budget stop sees the paid amount (a charge past the loop budget ends the loop)", async () => {
