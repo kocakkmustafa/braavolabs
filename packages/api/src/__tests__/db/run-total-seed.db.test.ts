@@ -141,23 +141,6 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
   });
   afterEach(() => { while (cleanups.length) cleanups.pop()!(); delete process.env.EXACT_ACTION_APPROVAL; delete process.env.JOB_STATE_DUAL_WRITE; claimHook = null; for (const k of Object.keys(claimLookups)) delete claimLookups[Number(k)]; });
 
-  it.each([1, 2])("BRA-360: the stale worker leaves the winning run total alone (group size %i)", async (size) => {
-    await setSteps(Array.from({ length: size }, (_, i) => ({ name: "work" + i, order: 0 })));
-    const runId = await newRun();
-    loopMock.mockImplementationOnce(async (p: LoopParams) => {
-      await db.runStep.update({
-        where: { id: p.govContext.runStepId, ...viaRun(seed.tenantId) },
-        data: { status: "COMPLETED", costUsd: 0.1, completedAt: new Date() },
-      });
-      await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "COMPLETED", costUsd: 0.7 } });
-      return ok(0.4);
-    }).mockResolvedValue(ok(0.05));
-    await pass(runId);
-    const winner = await runRow(runId);
-    expect(winner.status).toBe("COMPLETED");
-    expect(Number(winner.costUsd)).toBeCloseTo(0.7, 6);
-  });
-
   // ───────────── [NEW] (1) a: pause at a turn boundary → resume ─────────────
   it("[NEW] (1) a: pause → resume: the run total is >= leg 1 + leg 2 (equal here), and the cost-anomaly stop fires on the REAL total (budget 1, threshold 20% unchanged)", async () => {
     await setSteps([{ name: "work", order: 0 }, { name: "report", order: 1 }]);
@@ -544,4 +527,21 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
     expect(Number(run.costUsd)).toBeCloseTo(0.55, 6);
     expect(await rowSum(runId)).toBeCloseTo(0.55, 6);
   }, 30_000);
+
+  it.each([1, 2])("BRA-360: the stale worker leaves the winning run total alone (group size %i)", async (size) => {
+    await setSteps(Array.from({ length: size }, (_, i) => ({ name: "work" + i, order: 0 })));
+    const runId = await newRun();
+    loopMock.mockImplementationOnce(async (p: LoopParams) => {
+      await db.runStep.update({
+        where: { id: p.govContext.runStepId, ...viaRun(seed.tenantId) },
+        data: { status: "COMPLETED", costUsd: 0.1, completedAt: new Date() },
+      });
+      await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "COMPLETED", costUsd: 0.7 } });
+      return ok(0.4);
+    }).mockResolvedValue(ok(0.05));
+    await pass(runId);
+    const winner = await runRow(runId);
+    expect(winner.status).toBe("COMPLETED");
+    expect(Number(winner.costUsd)).toBeCloseTo(0.7, 6);
+  });
 });
