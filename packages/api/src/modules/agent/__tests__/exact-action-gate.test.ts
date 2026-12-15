@@ -21,7 +21,9 @@ const placeOutboundCall = vi.fn();
 
 vi.mock("../../../lib/db", () => ({
   prisma: {
+    runStep: { findFirst: async () => ({ transcript: {} }), updateMany: async () => ({ count: 1 }) },
     approval: {
+      findFirst: async () => ({ metadata: { toolName: "ad_spend" } }),
       create: (...a: unknown[]) => approvalCreate(...a),
       findMany: (...a: unknown[]) => approvalFindMany(...a),
       updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
@@ -44,6 +46,8 @@ vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolved
 vi.mock("../../voice/voice.service", () => ({ placeOutboundCall: (...a: unknown[]) => placeOutboundCall(...a) }));
 vi.mock("../../voice/voice.context-helper", () => ({ getActiveTenantContext: vi.fn().mockResolvedValue("tenant-1") }));
 
+import { runApprovedPausedCalls } from "../../pipeline/approved-calls";
+import { approvalPauseText } from "../approval-pause";
 import { executeTool } from "../tool-executor";
 
 const ctx = { runId: "run-1", runStepId: "step-1", companyId: "company-1", tenantId: "tenant-1", autonomy: "AUTONOMOUS" as const };
@@ -221,4 +225,26 @@ describe("BRA-139 unavailable ad spending", () => {
       runStepId: ctx.runStepId, toolName: "ad_spend", status: "FAILED", input: {}, output: {},
     });
   });
+});
+
+it("records an old ad approval as permanently NOT_RUN with its refusal reason, leaving the grant unused", async () => {
+  vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+  const approvalId = "ap-1";
+  approvalFindMany.mockResolvedValueOnce([grantRow({
+    type: "SPEND", metadata: { toolName: "ad_spend", input: { companyId: ctx.companyId, budgetUsd: 5 } },
+  })]);
+  const out = await runApprovedPausedCalls({
+    ...ctx, allowedToolNames: ["ad_spend"], approvalIds: [approvalId],
+    messages: [{ role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(approvalId) }) }],
+  });
+  const refusal = { state: "NOT_RUN", error: expect.stringContaining("Ad spending is unavailable") };
+  expect(out.outcomes).toEqual([expect.objectContaining(refusal)]);
+  expect(out.messages[0].content).toContain("Ad spending is unavailable");
+  expect(out.messages[0].content).not.toContain("replayableApprovalId");
+  expect(approvalFindMany).toHaveBeenCalledOnce();
+  expect(approvalUpdateMany).toHaveBeenCalledOnce();
+  const update = approvalUpdateMany.mock.calls[0][0].data;
+  expect(update).not.toHaveProperty("consumedAt");
+  expect(update.metadata.execution).toMatchObject(refusal);
+  expect(activityLogCreate.mock.calls[0][0].data.action).toBe("approval.run_skipped");
 });

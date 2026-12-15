@@ -57,6 +57,8 @@ export interface ToolExecResult {
   approvalId?: string;
   /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
   replayRefused?: true;
+  /** Permanently unavailable on replay. The grant was never touched. */
+  replayUnavailable?: true;
   /**
    * md.18 (13): the call was refused by the per-minute limit (or the limit could not be read) BEFORE any approval was spent, so
    * nothing ran and the grant is intact. The replay reports it DEFERRED ("call it again"), never "ran and failed".
@@ -621,6 +623,7 @@ export async function executeTool(
       status: "FAILED",
       durationMs: Date.now() - start,
       error: `${disabled.code}: ${disabled.message}`,
+      ...(context.replayApproved && unavailable && !disabledFeature ? { replayUnavailable: true as const } : {}),
       ...(refusalRowId ? { toolCallId: refusalRowId } : {}),
     };
   }
