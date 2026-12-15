@@ -354,7 +354,10 @@ async function appendCurrentGoogleEvent(
   const latest = await tx.entitlementEvent.findFirst({
     where: { tenantId: input.tenantId, source: "google", streamId: input.streamId },
     orderBy: [{ sourceTimestamp: "desc" }, { id: "desc" }],
-    select: { id: true, sourceTimestamp: true, sourceEventId: true },
+    select: {
+      id: true, sourceTimestamp: true, sourceEventId: true,
+      type: true, planTier: true, expiresAt: true, autoRenew: true,
+    },
   });
   const previousTime = latest?.sourceTimestamp.getTime() ?? Number.NEGATIVE_INFINITY;
   const nextTime = Math.max(input.sourceTimestamp.getTime(), previousTime + 1);
@@ -375,7 +378,18 @@ async function appendCurrentGoogleEvent(
     if (existing?.streamId && existing.streamId !== input.streamId) {
       throw new Error("Google entitlement event identity crossed streams");
     }
-    if (existing) sourceEventId = `${input.sourceEventId}:after:${latest.id}`;
+    // A separate RTDN delivery can confirm the same state. A renewal and
+    // a purchase both grant active access in the reducer. Only collapse
+    // an already known verification, never the first one for a new token.
+    if (existing) {
+      const sameState = (latest.type === input.type
+        || (latest.type === "renewal" && input.type === "purchase"))
+        && latest.planTier === input.planTier
+        && latest.expiresAt?.getTime() === input.expiresAt?.getTime()
+        && latest.autoRenew === input.autoRenew;
+      if (sameState) return;
+      sourceEventId = `${input.sourceEventId}:after:${latest.id}`;
+    }
   }
   await tx.entitlementEvent.createMany({
     data: [{ ...input, sourceEventId, sourceTimestamp: new Date(nextTime) }],

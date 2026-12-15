@@ -37,6 +37,11 @@ describe.skipIf(!hasTestDb)("Google entitlement event identity (Postgres)", () =
     const subscription = await db.mobileSubscription.create({ data: {
       tenantId, provider: "google", productId: "test", planTier: "TEAM", ...receipt,
     } });
+    await db.googlePurchaseAlias.create({ data: {
+      tenantId, mobileSubscriptionId: subscription.id, provider: "google",
+      tokenDigest: rootIdentity, canonicalRootIdentity: rootIdentity, lineageState: "root",
+      lineageVerifiedAt: subscription.lastVerifiedAt, lineageEvidenceSource: "play-subscriptionsv2-v1",
+    } });
     const fence = {
       subscriptionId: subscription.id, rootIdentity, verifiedAliases: [rootIdentity],
       readCompletedAt: subscription.lastVerifiedAt,
@@ -67,6 +72,21 @@ describe.skipIf(!hasTestDb)("Google entitlement event identity (Postgres)", () =
       expect(await deliver(verify("paused"))).toBe("MANUAL_REVIEW");
     }
     expect((await rows()).map(e => e.type)).toEqual(["purchase", "revoke", "purchase", "revoke"]);
+  });
+
+  it("deduplicates an unchanged verification across an equivalent notification", async () => {
+    const { verify, deliver, rows, receipt } = await seed();
+    const notify = (autoRenew: boolean) => mapping.mapGoogleNotify({
+      messageId: randomUUID(), publishTime: new Date(),
+    }, { ...receipt, autoRenew }, "TEAM");
+    await deliver(verify("active"));
+    await deliver(notify(true));
+    await deliver(verify("active"));
+    expect(await rows()).toHaveLength(2);
+    // A notification changing only the renewal bit must still allow re-entry.
+    await deliver(notify(false));
+    await deliver(verify("active"));
+    expect((await rows()).map(e => e.autoRenew)).toEqual([true, true, false, true]);
   });
 
   it("never rekeys a delivered RTDN message as a new grant after a pause", async () => {
