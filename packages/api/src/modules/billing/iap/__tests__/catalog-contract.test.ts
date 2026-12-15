@@ -695,6 +695,43 @@ describe("POST /billing/iap/verify catalog boundary", () => {
     expect(mocks.activityLogCreate).toHaveBeenCalledTimes(1);
   });
 
+  it("re-fetches if a competing first claim commits between the alias read and insert", async () => {
+    const rootIdentity = `google:${"b".repeat(64)}`;
+    const active = {
+      ...verifiedReceipt(rootIdentity),
+      googleCanonicalRootIdentity: rootIdentity,
+      googlePurchaseAliases: [rootIdentity],
+      googleAcknowledgementPending: true,
+    };
+    mocks.verifyGoogleReceipt.mockResolvedValueOnce(active)
+      .mockResolvedValue({ ...active, status: "revoked", googleAcknowledgementPending: false });
+    // Both reads initially saw no owner. The other transaction committed a
+    // revoke first, so our insert skipped its row and the re-read sees it.
+    mocks.googlePurchaseAliasFindMany.mockResolvedValueOnce([]).mockResolvedValue([{
+      tokenDigest: rootIdentity, state: "active", tenantId: "tenant-1",
+      mobileSubscriptionId: "mobile-sub-1", provider: "google", canonicalRootIdentity: rootIdentity,
+    }]);
+    mocks.googlePurchaseAliasCreateMany.mockResolvedValue({ count: 0 });
+    mocks.mobileSubscriptionUpdateMany.mockResolvedValue({ count: 1 });
+    mocks.mobileSubscriptionFindUnique.mockResolvedValue({
+      id: "mobile-sub-1", tenantId: "tenant-1", provider: "google", status: "revoked",
+    });
+
+    const result = await postVerify("google", "com.braavolabs.individual.monthly");
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "inactive" } });
+    expect(mocks.verifyGoogleReceipt).toHaveBeenCalledTimes(2);
+    expect(mocks.mobileSubscriptionUpdateMany).toHaveBeenCalledTimes(1);
+    expect(mocks.mobileSubscriptionUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "revoked" }),
+    }));
+    expect(mocks.recordEntitlementEvent).toHaveBeenCalledTimes(1);
+    expect(mocks.recordEntitlementEvent).toHaveBeenCalledWith(expect.objectContaining({
+      source: "google", type: "revoke", planTier: null,
+    }), expect.objectContaining({ rootIdentity }));
+    expect(mocks.acknowledgeGoogleReceipt).not.toHaveBeenCalled();
+  });
+
   it("re-fetches an overlapping Google read and records a newer revocation", async () => {
     const rootIdentity = `google:${"9".repeat(64)}`;
     const active = {
