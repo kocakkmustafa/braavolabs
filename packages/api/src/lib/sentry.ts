@@ -326,7 +326,7 @@ function redactExceptionValues<T>(event: T | null): T | null {
 }
 
 const CREDENTIAL_BEARING_IAP_ROUTE =
-  /\/(?:api\/v1\/)?billing\/iap\/(?:verify|manual-reviews\/[^/?#\s]+\/decide)(?:[/?#\s]|$)/i;
+  /\/(?:api\/v1\/)?billing\/iap\/(?:restore-owned|verify|manual-reviews\/[^/?#\s]+\/decide)(?:[/?#\s]|$)/i;
 
 function isCredentialBearingIapTrace(samplingContext: {
   name?: unknown;

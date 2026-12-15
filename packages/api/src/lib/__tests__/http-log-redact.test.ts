@@ -35,3 +35,15 @@ describe("pino-http access log redaction (YENI-20)", () => {
     expect(out).not.toMatch(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]+/);
   });
 });
+
+it("BRA-298 masks original transaction identifiers in both loggers", () => {
+  for (const redact of [logOptions.redact, httpLogRedact]) {
+    const lines: string[] = [];
+    const stream = new Writable({ write(c, _e, cb) { lines.push(c.toString()); cb(); } });
+    const logger = pino({ ...logOptions, redact, level: "info" }, stream);
+    const field = { originalTransactionId: "213456789101112" };
+    logger.info({ ...field, req: { body: { ...field, nested: field } } }, "restore");
+    expect(lines.join("")).toContain("restore");
+    expect(lines.join("")).not.toContain(field.originalTransactionId);
+  }
+});

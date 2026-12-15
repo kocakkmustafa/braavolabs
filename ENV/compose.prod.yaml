@@ -191,6 +191,7 @@ services:
       # BRA-297a Apple re-verification sweeper: on by default in SHADOW mode (reads Apple,
       # decides, logs bucketed counts; writes no right and no row) and it stays there until
       # DRY_RUN is explicitly set to false (write mode needs its own approval).
+      IAP_SILENT_RESTORE_ENABLED: ${IAP_SILENT_RESTORE_ENABLED:-false}
       IAP_REVERIFY_ENABLED: ${IAP_REVERIFY_ENABLED:-true}
       IAP_REVERIFY_DRY_RUN: ${IAP_REVERIFY_DRY_RUN:-true}
       IAP_REVERIFY_SHADOW: ${IAP_REVERIFY_SHADOW:-true}

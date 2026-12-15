@@ -34,12 +34,14 @@ const routeEnv = vi.hoisted(() => ({
   GOOGLE_PLAY_PACKAGE_NAME: "",
   GOOGLE_PUBSUB_AUDIENCE: "https://api.braavolabs.com/api/v1/billing/iap/google/notify",
   GOOGLE_PUBSUB_SA_EMAIL: "rtdn@example.iam.gserviceaccount.com",
+  IAP_SILENT_RESTORE_ENABLED: false,
   IAP_DELIVERY_RELIABILITY_ENABLED: false,
   IAP_DELIVERY_MAX_ATTEMPTS: 3,
   REVENUECAT_WEBHOOK_SECRET: "",
 }));
 
 const routeMocks = vi.hoisted(() => ({
+  restoreOwnedApple: vi.fn(),
   verifyPubSubPushToken: vi.fn(),
   parseGoogleRtdnEnvelope: vi.fn(),
   verifyGoogleReceipt: vi.fn(),
@@ -82,6 +84,7 @@ vi.mock("../../../../middleware/rateLimit", () => ({
 vi.mock("../../../../config/env", () => ({
   env: routeEnv,
 }));
+vi.mock("../restore-owned", () => ({ restoreOwnedApple: routeMocks.restoreOwnedApple }));
 vi.mock("../google", () => ({
   verifyPubSubPushToken: routeMocks.verifyPubSubPushToken,
   parseGoogleRtdnEnvelope: routeMocks.parseGoogleRtdnEnvelope,
@@ -135,6 +138,7 @@ afterAll(() => new Promise<void>((r) => server.close(() => r())));
 beforeEach(() => {
   vi.clearAllMocks();
   routeMocks.membershipFindFirst.mockResolvedValue({ id: "u1", tenantId: "tenant-A", role: "OWNER" });
+  routeEnv.IAP_SILENT_RESTORE_ENABLED = false;
   routeEnv.IAP_DELIVERY_RELIABILITY_ENABLED = false;
   routeMocks.verifyPubSubPushToken.mockResolvedValue({ ok: false, reason: "missing-bearer-token" });
 });
@@ -207,5 +211,37 @@ describe("IAP store webhooks are reachable (mount-order regression)", () => {
   it("does not expose an unauthenticated webhook replay endpoint", async () => {
     const r = await post("/api/v1/billing/iap/replay", {}, token);
     expect(r.status).toBe(404);
+  });
+});
+
+describe("BRA-298 owned restore", () => {
+  const path = "/api/v1/billing/iap/restore-owned";
+  const payload = { originalTransactionId: "12345", productId: "com.braavolabs.individual.monthly" };
+  const skipped = { status: 200, body: { outcome: "skipped" } };
+
+  it("requires a current login and stays off by default", async () => {
+    expect((await post(path, payload)).status).toBe(401);
+    expect(await post(path, payload, token)).toEqual(skipped);
+    expect(routeMocks.restoreOwnedApple).not.toHaveBeenCalled();
+  });
+
+  it("only forwards the membership and exact restore fields", async () => {
+    routeEnv.IAP_SILENT_RESTORE_ENABLED = true;
+    for (const patch of [{ tenantId: "tenant-B" }, { receipt: "raw" }, { originalTransactionId: "abc" },
+      { originalTransactionId: "1".repeat(65) }, { productId: "" }, { provider: "google" }]) {
+      expect((await post(path, { ...payload, ...patch }, token)).status).toBe(400);
+    }
+    expect(routeMocks.restoreOwnedApple).not.toHaveBeenCalled();
+    routeMocks.restoreOwnedApple.mockResolvedValueOnce(true);
+    expect(await post(path, payload, token)).toEqual({ status: 200, body: { outcome: "restored" } });
+    expect(routeMocks.restoreOwnedApple).toHaveBeenCalledExactlyOnceWith("tenant-A", "u1", payload);
+    expect(routeMocks.mobileSubscriptionCreate).not.toHaveBeenCalled();
+  });
+
+  it("never reveals chain ownership or provider error details on a skip", async () => {
+    routeEnv.IAP_SILENT_RESTORE_ENABLED = true;
+    routeMocks.restoreOwnedApple.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("sensitive provider message"));
+    expect(await post(path, payload, token)).toEqual(skipped);
+    expect(await post(path, payload, token)).toEqual(skipped);
   });
 });

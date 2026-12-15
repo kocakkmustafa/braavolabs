@@ -289,6 +289,7 @@ const envShape = z.object({
   // no Apple call). While ENABLED=true the sweeper stays in DRY-RUN (counts only, buckets in the log,
   // no Apple call, no write) until DRY_RUN is set to the literal "false": both switches are separate
   // operator decisions. BATCH = most rows re-verified per tick; INTERVAL_MIN = minutes between ticks.
+  IAP_SILENT_RESTORE_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   IAP_REVERIFY_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   IAP_REVERIFY_DRY_RUN: z.string().optional().default("true").transform((v) => v !== "false"),
   // With DRY_RUN=true: SHADOW=true asks Apple and logs bucketed would-close/would-update counts (no write); false = counts only.

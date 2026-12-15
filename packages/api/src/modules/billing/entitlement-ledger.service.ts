@@ -216,7 +216,7 @@ export async function getEffectivePlan(
  * connection), never with a tx from prisma.$transaction: see the deadlock
  * note in reprojectEntitlement.
  */
-async function lockTenantRow(tx: Prisma.TransactionClient, tenantId: string): Promise<void> {
+export async function lockTenantRow(tx: Prisma.TransactionClient, tenantId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`;
 }
 
