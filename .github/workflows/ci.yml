@@ -657,6 +657,8 @@ jobs:
         run: node --test scripts/restore-drill-realpg.test.mjs scripts/probe-census-realpg.test.mjs scripts/probe-hba-realpg.test.mjs scripts/store-environment-migration.test.mjs scripts/app-role-setup-realpg.test.mjs scripts/tenants-delete-policy-realpg.test.mjs
       - name: HNSW profiling safety and measurement checks
         run: node --test scripts/hnsw-profile.test.mjs
+      - name: Offline conversion funnel checks
+        run: node --test scripts/conversion-funnel.test.mjs
       # BRA-218: the measurement workflow's contract (ops-readonly-probe.yml, env inventory
       # allowlist) and the guard that every scripts/*.test.mjs is listed in a node --test
       # step above. The node:test summary in the log ("tests N / pass N") shows they ran.
