@@ -204,13 +204,18 @@ async function claimDelivery(
     throw new IapTransientDeliveryError("DELIVERY_IN_FLIGHT");
   }
 
+  if (existing.status !== "RETRYABLE" && existing.status !== "PROCESSING") {
+    throw new IapTransientDeliveryError("DELIVERY_IN_FLIGHT");
+  }
   try {
     const previousOrphans = priorOrphans(existing);
     const nextAttempts = existing.attempts + 1;
     const changed = await store.updateMany({
       where: {
         id: existing.id,
-        status: { in: ["RETRYABLE", "PROCESSING"] },
+        // A late seal changes PROCESSING to RETRYABLE without incrementing
+        // attempts. Its new evidence must be read before another claim.
+        status: existing.status,
         attempts: existing.attempts,
       },
       data: {

@@ -405,6 +405,39 @@ describe("durable IAP delivery reliability", () => {
     await expect(processIapDelivery(appleDelivery, missing, db.store, 2)).rejects.toMatchObject({ httpStatus: 503 });
   });
 
+  it("BRA-302: a late seal between lease read and reclaim invalidates the claim", async () => {
+    const db = memoryStore();
+    const missing = async () => { throw new IapOrphanDeliveryError(); };
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 2)).rejects.toMatchObject({ httpStatus: 503 });
+    const row = [...db.rows.values()][0];
+    const stale = { ...row, status: "PROCESSING", processingStartedAt: new Date(0), failureCode: null };
+    // The original worker sealed the row just after the contender read it.
+    const contender = { ...db.store, findUnique: async () => stale };
+    const effect = vi.fn(missing);
+    await expect(processIapDelivery(appleDelivery, effect, contender, 2)).rejects.toMatchObject({ code: "DELIVERY_IN_FLIGHT" });
+    expect(effect).not.toHaveBeenCalled();
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 2)).resolves.toMatchObject({ disposition: "poisoned" });
+  });
+
+  it.each([1, 20])("BRA-302: respects the configured bound %i", async (limit) => {
+    const db = memoryStore();
+    const missing = async () => { throw new IapOrphanDeliveryError(); };
+    for (let i = 1; i < limit; i++) {
+      await expect(processIapDelivery(appleDelivery, missing, db.store, limit)).rejects.toMatchObject({ code: "ORPHAN_TRANSACTION" });
+    }
+    await expect(processIapDelivery(appleDelivery, missing, db.store, limit)).resolves.toMatchObject({ disposition: "poisoned" });
+    expect([...db.rows.values()][0]).toMatchObject({ attempts: limit, failureCode: "ORPHAN_TRANSACTION" });
+  });
+
+  it("BRA-302: an old unsuffixed code proves just one confirmed miss even after many deliveries", async () => {
+    const db = memoryStore();
+    const missing = async () => { throw new IapOrphanDeliveryError(); };
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 3)).rejects.toMatchObject({ httpStatus: 503 });
+    Object.assign([...db.rows.values()][0], { attempts: 99, failureCode: "ORPHAN_TRANSACTION" });
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 3)).rejects.toMatchObject({ httpStatus: 503 });
+    await expect(processIapDelivery(appleDelivery, missing, db.store, 3)).resolves.toMatchObject({ disposition: "poisoned" });
+  });
+
   it("BRA-302: other transient failures are still never poisoned at attempt N", async () => {
     const db = memoryStore();
     const effect = vi.fn(async () => {
