@@ -232,6 +232,20 @@ const envShape = z.object({
       },
       { message: "APPLE_ASN_ACCEPTED_ENVIRONMENTS must be a comma separated list of: Production, Sandbox, Xcode, LocalTesting" },
     ),
+  // BRA-303: source address check of the Apple notification endpoint. off (default) = no check; log = a request
+  // from outside Apple's 17.0.0.0/8 is logged and counted and still processed; enforce = refused with 403 before
+  // any signature work. The address is req.ip only (Express trust proxy = TRUST_PROXY_HOPS), never a header.
+  APPLE_NOTIFY_SOURCE_IP_MODE: z.enum(["off", "log", "enforce"]).default("off"),
+  // BRA-303: oldest accepted signedDate of a verified notification, in hours (also 5 minutes of clock skew into the
+  // future). Apple retries a failed delivery for roughly 72 hours, so the window must stay wider than that.
+  APPLE_NOTIFY_MAX_AGE_HOURS: z.coerce.number().positive().max(24 * 365).default(168),
+  // BRA-303: the app's numeric Apple id (digits only). When set, a Production notification must carry the same
+  // data.appAppleId. Unset = no check. Sandbox notifications are never checked (Apple does not send the id there).
+  APPLE_APP_APPLE_ID: z
+    .string()
+    .optional()
+    .transform((v) => (v?.trim() ? v.trim() : undefined))
+    .refine((v) => v === undefined || /^[0-9]+$/.test(v), { message: "APPLE_APP_APPLE_ID must be a digit string" }),
   // Legacy verifyReceipt fallback (pre-StoreKit 2 builds):
   APPLE_SHARED_SECRET: z.string().optional(),
   // Google Play Developer API:

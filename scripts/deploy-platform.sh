@@ -812,6 +812,11 @@ migration_is_eligible() {
   local timeout_set="^SET[[:space:]]+LOCAL[[:space:]]+(LOCK_TIMEOUT|STATEMENT_TIMEOUT)([[:space:]]*=[[:space:]]*|[[:space:]]+TO[[:space:]]+)'[1-9][0-9]*(MS|S|MIN)'\$"
   # Postgres units are case-sensitive: the original text must carry the lower-case unit.
   local timeout_unit="'[1-9][0-9]*(ms|s|min)'\$"
+  # Words that would bring a query, row data or another table into an expand statement.
+  local query_word="(^|[^A-Z0-9_])(AS|SELECT|WITH|EXECUTE|RETURNING|INSERT|MERGE|VALUES|INHERITS|PARTITION)([^A-Z0-9_]|\$)"
+  local terminated=";[[:space:]]*\$"
+  local default_word="(^|[^A-Z0-9_])DEFAULT([^A-Z0-9_]|\$)"
+  local default_value="('([^']|'')*'(::[A-Z_][A-Z0-9_]*)?|-?[0-9]+(\\.[0-9]+)?|TRUE|FALSE|NULL|CURRENT_TIMESTAMP|CURRENT_DATE)"
   test -f "$delta_manifest" || return 1
   if reviewed_subscription_plan_bundle "$staged" "$delta_manifest"; then
     return 0
@@ -875,20 +880,51 @@ migration_is_eligible() {
     case "$relative" in packages/db/prisma/migrations/*/migration.sql) ;; *) return 1 ;; esac
     file="$staged/$relative"
     test -f "$file" && test ! -L "$file" || return 1
-    normalized="$(awk '
-      BEGIN { inblock=0 }
+    # A NUL byte ends a line early in some awk builds: refuse it.
+    tr -d '\000' < "$file" | cmp -s - "$file" || return 1
+    # Strip comments the way SQL lexes them, left to right: a -- comment ends the line and
+    # comment markers inside a '...' literal are literal text. Fail closed (exit 42) on
+    # whatever cannot be lexed with certainty here: dollar quotes, quoted identifiers,
+    # backslashes, nested or stray block markers, /* or */ inside a -- comment, and
+    # ; -- /* */ inside a literal (those would change how statements are split below).
+    normalized="$(awk -v q="'" '
+      BEGIN { block=0; lit=0; bad=0 }
       {
-        line=$0
-        while (1) {
-          if (inblock) {
-            if (match(line,/\*\//)) { line=substr(line,RSTART+RLENGTH); inblock=0 } else { line=""; break }
-          } else if (match(line,/\/\*/)) {
-            before=substr(line,1,RSTART-1); line=substr(line,RSTART+RLENGTH); inblock=1; printf "%s ",before
-          } else { sub(/--.*/,"",line); print line; break }
+        line=$0; out=""; n=length(line); i=1
+        # Postgres also ends a -- comment at a bare CR; only a CRLF line end is accepted.
+        if (index(substr(line,1,n-1),"\r")) { bad=1; exit }
+        while (i <= n) {
+          c=substr(line,i,1); d=substr(line,i,2)
+          if (block) {
+            if (d == "/*") { bad=1; exit }
+            if (d == "*/") { block=0; out=out " "; i+=2; continue }
+            i++; continue
+          }
+          if (lit) {
+            if (c == q) {
+              if (substr(line,i+1,1) == q) { out=out q q; i+=2; continue }
+              lit=0; out=out c; i++; continue
+            }
+            if (c == ";" || c == "\\" || d == "--" || d == "/*" || d == "*/") { bad=1; exit }
+            out=out c; i++; continue
+          }
+          if (d == "--") {
+            rest=substr(line,i)
+            if (index(rest,"/*") || index(rest,"*/")) { bad=1; exit }
+            break
+          }
+          if (d == "/*") { block=1; out=out " "; i+=2; continue }
+          if (d == "*/" || c == "\"" || c == "$" || c == "\\") { bad=1; exit }
+          if (c == q) lit=1
+          out=out c; i++
         }
+        print out
       }
-      END { if (inblock) exit 42 }
+      END { if (bad || block || lit) exit 42 }
     ' "$file")" || return 1
+    # Every statement, the last one included, must end with a ";": the file must end with one
+    # (trailing whitespace allowed), so a file with an earlier ";" but an unterminated last statement is refused.
+    [[ "$normalized" =~ $terminated ]] || return 1
     leading=1 timed=0
     while IFS= read -r statement; do
       statement="$(printf '%s' "$statement" | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ //;s/ $//')"
@@ -907,17 +943,27 @@ migration_is_eligible() {
         return 1
       fi
       if [[ "$upper" =~ ^CREATE[[:space:]]+TABLE[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
-        :
+        # A query or another table cannot ride along (CREATE TABLE ... AS (WITH ... DELETE ...)).
+        [[ "$upper" =~ $query_word ]] && return 1
       elif [[ "$upper" =~ ^ALTER[[:space:]]+TABLE[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ADD[[:space:]]+COLUMN[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+.+$ ]]; then
+        # One action only: a comma could chain another action (", DROP COLUMN ...").
+        case "$upper" in *,*) return 1 ;; esac
+        [[ "$upper" =~ $query_word ]] && return 1
         printf '%s' "$upper" | grep -Eiq \
-          '(^|[[:space:]])(NOT[[:space:]]+NULL|REFERENCES|PRIMARY[[:space:]]+KEY|UNIQUE|CHECK)([[:space:]]|$)' && return 1
+          '(^|[^[:alnum:]_])(NOT[[:space:]]+NULL|REFERENCES|PRIMARY[[:space:]]+KEY|UNIQUE|CHECK|CONSTRAINT|SMALLSERIAL|BIGSERIAL|SERIAL[248]?)([^[:alnum:]_]|$)' && return 1
+        # A default runs for every existing row: only one plain constant, as the last clause.
+        if [[ "$upper" =~ $default_word ]]; then
+          [[ "$upper" =~ ^(.*)[[:space:]]DEFAULT[[:space:]]+$default_value$ ]] || return 1
+          [[ "${BASH_REMATCH[1]}" =~ $default_word ]] && return 1
+        fi
       elif [[ "$upper" =~ ^CREATE[[:space:]]+INDEX([[:space:]]+CONCURRENTLY)?[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]+ON[[:space:]]+[A-Z_][A-Z0-9_]*[[:space:]]*\(.+\)$ ]]; then
-        :
+        [[ "$upper" =~ $query_word ]] && return 1
       else
         return 1
       fi
     done < <(printf '%s\n' "$normalized" | awk 'BEGIN{RS=";"}{gsub(/[\r\n]+/," "); print}')
   done < <(awk '{print $2}' "$delta_manifest")
+  return 0
 }
 
 verify_manifest_membership() {

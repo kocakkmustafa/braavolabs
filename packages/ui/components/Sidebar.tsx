@@ -13,6 +13,7 @@ import { badgeText } from "../lib/ux-inbox/waiting-count";
 import { waitingTotal } from "../lib/ux-inbox/waiting";
 import { formatNumber } from "../i18n/locales";
 import { useLocale } from "next-intl";
+import { isLegalGatedNavHref } from "../lib/nav-legal-gate";
 
 // labelKey → nav.* i18n key (localized at render). Labels were hardcoded EN;
 // now resolved per-locale.
@@ -44,7 +45,7 @@ type NavItem = { href: string; labelKey: string; icon: string; publicOnly?: bool
  */
 export function navItemsFor(authed: boolean, unifiedInbox: boolean): NavItem[] {
   if (!authed) return [...NAV_ITEMS.filter((i) => !i.authOnly), ...PUBLIC_ITEMS];
-  const items: NavItem[] = NAV_ITEMS.filter((i) => !i.publicOnly);
+  const items: NavItem[] = NAV_ITEMS.filter((i) => !i.publicOnly && !isLegalGatedNavHref(i.href));
   if (!unifiedInbox) return items;
   return items.filter((i) => i.href !== "/approvals").map((i) => (i.href === "/inbox" ? { ...i, badge: true } : i));
 }

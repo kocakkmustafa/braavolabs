@@ -36,6 +36,7 @@ import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
 import { AppleNotificationScopeError } from "./apple-scope";
+import { appleSourceIpLabel, isAppleSourceIp, type AppleSourceIpMode } from "./apple-source-ip";
 import { APPLE_CERT_RETRY_WINDOW_MS, APPLE_SIGNED_PAYLOAD_MAX_CHARS, appleSignedInput, countAppleNotifyRejection } from "./limits";
 import { JwsCertificateValidityError } from "./jws";
 import { appleScopeRefusedCounter } from "../../../lib/telemetry";
@@ -74,6 +75,7 @@ import {
 } from "./catalog";
 import crypto from "node:crypto";
 import {
+  IapOrphanDeliveryError,
   IapPoisonDeliveryError,
   IapTransientDeliveryError,
   deliveryFingerprint,
@@ -649,6 +651,8 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
     }
     const provider: NativeIapProvider = body.provider;
     const googleReadStartedAt = provider === "google" ? new Date() : null;
+    // BRA-330: moment BEFORE the store read; lets the ledger refuse a stale answer over a fresher event.
+    const verifyObservedAt = new Date();
     const verified = await verifyNativeReceipt(provider, body.receipt, body.productId, tenantId);
     const googleReadCompletedAt = provider === "google" ? new Date() : null;
     const storedVerifiedAt = googleReadCompletedAt ?? new Date();
@@ -821,7 +825,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
     if (!granting) {
       const terminalTier = catalogProduct.sale === "manual-review" ? receiptTier : planTier;
       if (terminalTier) {
-        const terminalEvent = mapIapVerify(provider, verified, terminalTier, currentGoogleAlias);
+        const terminalEvent = mapIapVerify(provider, verified, terminalTier, currentGoogleAlias, verifyObservedAt);
         try {
           const projected = await recordVerifiedEntitlement({
             tenantId,
@@ -869,7 +873,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       throw new AppError(409, "Verified receipt is not eligible for entitlement");
     }
 
-    const mappedEvent = mapIapVerify(provider, verified, receiptTier, currentGoogleAlias);
+    const mappedEvent = mapIapVerify(provider, verified, receiptTier, currentGoogleAlias, verifyObservedAt);
 
     let projectedPlan;
     try {
@@ -981,6 +985,8 @@ iapRouter.post(
       // approved_mapping and expired both require a fresh provider read. The
       // receipt stays ephemeral and is never forwarded to the review store.
       const googleReadStartedAt = current.provider === "google" ? new Date() : null;
+      // BRA-330: moment BEFORE the store read (Apple only consumes it), same as /verify.
+      const decisionObservedAt = new Date();
       const verified = await verifyNativeReceipt(current.provider, body.receipt, current.productId, tenantId);
       const googleReadCompletedAt = current.provider === "google" ? new Date() : null;
       validateManualReviewReason(reason, [body.receipt, verified.originalTransactionId]);
@@ -1085,7 +1091,7 @@ iapRouter.post(
       const currentGoogleAlias = current.provider === "google"
         ? normalizedGoogleAliases(verified as VerifiedGoogleReceipt)[0]
         : undefined;
-      const mappedEvent = mapIapVerify(current.provider, verified, body.targetTier, currentGoogleAlias);
+      const mappedEvent = mapIapVerify(current.provider, verified, body.targetTier, currentGoogleAlias, decisionObservedAt);
       if (!mappedEvent) throw new AppError(409, "Verified receipt is not eligible for entitlement");
 
       let decided;
@@ -1195,6 +1201,16 @@ function providerFailure(error: unknown, provider: "APPLE" | "GOOGLE"): never {
   throw new IapTransientDeliveryError(`${provider}_PROVIDER_UNAVAILABLE`);
 }
 
+/**
+ * BRA-302 r4: may a Prisma "record not found" on the subscription row be read as "no such row"? Only when this
+ * process binds the system scope (RLS_BIND_SYSTEM_SCOPE === true), because only then row-level security cannot
+ * hide a row that exists. With the flag off (the default) a missing row is "cannot tell" and the caller keeps
+ * answering 503, so orphan counting does not run at all. No database read is involved.
+ */
+function rowVisibilityIsTrustworthy(): boolean {
+  return env.RLS_BIND_SYSTEM_SCOPE === true;
+}
+
 async function applyAppleReliable(note: AppleNotification): Promise<void> {
   let verified: Awaited<ReturnType<typeof verifyAppleReceipt>>;
   try {
@@ -1221,6 +1237,17 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
         lastVerifiedAt: new Date(),
       },
     });
+  } catch (error) {
+    // BRA-302: Prisma P2025 = no local row for this transaction (the user never reached /verify). Bounded by the
+    // delivery ledger; any other database failure stays a plain transient error.
+    // Only when "no visible row" really means "no row": that holds only while the system scope is bound
+    // (RLS_BIND_SYSTEM_SCOPE); with the flag off a missing row stays a 503 (BRA-302 r4).
+    if ((error as { code?: string } | null)?.code === "P2025" && rowVisibilityIsTrustworthy()) {
+      throw new IapOrphanDeliveryError();
+    }
+    throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
+  }
+  try {
     await stampStoreEnvironment(
       prisma,
       { originalTransactionId: verified.originalTransactionId, tenantId: updated.tenantId },
@@ -1309,13 +1336,15 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
 /**
  * BRA-300 (B3): make a refused scope visible. A genuine Production notification must NEVER be refused for its
  * bundle id (a wrong APPLE_BUNDLE_ID would silently swallow every real event, and Apple does not resend a 200),
- * so a bundle mismatch is logged at error level; an unaccepted environment is expected noise (warn). Counted by
- * fixed code and route mode. Only the fixed code is ever written, never a value from the payload.
+ * so a refusal of a Production notification is logged at error level, and a refusal of any other environment
+ * (Sandbox, Xcode, LocalTesting, unknown or missing) is expected noise (warn). BRA-538: the level follows the
+ * environment of the VERIFIED payload (carried by the error as a fixed label), not the refusal code. Counted by
+ * fixed code and route mode. Only the fixed code and the environment label are ever written, never a raw value.
  */
 function reportAppleScopeRefusal(error: AppleNotificationScopeError, mode: "reliable" | "legacy"): void {
-  const fields = { provider: "apple", code: error.code, mode, event: "iap.apple.scope_refused" };
-  if (error.code === "APPLE_BUNDLE_MISMATCH") {
-    logger.error(fields, "Apple notification refused: bundle id does not match APPLE_BUNDLE_ID");
+  const fields = { provider: "apple", code: error.code, environment: error.environment, mode, event: "iap.apple.scope_refused" };
+  if (error.environment === "Production") {
+    logger.error(fields, "Apple Production notification refused");
   } else {
     logger.warn(fields, "Apple notification refused");
   }
@@ -1324,6 +1353,39 @@ function reportAppleScopeRefusal(error: AppleNotificationScopeError, mode: "reli
   } catch {
     // metrics must never change the answer
   }
+}
+
+/**
+ * BRA-303: source address check of the Apple notify endpoint (APPLE_NOTIFY_SOURCE_IP_MODE, default off). Returns
+ * true when the request may go on. The address is `req.ip` only (Express trust proxy = TRUST_PROXY_HOPS); no
+ * forwarding header is read. The address itself is never logged, only a fixed label or its /8 prefix.
+ * enforce: outside (or unknown) answers 403 here, before any signature work, and no ledger row is written.
+ */
+function appleSourceIpAllows(req: Request, res: Response, mode: "reliable" | "legacy"): boolean {
+  const ipMode: AppleSourceIpMode = env.APPLE_NOTIFY_SOURCE_IP_MODE ?? "off";
+  if (ipMode === "off" || isAppleSourceIp(req.ip)) return true;
+  try {
+    logger.warn(
+      {
+        provider: "apple",
+        code: "APPLE_SOURCE_IP_OUTSIDE_RANGE",
+        event: "iap.apple.source_ip_outside_range",
+        mode: ipMode,
+        route: mode,
+        source: appleSourceIpLabel(req.ip),
+      },
+      "Apple notification from outside the Apple address range",
+    );
+  } catch {
+    // log only
+  }
+  // log mode does not reject the request, so it is not counted under the "rejected" reason
+  countAppleNotifyRejection(ipMode === "enforce" ? "source_ip_outside_range" : "source_ip_logged");
+  if (ipMode === "enforce") {
+    res.status(403).json({ ok: false, reason: "source-not-allowed" });
+    return false;
+  }
+  return true;
 }
 
 async function handleAppleReliable(req: Request, res: Response): Promise<void> {
@@ -1422,10 +1484,28 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
         deliveryId: note.notificationUUID,
         fingerprint: identityFingerprint,
       },
-      () => applyAppleReliable(note),
+      // BRA-303: a TEST notification is recorded SUCCEEDED and nothing else happens (no Apple call, no ownership,
+      // entitlement or subscription work).
+      note.notificationType === "TEST" ? async () => undefined : () => applyAppleReliable(note),
       undefined,
       env.IAP_DELIVERY_MAX_ATTEMPTS,
     );
+    if (result.reason === "ORPHAN_TRANSACTION") {
+      // The same bounded reference /verify logs, never the transaction id itself; logging must not change the answer.
+      try {
+        logger.warn(
+          {
+            provider: "apple",
+            code: "ORPHAN_TRANSACTION",
+            event: "iap.apple.orphan_transaction",
+            identityRef: iapCredentialReference("apple", note.originalTransactionId),
+          },
+          "Apple notification for a transaction without a local subscription recorded as poisoned after bounded retries",
+        );
+      } catch {
+        // log only
+      }
+    }
     res.status(result.httpStatus).json({ ok: true, disposition: result.disposition });
   } catch (error) {
     const code = error instanceof IapTransientDeliveryError
@@ -1437,6 +1517,7 @@ async function handleAppleReliable(req: Request, res: Response): Promise<void> {
 }
 
 iapRouter.post("/apple/notify", systemScope("webhook:iap-apple"), iapWebhookRateLimit, async (req, res) => {
+  if (!appleSourceIpAllows(req, res, env.IAP_DELIVERY_RELIABILITY_ENABLED ? "reliable" : "legacy")) return;
   if (env.IAP_DELIVERY_RELIABILITY_ENABLED) {
     try {
       await handleAppleReliable(req, res);
@@ -1498,6 +1579,11 @@ iapRouter.post("/apple/notify", systemScope("webhook:iap-apple"), iapWebhookRate
     }
     logger.warn({ provider: "apple", code: "APPLE_JWS_INVALID" }, "Apple notification rejected");
     res.status(200).json({ ok: false, reason: "invalid-signature" });
+    return;
+  }
+  // BRA-303: a TEST notification carries nothing to apply (it never reaches Apple or the database).
+  if (note.notificationType === "TEST") {
+    res.status(200).json({ ok: true });
     return;
   }
   try {

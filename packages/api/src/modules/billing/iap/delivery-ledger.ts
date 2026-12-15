@@ -53,6 +53,8 @@ export interface IapDeliveryStore {
 export interface IapDeliveryResult {
   disposition: "processed" | "duplicate" | "poisoned";
   httpStatus: 200;
+  /** Set only when a bounded-retry refusal was recorded as POISONED (the fixed code, never a payload value). */
+  reason?: "ORPHAN_TRANSACTION";
 }
 
 const PROCESSING_LEASE_MS = 5 * 60_000;
@@ -83,6 +85,19 @@ export class IapTransientDeliveryError extends Error {
     super(`IAP delivery retry required (${safe})`);
     this.name = "IapTransientDeliveryError";
     this.code = safe;
+  }
+}
+
+/**
+ * BRA-302: the store verified the transaction but we hold no local row for it. This stays a transient (503)
+ * failure for the first `maxAttempts - 1` deliveries; the delivery that reaches `maxAttempts` is recorded as
+ * POISONED (`ORPHAN_TRANSACTION`) and acknowledged, so Apple stops retrying a row that may never exist.
+ * Only this "no row" case is bounded; every other transient failure keeps answering 503.
+ */
+export class IapOrphanDeliveryError extends IapTransientDeliveryError {
+  constructor() {
+    super("ORPHAN_TRANSACTION");
+    this.name = "IapOrphanDeliveryError";
   }
 }
 
@@ -224,12 +239,16 @@ export async function processIapDelivery(
       await persistStatus(store, claim, "POISONED", err.code);
       return { disposition: "poisoned", httpStatus: 200 };
     }
+    if (err instanceof IapOrphanDeliveryError && claim.attempts >= maxAttempts) {
+      await persistStatus(store, claim, "POISONED", err.code);
+      return { disposition: "poisoned", httpStatus: 200, reason: "ORPHAN_TRANSACTION" };
+    }
     const code = err instanceof IapTransientDeliveryError ? err.code : "DELIVERY_HANDLER_FAILED";
-    // `maxAttempts` bounds only local policy validation. A transient failure
-    // never becomes poison/200: Pub/Sub/Apple remain responsible for their
-    // external retry and DLQ policy even after our local counter is exceeded.
-    // Turning exhaustion into 200 would acknowledge and permanently drop the
-    // event before the external DLQ can observe it.
+    // Apart from the bounded "no local row" case handled above (BRA-302), a
+    // transient failure never becomes poison/200: Pub/Sub/Apple remain
+    // responsible for their external retry and DLQ policy even after our local
+    // counter is exceeded. Turning exhaustion into 200 would acknowledge and
+    // permanently drop the event before the external DLQ can observe it.
     await persistStatus(store, claim, "RETRYABLE", code);
     throw new IapTransientDeliveryError(code);
   }

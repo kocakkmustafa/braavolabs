@@ -19,6 +19,7 @@ import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
 import { writeLifecycle } from "../run/write-lifecycle";
+import { ownRunStep } from "../run/own-run-step";
 import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
 import { recoverCrashedRun } from "../run/crash-recovery";
@@ -337,7 +338,7 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
   // persisted output into previousOutput / sharedMemory) instead of re-running.
   // Only the not-yet-completed step (the one that paused) actually re-runs.
   const priorCompleted = await prisma.runStep.findMany({
-    where: { runId, status: "COMPLETED" },
+    where: { runId, status: "COMPLETED", ...ownRunStep(tenantId) },
     select: { id: true, stepIndex: true, output: true, costUsd: true },
   });
   const priorByIndex = new Map<number, { id: string; output: unknown; costUsd: number }>();

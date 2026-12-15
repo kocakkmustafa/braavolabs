@@ -8,6 +8,11 @@
  *  (a) sequential pipeline, PENDING run, two jobs at once: every step handler runs exactly once, one paid call, one tool_calls
  *      row per step, the run COMPLETES once, the cost is written once.
  *  (c) parallel group: the group's steps run once each.
+ *
+ * Claim gate: if the second job read the run only after the first job had already written RUNNING, it saw a RUNNING run, which is
+ * the unpinned case below, and the outcome depended on timing. A gate around the fresh-start claim guarantees both jobs read PENDING:
+ * (a) holds the second job's claim until the first has finished its own, which exercises the `onlyIfStatus` guard deterministically;
+ * (c) releases both claims together, which exercises the concurrent compare-and-set.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
@@ -24,6 +29,57 @@ vi.mock("../../modules/agent/claude", async (importOriginal) => {
 });
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../modules/run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
+
+type GateMode = "sequential" | "together";
+const gate = vi.hoisted(() => {
+  const g = {
+    mode: "sequential" as GateMode,
+    arrivals: 0,
+    wins: 0,
+    bothArrived: Promise.resolve(),
+    resolveBoth: () => {},
+    firstDone: Promise.resolve(),
+    resolveFirstDone: () => {},
+    reset(mode: GateMode) {
+      g.mode = mode;
+      g.arrivals = 0;
+      g.wins = 0;
+      g.bothArrived = new Promise<void>((r) => { g.resolveBoth = r; });
+      g.firstDone = new Promise<void>((r) => { g.resolveFirstDone = r; });
+    },
+  };
+  g.reset("sequential");
+  return g;
+});
+vi.mock("../../modules/run/write-lifecycle", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/run/write-lifecycle")>();
+  const timeout = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  return {
+    ...actual,
+    writeLifecycle: async (...args: Parameters<typeof actual.writeLifecycle>) => {
+      const [, , to, , guard] = args;
+      // only the fresh-start claim (PENDING -> RUNNING with the single-winner guard) is gated
+      if (to !== "RUNNING" || !guard?.onlyIfStatus?.includes("PENDING")) return actual.writeLifecycle(...args);
+      const order = ++gate.arrivals;
+      if (gate.arrivals >= 2) gate.resolveBoth();
+      const claim = async () => {
+        const won = await actual.writeLifecycle(...args);
+        if (won) gate.wins++;
+        return won;
+      };
+      if (gate.mode === "together") {
+        await Promise.race([gate.bothArrived, timeout(10_000)]);
+        return claim();
+      }
+      if (order === 1) {
+        await Promise.race([gate.bothArrived, timeout(10_000)]);
+        try { return await claim(); } finally { gate.resolveFirstDone(); }
+      }
+      await gate.firstDone;
+      return claim();
+    },
+  };
+});
 
 const dRedis = hasTestDb && TEST_REDIS_URL ? describe : describe.skip;
 const viaRun = (tenantId: string) => ({ run: { tenantId } });
@@ -84,6 +140,7 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
   }, HOOK_MS);
 
   beforeEach(() => {
+    gate.reset("sequential");
     stepsRun = [];
     freeHandler.mockReset();
     freeHandler.mockResolvedValue({ ok: true });
@@ -106,7 +163,8 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
     });
   });
 
-  async function twoJobs(steps: Array<{ name: string; order: number }>, status: "PENDING" | "RUNNING") {
+  async function twoJobs(steps: Array<{ name: string; order: number }>, status: "PENDING" | "RUNNING", mode: GateMode = "sequential") {
+    gate.reset(mode);
     await db.pipeline.update({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: steps.map((s) => ({ ...s, agentRole: "worker" })) as never } });
     const runId = await seedRun(db, seed, status);
     await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1, input: { task: "do it" } } });
@@ -120,6 +178,8 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
   async function expectOnce(runId: string, names: string[], paidStep: string, paidCost: number) {
     await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "COMPLETED", "run COMPLETED");
     await new Promise((r) => setTimeout(r, 1500)); // a second executor, if any, would act now
+    expect(gate.arrivals, "both jobs read the run as PENDING and reached the single-winner claim").toBe(2);
+    expect(gate.wins, "exactly one job won the claim").toBe(1);
     for (const n of names) {
       expect(stepsRun.filter((s) => s === n), `handler of step ${n}`).toHaveLength(1);
       const rows = await db.runStep.findMany({ where: { runId, name: n, ...viaRun(seed.tenantId) } });
@@ -167,7 +227,7 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
   }, 90_000);
 
   it("(c) parallel group {A, B} then report, two jobs at once: every group step runs once", async () => {
-    const runId = await twoJobs([{ name: "A", order: 0 }, { name: "B", order: 0 }, { name: "report", order: 1 }], "PENDING");
+    const runId = await twoJobs([{ name: "A", order: 0 }, { name: "B", order: 0 }, { name: "report", order: 1 }], "PENDING", "together");
     await expectOnce(runId, ["A", "B", "report"], "B", 0.01);
   }, 90_000);
 });
