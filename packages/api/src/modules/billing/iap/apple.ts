@@ -178,6 +178,41 @@ async function callAppleSubscriptionApi(
   return res.json() as Promise<AppleSubscriptionResponse>;
 }
 
+/**
+ * BRA-298. Only for an already owned production subscription. A chain can
+ * appear alongside other products in the response. Neither a different
+ * chain, an unsigned environment nor a legacy receipt can authorize replay.
+ */
+export async function verifyOwnedAppleSubscription(
+  originalTransactionId: string,
+  productId: string,
+): Promise<VerifiedReceipt | null> {
+  if (!env.APPLE_ISSUER_ID || !env.APPLE_KEY_ID || !env.APPLE_PRIVATE_KEY || !env.APPLE_BUNDLE_ID?.trim()) return null;
+  const response = await callAppleSubscriptionApi(originalTransactionId, PRODUCTION_BASE, 10_000);
+  const matches = response?.data?.flatMap(group => group.lastTransactions)
+    .filter(item => item.originalTransactionId === originalTransactionId);
+  if (matches?.length !== 1 || matches[0].status !== 1) return null;
+
+  const [tx, renewal] = await Promise.all([
+    verifyAppleJws(matches[0].signedTransactionInfo),
+    verifyAppleJws(matches[0].signedRenewalInfo),
+  ]);
+  if (
+    tx.originalTransactionId !== originalTransactionId || renewal.originalTransactionId !== originalTransactionId ||
+    tx.environment !== "Production" || renewal.environment !== "Production" ||
+    tx.bundleId !== env.APPLE_BUNDLE_ID || tx.productId !== productId || renewal.productId !== productId ||
+    tx.revocationDate != null || (tx.isUpgraded != null && tx.isUpgraded !== false) ||
+    (renewal.autoRenewStatus !== 0 && renewal.autoRenewStatus !== 1) ||
+    typeof tx.expiresDate !== "number" || !(new Date(tx.expiresDate).getTime() > Date.now()) ||
+    typeof tx.originalPurchaseDate !== "number" || !(new Date(tx.originalPurchaseDate).getTime() <= Date.now())
+  ) return null;
+  return {
+    originalTransactionId, status: "active", storeEnvironment: "production", bundleId: env.APPLE_BUNDLE_ID,
+    startedAt: new Date(tx.originalPurchaseDate), expiresAt: new Date(tx.expiresDate),
+    autoRenew: renewal.autoRenewStatus === 1,
+  };
+}
+
 export async function verifyAppleReceipt(
   receipt: string,
   productId: string,
