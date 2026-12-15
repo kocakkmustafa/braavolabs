@@ -394,6 +394,27 @@ describe("review fixes", () => {
     expect(r.status).toBe("COMPLETED");
     expect(handler).toHaveBeenCalledTimes(1);
   });
+  it("BRA-356: the lock checks the correction again before spending the grant", async () => {
+    const adj = await correction();
+    const reserve = reserveRow("s1", 1_000_000);
+    activityLogFindMany.mockResolvedValueOnce([reserve, adj])
+      .mockResolvedValue([reserve, { ...adj, details: { ...adj.details, actualMicros: 0 } }]);
+    estimate.mockReturnValue(1.5);
+    approvalFindMany.mockResolvedValue([grant(1.5)]);
+    await executeTool("paid_x", input, makeCtx({ limit: 2 }).ctx);
+    expect(activityLogFindMany.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it.each(["missing", "read failure"])("BRA-356: no correction when run status is unknown (%s)", async (reason) => {
+    handler.mockResolvedValue({ ok: true, costUsd: 0.01 });
+    runFindFirst.mockResolvedValueOnce({ status: "RUNNING" });
+    if (reason === "missing") runFindFirst.mockResolvedValue(null);
+    else runFindFirst.mockRejectedValue(new Error("read failed"));
+    await executeTool("paid_x", input, makeCtx().ctx);
+    expect(handler).toHaveBeenCalledOnce();
+    expect(activityLogCreate.mock.calls.map((c) => c[0].data.action)).not.toContain("tool.spend.adjust");
+  });
   it("a call cancelled in flight writes NO correction row (no refund after a cancel)", async () => {
     handler.mockResolvedValue({ ok: true, costUsd: 0.01 });
     runFindFirst.mockResolvedValueOnce({ status: "RUNNING" }).mockResolvedValue({ status: "CANCELLED" });
