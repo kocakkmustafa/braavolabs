@@ -6,5 +6,11 @@ export default defineConfig({
     passWithNoTests: false,
     include: ["src/**/*.{test,spec}.ts"],
     environment: "node",
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["**/*.{test,spec}.{ts,tsx}", "**/__tests__/**", "**/*.d.ts"],
+      reporter: ["json-summary"],
+    },
   },
 });
