@@ -78,6 +78,22 @@ describe("HTTP request correlation (BRA-147)", () => {
     },
   );
 
+  it("assigns independent server IDs when overlapping failures carry the same invalid ID", async () => {
+    const incoming = "fake-private-token";
+    const ids = await Promise.all([1, 2].map(async () => {
+      const response = await fetch(base + "/fail", { headers: { "X-Request-Id": incoming } });
+      expect(response.status).toBe(500);
+      const id = response.headers.get("X-Request-Id");
+      expect(id).toMatch(uuidV4);
+      expect(await response.json()).toEqual({ error: "Internal server error", requestId: id });
+      expect(sentry.setTag).toHaveBeenCalledWith("requestId", id);
+      return id;
+    }));
+    expect(ids[0]).not.toEqual(ids[1]);
+    expect(access.map((line) => JSON.parse(line).req.id).sort()).toEqual(ids.sort());
+    expect(JSON.stringify([access, errors.mock.calls, sentry.setTag.mock.calls])).not.toContain(incoming);
+  });
+
   it.each(["fake-private-token", "not an id", "a".repeat(128), "f".repeat(32) + ", " + "b".repeat(32)])(
     "replaces unsafe or ambiguous IDs without logging the original (%#)",
     async (incoming) => {

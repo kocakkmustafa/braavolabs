@@ -54,9 +54,11 @@ describe("Sentry credential boundary", () => {
     const scrubbed = sentryOptions.beforeSend({
       request: { headers: { "X-Request-Id": "fake-private-token" } },
       tags: { requestId: "fcf0731b-864a-442b-b12c-f1aaaca089fd" },
+      extra: { headers: [["x-request-id", "unsafe-pair-id"]], copy: "unsafe-pair-id" },
     });
     expect(scrubbed.request.headers["X-Request-Id"]).toBe(REDACTED);
     expect(scrubbed.tags.requestId).toBe("fcf0731b-864a-442b-b12c-f1aaaca089fd");
+    expect(JSON.stringify(scrubbed)).not.toContain("unsafe-pair-id");
   });
 
   it("scrubs request data/body/query/URLs and exception values before sending an error", () => {
