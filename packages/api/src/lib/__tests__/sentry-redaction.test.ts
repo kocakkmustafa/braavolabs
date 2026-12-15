@@ -343,6 +343,10 @@ describe("Sentry credential boundary", () => {
     const inheritOrSampleWith = vi.fn((fallback: number) => fallback);
 
     expect(sentryOptions.tracesSampler({
+      name: "POST /api/v1/billing/iap/restore-owned",
+      inheritOrSampleWith,
+    })).toBe(0);
+    expect(sentryOptions.tracesSampler({
       name: "POST /api/v1/billing/iap/verify",
       attributes: { "http.route": "/api/v1/billing/iap/verify" },
       inheritOrSampleWith,

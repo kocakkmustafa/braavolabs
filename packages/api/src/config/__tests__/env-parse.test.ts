@@ -95,3 +95,11 @@ describe("env parse (zod 4)", () => {
     await expect(loadEnv({ SENTRY_TRACES_SAMPLE_RATE: "1.5" })).rejects.toThrow();
   });
 });
+
+it("BRA-298 requires explicit API opt-in and defaults off in compose", async () => {
+  for (const value of ["", "1", "TRUE", "false", "true"]) {
+    expect((await loadEnv({ IAP_SILENT_RESTORE_ENABLED: value })).IAP_SILENT_RESTORE_ENABLED).toBe(value === "true");
+  }
+  const compose = readFileSync(join(__dirname, "../../../../../ENV/compose.prod.yaml"), "utf8");
+  expect(compose).toContain("IAP_SILENT_RESTORE_ENABLED: ${IAP_SILENT_RESTORE_ENABLED:-false}");
+});
