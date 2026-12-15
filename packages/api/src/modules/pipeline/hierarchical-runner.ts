@@ -47,6 +47,8 @@ interface DelegationContext {
   maxDepth: number;
   stepCounter: { value: number };
   totalCost: { value: number };
+  /** Per-run identity tracking works even when a worker throws a frozen object. */
+  countedWorkerErrors: WeakSet<object>;
   /**
    * Set when a delegation was refused by governance: the job budget (BRA-P0-08) or,
    * since BRA-111, any of the five risk stops (cost anomaly, loop, spam, brand, hard stop).
@@ -102,20 +104,29 @@ function isTurnBoundaryInterrupt(err: unknown): boolean {
   return err instanceof Error && err.name === "HandoffInterrupt";
 }
 
-/** Money an interrupted loop (worker or manager) already spent (its completed turns); anything unreadable counts as 0. */
-function interruptedWorkerCostUsd(err: unknown): number {
-  const cost = Number((err as { costSoFarUsd?: unknown } | null)?.costSoFarUsd);
-  return Number.isFinite(cost) && cost > 0 ? cost : 0;
-}
-
-/** BRA-210: the spend an error carries has been added to a ledger; zero it so a rethrow cannot be counted again. */
-function markCostCounted(err: unknown): void {
-  if (!(err instanceof Error)) return;
-  try {
-    Object.defineProperty(err, "costSoFarUsd", { value: 0, enumerable: false, writable: true, configurable: true });
-  } catch {
-    /* frozen error: nothing to zero */
-  }
+/**
+ * BRA-210: keep each attempt's paid turns locally. A throw can be a primitive or
+ * a frozen error. Success still uses the result total, never both sources.
+ */
+function loopSpend() {
+  let observed = 0;
+  return {
+    onPaid(delta: number) {
+      if (Number.isFinite(delta) && delta > 0) observed += delta;
+    },
+    onFailure(err: unknown, counted?: WeakSet<object>): number {
+      if (observed > 0) return observed;
+      // Legacy callers and interrupts can carry cost only on the error. A worker
+      // rethrown through the manager has already been charged to this run.
+      if (!err || typeof err !== "object" || counted?.has(err)) return 0;
+      try {
+        const cost = Number((err as { costSoFarUsd?: unknown }).costSoFarUsd);
+        return Number.isFinite(cost) && cost > 0 ? cost : 0;
+      } catch {
+        return 0;
+      }
+    },
+  };
 }
 
 /**
@@ -312,6 +323,7 @@ function ensureDelegateToolRegistered(): void {
       // BRA-111: the worker loop is GOVERNED, exactly like a sequential step: every tool
       // call goes through executeTool (approval gate, tenant scope, rate limit, tool_calls
       // row on this delegation's run-step) and the loop honours pause/cancel at turn boundaries.
+      const workerSpend = loopSpend();
       let workerResult: Awaited<ReturnType<typeof runAgentLoop>>;
       try {
         const resumeMessages = resumedRow
@@ -331,17 +343,18 @@ function ensureDelegateToolRegistered(): void {
             runStepId: stepRowId,
             autonomy: worker.autonomy,
             hierarchical: "worker",
+            onPaid: workerSpend.onPaid,
           },
         });
       } catch (err) {
         if (!isTurnBoundaryInterrupt(err)) {
-          // BRA-210: the crashed loop's completed turns were PAID (the error carries them as costSoFarUsd). Count them on
+          // BRA-210: the crashed loop's completed turns were PAID. Count them on
           // the run counter (the next delegation's budget gate and the final write see them) and on the row (a resume's
           // floor sums the rows). The error is then marked consumed so that, rethrown into the manager loop, it cannot be
           // counted a second time.
-          const paidUsd = interruptedWorkerCostUsd(err);
+          const paidUsd = workerSpend.onFailure(err);
           ctx.totalCost.value += paidUsd;
-          markCostCounted(err);
+          if (err && typeof err === "object") ctx.countedWorkerErrors.add(err);
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
           try {
             await prisma.runStep.update({
@@ -368,7 +381,7 @@ function ensureDelegateToolRegistered(): void {
         // Record that on the row (the resume floor, startingCost, sums costUsd over every delegation row) and on
         // the run's counter, exactly like the approval pause below; otherwise a resumed run forgets the spend
         // and the job budget can be spent twice.
-        const paidUsd = interruptedWorkerCostUsd(err);
+        const paidUsd = workerSpend.onFailure(err);
         ctx.totalCost.value += paidUsd;
         ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId, ctx.tenantId)) ?? "PAUSED";
         await prisma.runStep.update({
@@ -531,6 +544,7 @@ export async function processHierarchicalRun(opts: {
     stepCounter: { value: resume.maxStepIndex },
     // Taban max(run.costUsd, tohum): sayaç yalnız artar, run.costUsd hiçbir yazımda düşmez.
     totalCost: { value: startingCost(resume) },
+    countedWorkerErrors: new WeakSet(),
     budgetStop: { reason: null },
     runStop: { status: null },
     companyId: pipeline.companyId,
@@ -539,6 +553,7 @@ export async function processHierarchicalRun(opts: {
     resume,
   };
 
+  const managerSpend = loopSpend();
   let finalOutput: string;
   // BRA-111: the governed manager loop checkpoints its transcript on the `manager:dispatch` row every turn; the row
   // is closed in `finally` (like a sequential step) so it neither stays RUNNING nor keeps the whole conversation.
@@ -559,7 +574,7 @@ export async function processHierarchicalRun(opts: {
         // BRA-111: the manager loop is governed too (approval gate, tenant scope, rate limit,
         // tool_calls rows on the `manager:dispatch` step, pause/cancel at turn boundaries).
         // No dispatch row → no safe place to record calls: fail closed rather than run ungoverned.
-        govContext: requireManagerGovContext(ctx, manager.autonomy),
+        govContext: { ...requireManagerGovContext(ctx, manager.autonomy), onPaid: managerSpend.onPaid },
       });
       ctx.totalCost.value += result.totalCostUsd ?? 0;
       return result.finalContent;
@@ -570,14 +585,14 @@ export async function processHierarchicalRun(opts: {
     if (isTurnBoundaryInterrupt(err)) {
       managerOutcome = { status: "PENDING" };
       // The manager's completed turns were paid for (HandoffInterrupt carries them); delegations already added theirs.
-      ctx.totalCost.value += interruptedWorkerCostUsd(err);
+      ctx.totalCost.value += managerSpend.onFailure(err, ctx.countedWorkerErrors);
       await recordRunCost(runId, tenantId, ctx.totalCost.value);
       logger.info({ runId, status: await stoppedFromOutside(runId, tenantId) }, "Hierarchical run interrupted at a turn boundary — exiting without finalize");
       return;
     }
     managerOutcome = { status: "FAILED", error: (err instanceof Error ? err.message : String(err)).slice(0, 500) };
     // BRA-210: the crashed manager loop's own completed turns were paid too (delegations already added theirs).
-    ctx.totalCost.value += interruptedWorkerCostUsd(err);
+    ctx.totalCost.value += managerSpend.onFailure(err, ctx.countedWorkerErrors);
     // BRA-111: never overwrite a run the operator paused / cancelled (or the approval gate parked).
     const outside = await stoppedFromOutside(runId, tenantId);
     if (outside !== null) {
