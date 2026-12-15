@@ -175,6 +175,15 @@ describe("bütçe sınırı: budgetUsd = min(kalan, cap - harcanan)", () => {
     // min(1 - 0.2, 0.5 - 0.2) = 0.3
     expect(run.mock.calls[1][0].budgetUsd).toBeCloseTo(0.3);
   });
+  it.each(["CASCADE", "COMPARE"])("BRA-358: %s keeps later attempts within the assigned share", async (modelMode) => {
+    const run = mk((p) => res({ model: p.model, finalContent: BAD, totalCostUsd: 0.1 }));
+    await runStepWithModelMode({
+      agent: { model: STRONG, tools: [], modelMode, modelModeConfig: { compareModels: ["a", "b"] } },
+      companyConfig: {}, loopParams: { ...params, budgetUsd: 0.25 }, runLoop: run, runBudgetUsd: 1, priorSpentUsd: 0.2,
+    });
+    expect(run.mock.calls[1][0].budgetUsd).toBeCloseTo(0.15, 6);
+  });
+
   it("CASCADE cap yok: kalan koşu bütçesi", async () => {
     const run = mk((p) => p.model === STRONG ? res({ model: STRONG }) : res({ model: "claude-haiku-5-5", finalContent: BAD, totalCostUsd: 0.2 }));
     await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: "CASCADE" }, companyConfig: {}, loopParams: params, runLoop: run, runBudgetUsd: 1 });
