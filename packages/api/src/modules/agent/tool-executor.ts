@@ -57,6 +57,8 @@ export interface ToolExecResult {
   approvalId?: string;
   /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
   replayRefused?: true;
+  /** Permanently unavailable on replay. The grant was never touched. */
+  replayUnavailable?: true;
   /**
    * md.18 (13): the call was refused by the per-minute limit (or the limit could not be read) BEFORE any approval was spent, so
    * nothing ran and the grant is intact. The replay reports it DEFERRED ("call it again"), never "ran and failed".
@@ -591,9 +593,13 @@ export async function executeTool(
       moneyTouching: meta?.moneyTouching ?? false,
     };
   }
-  if (disabledFeature) {
+  const unavailable = dynamicTool ? undefined : tool.unavailableReason;
+  if (disabledFeature || unavailable) {
+    const disabled = disabledFeature
+      ? outboundFeatureDisabledError(disabledFeature)
+      : { code: "TOOL_UNAVAILABLE", message: unavailable };
     let refusalRowId: string | undefined;
-    if (disabledFeature === "deploy_merge" && context.runStepId) {
+    if ((disabledFeature === "deploy_merge" || unavailable) && context.runStepId) {
       // Refusal row for audit; no input/output (never log args or tokens).
       try {
         const row = await prisma.toolCall.create({
@@ -604,20 +610,20 @@ export async function executeTool(
             output: {} as any,
             status: "FAILED",
             durationMs: Date.now() - start,
-            error: "DEPLOY_MERGE_TOOLS_DISABLED",
+            error: disabled.code,
           },
         });
         refusalRowId = row?.id;
       } catch (logErr) {
-        logger.warn({ toolName }, "Could not record refused deploy/merge tool call");
+        logger.warn({ toolName }, "Could not record refused tool call");
       }
     }
-    const disabled = outboundFeatureDisabledError(disabledFeature);
     return {
       output: null,
       status: "FAILED",
       durationMs: Date.now() - start,
       error: `${disabled.code}: ${disabled.message}`,
+      ...(context.replayApproved && unavailable && !disabledFeature ? { replayUnavailable: true as const } : {}),
       ...(refusalRowId ? { toolCallId: refusalRowId } : {}),
     };
   }

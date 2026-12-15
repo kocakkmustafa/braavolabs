@@ -181,9 +181,28 @@ describe("unsupported PATCH config — native validation response", () => {
     expect(committed).toEqual(before);
   });
 
+  it.each(modes)("allows unrelated %s edits on an older agent with retired tools", async mode => {
+    const tools = ["web_search", "analyze_trends", "generate_post", "generate_content_strategy", "create_draft"];
+    committed.agent.tools = tools;
+    const body = mode === "patch" ? { name: "New", tools } : { updatedConfig: {
+      name: "New", role: "test", systemPrompt: "old prompt", model: "synthetic-model",
+      temperature: 0.4, maxTokens: 4096, tools,
+    } };
+    const { error } = await invoke(mode, "tenant-a", body);
+    expect(error).toBeUndefined();
+    expect(committed.agent).toMatchObject({ name: "New", tools });
+    expect(committed.versions[0].snapshot).toMatchObject({ name: "Old", tools });
+  });
+
+  it("rejects newly assigned retired tools before writing history", async () => {
+    const { error } = await invoke("patch", "tenant-a", { tools: ["web_search"] });
+    expect(error).toMatchObject({ statusCode: 400 });
+    expect(committed.versions).toEqual([]);
+  });
+
   it("keeps all supported flat configuration fields and atomic history/audit", async () => {
     const fields = { name: "New", role: "edited", systemPrompt: "new prompt", model: "synthetic-model-2",
-      maxTokens: 2048, tools: ["web_search"], autonomy: "SUPERVISED" };
+      maxTokens: 2048, tools: ["recall_memory"], autonomy: "SUPERVISED" };
     const { res, error } = await invoke("patch", "tenant-a", fields);
     expect(error).toBeUndefined();
     expect(res.body).toMatchObject(fields);

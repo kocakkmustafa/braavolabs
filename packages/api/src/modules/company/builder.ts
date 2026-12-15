@@ -189,7 +189,7 @@ When ready, output the company spec as a JSON block:
         "name": "...",
         "role": "...",
         "systemPrompt": "...",
-        "tools": ["generate_post", "create_draft", ...]
+        "tools": ["recall_memory", "create_draft", ...]
       }
     ],
     "pipelines": [

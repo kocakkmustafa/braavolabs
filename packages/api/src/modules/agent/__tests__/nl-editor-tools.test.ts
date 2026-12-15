@@ -145,7 +145,7 @@ describe("BRA-266 D1: a tool the agent already holds is not 'added' again", () =
     expect(r.summary).not.toMatch(/Added/);
   });
   it("a registered tool already held is still a no-op", () => {
-    expect(edit("add web search tool").changes).toEqual([]);
+    expect(edit("add recall memory tool", ["recall_memory"]).changes).toEqual([]);
   });
 });
 
@@ -159,15 +159,15 @@ describe("BRA-266 D2: short sentences that are not tool requests, and several to
     expect(edit("add a link to the footer").droppedTools).toEqual([]);
     expect(edit("add call to action tool").droppedTools).toEqual(["call_to_action"]);
   });
-  it("'add web search and email' adds BOTH registered tools (the second used to vanish silently)", () => {
-    const r = edit("add web search and email", []);
-    expect(r.updatedConfig.tools).toEqual(["web_search", "email_send"]);
+  it("'add recall memory and email' adds BOTH registered tools (the second used to vanish silently)", () => {
+    const r = edit("add recall memory and email", []);
+    expect(r.updatedConfig.tools).toEqual(["recall_memory", "email_send"]);
     expect(r.changes).toHaveLength(1);
     expect(r.droppedTools).toEqual([]);
   });
   it("comma lists and a trailing 'tool' work, a tool already held is skipped", () => {
-    const r = edit("add linkedin, email and web search tool", ["web_search"]);
-    expect(r.updatedConfig.tools).toEqual(["web_search", "social_create_post", "email_send"]);
+    const r = edit("add linkedin, email and recall memory tool", ["recall_memory"]);
+    expect(r.updatedConfig.tools).toEqual(["recall_memory", "social_create_post", "email_send"]);
   });
   it("an unavailable first tool is reported while the available second one is still added", () => {
     const r = edit("add sentiment analysis tool and email", []);
@@ -188,17 +188,17 @@ describe("BRA-266 D2: short sentences that are not tool requests, and several to
     expect(r.changes.filter((c) => c.field === "tools")).toEqual([]);
   });
   // teyit #406 (2): the sentence the body promises works, and does not report the second "add" as an unavailable tool
-  it("'add web search tool and add email tool' adds BOTH and reports nothing as unavailable", () => {
-    const r = edit("add web search tool and add email tool", []);
-    expect(r.updatedConfig.tools).toEqual(["web_search", "email_send"]);
+  it("'add recall memory tool and add email tool' adds BOTH and reports nothing as unavailable", () => {
+    const r = edit("add recall memory tool and add email tool", []);
+    expect(r.updatedConfig.tools).toEqual(["recall_memory", "email_send"]);
     expect(r.droppedTools).toEqual([]);
-    const c = edit("add linkedin and also add web search", []);
-    expect(c.updatedConfig.tools).toEqual(["social_create_post", "web_search"]);
+    const c = edit("add linkedin and also add recall memory", []);
+    expect(c.updatedConfig.tools).toEqual(["social_create_post", "recall_memory"]);
     expect(c.droppedTools).toEqual([]);
   });
   it("the rest of the sentence that is ANOTHER instruction is not taken for a tool", () => {
-    const r = edit("add web search and use sonnet", []);
-    expect(r.updatedConfig.tools).toEqual(["web_search"]);
+    const r = edit("add recall memory and use sonnet", []);
+    expect(r.updatedConfig.tools).toEqual(["recall_memory"]);
     expect(r.droppedTools).toEqual([]);
     expect(r.changes.map((c) => c.field).sort()).toEqual(["model", "tools"]);
     const t = edit("add linkedin posting tool and make the tone more formal", []);

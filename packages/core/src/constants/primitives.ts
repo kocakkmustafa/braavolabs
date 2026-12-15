@@ -30,7 +30,7 @@ export const PRIMITIVES: PrimitiveDef[] = [
     id: "CONTENT",
     name: "Content",
     description: "Content creation, scheduling, publishing",
-    defaultTools: ["generate_post", "create_draft", "schedule_content", "analyze_trends"],
+    defaultTools: ["create_draft", "schedule_content"],
   },
   {
     id: "OPERATIONS",
