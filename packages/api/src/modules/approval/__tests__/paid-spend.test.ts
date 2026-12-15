@@ -252,6 +252,10 @@ describe("P4 recorded spend: reserve rows minus nothing, adjusted down by min(ac
     const r = sumRecordedSpend([reserve("1", 100), { id: "r", action: "tool.spend.result", details: { spendId: "1", outcome: "failed" } }, { id: "x", action: "other", details: {} }]);
     expect(r).toEqual({ micros: 100, count: 1 });
   });
+  it("BRA-356: a later adjustment cannot turn an unreadable estimate into a refund", () => {
+    const r = sumRecordedSpend([{ id: "1", action: "tool.spend", details: { estimatedMicros: "x" } }, adjust("1", 0)]);
+    expect(r.micros).toBe(Number.MAX_SAFE_INTEGER);
+  });
   it("a reserve row with an unreadable estimate is counted at the cap value so the gate fails closed", () => {
     const r = sumRecordedSpend([{ id: "1", action: "tool.spend", details: { estimatedMicros: "x" } }]);
     expect(r.micros).toBe(Number.MAX_SAFE_INTEGER);

@@ -61,7 +61,7 @@ vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolved
 
 import { executeTool } from "../tool-executor";
 import { computeActionHash } from "../../approval/exact-action";
-import { createPaidSpend, MAX_PAID_CALLS_PER_RUN } from "../../approval/paid-spend";
+import { createPaidSpend, MAX_PAID_CALLS_PER_RUN, recordSpendAdjust } from "../../approval/paid-spend";
 
 const TENANT = "tenant-a";
 const handler = vi.fn();
@@ -108,6 +108,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   order.length = 0;
   vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+  vi.stubEnv("JWT_SECRET", "test-only-adjustment-proof-key-0000000000");
   estimate.mockReturnValue(0.25);
   handler.mockResolvedValue({ ok: true });
   approvalCreate.mockImplementation(async () => { order.push("card"); return { id: "card-1" }; });
@@ -355,11 +356,38 @@ describe("P4 spend record: before the handler, append-only, no input content", (
 });
 
 describe("review fixes", () => {
+  const correction = async () => {
+    const create = vi.fn().mockResolvedValue({ id: "a1" });
+    expect(await recordSpendAdjust({ activityLog: { create, findMany: vi.fn() } }, {
+      tenantId: TENANT, runId: "run-1", spendId: "s1", estimateMicros: 1_000_000, actualUsd: 0.1,
+    })).toBe(true);
+    return { id: "a1", ...create.mock.calls[0][0].data };
+  };
+
+  it.each(["unsigned", "edited", "different reservation", "different estimate", "rotated key"])(
+    "BRA-356: %s correction cannot release budget or consume an approval",
+    async (change) => {
+      const adj = await correction();
+      const id = change === "different reservation" ? "s2" : "s1";
+      if (change === "unsigned") adj.details = { spendId: id, actualMicros: 100_000, runId: "run-1" };
+      if (change === "edited") adj.details.actualMicros = 0;
+      if (change === "different reservation") adj.details.spendId = id;
+      if (change === "rotated key") vi.stubEnv("JWT_SECRET", "test-only-adjustment-proof-key-1111111111");
+      activityLogFindMany.mockResolvedValue([reserveRow(id, change === "different estimate" ? 900_000 : 1_000_000), adj]);
+      estimate.mockReturnValue(1.5);
+      approvalFindMany.mockResolvedValue([grant(1.5)]);
+      const r = await executeTool("paid_x", input, makeCtx({ limit: 2 }).ctx);
+      expect(r.status).toBe("FAILED");
+      expect(handler).not.toHaveBeenCalled();
+      expect(approvalUpdateMany).not.toHaveBeenCalled();
+    },
+  );
+
   it("a correction row lowered an earlier call: the next call the run lock authorised still RUNS (no spent grant without a run)", async () => {
     // limit 2.00; own charge of call 1 stays 1.00 in memory while its recorded total fell to 0.10 (reserve 1.00, adjust 0.10)
     const { ctx } = makeCtx({ limit: 2 });
     expect(ctx.spend.charge(1).ok).toBe(true);
-    activityLogFindMany.mockResolvedValue([reserveRow("s1", 1_000_000), { id: "a1", action: "tool.spend.adjust", details: { spendId: "s1", actualMicros: 100_000 } }]);
+    activityLogFindMany.mockResolvedValue([reserveRow("s1", 1_000_000), await correction()]);
     estimate.mockReturnValue(1.5);
     approvalFindMany.mockResolvedValue([grant(1.5)]);
     const r = await executeTool("paid_x", input, ctx);
