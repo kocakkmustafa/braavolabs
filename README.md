@@ -185,3 +185,14 @@ Production. CI status is shown by the badges above (the previous hard-coded test
 ## License
 
 Source-available, all-rights-reserved during early access. For commercial / self-hosting licensing reach out at [founder@braavolabs.com](mailto:founder@braavolabs.com).
+
+### Third-party dependency evidence
+
+The CI `release-provenance` archive includes `licenses.json` and `NOTICE.txt` alongside the CycloneDX SBOM. Verify them against `SHA256SUMS`. To regenerate just the two files offline from a frozen pnpm installation, run from the workspace root with an empty output directory:
+
+```sh
+out=$(mktemp -d)
+node scripts/production-notices.mjs "$out"
+```
+
+The inventory covers installed versions from `pnpm licenses list --prod` across the workspace. Optional packages vary by platform. Each row records the manifest's license string (`UNKNOWN` if absent or unsupported) and SHA-256 hashes for matching package-root texts such as LICENSE, LICENCE, COPYING and NOTICE. Review unknown declarations, empty file lists and any nested or bundled notices separately. This evidence does not establish the exact contents of a deployed image or resolve license obligations.
