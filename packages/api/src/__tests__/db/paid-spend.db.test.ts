@@ -235,6 +235,49 @@ d("paid-call budget share on a real database", () => {
     }
   });
 
+  it("BRA-335 counts every attempt and the current step once, including a higher live write", async () => {
+    const { loadSpendBudget, remainingBudgetMicros } = await import("../../modules/approval/paid-spend");
+    const { prisma } = await import("../../lib/db");
+    const id = await seedRun(db, seed, "RUNNING", "RUNNING");
+    const add = (status: "COMPLETED" | "PENDING" | "RUNNING" | "FAILED" | "ROLLED_BACK", costUsd: number | null) =>
+      db.runStep.create({ data: { runId: id, stepIndex: 0, name: "retry", status, reasoning: "budget fixture",
+        input: {}, costUsd, startedAt: new Date() } });
+    await add("COMPLETED", 0.1);
+    await add("FAILED", 0.2);
+    await add("ROLLED_BACK", 0.05);
+    await add("PENDING", 0.15);
+    await add("FAILED", null);
+    await add("RUNNING", 0.08);
+    const active = await add("RUNNING", 0.12);
+    const budget = (priorCostUsd: number, costUsd = 0, currentStepId = active.id) =>
+      runWithTenant(seed.tenantId, () => loadSpendBudget(prisma as never, {
+        runId: id, tenantId: seed.tenantId, currentStepId, priorCostUsd, run: { budgetUsd: 1, jobBudget: null, costUsd },
+      }));
+    expect(await budget(0.12)).toEqual({ limitMicros: 1_000_000, seedMicros: 700_000 });
+    expect((await budget(0.1)).seedMicros).toBe(700_000);
+    expect((await budget(0.15)).seedMicros).toBe(730_000);
+    const stored = await budget(0.12, 0.8);
+    expect(stored.seedMicros).toBe(800_000);
+    expect(remainingBudgetMicros(stored.limitMicros!, stored.seedMicros, 100_000)).toBe(100_000);
+    expect((await budget(0.12, 0, "missing")).limitMicros).toBeNull();
+    await add("FAILED", -0.01);
+    expect((await budget(0.12)).limitMicros).toBeNull();
+  });
+
+  it("BRA-335 refuses a completed step without a cost even alongside readable rows", async () => {
+    const { loadSpendBudget } = await import("../../modules/approval/paid-spend");
+    const { prisma } = await import("../../lib/db");
+    const id = await seedRun(db, seed, "RUNNING", "RUNNING");
+    for (const costUsd of [0.1, null]) {
+      await db.runStep.create({ data: { runId: id, stepIndex: 0, name: "step", status: "COMPLETED",
+        reasoning: "budget fixture", input: {}, costUsd, startedAt: new Date() } });
+    }
+    const b = await runWithTenant(seed.tenantId, () => loadSpendBudget(prisma as never, {
+      runId: id, tenantId: seed.tenantId, priorCostUsd: 0, run: { budgetUsd: 1, jobBudget: null, costUsd: 0 },
+    }));
+    expect(b.limitMicros).toBeNull();
+  });
+
   it("r3 M6: FOR SHARE is what makes reserve wait for a cancel that is writing (removing it turns this red)", async () => {
     const { reserveSpend } = await import("../../modules/approval/paid-spend");
     const { prisma, tenantTx } = await import("../../lib/db");
