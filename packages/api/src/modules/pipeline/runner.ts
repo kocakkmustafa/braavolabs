@@ -190,7 +190,7 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
   if (redelivered) {
     const parsedBudget = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);
     const maxRetries = !parsedBudget.ok ? 0 : (parsedBudget.budget?.maxRetries ?? Number.MAX_SAFE_INTEGER);
-    const rec = await recoverCrashedRun(prisma, runId, { tenantId, maxRetries });
+    const rec = await recoverCrashedRun(prisma, runId, { tenantId, maxRetries, onlyIfOwner: own.ownerId });
     if (rec.action === "lost") {
       logger.warn({ runId }, "Crash recovery lost the race — exiting without side effects");
       return;

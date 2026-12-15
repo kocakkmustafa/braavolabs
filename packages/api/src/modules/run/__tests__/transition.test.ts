@@ -32,7 +32,11 @@ import {
   type RunTransitionClient,
 } from "../transition";
 
+import { recoverCrashedRun } from "../crash-recovery";
+
 interface Row {
+  ownerWorkerId?: string;
+  retryCount?: number;
   id: string;
   tenant: string;
   status: LegacyRunStatus;
@@ -43,6 +47,7 @@ interface Row {
 }
 
 type Where = {
+  ownerWorkerId?: string;
   id: string;
   status?: string;
   state?: JobState | null;
@@ -77,6 +82,7 @@ function fakeClient(initial: Row, opts: { barrier?: () => Promise<void> } = {}) 
         const w = args.where;
         const matches =
           w.id === row.id &&
+          (w.ownerWorkerId === undefined || w.ownerWorkerId === row.ownerWorkerId) &&
           (w.status === undefined || w.status === row.status) &&
           (!("state" in w) || w.state === row.state);
         if (!matches) return { count: 0 };
@@ -406,5 +412,25 @@ describe("YENI-49 owner clearing on a move into RUNNING", () => {
     const { client, log } = fakeClient(mk("PENDING"));
     await transitionRun(client, "run_1", "RUNNING", { ...off, legacyUnchecked: true, extra: { ownerWorkerId: "w1" } });
     expect(log.datas[0]).toMatchObject({ ownerWorkerId: "w1" });
+  });
+});
+
+
+describe("run ownership races", () => {
+  it.each([0, 2])("a stale owner cannot recover or exhaust retries (max %i)", async (maxRetries) => {
+    const { client, row } = fakeClient({ ...mk("RUNNING", "RUNNING"), ownerWorkerId: "new", retryCount: 0 });
+    const outcome = await recoverCrashedRun(client, row.id, { ...on, maxRetries, onlyIfOwner: "old" });
+    expect(outcome).toEqual({ action: "lost" });
+    expect(row).toMatchObject({ status: "RUNNING", state: "RUNNING", retryCount: 0, ownerWorkerId: "new" });
+  });
+
+  it.each([true, false])("finalization checks ownership even with dual write %s", async (dualWrite) => {
+    const { client, row } = fakeClient({ ...mk("RUNNING", "RUNNING"), ownerWorkerId: "new" });
+    const opts = { tenantId: T, dualWrite, legacyUnchecked: true };
+    expect(await transitionRun(client, row.id, "COMPLETED", { ...opts, onlyIfOwner: "old" }))
+      .toMatchObject({ ok: false, reason: "lost_race" });
+    expect(row.status).toBe("RUNNING");
+    expect(await transitionRun(client, row.id, "COMPLETED", { ...opts, onlyIfOwner: "new" }))
+      .toMatchObject({ ok: true, noop: false });
   });
 });

@@ -120,6 +120,34 @@ describe("orphan sweeper", () => {
     expect(h.rows[0].owner).toBeNull();
   });
 
+  it("rechecks the queue for a job added after the previous candidate", async () => {
+    h.rows = [mk("first"), mk("later")];
+    h.enqueue.mockImplementationOnce(async () => { h.liveJobs.push("later"); });
+    expect(await sweep()).toMatchObject({ scanned: 2, requeued: 1, skipped: 1 });
+    expect(h.recover).toHaveBeenCalledTimes(1);
+    expect(h.recover.mock.calls[0]![2].onlyIfOwner).toMatch(/^sweeper-/);
+    expect(h.rows[1].owner).toBeNull();
+  });
+
+  it("an incomplete queue scan never consumes a retry", async () => {
+    h.rows = [mk("r1")];
+    h.liveJobs = Array(5_000).fill("other");
+    expect(await sweep()).toMatchObject({ requeued: 0, skipped: 1 });
+    expect(h.recover).not.toHaveBeenCalled();
+    expect(h.rows[0].owner).toBeNull();
+  });
+
+  it("losing the claim before release prevents a redundant enqueue", async () => {
+    h.rows = [mk("r1")];
+    h.recover.mockImplementationOnce(async () => {
+      h.rows[0].owner = "worker";
+      return { action: "resumed", retryCount: 1 };
+    });
+    expect(await sweep()).toMatchObject({ skipped: 1, requeued: 0 });
+    expect(h.rows[0].owner).toBe("worker");
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
   it("heartbeat never written (NULL) + stale row: recovered", async () => {
     h.rows = [mk("r1", { heartbeatAt: null, owner: null })];
     expect((await sweep()).requeued).toBe(1);
@@ -257,6 +285,7 @@ describe("orphan sweeper", () => {
     const res = await sweep();
     expect(res.scanned).toBe(2);
     expect(res.errors).toBe(1);
+    expect(h.rows.find(r => r.id === "a").owner).toBeNull();
     expect(res.requeued).toBe(1);
     expect(ORPHAN_SWEEP_BATCH).toBeGreaterThan(0);
   });

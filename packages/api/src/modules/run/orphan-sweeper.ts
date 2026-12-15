@@ -45,14 +45,14 @@ export interface OrphanSweepOptions {
   dualWrite?: boolean;
 }
 
-async function liveJobRunIds(): Promise<{ ids: Set<string>; complete: boolean }> {
-  const jobs = await runQueue.getJobs(["waiting", "active", "delayed", "prioritized"], 0, LIVE_SCAN_LIMIT - 1);
+async function liveJobRunIds(limit: number): Promise<{ ids: Set<string>; scanned: number }> {
+  const jobs = await runQueue.getJobs(["waiting", "active", "delayed", "prioritized"], 0, limit - 1);
   const ids = new Set<string>();
   for (const j of jobs) {
     const id = (j?.data as { runId?: string } | undefined)?.runId;
     if (id) ids.add(id);
   }
-  return { ids, complete: jobs.length < LIVE_SCAN_LIMIT };
+  return { ids, scanned: jobs.length };
 }
 
 export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<OrphanSweepResult> {
@@ -75,15 +75,19 @@ export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<
   });
   result.scanned = candidates.length;
 
-  let live: { ids: Set<string>; complete: boolean } | null = null;
+  // Refresh for each claim, with a shared scan budget. A queue snapshot from
+  // the previous run cannot rule out a newly enqueued resume or retry.
+  let remaining = LIVE_SCAN_LIMIT;
   const sweeperId = newOwnerId();
 
   for (const run of candidates) {
+    if (remaining <= 0) { result.skipped++; continue; }
     const tenantId = run.pipeline?.company?.tenantId;
     if (!tenantId) {
       result.errors++;
       continue;
     }
+    let claimed = false;
     try {
       // Same atomic claim as the runner: a fresh owner / a concurrent sweeper makes this count 0 (no write).
       // Sweeper mode: needs a stale heartbeat AND a stale row (even when the owner is NULL, so a second sweeper with an old
@@ -92,11 +96,12 @@ export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<
         result.skipped++;
         continue;
       }
+      claimed = true;
       // Live/deferred job check BEFORE any retry is spent: a run that already has a live job (or whose queue scan was
       // incomplete) is deferred untouched, so one crash never eats two allowances and maxRetries=1 never fakes retries_exhausted.
-      live ??= await liveJobRunIds();
-      if (live.ids.has(run.id) || !live.complete) {
-        await releaseRunOwnership(run.id, tenantId, sweeperId);
+      const live = await liveJobRunIds(remaining);
+      remaining -= live.scanned;
+      if (live.ids.has(run.id) || remaining <= 0) {
         result.skipped++;
         continue;
       }
@@ -104,12 +109,11 @@ export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<
       const maxRetries = !parsed.ok ? 0 : (parsed.budget?.maxRetries ?? Number.MAX_SAFE_INTEGER);
       // Flag OFF: no retry counter exists; the old stall behaviour (re-queue) is the recovery, independent of the flag.
       const rec = dual
-        ? await recoverCrashedRun(prisma, run.id, { tenantId, maxRetries, dualWrite: true })
+        ? await recoverCrashedRun(prisma, run.id, { tenantId, maxRetries, dualWrite: true, onlyIfOwner: sweeperId })
         : ({ action: "resumed", retryCount: 0 } as const);
 
       if (rec.action === "failed") {
         result.failed++;
-        await releaseRunOwnership(run.id, tenantId, sweeperId);
         await prisma.activityLog
           .create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: run.id, details: { reason: "retries_exhausted", maxRetries, via: "orphan_sweeper" } } })
           .catch((err: unknown) => logger.warn({ err, runId: run.id }, "Orphan sweeper: activity log failed (non-fatal)"));
@@ -117,18 +121,30 @@ export async function sweepOrphanedRuns(opts: OrphanSweepOptions = {}): Promise<
         continue;
       }
       if (rec.action !== "resumed") {
-        await releaseRunOwnership(run.id, tenantId, sweeperId);
         result.skipped++;
         continue;
       }
       // Resumed (CAS won, retry consumed): give the run up and queue ONE job for it (no live job: checked above).
-      await releaseRunOwnership(run.id, tenantId, sweeperId);
+      const released = await releaseRunOwnership(run.id, tenantId, sweeperId);
+      claimed = false;
+      if (!released) {
+        result.skipped++;
+        continue;
+      }
       await runWithTenant(tenantId, () => enqueueRun(run.id));
-      live.ids.add(run.id);
       result.requeued++;
     } catch (err) {
       result.errors++;
       logger.error({ err, runId: run.id }, "Orphan sweeper: run failed — continuing with the rest");
+    } finally {
+      if (claimed) {
+        try {
+          await releaseRunOwnership(run.id, tenantId, sweeperId);
+        } catch (err) {
+          result.errors++;
+          logger.error({ err, runId: run.id }, "Orphan sweeper: failed to release ownership");
+        }
+      }
     }
   }
   if (result.requeued || result.failed || result.errors) logger.info(result, "Orphan sweeper tick");
