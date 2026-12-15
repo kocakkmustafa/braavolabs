@@ -536,7 +536,8 @@ export async function executeStep(
   // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far
   // r3 W1: the ownership key is what THIS worker's claim wrote (`resumed.claimedAt`), never a re-read of the row: a hand-over between the
   // claim and the re-read would otherwise make this worker adopt the NEW owner's key. A newly created row: the startedAt it was created with.
-  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt: (resumed ? resumed.claimedAt : runStep.startedAt) ?? null });
+  const claimStartedAt = (resumed ? resumed.claimedAt : runStep.startedAt) ?? null;
+  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt });
 
   await publishRunEvent(runId, {
     type: "STEP_STARTED",
@@ -593,7 +594,8 @@ export async function executeStep(
     // told what happened. Never throws: on any failure the step falls back to milestone M (the guidance built at the claim).
     // BRA-227 PR-3 (flag ON only): the paid-call budget share of this loop, every cost counted once (r2 N1); any read failure = no limit
     const spendBudget = exactOn
-      ? await loadSpendBudget(prisma as never, {
+      ? await loadSpendBudget(prisma, {
+          currentStep: { id: runStep.id, startedAt: claimStartedAt },
           tenantId: stepTenantId,
           runId: run.id,
           run: { budgetUsd: run.budgetUsd, jobBudget: (run as { jobBudget?: unknown }).jobBudget, costUsd: (run as { costUsd?: unknown }).costUsd },

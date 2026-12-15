@@ -15,6 +15,7 @@
  *   tool.spend.adjust   only when the handler reported a real cost: min(actual, estimate); no report → the estimate stays
  * Rows are always read and written with the call's own tenant id.
  */
+import type { prisma } from "../../lib/db";
 import { parseJobBudget } from "../run/job-budget";
 import { consumeGrant, type ExpectedGrant, type GrantClient, type GrantRejection } from "./exact-action";
 
@@ -127,8 +128,8 @@ function decimalToNumber(v: unknown): number {
 
 /**
  * What the sequential executor hands the loop (AgentGovContext.spendBudget): the limit and the seed. Seed = the larger of what
- * the runner stored on the run (`run.costUsd`, which already holds the paused leg) and what the rows say (completed steps +
- * this step's paused leg), so the paused leg is counted once. Recorded paid spend is counted ON TOP (`remainingBudgetMicros`),
+ * the runner stored on the run (`run.costUsd`, which already holds the paused leg) and what the rows say (all other attempts +
+ * the current row or its carried cost, whichever is higher). Recorded paid spend is counted ON TOP (`remainingBudgetMicros`),
  * never subtracted from the seed: nothing proves a recorded paid amount sits inside the seed (a failed attempt, a crashed leg
  * or a parallel sibling is in the record only), so a paid amount that IS in the seed counts twice. That is the deliberate safe
  * side (a call may be refused needlessly, never over-spent). The exact fix needs a per-step paid amount column (migration):
@@ -137,48 +138,67 @@ function decimalToNumber(v: unknown): number {
 export function buildSpendBudget(
   run: { budgetUsd: unknown; jobBudget: unknown; costUsd: unknown },
   priorCostUsd: number,
-  completedCostUsd: number,
+  otherStepsUsd: number,
 ): { limitMicros: number | null; seedMicros: number } {
   const stored = usdToMicros(run.costUsd === null || run.costUsd === undefined ? 0 : decimalToNumber(run.costUsd));
   const prior = usdToMicros(priorCostUsd);
-  const completed = usdToMicros(completedCostUsd);
+  const others = usdToMicros(otherStepsUsd);
   const { limitMicros } = resolveSpendLimit(run.budgetUsd, run.jobBudget);
-  if (stored === null || prior === null || completed === null) return { limitMicros: null, seedMicros: 0 };
-  return { limitMicros, seedMicros: Math.max(stored, completed + prior) };
+  if (stored === null || prior === null || others === null || !Number.isSafeInteger(others + prior)) return { limitMicros: null, seedMicros: 0 };
+  return { limitMicros, seedMicros: Math.max(stored, others + prior) };
 }
 
 /**
- * The executor's entry (flag on only): reads the completed steps and the spend record, then `buildSpendBudget`. Any read
- * failure leaves the limit unknown, so every paid call of the loop refuses.
+ * BRA-335. A failed, rolled-back or still running attempt can already have
+ * paid costs. Sum in PostgreSQL by status so the result stays bounded even
+ * after many retries. Only the exact current row is replaced by its carried
+ * cost, and a later higher write on that row remains a floor.
  */
 export async function loadSpendBudget(
-  db: SpendReader & { runStep: { findMany(args: any): PromiseLike<Array<{ costUsd: unknown }>> } }, // eslint-disable-line @typescript-eslint/no-explicit-any
+  db: Pick<typeof prisma, "runStep">,
   a: {
     tenantId: string;
     runId: string;
+    currentStep?: { id: string; startedAt: Date | null };
     run: { budgetUsd: unknown; jobBudget: unknown; costUsd: unknown };
     priorCostUsd: number;
-    /** r4 P2: the paused leg's stored cost was negative / not a number (`priorCostUnreadable`, taken BEFORE `safeCost` turns it into 0) */
     priorCostUnreadable?: boolean;
   },
 ): Promise<{ limitMicros: number | null; seedMicros: number }> {
-  if (a.priorCostUnreadable) return { limitMicros: null, seedMicros: 0 };
+  const refused = { limitMicros: null, seedMicros: 0 };
+  if (a.priorCostUnreadable || usdToMicros(a.priorCostUsd) === null) return refused;
+  const scope = { runId: a.runId, run: { pipeline: { company: { tenantId: a.tenantId } } } };
   try {
-    const steps = await db.runStep.findMany({
-      where: { runId: a.runId, status: "COMPLETED", run: { pipeline: { company: { tenantId: a.tenantId } } } },
-      select: { costUsd: true },
+    const groups = await db.runStep.groupBy({
+      by: ["status"],
+      where: { ...scope, ...(a.currentStep ? { id: { not: a.currentStep.id } } : {}) },
+      _sum: { costUsd: true },
+      _min: { costUsd: true },
+      _count: { _all: true, costUsd: true },
     });
-    let completed = 0;
-    for (const s of steps) {
-      // r4 P2: a COMPLETED step always carries a cost (executor.ts writes `priorCostUsd + totalCostUsd` on completion), so NULL is
-      // not a legitimate state here: unreadable → limit unknown (RET), never 0
-      const v = s.costUsd === null || s.costUsd === undefined ? NaN : decimalToNumber(s.costUsd);
-      if (!Number.isFinite(v) || v < 0) return { limitMicros: null, seedMicros: 0 };
-      completed += v;
+    let others = 0;
+    for (const group of groups) {
+      // NULL is normal before a paid turn. Completion always writes a cost.
+      if (group.status === "COMPLETED" && group._count.costUsd !== group._count._all) return refused;
+      if (group._count.costUsd === 0) continue;
+      const amount = decimalToNumber(group._sum.costUsd);
+      if (usdToMicros(decimalToNumber(group._min.costUsd)) === null || usdToMicros(amount) === null) return refused;
+      others += amount;
     }
-    return buildSpendBudget(a.run, a.priorCostUsd, completed);
+    let prior = a.priorCostUsd;
+    if (a.currentStep) {
+      // A replacement worker can own the same RUNNING row under a newer timestamp.
+      if (!a.currentStep.startedAt) return refused;
+      const current = await db.runStep.findFirst({
+        where: { ...scope, id: a.currentStep.id, startedAt: a.currentStep.startedAt, status: "RUNNING" },
+        select: { costUsd: true },
+      });
+      if (!current || priorCostUnreadable(current.costUsd)) return refused;
+      if (current.costUsd !== null) prior = Math.max(prior, decimalToNumber(current.costUsd));
+    }
+    return buildSpendBudget(a.run, prior, others);
   } catch {
-    return { limitMicros: null, seedMicros: 0 };
+    return refused;
   }
 }
 
