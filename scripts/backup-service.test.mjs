@@ -181,10 +181,11 @@ function hermetic(dir, extra = {}) {
   return bin;
 }
 
-function runOffsite({ aws = 'ok', failOn = '', loops = 1, env = {}, curl = true, dumps = [DUMP(1)], uploaded = null }) {
+function runOffsite({ aws = 'ok', failOn = '', loops = 1, env = {}, curl = true, dumps = [DUMP(1)], uploaded = null, priorFails = 0 }) {
   const dir = mkdtempSync(join(tmpdir(), 'braavo-offsite-'));
   const backups = join(dir, 'backups'); const state = join(dir, 'state');
   mkdirSync(backups); mkdirSync(state);
+  if (priorFails) writeFileSync(join(state, 'fails'), String(priorFails) + '\n');
   for (const d of dumps) writeFileSync(join(backups, d), 'seed');
   if (uploaded) writeFileSync(join(state, 'uploaded'), uploaded.join('\n') + (uploaded.length ? '\n' : ''));
   const stubs = {
@@ -269,7 +270,7 @@ test('off-site: a file that keeps failing never blocks the others (newest first)
 test('off-site: with a daily interval every failed cycle alarms; a clean cycle clears the count', () => {
   const env = { ...CONFIGURED, ...DSN, BACKUP_OFFSITE_INTERVAL: '86400' };
   assert.equal(envelopes(runOffsite({ aws: 'fail', loops: 2, env })), 2);
-  assert.equal(runOffsite({ aws: 'ok', loops: 1, env }).st('fails'), null);
+  assert.equal(runOffsite({ aws: 'ok', loops: 1, env, priorFails: 2 }).st('fails'), null);
 });
 
 test('off-site: an invalid interval falls back to 900 s', () => {
@@ -304,12 +305,13 @@ test('off-site: BACKUP_OFFSITE_TEST_ALARM sends one test event without any failu
   assert.equal(r.st('fails'), null);
 });
 
-function runHealth({ unconfigured = false, lastOkAgeSec = null, dumpAgeHours = null }) {
+function runHealth({ unconfigured = false, lastOkAgeSec = null, dumpAgeHours = null, fails = 0 }) {
   const dir = mkdtempSync(join(tmpdir(), 'braavo-offsite-health-'));
   const backups = join(dir, 'backups'); const state = join(dir, 'state'); const tmp = join(dir, 'tmp');
   mkdirSync(backups); mkdirSync(state); mkdirSync(tmp);
   const now = Math.floor(Date.now() / 1000);
   if (unconfigured) writeFileSync(join(state, 'unconfigured'), '');
+  if (fails) writeFileSync(join(state, 'fails'), String(fails) + '\n');
   if (lastOkAgeSec !== null) writeFileSync(join(state, 'last_ok'), String(now - lastOkAgeSec) + '\n');
   if (dumpAgeHours !== null) { const f = join(backups, DUMP(1)); writeFileSync(f, 'seed');
     const t = new Date(Date.now() - dumpAgeHours * 3600 * 1000); utimesSync(f, t, t); }
@@ -330,6 +332,13 @@ test('off-site health: healthy when unconfigured, or when a clean cycle AND a fr
   assert.equal(runHealth({ lastOkAgeSec: 600, dumpAgeHours: 30 }), 1, 'copier is fine but no dump for 26 h: the dump service is broken');
   assert.equal(runHealth({ lastOkAgeSec: 600 }), 1, 'no dump at all');
   assert.equal(runHealth({ dumpAgeHours: 2 }), 1, 'never completed a clean cycle');
+});
+
+test('BRA-169: a recent success cannot mask a later upload failure', () => {
+  const fresh = { lastOkAgeSec: 600, dumpAgeHours: 2 };
+  assert.equal(runHealth({ ...fresh, fails: 1 }), 1, 'unhealthy from the first failed cycle');
+  assert.equal(runHealth({ ...fresh, fails: 2, unconfigured: true }), 0, 'idle copier ignores persisted failures');
+  assert.equal(runHealth(fresh), 0, 'healthy after a clean cycle clears the failure marker');
 });
 
 test('BRA-170: the tool comes from a pinned image, nothing is installed or downloaded at start-up', () => {
