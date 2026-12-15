@@ -13,7 +13,7 @@ import { prisma } from "../../lib/db";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
-import { redis } from "../../lib/redis";
+import { Prisma } from "@prisma/client";
 import { computeSpendForecast } from "./forecast";
 import { computeTenantSavings } from "./savings.service";
 import { getEffectivePlan, recordEntitlementEvent } from "./entitlement-ledger.service";
@@ -33,164 +33,70 @@ import {
 } from "@ai-company-os/integrations";
 import type { StripeConfig } from "@ai-company-os/integrations";
 
-/**
- * Idempotency key TTL — Stripe retries for up to 3 days, keep 7 for safety.
- */
-const WEBHOOK_EVENT_TTL_SECONDS = 7 * 24 * 60 * 60;
-
-/**
- * Returns true if this event.id has not been seen before (and marks it seen).
- *
- * Two-tier guard:
- *   1. Postgres `stripe_webhook_events` row with UNIQUE(stripe_event_id) —
- *      durable, survives Redis restart / eviction. The INSERT either
- *      succeeds (first-seen) or fails with P2002 (duplicate). This is
- *      the ground truth.
- *   2. Redis SETNX — fast-path cache. If we've seen the event in the
- *      last 7 days we can short-circuit before touching Postgres. The
- *      cache being missing/wrong only costs us one extra Postgres
- *      INSERT attempt — no correctness risk.
- *
- * The DB write is the source of truth. Redis is just optimization.
- *
- * Side effect: when this function returns true, a row exists in
- * `stripe_webhook_events` with processed_at = NULL. The caller is
- * expected to update it (markWebhookEventProcessed) once handler
- * logic finishes — that gives ops a clear "received vs processed"
- * audit trail.
- */
-/**
- * A claimed-but-unfinished row younger than this is assumed to still be
- * in-flight on another worker, so a concurrent duplicate delivery is
- * skipped rather than double-processed. Stripe's automatic retries
- * arrive minutes-to-hours later, comfortably past this window, so a
- * genuine retry of a failed/crashed handler always gets through.
- */
+// A crashed handler must become retryable. A claim only excludes overlapping
+// deliveries within this window, not a handler that runs longer than it.
 const WEBHOOK_RECLAIM_AFTER_MS = 2 * 60 * 1000;
 
-/**
- * "Seen before" ≠ "processed". A previous delivery may have claimed the
- * row and then FAILED (we 500'd — releaseWebhookEvent clears only the
- * Redis key, never the row) or the process crashed mid-handler (Redis
- * key survives for 7 days). In both cases the row's processedAt is
- * NULL. Treating the retry as a duplicate would answer 200 and
- * permanently drop the event — e.g. a paid plan upgrade that never
- * lands. So: resolve against the DB ground truth and RECLAIM stale
- * unprocessed rows for reprocessing.
- *
- * Returns true when the caller should run the handler again.
- */
-async function reclaimIfUnprocessed(eventId: string, type: string): Promise<boolean> {
-  const existing = await prisma.stripeWebhookEvent.findUnique({
-    where: { stripeEventId: eventId },
-    select: { processedAt: true, createdAt: true },
-  });
-  if (!existing) {
-    // Redis knows the id but the durable row is gone/never landed —
-    // nothing proves the handler ran. Process it.
-    return true;
-  }
-  if (existing.processedAt !== null) {
-    return false; // true duplicate — handler finished previously
-  }
-  if (Date.now() - existing.createdAt.getTime() < WEBHOOK_RECLAIM_AFTER_MS) {
-    // Claimed seconds ago — almost certainly a concurrent duplicate
-    // delivery with the original handler still in flight. Skip; if the
-    // original fails, Stripe's retry (minutes later) will reclaim.
-    logger.info({ eventId, type }, "Stripe webhook duplicate — original claim still in flight, skipped");
-    return false;
-  }
-  logger.warn(
-    { eventId, type },
-    "Stripe webhook retry of unprocessed event (processedAt=NULL) — reprocessing",
-  );
-  return true;
-}
+type WebhookClaim = "processed" | "pending" | { claimedAtMs: number };
 
+/**
+ * Every delivery needs a durable decision, even on a Redis hit. Use the
+ * unique event id for first admission and compare-and-swap for each retry.
+ * While processedAt is null, resultSummary holds the current attempt time.
+ * Older open rows have no summary and use the original receipt time.
+ */
 async function claimWebhookEvent(
   eventId: string,
   type: string,
   livemode: boolean,
   rawPayload: unknown,
-): Promise<boolean> {
-  // Fast path — Redis SETNX. First writer wins; a cache hit means the
-  // event id was seen recently, but completion is decided by the DB
-  // (see reclaimIfUnprocessed — a crashed handler leaves the key behind).
-  try {
-    const cacheHit = await redis.set(`stripe:webhook:${eventId}`, "1", "EX", WEBHOOK_EVENT_TTL_SECONDS, "NX");
-    if (cacheHit !== "OK") {
-      return reclaimIfUnprocessed(eventId, type);
-    }
-  } catch (err) {
-    // Redis failure → don't block the request, fall through to DB.
-    logger.warn({ err, eventId }, "Stripe webhook idempotency: Redis unavailable, using DB-only path");
-  }
+): Promise<WebhookClaim> {
+  const claim = { claimedAtMs: Date.now() };
+  const inserted = await prisma.stripeWebhookEvent.createMany({
+    data: { stripeEventId: eventId, type, livemode, rawPayload: rawPayload as object, resultSummary: claim },
+    skipDuplicates: true,
+  });
+  if (inserted.count === 1) return claim;
 
-  // Durable path — INSERT into stripe_webhook_events. Postgres unique
-  // constraint catches duplicates that Redis would have missed (e.g.
-  // after a Redis restart or maxmemory eviction).
-  try {
-    await prisma.stripeWebhookEvent.create({
-      data: {
-        stripeEventId: eventId,
-        type,
-        livemode,
-        rawPayload: rawPayload as object,
-      },
-    });
-    return true;
-  } catch (err) {
-    // Prisma P2002 = unique constraint violation = already-seen — but
-    // possibly never finished. Same reclaim logic as the Redis path.
-    const isDuplicate = err instanceof Error && /P2002|Unique constraint/.test(err.message);
-    if (isDuplicate) {
-      logger.info({ eventId }, "Stripe webhook duplicate caught at DB layer (Redis cache miss)");
-      return reclaimIfUnprocessed(eventId, type);
-    }
-    // Some other DB error — re-raise so the webhook handler returns 5xx
-    // and Stripe retries. Better to retry than to silently drop.
-    throw err;
-  }
+  const existing = await prisma.stripeWebhookEvent.findUnique({
+    where: { stripeEventId: eventId },
+    select: { id: true, processedAt: true, createdAt: true, resultSummary: true },
+  });
+  if (!existing) return "pending"; // Never acknowledge a vanished receipt.
+  if (existing.processedAt !== null) return "processed";
+
+  const previous = existing.resultSummary;
+  const claimedAt = previous && typeof previous === "object" && !Array.isArray(previous)
+    && typeof previous.claimedAtMs === "number" ? previous.claimedAtMs : existing.createdAt.getTime();
+  if (claim.claimedAtMs - claimedAt < WEBHOOK_RECLAIM_AFTER_MS) return "pending";
+
+  // A competing retry may have renewed the lease or finished since our read.
+  // Preserve the original timestamp and payload for audit.
+  const renewed = await prisma.stripeWebhookEvent.updateMany({
+    where: {
+      id: existing.id,
+      processedAt: null,
+      resultSummary: { equals: previous ?? Prisma.AnyNull },
+    },
+    data: { resultSummary: claim },
+  });
+  return renewed.count === 1 ? claim : "pending";
 }
 
-/**
- * Release a webhook event claim so Stripe can retry it.
- *
- * IMPORTANT: this only clears the Redis fast-path key. It deliberately
- * does NOT delete the Postgres row — the unique constraint on
- * `stripeEventId` is the durable defence against double-processing,
- * and if we deleted the row a Stripe retry that arrived while another
- * worker was mid-handler could re-acquire the claim, run the handler
- * a second time, and (e.g.) issue a second plan upgrade.
- *
- * The retried request hits `claimWebhookEvent` again, finds the row
- * (no Redis key but a Postgres row with processedAt = NULL), and the
- * INSERT raises P2002 — claimWebhookEvent then inspects the row: a
- * NULL processedAt means the previous handler never finished, so the
- * retry RE-PROCESSES the event instead of being swallowed as a
- * duplicate. Only rows already stamped processedAt are skipped.
- */
-async function releaseWebhookEvent(eventId: string): Promise<void> {
-  await redis.del(`stripe:webhook:${eventId}`).catch(() => {});
-}
-
-/**
- * Mark a webhook event as fully processed. Called after the handler
- * switch finishes successfully. Persists a small summary so ops can
- * see "what did we do with this event?" without re-reading the raw
- * payload.
- */
 async function markWebhookEventProcessed(
   eventId: string,
+  claim: { claimedAtMs: number },
   resultSummary: object,
 ): Promise<void> {
   try {
-    await prisma.stripeWebhookEvent.update({
-      where: { stripeEventId: eventId },
+    // A late handler must not overwrite a newer attempt or its final summary.
+    const done = await prisma.stripeWebhookEvent.updateMany({
+      where: { stripeEventId: eventId, processedAt: null, resultSummary: { equals: claim } },
       data: { processedAt: new Date(), resultSummary },
     });
+    if (done.count !== 1) logger.warn({ eventId }, "Stripe webhook: claim no longer current");
   } catch (err) {
-    // Non-fatal — the handler already succeeded, this is just bookkeeping.
+    // Keep completion best-effort after the side effects already succeeded.
     logger.warn({ err, eventId }, "Stripe webhook: failed to mark processed");
   }
 }
@@ -495,19 +401,21 @@ stripeWebhookRouter.post(
 
     logger.info({ type: event.type, id: event.id }, "Stripe webhook received");
 
-    // ─── Idempotency guard — Redis fast-path + Postgres durable backstop ───
-    // Stripe retries failed webhooks for up to 3 days; without this guard
-    // we'd create duplicate activity_log rows (and rarely duplicate
-    // side effects like Hubspot syncs) every time they retry.
-    const firstSeen = await claimWebhookEvent(
-      event.id,
-      event.type,
-      event.livemode ?? false,
-      event,
-    );
-    if (!firstSeen) {
-      logger.info({ id: event.id, type: event.type }, "Stripe webhook duplicate — skipped");
+    let claim: WebhookClaim;
+    try {
+      claim = await claimWebhookEvent(event.id, event.type, event.livemode ?? false, event);
+    } catch (err) {
+      logger.error({ err, eventId: event.id }, "Stripe webhook: could not claim event");
+      res.status(503).json({ error: "Service temporarily unavailable" });
+      return;
+    }
+    if (claim === "processed") {
       res.json({ received: true, duplicate: true });
+      return;
+    }
+    if (claim === "pending") {
+      // The current handler could still fail. Keep delivery retryable.
+      res.status(503).json({ error: "Service temporarily unavailable" });
       return;
     }
 
@@ -793,18 +701,12 @@ stripeWebhookRouter.post(
       }
     } catch (err) {
       logger.error({ err, eventType: event.type, eventId: event.id }, "Error processing Stripe webhook");
-      // Release the idempotency claim so Stripe can retry this event.
-      await releaseWebhookEvent(event.id);
-      // Return 5xx so Stripe retries (don't swallow the error).
+      // Leave the receipt unprocessed for retry after the claim expires.
       res.status(500).json({ error: "Webhook processing failed" });
       return;
     }
 
-    // Stamp the durable idempotency row as processed. Non-fatal if it
-    // fails — the handler already succeeded and the unique constraint
-    // still prevents duplicates. This just gives ops a clear "we
-    // received AND finished handling this event" signal.
-    await markWebhookEventProcessed(event.id, {
+    await markWebhookEventProcessed(event.id, claim, {
       type: event.type,
       handledAt: new Date().toISOString(),
     });
