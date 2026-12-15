@@ -95,7 +95,7 @@ export async function profileHnsw({ env, sql }) {
     if (await query(`DROP INDEX public.${indexName};
       SELECT to_regclass('public.${indexName}') IS NULL;`) !== "t") throw new Error("Index still present");
     const baselineRssKiB = rssKiB(pid);
-    let peakRssKiB = baselineRssKiB;
+    let peakRssKiB = 0;
     let rssSamples = 0;
     const sample = () => {
       peakRssKiB = Math.max(peakRssKiB, rssKiB(pid));
@@ -108,7 +108,9 @@ export async function profileHnsw({ env, sql }) {
       ${definition};
       SELECT extract(epoch FROM (clock_timestamp() - :'started'::timestamptz)) * 1000;`));
     clearInterval(timer);
-    sample();
+    // Never count a post-build sample. A delayed psql response can also
+    // outlast a very short build even though the server finished earlier.
+    if (buildMs < sampleIntervalMs) rssSamples = 0;
     const after = JSON.parse(await query(indexInfo));
     if (!(buildMs > 0 && Number.isFinite(buildMs)) || !after.ready || after.pid !== pid ||
         after.definition !== definition || !(after.indexBytes > 0)) throw new Error("HNSW rebuild verification failed");
@@ -116,8 +118,9 @@ export async function profileHnsw({ env, sql }) {
     if (await closed !== 0) throw new Error("HNSW transaction failed");
     // RSS includes shared pages. The sampled maximum is not a cluster memory limit.
     return { rows, dimensions: 1536, pgVersion, vectorVersion, maintenanceWorkMem, parallelWorkers,
-      indexBytes: after.indexBytes, buildMs, sampleIntervalMs, rssSamples, baselineRssKiB, peakRssKiB,
-      rssDeltaKiB: peakRssKiB - baselineRssKiB };
+      indexBytes: after.indexBytes, buildMs, sampleIntervalMs, rssSamples, baselineRssKiB,
+      peakRssKiB: rssSamples ? peakRssKiB : null,
+      rssDeltaKiB: rssSamples ? peakRssKiB - baselineRssKiB : null };
   } finally {
     clearTimeout(deadline);
     clearInterval(timer);

@@ -42,7 +42,8 @@ reader.on("line", line => {
   if (line.includes("to_regclass")) console.log("t");
   if (line.includes("CREATE INDEX")) {
     if (scenario === "error") process.exit(1);
-    setTimeout(() => console.log("123.5"), 125);
+    if (scenario === "fast") console.log("0.5");
+    else setTimeout(() => console.log("123.5"), 125);
   }
   if (line.includes("COMMIT") && scenario === "commit-error") process.exit(1);
 });
@@ -79,6 +80,14 @@ test("a failed commit cannot return a successful measurement", async t => {
   await assert.rejects(profileHnsw(fixture(t, "commit-error")), /transaction failed/);
 });
 
+test("a rebuild shorter than the sampling interval cannot report a memory peak", async t => {
+  const p = await profileHnsw(fixture(t, "fast"));
+  assert.equal(p.buildMs, 0.5);
+  assert.equal(p.peakRssKiB, null);
+  assert.equal(p.rssDeltaKiB, null);
+  assert.equal(p.rssSamples, 0);
+});
+
 test("samples the build PID and commits only after rechecking the index", async t => {
   const f = fixture(t);
   const p = await profileHnsw(f);
@@ -86,7 +95,7 @@ test("samples the build PID and commits only after rechecking the index", async 
   assert.equal(p.rows, 1200);
   assert.equal(p.buildMs, 123.5);
   assert.equal(p.parallelWorkers, 0);
-  assert.ok(p.peakRssKiB >= p.baselineRssKiB && p.baselineRssKiB > 0 && p.rssSamples > 1);
+  assert.ok(p.peakRssKiB >= p.baselineRssKiB && p.baselineRssKiB > 0 && p.rssSamples > 0);
   assert.equal(p.rssDeltaKiB, p.peakRssKiB - p.baselineRssKiB);
   assert.match(f.statements(), /BEGIN;[\s\S]+DROP INDEX public\.memory_embeddings_embedding_hnsw_idx;[\s\S]+CREATE INDEX[\s\S]+pg_get_indexdef[\s\S]+COMMIT;/);
 });
