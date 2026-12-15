@@ -4,6 +4,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { toPublicCompany } from "../company/redact";
+import { toPublicRun } from "../run/public-run";
 import { rateLimit } from "../../middleware/rateLimit";
 import { z } from "zod";
 import { enqueueRun, registerSchedule, removeSchedule } from "./runner";
@@ -498,7 +499,7 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
     // Enqueue run for BullMQ processing
     const jobId = await enqueueRun(run.id);
 
-    res.status(201).json({ ...run, jobId });
+    res.status(201).json({ ...toPublicRun(run), jobId });
   } catch (err) { next(err); }
 });
 
@@ -572,7 +573,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Pipeline not found");
     }
-    res.json({ ...pipeline, company: toPublicCompany(pipeline.company) });
+    res.json({ ...pipeline, runs: pipeline.runs.map((r) => toPublicRun(r)), company: toPublicCompany(pipeline.company) });
   } catch (err) { next(err); }
 });
 

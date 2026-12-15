@@ -126,6 +126,7 @@ async function resolveStepTakeover(
 type PausedStepClaim =
   | { kind: "none" }
   | { kind: "lost" }
+  | { kind: "busy" }
   /**
    * the step already COMPLETED while this worker waited for its park (another worker finished it): this worker must NOT run it
    * again. Whether it must also stand down is the RUNNER's call (it knows the group, teyit #391 r2 Y-r2-1): in a sequential group
@@ -168,6 +169,17 @@ export interface StepDelivery {
    * the retryCount recovery produced) never takes a LIVE claim made after that recovery for a dead worker's (teyit #391 Dizi-1).
    */
   currentGeneration?: number;
+  /**
+   * YENI-49 r3: called once when this delivery starts WAITING for another worker's park. A waiting job executes nothing, so the
+   * runner gives the run's ownership up for the wait (the live worker that really executes the step keeps / re-takes it).
+   */
+  onWaitStart?: () => Promise<void>;
+  /** Called when the wait is over and this delivery goes on to run or resume the step: false = the ownership could not be taken back (stand down). */
+  onWaitEnd?: () => Promise<boolean>;
+  /** Owner of a managed pipeline delivery. The caller must stand down on an ambiguous park timeout. */
+  ownerId?: string;
+  /** YENI-49 r5: true once this job's run ownership is gone; the step result of a job that lost the run is not written. */
+  ownerLost?: () => boolean;
 }
 
 /** Same BullMQ job (id before the `#attempt`): a redelivery of the job whose earlier attempt made the claim. */
@@ -230,6 +242,11 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     const since = Date.now() - PARK_WAIT.runningWindowMs;
     const racing = candidates.some((c) => c.status === "RUNNING" && (c.startedAt ?? c.createdAt).getTime() >= since);
     if (!racing || Date.now() >= deadline) {
+      // A wait can outlive the age window. Do not infer a crash from that or our
+      // own heartbeat, or restore an older COMPLETED row while this one still runs.
+      if (delivery.ownerId && waited && candidates.some((c) => c.status === "RUNNING")) {
+        return { kind: "busy" };
+      }
       // O1 (BRA-227 PR-2b-2): a step that COMPLETED while we WAITED (the original worker finished it) is no longer a candidate, but
       // it must not start a second time. Whether this worker carries the run on is decided by the runner (see the claim type).
       // Only after a real wait: a step started on its own (no racing row) is not touched by an older COMPLETED row of the index
@@ -240,13 +257,23 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
           orderBy: { createdAt: "desc" },
           select: { id: true, output: true, costUsd: true },
         });
-        if (done) return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
+        if (done) {
+          // r4: the wait is over on this path too. Take the run's ownership back before reporting. The answer is NOT turned into
+          // "lost" here: the result stays `completed` so the runner's stand-down rules (nothing written by a stand-down job) apply;
+          // a failed reclaim sets the ownership's `lost`, and the runner reads that (own.lost / own.beat) to stand down.
+          await delivery.onWaitEnd?.();
+          return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
+        }
       }
+      if (waited && delivery.onWaitEnd && !(await delivery.onWaitEnd())) return { kind: "lost" };
       return { kind: "none" };
     }
+    if (!waited) await delivery.onWaitStart?.();
     waited = true;
     await new Promise((resolve) => setTimeout(resolve, PARK_WAIT.pollMs));
   }
+  // The wait is over and this delivery resumes the row: take the run's ownership back (false = someone else holds it: stand down).
+  if (waited && delivery.onWaitEnd && !(await delivery.onWaitEnd())) return { kind: "lost" };
   // a taken-over row is RUNNING and its output is the dead worker's claim (it carries the approval ids)
   const marker = takenOver ?? readApprovalPauseMarker(row.output)!;
   const messages = readCheckpointMessages(row.transcript);
@@ -318,6 +345,8 @@ export interface StepDef {
 }
 
 export interface StepExecutionResult {
+  /** Another delivery may still be executing. Do not write this job's run totals or finalize. */
+  standDown?: boolean;
   stepId: string;
   /** INTERRUPTED (E3/T2 §2.3a-2): the loop exited gracefully at a turn
    * boundary (pause/handoff) — the step went back to PENDING, the run must
@@ -468,6 +497,9 @@ export async function executeStep(
   let resumed: Extract<PausedStepClaim, { kind: "resume" }> | null = null;
   if (exactOn && !takeover) {
     const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 });
+    if (claim.kind === "busy") {
+      return { stepId: "", status: "INTERRUPTED", standDown: true, reasoning: "Another delivery may still be running", output: null, costUsd: 0, toolCallIds: [] };
+    }
     if (claim.kind === "lost") {
       return { stepId: "", status: "INTERRUPTED", reasoning: "Step was already resumed by another worker", output: null, costUsd: 0, toolCallIds: [] };
     }
@@ -536,7 +568,30 @@ export async function executeStep(
   // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far
   // r3 W1: the ownership key is what THIS worker's claim wrote (`resumed.claimedAt`), never a re-read of the row: a hand-over between the
   // claim and the re-read would otherwise make this worker adopt the NEW owner's key. A newly created row: the startedAt it was created with.
-  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt: (resumed ? resumed.claimedAt : runStep.startedAt) ?? null });
+  const claimStartedAt = (resumed ? resumed.claimedAt : runStep.startedAt) ?? null;
+  // A decision can transfer the run while this worker still owns a sibling step.
+  // Authorize each exit against the original step claim, independently of the
+  // run-level total. A newer attempt (same row or new row) wins.
+  const lostResult: StepExecutionResult = {
+    stepId: "", status: "INTERRUPTED", standDown: true, reasoning: "Step claim lost", output: null, costUsd: 0, toolCallIds: [],
+  };
+  const scope = { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } };
+  const claimScope = { ...scope, steps: { none: { stepIndex, createdAt: { gt: runStep.createdAt } } } };
+  async function writeClaimedStep(data: Prisma.RunStepUpdateManyMutationInput): Promise<boolean> {
+    if (!delivery.ownerId) {
+      await prisma.runStep.update({ where: { id: runStep.id, run: scope }, data });
+      return true;
+    }
+    const written = await prisma.runStep.updateMany({
+      where: {
+        id: runStep.id, runId, status: "RUNNING", startedAt: claimStartedAt,
+        run: claimScope,
+      },
+      data,
+    });
+    return written.count === 1;
+  }
+  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt });
 
   await publishRunEvent(runId, {
     type: "STEP_STARTED",
@@ -703,39 +758,37 @@ export async function executeStep(
     // Update run step. B6.5: on a takeover leg the new row records the ledger id
     // in its output meta so the K1 evidence query and the UI timeline can tie
     // this (second) stepIndex row back to the handoff it resumed.
-    await prisma.runStep.update({
-      where: { id: runStep.id },
-      data: {
-        status: "COMPLETED",
-        reasoning: reasoning || "Agent completed step without explicit reasoning.",
-        output: {
-          content: result.finalContent,
-          turns: result.turns.length,
-          ...(takeover ? { handoffLedgerId: takeover.ledgerId } : {}),
-          // BRA-P0-06c: adımı fiilen sunan sağlayıcı/model (makbuz `step` kanıtı okur).
-          ...(result.provider ? { provider: result.provider } : {}),
-          ...(result.model ? { model: result.model } : {}),
-        } as any,
-        // BRA-227 PR-1: a resumed step's row is the whole step (paused leg(s) + this leg); the RESULT below carries only
-        // this leg because the runner seeds the paused part itself.
-        costUsd: priorCostUsd + replayUsd() + result.totalCostUsd,
-        // BRA-P0-06a-2: fiilen uygulanan model kipi + gerekçe (JSON-güvenli, sır yok).
-        modelMode: modeRun.modelMode,
-        modeDetail: modeRun.modeDetail as any,
-        // Forge P1: real per-call token counts alongside the cost they
-        // produced — same call site, so cost_usd and the token split can
-        // never drift apart. AgentLoopResult always reports these (0 for a
-        // zero-turn loop), so this is never a fabricated value.
-        promptTokens: result.totalInputTokens,
-        completionTokens: result.totalOutputTokens,
-        completedAt: new Date(),
-        // E3/T2 hygiene (§2.2-3): the live checkpoint served its purpose —
-        // a COMPLETED step's durable truth lives in output/tool_calls (and,
-        // for handoffs, in the frozen ledger checkpoint). Nulling keeps
-        // run_steps lean.
-        transcript: Prisma.DbNull,
-      },
-    });
+    const completion: Prisma.RunStepUpdateManyMutationInput = {
+      status: "COMPLETED",
+      reasoning: reasoning || "Agent completed step without explicit reasoning.",
+      output: {
+        content: result.finalContent,
+        turns: result.turns.length,
+        ...(takeover ? { handoffLedgerId: takeover.ledgerId } : {}),
+        // BRA-P0-06c: adımı fiilen sunan sağlayıcı/model (makbuz `step` kanıtı okur).
+        ...(result.provider ? { provider: result.provider } : {}),
+        ...(result.model ? { model: result.model } : {}),
+      } as any,
+      // BRA-227 PR-1: a resumed step's row is the whole step (paused leg(s) + this leg); the RESULT below carries only
+      // this leg because the runner seeds the paused part itself.
+      costUsd: priorCostUsd + replayUsd() + result.totalCostUsd,
+      // BRA-P0-06a-2: fiilen uygulanan model kipi + gerekçe (JSON-güvenli, sır yok).
+      modelMode: modeRun.modelMode,
+      modeDetail: modeRun.modeDetail as any,
+      // Forge P1: real per-call token counts alongside the cost they
+      // produced — same call site, so cost_usd and the token split can
+      // never drift apart. AgentLoopResult always reports these (0 for a
+      // zero-turn loop), so this is never a fabricated value.
+      promptTokens: result.totalInputTokens,
+      completionTokens: result.totalOutputTokens,
+      completedAt: new Date(),
+      // E3/T2 hygiene (§2.2-3): the live checkpoint served its purpose —
+      // a COMPLETED step's durable truth lives in output/tool_calls (and,
+      // for handoffs, in the frozen ledger checkpoint). Nulling keeps
+      // run_steps lean.
+      transcript: Prisma.DbNull,
+    };
+    if (!(await writeClaimedStep(completion))) return lostResult;
 
     // E3/T6 (§2.5): the takeover step COMPLETED → close its ledger COMPLETED.
     // Error-swallowed — the step is authoritative; a ledger bookkeeping miss must
@@ -829,7 +882,7 @@ export async function executeStep(
       if (newer) {
         try {
           await prisma.runStep.update({
-            where: { id: runStep.id, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
+            where: { id: runStep.id, status: "RUNNING", startedAt: claimStartedAt, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
             data: {
               status: "FAILED",
               reasoning: "Superseded: the approval was decided before this worker parked the step; a newer row of this step took over.",
@@ -844,18 +897,15 @@ export async function executeStep(
         return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd, priorPortionUsd: carriedCostUsd, toolCallIds: [] };
       }
       try {
-        await prisma.runStep.update({
-          where: { id: runStep.id, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
-          data: {
-            status: "PENDING",
-            reasoning: note,
-            error: null,
-            startedAt: null,
-            completedAt: null,
-            output: buildApprovalPauseMarker(err.approvalIds) as unknown as Prisma.InputJsonValue,
-            costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
-          },
-        });
+        if (!(await writeClaimedStep({
+          status: "PENDING",
+          reasoning: note,
+          error: null,
+          startedAt: null,
+          completedAt: null,
+          output: buildApprovalPauseMarker(err.approvalIds) as unknown as Prisma.InputJsonValue,
+          costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
+        }))) return lostResult;
       } catch (updateErr) {
         logger.warn({ runId, runStepId: runStep.id, err: updateErr }, "approval-pause PENDING write failed (non-fatal)");
       }
@@ -888,7 +938,7 @@ export async function executeStep(
           // teyit r4 B-5: parked again only while the row is still THIS worker's claim (RUNNING + the startedAt this claim wrote). A
           // stuck old worker whose row was taken over meanwhile must not overwrite the new claimant's row (that would make two executors).
           const parked = await prisma.runStep.updateMany({
-            where: { id: runStep.id, status: "RUNNING", startedAt: resumed!.claimedAt, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
+            where: { id: runStep.id, status: "RUNNING", startedAt: resumed!.claimedAt, run: claimScope },
             data: {
               status: "PENDING",
               reasoning: interruptNote,
@@ -904,18 +954,15 @@ export async function executeStep(
             repark = false; // report like the old path: nothing of this leg is written
           }
         } else {
-        await prisma.runStep.update({
-          where: { id: runStep.id },
-          data: {
+          if (!(await writeClaimedStep({
             status: "PENDING",
             reasoning: interruptNote,
             error: null,
             startedAt: null,
             completedAt: null,
-          },
-        });
-        // BRA-335 PR-1: the cut leg's paid cost goes on the row (never lowers it): earlier legs + the replayed paid call + what this loop paid
-        await writeStepCostFloor(runStep.id, run.pipeline.company.tenantId, priorCostUsd + replayUsd() + liveUsd);
+          }))) return lostResult;
+          // BRA-335 PR-1: the cut leg's paid cost goes on the row (never lowers it): earlier legs + the replayed paid call + what this loop paid
+          await writeStepCostFloor(runStep.id, run.pipeline.company.tenantId, priorCostUsd + replayUsd() + liveUsd);
         }
       } catch (updateErr) {
         // Swallow: propagating would fail the BullMQ job, and its retry
@@ -944,17 +991,15 @@ export async function executeStep(
       };
     }
 
+    if (delivery.ownerLost?.()) return lostResult;
     const errorMsg = err instanceof Error ? err.message : String(err);
 
-    await prisma.runStep.update({
-      where: { id: runStep.id },
-      data: {
-        status: "FAILED",
-        reasoning: `Step failed: ${errorMsg}`,
-        error: errorMsg,
-        completedAt: new Date(),
-      },
-    });
+    if (!(await writeClaimedStep({
+      status: "FAILED",
+      reasoning: `Step failed: ${errorMsg}`,
+      error: errorMsg,
+      completedAt: new Date(),
+    }))) return lostResult;
     // BRA-335 PR-1: the row keeps what was already paid: the paused leg(s) + the replayed paid call + what this call's loop(s) paid
     // (a failed CASCADE / COMPARE attempt keeps the earlier attempts). Raise-only write; nothing paid and nothing carried writes nothing.
     await writeStepCostFloor(runStep.id, run.pipeline.company.tenantId, priorCostUsd + replayUsd() + liveUsd);

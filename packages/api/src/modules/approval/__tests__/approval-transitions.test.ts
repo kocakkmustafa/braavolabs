@@ -213,7 +213,7 @@ describe("decide APPROVED (non-HANDOFF)", () => {
     const { res, nextErr } = await decide("a", "APPROVED");
     expect(nextErr).toBeUndefined();
     expect(res.body).toEqual({ success: true, decision: "APPROVED" });
-    expect(store.row).toEqual({ status: "RUNNING", state: null });
+    expect(store.row).toEqual({ ownerWorkerId: null, status: "RUNNING", state: null });
     expect(store.writes).toHaveLength(1);
     expect(wroteState()).toBe(false);
     expect(enqueueRunMock).toHaveBeenCalledTimes(1);

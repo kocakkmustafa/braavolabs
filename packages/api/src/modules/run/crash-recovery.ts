@@ -27,7 +27,7 @@ export type CrashRecoveryOutcome =
 export async function recoverCrashedRun(
   tx: RunTransitionClient,
   runId: string,
-  opts: { tenantId: string; maxRetries: number; dualWrite?: boolean },
+  opts: { tenantId: string; maxRetries: number; dualWrite?: boolean; onlyIfOwner?: string },
 ): Promise<CrashRecoveryOutcome> {
   if (!opts.tenantId) throw new TypeError("recoverCrashedRun: tenantId is required");
   const dual = opts.dualWrite ?? isJobStateDualWriteEnabled();
@@ -52,13 +52,17 @@ export async function recoverCrashedRun(
     const o = await transitionRun(tx, runId, "FAILED", {
       tenantId: opts.tenantId,
       dualWrite: true,
+      onlyIfOwner: opts.onlyIfOwner,
       extra: { error: "Run crashed and the retry allowance is exhausted (retries_exhausted).", completedAt: new Date() },
     });
     return o.ok && !o.noop ? { action: "failed" } : { action: "lost" };
   }
 
   const res = await tx.run.updateMany({
-    where: { id: runId, status: row.status, state: row.state ?? null, retryCount: retries },
+    where: {
+      id: runId, status: row.status, state: row.state ?? null, retryCount: retries,
+      ...(opts.onlyIfOwner ? { ownerWorkerId: opts.onlyIfOwner } : {}),
+    },
     data: { status: "RUNNING", state: "RESUMING", retryCount: { increment: 1 } },
   });
   return res.count === 1 ? { action: "resumed", retryCount: retries + 1 } : { action: "lost" };

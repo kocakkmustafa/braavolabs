@@ -1,4 +1,4 @@
-import type { Job } from "bullmq";
+import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
 import { prisma } from "../../lib/db";
@@ -13,7 +13,7 @@ import {
   closeWorkers,
 } from "../../lib/queue";
 import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
-import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
+import { executeStep, checkGovernance, planResume, type StepDelivery, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
@@ -26,6 +26,7 @@ import { recoverCrashedRun } from "../run/crash-recovery";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
+import { RunOwnership, ownerStaleMs } from "../run/run-ownership";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import {
   withSpan,
@@ -45,7 +46,18 @@ interface RunJobData {
   // in-flight jobs queued before this field was introduced — those
   // skip the assertion and rely on the existing per-row tenant scope.
   tenantId?: string;
+  /** YENI-49 r2: how many times a redelivery that met a live owner was deferred (bounded, see OWNER_DEFERRALS_MAX). */
+  ownerDeferrals?: number;
 }
+
+/**
+ * YENI-49 r2: a BullMQ redelivery (stall) that meets a LIVE owner must not count as "completed": the owner may be a dead
+ * worker whose heartbeat is still fresh (the lock is 10 min, the owner threshold 15), and a completed job leaves nobody to
+ * take the run over once it goes stale. The job is moved to delayed past the threshold instead and looks again. A live owner
+ * keeps beating, so the retry exits the same way; after this many deferrals the job gives up and the orphan sweeper (which
+ * is independent of JOB_STATE_DUAL_WRITE) is the safety net.
+ */
+const OWNER_DEFERRALS_MAX = 3;
 
 /**
  * Hard wall-clock limit for a single pipeline run. Prevents a wedged Claude
@@ -74,15 +86,18 @@ const MAX_STEPS_PER_RUN = 50;
  * 5. Update run status throughout
  */
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
-async function processRunTracked(job: Job<RunJobData>): Promise<void> {
+async function processRunTracked(job: Job<RunJobData>, token?: string): Promise<void> {
+  // YENI-49: one ownership per job; every exit (finish, pause, approval wait, cancel, error) gives the run up.
+  const own = new RunOwnership();
   try {
-    await processRun(job);
+    await processRun(job, own, token);
   } finally {
     forgetBeat(job.data.runId);
+    await own.finish();
   }
 }
 
-async function processRun(job: Job<RunJobData>): Promise<void> {
+async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: string): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
   const runStartTime = Date.now();
 
@@ -124,11 +139,27 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // (resume/approval/retry commit RUNNING BEFORE they enqueue; BullMQ redelivery) may execute.
   // A terminal or paused run (COMPLETED/FAILED/CANCELLED/PAUSED/WAITING_APPROVAL) with a stray
   // job must not be dragged back to RUNNING (flag off: `legacyUnchecked` would force it).
-  // NOT a run-level lock. Two jobs for the SAME PENDING run are separated by the single-winner PENDING->RUNNING claim below;
-  // a duplicate for a RUNNING run (indistinguishable from a legit resume job) passes here and is decided by the step claim.
-  // The sweeper's fixed jobId `run-<id>` (BullMQ dedupe) + live-job scan remain the first line.
+  // This initial status read can race another delivery. The owner claim below serializes both fresh starts and resumes.
   if (run.status !== "PENDING" && run.status !== "RUNNING") {
     logger.warn({ runId, status: run.status, jobId: job.id }, "Pipeline runner: run is not PENDING/RUNNING — refusing to execute");
+    return;
+  }
+
+  // YENI-49 / BRA-211b: run ownership. One atomic claim (PENDING/RUNNING; owner free, mine, or its heartbeat stale/missing).
+  // A fresh heartbeat of another owner means a live worker already carries this run (a duplicate job, a BullMQ redelivery
+  // while the first delivery is alive): exit without a single write. A stale owner is taken over (crash recovery below).
+  if (!(await own.claim(runId, tenantId))) {
+    const redeliveredJob =
+      (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
+    const deferrals = job.data.ownerDeferrals ?? 0;
+    if (redeliveredJob && deferrals < OWNER_DEFERRALS_MAX) {
+      // Side-effect free but retryable: do NOT let BullMQ record this job as completed (see OWNER_DEFERRALS_MAX).
+      logger.info({ runId, jobId: job.id, deferrals: deferrals + 1 }, "Pipeline runner: redelivery met a fresh owner — deferring instead of completing");
+      await job.updateData({ ...job.data, ownerDeferrals: deferrals + 1 });
+      await job.moveToDelayed(Date.now() + ownerStaleMs() + 5_000, token);
+      throw new DelayedError();
+    }
+    logger.info({ runId, jobId: job.id }, "Pipeline runner: run is owned by a live worker — exiting without side effects");
     return;
   }
 
@@ -147,13 +178,19 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // (retry/stall) while the run is RUNNING/RESUMING → consume one retry or fail.
   // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
   // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
-  const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
+  const stepDelivery: StepDelivery = {
+    ownerId: own.ownerId,
+    ownerLost: () => own.lost,
+    workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}`,
+    // YENI-49 r3/r4: the wait hooks (yield while EVERY in-flight delivery waits, reclaim when a wait ends) come per call from
+    // `own.track(...)` at the two executeStep call sites below.
+  };
   const redelivered =
     (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
   if (redelivered) {
     const parsedBudget = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);
     const maxRetries = !parsedBudget.ok ? 0 : (parsedBudget.budget?.maxRetries ?? Number.MAX_SAFE_INTEGER);
-    const rec = await recoverCrashedRun(prisma, runId, { tenantId, maxRetries });
+    const rec = await recoverCrashedRun(prisma, runId, { tenantId, maxRetries, onlyIfOwner: own.ownerId });
     if (rec.action === "lost") {
       logger.warn({ runId }, "Crash recovery lost the race — exiting without side effects");
       return;
@@ -186,7 +223,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // BRA-211: a FRESH start (PENDING) is a single-winner status claim: of two jobs for the same PENDING run only the one whose
   // PENDING->RUNNING write lands executes; the other re-reads RUNNING (or loses the CAS) and exits without side effects.
   // A run already RUNNING (resume / redelivery) is not guarded here: the step-row claim decides there.
-  if (!(await writeLifecycle(runId, tenantId, "RUNNING", { startedAt }, run.status === "PENDING" ? { onlyIfStatus: ["PENDING"] } : undefined))) return;
+  if (!(await writeLifecycle(runId, tenantId, "RUNNING", { startedAt, ownerWorkerId: own.ownerId }, run.status === "PENDING" ? { onlyIfStatus: ["PENDING"] } : undefined))) return;
   if (isJobStateDualWriteEnabled()) {
     // Graph mode treats RUNNING→RUNNING as a noop (no write), but `timeoutMs`
     // is a per-leg bound measured from started_at (ADR-0002): refresh it on
@@ -218,6 +255,11 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // sequential path below is unchanged for SEQUENTIAL pipelines so
   // every existing customer keeps the exact same behaviour.
   if (isHierarchicalPipeline(run.pipeline)) {
+    // YENI-49 r2: same database-backed ownership check as the step-group boundary below, before the hand-off.
+    if (own.lost || !(await own.beat())) {
+      logger.warn({ runId }, "Run ownership lost — not handing off to the hierarchical runner");
+      return;
+    }
     const { processHierarchicalRun } = await import("./hierarchical-runner");
     await processHierarchicalRun({
       runId,
@@ -279,6 +321,15 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   const sortedOrders = Array.from(stepGroups.keys()).sort((a, b) => a - b);
 
   let totalCost = 0;
+  // A decision can change the owner after the last heartbeat and before this write.
+  async function saveTotal(): Promise<boolean> {
+    const saved = await prisma.run.updateMany({
+      where: { id: runId, ownerWorkerId: own.ownerId, pipeline: { company: { tenantId } } },
+      data: { costUsd: totalCost },
+    });
+    return saved.count === 1;
+  }
+
   let previousOutput: unknown = run.input;
   let failed = false;
   // First failed step's reason — surfaces on run.error so the API and UI
@@ -386,6 +437,13 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       return;
     }
 
+    // YENI-49: the heartbeat found the ownership gone (taken over): stop before the next step, no side effects.
+    // YENI-49 r2: and not a stale in-memory flag: the heartbeat write (WHERE owner = me) is the fresh check, 0 rows = lost.
+    if (own.lost || !(await own.beat())) {
+      logger.warn({ runId }, "Run ownership lost — standing down before the next step group");
+      return;
+    }
+
     // Check if run was cancelled/paused externally
     const currentRun = await prisma.run.findUnique({
       where: { id: runId },
@@ -455,10 +513,13 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
           // Resume: a step already COMPLETED before the pause is restored, not re-run.
           return prior
             ? Promise.resolve(restoredResult(stepDef, prior))
-            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, stepDelivery);
+            : own.track((hooks) => executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, { ...stepDelivery, ...hooks }));
         }),
       );
 
+      // All siblings have settled. Leave ambiguous waits to the active executor
+      // or the stale-run sweeper, without overwriting the next owner's total.
+      const busy = parallelResults.some((r) => r.status === "fulfilled" && r.value.standDown);
       globalStepIndex += stepsAtOrder.length;
 
       // Collect parallel outputs — merge into an array for next sequential step
@@ -472,7 +533,10 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       const didWork = parallelResults.some(
         (pr, j) => pr.status === "rejected" || (!fromSnapshot[j] && !pr.value.lateCompleted && pr.value.status !== "INTERRUPTED"),
       );
-      const standDownLate = lateCount > 0 && !didWork;
+      // r4: a job that waited and then HOLDS the run (the executor took the ownership back before reporting the finished sibling:
+      // nobody else holds it, and a live original worker would lose its next boundary beat to this job) carries the run on. Standing
+      // down there would leave the run with no owner when the original worker already stood down in the claim-to-yield window.
+      const standDownLate = lateCount > 0 && !didWork && (own.lost || !(await own.beat()));
 
       for (let j = 0; j < parallelResults.length; j++) {
         const pr = parallelResults[j];
@@ -532,6 +596,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
           }
         }
 
+        if (fromSnapshot[j]) continue;
         // Track tool calls
         if (result.toolCallIds.length > 0) {
           await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
@@ -551,7 +616,8 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
 
       // teyit #391 r3 (Codex P2): a job that stands down carries nothing — its cost seed predates what the carrier added, so
       // writing it would overwrite the carrier's run cost with a stale value.
-      if (!standDownLate) await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
+      if (own.lost || busy) return;
+      if (!standDownLate && !(await saveTotal())) return;
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
 
       // E3/T2 (§2.3a-2): exit exactly like the order-group boundary check —
@@ -596,19 +662,44 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       const priorSeq = priorByIndex.get(globalStepIndex);
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
-        : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, stepDelivery);
+        : await own.track((hooks) => executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, { ...stepDelivery, ...hooks }));
       globalStepIndex += 1;
+
+      // The worker that committed the step owns its usage record even if an
+      // approval handed the run to another job before saveTotal. Restored
+      // results and a waiting job never count the finisher's tools again.
+      if (!priorSeq && !result.lateCompleted && result.status === "COMPLETED") {
+        if (result.toolCallIds.length > 0) {
+          await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
+        }
+        await prisma.activityLog.create({
+          data: {
+            tenantId,
+            actor: "system",
+            action: "run_step.complete",
+            resource: "run_step",
+            resourceId: result.stepId,
+            details: { runId, step: stepDef.name, costUsd: result.costUsd, toolCalls: result.toolCallIds.length },
+          },
+        });
+      }
 
       // BRA-227 PR-2b-2 O1 (sequential group): the step was completed by ANOTHER worker while this one waited for its park. That
       // worker carries the run on (one run = one live job); this one did nothing and exits without finalizing. (A parallel group
       // decides this per group above: there the finisher can be the one that exits.)
-      if (result.lateCompleted) {
+      // r4: unless this job holds the run (the executor took it back before reporting): then nobody else carries it, so this job does.
+      if (result.lateCompleted && (own.lost || !(await own.beat()))) {
         logger.info({ runId, step: stepDef.name }, "Step was completed by another worker while this one waited — standing down (that worker carries the run)");
+        return;
+      }
+      // r5: the ownership was lost while this job's step was in flight: the executor wrote nothing for it; no run-level write either.
+      if (own.lost || result.standDown) {
+        logger.warn({ runId, step: stepDef.name }, "Step ownership uncertain — standing down without writes");
         return;
       }
       totalCost += addLeg(result);
 
-      await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
+      if (!(await saveTotal())) return;
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
 
       // E3/T2 (§2.3a-2): turn-boundary interrupt — the step is back at
@@ -648,26 +739,6 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       }
 
       previousOutput = result.output;
-
-      if (result.toolCallIds.length > 0) {
-        await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
-      }
-
-      await prisma.activityLog.create({
-        data: {
-          tenantId,
-          actor: "system",
-          action: "run_step.complete",
-          resource: "run_step",
-          resourceId: result.stepId,
-          details: {
-            runId,
-            step: stepDef.name,
-            costUsd: result.costUsd,
-            toolCalls: result.toolCallIds.length,
-          },
-        },
-      });
     }
   }
 
@@ -685,6 +756,14 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
     }
   }
 
+  // r5: a FRESH ownership check right before the finalize (the in-memory flag alone is stale: a waiting job that finished-step
+  // reclaimed the run within the poll interval would otherwise finalize next to this one), and the finalize itself is conditional
+  // on the owner (below), so two jobs at the same finalize have exactly one winner.
+  if (own.lost || !(await own.beat())) {
+    logger.warn({ runId }, "Run ownership lost — not finalizing");
+    return;
+  }
+
   // Finalize run
   if (
     !(await writeLifecycle(runId, tenantId, failed ? "FAILED" : "COMPLETED", {
@@ -696,9 +775,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       // stop messages tend to fit; full step output stays in run_steps.error.
       error: failed ? (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500) : null,
       completedAt: new Date(),
-    }))
+    }, { onlyIfOwner: own.ownerId }))
   ) {
-    // Run was paused/cancelled/moved from outside: no completion side effects.
+    // Run was paused/cancelled/moved from outside (or another job owns it now): no completion side effects.
     return;
   }
 

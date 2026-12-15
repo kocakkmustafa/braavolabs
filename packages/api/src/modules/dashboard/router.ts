@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { toPublicRun } from "../run/public-run";
 
 export const dashboardRouter = Router();
 
@@ -99,7 +100,7 @@ dashboardRouter.get("/runs", async (req, res, next) => {
       total: await tx.run.count({ where: { pipeline: { company: { tenantId } } } }),
     }));
 
-    res.json({ runs, total, limit, offset });
+    res.json({ runs: runs.map((r) => toPublicRun(r)), total, limit, offset });
   } catch (err) { next(err); }
 });
 

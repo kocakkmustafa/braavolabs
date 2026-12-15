@@ -44,6 +44,7 @@ import { sameUtcMonth } from "../billing/period";
 import { enqueueRun } from "../pipeline/runner";
 import type { JobState } from "./job-state";
 import { isJobStateDualWriteEnabled, tryWriteReceipt } from "./transition";
+import { initOrphanSweeper, stopOrphanSweeper } from "./orphan-sweeper";
 
 /** Yaratım→kuyruk normal penceresi: bundan genç PENDING'e dokunulmaz. */
 export const PENDING_GRACE_MS = 10 * 60_000;
@@ -219,10 +220,12 @@ export function initPendingSweeper(): void {
     runPendingSweep().catch((err) => logger.error({ err }, "PENDING sweeper tick failed"));
   }, PENDING_SWEEP_INTERVAL_MS);
   sweepTimer.unref();
+  initOrphanSweeper(); // YENI-49: same registration point, own timer
   logger.info("PENDING sweeper initialized (5 min tick, 10 min grace, 24 h max age)");
 }
 
 export function stopPendingSweeper(): void {
   if (sweepTimer) clearInterval(sweepTimer);
   sweepTimer = null;
+  stopOrphanSweeper();
 }

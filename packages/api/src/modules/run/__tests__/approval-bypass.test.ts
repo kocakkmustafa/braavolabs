@@ -120,7 +120,7 @@ describe("POST /runs/:id/resume — BRA-P0-05 bypass guard", () => {
     const { nextErr, res } = await invoke(resume, { params: { id: "run-1" } });
     expect(nextErr).toBeUndefined();
     expect(res.body).toEqual({ success: true, status: "RUNNING" });
-    expect(runUpdateMany).toHaveBeenCalledWith({ where: { id: "run-1", status: "WAITING_APPROVAL" }, data: { status: "RUNNING" } });
+    expect(runUpdateMany).toHaveBeenCalledWith({ where: { id: "run-1", status: "WAITING_APPROVAL" }, data: { ownerWorkerId: null, status: "RUNNING" } });
     expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
   });
 
@@ -166,7 +166,7 @@ describe("/handoff → /continue — BRA-P0-05 bypass guard", () => {
     const c = await invoke(cont, { params: { id: "run-1" }, body: { provider: "OPENAI" } });
     expect(c.nextErr).toBeUndefined();
     expect(claimHandoffMock).toHaveBeenCalled();
-    expect(runUpdateMany).toHaveBeenCalledWith({ where: { id: "run-1", status: "WAITING_APPROVAL" }, data: { status: "RUNNING" } });
+    expect(runUpdateMany).toHaveBeenCalledWith({ where: { id: "run-1", status: "WAITING_APPROVAL" }, data: { ownerWorkerId: null, status: "RUNNING" } });
     expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
   });
 });

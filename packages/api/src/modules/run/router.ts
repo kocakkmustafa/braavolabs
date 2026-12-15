@@ -39,6 +39,7 @@ import { deriveStepGraph } from "./step-graph";
 import { loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
+import { toPublicRun } from "./public-run";
 
 export const runRouter = Router();
 runRouter.use(authMiddleware);
@@ -196,7 +197,9 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
     const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id) }));
-    res.json({ ...run, steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
+    // YENI-49: the worker id is internal bookkeeping (host + pid); the response keeps its shipped shape.
+    const publicRun = toPublicRun(run);
+    res.json({ ...publicRun, steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }
 });
 

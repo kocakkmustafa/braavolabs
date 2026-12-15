@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 type Row = Record<string, any>;
 const h = vi.hoisted(() => ({
+  own: { claim: true, lost: false, finished: 0 },
   processor: null as null | ((job: unknown) => Promise<void>),
   jobs: [] as Array<{ name: string; data: any }>,
   runs: {} as Record<string, Row>,
@@ -32,6 +33,19 @@ function match(row: Row, where: Row): boolean {
     return row[k] === v;
   });
 }
+
+vi.mock("../../run/run-ownership", () => ({
+  // YENI-49: ownership is its own unit (run-ownership.test.ts); here the runner sees a controllable claim / lost flag.
+  RunOwnership: class {
+    ownerId = "w-test";
+    get lost() { return h.own.lost; }
+    async claim() { return h.own.claim; }
+    async beat() { return !h.own.lost; }
+    async finish() { h.own.finished++; }
+    async track(fn: (hooks: unknown) => unknown) { return fn({ onWaitStart: async () => undefined, onWaitEnd: async () => true }); }
+  },
+  ownerStaleMs: () => 900_000,
+}));
 
 vi.mock("../../../lib/queue", () => ({
   runQueue: { add: async (name: string, data: any) => { h.jobs.push({ name, data }); return { id: `job-${h.jobs.length}` }; } },

@@ -90,6 +90,25 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     return step(runId);
   }
 
+  it.each(["complete", "fail", "park"])("an older worker cannot %s a step claimed again while its loop ran", async (exit) => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const runId = await seedRun(db, seed, "RUNNING");
+    const nextClaim = new Date(Date.now() + 60_000);
+    loopMock.mockImplementationOnce(async (params: LoopParams) => {
+      await db.runStep.update({
+        where: { id: params.govContext.runStepId, ...tenantRun(runId) },
+        data: { startedAt: nextClaim, reasoning: "new claim" },
+      });
+      if (exit === "fail") throw new Error("late failure");
+      if (exit === "park") throw new ApprovalPauseInterrupt(runId, ["old-approval"], 0);
+      return { finalContent: "late result", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 };
+    });
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const result = await runWithTenant(seed.tenantId, () => executeStep(runId, STEP, 0, {}, new Map(), { ownerId: "old" }));
+    expect(result.standDown).toBe(true);
+    expect(await stepRows(runId)).toMatchObject([{ status: "RUNNING", startedAt: nextClaim, reasoning: "new claim" }]);
+  });
+
   it("flag ON: wires govContext.stopOnApproval = true into the loop", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");

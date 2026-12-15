@@ -18,6 +18,12 @@
     "reason": "Implementation of the tenant wrapper: `SELECT set_config('app.tenant_id' | 'app.system_scope', ...)` on the transaction connection; the tenant id is a bound parameter."
   },
   {
+    "file": "packages/api/src/modules/run/run-ownership.ts",
+    "kind": "executeRaw",
+    "count": 5,
+    "reason": "Run ownership worker claim, sweeper claim, heartbeat, yield mark and release are single atomic UPDATEs that compare `heartbeat_at` / `updated_at` against the database clock ((now() AT TIME ZONE 'UTC') - interval), which the model API cannot express; every call is inside tenantTx (tenant bound) and every statement re-checks the tenant through the pipeline/company relation; tagged templates with bound parameters."
+  },
+  {
     "file": "packages/api/src/lib/pushOwnership.ts",
     "kind": "executeRaw",
     "count": 14,

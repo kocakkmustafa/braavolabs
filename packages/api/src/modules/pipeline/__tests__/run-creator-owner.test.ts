@@ -102,6 +102,14 @@ describe("POST /pipelines/:id/run — run owner (BRA-P0-02c-1)", () => {
     expect(data).not.toHaveProperty("idempotencyKey");
   });
 
+  it("201 response never carries the internal worker id", async () => {
+    runCreate.mockResolvedValue({ id: "run-1", ownerWorkerId: null });
+    const { res } = await invoke({});
+    expect(res.statusCode).toBe(201);
+    expect(res.body).not.toHaveProperty("ownerWorkerId");
+    expect(res.body.jobId).toBe("job-1");
+  });
+
   it("cross-tenant pipeline → 404, no quota claim, no run", async () => {
     pipelineFindUnique.mockResolvedValue({ ...PIPE, company: { ...PIPE.company, tenantId: "tenant-2" } });
     const { nextErr } = await invoke({});

@@ -184,6 +184,8 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
     const dead = pass(runId);
     dead.catch(() => undefined);
     await waitFor(async () => { const r = (await rowsOf(runId))[0]; return r && Math.abs(Number(r.costUsd ?? 0) - 0.3) < 1e-6; }, "live base 0.3 on the crashed row");
+    // The dead job's worker really is dead: its heartbeat went stale (YENI-49: a fresh heartbeat defers the redelivery on purpose).
+    await db.$executeRaw`UPDATE runs SET heartbeat_at = (now() AT TIME ZONE 'UTC') - interval '1 hour', updated_at = (now() AT TIME ZONE 'UTC') - interval '1 hour' WHERE id = ${runId}`;
     loopMock.mockImplementationOnce(async () => ok(0.2));
     await pass(runId); // the redelivery (the dead job never finishes)
     const run = await runRow(runId);
