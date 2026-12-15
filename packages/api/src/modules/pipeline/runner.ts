@@ -139,9 +139,7 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
   // (resume/approval/retry commit RUNNING BEFORE they enqueue; BullMQ redelivery) may execute.
   // A terminal or paused run (COMPLETED/FAILED/CANCELLED/PAUSED/WAITING_APPROVAL) with a stray
   // job must not be dragged back to RUNNING (flag off: `legacyUnchecked` would force it).
-  // NOT a run-level lock. Two jobs for the SAME PENDING run are separated by the single-winner PENDING->RUNNING claim below;
-  // a duplicate for a RUNNING run (indistinguishable from a legit resume job) passes here and is decided by the step claim.
-  // The sweeper's fixed jobId `run-<id>` (BullMQ dedupe) + live-job scan remain the first line.
+  // This initial status read can race another delivery. The owner claim below serializes both fresh starts and resumes.
   if (run.status !== "PENDING" && run.status !== "RUNNING") {
     logger.warn({ runId, status: run.status, jobId: job.id }, "Pipeline runner: run is not PENDING/RUNNING — refusing to execute");
     return;
