@@ -103,7 +103,7 @@ function reply(scenario: string, opts: Record<string, string>, toolResult: strin
       }
       return { content: "## Reasoning\nBoth outbound tools were refused.\n\nE2E-OUTBOUND-REFUSED" };
 
-    case "outbound-approval":
+    case "ad-unavailable":
       if (toolResult === null) {
         return {
           toolCalls: [{
@@ -112,7 +112,18 @@ function reply(scenario: string, opts: Record<string, string>, toolResult: strin
           }],
         };
       }
-      return { content: "## Reasoning\nThe spend is paused for human approval.\n\nE2E-OUTBOUND-PAUSED" };
+      return { content: "## Reasoning\nAd spending is unavailable.\n\nE2E-AD-UNAVAILABLE" };
+
+    case "outbound-approval":
+      if (toolResult === null) {
+        return {
+          toolCalls: [{
+            name: "social_create_post",
+            args: { companyId: opts.companyId, platform: "linkedin", content: "E2E supervised draft" },
+          }],
+        };
+      }
+      return { content: "## Reasoning\nThe draft is paused for human approval.\n\nE2E-OUTBOUND-PAUSED" };
 
     // BRA-P0-10b: research without any tool — a sourced summary written from the model's own text.
     case "research-summary":
