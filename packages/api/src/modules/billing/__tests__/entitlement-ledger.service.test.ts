@@ -37,6 +37,17 @@ vi.mock("../../../lib/db", () => {
   };
 });
 
+const reducerOverride = vi.hoisted(() => ({ tier: undefined as string | undefined }));
+vi.mock("../entitlement-reducer", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../entitlement-reducer")>();
+  return {
+    ...actual,
+    PLAN_RANK: new Proxy(actual.PLAN_RANK, {
+      has: (target, key) => (reducerOverride.tier === key ? false : key in target),
+    }),
+  };
+});
+
 const lineageEnv = vi.hoisted(() => ({ GOOGLE_PURCHASE_LINEAGE_ENABLED: false }));
 vi.mock("../../../config/env", () => ({ env: lineageEnv }));
 
@@ -55,6 +66,7 @@ import {
 } from "../entitlement-ledger.service";
 import { iapLedgerStreamId, mapIapVerify } from "../entitlement-mapping";
 import { prisma } from "../../../lib/db";
+import { logger } from "../../../lib/logger";
 
 const mockCreate = prisma.entitlementEvent.create as unknown as ReturnType<typeof vi.fn>;
 const mockFindMany = prisma.entitlementEvent.findMany as unknown as ReturnType<typeof vi.fn>;
@@ -187,6 +199,31 @@ describe("appendEntitlementEvent", () => {
     expect(inserted).toBe(false);
   });
 
+  it("BRA-331: the duplicate-append log carries a tenant digest, never the raw tenant id", async () => {
+    const { logger } = await import("../../../lib/logger");
+    vi.mocked(logger.info).mockClear();
+    mockCreate.mockRejectedValue(Object.assign(new Error("Unique constraint failed"), { code: "P2002" }));
+
+    await appendEntitlementEvent({
+      tenantId: TENANT,
+      source: "stripe",
+      streamId: "sub-1",
+      sourceEventId: "evt-1",
+      sourceTimestamp: new Date(),
+      type: "purchase",
+      planTier: "TEAM",
+      expiresAt: null,
+      autoRenew: true,
+    });
+
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    const fields = vi.mocked(logger.info).mock.calls[0]![0] as Record<string, unknown>;
+    expect(fields).not.toHaveProperty("tenantId");
+    expect(JSON.stringify(fields)).not.toContain(TENANT);
+    expect(fields.tenantDigest).toMatch(/^[0-9a-f]{12}$/);
+    expect(fields).toMatchObject({ source: "stripe", sourceEventId: "evt-1" });
+  });
+
   it("re-throws a non-duplicate DB error so the webhook 5xx's and the source retries", async () => {
     mockCreate.mockRejectedValue(new Error("connection terminated unexpectedly"));
 
@@ -295,6 +332,26 @@ describe("reprojectEntitlement", () => {
 
     expect(plan).toBe("MANUAL_REVIEW");
     expect(mockTenantUpdate).toHaveBeenCalledWith({ where: { id: TENANT }, data: { plan: "MANUAL_REVIEW" } });
+  });
+
+  it("BRA-331: the unknown-tier warning carries a tenant digest, never the raw tenant id", async () => {
+    const { logger } = await import("../../../lib/logger");
+    vi.mocked(logger.warn).mockClear();
+    // The reducer only ever yields known tiers today, so the defensive branch is
+    // reached by making the plan-rank table stop recognizing TEAM.
+    reducerOverride.tier = "TEAM";
+    mockFindMany.mockResolvedValue([
+      row({ type: "purchase", planTier: "TEAM", expiresAt: new Date(Date.now() + 86_400_000) }),
+    ]);
+
+    await reprojectEntitlement(TENANT);
+    reducerOverride.tier = undefined;
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    const fields = vi.mocked(logger.warn).mock.calls[0]![0] as Record<string, unknown>;
+    expect(fields).not.toHaveProperty("tenantId");
+    expect(JSON.stringify(fields)).not.toContain(TENANT);
+    expect(fields.tenantDigest).toMatch(/^[0-9a-f]{12}$/);
   });
 
   it("scopes the read to this tenant only — tenant isolation (CLAUDE.md rule #10)", async () => {
@@ -513,6 +570,155 @@ describe("recordEntitlementEvent", () => {
     expect(events[2]!.sourceTimestamp.getTime()).toBeGreaterThan(events[1]!.sourceTimestamp.getTime());
     expect(await recordEntitlementEvent(grant, fence)).toBe("TEAM");
     expect(events).toHaveLength(3);
+  });
+
+  describe("BRA-330: Apple /verify identity recurrence", () => {
+    const expiresAt = new Date(Date.now() + 30 * 86_400_000);
+    const verifiedFor = (autoRenew: boolean) => ({
+      originalTransactionId: "apple-otx-330",
+      status: "active" as const,
+      startedAt: new Date("2026-01-01T00:00:00Z"),
+      expiresAt,
+      autoRenew,
+    });
+    function fakeLedger() {
+      const events: Array<ReturnType<typeof row>> = [];
+      mockQueryRaw.mockResolvedValue([]);
+      mockFindFirst.mockImplementation(async ({ where }: any) => {
+        if (where.sourceEventId) {
+          const found = events.find((e) => e.source === where.source && e.sourceEventId === where.sourceEventId);
+          return found ? { id: found.id, streamId: found.streamId } : null;
+        }
+        const inStream = events.filter((e) => e.source === where.source && e.streamId === where.streamId);
+        const latest = [...inStream].sort((a: any, b: any) =>
+          (b.sourceTimestamp as Date).getTime() - (a.sourceTimestamp as Date).getTime() || (b.id as string).localeCompare(a.id as string))[0];
+        return latest
+          ? { id: latest.id, sourceTimestamp: latest.sourceTimestamp, sourceEventId: latest.sourceEventId }
+          : null;
+      });
+      mockCreateMany.mockImplementation(async ({ data }: any) => {
+        const candidate = data[0];
+        if (events.some((e) => e.source === candidate.source && e.sourceEventId === candidate.sourceEventId)) return { count: 0 };
+        events.push(row({ ...candidate, id: `event-${events.length + 1}` }));
+        return { count: 1 };
+      });
+      mockFindMany.mockImplementation(async () => events);
+      return events;
+    }
+    const verifyOnce = (autoRenew: boolean, at: string, observedAt?: string) => {
+      const mapped = mapIapVerify("apple", verifiedFor(autoRenew), "TEAM", undefined, observedAt ? new Date(observedAt) : undefined);
+      return recordEntitlementEvent({ tenantId: TENANT, ...mapped, sourceTimestamp: new Date(at) });
+    };
+
+    it("BRA-330: the Apple verify path takes the tenant row lock before reading the stream", async () => {
+      fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      // Exactly two locks: one in the append path, one in the reprojection that follows.
+      const locks = mockQueryRaw.mock.calls.filter((c) => (c[0] as string[]).join("?").includes("FOR UPDATE"));
+      expect(locks).toHaveLength(2);
+      for (const [strings, lockedTenant] of locks as Array<[string[], string]>) {
+        expect(strings.join("?")).toContain("FROM tenants");
+        expect(lockedTenant).toBe(TENANT);
+      }
+      // The first lock must precede the append path's latest-event read.
+      const latestReadIdx = mockFindFirst.mock.calls.findIndex((c) => (c[0] as any)?.orderBy !== undefined);
+      expect(latestReadIdx).toBeGreaterThanOrEqual(0);
+      expect(mockQueryRaw.mock.invocationCallOrder[0]!).toBeLessThan(mockFindFirst.mock.invocationCallOrder[latestReadIdx]!);
+    });
+
+    it("BRA-330: a refund signed after the read started but before the event was stamped blocks the :after: write, with a digest-only warning and no observedAt stored", async () => {
+      const events = fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      events.push(row({
+        id: "notify-refund", source: "apple", streamId: events[0]!.streamId, sourceEventId: "notification-uuid-2",
+        type: "refund", planTier: null, expiresAt: null, autoRenew: false,
+        sourceTimestamp: new Date("2026-03-04T12:00:00Z"),
+      }));
+      // read started 03-04 00:00, refund signed 03-04 12:00, event stamped 03-05 (after the refund)
+      await verifyOnce(true, "2026-03-05T00:00:00Z", "2026-03-04T00:00:00Z");
+      expect(events).toHaveLength(3);
+      const warn = (logger.warn as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)!;
+      expect(JSON.stringify(warn)).not.toContain(TENANT);
+      expect(warn[0].tenantDigest).toMatch(/^[0-9a-f]{12}$/);
+      // a later read that began after the refund writes normally and never stores observedAt
+      await verifyOnce(true, "2026-03-07T00:00:00Z", "2026-03-06T00:00:00Z");
+      expect(events).toHaveLength(4);
+      for (const call of mockCreateMany.mock.calls) expect(call[0].data[0]).not.toHaveProperty("observedAt");
+    });
+
+    it("auto-renew on -> off -> on writes three distinct events and ends with autoRenew=true; off again is a fourth", async () => {
+      const events = fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      await verifyOnce(true, "2026-03-03T00:00:00Z");
+      expect(events).toHaveLength(3);
+      expect(new Set(events.map((e) => e.sourceEventId)).size).toBe(3);
+      expect(events[2]!.sourceEventId).toBe(`${events[0]!.sourceEventId}:after:${events[1]!.id}`);
+      expect(events[2]!.autoRenew).toBe(true);
+      await verifyOnce(false, "2026-03-04T00:00:00Z");
+      expect(events).toHaveLength(4);
+      expect(events[3]!.autoRenew).toBe(false);
+    });
+
+    it("writes with skipDuplicates so a concurrent identical write cannot double-insert", async () => {
+      fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      await verifyOnce(true, "2026-03-03T00:00:00Z");
+      expect(mockCreateMany).toHaveBeenCalledTimes(3);
+      for (const call of mockCreateMany.mock.calls) expect(call[0].skipDuplicates).toBe(true);
+    });
+
+    it("a latest event not older than the read (stale /verify vs newer revoke) is never stacked on: nothing written", async () => {
+      const events = fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      // A newer refund notification lands while a stale read of the first state is still in flight.
+      events.push(row({
+        id: "notify-refund", source: "apple", streamId: events[0]!.streamId, sourceEventId: "notification-uuid-1",
+        type: "refund", planTier: null, expiresAt: null, autoRenew: false,
+        sourceTimestamp: new Date("2026-03-05T00:00:00Z"),
+      }));
+      await verifyOnce(true, "2026-03-04T00:00:00Z"); // older than the refund
+      expect(events).toHaveLength(3);
+      await verifyOnce(true, "2026-03-05T00:00:00Z"); // equal timestamp counts as not older
+      expect(events).toHaveLength(3);
+      const projection = await getEntitlementProjection(TENANT);
+      expect(projection.effectiveTier).toBeNull();
+    });
+
+    it("off -> on -> off ends with the current state autoRenew=false", async () => {
+      const events = fakeLedger();
+      await verifyOnce(false, "2026-03-01T00:00:00Z");
+      await verifyOnce(true, "2026-03-02T00:00:00Z");
+      await verifyOnce(false, "2026-03-03T00:00:00Z");
+      expect(events).toHaveLength(3);
+      const projection = await getEntitlementProjection(TENANT);
+      expect(projection.autoRenew).toBe(false);
+    });
+
+    it("re-verifying the same state back to back keeps one record, including after a recurrence", async () => {
+      const events = fakeLedger();
+      await verifyOnce(true, "2026-03-01T00:00:00Z");
+      await verifyOnce(true, "2026-03-01T00:00:05Z");
+      expect(events).toHaveLength(1);
+      await verifyOnce(false, "2026-03-02T00:00:00Z");
+      await verifyOnce(true, "2026-03-03T00:00:00Z");
+      await verifyOnce(true, "2026-03-03T00:00:05Z");
+      expect(events).toHaveLength(3);
+    });
+
+    it("non-Apple sources keep the plain append even with a verify: prefixed id", async () => {
+      mockCreate.mockResolvedValue(row());
+      mockFindMany.mockResolvedValue([row()]);
+      await recordEntitlementEvent({
+        tenantId: TENANT, source: "stripe", streamId: "sub-1", sourceEventId: "verify:not-apple",
+        sourceTimestamp: new Date(), type: "purchase", planTier: "TEAM", expiresAt, autoRenew: true,
+      });
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+      expect(mockCreateMany).not.toHaveBeenCalled();
+    });
   });
 
   it("rejects an older provider read before a stale Google grant or review decision is written", async () => {

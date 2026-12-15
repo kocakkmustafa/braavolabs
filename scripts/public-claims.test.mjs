@@ -420,7 +420,8 @@ test("surface routing denies www authentication before tenant render", () => {
   assert.match(middleware, /x-braavolabs-surface/);
   assert.doesNotMatch(middleware, /request\.cookies\.set|response\.cookies\.set/);
   // Public /status probes the API health endpoint: HTTPS API origin only, never wss.
-  const publicCsp = middleware.match(/const PUBLIC_CSP = \[([\s\S]*?)\]\.join/)?.[1] ?? "";
+  // BRA-018: the public policy is produced by the nonce-aware generator `publicCsp(nonce)`.
+  const publicCsp = middleware.match(/function publicCsp\([^)]*\)[^{]*\{([\s\S]*?)\n\}/)?.[1] ?? "";
   assert.match(publicCsp, /"connect-src 'self' https:\/\/api\.braavolabs\.com https:\/\/cloudflareinsights\.com https:\/\/plausible\.io"/);
   assert.doesNotMatch(publicCsp, /wss:/);
   const selfHostedPublic = middleware.match(/function selfHostedPublicCsp\([^)]*\)[^{]*\{([\s\S]*?)\n\}/)?.[1] ?? "";
@@ -445,6 +446,12 @@ test("production API origin matches the authenticated CSP contract", () => {
   );
 });
 
+test("root layout inline scripts carry the middleware nonce (BRA-018)", () => {
+  const layout = read("packages/ui/app/layout.tsx");
+  assert.match(layout, /const nonce = requestHeaders\.get\("x-nonce"\) \?\? undefined;/);
+  assert.match(layout, /<script id="braavo-theme-init" nonce=\{nonce\}/);
+});
+
 test("shared logo is an explicit exact surface asset", () => {
   const surface = read("packages/ui/lib/surface-domain.ts");
   assert.match(surface, /SHARED_EXACT_PATHS[^;]*["']\/braavolabs-logo\.png["']/s);
@@ -467,7 +474,7 @@ test("next config delegates canonical routing to fail-closed middleware", () => 
   // ikinci örnek (UI_LAB_PORT) aynı derlemeyi UX bayrakları AÇIK sunar.
   assert.match(playwright, /command: process\.env\.E2E_UI_STANDALONE\s*\? `node packages\/ui\/\.next\/standalone\/packages\/ui\/server\.js`\s*:\s*`pnpm --filter @ai-company-os\/ui exec next start --hostname 127\.0\.0\.1 --port \$\{port\}`/);
   assert.match(playwright, /uiServer\(UI_PORT, \{\}\)/);
-  assert.match(playwright, /uiServer\(UI_LAB_PORT, \{ NEXT_PUBLIC_UX_INTENT: "1", NEXT_PUBLIC_UX_JOBS: "1", NEXT_PUBLIC_UX_WORKSPACE: "1", NEXT_PUBLIC_UX_APPROVALS: "1", NEXT_PUBLIC_UX_MODELS: "1", NEXT_PUBLIC_UX_COMPANY: "1", NEXT_PUBLIC_UX_CODE: "1" \}\)/); // BRA-UX-05a: + Niyet Çubuğu; 05c: + İşler bayrağı; 05b: + iş sayfası bayrağı; 05i: + onay merkezi bayrağı; 05h: + modeller bayrağı; 05f: + şirket durumu bayrağı; 05e: + kod değişikliği kartı bayrağı
+  assert.match(playwright, /uiServer\(UI_LAB_PORT, \{ NEXT_PUBLIC_UX_INTENT: "1", NEXT_PUBLIC_UX_JOBS: "1", NEXT_PUBLIC_UX_WORKSPACE: "1", NEXT_PUBLIC_UX_APPROVALS: "1", NEXT_PUBLIC_UX_MODELS: "1", NEXT_PUBLIC_UX_COMPANY: "1", NEXT_PUBLIC_UX_CODE: "1"(?:, CSP_NONCE_MODE: "true")? \}\)/); // BRA-UX-05a: + Niyet Çubuğu; 05c: + İşler bayrağı; 05b: + iş sayfası bayrağı; 05i: + onay merkezi bayrağı; 05h: + modeller bayrağı; 05f: + şirket durumu bayrağı; 05e: + kod değişikliği kartı bayrağı
   // BRA-UX-05e: İşler + iş sayfası AÇIK ama kod değişikliği kartı bayrağı KAPALI örnek (UI_WS_PORT): CODE bayrağı burada OLMAMALI.
   assert.match(playwright, /uiServer\(UI_WS_PORT, \{ NEXT_PUBLIC_UX_JOBS: "1", NEXT_PUBLIC_UX_WORKSPACE: "1" \}\)/);
   assert.doesNotMatch(playwright.match(/uiServer\(UI_WS_PORT[^\n]*/)?.[0] ?? "", /NEXT_PUBLIC_UX_CODE/);
@@ -799,7 +806,7 @@ test("UI build keeps the Sentry upload token ephemeral", () => {
 
 test("deploy workflow delegates one fail-closed release invocation", () => {
   const workflow = read(".github/workflows/deploy.yml");
-  assert.match(workflow, /actions\/download-artifact@(?:v4|[0-9a-f]{40} # v4)/);
+  assert.match(workflow, /actions\/download-artifact@(?:v8|[0-9a-f]{40} # v8\.0\.2)/);
   assert.match(workflow, /scripts\/deploy-platform\.sh/);
   // One release invocation; BRA-096 adds one read-only --resolve-previous call before it.
   assert.equal((workflow.match(/scripts\/deploy-platform\.sh(?! --resolve-previous)/g) ?? []).length, 1);

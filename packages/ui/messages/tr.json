@@ -295,6 +295,9 @@
       "fieldName": "Ad Soyad",
       "memberSince": "{year}'den beri üye",
       "saveFailedToast": "Kaydedilemedi — tekrar dene.",
+      "exportMyData": "Verilerimi indir",
+      "exportMyDataHint": "Kişisel verilerini içeren bir JSON dosyası al. Parolalar, jetonlar ve anahtarlar hiçbir zaman dahil edilmez.",
+      "exportFailedToast": "Verilerin hazırlanamadı — daha sonra tekrar dene.",
       "localPlanRequired": "Yerel sağlayıcı yapılandırmak için desteklenen bir plan seçin",
       "planRequired": "Plan gerekli",
       "localPlanDescription": "Individual, yapılandırılmış yerel uç noktaları destekler. Çıkarım dahil değildir.",
@@ -1954,7 +1957,7 @@
           },
           {
             "title": "9. Fesih",
-            "body": "Bu şartları ihlal eden hesapları askıya alabilir veya feshedebiliriz. Sen de hesabını istediğin an Ayarlar sayfasından silebilirsin."
+            "body": "Bu şartları ihlal eden hesapları askıya alabilir veya feshedebiliriz. Sen de hesabını istediğin an Braavolabs mobil uygulamasındaki Ayarlar bölümünden ya da Hesap Silme sayfasında anlatıldığı gibi e-posta talebiyle silebilirsin. Uygulamadaki silme hemen gerçekleşir ve geri alınamaz. Apple App Store veya Google Play aboneliğini iptal etmek, o mağazada kendi yapacağın ayrı bir işlemdir."
           },
           {
             "title": "10. iOS uygulaması ve Apple",
@@ -2663,7 +2666,7 @@
     "m3142da1ab41a": "“Account deletion request”",
     "mc804e0a279e5": ". Hesap e-postasını veya kullanıcı adını ekleyin; ancak asla parola, API anahtarı, erişim tokenı veya ödeme kimlik bilgisi göndermeyin.",
     "m38ad53145e92": "Hesabı kontrol ettiğinizi doğrulamak için ek bilgi isteyebiliriz. Talebi doğrulanmış e-posta kanalı üzerinden teyit eder ve durumunu bildiririz. Geçerli yasal yanıt süreleri uygulanmaya devam eder; bu sayfa otomatik tamamlanma süresi taahhüt etmez.",
-    "m29f4515a2181": "Braavolabs şu anda ayrı bir silme formu yayımlamaz veya bu açık sitede uygulama içi silme kontrolü taahhüt etmez. Talebin kaybolmaması veya ilgisiz bir iletişim konusuna gönderilmemesi için yukarıdaki doğrulanmış e-posta kanalını kullanın.",
+    "m29f4515a2181": "Bu açık sitede ayrı bir silme formu yayımlanmaz. Braavolabs mobil uygulamasında hesabını uygulama içinde Ayarlar'dan kendin silebilirsin; silme hemen gerçekleşir ve geri alınamaz. Bunun dışında talebin kaybolmaması veya ilgisiz bir iletişim konusuna gönderilmemesi için yukarıdaki doğrulanmış e-posta kanalını kullanın.",
     "mee9120dd9911": "Silme kapsamı, doğrulanmış başvuru sahibiyle ilişkili hesap kayıtlarına bağlıdır. Kapsamı inceler, hukuken silinemeyen kayıtlar dahil sonucu yazılı olarak teyit ederiz.",
     "m0a13dcea737c": "Doğrulanmış taleple ilişkili hesap kimliği ve profil kayıtları",
     "m3dd748c0c124": "Geçerli hizmet ve yasal yükümlülükler kapsamında silinmeye uygun, kiracı kapsamındaki içerik",
@@ -2674,7 +2677,7 @@
     "m665793086a11": "Geçerli bir hukuki saklama yükümlülüğüne veya sonuçlanmamış uyuşmazlığa konu veriler",
     "m764489556bb6": "Doğrulanmış talepleri geçerli hukukun gerektirdiği yanıt süreleri içinde işler, doğrulanmış e-posta kanalı üzerinden durum bilgisi veririz. Doğrulama gereksinimleri, hukuki saklama kararları ve yasal saklama yükümlülükleri tamamlanmayı etkileyebilir. Geçerli kısıtlamalar yazılı olarak açıklanır.",
     "mc3704343f072": "Hesap silme talebi ve abonelik iptali ayrı işlemlerdir. Hesabınızın faturalamasıyla ilgili sorunuz varsa şu adrese yazın:",
-    "m262a258637ac": "; burada mağaza veya uygulama içi bir akış iddia etmeden, şu anda desteklenen kanalı belirleyelim.",
+    "m262a258637ac": "; şu anda desteklenen kanalı belirleyelim. Hesabı silmek bir Apple App Store veya Google Play aboneliğini iptal etmez; aboneliği o mağazada kendin iptal et.",
     "mb2c239031d04": "Süreç, saklama kuralları veya silmenin tamamlandığını doğrulama hakkında sorularınız için:",
     "mcf0d0c778c1f": ". Daha geniş veri hakları (erişim, taşınabilirlik, düzeltme) için şu belgeye bakın:",
     "m29492eb1f9b7": "GDPR Bildirimi",

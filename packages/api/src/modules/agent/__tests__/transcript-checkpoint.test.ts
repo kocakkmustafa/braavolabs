@@ -74,6 +74,8 @@ vi.mock("../../../lib/db", () => ({
     runStep: {
       create: (...a: unknown[]) => runStepCreate(...a),
       update: (...a: unknown[]) => runStepUpdate(...a),
+      // the turn checkpoint is a tenant-bound updateMany (BRA-225); recorded on the same spy
+      updateMany: async (...a: unknown[]) => { await runStepUpdate(...a); return { count: 1 }; },
       findMany: (...a: unknown[]) => runStepFindMany(...a),
     },
     handoffLedger: {
@@ -303,7 +305,7 @@ describe("live checkpoint — turn-end persist to run_steps.transcript", () => {
 
     const persists = transcriptPersists();
     expect(persists).toHaveLength(2);
-    expect(persists[0].where).toEqual({ id: "rs-1" });
+    expect(persists[0].where).toEqual({ id: "rs-1", run: { pipeline: { company: { tenantId: "tenant-1" } } } });
 
     // Turn 1: user + assistant(toolCalls) + tool result — the FULL turn.
     const first = persists[0].data.transcript;
@@ -617,7 +619,8 @@ describe("executor — COMPLETED hygiene and HandoffInterrupt handling", () => {
 
     // Last write: PENDING reset — error/timestamps cleared, and crucially
     // NO transcript key (the checkpoint stays for the takeover).
-    const last = runStepUpdate.mock.calls.at(-1)![0] as any;
+    // (the checkpoint writes are updateMany calls on the same spy: take the last plain `update`, keyed by id only)
+    const last = runStepUpdate.mock.calls.map((c) => c[0] as any).filter((c) => Object.keys(c.where).length === 1).at(-1);
     expect(last.where).toEqual({ id: "rs-1" });
     expect(last.data).toMatchObject({
       status: "PENDING",

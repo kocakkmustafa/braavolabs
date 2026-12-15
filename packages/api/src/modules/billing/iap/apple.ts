@@ -25,13 +25,18 @@ import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleJws, JwsVerificationError, JwsCertificateValidityError, type VerifyJwsOptions } from "./jws";
 import { appleStoreEnvironment, type StoreEnvironment } from "../store-environment";
-import { assertAppleNotificationScope, parseAcceptedEnvironments } from "./apple-scope";
+import { assertAppleNotificationFresh, assertAppleNotificationScope, parseAcceptedEnvironments } from "./apple-scope";
 
 export interface VerifiedReceipt {
   originalTransactionId: string;
   status: "active" | "in_grace_period" | "expired" | "revoked" | "paused";
   startedAt: Date;
   expiresAt: Date;
+  /**
+   * BRA-327: while the store retries a failed renewal (status "in_grace_period") it extends the right to this
+   * date; `expiresAt` stays the lapsed period end. Absent outside grace, or when the store did not send it.
+   */
+  gracePeriodExpiresAt?: Date;
   autoRenew: boolean;
   /** BRA-253: store environment when the store told us (a mark only; absent = unknown, stored as NULL). */
   storeEnvironment?: StoreEnvironment;
@@ -148,6 +153,7 @@ interface AppleRenewalPayload {
   autoRenewStatus?: 0 | 1;
   expirationIntent?: number;
   recentSubscriptionStartDate?: number;
+  gracePeriodExpiresDate?: number;
 }
 
 async function callAppleSubscriptionApi(
@@ -236,11 +242,17 @@ export async function verifyAppleReceipt(
 
     const expiresAt = new Date(tx.expiresDate ?? Date.now());
     const startedAt = new Date(tx.originalPurchaseDate);
+    const status = mapAppleStatus(last.status, expiresAt);
+    const graceEnd =
+      status === "in_grace_period" && typeof renewal.gracePeriodExpiresDate === "number"
+        ? new Date(renewal.gracePeriodExpiresDate)
+        : null;
     return {
       originalTransactionId: tx.originalTransactionId,
-      status: mapAppleStatus(last.status, expiresAt),
+      status,
       startedAt,
       expiresAt,
+      ...(graceEnd && !Number.isNaN(graceEnd.getTime()) ? { gracePeriodExpiresAt: graceEnd } : {}),
       autoRenew: renewal.autoRenewStatus === 1,
       // the signed transaction's own environment wins; else the base that answered
       storeEnvironment: appleStoreEnvironment(tx.environment, answeringBase),
@@ -342,7 +354,13 @@ export async function parseAppleNotification(
     subtype?: string;
     notificationUUID?: string;
     signedDate?: number;
-    data?: { signedTransactionInfo?: string; signedRenewalInfo?: string; bundleId?: string; environment?: string };
+    data?: {
+      signedTransactionInfo?: string;
+      signedRenewalInfo?: string;
+      bundleId?: string;
+      environment?: string;
+      appAppleId?: number | string;
+    };
   };
   try {
     payload = await verifyAppleJws(signedPayload, opts);
@@ -353,6 +371,21 @@ export async function parseAppleNotification(
       throw new AppError(401, `Apple notification signature invalid: ${err.message}`);
     }
     throw err;
+  }
+  // BRA-303: Apple's TEST notification (sent on request to check the endpoint) carries no transaction. It is signed
+  // and fresh like any other, but there is nothing to apply: hand it back as a note the route acknowledges.
+  if (payload.notificationType === "TEST") {
+    assertAppleNotificationFresh(payload.signedDate, (opts?.now ?? new Date()).getTime(), env.APPLE_NOTIFY_MAX_AGE_HOURS);
+    return {
+      notificationType: "TEST",
+      originalTransactionId: "",
+      productId: "",
+      expiresAt: new Date(0),
+      status: "active",
+      autoRenew: false,
+      notificationUUID: String(payload.notificationUUID ?? ""),
+      signedDate: new Date(payload.signedDate ?? Date.now()),
+    };
   }
   const tx = payload.data?.signedTransactionInfo
     ? ((await verifyAppleJws(payload.data.signedTransactionInfo, opts)) as unknown as AppleTransactionPayload)
@@ -367,14 +400,18 @@ export async function parseAppleNotification(
     {
       dataBundleId: payload.data?.bundleId,
       dataEnvironment: payload.data?.environment,
+      dataAppAppleId: payload.data?.appAppleId,
       txBundleId: tx.bundleId,
       txEnvironment: tx.environment,
     },
     {
       bundleId: env.APPLE_BUNDLE_ID,
       acceptedEnvironments: parseAcceptedEnvironments(env.APPLE_ASN_ACCEPTED_ENVIRONMENTS),
+      appAppleId: env.APPLE_APP_APPLE_ID,
     },
   );
+  // BRA-303: after the signature chain and the scope, the age of Apple's own signed clock reading.
+  assertAppleNotificationFresh(payload.signedDate, (opts?.now ?? new Date()).getTime(), env.APPLE_NOTIFY_MAX_AGE_HOURS);
 
   const expiresAt = new Date(tx.expiresDate ?? Date.now());
   const notificationType = String(payload.notificationType ?? "UNKNOWN");

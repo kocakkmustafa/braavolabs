@@ -583,6 +583,58 @@ describe("BRA-297b K3 — reverify event id", () => {
       expect(where).toMatchObject({ autoRenew: true });
     });
 
+    it("BRA-297b CAS: the row mirror's compare-and-set also carries lastVerifiedAt (the value the sweeper read)", async () => {
+      prismaMock.entitlementEvent.findFirst.mockResolvedValue(null);
+      const r = await go();
+      expect(r.updated).toBe(1);
+      const where = (prismaMock.mobileSubscription.updateMany.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+      expect(where).toMatchObject({ lastVerifiedAt: new Date(NOW - 10 * H) });
+    });
+
+    it("BRA-297b CAS: a /verify write that only moved lastVerifiedAt between our read and write is not overwritten (skippedChanged)", async () => {
+      prismaMock.entitlementEvent.findFirst.mockResolvedValue(null);
+      // the database row now carries a newer lastVerifiedAt (same status, end and autoRenew): a CAS without it would still match
+      prismaMock.mobileSubscription.updateMany.mockImplementation(async (a: { where: { lastVerifiedAt?: Date } }) => ({
+        count: a.where.lastVerifiedAt === undefined ? 1 : 0,
+      }));
+      const r = await go();
+      expect(r.skippedChanged).toBe(1);
+      expect(r.updated).toBe(0);
+    });
+
+    it("BRA-297b fresh read: a row whose only change is lastVerifiedAt (same status, end, autoRenew) is left alone, nothing is written", async () => {
+      prismaMock.mobileSubscription.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([row({ expiresAt: END, autoRenew: true })]);
+      prismaMock.mobileSubscription.findFirst.mockImplementation(async () =>
+        row({ expiresAt: END, autoRenew: true, lastVerifiedAt: new Date(NOW - H) }));
+      verifyMock.mockResolvedValueOnce(apple({ expiresAt: END, autoRenew: false }));
+      const r = await sweepIapReverify({ now: NOW, verify: verifyMock, claim: async () => true, pause: async () => undefined });
+      expect(r.skippedChanged).toBe(1);
+      expect(r.updated).toBe(0);
+      expect(prismaMock.mobileSubscription.updateMany).not.toHaveBeenCalled();
+      expect(ledgerMock.recordEntitlementEvent).not.toHaveBeenCalled();
+    });
+
+    it("BRA-297b: a null lastVerifiedAt is compared as `equals: null` in the CAS", async () => {
+      prismaMock.entitlementEvent.findFirst.mockResolvedValue(null);
+      prismaMock.mobileSubscription.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([row({ expiresAt: END, autoRenew: true, lastVerifiedAt: null })]);
+      prismaMock.mobileSubscription.findFirst.mockImplementation(async () => row({ expiresAt: END, autoRenew: true, lastVerifiedAt: null }));
+      verifyMock.mockResolvedValueOnce(apple({ expiresAt: END, autoRenew: false }));
+      const r = await sweepIapReverify({ now: NOW, verify: verifyMock, claim: async () => true, pause: async () => undefined });
+      expect(r.updated).toBe(1);
+      const where = (prismaMock.mobileSubscription.updateMany.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+      expect(where).toMatchObject({ lastVerifiedAt: { equals: null } });
+    });
+
+    it("BRA-297b noop path: the lastVerifiedAt touch is also conditional on the value the sweeper read", async () => {
+      prismaMock.mobileSubscription.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([row({ expiresAt: END, autoRenew: true })]);
+      prismaMock.mobileSubscription.findFirst.mockImplementation(async () => row({ expiresAt: END, autoRenew: true }));
+      verifyMock.mockResolvedValueOnce(apple({ expiresAt: END, autoRenew: true }));
+      await sweepIapReverify({ now: NOW, verify: verifyMock, claim: async () => true, pause: async () => undefined });
+      expect(prismaMock.mobileSubscription.updateMany).toHaveBeenCalledTimes(1);
+      const where = (prismaMock.mobileSubscription.updateMany.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+      expect(where).toMatchObject({ lastVerifiedAt: new Date(NOW - 10 * H) });
+    });
+
     it("no plain id in the ledger: the event keeps the old (plain) id and no extra lookup happens", async () => {
       prismaMock.entitlementEvent.findFirst.mockResolvedValue(null);
       await go();

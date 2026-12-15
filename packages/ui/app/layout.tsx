@@ -257,6 +257,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     ? process.env.NEXT_PUBLIC_PLAUSIBLE_DOMAIN
     : undefined;
   const pathname = requestHeaders.get("x-braavolabs-pathname") || "/";
+  // Set by middleware only when CSP_NONCE_MODE is on; undefined renders no attribute.
+  const nonce = requestHeaders.get("x-nonce") ?? undefined;
   const providerMessages = isPublic ? publicMessagesForPath(messages, pathname) : messages;
   const content = isPublic ? children : <AuthLayout uxInbox={uxInboxEnabled()}>{children}</AuthLayout>;
 
@@ -269,7 +271,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       data-scroll-behavior="smooth"
     >
       <head>
-        <script id="braavo-theme-init" dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script id="braavo-theme-init" nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         {isPublic && (
           <script
             type="application/ld+json"

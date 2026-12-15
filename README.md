@@ -151,7 +151,7 @@ braavolabs/
 | Pipeline export DRM (machine-bound encryption) | [docs/pipeline-drm.md](docs/pipeline-drm.md) |
 | Deployment runbook (GitHub Actions → Lightsail) | [docs/deployment-github-actions.md](docs/deployment-github-actions.md) |
 | REST API (OpenAPI 3.1 **draft**, list endpoints only; source of truth is the zod contract in `packages/api/src/__tests__/contract/rest-contract.ts`) | [docs/openapi-draft.yaml](docs/openapi-draft.yaml) |
-| Runbooks (backup/restore, deploy/rollback, external connections HTTPS) | [docs/runbooks/](docs/runbooks/) |
+| Runbooks (backup/restore, deploy/rollback, external connections HTTPS, SLO and incident response) | [docs/runbooks/](docs/runbooks/) |
 
 Plus product context for Claude / coding agents in [`CLAUDE.md`](CLAUDE.md).
 

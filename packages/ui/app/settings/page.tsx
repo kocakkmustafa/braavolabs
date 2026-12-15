@@ -210,6 +210,7 @@ function SettingsContent() {
   } | null>(null);
   const [profileName, setProfileName] = useState("");
   const [profileSaving, setProfileSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   // AI Provider state
   const [aiConfig, setAiConfig] = useState<{
@@ -392,6 +393,28 @@ function SettingsContent() {
       active: current,
     });
     if (!navigated) { portalBusy.current = false; if (current()) setPortalLoading(false); }
+  }
+
+  async function handleExportMyData() {
+    if (!token || exporting) return;
+    setExporting(true);
+    try {
+      const data = await api.users.exportMyData(token);
+      if (!current()) return;
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `braavolabs-data-export-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      if (current()) toast(t("app.settings.exportFailedToast"), "error");
+    } finally {
+      if (current()) setExporting(false);
+    }
   }
 
   async function handleSaveProfile() {
@@ -640,6 +663,17 @@ function SettingsContent() {
                   badge={profile?.emailVerified ? t("app.settings.verifiedBadge") : undefined}
                 />
                 <ForgeSaveBar onSave={handleSaveProfile} saved={saved} />
+                <div className="mt-6 pt-4 border-t border-outline-variant/15">
+                  <p className="bv-caption mb-3">{t("app.settings.exportMyDataHint")}</p>
+                  <button
+                    type="button"
+                    onClick={handleExportMyData}
+                    disabled={exporting}
+                    className="px-4 py-2 rounded-lg border border-outline-variant/30 text-sm disabled:opacity-50"
+                  >
+                    {t("app.settings.exportMyData")}
+                  </button>
+                </div>
               </ForgeSection>
             )}
 

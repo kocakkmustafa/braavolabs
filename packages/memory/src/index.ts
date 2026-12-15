@@ -10,6 +10,8 @@ export {
   embedMemoryItemOutsideTx,
   assertEmbeddingDim,
   EmbeddingDimensionError,
+  MemorySearchDisabledError,
+  isMemorySearchEnabled,
   EMBEDDING_DIM,
   type TenantTxRunner,
 } from "./embedding";

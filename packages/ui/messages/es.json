@@ -295,6 +295,9 @@
       "fieldName": "Nombre",
       "memberSince": "Miembro desde {year}",
       "saveFailedToast": "No se pudo guardar — inténtalo de nuevo.",
+      "exportMyData": "Descargar mis datos",
+      "exportMyDataHint": "Obtén un archivo JSON con tus datos personales. Nunca se incluyen contraseñas, tokens ni claves.",
+      "exportFailedToast": "No se pudieron preparar tus datos — inténtalo más tarde.",
       "localPlanRequired": "Elige un plan compatible para configurar un proveedor local",
       "planRequired": "Se requiere un plan",
       "localPlanDescription": "Individual admite puntos de conexión locales configurados. La inferencia no está incluida.",
@@ -1954,7 +1957,7 @@
           },
           {
             "title": "9. Terminación",
-            "body": "Podemos suspender o terminar cuentas que violen estos términos. Tú puedes eliminar tu cuenta en cualquier momento desde la página de Ajustes."
+            "body": "Podemos suspender o terminar cuentas que violen estos términos. Tú puedes eliminar tu cuenta en cualquier momento desde Ajustes en la app móvil de Braavolabs, o mediante solicitud por correo como se describe en la página de eliminación de cuenta. La eliminación en la app se aplica de inmediato y no se puede deshacer. Cancelar una suscripción de Apple App Store o Google Play es una acción aparte que haces tú en esa tienda."
           },
           {
             "title": "10. App para iOS y Apple",
@@ -2663,7 +2666,7 @@
     "m3142da1ab41a": "\"Solicitud de eliminación de cuenta\"",
     "mc804e0a279e5": ". Incluye el correo de la cuenta o el nombre de usuario, pero nunca envíes una contraseña, clave API, token de acceso o credencial de pago.",
     "m38ad53145e92": "Podemos pedir información adicional necesaria para verificar que controlas la cuenta. Confirmaremos la solicitud y comunicaremos su estado mediante el canal de correo verificado. Se mantienen los plazos legales de respuesta aplicables; esta página no promete un tiempo automático de finalización.",
-    "m29f4515a2181": "Braavolabs no publica actualmente un formulario de eliminación separado ni promete un control de eliminación dentro de la app en este sitio público. Usa el canal de correo verificado anterior para que la solicitud no se pierda ni llegue mediante un tema de contacto ajeno.",
+    "m29f4515a2181": "Este sitio público no publica un formulario de eliminación separado. En la app móvil de Braavolabs puedes eliminar tu cuenta tú mismo dentro de la app, en Ajustes; se aplica de inmediato y no se puede deshacer. Si no, usa el canal de correo verificado anterior para que la solicitud no se pierda ni llegue mediante un tema de contacto ajeno.",
     "mee9120dd9911": "El alcance de la eliminación depende de los registros de cuenta asociados a la persona verificada que solicita. Revisamos ese alcance y confirmamos el resultado por escrito, incluidos los registros que no puedan eliminarse legalmente.",
     "m0a13dcea737c": "Registros de identidad y perfil de la cuenta asociados a la solicitud verificada",
     "m3dd748c0c124": "Contenido del tenant que pueda eliminarse según el servicio y las obligaciones legales aplicables",
@@ -2674,7 +2677,7 @@
     "m665793086a11": "Datos sujetos a una orden válida de conservación legal o a una disputa sin resolver",
     "m764489556bb6": "Procesamos las solicitudes verificadas dentro de los plazos legales y comunicamos su estado por el canal de correo verificado. La verificación, las órdenes de conservación y las obligaciones legales de retención pueden afectar la finalización; cualquier limitación aplicable se explica por escrito.",
     "mc3704343f072": "La solicitud de eliminación de cuenta y la cancelación de facturación son acciones separadas. Si tienes una consulta de facturación, contacta a",
-    "m262a258637ac": "y te indicaremos el canal disponible sin afirmar aquí que exista un flujo en la tienda o en la app.",
+    "m262a258637ac": "y te indicaremos el canal disponible. Eliminar tu cuenta no cancela una suscripción de Apple App Store o Google Play; cancélala tú en esa tienda.",
     "mb2c239031d04": "Para consultas sobre el proceso, las reglas de retención o cómo verificar que se completó la eliminación:",
     "mcf0d0c778c1f": ". Para consultas más amplias sobre derechos de datos (acceso, portabilidad, rectificación), consulta nuestra",
     "m29492eb1f9b7": "Declaración sobre el RGPD",

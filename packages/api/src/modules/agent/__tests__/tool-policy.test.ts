@@ -63,7 +63,7 @@ describe("registry inventory", () => {
 });
 
 describe("tier table (a tool changing tier must be a visible, reviewed edit here)", () => {
-  const ELEVATED_SET = ["ad_spend", "create_pull_request", "email_send_sequence", "external_control", "make_outbound_call"];
+  const ELEVATED_SET = ["ad_spend", "create_pull_request", "email_send", "email_send_sequence", "external_control", "make_outbound_call", "social_create_post"];
   const PAID_SET = ["generate_image", "generate_video", "text_to_speech", "web_research_deep"];
   it("every registered tool has exactly the pinned tier", () => {
     for (const n of getToolNames()) {

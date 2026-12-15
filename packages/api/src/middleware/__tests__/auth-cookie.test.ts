@@ -41,6 +41,7 @@ import {
   readCookie,
   getCookieAccessToken,
   csrfOkForCookieAuth,
+  authResponseBody,
   ACCESS_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
 } from "../../lib/authCookies";
@@ -217,6 +218,29 @@ describe("csrfOkForCookieAuth", () => {
         headers: { "x-requested-with": "XMLHttpRequest" },
       } as any),
     ).toBe(true);
+  });
+});
+
+// ─────────────────── authResponseBody (BRA-018 v) ────────────────
+describe("authResponseBody", () => {
+  const bundle = { token: "a.b.c", refreshToken: "d.e.f", user: { id: "u1" }, tenant: { id: "t1" } };
+  const web = { method: "POST", headers: { "x-requested-with": "XMLHttpRequest" } } as any;
+  const mobile = { method: "POST", headers: {} } as any;
+
+  it("returns the bundle untouched when the flag is off (even for a web request)", () => {
+    envMock.AUTH_COOKIE_MODE = false;
+    expect(authResponseBody(web, bundle)).toBe(bundle);
+  });
+  it("returns the bundle untouched for a non-web (mobile) request in cookie mode", () => {
+    envMock.AUTH_COOKIE_MODE = true;
+    expect(authResponseBody(mobile, bundle)).toBe(bundle);
+  });
+  it("strips access and refresh tokens from a web request body in cookie mode, keeping user and tenant", () => {
+    envMock.AUTH_COOKIE_MODE = true;
+    const out = authResponseBody(web, bundle) as any;
+    expect(out).toEqual({ user: { id: "u1" }, tenant: { id: "t1" } });
+    expect(JSON.stringify(out)).not.toMatch(/a\.b\.c|d\.e\.f/);
+    expect(bundle.token).toBe("a.b.c"); // input not mutated (cookies still need it)
   });
 });
 

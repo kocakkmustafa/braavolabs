@@ -24,10 +24,12 @@ export async function writeLifecycle(
   tenantId: string,
   to: JobState,
   extra: Parameters<typeof transitionRun>[3]["extra"],
+  /** BRA-211: `onlyIfStatus: ["PENDING"]` makes a fresh start a single-winner claim (the loser sees RUNNING and exits). */
+  guard?: { onlyIfStatus?: Parameters<typeof transitionRun>[3]["onlyIfStatus"] },
 ): Promise<boolean> {
   const dual = isJobStateDualWriteEnabled();
   for (let attempt = 0; attempt < (dual ? 2 : 1); attempt++) {
-    const o = await transitionRun(prisma, runId, to, { tenantId, extra, legacyUnchecked: true });
+    const o = await transitionRun(prisma, runId, to, { tenantId, extra, legacyUnchecked: true, ...(guard?.onlyIfStatus ? { onlyIfStatus: guard.onlyIfStatus } : {}) });
     if (o.ok) {
       // BRA-P0-04d: alımda taze kalp atışı (kısıtsız); terminal/duraklatmada hafızayı boşalt.
       if (to === "RUNNING") await beatRun(runId, tenantId, { force: true });

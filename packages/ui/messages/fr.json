@@ -295,6 +295,9 @@
       "fieldName": "Nom",
       "memberSince": "Membre depuis {year}",
       "saveFailedToast": "Échec de l'enregistrement — réessayez.",
+      "exportMyData": "Télécharger mes données",
+      "exportMyDataHint": "Obtenez un fichier JSON contenant vos données personnelles. Les mots de passe, jetons et clés n'y figurent jamais.",
+      "exportFailedToast": "Impossible de préparer vos données — réessayez plus tard.",
       "localPlanRequired": "Choisissez une offre compatible pour configurer un fournisseur local",
       "planRequired": "Offre requise",
       "localPlanDescription": "Individual prend en charge les points de terminaison locaux configurés. L’inférence n’est pas incluse.",
@@ -1954,7 +1957,7 @@
           },
           {
             "title": "9. Résiliation",
-            "body": "Nous pouvons suspendre ou résilier les comptes qui violent ces conditions. Vous pouvez supprimer votre compte à tout moment depuis la page Paramètres."
+            "body": "Nous pouvons suspendre ou résilier les comptes qui violent ces conditions. Vous pouvez supprimer votre compte à tout moment depuis les Paramètres de l’application mobile Braavolabs, ou par demande e-mail comme décrit sur la page de suppression de compte. La suppression dans l’application prend effet immédiatement et est irréversible. La résiliation d’un abonnement Apple App Store ou Google Play est une démarche distincte que vous effectuez dans cette boutique."
           },
           {
             "title": "10. Application iOS et Apple",
@@ -2663,7 +2666,7 @@
     "m3142da1ab41a": "\"Demande de suppression de compte\"",
     "mc804e0a279e5": ". Indiquez l’e-mail du compte ou le nom d’utilisateur, mais n’envoyez jamais de mot de passe, clé API, jeton d’accès ou identifiant de paiement.",
     "m38ad53145e92": "Nous pouvons demander des informations supplémentaires pour vérifier que vous contrôlez le compte. Nous confirmerons la demande et communiquerons son statut par le canal e-mail vérifié. Les délais légaux applicables restent en vigueur ; cette page ne promet pas de délai de traitement automatique.",
-    "m29f4515a2181": "Braavolabs ne publie actuellement aucun formulaire de suppression distinct et ne promet pas de commande de suppression intégrée sur ce site public. Utilisez le canal e-mail vérifié ci-dessus afin que la demande ne soit pas perdue ou envoyée via un sujet de contact sans rapport.",
+    "m29f4515a2181": "Ce site public ne publie aucun formulaire de suppression distinct. Dans l’application mobile Braavolabs, vous pouvez supprimer vous-même votre compte dans l’application, sous Paramètres ; la suppression prend effet immédiatement et est irréversible. Sinon, utilisez le canal e-mail vérifié ci-dessus afin que la demande ne soit pas perdue ou envoyée via un sujet de contact sans rapport.",
     "mee9120dd9911": "Le périmètre de suppression dépend des enregistrements associés au demandeur vérifié. Nous l’examinons et confirmons le résultat par écrit, y compris les enregistrements qui ne peuvent légalement être supprimés.",
     "m0a13dcea737c": "Données d’identité et de profil du compte associées à la demande vérifiée",
     "m3dd748c0c124": "Contenus du tenant pouvant être supprimés selon le service et les obligations légales applicables",
@@ -2674,7 +2677,7 @@
     "m665793086a11": "Données soumises à une obligation légale de conservation valide ou à un litige non résolu",
     "m764489556bb6": "Nous traitons les demandes vérifiées dans les délais imposés par la loi et communiquons leur statut par le canal e-mail vérifié. La vérification, les obligations de préservation et de conservation peuvent affecter la réalisation ; toute limite applicable est expliquée par écrit.",
     "mc3704343f072": "Une demande de suppression de compte et une résiliation de facturation sont deux actions distinctes. Pour une question de facturation, contactez",
-    "m262a258637ac": "et nous vous indiquerons le canal actuellement pris en charge, sans annoncer ici de parcours en boutique ou dans l’application.",
+    "m262a258637ac": "et nous vous indiquerons le canal actuellement pris en charge. Supprimer votre compte n’annule pas un abonnement Apple App Store ou Google Play ; résiliez-le vous-même dans cette boutique.",
     "mb2c239031d04": "Pour toute question sur le processus, les règles de conservation ou la vérification de la suppression :",
     "mcf0d0c778c1f": ". Pour les demandes plus larges relatives à vos droits (accès, portabilité, rectification), consultez notre",
     "m29492eb1f9b7": "Déclaration RGPD",

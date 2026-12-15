@@ -295,6 +295,9 @@
       "fieldName": "Nama",
       "memberSince": "Anggota sejak {year}",
       "saveFailedToast": "Tidak dapat menyimpan — coba lagi.",
+      "exportMyData": "Unduh data saya",
+      "exportMyDataHint": "Dapatkan berkas JSON berisi data pribadi Anda. Kata sandi, token, dan kunci tidak pernah disertakan.",
+      "exportFailedToast": "Data Anda tidak dapat disiapkan — coba lagi nanti.",
       "localPlanRequired": "Pilih paket yang didukung untuk mengonfigurasi penyedia lokal",
       "planRequired": "Paket diperlukan",
       "localPlanDescription": "Individual mendukung endpoint lokal yang dikonfigurasi. Inferensi tidak termasuk.",
@@ -1954,7 +1957,7 @@
           },
           {
             "title": "9. Pengakhiran",
-            "body": "Kami dapat menangguhkan atau mengakhiri akun yang melanggar ketentuan ini. Anda dapat menghapus akun kapan saja melalui halaman Pengaturan."
+            "body": "Kami dapat menangguhkan atau mengakhiri akun yang melanggar ketentuan ini. Anda dapat menghapus akun kapan saja melalui Pengaturan di aplikasi seluler Braavolabs, atau lewat permintaan email seperti dijelaskan di halaman penghapusan akun. Penghapusan di aplikasi berlaku segera dan tidak dapat dibatalkan. Membatalkan langganan Apple App Store atau Google Play adalah tindakan terpisah yang Anda lakukan di toko tersebut."
           },
           {
             "title": "10. Aplikasi iOS dan Apple",
@@ -2663,7 +2666,7 @@
     "m3142da1ab41a": "\"Permohonan penghapusan akun\"",
     "mc804e0a279e5": ". Cantumkan email akun atau nama pengguna, tetapi jangan pernah mengirim kata sandi, kunci API, token akses, atau kredensial pembayaran.",
     "m38ad53145e92": "Kami mungkin meminta informasi tambahan yang diperlukan untuk memverifikasi kendali Anda atas akun. Kami akan mengonfirmasi permohonan dan menyampaikan statusnya melalui kanal email terverifikasi. Batas waktu tanggapan menurut hukum yang berlaku tetap berlaku; halaman ini tidak menjanjikan waktu penyelesaian otomatis.",
-    "m29f4515a2181": "Braavolabs saat ini tidak menyediakan formulir penghapusan terpisah atau menjanjikan kontrol penghapusan dalam aplikasi di situs publik ini. Gunakan kanal email terverifikasi di atas agar permohonan tidak hilang atau dikirim melalui topik kontak yang tidak terkait.",
+    "m29f4515a2181": "Situs publik ini tidak menyediakan formulir penghapusan terpisah. Di aplikasi seluler Braavolabs, Anda dapat menghapus akun sendiri di dalam aplikasi pada Pengaturan; penghapusan berlaku segera dan tidak dapat dibatalkan. Jika tidak, gunakan kanal email terverifikasi di atas agar permohonan tidak hilang atau dikirim melalui topik kontak yang tidak terkait.",
     "mee9120dd9911": "Cakupan penghapusan bergantung pada catatan akun yang terkait dengan pemohon terverifikasi. Kami meninjau cakupan tersebut dan mengonfirmasi hasilnya secara tertulis, termasuk catatan yang secara hukum tidak dapat dihapus.",
     "m0a13dcea737c": "Catatan identitas dan profil akun yang terkait dengan permohonan terverifikasi",
     "m3dd748c0c124": "Konten dalam lingkup tenant yang memenuhi syarat penghapusan sesuai layanan dan kewajiban hukum yang berlaku",
@@ -2674,7 +2677,7 @@
     "m665793086a11": "Data yang tunduk pada penahanan hukum yang sah atau sengketa yang belum selesai",
     "m764489556bb6": "Kami memproses permohonan terverifikasi dalam batas waktu yang diwajibkan hukum dan memberikan pembaruan melalui kanal email terverifikasi. Kebutuhan verifikasi, penahanan hukum, dan kewajiban penyimpanan yang sah dapat memengaruhi penyelesaian; setiap batasan yang berlaku dijelaskan secara tertulis.",
     "mc3704343f072": "Permohonan penghapusan akun dan pembatalan tagihan adalah tindakan terpisah. Untuk pertanyaan penagihan akun, hubungi",
-    "m262a258637ac": "dan kami akan menjelaskan kanal yang saat ini didukung tanpa mengklaim adanya alur toko atau dalam aplikasi di sini.",
+    "m262a258637ac": "dan kami akan menjelaskan kanal yang saat ini didukung. Menghapus akun tidak membatalkan langganan Apple App Store atau Google Play; batalkan sendiri di toko tersebut.",
     "mb2c239031d04": "Pertanyaan tentang proses, aturan penyimpanan, atau cara memverifikasi bahwa penghapusan selesai:",
     "mcf0d0c778c1f": ". Untuk permintaan hak data yang lebih luas (akses, portabilitas, perbaikan), lihat",
     "m29492eb1f9b7": "Pernyataan GDPR",

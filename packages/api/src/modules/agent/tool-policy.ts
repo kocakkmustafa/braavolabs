@@ -24,6 +24,7 @@
  *
  * This module does NOT change the run-time executor, existing agents' stored tools, or the UI.
  */
+import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -33,6 +34,7 @@ import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { getToolMeta, getToolNames, isMoneyTouching, type ToolMeta } from "./registry";
 import {
   CONNECTOR_TOOL_NAME_PATTERN,
+  ALWAYS_ELEVATED_TOOLS,
   LAZY_REGISTERED_OPEN_TOOLS,
   MAX_TOOLS_PER_AGENT,
   TOOL_NAME_PATTERN,
@@ -93,6 +95,7 @@ export function classifyTool(name: string, connectorTools?: ReadonlyMap<string, 
   if (!isStatic && !isConnector) return null;
   const meta = isConnector ? connectorTools!.get(name) : getToolMeta(name);
   if (meta?.paidExternalCall) return "paid";
+  if (!isConnector && ALWAYS_ELEVATED_TOOLS.includes(name)) return "elevated";
   if (meta) {
     if (isMoneyTouching(meta) || meta.externalControl || meta.alwaysRequiresApproval || meta.riskLevel === "high") {
       return "elevated";
@@ -169,14 +172,19 @@ function needsEntitlement(
   });
 }
 
+/** The slice of a Prisma (transaction) client the plan lookup needs. */
+export type PlanLookupClient = Pick<Prisma.TransactionClient, "tenant" | "entitlementEvent">;
+
 /**
  * The tenant's effective plan for tool tiers. Fail-closed: if the plan cannot be read the answer is
  * MANUAL_REVIEW (open tools only), never a permissive default.
  */
-export async function resolveToolPlan(tenantId: string): Promise<string> {
+export async function resolveToolPlan(tenantId: string, db?: PlanLookupClient): Promise<string> {
   try {
-    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { plan: true } });
-    return await getEffectivePlan(tenantId, tenant?.plan);
+    // BRA-217: inside a transaction the caller passes its client so no second connection is taken from the pool.
+    const client = db ?? prisma;
+    const tenant = await client.tenant.findUnique({ where: { id: tenantId }, select: { plan: true } });
+    return await getEffectivePlan(tenantId, tenant?.plan, db ? { client: db } : {});
   } catch (err) {
     logger.warn({ tenantId, err: err instanceof Error ? err.name : "unknown" }, "tool policy: plan unreadable, treating as MANUAL_REVIEW");
     return "MANUAL_REVIEW";
@@ -218,9 +226,23 @@ function toError(result: ToolPolicyResult, meta: { tenantId: string; role: strin
     return new AppError(400, "Invalid tool list: unknown or malformed tool name", undefined, "AGENT_TOOLS_INVALID");
   }
   if (result.rejected.some((r) => r.reason === "role")) {
-    return new AppError(403, "Insufficient permissions", undefined, "AGENT_TOOLS_ROLE");
+    return new AppError(
+      403,
+      meta.where === "agent.rollback"
+        ? "This version includes tools only an admin can assign; ask an admin to restore it"
+        : "Insufficient permissions",
+      undefined,
+      "AGENT_TOOLS_ROLE",
+    );
   }
-  return new AppError(403, "Your plan does not include one or more of the selected tools", undefined, "AGENT_TOOLS_PLAN");
+  return new AppError(
+    403,
+    meta.where === "agent.rollback"
+      ? "This version includes tools your plan does not include, so it cannot be restored"
+      : "Your plan does not include one or more of the selected tools",
+    undefined,
+    "AGENT_TOOLS_PLAN",
+  );
 }
 
 export interface GuardAgentToolsInput {
@@ -231,6 +253,8 @@ export interface GuardAgentToolsInput {
   previous?: readonly string[];
   /** Call-site label for the log, e.g. "company.agent.create". */
   where: string;
+  /** Transaction client of the caller; the plan lookup uses it instead of the global client. */
+  db?: PlanLookupClient;
 }
 
 /**
@@ -240,7 +264,7 @@ export interface GuardAgentToolsInput {
  */
 export async function guardAgentTools(input: GuardAgentToolsInput): Promise<string[]> {
   const connectorTools = await loadConnectorToolMeta(input.tenantId, input.requested, input.previous);
-  const plan = needsEntitlement(input.requested, input.previous, connectorTools) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
+  const plan = needsEntitlement(input.requested, input.previous, connectorTools) ? await resolveToolPlan(input.tenantId, input.db) : "MANUAL_REVIEW";
   const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous, connectorTools });
   if (!result.ok) throw toError(result, { tenantId: input.tenantId, role: input.role, where: input.where });
   return result.accepted;
@@ -254,7 +278,7 @@ export async function guardAgentTools(input: GuardAgentToolsInput): Promise<stri
  */
 export async function guardRestoredAgentTools(input: GuardAgentToolsInput): Promise<{ accepted: string[]; dropped: string[] }> {
   const connectorTools = await loadConnectorToolMeta(input.tenantId, input.requested, input.previous);
-  const plan = needsEntitlement(input.requested, input.previous, connectorTools) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
+  const plan = needsEntitlement(input.requested, input.previous, connectorTools) ? await resolveToolPlan(input.tenantId, input.db) : "MANUAL_REVIEW";
   const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous, connectorTools });
   // A whole-list problem (not an array / too many names, reported as "<list>") is not a retired tool: it stays a 400.
   const droppable = (r: ToolRejection) => (r.reason === "shape" || r.reason === "unknown") && r.name !== "<list>";
@@ -274,7 +298,7 @@ export async function guardRestoredAgentTools(input: GuardAgentToolsInput): Prom
  */
 export async function filterAgentTools(input: Omit<GuardAgentToolsInput, "where"> & { where: string }): Promise<{ accepted: string[]; dropped: string[] }> {
   const connectorTools = await loadConnectorToolMeta(input.tenantId, input.requested, input.previous);
-  const plan = needsEntitlement(input.requested, input.previous, connectorTools) ? await resolveToolPlan(input.tenantId) : "MANUAL_REVIEW";
+  const plan = needsEntitlement(input.requested, input.previous, connectorTools) ? await resolveToolPlan(input.tenantId, input.db) : "MANUAL_REVIEW";
   const result = evaluateAgentTools(input.requested, { role: input.role, plan, previous: input.previous, connectorTools });
   if (result.rejected.length > 0) {
     logger.warn({ tenantId: input.tenantId, role: input.role, where: input.where, rejected: result.rejected.slice(0, 20) }, "model-chosen agent tools filtered");
@@ -294,4 +318,42 @@ export function assertSystemToolsRegistered(tools: readonly string[], where: str
     throw new AppError(500, "Internal error");
   }
   return [...new Set(tools)];
+}
+
+/**
+ * BRA-217 (a): run-time re-validation of the tools STORED on an agent. The write paths validate at write time, but a
+ * tool attached before the policy existed (or under a role / plan that has since changed) would otherwise still run.
+ * Call this on the agent's stored list BEFORE it is handed to the executor, with the role of whoever STARTS the run
+ * (not whoever last edited the agent) and the tenant's effective plan.
+ *
+ *   - every name is checked as newly added (`previous = []`): role bar, plan tier, registry
+ *   - `paid` tools always drop here (they run only through the paid-call approval path, never from a stored list)
+ *   - unknown / malformed names drop; an unreadable plan resolves to MANUAL_REVIEW (open tools only)
+ *   - `connectorTools` (the tenant's enabled connector tools) lets `mcp_` names through; without it they drop
+ * Nothing is written; the caller should log / surface `dropped`.
+ */
+export async function filterRunnableAgentTools(input: {
+  tenantId: string;
+  /** Role of the user who started the run. */
+  role: string;
+  stored: unknown;
+  connectorTools?: ReadonlyMap<string, ToolMeta | undefined>;
+  db?: PlanLookupClient;
+}): Promise<{ runnable: string[]; dropped: string[] }> {
+  if (!Array.isArray(input.stored)) return { runnable: [], dropped: [] };
+  const names = input.stored.filter((n): n is string => typeof n === "string");
+  const plan = needsEntitlement(names, [], input.connectorTools) ? await resolveToolPlan(input.tenantId, input.db) : "MANUAL_REVIEW";
+  const runnable: string[] = [];
+  const dropped: string[] = [];
+  for (const name of new Set(names)) {
+    const one = evaluateAgentTools([name], { role: input.role, plan, previous: [], connectorTools: input.connectorTools });
+    if (one.ok && classifyTool(name, input.connectorTools) !== "paid") runnable.push(name);
+    else dropped.push(name);
+  }
+  // Non-string entries are dropped as well (they could never run).
+  const nonString = input.stored.length - names.length;
+  if (dropped.length > 0 || nonString > 0) {
+    logger.warn({ tenantId: input.tenantId, role: input.role, dropped: dropped.slice(0, 20), nonString }, "stored agent tools filtered at run time");
+  }
+  return { runnable, dropped };
 }

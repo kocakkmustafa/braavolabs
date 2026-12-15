@@ -19,6 +19,7 @@ import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
 import { writeLifecycle } from "../run/write-lifecycle";
+import { ownRunStep } from "../run/own-run-step";
 import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
 import { recoverCrashedRun } from "../run/crash-recovery";
@@ -123,9 +124,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // (resume/approval/retry commit RUNNING BEFORE they enqueue; BullMQ redelivery) may execute.
   // A terminal or paused run (COMPLETED/FAILED/CANCELLED/PAUSED/WAITING_APPROVAL) with a stray
   // job must not be dragged back to RUNNING (flag off: `legacyUnchecked` would force it).
-  // NOT a mutual-exclusion lock: two jobs for the SAME PENDING run (or a duplicate for a RUNNING one,
-  // indistinguishable from a legit resume job) both pass. The primary guard against that is the
-  // sweeper's fixed jobId `run-<id>` (BullMQ dedupe) + live-job scan; a real lease would be needed.
+  // NOT a run-level lock. Two jobs for the SAME PENDING run are separated by the single-winner PENDING->RUNNING claim below;
+  // a duplicate for a RUNNING run (indistinguishable from a legit resume job) passes here and is decided by the step claim.
+  // The sweeper's fixed jobId `run-<id>` (BullMQ dedupe) + live-job scan remain the first line.
   if (run.status !== "PENDING" && run.status !== "RUNNING") {
     logger.warn({ runId, status: run.status, jobId: job.id }, "Pipeline runner: run is not PENDING/RUNNING — refusing to execute");
     return;
@@ -182,7 +183,10 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
 
   // Update status to RUNNING (RESUMING→RUNNING is advanced here too, ADR-0001 (e))
   const startedAt = new Date();
-  if (!(await writeLifecycle(runId, tenantId, "RUNNING", { startedAt }))) return;
+  // BRA-211: a FRESH start (PENDING) is a single-winner status claim: of two jobs for the same PENDING run only the one whose
+  // PENDING->RUNNING write lands executes; the other re-reads RUNNING (or loses the CAS) and exits without side effects.
+  // A run already RUNNING (resume / redelivery) is not guarded here: the step-row claim decides there.
+  if (!(await writeLifecycle(runId, tenantId, "RUNNING", { startedAt }, run.status === "PENDING" ? { onlyIfStatus: ["PENDING"] } : undefined))) return;
   if (isJobStateDualWriteEnabled()) {
     // Graph mode treats RUNNING→RUNNING as a noop (no write), but `timeoutMs`
     // is a per-leg bound measured from started_at (ADR-0002): refresh it on
@@ -292,7 +296,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // persisted output into previousOutput / sharedMemory) instead of re-running.
   // Only the not-yet-completed step (the one that paused) actually re-runs.
   const priorCompleted = await prisma.runStep.findMany({
-    where: { runId, status: "COMPLETED" },
+    where: { runId, status: "COMPLETED", ...ownRunStep(tenantId) },
     select: { id: true, stepIndex: true, output: true, costUsd: true },
   });
   const priorByIndex = new Map<number, { id: string; output: unknown; costUsd: number }>();

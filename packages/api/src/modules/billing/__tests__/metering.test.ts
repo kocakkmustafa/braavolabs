@@ -30,6 +30,7 @@ const envMock = vi.hoisted(() => ({ BYPASS_BILLING: false }));
 vi.mock("../../../config/env", () => ({ env: envMock }));
 
 import { checkQuota, claimQuota, incrementMeter, releaseQuota } from "../metering";
+import { idDigest } from "../log-digest";
 import { logger } from "../../../lib/logger";
 
 const TENANT = "tenant-1";
@@ -141,7 +142,7 @@ describe("subscription-only metering", () => {
     usageMeterUpsert.mockResolvedValue({ value: 1 });
     await expect(incrementMeter(TENANT, "runs")).resolves.toEqual({ value: 1, limit: 0, exceeded: true });
     expect(logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ tenantId: TENANT, value: 1, limit: 0 }),
+      expect.objectContaining({ tenantDigest: idDigest(TENANT), value: 1, limit: 0 }),
       expect.stringMatching(/exceeded/i),
     );
   });
@@ -162,8 +163,51 @@ describe("quota bookkeeping safety", () => {
     executeRawMock.mockRejectedValueOnce(new Error("connection reset"));
     await expect(releaseQuota(TENANT, "runs")).resolves.toBeUndefined();
     expect(logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ tenantId: TENANT, metric: "runs" }),
+      expect.objectContaining({ tenantDigest: idDigest(TENANT), metric: "runs" }),
       expect.stringMatching(/releaseQuota failed/i),
     );
+  });
+});
+
+describe("BRA-331: metering logs carry a tenant digest, never the raw tenant id", () => {
+  const RAW = "tenant-raw-id-4711";
+
+  function expectDigestOnly(call: unknown[]) {
+    const fields = call[0] as Record<string, unknown>;
+    expect(fields).not.toHaveProperty("tenantId");
+    expect(JSON.stringify(fields)).not.toContain(RAW);
+    expect(fields.tenantDigest).toBe(idDigest(RAW));
+  }
+
+  it("incrementMeter usage-limit warning", async () => {
+    tenantFindUnique.mockResolvedValue({ plan: "MANUAL_REVIEW" });
+    usageMeterUpsert.mockResolvedValue({ value: 1 });
+    await incrementMeter(RAW, "runs");
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expectDigestOnly(vi.mocked(logger.warn).mock.calls[0]!);
+  });
+
+  it("claimQuota manual-review refusal", async () => {
+    tenantFindUnique.mockResolvedValue({ plan: "MANUAL_REVIEW" });
+    await expect(claimQuota(RAW, "runs")).resolves.toMatchObject({ claimed: false, limit: 0 });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expectDigestOnly(vi.mocked(logger.warn).mock.calls[0]!);
+  });
+
+  it("claimQuota over-limit refusal", async () => {
+    tenantFindUnique.mockResolvedValue({ plan: "FREE" });
+    queryRawMock.mockResolvedValueOnce([]);
+    usageMeterFindUnique.mockResolvedValue({ value: 99999 });
+    const result = await claimQuota(RAW, "runs");
+    expect(result.claimed).toBe(false);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expectDigestOnly(vi.mocked(logger.warn).mock.calls[0]!);
+  });
+
+  it("releaseQuota failure", async () => {
+    executeRawMock.mockRejectedValueOnce(new Error("connection reset"));
+    await releaseQuota(RAW, "runs");
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expectDigestOnly(vi.mocked(logger.warn).mock.calls[0]!);
   });
 });

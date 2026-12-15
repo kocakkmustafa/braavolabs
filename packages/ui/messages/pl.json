@@ -295,6 +295,9 @@
       "fieldName": "Nazwa",
       "memberSince": "Członek od {year}",
       "saveFailedToast": "Nie udało się zapisać — spróbuj ponownie.",
+      "exportMyData": "Pobierz moje dane",
+      "exportMyDataHint": "Pobierz plik JSON z Twoimi danymi osobowymi. Hasła, tokeny i klucze nigdy nie są dołączane.",
+      "exportFailedToast": "Nie udało się przygotować danych — spróbuj później.",
       "localPlanRequired": "Wybierz obsługiwany plan, aby skonfigurować lokalnego dostawcę",
       "planRequired": "Wymagany plan",
       "localPlanDescription": "Individual obsługuje skonfigurowane lokalne endpointy. Inferencja nie jest wliczona.",
@@ -1954,7 +1957,7 @@
           },
           {
             "title": "9. Zakończenie",
-            "body": "Możemy zawiesić lub zamknąć konta naruszające te warunki. Możesz w dowolnym momencie usunąć konto ze strony Ustawienia."
+            "body": "Możemy zawiesić lub zamknąć konta naruszające te warunki. Możesz w dowolnym momencie usunąć konto w Ustawieniach aplikacji mobilnej Braavolabs albo na wniosek wysłany e-mailem, jak opisano na stronie usuwania konta. Usunięcie w aplikacji działa natychmiast i nie można go cofnąć. Anulowanie subskrypcji Apple App Store lub Google Play to osobna czynność, którą wykonujesz w danym sklepie."
           },
           {
             "title": "10. Aplikacja na iOS i Apple",
@@ -2663,7 +2666,7 @@
     "m3142da1ab41a": "\"Wniosek o usunięcie konta\"",
     "mc804e0a279e5": ". Podaj e-mail konta lub nazwę użytkownika, ale nigdy nie wysyłaj hasła, klucza API, tokenu dostępu ani danych płatniczych.",
     "m38ad53145e92": "Możemy poprosić o dodatkowe informacje potrzebne do potwierdzenia kontroli nad kontem. Potwierdzimy wniosek i przekażemy jego status przez zweryfikowany kanał e-mail. Obowiązują ustawowe terminy odpowiedzi; ta strona nie obiecuje automatycznego czasu realizacji.",
-    "m29f4515a2181": "Braavolabs obecnie nie udostępnia oddzielnego formularza usunięcia ani nie obiecuje przycisku usuwania w aplikacji na tej publicznej stronie. Użyj powyższego zweryfikowanego kanału e-mail, aby wniosek nie zaginął ani nie trafił do niezwiązanego tematu kontaktu.",
+    "m29f4515a2181": "Ta publiczna strona nie udostępnia oddzielnego formularza usunięcia. W aplikacji mobilnej Braavolabs możesz sam usunąć konto w aplikacji, w Ustawieniach; usunięcie działa natychmiast i nie można go cofnąć. W innym razie użyj powyższego zweryfikowanego kanału e-mail, aby wniosek nie zaginął ani nie trafił do niezwiązanego tematu kontaktu.",
     "mee9120dd9911": "Zakres usunięcia zależy od zapisów konta powiązanych ze zweryfikowanym wnioskodawcą. Sprawdzamy ten zakres i potwierdzamy wynik pisemnie, uwzględniając zapisy, których zgodnie z prawem nie można usunąć.",
     "m0a13dcea737c": "Zapisy tożsamości i profilu konta powiązane ze zweryfikowanym wnioskiem",
     "m3dd748c0c124": "Treści w zakresie tenanta kwalifikujące się do usunięcia zgodnie z usługą i obowiązkami prawnymi",
@@ -2674,7 +2677,7 @@
     "m665793086a11": "Dane objęte ważnym obowiązkiem zabezpieczenia prawnego lub nierozstrzygniętym sporem",
     "m764489556bb6": "Rozpatrujemy zweryfikowane wnioski w terminach wymaganych przez prawo i przekazujemy aktualizacje zweryfikowanym kanałem e-mail. Potrzeby weryfikacji, zabezpieczenia prawne i zgodne z prawem obowiązki przechowywania mogą wpłynąć na realizację; każde ograniczenie wyjaśniamy pisemnie.",
     "mc3704343f072": "Wniosek o usunięcie konta i anulowanie rozliczeń to oddzielne działania. Jeśli masz pytanie o rozliczenia konta, skontaktuj się z",
-    "m262a258637ac": "a wskażemy aktualnie obsługiwany kanał, nie deklarując tutaj ścieżki w sklepie ani aplikacji.",
+    "m262a258637ac": "a wskażemy aktualnie obsługiwany kanał. Usunięcie konta nie anuluje subskrypcji Apple App Store ani Google Play; anuluj ją samodzielnie w danym sklepie.",
     "mb2c239031d04": "Pytania o proces, zasady przechowywania lub sprawdzenie zakończenia usunięcia:",
     "mcf0d0c778c1f": ". W szerszych kwestiach praw do danych (dostęp, przenoszenie, sprostowanie) zobacz nasze",
     "m29492eb1f9b7": "Oświadczenie GDPR",

@@ -125,6 +125,65 @@ test("type declarations are not calls", () => {
   assert.deepEqual(scanSource(src), { queryRaw: 1 });
 });
 
+test("bracket access with a literal key is detected", () => {
+  const src = [
+    'await prisma["$queryRaw"]`a`;',
+    "await prisma['$executeRawUnsafe']('a');",
+    'await tx["$transaction"](async () => {});',
+    'await tx?.["$queryRaw"]`b`;',
+    'await db\n  [ "$executeRaw" ](Prisma.sql`c`);',
+  ].join("\n");
+  assert.deepEqual(scanSource(src), { queryRaw: 2, executeRawUnsafe: 1, transaction: 1, executeRaw: 1 });
+});
+
+test("bracket text that is not an access is ignored", () => {
+  const src = ['const kinds = ["$queryRaw", "$transaction"];', 'const x = obj["$queryRawX"];', 'const y = obj["a"];', 'const z = f(["$executeRaw"]);'].join("\n");
+  assert.deepEqual(scanSource(src), {});
+});
+
+test("destructuring a raw method is detected, with or without renaming", () => {
+  const src = [
+    "const { $queryRaw } = prisma;",
+    "const { $queryRawUnsafe: q } = prisma;",
+    "const { a, $executeRaw } = tx;",
+    "let {\n  b,\n  $transaction: run,\n  $executeRawUnsafe = fallback,\n} = db;",
+  ].join("\n");
+  assert.deepEqual(scanSource(src), { queryRaw: 1, queryRawUnsafe: 1, executeRaw: 1, transaction: 1, executeRawUnsafe: 1 });
+});
+
+test("type members, object literals and plain arguments are not destructuring", () => {
+  const src = [
+    "type T = { $queryRaw?: X; $transaction<T>(f: F): P };",
+    "type U = { $queryRaw: X };",
+    "const o = { $queryRaw: fn };",
+    "call(a, $queryRaw, b);",
+    "call({ $executeRaw: fn });",
+  ].join("\n");
+  assert.deepEqual(scanSource(src), {});
+});
+
+test("a call after a regex literal that holds a quote on the same line is detected", () => {
+  assert.deepEqual(scanSource('const re = /x"/; await prisma.$queryRaw`a`;'), { queryRaw: 1 });
+  assert.deepEqual(scanSource("const re = /'/g; await prisma.$executeRaw`a`;"), { executeRaw: 1 });
+  assert.deepEqual(scanSource('const re = /["\']+/; await tx.$transaction(f);'), { transaction: 1 });
+  assert.deepEqual(scanSource("const re = /[/`]/; await tx.$queryRaw`a`;"), { queryRaw: 1 });
+  assert.deepEqual(scanSource('if (/"/.test(s)) await tx.$queryRawUnsafe(s);'), { queryRawUnsafe: 1 });
+});
+
+test("text inside a regex literal is ignored and division is not a regex", () => {
+  assert.deepEqual(scanSource("const re = /p.$queryRaw/;"), {});
+  assert.deepEqual(scanSource("const r = a / 2; const s = b / 3; p.$queryRaw`x`;"), { queryRaw: 1 });
+  assert.deepEqual(scanSource("const r = (a + b) / 2; p.$executeRaw`x`; // 1 / 2"), { executeRaw: 1 });
+});
+
+test("division after ++ and -- is not a regex start; unary plus before a regex still is", () => {
+  assert.deepEqual(scanSource("const r = x++ / 2; await p.$queryRaw`a`; const t = y / 3;"), { queryRaw: 1 });
+  assert.deepEqual(scanSource("const r = x-- / 2; await p.$queryRaw`a`; const t = y / 3;"), { queryRaw: 1 });
+  assert.deepEqual(scanSource('a = b + /re"/.test(s); p.$queryRaw`a`;'), { queryRaw: 1 });
+  assert.deepEqual(scanSource("const r = (x) / 2; p.$queryRaw`a`; const t = y / 3;"), { queryRaw: 1 });
+  assert.deepEqual(scanSource("const r = a[0] / 2; p.$queryRaw`a`; const t = y / 3;"), { queryRaw: 1 });
+});
+
 test("test files and non-package paths are not scanned", () => {
   const body = "p.$queryRaw`a`;\n";
   const r = checkRawQueries(

@@ -20,6 +20,10 @@ vi.hoisted(() => {
 let server: http.Server;
 let baseUrl: string;
 let rejected: ReturnType<typeof vi.fn>;
+// Without a MeterProvider the OTel noop meter hands every createCounter() the SAME object, so this spy also sees
+// other counters' calls (e.g. the generic 4xx counter, labelled status/route). Apple calls are told apart by their
+// `reason` label.
+const appleRejections = () => rejected.mock.calls.filter((c) => c[1] && "reason" in (c[1] as object));
 
 beforeAll(async () => {
   let captured: express.Express | undefined;
@@ -63,7 +67,7 @@ describe("Apple notify body bound on the real app (BRA-301 K3/K4)", () => {
     rejected.mockClear();
     const res = await send("/api/v1/does-not-exist");
     expect(res.status).not.toBe(413);
-    expect(rejected).not.toHaveBeenCalled();
+    expect(appleRejections()).toEqual([]);
   });
 
   // Proof that a spelling REACHES the handler (not just that the parser did not refuse it): a 100 KB body without a
@@ -76,7 +80,7 @@ describe("Apple notify body bound on the real app (BRA-301 K3/K4)", () => {
     const res = await send(path, JSON.stringify({ pad: "x".repeat(100_000) }));
     const text = await res.text();
     expect(res.status).not.toBe(413);
-    expect(rejected).not.toHaveBeenCalled();
+    expect(appleRejections()).toEqual([]);
     expect(JSON.parse(text)).toEqual({ error: "missing signedPayload" }); // the handler's own answer (flag off: the old route)
   });
 });

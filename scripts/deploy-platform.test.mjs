@@ -442,7 +442,7 @@ case "$*" in
     value=env; [ "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" = project-mismatch ] && value=wrong
     identity_value "$value" FAKE_COMPOSE_PROJECT; exit 0 ;;
   *'com.docker.compose.service'*)
-    case "$container" in aicos-api) service=api ;; aicos-ui) service=ui ;; aicos-postgres) service=postgres ;; aicos-redis) service=redis ;; *) service=unknown ;; esac
+    case "$container" in aicos-api) service=api ;; aicos-ui) service=ui ;; aicos-worker) service=worker ;; aicos-postgres) service=postgres ;; aicos-redis) service=redis ;; *) service=unknown ;; esac
     [ "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" = service-mismatch ] && service=wrong
     identity_value "$service" FAKE_COMPOSE_SERVICE; exit 0 ;;
   *'NetworkSettings.Networks'*)
@@ -486,10 +486,15 @@ case "$*" in
   *'image inspect'*ui-active*) printf '%s\\n' "$ui"; exit 0 ;;
   *'inspect --format {{.Id}}'*aicos-api*) printf api-container; exit 0 ;;
   *'inspect --format {{.Id}}'*aicos-ui*) printf ui-container; exit 0 ;;
+  *'inspect --format {{.Id}}'*aicos-worker*) [ -f "$FAKE_STATE_ROOT/active-worker" ] || exit 1; printf worker-container; exit 0 ;;
+  *'inspect --format {{.Image}}'*aicos-worker*) [ -f "$FAKE_STATE_ROOT/active-worker" ] || exit 1; printf '%s\\n' worker-active; exit 0 ;;
+  *'image inspect'*worker-active*) cat "$FAKE_STATE_ROOT/active-worker"; printf '\\n'; exit 0 ;;
   *'State.Health'*aicos-*)
     phase=ROLLBACK; [ "$api" = "$API_IMAGE_REF" ] && phase=TARGET
-    service=UI; [ "$container" = aicos-api ] && service=API
+    service=UI; [ "$container" = aicos-api ] && service=API; [ "$container" = aicos-worker ] && service=WORKER
     case "$phase:$service" in
+      TARGET:WORKER) health="${'${FAKE_TARGET_WORKER_HEALTH:-healthy}'}" ;;
+      ROLLBACK:WORKER) health="${'${FAKE_ROLLBACK_WORKER_HEALTH:-healthy}'}" ;;
       TARGET:API) health="${'${FAKE_TARGET_API_HEALTH:-healthy}'}" ;;
       TARGET:UI) health="${'${FAKE_TARGET_UI_HEALTH:-healthy}'}" ;;
       ROLLBACK:API) health="${'${FAKE_ROLLBACK_API_HEALTH:-healthy}'}" ;;
@@ -543,9 +548,15 @@ case "$*" in
     test -n "$override" && test -f "$override"
     if grep -q -- '--header=Host:www.braavolabs.com' "$compose_file"; then probe=trusted; else probe=untrusted; fi
     printf '%s' "$probe" > "$FAKE_STATE_ROOT/applied-ui-probe"
-    next_api=$(awk '$1=="image:" && index($2,"/api@sha256:") {print $2}' "$override")
+    next_api=$(awk '$1=="image:" && index($2,"/api@sha256:") {print $2}' "$override" | head -1)
     next_ui=$(awk '$1=="image:" && index($2,"/ui@sha256:") {print $2}' "$override")
     test -n "$next_api" && test -n "$next_ui"
+    if [ "$container" = worker ]; then
+      next_worker=$(awk '$1=="worker:" {w=1; next} w && $1=="image:" {print $2; exit}' "$override")
+      test -n "$next_worker"
+      [ "${'${FAKE_DIGEST_MISMATCH:-}'}" = worker ] && next_worker="$PREVIOUS_API_REF"
+      printf '%s' "$next_worker" > "$FAKE_STATE_ROOT/active-worker"
+    fi
     count=$(( $(cat "$FAKE_STATE_ROOT/cutover-count") + 1 )); printf '%s' "$count" > "$FAKE_STATE_ROOT/cutover-count"
     if [ "${'${FAIL_INITIAL_CUTOVER:-0}'}" = 1 ] && [ "$count" = 1 ]; then exit 1; fi
     if [ "${'${FAIL_PARTIAL_CUTOVER:-0}'}" = 1 ] && [ "$count" = 1 ]; then
@@ -558,6 +569,19 @@ case "$*" in
     printf '%s' "$next_api" > "$FAKE_STATE_ROOT/active-api"
     printf '%s' "$next_ui" > "$FAKE_STATE_ROOT/active-ui"
     basename "$(dirname "$override")" > "$FAKE_STATE_ROOT/active-compose-release"
+    exit 0 ;;
+  *'compose'*'rm -sf worker'*) rm -f "$FAKE_STATE_ROOT/active-worker"; exit 0 ;;
+  *'compose'*' --profile worker'*' config')
+    # Rendered config of the candidate. Prints only what the topology check reads, never a secret.
+    compose_file=''; override=''; previous=''
+    for arg in "$@"; do
+      if [ "$previous" = -f ]; then [ -n "$compose_file" ] || compose_file="$arg"; override="$arg"; previous=''; else previous="$arg"; fi
+    done
+    printf 'services:\\n'
+    if [ "${'${FAKE_WORKER_SERVICE_MISSING:-0}'}" != 1 ] && grep -q '^  worker:$' "$compose_file"; then printf '  worker:\\n    image: x\\n'; fi
+    printf '  api:\\n    environment:\\n'
+    if [ "${'${FAKE_RENDER_API_CONSUMES:-0}'}" = 1 ]; then printf '      RUN_WORKER_ENABLED: "true"\\n'
+    elif grep -q 'RUN_WORKER_ENABLED: "false"' "$override"; then printf '      RUN_WORKER_ENABLED: "false"\\n'; fi
     exit 0 ;;
   *'compose'*'postgres-backup'*) [ "${'${PAUSE_AT:-}'}" = backup ] && sleep 30; [ "${'${FAIL_PRIMITIVE:-}'}" = backup ] && exit 1; exit 0 ;;
   *) exit 0 ;;
@@ -2117,6 +2141,101 @@ const migrationCases = [
   ["constraint", "ALTER TABLE subscription ADD CONSTRAINT tenant_fk FOREIGN KEY (tenant_id) REFERENCES tenant(id);", 68],
   ["unknown", "DO $$ BEGIN RAISE NOTICE 'manual'; END $$;", 68],
   ["unterminated comment", "/* broken", 68],
+  // Leading timeouts (required by the CI migration-safety gate) are admitted only as the
+  // first statements of the file, only as SET LOCAL (it ends with the file's implicit
+  // transaction), only for lock_timeout/statement_timeout, only as a quoted positive integer
+  // with an explicit ms, s or min unit. Everything else stays refused.
+  ["leading timeouts", "SET LOCAL lock_timeout = '5s';\nSET LOCAL statement_timeout = '60s';\n-- expand\nCREATE TABLE IF NOT EXISTS user_extra (id TEXT NOT NULL PRIMARY KEY);", 0],
+  ["leading timeouts lower case TO", "set local lock_timeout to '5000ms';\nset local statement_timeout to '1min';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 0],
+  ["leading timeout before plain index", "SET LOCAL statement_timeout = '1min';\nCREATE INDEX IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id);", 0],
+  ["session-level timeout", "SET lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["explicit session timeout", "SET SESSION lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["bare number timeout", "SET LOCAL statement_timeout = 2000;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["unitless quoted timeout", "SET LOCAL statement_timeout = '2000';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout after ddl", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER;\nSET LOCAL lock_timeout = '5s';", 68],
+  ["timeout between ddl", "SET LOCAL lock_timeout = '5s';\nALTER TABLE subscription ADD COLUMN a INTEGER;\nSET LOCAL statement_timeout = '60s';\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
+  ["zero quoted timeout", "SET LOCAL statement_timeout = '0ms';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["leading-zero timeout", "SET LOCAL statement_timeout = '05s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["default timeout", "SET LOCAL lock_timeout TO DEFAULT;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["hour timeout", "SET LOCAL statement_timeout = '1h';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["other setting", "SET LOCAL search_path = public;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["set role", "SET ROLE postgres;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with trailing clause", "SET LOCAL lock_timeout = '5s' SELECT 1;", 68],
+  ["timeout without semicolon before drop", "SET LOCAL lock_timeout = '5s'\nDROP TABLE users;", 68],
+  ["other timeout setting", "SET LOCAL idle_in_transaction_session_timeout = '5s';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["upper-case unit", "SET LOCAL lock_timeout = '5S';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with trailing quote text", "SET LOCAL lock_timeout = '5s' || 'x';\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["reset timeout", "SET LOCAL lock_timeout = '5s';\nRESET lock_timeout;\nALTER TABLE subscription ADD COLUMN settlement_version INTEGER;", 68],
+  ["timeout with concurrent index", "SET LOCAL lock_timeout = '5s';\nCREATE INDEX CONCURRENTLY IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id);", 68],
+  // Comment stripping must follow SQL lexing: comment markers inside literals are not
+  // comments, and a line comment hides a later block opener. Anything the gate cannot
+  // lex with certainty (dollar quotes, quoted identifiers, backslashes, nested or stray
+  // comment markers, risky characters inside a literal) is refused.
+  ["string default", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'it''s ok';", 0],
+  ["comment after statement with quote", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x'; -- it's fine; really", 0],
+  ["block markers inside a line comment", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x'; -- fine /* really */", 68],
+  ["drop hidden by dashes in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT '--'; DROP TABLE users; --'\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
+  ["drop hidden by block markers in literals", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT '/*'; DROP TABLE users; ALTER TABLE subscription ADD COLUMN b TEXT DEFAULT '*/';", 68],
+  ["drop hidden by block opener inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER -- /*\n;DROP TABLE users;\n-- */\n;", 68],
+  ["drop hidden by dashes in a dollar quote", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT $q$--$q$; DROP TABLE users;\nALTER TABLE subscription ADD COLUMN b INTEGER;", 68],
+  ["drop hidden by dashes in a quoted identifier, valid tail", "CREATE TABLE IF NOT EXISTS extra (a TEXT, \"b--\" TEXT); DROP TABLE users;\nCREATE TABLE IF NOT EXISTS extra2 (c TEXT);", 68],
+  ["statement text inside a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a;ALTER TABLE subscription ADD COLUMN b TEXT';", 68],
+  ["dashes inside a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a--b';", 68],
+  // Expand statements cannot carry a query, row data or a per-row function call.
+  ["create table as query", "CREATE TABLE IF NOT EXISTS extra (a) AS (WITH d AS (DELETE FROM users RETURNING 1) SELECT count(*) FROM d);", 68],
+  ["create table inherits", "CREATE TABLE IF NOT EXISTS extra (a TEXT) INHERITS (users);", 68],
+  ["create table with defaults", "CREATE TABLE IF NOT EXISTS extra (id TEXT NOT NULL PRIMARY KEY, n INTEGER DEFAULT 0, at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, u TEXT REFERENCES users (id) ON DELETE CASCADE ON UPDATE NO ACTION);", 0],
+  ["index with query word", "CREATE INDEX IF NOT EXISTS extra_idx ON subscription (tenant_id) WITH (fillfactor = 70);", 68],
+  ["volatile default", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT pg_terminate_backend(0);", 68],
+  ["parenthesised default", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT(random());", 68],
+  ["default then another clause", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT 1 NULL;", 68],
+  ["two defaults", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT random() DEFAULT 1;", 68],
+  // One case per fail-closed lexer branch, each admitted if that branch alone were removed.
+  ["block opener inside a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a/*b';", 68],
+  ["block close inside a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a*/b';", 68],
+  ["backslash inside a plain literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a\\b';", 68],
+  ["backslash outside a literal", "ALTER TABLE subscription ADD COLUMN a INTEGER \\;", 68],
+  ["stray block close alone", "ALTER TABLE subscription ADD COLUMN a INTEGER */;", 68],
+  ["nested block opener alone", "/* a /* b */ALTER TABLE subscription ADD COLUMN a INTEGER;", 68],
+  ["unterminated literal at end", "CREATE TABLE IF NOT EXISTS extra (a TEXT, b TEXT DEFAULT 'x)", 68],
+  ["block close inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER; -- note */", 68],
+  ["block opener inside a line comment", "ALTER TABLE subscription ADD COLUMN a INTEGER; -- note /*", 68],
+  ["drop hidden by dashes in a dollar quote, create table", "CREATE TABLE IF NOT EXISTS x (a TEXT DEFAULT $$ -- $$); DROP TABLE users; CREATE TABLE IF NOT EXISTS y (b TEXT\n);", 68],
+  ["statement split inside a literal, create table", "CREATE TABLE IF NOT EXISTS x (a TEXT DEFAULT '(b);CREATE TABLE IF NOT EXISTS y (c)');", 68],
+  // The result never depends on the last command's status: every file ends with a terminated statement.
+  ["unterminated last index", "CREATE INDEX IF NOT EXISTS subscription_tenant_idx ON subscription(tenant_id)", 68],
+  ["unterminated last column", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER", 68],
+  ["comment-only file", "-- nothing to do\n/* still nothing */", 68],
+  ["terminated last column", "ALTER TABLE subscription ADD COLUMN settlement_version INTEGER;\n", 0],
+  ["plain defaults", "ALTER TABLE subscription ADD COLUMN a INTEGER DEFAULT -1;\nALTER TABLE subscription ADD COLUMN b BOOLEAN DEFAULT false;\nALTER TABLE subscription ADD COLUMN c TIMESTAMPTZ(3) DEFAULT CURRENT_TIMESTAMP;\nALTER TABLE subscription ADD COLUMN d TEXT DEFAULT 'x'::text;", 0],
+  ["generated column", "ALTER TABLE subscription ADD COLUMN a INTEGER GENERATED ALWAYS AS (quota * 2) STORED;", 68],
+  ["dollar quote alone", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT $q$x$q$;", 68],
+  ["drop hidden after a bare CR", "ALTER TABLE subscription ADD COLUMN a INTEGER; -- note\rDROP TABLE users;", 68],
+  ["CRLF line ends", "-- expand\r\nALTER TABLE subscription ADD COLUMN a INTEGER;\r\n", 0],
+  // Constraint words are matched on word boundaries: a following "(" counts, a column NAME that merely contains one does not.
+  ["check without a space", "ALTER TABLE subscription ADD COLUMN a INTEGER CHECK(pg_sleep(1) IS NULL);", 68],
+  ["named constraint with check", "ALTER TABLE subscription ADD COLUMN a INTEGER CONSTRAINT c CHECK(a > 0);", 68],
+  ["named constraint alone", "ALTER TABLE subscription ADD COLUMN a INTEGER CONSTRAINT c NULL;", 68],
+  ["unique with parenthesis", "ALTER TABLE subscription ADD COLUMN a INTEGER UNIQUE(a);", 68],
+  ["references with parenthesis", "ALTER TABLE subscription ADD COLUMN a INTEGER REFERENCES(id);", 68],
+  ["references table column", "ALTER TABLE subscription ADD COLUMN a INTEGER REFERENCES tenant(id);", 68],
+  ["primary key with parenthesis", "ALTER TABLE subscription ADD COLUMN a INTEGER PRIMARY KEY(a);", 68],
+  ["not null before a parenthesis", "ALTER TABLE subscription ADD COLUMN a INTEGER NOT NULL(x);", 68],
+  ["serial", "ALTER TABLE subscription ADD COLUMN a SERIAL;", 68],
+  ["smallserial", "ALTER TABLE subscription ADD COLUMN a SMALLSERIAL;", 68],
+  ["lower case bigserial", "ALTER TABLE subscription ADD COLUMN a bigserial;", 68],
+  ["serial2", "ALTER TABLE subscription ADD COLUMN a SERIAL2;", 68],
+  ["serial4", "ALTER TABLE subscription ADD COLUMN a SERIAL4;", 68],
+  ["serial8", "ALTER TABLE subscription ADD COLUMN a SERIAL8;", 68],
+  ["column names containing constraint words", "ALTER TABLE subscription ADD COLUMN checked_at TIMESTAMPTZ(3);\nALTER TABLE subscription ADD COLUMN serial_no INTEGER;\nALTER TABLE subscription ADD COLUMN unique_key TEXT;\nALTER TABLE subscription ADD COLUMN references_count INTEGER;", 0],
+  ["unterminated last statement after a semicolon", "ALTER TABLE a ADD COLUMN x INTEGER;\nALTER TABLE b ADD COLUMN y INTEGER", 68],
+  ["second action chained by a comma","ALTER TABLE subscription ADD COLUMN a INTEGER, DROP COLUMN tenant_id;", 68],
+  ["drop hidden by dashes in a quoted identifier", "CREATE TABLE IF NOT EXISTS extra (a TEXT, \"b--\" TEXT); DROP TABLE users; CREATE TABLE IF NOT EXISTS extra2 (\"c\" TEXT);", 68],
+  ["nested block comment", "/* outer /* inner */ DROP TABLE users; */\nALTER TABLE subscription ADD COLUMN a INTEGER;", 68],
+  ["stray block close", "ALTER TABLE subscription ADD COLUMN a INTEGER; */", 68],
+  ["semicolon in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'a;b';", 68],
+  ["backslash in a literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT E'\\\\'';", 68],
+  ["unterminated literal", "ALTER TABLE subscription ADD COLUMN note TEXT DEFAULT 'x;", 68],
 ];
 for (const [name, sql, status] of migrationCases) test(`migration policy ${name}`, () => withHarness((h) => {
   const result = runRemote(h, { MIGRATION_SQL: sql });
@@ -3049,3 +3168,321 @@ test("EXIT_HEALTH_ROLLED_BACK 70 on the resume path: unhealthy candidate after t
   assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
   assert.equal(readFileSync(join(h.state, "active-ui"), "utf8"), PREVIOUS_UI);
 }));
+
+// ─── BRA-117: optional dedicated worker service ────────────────────────────
+// SEPARATE_WORKER=true in the host .env turns the topology on. Unset or false: the script behaves as before.
+const composeText = () => readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
+function serviceBlock(name) {
+  const lines = composeText().split("\n");
+  const start = lines.findIndex((line) => line === `  ${name}:`);
+  assert.ok(start >= 0, `service ${name} exists`);
+  let end = start + 1;
+  while (end < lines.length && !/^  [a-z][a-z0-9-]*:/.test(lines[end]) && !/^[a-z]/.test(lines[end])) end += 1;
+  return lines.slice(start, end).join("\n");
+}
+const envValue = (block, key) => block.match(new RegExp(`^      ${key}: (.*)$`, "m"))?.[1];
+const setEnvLines = (h, lines) => writeFileSync(join(h.appRoot, "app/.env"),
+  `MIGRATE_DATABASE_URL=postgresql://hermetic\n${lines.map((line) => `${line}\n`).join("")}`);
+const setWorkerFlag = (h, value) => setEnvLines(h, value === undefined ? [] : [`SEPARATE_WORKER=${value}`]);
+const overrideText = (h) => readFileSync(join(h.appRoot, "releases", RELEASE, "compose.digest-override.yaml"), "utf8");
+const cutoverLines = (result) => result.calls.split("\n").filter((line) => /^docker compose .* up -d --no-deps api ui/.test(line));
+const assertStoppedBeforeCutover = (h, result, status = 66) => {
+  assert.equal(result.status, status, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.doesNotMatch(result.calls, /up -d --no-deps/);
+};
+
+test("BRA-117 compose: worker service is in the worker profile, runs the API image with the worker entry", () => {
+  const worker = serviceBlock("worker");
+  const api = serviceBlock("api");
+  assert.equal(envValue(worker, "NODE_ENV"), "production");
+  assert.equal(worker.match(/^    image: (.*)$/m)[1], api.match(/^    image: (.*)$/m)[1]);
+  assert.match(worker, /^    command: \["node", "packages\/api\/dist\/worker\.js"\]$/m);
+  assert.match(worker, /^    profiles:\n      - worker$/m);
+  assert.match(worker, /^    restart: unless-stopped$/m);
+  assert.match(worker, /^    logging: \*default-logging$/m);
+  assert.match(worker, /^    read_only: true$/m);
+  assert.match(worker, /no-new-privileges:true/);
+  assert.doesNotMatch(worker, /^    ports:/m);
+  const order = composeText().split("\n").filter((line) => /^  [a-z][a-z0-9-]*:$/.test(line));
+  assert.deepEqual(order.slice(order.indexOf("  ui:"), order.indexOf("  otel-collector:") + 1),
+    ["  ui:", "  worker:", "  otel-collector:"]);
+});
+
+test("BRA-117 compose: worker uses the same database, RLS and queue values as the API and carries no HTTP/billing/OAuth values", () => {
+  const worker = serviceBlock("worker");
+  const api = serviceBlock("api");
+  for (const key of ["DATABASE_URL", "TENANT_CONTEXT_FAIL_CLOSED", "RLS_BIND_SYSTEM_SCOPE", "REDIS_URL", "JWT_SECRET",
+    "ENCRYPTION_KEY", "APP_URL", "LLM_PROVIDER", "ANTHROPIC_API_KEY", "CLAUDE_MODEL", "GROQ_API_KEY", "GROQ_TRIAL_MODEL",
+    "EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "JOB_STATE_DUAL_WRITE", "SENTRY_DSN", "SENTRY_RELEASE",
+    "SENTRY_TRACES_SAMPLE_RATE", "OTEL_EXPORTER_OTLP_ENDPOINT", "LOG_LEVEL", "SENDGRID_API_KEY", "SENDGRID_FROM_EMAIL",
+    // lib/outbound-gates.ts and the footer are read by agent tools (runner side), so the legal texts must match.
+    "OUTBOUND_LEGAL_SENDER_ADDRESS", "OUTBOUND_LEGAL_UNSUBSCRIBE_TEXT", "VOICE_AI_DISCLOSURE_TEXT", "VOICE_CALL_WINDOW"]) {
+    assert.ok(envValue(worker, key), `worker sets ${key}`);
+    assert.equal(envValue(worker, key), envValue(api, key), key);
+  }
+  assert.match(envValue(worker, "OTEL_SERVICE_NAME"), /^\$\{OTEL_WORKER_SERVICE_NAME:-ai-company-os-worker\}$/);
+  for (const key of ["API_HOST", "ALLOWED_ORIGINS", "STRIPE_SECRET_KEY", "GOOGLE_CLIENT_SECRET", "APPLE_PRIVATE_KEY", "MARKETPLACE_ADMIN_EMAILS", "RUN_WORKER_ENABLED", "MIGRATE_DATABASE_URL"]) {
+    assert.equal(envValue(worker, key), undefined, `worker must not carry ${key}`);
+  }
+});
+
+test("BRA-117 compose: worker memory does not exceed the API's, health check is not HTTP, stop grace covers the drain", () => {
+  const worker = serviceBlock("worker");
+  const api = serviceBlock("api");
+  const mem = (block) => {
+    const [, n, unit] = block.match(/limits:\n(?:\s+#.*\n)*\s+memory: (\d+)([MG])/);
+    return Number(n) * (unit === "G" ? 1024 : 1);
+  };
+  assert.ok(mem(worker) > 0 && mem(worker) <= mem(api), `worker ${mem(worker)}M vs api ${mem(api)}M`);
+  const probe = worker.match(/^    healthcheck:\n      test: (.*)$/m)?.[1];
+  assert.ok(probe, "worker overrides the image's HTTP health check");
+  assert.doesNotMatch(probe, /wget|curl|http|8080/);
+  const drain = Number(envValue(worker, "RUN_WORKER_DRAIN_TIMEOUT_MS").match(/:-(\d+)\}/)[1]);
+  const grace = Number(worker.match(/^    stop_grace_period: (\d+)s$/m)?.[1]) * 1000;
+  // runStandaloneWorker force-exits at drain + 5 s; the grace period must outlast that, with a margin.
+  assert.ok(drain >= 1_000 && drain <= 120_000);
+  assert.ok(grace >= drain + 5_000 + 2_000, `grace ${grace} ms vs drain ${drain} ms`);
+});
+
+test("BRA-117 compose: a worker crash cannot take the API down and merging changes nothing live", () => {
+  const api = serviceBlock("api");
+  const ui = serviceBlock("ui");
+  const worker = serviceBlock("worker");
+  assert.doesNotMatch(api, /^\s+worker:/m);
+  assert.doesNotMatch(ui, /^\s+worker:/m);
+  assert.doesNotMatch(worker, /^\s+api:/m);
+  assert.match(worker, /depends_on:\n\s+postgres:\n\s+condition: service_healthy\n\s+redis:\n\s+condition: service_healthy/);
+  // Default topology: the API compose block does not mention the switch, so in-process workers stay on.
+  assert.doesNotMatch(api, /RUN_WORKER_ENABLED|SEPARATE_WORKER/);
+});
+
+test("BRA-117 off: unset or false keeps the cutover, override, journal and health exactly as before", async () => {
+  for (const value of [undefined, "false", ""]) {
+    await withHarness((h) => {
+      setWorkerFlag(h, value);
+      const result = runRemote(h);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(cutoverLines(result).length, 1);
+      assert.match(cutoverLines(result)[0], / up -d --no-deps api ui$/);
+      // The only worker-related call in the off path is the single "is there a stale worker" probe.
+      assert.deepEqual(result.calls.split("\n").filter((line) => /worker/.test(line)),
+        ["docker inspect --format {{.Id}} aicos-worker"]);
+      assert.equal(overrideText(h), `services:\n  api:\n    image: ${API}\n  ui:\n    image: ${UI}\n`);
+      assert.doesNotMatch(readFileSync(join(h.appRoot, "releases", RELEASE, "release.json"), "utf8"), /orker/);
+      assert.equal(existsSync(join(h.state, "active-worker")), false);
+    });
+  }
+});
+
+test("BRA-117 on: the cutover includes the worker with the API digest, the API stops consuming, journal records the worker", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(cutoverLines(result)[0], / --profile worker up -d --no-deps api ui worker$/);
+  assert.equal(overrideText(h),
+    `services:\n  api:\n    image: ${API}\n    environment:\n      RUN_WORKER_ENABLED: "false"\n  ui:\n    image: ${UI}\n  worker:\n    image: ${API}\n`);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), API);
+  const record = readCurrentRecord(h);
+  assert.equal(record.worker, API);
+  assert.equal(record.previousWorker, "");
+  assert.equal(record.result, "success");
+  assertNoExternalNetwork(h);
+}));
+
+test("BRA-117 on: the image list read before the cutover includes the worker profile", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /docker compose .*--profile worker --profile backup config --images/);
+  const lines = result.calls.split("\n");
+  assert.ok(lines.findIndex((l) => l.includes("config --images")) < lines.findIndex((l) => l.includes("up -d --no-deps")));
+}));
+
+test("BRA-117 on: readiness waits for the worker and a worker that is not healthy rolls the release back", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_WORKER_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.match(result.calls, /docker inspect --format \{\{\.State\.Running\}\}:.* aicos-worker/);
+}));
+
+test("BRA-117 on: a worker that starts slowly is waited for", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_WORKER_HEALTH: "starting-once" });
+  assert.equal(result.status, 0, result.stderr);
+}));
+
+test("BRA-117 on: a worker running another digest than the API is a stop after cutover and is rolled back", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_DIGEST_MISMATCH: "worker" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+
+test("BRA-117 on: rollback brings the previous worker image back and keeps the API off the queue", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), PREVIOUS_API);
+  assert.equal(overrideText(h),
+    `services:\n  api:\n    image: ${PREVIOUS_API}\n    environment:\n      RUN_WORKER_ENABLED: "false"\n  ui:\n    image: ${PREVIOUS_UI}\n  worker:\n    image: ${PREVIOUS_API}\n`);
+  assert.equal(readTransitions(h).find((t) => t.state === "CUTOVER").previousWorker, PREVIOUS_API);
+  assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
+}));
+
+test("BRA-117 on: first enablement that fails rolls back to the in-process topology (worker removed, API consuming again)", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.match(result.calls, / rm -sf worker$/m);
+  assert.equal(existsSync(join(h.state, "active-worker")), false);
+  assert.equal(overrideText(h), `services:\n  api:\n    image: ${PREVIOUS_API}\n  ui:\n    image: ${PREVIOUS_UI}\n`);
+  assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
+}));
+
+test("BRA-117 on: an API that would still consume the queue stops the release before migration and cutover", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  assertStoppedBeforeCutover(h, runRemote(h, { FAKE_RENDER_API_CONSUMES: "1" }));
+}));
+
+test("BRA-117 on: a staged compose without the worker service stops the release before migration and cutover", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  assertStoppedBeforeCutover(h, runRemote(h, { FAKE_WORKER_SERVICE_MISSING: "1" }));
+}));
+
+test("BRA-117 on: an unknown SEPARATE_WORKER value stops the release before anything runs", () => withHarness((h) => {
+  setWorkerFlag(h, "yes");
+  const result = runRemote(h);
+  assertStoppedBeforeCutover(h, result);
+  assert.doesNotMatch(result.calls, /docker pull|config --images/);
+}));
+
+// Turning the switch off again after a deploy with it on: a worker with the old image must not keep
+// consuming next to an API that consumes the queue again. The worker is removed in the cutover step
+// (worker first, then the API comes up consuming), not earlier: a migration that fails leaves the
+// working topology untouched instead of leaving the queue without any consumer.
+const workerCalls = (result) => result.calls.split("\n");
+test("BRA-117 off after on: a stale worker is removed right before the API comes back up consuming", () => withHarness((h) => {
+  setWorkerFlag(h, "false");
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  const lines = workerCalls(result);
+  const rm = lines.findIndex((l) => / --profile worker rm -sf worker$/.test(l));
+  const up = lines.findIndex((l) => / up -d --no-deps api ui$/.test(l));
+  const migrate = lines.findIndex((l) => l.includes("run --rm --no-deps api"));
+  assert.ok(migrate >= 0 && rm > migrate && up > rm, `migrate ${migrate} < rm ${rm} < up ${up}`);
+  assert.equal(existsSync(join(h.state, "active-worker")), false);
+  assert.equal(overrideText(h), `services:\n  api:\n    image: ${API}\n  ui:\n    image: ${UI}\n`);
+}));
+
+test("BRA-117 off after on: a failing migration leaves the stale worker alone (no consumer gap)", () => withHarness((h) => {
+  setWorkerFlag(h, undefined);
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h, { FAIL_PRIMITIVE: "migrate" });
+  assert.equal(result.status, 68, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), PREVIOUS_API);
+  assert.doesNotMatch(result.calls, /rm -sf worker/);
+}));
+
+test("BRA-117 off after on: a failed cutover rolls back with the worker still removed", () => withHarness((h) => {
+  setWorkerFlag(h, "false");
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(existsSync(join(h.state, "active-worker")), false);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+  assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
+}));
+
+test("BRA-117 off after on: a container named aicos-worker of another compose project stops the release before anything runs (66)", () => withHarness((h) => {
+  setWorkerFlag(h, undefined);
+  writeFileSync(join(h.state, "active-worker"), PREVIOUS_API);
+  assertStoppedBeforeCutover(h, runRemote(h, { FAKE_COMPOSE_IDENTITY_MISMATCH_CONTAINER: "aicos-worker", FAKE_COMPOSE_PROJECT: "other" }));
+}));
+
+test("BRA-117 on: `export` and spaces around the equals sign are parsed, not silently read as off", async () => {
+  for (const line of ["export SEPARATE_WORKER=true", "SEPARATE_WORKER = true", 'SEPARATE_WORKER="true"', "  SEPARATE_WORKER=true  "]) {
+    await withHarness((h) => {
+      setEnvLines(h, [line]);
+      const result = runRemote(h);
+      assert.equal(result.status, 0, `${line}: ${result.stderr}`);
+      assert.match(cutoverLines(result)[0], / --profile worker up -d --no-deps api ui worker$/, line);
+    });
+  }
+});
+
+test("BRA-117 on: the last SEPARATE_WORKER line wins and an inline comment value is refused", async () => {
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true", "SEPARATE_WORKER=false"]);
+    const result = runRemote(h);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(cutoverLines(result)[0], / up -d --no-deps api ui$/);
+  });
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true # worker"]);
+    assertStoppedBeforeCutover(h, runRemote(h));
+  });
+});
+
+test("BRA-117 on: a drain timeout longer than the compose stop grace allows stops the release (66); off ignores it", async () => {
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true", "RUN_WORKER_DRAIN_TIMEOUT_MS=45000"]);
+    assertStoppedBeforeCutover(h, runRemote(h));
+  });
+  await withHarness((h) => {
+    setEnvLines(h, ["SEPARATE_WORKER=true", "RUN_WORKER_DRAIN_TIMEOUT_MS=30000"]);
+    assert.equal(runRemote(h).status, 0);
+  });
+  await withHarness((h) => {
+    setEnvLines(h, ["RUN_WORKER_DRAIN_TIMEOUT_MS=45000"]);
+    assert.equal(runRemote(h).status, 0);
+  });
+});
+
+test("YENI-12: production compose leaves SENTRY_RELEASE empty by default so the image commit names the release", () => {
+  const compose = readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
+  const lines = compose.match(/^\s+SENTRY_RELEASE:.*$/gm) ?? [];
+  assert.equal(lines.length, 3, "api, ui and worker each pass SENTRY_RELEASE");
+  for (const line of lines) assert.match(line, /^\s+SENTRY_RELEASE: \$\{SENTRY_RELEASE:-\}$/, `no fixed release default: ${line.trim()}`);
+});
+
+test("BRA-117 on: a drain timeout the script cannot read as plain digits stops the release (66), fail-closed", async () => {
+  // Number("4.5e4") is 45000 in the worker, above the stop grace; the guard must not skip it.
+  for (const value of ["4.5e4", "45000ms", "-1", "3e4", "0x7530"]) {
+    await withHarness((h) => {
+      setEnvLines(h, ["SEPARATE_WORKER=true", `RUN_WORKER_DRAIN_TIMEOUT_MS=${value}`]);
+      assertStoppedBeforeCutover(h, runRemote(h));
+    });
+  }
+});
+
+test("BRA-117 on: first-enablement rollback removes the worker BEFORE the API comes back up consuming", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  const lines = workerCalls(result);
+  const rm = lines.findIndex((l) => / rm -sf worker$/.test(l));
+  const ups = lines.map((l, i) => (/ up -d --no-deps api ui$/.test(l) ? i : -1)).filter((i) => i >= 0);
+  assert.equal(ups.length, 1, "only the rollback brings the API up without the worker");
+  assert.ok(rm >= 0 && rm < ups[0], `rm ${rm} before rollback up ${ups[0]}`);
+}));
+
+test("BRA-117 on: after a restart the rollback target is the worker recorded in the journal, not the already replaced live one", () => withHarness((h) => {
+  setWorkerFlag(h, "true");
+  seedSuccessfulJournal(h);
+  const journal = join(h.appRoot, "releases", RELEASE, "release.json");
+  const record = JSON.parse(readFileSync(journal, "utf8"));
+  writeFileSync(journal, JSON.stringify({ ...record, worker: API, previousWorker: PREVIOUS_API, previousWorkerContainer: "old-worker" }) + "\n");
+  writeFileSync(join(h.state, "active-api"), API);
+  writeFileSync(join(h.state, "active-ui"), UI);
+  writeFileSync(join(h.state, "active-worker"), API);
+  const result = runRemote(h, { FAKE_TARGET_API_HEALTH: "unhealthy" });
+  assert.equal(result.status, 70, result.stderr);
+  assert.equal(readFileSync(join(h.state, "active-worker"), "utf8"), PREVIOUS_API);
+  assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
+}));
+

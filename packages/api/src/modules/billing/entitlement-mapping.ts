@@ -10,7 +10,7 @@
  * below). Callers pass in whatever "now" or already-fetched DB row they
  * have; nothing in this file reaches out on its own.
  */
-import type { EntitlementEventType, EntitlementSource } from "./entitlement-reducer";
+import type { EntitlementEventType, EntitlementSource, StreamState } from "./entitlement-reducer";
 import type { AppendEntitlementEventInput } from "./entitlement-ledger.service";
 import type { VerifiedReceipt } from "./iap/apple";
 import { normalizePlanForEntitlement, type Plan } from "@ai-company-os/core";
@@ -283,6 +283,39 @@ export function mapStripeChargeRefunded(
  * and unrecognized-plan-tier fallbacks elsewhere in this module) until a
  * product decision says otherwise.
  */
+/**
+ * BRA-327: the date up to which a granting receipt keeps the right. In store grace the store has moved the
+ * end past the lapsed period end (Apple: `gracePeriodExpiresAt`); Google already reports the extended expiry
+ * as `expiresAt`. Every other state keeps `expiresAt`.
+ */
+function grantExpiry(verified: VerifiedReceipt): Date {
+  return verified.status === "in_grace_period" && verified.gracePeriodExpiresAt
+    ? verified.gracePeriodExpiresAt
+    : verified.expiresAt;
+}
+
+/** Extra digest input only when a grace end exists, so every id made before BRA-327 stays byte-identical. */
+function graceDigestPart(verified: VerifiedReceipt): string[] {
+  return verified.status === "in_grace_period" && verified.gracePeriodExpiresAt
+    ? [`grace:${verified.gracePeriodExpiresAt.getTime()}`]
+    : [];
+}
+
+/**
+ * BRA-327: fields GET /billing/iap/entitlement adds to its response (additive; no existing field changes).
+ * `status` is the governing stream's state, `gracePeriodExpiresAt` the end of the extension while in grace.
+ */
+export function presentEntitlement(
+  winner: Pick<StreamState, "status" | "expiresAt"> | null,
+  entitled: boolean = winner !== null,
+): { status: "active" | "in_grace_period" | "inactive"; gracePeriodExpiresAt: Date | null } {
+  if (!entitled) return { status: "inactive", gracePeriodExpiresAt: null };
+  if (winner?.status === "in_grace_period") {
+    return { status: "in_grace_period", gracePeriodExpiresAt: winner.expiresAt };
+  }
+  return { status: "active", gracePeriodExpiresAt: null };
+}
+
 function mobileStatusToEventType(status: VerifiedReceipt["status"]): EntitlementEventType {
   switch (status) {
     case "active":
@@ -330,6 +363,7 @@ export function mapIapVerify(
   verified: VerifiedReceipt,
   planTier: PlanTier,
   currentGoogleAlias?: string,
+  observedAt?: Date,
 ): EntitlementEventInput {
   if (source === "google" && !/^google:[0-9a-f]{64}$/.test(currentGoogleAlias ?? "")) {
     throw new Error("Google verify requires the current verified purchase identity");
@@ -346,6 +380,7 @@ export function mapIapVerify(
     canonicalPlan,
     String(verified.autoRenew),
     ...(source === "google" ? [currentGoogleAlias!] : []),
+    ...graceDigestPart(verified),
   )}`;
   return {
     source,
@@ -358,9 +393,11 @@ export function mapIapVerify(
         ? "grace"
         : "revoke",
     planTier: granting ? canonicalPlan : null,
-    expiresAt: granting ? verified.expiresAt : null,
+    expiresAt: granting ? grantExpiry(verified) : null,
     autoRenew: granting ? verified.autoRenew : false,
     ...withStoreEnvironment(verified),
+    // BRA-330: Apple only; moment before the store read (never part of the event id or stored).
+    ...(source === "apple" && observedAt ? { observedAt } : {}),
   };
 }
 
@@ -388,7 +425,7 @@ export function mapAppleNotify(
     sourceTimestamp: note.signedDate,
     type,
     planTier: granting ? normalizePlanForEntitlement(planTier) : null,
-    expiresAt: granting ? verified.expiresAt : null,
+    expiresAt: granting ? grantExpiry(verified) : null,
     autoRenew: granting ? verified.autoRenew : false,
     ...withStoreEnvironment(verified),
   };
@@ -428,6 +465,7 @@ export function mapAppleReverify(
     String(verified.expiresAt.getTime()),
     canonicalPlan,
     String(verified.autoRenew),
+    ...graceDigestPart(verified),
   ];
   return {
     source: "apple",
@@ -440,7 +478,7 @@ export function mapAppleReverify(
     sourceTimestamp: observedAt,
     type,
     planTier: granting ? canonicalPlan : null,
-    expiresAt: granting ? verified.expiresAt : null,
+    expiresAt: granting ? grantExpiry(verified) : null,
     autoRenew: granting ? verified.autoRenew : false,
     ...withStoreEnvironment(verified),
   };

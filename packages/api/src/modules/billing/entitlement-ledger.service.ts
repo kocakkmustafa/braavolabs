@@ -24,6 +24,7 @@
  *     (tenant.plan) is recomputed from the same history either way.
  */
 
+import { idDigest } from "./log-digest";
 import type { Plan, Prisma } from "@prisma/client";
 import { normalizePlanForEntitlement } from "@ai-company-os/core";
 import { prisma, tenantTx } from "../../lib/db";
@@ -56,6 +57,8 @@ export interface AppendEntitlementEventInput {
   autoRenew: boolean;
   /** BRA-253: store environment when known (a mark only, never changes the plan); omitted = unknown, stored as NULL. */
   storeEnvironment?: StoreEnvironment;
+  /** BRA-330: Apple /verify only; the moment before the store read. Used as a freshness fence, never stored. */
+  observedAt?: Date;
 }
 
 /** Digest-only proof of which Google replacement chain was provider-verified. */
@@ -101,7 +104,7 @@ export async function appendEntitlementEvent(
     const isDuplicate = err instanceof Error && /P2002|Unique constraint/.test(err.message);
     if (isDuplicate) {
       logger.info(
-        { tenantId: input.tenantId, source: input.source, sourceEventId: input.sourceEventId },
+        { tenantDigest: idDigest(input.tenantId), source: input.source, sourceEventId: input.sourceEventId },
         "Entitlement event duplicate — already recorded, skipping append (still reprojecting)",
       );
       return false;
@@ -207,6 +210,17 @@ export async function getEffectivePlan(
 }
 
 /**
+ * Take the per-tenant row lock (`SELECT ... FOR UPDATE`) so concurrent
+ * read-modify-write sequences for the SAME tenant serialize. Must be called
+ * with the `tx` of a tenantTx callback (un-extended client, single
+ * connection), never with a tx from prisma.$transaction: see the deadlock
+ * note in reprojectEntitlement.
+ */
+async function lockTenantRow(tx: Prisma.TransactionClient, tenantId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`;
+}
+
+/**
  * Recompute a tenant's current entitlement from its FULL event history
  * (all sources, all streams) and write the projection to tenant.plan.
  * Safe to call repeatedly, after a crash, or redundantly on a duplicate
@@ -245,7 +259,7 @@ export async function reprojectEntitlement(tenantId: string): Promise<Plan> {
   // re-enter, every statement shares one connection, and the FOR UPDATE below
   // actually serializes the read-modify-write it was added for.
   return tenantTx(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`;
+    await lockTenantRow(tx, tenantId);
 
     const rows = await tx.entitlementEvent.findMany({ where: { tenantId } });
 
@@ -259,7 +273,7 @@ export async function reprojectEntitlement(tenantId: string): Promise<Plan> {
       // every write site is expected to pass a real catalog tier. Fail
       // closed (FREE) rather than write a plan string the Plan enum
       // doesn't recognize (which Prisma would reject anyway).
-      logger.warn({ tenantId, resolved }, "reprojectEntitlement: reducer returned an unrecognized plan tier — falling back to FREE");
+      logger.warn({ tenantDigest: idDigest(tenantId), resolved }, "reprojectEntitlement: reducer returned an unrecognized plan tier — falling back to FREE");
     }
 
     await tx.tenant.update({ where: { id: tenantId }, data: { plan } });
@@ -369,6 +383,63 @@ async function appendCurrentGoogleEvent(
   });
 }
 
+const APPLE_VERIFY_EVENT_PREFIX = "verify:";
+
+/**
+ * Apple /verify has no provider-issued event id; its deterministic identity
+ * (status, expiry, tier, autoRenew) recurs when a state comes back after an
+ * intervening one (auto-renew on, off, on again). A plain insert would be
+ * silently skipped as a duplicate and the stream would stay on the middle
+ * state. Under the tenant lock: if the identity is already in the ledger and
+ * the stream's latest event is not that identity (or a re-entry of it), bind
+ * the new write to the latest event so it lands as a real new event. Repeat
+ * verification of the same state keeps the same identity (no double write).
+ * A latest event that is not older than this read wins; nothing is written.
+ */
+async function appendAppleVerifyEvent(fullInput: AppendEntitlementEventInput): Promise<void> {
+  const { observedAt, ...input } = fullInput;
+  await tenantTx(async (tx) => {
+    await lockTenantRow(tx, input.tenantId);
+    const latest = await tx.entitlementEvent.findFirst({
+      where: { tenantId: input.tenantId, source: "apple", streamId: input.streamId },
+      orderBy: [{ sourceTimestamp: "desc" }, { id: "desc" }],
+      select: { id: true, sourceTimestamp: true, sourceEventId: true },
+    });
+    let sourceEventId = input.sourceEventId;
+    const latestIsThisState = latest !== null && latest !== undefined
+      && (latest.sourceEventId === input.sourceEventId
+        || latest.sourceEventId.startsWith(`${input.sourceEventId}:after:`));
+    if (latest && !latestIsThisState) {
+      const existing = await tx.entitlementEvent.findFirst({
+        where: { source: "apple", sourceEventId: input.sourceEventId },
+        select: { id: true, streamId: true },
+      });
+      if (existing?.streamId && existing.streamId !== input.streamId) {
+        throw new Error("Apple entitlement event identity crossed streams");
+      }
+      if (existing) {
+        // Same guard as the re-verify sweeper: an event not older than the
+        // moment our store read STARTED (observedAt; falls back to the event
+        // timestamp for callers that do not carry it) is fresher than this
+        // answer. Never stack a stale answer on top of it (e.g. a newer
+        // refund/revoke notification); nothing is written.
+        if (latest.sourceTimestamp.getTime() >= (observedAt ?? input.sourceTimestamp).getTime()) {
+          logger.warn(
+            { tenantDigest: idDigest(input.tenantId), source: input.source },
+            "Apple /verify answer is older than the latest ledger event — not written",
+          );
+          return;
+        }
+        sourceEventId = `${input.sourceEventId}:after:${latest.id}`;
+      }
+    }
+    await tx.entitlementEvent.createMany({
+      data: [{ ...input, sourceEventId }],
+      skipDuplicates: true,
+    });
+  });
+}
+
 /** Append an event and reproject the tenant from its complete history. */
 export function recordEntitlementEvent(input: AppendEntitlementEventInput): Promise<Plan>;
 export function recordEntitlementEvent(
@@ -380,7 +451,11 @@ export async function recordEntitlementEvent(
   googleFence?: GoogleEntitlementFence,
 ): Promise<Plan | null> {
   if (!googleFence) {
-    await appendEntitlementEvent(input);
+    if (input.source === "apple" && input.sourceEventId.startsWith(APPLE_VERIFY_EVENT_PREFIX)) {
+      await appendAppleVerifyEvent(input);
+    } else {
+      await appendEntitlementEvent(input);
+    }
     return reprojectEntitlement(input.tenantId);
   }
   if (input.source !== "google") {

@@ -624,7 +624,7 @@ test("rls-readout public output is bound to fixed labels; hostile raw lines and 
   ].join("\n") + "\n";
   const out = runRlsFilter(raw, { a_one: "A", b_two: "B", c_three: "C" });
   const lines = out.split("\n").filter(Boolean);
-  for (const l of lines) assert.match(l, /^[a-z_]+=(true|false|[0-9]+|1-4|5-19|20-99|100\+|unavailable|c_three|esit|eksik|fazla|bilinmiyor)$/, `unsafe line: ${l}`);
+  for (const l of lines) assert.match(l, l.startsWith("app_role_hba_rule=") ? /^app_role_hba_rule=(yes|no|unknown)$/ : /^[a-z_]+=(true|false|[0-9]+|1-4|5-19|20-99|100\+|unavailable|c_three|esit|eksik|fazla|bilinmiyor)$/, `unsafe line: ${l}`);
   assert.equal(lines.find((l) => l.startsWith("migration_repo_not_applied_name=")), "migration_repo_not_applied_name=c_three");
   assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_name=")), "migration_rows_skipped_bad_name=2");
   assert.equal(lines.find((l) => l.startsWith("migration_rows_skipped_bad_checksum=")), "migration_rows_skipped_bad_checksum=0");
@@ -651,12 +651,12 @@ test("rls-readout writes raw output only to a private temp file and removes it",
   assert.match(workflow, /rm -f -- "\$identity_file" "\$known_hosts_file" "\$probe_out" "\$raw_out"/);
   const block = workflow.match(/<<'REMOTE_RLS'[\s\S]*?\n\s+REMOTE_RLS\n/)[0];
   assert.doesNotMatch(block, /\btee\b/);
-  assert.match(workflow, /if: inputs\.mode == 'rls-readout'\n\s+uses: actions\/checkout@[0-9a-f]{40} # v4\n\s+with:\n\s+persist-credentials: false/);
+  assert.match(workflow, /if: inputs\.mode == 'rls-readout'\n\s+uses: actions\/checkout@[0-9a-f]{40} # v7\.0\.1\n\s+with:\n\s+persist-credentials: false/);
 });
 
 test("rls-readout SQL uses only allowlisted relations and functions (no pg_*/set_config/nextval/advisory side effects)", () => {
-  const RELATIONS = new Set(["pg_roles", "pg_class", "pg_namespace", "public.runs", "public.approvals", "public._prisma_migrations", "public.company_templates", "public.template_ratings"]);
-  const FUNCTIONS = new Set(["count", "coalesce", "bool_or", "pg_get_userbyid", "to_regclass", "avg", "abs", "exists"]);
+  const RELATIONS = new Set(["pg_hba_file_rules", "pg_roles", "pg_class", "pg_namespace", "public.runs", "public.approvals", "public._prisma_migrations", "public.company_templates", "public.template_ratings"]);
+  const FUNCTIONS = new Set(["filter", "array_to_string", "current_database", "count", "coalesce", "bool_or", "pg_get_userbyid", "to_regclass", "avg", "abs", "exists"]);
   for (const l of rlsSql().slice(1, -1)) {
     for (const rel of l.match(/\b(?:from|join)\s+([a-z_.]+)/gi) ?? []) {
       assert.ok(RELATIONS.has(rel.replace(/^(from|join)\s+/i, "")), `relation not allowlisted: ${rel} in ${l}`);
@@ -667,6 +667,67 @@ test("rls-readout SQL uses only allowlisted relations and functions (no pg_*/set
       assert.ok(FUNCTIONS.has(fn.replace(/\s*\($/, "").toLowerCase()), `function not allowlisted: ${fn} in ${l}`);
     }
   }
+});
+
+// ---- BRA-289: app_role_hba_rule (is there a pg_hba rule that covers the app role: yes | no | unknown) ----
+const hbaLine = () => {
+  const l = rlsSql().filter((x) => x.startsWith("select 'app_role_hba_rule='"));
+  assert.equal(l.length, 1, "exactly one app_role_hba_rule select");
+  return l[0];
+};
+
+test("BRA-289 hba line: boolean-only output from pg_hba_file_rules; no address, mask, method, file, line or content column leaves", () => {
+  const l = hbaLine();
+  assert.match(l, /\bfrom pg_hba_file_rules;$/);
+  // the whole select is one concatenation of the label and a CASE of three fixed words
+  const outer = l.replace(/'[^']*'/g, "''");
+  assert.match(outer, /^select '' \|\| case\b/);
+  assert.doesNotMatch(l, /\b(address|netmask|file_name|line_number|options|map_name)\b/i);
+  assert.doesNotMatch(l, /\|\|\s*(user_name|database|auth_method|type|error)\b/i);
+  // the key columns appear only inside conditions
+  assert.match(l, /user_name/);
+  assert.match(l, /\berror is not null\b/i);
+});
+
+test("BRA-289 hba line: unreadable or erroring view is 'unknown', never a silent 'no'; replication-only rules do not count", () => {
+  const l = hbaLine();
+  assert.match(l, /'unknown'/);
+  assert.match(l, /'yes'/);
+  assert.match(l, /'no'/);
+  assert.match(l, /count\(\*\) filter \(where error is not null\)/i); // a row with an error column => unknown
+  assert.match(l, /'aicos_app'/);
+  assert.match(l, /'all'/);
+  assert.match(l, /current_database\(\)/);
+  // 'no' must be the LAST branch (reached only when every row was readable and none matched)
+  assert.ok(l.indexOf("'unknown'") < l.indexOf("'yes'") && l.lastIndexOf("'no'") > l.indexOf("'yes'"));
+});
+
+test("BRA-289 hba line keeps its guards in the SQL text: empty view, reject, host-only, replication, same* keywords", () => {
+  const l = hbaLine();
+  assert.match(l, /count\(\*\) = 0 or count\(\*\) filter \(where error is not null\) > 0 then 'unknown'/); // empty view => unknown
+  assert.match(l, /auth_method <> 'reject'/);
+  assert.match(l, /type like 'host%'/);
+  assert.match(l, /database && array\['all', current_database\(\)::text/); // current database scope, 'all' only (never replication)
+  assert.doesNotMatch(l, /'replication'/);
+  assert.match(l, /samerole\|sameuser\|samegroup/); // keywords that cannot be resolved here => unknown
+  assert.match(l, /else 'no' end/);
+});
+
+test("BRA-289 hba line sits after every other label, so a refused view (psql stops) cannot cost another label", () => {
+  const lines = rlsSql();
+  const i = lines.indexOf(hbaLine());
+  assert.equal(lines[i + 1], "commit;");
+  assert.ok(lines.slice(1, i).every((x) => !x.includes("pg_hba_file_rules")));
+});
+
+test("BRA-289 hba label is registered in the runner filter with a yes|no|unknown value shape; missing or hostile is unknown", () => {
+  assert.match(workflow, / labels="[^"]* app_role_hba_rule\b[^"]*"/);
+  const ok = (v) => runRlsFilter(`app_role_hba_rule=${v}\n`, {}).split("\n").find((x) => x.startsWith("app_role_hba_rule="));
+  for (const v of ["yes", "no", "unknown"]) assert.equal(ok(v), `app_role_hba_rule=${v}`);
+  for (const bad of ["true", "host all all 10.0.0.0/8 md5", "md5", "/etc/postgresql/pg_hba.conf", "yes;touch x", "10.0.0.1/32", "scram-sha-256"]) {
+    assert.equal(ok(bad), "app_role_hba_rule=unknown", bad);
+  }
+  assert.equal(runRlsFilter("probe_role_superuser=false\n", {}).split("\n").find((x) => x.startsWith("app_role_hba_rule=")), "app_role_hba_rule=unknown");
 });
 
 test("rls-readout heredoc terminators sit at column 0 after YAML dedent", () => {

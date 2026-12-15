@@ -84,6 +84,27 @@ describe("POST /memory/search (BRA-202)", () => {
     );
   });
 
+  it("BRA-222: no embedding key -> empty result with the disabled flag, no search, no tx, no error", async () => {
+    generateEmbedding.mockRejectedValueOnce(Object.assign(new Error("disabled"), { code: "MEMORY_SEARCH_DISABLED" }));
+    const headers: Record<string, string> = {};
+    const res: any = {
+      body: undefined,
+      setHeader(k: string, v: string) { headers[k] = v; },
+      json(p: unknown) { this.body = p; return this; },
+    };
+    let nextErr: any;
+    await getPost(memoryRouter, "/search")(
+      { auth: { tenantId: "tenant-1", userId: "u" }, body: { companyId: "co-1", query: "hello" } },
+      res,
+      (e?: any) => { nextErr = e; },
+    );
+    expect(nextErr).toBeUndefined();
+    expect(res.body).toEqual([]);
+    expect(headers["X-Memory-Search-Disabled"]).toBe("true");
+    expect(searchMemory).not.toHaveBeenCalled();
+    expect(tenantTxMock).not.toHaveBeenCalled();
+  });
+
   it("text mode: no embedding is generated", async () => {
     await invokeSearch({ companyId: "co-1", query: "hello", mode: "text" });
     expect(generateEmbedding).not.toHaveBeenCalled();
