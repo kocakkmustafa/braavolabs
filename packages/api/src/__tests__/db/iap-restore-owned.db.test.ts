@@ -138,4 +138,14 @@ describe.skipIf(!hasTestDb)("BRA-298 owned Apple restore", () => {
     expect(await s.plan()).toBe("INDIVIDUAL");
     expect(await s.events()).toHaveLength(2);
   });
+
+  it("repairs a lost projection without duplicating the existing event", async () => {
+    const s = await seed();
+    expect(await s.run()).toBe(true);
+    await db.tenant.update({ where: { id: s.tenantId }, data: { plan: "FREE" } });
+    expect(await s.run()).toBe(true);
+    expect(await s.run()).toBe(false);
+    expect(await s.plan()).toBe("INDIVIDUAL");
+    expect(await s.events()).toHaveLength(1);
+  });
 });

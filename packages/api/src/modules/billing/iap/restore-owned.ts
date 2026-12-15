@@ -50,10 +50,16 @@ export async function restoreOwnedApple(
     // An expired period also maps to revoke. Only a new, later period
     // can recover that row. Never reopen an explicit revocation.
     if (latest?.type === "revoke" && (row.status !== "expired" || answer.expiresAt <= row.expiresAt)) return false;
-    if (latest && (latest.type === "renewal" || latest.type === "purchase") &&
+    const sameEvent = latest && (latest.type === "renewal" || latest.type === "purchase") &&
         normalizePlanForEntitlement(latest.planTier) === publicTier && latest.autoRenew === answer.autoRenew &&
-        latest.expiresAt?.getTime() === answer.expiresAt.getTime() && row.status === "active" &&
-        row.expiresAt.getTime() === answer.expiresAt.getTime() && row.autoRenew === answer.autoRenew) return false;
+        latest.expiresAt?.getTime() === answer.expiresAt.getTime();
+    // A prior manual verification can stop between its event append and
+    // reprojection. Repair the missing plan without a second renewal.
+    const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { plan: true } });
+    if (sameEvent && row.status === "active" && row.expiresAt.getTime() === answer.expiresAt.getTime() &&
+        row.autoRenew === answer.autoRenew && PLAN_RANK[normalizePlanForEntitlement(tenant.plan)] >= PLAN_RANK[publicTier]) {
+      return false;
+    }
 
     const now = new Date();
     if (!(answer.expiresAt > now)) return false;
@@ -64,9 +70,10 @@ export async function restoreOwnedApple(
     });
     if (updated.count !== 1) return false;
 
-    const event = mapAppleReverify(answer, product.internalPlan, observedAt, latest?.sourceEventId);
-    await tx.entitlementEvent.create({ data: { ...event, tenantId, planTier: product.internalPlan } });
-    const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { plan: true } });
+    if (!sameEvent) {
+      const event = mapAppleReverify(answer, product.internalPlan, observedAt, latest?.sourceEventId);
+      await tx.entitlementEvent.create({ data: { ...event, tenantId, planTier: product.internalPlan } });
+    }
     const plan = await getEffectivePlan(tenantId, tenant.plan, { client: tx, now });
     // Abort the entire transaction if projection cannot account for the
     // restored right or would discard a stronger pre-ledger membership.
