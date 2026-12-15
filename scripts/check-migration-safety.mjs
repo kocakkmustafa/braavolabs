@@ -16,7 +16,7 @@
 //                       CONCURRENTLY index must be the only statement in its file; that file is exempt from the
 //                       timeouts rule because it cannot carry a SET (a concurrent build takes no blocking lock).
 //   contract-step       Schema-narrowing statements (DROP TABLE/SCHEMA/TYPE, ALTER TABLE ... DROP [COLUMN] c,
-//                       SET NOT NULL, FOREIGN KEY without NOT VALID, ALTER COLUMN TYPE) need
+//                       SET NOT NULL, FOREIGN KEY without NOT VALID, ALTER COLUMN TYPE, table or column rename) need
 //                       `-- migration-safety: contract-step <reason>`: the marker documents that rollback images
 //                       were proven against the new schema (expand, migrate, contract). SET NOT NULL and
 //                       FOREIGN KEY on a table created in the same file are not narrowing (no rows yet).
@@ -112,7 +112,7 @@ export function stripSql(sql) {
   return tokenize(sql).code.replace(/'\d+'/g, "''");
 }
 
-const IDENT = String.raw`(?:"[^"]+"|[A-Za-z_][\w$]*)`;
+const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)`;
 const QNAME = String.raw`(?:${IDENT}\s*\.\s*)?${IDENT}`;
 const norm = (raw) => {
   const last = [...raw.matchAll(new RegExp(IDENT, "g"))].pop()[0];
@@ -125,7 +125,9 @@ const CREATE_INDEX = new RegExp(
   String.raw`^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:(?!ON\b)${QNAME}\s+)?ON\s+(?:ONLY\s+)?(${QNAME})`,
   "i",
 );
-const ALTER_TABLE = new RegExp(String.raw`^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(${QNAME})`, "i");
+const ALTER_TARGET = String.raw`ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(${QNAME})`;
+const ALTER_TABLE = new RegExp(`^${ALTER_TARGET}`, "i");
+const RENAME = new RegExp(String.raw`\b${ALTER_TARGET}(?:\s*\*\s*|\s+)RENAME(?!\s+CONSTRAINT\b)\s+`, "i");
 const CONTRACT_MARKER = /^--[ \t]*migration-safety:[ \t]*contract-step[ \t]+\S/;
 const APPROVED_MARKER = /^--[ \t]*migration-safety:[ \t]*data-loss-approved[ \t]+\S/;
 
@@ -149,7 +151,7 @@ function positiveLimit(raw, strings) {
 }
 
 /** Narrowing and data-destroying findings of one statement. `table` is the ALTER TABLE target (top level only). */
-function scanStatement(s, { top, created }) {
+function scanStatement(s, { top, created, freshTargets }) {
   const found = [];
   let at = null;
   let onNewTable = false;
@@ -159,7 +161,11 @@ function scanStatement(s, { top, created }) {
   } else {
     at = /\bALTER\s+TABLE\b/i.test(s) ? [] : null;
   }
+  // Rollback images still use the old name. Only a definite CREATE of the same qualified
+  // table earlier in this file is exempt. Function bodies can execute after the migration.
+  const rename = at && RENAME.exec(s);
   const narrowing =
+    (rename && (!top || !freshTargets.has(rename[1]))) ||
     /\bDROP\s+(?:TABLE|SCHEMA|TYPE)\b/i.test(s) ||
     (at && /\bDROP\s+(?!CONSTRAINT\b|DEFAULT\b|NOT\s+NULL\b|IDENTITY\b|EXPRESSION\b)\S/i.test(s)) ||
     (at && !onNewTable && /\bALTER\s+(?:COLUMN\s+)?\S+\s+SET\s+NOT\s+NULL\b/i.test(s)) ||
@@ -228,12 +234,16 @@ export function checkSql(sql) {
 
   const findings = [];
   const created = new Set();
+  const freshTargets = new Set();
   for (const s of statements) {
     if (/^DO\b/i.test(s)) {
       problems.push({ rule: "do-block", message: `DO blocks are not reviewable statically; use plain statements: ${snippet(s)}` });
     }
     const ct = CREATE_TABLE.exec(s);
-    if (ct) created.add(norm(ct[1]));
+    if (ct) {
+      created.add(norm(ct[1]));
+      if (!/\bIF\s+NOT\s+EXISTS\b/i.test(ct[0])) freshTargets.add(ct[1]);
+    }
 
     const ix = CREATE_INDEX.exec(s);
     if (ix) {
@@ -244,13 +254,13 @@ export function checkSql(sql) {
         problems.push({ rule: "index-concurrently", message: `CREATE INDEX must use CONCURRENTLY (alone in its own migration): ${snippet(s)}` });
       }
     }
-    findings.push(...scanStatement(s, { top: true, created }));
+    findings.push(...scanStatement(s, { top: true, created, freshTargets }));
   }
   const pending = [...bodies];
   while (pending.length > 0) {
     const inner = tokenize(pending.pop());
     pending.push(...inner.bodies);
-    for (const s of statementsOf(inner.code)) findings.push(...scanStatement(s, { top: false, created }));
+    for (const s of statementsOf(inner.code)) findings.push(...scanStatement(s, { top: false, created, freshTargets }));
   }
 
   for (const f of findings) {

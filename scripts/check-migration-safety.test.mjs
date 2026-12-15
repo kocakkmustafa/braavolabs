@@ -56,6 +56,12 @@ for (const [name, stmt] of [
   ["ALTER COLUMN TYPE", "ALTER TABLE t ALTER COLUMN c TYPE BIGINT;"],
   ["ALTER COLUMN SET DATA TYPE", "ALTER TABLE t ALTER COLUMN c SET DATA TYPE BIGINT;"],
   ["DROP TABLE", "DROP TABLE t;"],
+  ["RENAME TO", "ALTER TABLE t RENAME TO renamed;"],
+  ["RENAME COLUMN", 'ALTER TABLE IF EXISTS ONLY public."T" RENAME COLUMN "old name" TO "new name";'],
+  ["RENAME on a quoted table", 'ALTER TABLE "old""name" RENAME TO newer;'],
+  ["RENAME shorthand", 'ALTER TABLE t RENAME "old name" TO c;'],
+  ["RENAME on a possibly existing table", "CREATE TABLE IF NOT EXISTS t (id INT); ALTER TABLE t RENAME id TO n;"],
+  ["RENAME on a different schema", "CREATE TABLE a.t (id INT); ALTER TABLE b.t RENAME TO renamed;"],
 ]) {
   test(`narrowing ${name} without a marker is red`, () => {
     assert.ok(rules(`${TIMEOUTS}${stmt}`).includes("contract-step"));
@@ -65,6 +71,12 @@ for (const [name, stmt] of [
     assert.ok(!r.includes("contract-step"));
   });
 }
+test("renaming a constraint or a column on a fresh table does not need a contract marker", () => {
+  assert.deepEqual(checkSql(`${TIMEOUTS}ALTER TABLE t RENAME CONSTRAINT t_pk TO t_pk_new;`), []);
+  assert.deepEqual(checkSql(`${TIMEOUTS}CREATE TABLE t (id INT); ALTER TABLE t RENAME COLUMN id TO n;`), []);
+  assert.deepEqual(checkSql(`${TIMEOUTS}ALTER TABLE t ADD COLUMN "rename to" TEXT;`), []);
+  assert.deepEqual(checkSql(`${TIMEOUTS}ALTER TABLE before_rename ADD COLUMN c TEXT;`), []);
+});
 test("foreign key with NOT VALID is not narrowing", () => {
   assert.deepEqual(checkSql(`${TIMEOUTS}ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES u (id) NOT VALID;`), []);
 });
@@ -140,6 +152,7 @@ test("DDL and DELETE inside a function body are scanned", () => {
   const fn = (body) => `${TIMEOUTS}CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $fn$ BEGIN ${body} END $fn$;`;
   assert.ok(rules(fn("DELETE FROM t;")).includes("data-loss"));
   assert.ok(rules(fn("ALTER TABLE t DROP COLUMN c;")).includes("contract-step"));
+  assert.ok(rules(fn("ALTER TABLE t RENAME TO renamed;")).includes("contract-step"));
   assert.deepEqual(checkSql(fn("PERFORM 1;")), []);
 });
 
