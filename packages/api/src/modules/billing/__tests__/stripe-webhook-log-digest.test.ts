@@ -18,7 +18,7 @@ vi.mock("../../../lib/db", () => ({
   prisma: {
     tenant: { findFirst: m.tenantFindFirst, update: m.tenantUpdate },
     activityLog: { create: m.activityLogCreate },
-    stripeWebhookEvent: { create: m.webhookCreate, update: m.webhookUpdate, findUnique: vi.fn() },
+    stripeWebhookEvent: { createMany: m.webhookCreate, updateMany: m.webhookUpdate, findUnique: vi.fn() },
   },
 }));
 vi.mock("../../../lib/logger", () => ({ logger: m.logger }));
@@ -86,8 +86,8 @@ beforeEach(() => {
   m.tenantFindFirst.mockResolvedValue({ id: RAW_TENANT });
   m.tenantUpdate.mockResolvedValue({});
   m.activityLogCreate.mockResolvedValue({});
-  m.webhookCreate.mockResolvedValue({});
-  m.webhookUpdate.mockResolvedValue({});
+  m.webhookCreate.mockResolvedValue({ count: 1 });
+  m.webhookUpdate.mockResolvedValue({ count: 1 });
   m.recordEntitlementEvent.mockResolvedValue("INDIVIDUAL");
 });
 
