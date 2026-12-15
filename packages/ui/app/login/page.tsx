@@ -9,6 +9,8 @@ import { apiFetch, api, ApiRequestError } from "../../lib/api";
 import { authErrorKey } from "../../lib/auth-errors";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../lib/store";
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export default function LoginPage() {
   const uiText = useLegacyTranslations("uiCopy");
   const t = useTranslations();
@@ -48,7 +50,7 @@ export default function LoginPage() {
   const forgotInput = useRef<HTMLInputElement>(null);
   const [showForgot, setShowForgot] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
-  const [forgotStatus, setForgotStatus] = useState<"idle" | "loading" | "sent" | "error">("idle");
+  const [forgotStatus, setForgotStatus] = useState<"idle" | "invalid" | "loading" | "sent" | "error">("idle");
   const [forgotError, setForgotError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -86,12 +88,18 @@ export default function LoginPage() {
   async function submitForgot(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const dialog = forgotDialog.current;
-    if (!dialog || forgotStatus === "loading" || !forgotEmail.trim()) return;
+    const address = forgotEmail.trim();
+    if (!dialog || forgotStatus === "loading" || !address) return;
     forgotInput.current?.focus();
+    if (!EMAIL_PATTERN.test(address)) {
+      setForgotStatus("invalid");
+      setForgotError(t("auth.validation.emailInvalid"));
+      return;
+    }
     setForgotStatus("loading");
     setForgotError(null);
     try {
-      await api.forgotPassword(forgotEmail.trim());
+      await api.forgotPassword(address);
       // A reply from a dismissed dialog must not update a new attempt.
       if (dialog === forgotDialog.current) setForgotStatus("sent");
     } catch (err) {
@@ -103,7 +111,7 @@ export default function LoginPage() {
 
   function validate(): string | null {
     if (!email.trim()) return t("auth.validation.emailRequired");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return t("auth.validation.emailInvalid");
+    if (!EMAIL_PATTERN.test(email)) return t("auth.validation.emailInvalid");
     if (!password) return t("auth.validation.passwordRequired");
     if (password.length < 8) return t("auth.validation.passwordMin");
     if (mode === "register") {
@@ -642,6 +650,7 @@ export default function LoginPage() {
                 <p id="forgot-description" className="bv-caption mb-4">{t("auth.forgot.modalDesc")}</p>
                 {forgotError && (
                   <div
+                    id="forgot-error"
                     role="alert"
                     className="px-3 py-2 rounded-xl mb-3 bv-caption"
                     style={{ background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.2)", color: "var(--color-error)" }}
@@ -652,11 +661,20 @@ export default function LoginPage() {
                 <input
                   ref={forgotInput}
                   type="email"
-                  required
+                  required={forgotStatus !== "loading"}
+                  readOnly={forgotStatus === "loading"}
                   autoComplete="email"
                   aria-label={t("auth.fields.email")}
+                  aria-invalid={forgotStatus === "invalid"}
+                  aria-describedby={forgotError ? "forgot-error" : undefined}
                   value={forgotEmail}
-                  onChange={(e) => setForgotEmail(e.target.value)}
+                  onChange={(e) => {
+                    setForgotEmail(e.target.value);
+                    if (forgotError) {
+                      setForgotStatus("idle");
+                      setForgotError(null);
+                    }
+                  }}
                   placeholder={t("auth.fields.emailPlaceholder")}
                   style={{
                     width: "100%",

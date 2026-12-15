@@ -310,7 +310,7 @@ async function mockReset(page: Page, respond: () => Promise<number>) {
 }
 
 test("password reset: Enter submits once, announces a localized error and lets the user retry", async ({ context, page }) => {
-  const { fields, forgot, errors } = messagesFor("en").auth;
+  const { fields, forgot, errors, validation } = messagesFor("en").auth;
   await context.addCookies([{ name: "NEXT_LOCALE", value: "en", url: UI }]);
   let attempts = 0;
   const pending = Promise.withResolvers<void>();
@@ -326,13 +326,23 @@ test("password reset: Enter submits once, announces a localized error and lets t
   await trigger.press("Enter");
   const dialog = page.getByRole("dialog", { name: forgot.modalTitle });
   const email = dialog.getByRole("textbox", { name: fields.email });
+  await email.fill("invalid");
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("alert")).toHaveText(validation.emailInvalid);
+  await expect(email).toHaveAttribute("aria-invalid", "true");
+  await expect(email).toBeFocused();
+  expect(attempts).toBe(0);
   await email.fill("reset@example.test");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
   await page.keyboard.press("Enter");
   await expect(dialog.getByRole("button", { name: forgot.loading })).toBeDisabled();
+  await expect(email).toBeFocused();
+  await expect(email).not.toBeEditable();
   await page.keyboard.press("Enter");
   pending.resolve();
   await expect(dialog.getByRole("alert")).toHaveText(errors.rateLimited);
   await expect(email).toBeFocused();
+  await expect(email).toBeEditable();
   expect(attempts).toBe(1);
   await page.keyboard.press("Enter");
   const back = dialog.getByText(forgot.backToLogin, { exact: true });
