@@ -86,19 +86,19 @@ export const TOOL_ALIASES: Record<string, string> = {
   "email sending": "email_send",
   "email send": "email_send",
   "email": "email_send",
-  "web search": "web_search",
-  "search": "web_search",
-  "generate post": "generate_post",
-  "post generation": "generate_post",
   "schedule": "schedule_content",
   "scheduling": "schedule_content",
   "image generation": "generate_image",
   "image": "generate_image",
 };
 
-// The invented names v0.2.8 stored for these phrases. Used ONLY to recognise a name an agent may still carry, so
+// Retired tools and the invented names v0.2.8 stored for these phrases. Used ONLY to recognise a name an agent may still carry, so
 // "remove <phrase>" keeps finding it; nothing is ever ADDED under one of these names.
 const LEGACY_TOOL_ALIASES: Record<string, string> = {
+  "web search": "web_search",
+  "search": "web_search",
+  "generate post": "generate_post",
+  "post generation": "generate_post",
   "linkedin posting": "post_to_linkedin",
   "linkedin post": "post_to_linkedin",
   "linkedin": "post_to_linkedin",

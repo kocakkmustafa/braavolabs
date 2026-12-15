@@ -62,8 +62,6 @@ async function main() {
       systemPrompt:
         "You are an autonomous content creator agent. You create engaging social media content for TikTok and LinkedIn. Always explain your creative decisions.",
       tools: [
-        "generate_post",
-        "analyze_trends",
         "schedule_content",
         "create_draft",
       ],

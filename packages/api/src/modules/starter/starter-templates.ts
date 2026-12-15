@@ -33,22 +33,18 @@ import { z } from "zod";
 // Tool names below MUST exist in packages/api/src/modules/agent/registry.ts.
 // Keep this list narrow — see "Hard constraints" above.
 const SAFE_TOOLS = [
-  "analyze_trends",
   "recall_memory",
   "store_memory",
   "consolidate_memories",
-  "generate_post",
   "content_generate",
   "content_generate_image_prompt",
   "create_draft",
   "generate_brand_voice",
   "generate_icp",
-  "generate_content_strategy",
   "generate_outreach_pitch",
   "generate_report",
   "compare_performance",
   "fetch_metrics",
-  "web_search",
   "knowledge_base_search",
   "proposal_generate",
 ] as const;
@@ -124,7 +120,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     tagline: "TikTok + LinkedIn posts on autopilot",
     emoji: "🎬",
     description:
-      "A 3-agent content team: a trend scout finds what's hot in your niche, a writer drafts the post, and an editor polishes the hook + CTA. Output is a publish-ready draft you can edit before posting.",
+      "A 3-agent content team: a researcher suggests angles for your niche, a writer drafts the post, and an editor polishes the hook + CTA. Output is a publish-ready draft you can edit before posting.",
     outcome: "1 polished social post draft per run",
     trialCost: 1,
     primitives: ["CONTENT", "ANALYTICS", "MEMORY"],
@@ -133,15 +129,15 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
         name: "Trend Scout",
         role: "trend_scout",
         systemPrompt:
-          "You are a social-media trend researcher. Given a topic, identify 2–3 angles that are trending right now (use analyze_trends + recall_memory). Return a short JSON-style list of {angle, why_it_works}. Be concise. No fluff.",
-        tools: ["analyze_trends", "recall_memory", "web_search"],
+          "Use the topic and recall_memory to suggest 2–3 angles. Do not claim they are trending. Return a short JSON-style list of {angle, why_it_works}. Be concise. No fluff.",
+        tools: ["recall_memory"],
       },
       {
         name: "Content Writer",
         role: "content_writer",
         systemPrompt:
-          "You are a punchy social-media copywriter. Given trending angles, write ONE short post (≤180 chars for TikTok, ≤2200 chars for LinkedIn) per platform. Hook first sentence, clear CTA last sentence. Use generate_post.",
-        tools: ["generate_post", "content_generate"],
+          "You are a punchy social-media copywriter. Given suggested angles, write ONE short post (≤180 chars for TikTok, ≤2200 chars for LinkedIn) per platform. Hook first sentence, clear CTA last sentence. Return the post text directly.",
+        tools: ["content_generate"],
       },
       {
         name: "Editor",
@@ -154,7 +150,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     pipelines: [
       {
         name: "Daily Post",
-        description: "Scout trends → write → polish → save as draft.",
+        description: "Suggest angles → write → polish → save as draft.",
         steps: [
           { name: "Find trends", agentRole: "trend_scout", order: 0, writeMemoryKey: "trends" },
           { name: "Write post", agentRole: "content_writer", order: 1, readMemoryKeys: ["trends"], writeMemoryKey: "raw_post" },
@@ -183,7 +179,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
         role: "icp_researcher",
         systemPrompt:
           "Define a sharp ideal customer profile. Inputs: product description + target hint. Output: {industry, role, pain_points, trigger_events}. Use generate_icp + recall_memory. Be specific — \"VP of Sales at Series-B SaaS, 50–200 employees, just raised\" beats \"sales leaders at growing companies\".",
-        tools: ["generate_icp", "recall_memory", "web_search"],
+        tools: ["generate_icp", "recall_memory"],
       },
       {
         name: "Pitch Writer",
@@ -207,37 +203,37 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
 
   // ─── 3. Market Research Agent ────────────────────────────────
   // Useful for indie founders + product managers wanting fast competitor
-  // intel. web_search + synthesizer pattern.
+  // intel. research + synthesizer pattern.
   {
     id: "market-research",
     name: "Market Research Agent",
     tagline: "Competitor + market scan, synthesized",
     emoji: "📊",
     description:
-      "A web researcher gathers signals across 5–10 sources, then a synthesizer summarizes the landscape, the top 3 competitors, and the likely 1-year direction. Output is a 1-page report.",
+      "A researcher reviews your company knowledge and notes. A synthesizer summarizes the evidence and identifies gaps. Output is a 1-page report.",
     outcome: "1-page market scan report",
     trialCost: 1,
     primitives: ["ANALYTICS", "MEMORY", "OPERATIONS"],
     agents: [
       {
-        name: "Web Researcher",
+        name: "Researcher",
         role: "web_researcher",
         systemPrompt:
-          "Gather signals about a market or topic. Use web_search aggressively; aim for 5–10 high-signal sources. Output a flat list of {source, claim, evidence}. Do NOT synthesize — just collect. Use knowledge_base_search to surface anything we already know.",
-        tools: ["web_search", "knowledge_base_search", "recall_memory"],
+          "Gather signals about a market or topic. Use only supplied sources and saved notes. Report missing evidence. Output a flat list of {source, claim, evidence}. Do NOT synthesize — just collect. Use knowledge_base_search to surface anything we already know.",
+        tools: ["knowledge_base_search", "recall_memory"],
       },
       {
         name: "Synthesizer",
         role: "synthesizer",
         systemPrompt:
-          "Turn raw research into a 1-page market scan. Sections: market size (signal), top 3 competitors (with 1-line distinction each), 12-month trends (3 bullets), opportunity (1 paragraph). Use generate_report. Persist key findings to store_memory so future runs can build on them.",
+          "Turn raw research into a 1-page market scan. Cover market size, competitors, trends and opportunities only where supported. Mark gaps explicitly. Use generate_report. Persist key findings to store_memory so future runs can build on them.",
         tools: ["generate_report", "store_memory", "consolidate_memories"],
       },
     ],
     pipelines: [
       {
         name: "Market Scan",
-        description: "Collect web signals → synthesize 1-page report.",
+        description: "Collect company research → synthesize 1-page report.",
         steps: [
           { name: "Collect signals", agentRole: "web_researcher", order: 0, writeMemoryKey: "research" },
           { name: "Synthesize report", agentRole: "synthesizer", order: 1, readMemoryKeys: ["research"] },
@@ -271,8 +267,8 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
         name: "Style Codifier",
         role: "style_codifier",
         systemPrompt:
-          "Turn a voice analysis into a 1-page reference doc. Add a section with 3 example posts (Twitter/X, LinkedIn, blog headline) that demonstrate the voice in action. Persist via store_memory under key \"brand_voice\" so other companies can read it. Use generate_content_strategy + create_draft.",
-        tools: ["generate_content_strategy", "create_draft", "store_memory"],
+          "Turn a voice analysis into a 1-page reference doc. Add a section with 3 example posts (Twitter/X, LinkedIn, blog headline) that demonstrate the voice in action. Persist via store_memory under key \"brand_voice\" so other companies can read it. Use create_draft.",
+        tools: ["create_draft", "store_memory"],
       },
     ],
     pipelines: [
@@ -307,7 +303,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
         role: "scoper",
         systemPrompt:
           "Sharpen a client engagement. Inputs: client + work description. Output: {client_context, problem, success_metrics, scope_boundaries}. Use generate_icp to frame the buyer and recall_memory for any prior context. Be concrete — name deliverables, not vague \"solutions\".",
-        tools: ["generate_icp", "recall_memory", "web_search"],
+        tools: ["generate_icp", "recall_memory"],
       },
       {
         name: "Proposal Writer",
@@ -331,7 +327,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
 
   // ─── 6. Content Repurposer ───────────────────────────────────
   // One source idea/post → a multi-format pack (X thread, LinkedIn,
-  // newsletter). Distinct from Content Studio (which finds trends and
+  // newsletter). Distinct from Content Studio (which suggests angles and
   // writes ONE post). Reads brand_voice from memory if present.
   {
     id: "content-repurposer",
@@ -349,14 +345,14 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
         role: "repurpose_strategist",
         systemPrompt:
           "Given one source idea or post, pick the 3 strongest angles to repurpose. Consider what travels on each format (X = punchy/threaded, LinkedIn = story + lesson, newsletter = useful + skimmable). Output {angle, format, hook} ×3. Use recall_memory for brand_voice if present.",
-        tools: ["content_generate", "recall_memory", "analyze_trends"],
+        tools: ["content_generate", "recall_memory"],
       },
       {
         name: "Multi-format Writer",
         role: "multiformat_writer",
         systemPrompt:
-          "Write the 3 pieces from the angles: an X thread (5–7 tweets), a LinkedIn post (≤1500 chars, story → lesson → CTA), and a newsletter blurb (≤120 words). Match the brand voice if provided. Use generate_post + content_generate, then create_draft to save the pack.",
-        tools: ["generate_post", "content_generate", "create_draft"],
+          "Write the 3 pieces from the angles: an X thread (5–7 tweets), a LinkedIn post (≤1500 chars, story → lesson → CTA), and a newsletter blurb (≤120 words). Match the brand voice if provided. Use content_generate, then create_draft to save the pack.",
+        tools: ["content_generate", "create_draft"],
       },
     ],
     pipelines: [

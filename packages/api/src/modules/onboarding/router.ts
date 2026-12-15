@@ -129,16 +129,14 @@ onboardingRouter.post("/hero-company", async (req, res, next) => {
             "",
             "You create engaging social media posts for TikTok and LinkedIn.",
             "Always explain your reasoning for content decisions.",
-            "Use trends analysis to inform your content strategy.",
+            "Use available performance data to inform your content strategy.",
             "Create drafts and schedule them for optimal engagement times.",
           ]
             .filter(Boolean)
             .join("\n"),
           tools: assertSystemToolsRegistered([
-            "generate_post",
             "create_draft",
             "schedule_content",
-            "analyze_trends",
             "store_memory",
             "recall_memory",
           ], "onboarding.content-agent"),
