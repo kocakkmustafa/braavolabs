@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { estimate, template } from "./operating-costs.mjs";
@@ -13,7 +14,7 @@ function zeroCost() {
   return input;
 }
 
-test("1,000 active users pay the fixed infrastructure bill once in the model", () => {
+test("fixed infrastructure charges count once across 1,000 active users", () => {
   const data = zeroCost();
   data.fixedUsd.hosting = "30.10";
   data.fixedUsd.other = "0.20";
@@ -80,4 +81,15 @@ test("blank template cannot silently yield a free forecast and malformed input i
   const invalid = cli([], '{"private":"private-test-value"');
   assert.equal(invalid.status, 1);
   assert.doesNotMatch(invalid.stdout + invalid.stderr, /private-test-value/);
+});
+
+test("the documented synthetic scenario and its one-block sensitivity are reproducible", () => {
+  const sample = readFileSync(new URL("../docs/perf/operating-costs.example.json", import.meta.url), "utf8");
+  const result = cli([], sample);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Monthly total \| \| 49\.00 \|/);
+  assert.match(result.stdout, /Per active user \| \| 0\.049 \|/);
+  const input = JSON.parse(sample);
+  input.meters.mail.units = 4000;
+  assert.equal(estimate(input).monthlyUsd, "48.50");
 });
