@@ -575,7 +575,11 @@ export async function executeStep(
       costUsd: legUsd + carriedCostUsd, priorPortionUsd: carriedCostUsd,
     };
   };
-  if (!claimStartedAt) return lostClaim();
+  // Recovery can replace a claim before the executor even re-reads its row.
+  // Do not replay an approval or call a model when loss is already visible.
+  if (!claimStartedAt || (resumed && (runStep.status !== "RUNNING" || runStep.startedAt?.getTime() !== claimStartedAt.getTime()))) {
+    return lostClaim();
+  }
   const owned = {
     id: runStep.id, status: "RUNNING" as const, startedAt: claimStartedAt,
     run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } },
