@@ -113,7 +113,11 @@ jobs:
           JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"
           ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"
           NODE_ENV: "test"
-        run: pnpm -r --if-present test
+        run: pnpm -r --if-present run test --coverage
+      - name: Validate Vitest coverage for every workspace with a test script
+        run: node --test scripts/workspace-coverage.test.mjs
+      - name: Report workspace coverage
+        run: node scripts/workspace-coverage.mjs >> "$GITHUB_STEP_SUMMARY"
       # BRA-543: queue-worker-concurrency.redis.test.ts skips itself when REDIS_TEST_URL is missing and vitest still exits 0.
       # Run it again with a JSON report and fail unless all 3 of its tests passed (none skipped).
       - name: Real Redis worker tests (must not skip)
