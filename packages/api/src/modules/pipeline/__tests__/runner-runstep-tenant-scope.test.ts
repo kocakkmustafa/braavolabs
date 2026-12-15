@@ -25,6 +25,9 @@ function matches(row: any, where: any): boolean {
 
 vi.mock("../../../lib/db", () => {
   const prisma = {
+    // Allow the run ownership claim, heartbeat and release through this tenant-scoped fake.
+    $executeRaw: vi.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) =>
+      values.includes("run-1") && values.includes("t1") ? 1 : 0),
     run: {
       findUnique: vi.fn(async (args: any) => {
         if (args.select?.status) return { status: "RUNNING" };

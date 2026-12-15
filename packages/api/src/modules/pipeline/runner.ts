@@ -321,6 +321,15 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
   const sortedOrders = Array.from(stepGroups.keys()).sort((a, b) => a - b);
 
   let totalCost = 0;
+  // A decision can change the owner after the last heartbeat and before this write.
+  async function saveTotal(): Promise<boolean> {
+    const saved = await prisma.run.updateMany({
+      where: { id: runId, ownerWorkerId: own.ownerId, pipeline: { company: { tenantId } } },
+      data: { costUsd: totalCost },
+    });
+    return saved.count === 1;
+  }
+
   let previousOutput: unknown = run.input;
   let failed = false;
   // First failed step's reason — surfaces on run.error so the API and UI
@@ -510,7 +519,7 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
 
       // All siblings have settled. Leave ambiguous waits to the active executor
       // or the stale-run sweeper, without overwriting the next owner's total.
-      if (own.lost || parallelResults.some((r) => r.status === "fulfilled" && r.value.standDown)) return;
+      const busy = parallelResults.some((r) => r.status === "fulfilled" && r.value.standDown);
       globalStepIndex += stepsAtOrder.length;
 
       // Collect parallel outputs — merge into an array for next sequential step
@@ -587,6 +596,7 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
           }
         }
 
+        if (fromSnapshot[j]) continue;
         // Track tool calls
         if (result.toolCallIds.length > 0) {
           await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
@@ -606,7 +616,8 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
 
       // teyit #391 r3 (Codex P2): a job that stands down carries nothing — its cost seed predates what the carrier added, so
       // writing it would overwrite the carrier's run cost with a stale value.
-      if (!standDownLate) await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
+      if (own.lost || busy) return;
+      if (!standDownLate && !(await saveTotal())) return;
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
 
       // E3/T2 (§2.3a-2): exit exactly like the order-group boundary check —
@@ -654,6 +665,25 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
         : await own.track((hooks) => executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, { ...stepDelivery, ...hooks }));
       globalStepIndex += 1;
 
+      // The worker that committed the step owns its usage record even if an
+      // approval handed the run to another job before saveTotal. Restored
+      // results and a waiting job never count the finisher's tools again.
+      if (!priorSeq && !result.lateCompleted && result.status === "COMPLETED") {
+        if (result.toolCallIds.length > 0) {
+          await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
+        }
+        await prisma.activityLog.create({
+          data: {
+            tenantId,
+            actor: "system",
+            action: "run_step.complete",
+            resource: "run_step",
+            resourceId: result.stepId,
+            details: { runId, step: stepDef.name, costUsd: result.costUsd, toolCalls: result.toolCallIds.length },
+          },
+        });
+      }
+
       // BRA-227 PR-2b-2 O1 (sequential group): the step was completed by ANOTHER worker while this one waited for its park. That
       // worker carries the run on (one run = one live job); this one did nothing and exits without finalizing. (A parallel group
       // decides this per group above: there the finisher can be the one that exits.)
@@ -669,7 +699,7 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
       }
       totalCost += addLeg(result);
 
-      await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
+      if (!(await saveTotal())) return;
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
 
       // E3/T2 (§2.3a-2): turn-boundary interrupt — the step is back at
@@ -709,28 +739,6 @@ async function processRun(job: Job<RunJobData>, own: RunOwnership, token?: strin
       }
 
       previousOutput = result.output;
-
-      if (result.toolCallIds.length > 0) {
-        await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
-      }
-
-      // r5: a step another worker COMPLETED while this one waited: the finisher already wrote its run_step.complete row (same as the
-      // parallel path above).
-      if (!result.lateCompleted) await prisma.activityLog.create({
-        data: {
-          tenantId,
-          actor: "system",
-          action: "run_step.complete",
-          resource: "run_step",
-          resourceId: result.stepId,
-          details: {
-            runId,
-            step: stepDef.name,
-            costUsd: result.costUsd,
-            toolCalls: result.toolCallIds.length,
-          },
-        },
-      });
     }
   }
 
