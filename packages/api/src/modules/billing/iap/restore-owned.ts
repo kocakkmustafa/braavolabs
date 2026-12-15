@@ -51,6 +51,7 @@ export async function restoreOwnedApple(
     // can recover that row. Never reopen an explicit revocation.
     if (latest?.type === "revoke" && (row.status !== "expired" || answer.expiresAt <= row.expiresAt)) return false;
     if (latest && (latest.type === "renewal" || latest.type === "purchase") &&
+        normalizePlanForEntitlement(latest.planTier) === publicTier && latest.autoRenew === answer.autoRenew &&
         latest.expiresAt?.getTime() === answer.expiresAt.getTime() && row.status === "active" &&
         row.expiresAt.getTime() === answer.expiresAt.getTime() && row.autoRenew === answer.autoRenew) return false;
 

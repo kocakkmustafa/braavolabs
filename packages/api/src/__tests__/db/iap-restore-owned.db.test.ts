@@ -123,4 +123,19 @@ describe.skipIf(!hasTestDb)("BRA-298 owned Apple restore", () => {
     expect(await s.plan()).toBe(plan);
     expect(await db.activityLog.count({ where: { tenantId: s.tenantId } })).toBe(0);
   });
+
+  it.each([["CREATOR", false], ["PRO", true]] as const)("repairs a stale ledger when only the row was refreshed (%s, %s)", async (planTier, autoRenew) => {
+    const s = await seed();
+    await db.mobileSubscription.update({ where: { id: s.row.id, tenantId: s.tenantId },
+      data: { status: "active", expiresAt: s.answer.expiresAt } });
+    await db.entitlementEvent.create({ data: {
+      tenantId: s.tenantId, source: "apple", sourceEventId: randomUUID(), type: "renewal",
+      streamId: mapping.iapLedgerStreamId("apple", s.row.originalTransactionId), sourceTimestamp: new Date(Date.now() - hour),
+      expiresAt: s.answer.expiresAt, planTier, autoRenew, storeEnvironment: "production",
+    } });
+    expect(await s.run()).toBe(true);
+    expect(await s.run()).toBe(false);
+    expect(await s.plan()).toBe("INDIVIDUAL");
+    expect(await s.events()).toHaveLength(2);
+  });
 });
