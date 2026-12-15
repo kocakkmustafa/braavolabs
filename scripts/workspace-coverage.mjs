@@ -15,7 +15,9 @@ export function coverageRow(workspace, files, report) {
   if (!files.length || files.length !== Object.keys(byFile).length || files.some(file => !Object.hasOwn(byFile, file))) {
     throw new Error(`${workspace}: coverage files differ from the tracked source set`);
   }
-  const cells = ["lines", "statements", "functions", "branches"].map(metric => {
+  // Vitest 3 can report synthetic branch/function hits for untouched files.
+  // Verify all totals, but publish only lines and the zero-hit file count.
+  for (const metric of ["lines", "statements", "functions", "branches"]) {
     let hits = 0;
     let size = 0;
     for (const file of files) {
@@ -30,10 +32,11 @@ export function coverageRow(workspace, files, report) {
     if (!size || total[metric]?.covered !== hits || total[metric]?.total !== size) {
       throw new Error(`${workspace}: missing or inconsistent ${metric} totals`);
     }
-    // Istanbul truncates to two decimals. Keep CI and the JSON report aligned.
-    return `${(Math.trunc(10000 * hits / size) / 100).toFixed(2)}%`;
-  });
-  return `| ${workspace} | ${files.length} | ${cells.join(" | ")} |`;
+  }
+  const untouched = files.filter(file => byFile[file].lines.total > 0 && byFile[file].lines.covered === 0).length;
+  const { covered, total: lines } = total.lines;
+  const pct = (Math.trunc(10000 * covered / lines) / 100).toFixed(2);
+  return `| ${workspace} | ${files.length} | ${untouched} | ${covered} / ${lines} | ${pct}% |`;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -49,7 +52,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const report = JSON.parse(readFileSync(resolve(cwd, "coverage/coverage-summary.json"), "utf8"));
     return coverageRow(workspace, files, report);
   });
-  console.log("### Vitest coverage\n\n| Package | Files | Lines | Statements | Functions | Branches |");
-  console.log("|---|---:|---:|---:|---:|---:|");
+  console.log("### Vitest coverage\n\n| Package | Files | Zero-hit files | Covered / total lines | Lines |");
+  console.log("|---|---:|---:|---:|---:|");
   console.log(rows.join("\n"));
 }

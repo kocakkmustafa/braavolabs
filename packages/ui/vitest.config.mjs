@@ -13,7 +13,7 @@ export default {
       provider: "v8",
       include: ["{app,components,i18n,lib}/**/*.{ts,tsx}", "*.ts"],
       exclude: ["**/*.{test,spec}.{ts,tsx}", "**/__tests__/**", "**/*.d.ts"],
-      reporter: ["text-summary", "json-summary"],
+      reporter: ["json-summary"],
     },
   },
 };

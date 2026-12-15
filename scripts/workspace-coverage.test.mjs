@@ -16,8 +16,12 @@ test("include unimported sources and exclude test code and declarations", () => 
 });
 
 test("report percentages computed from counts including zero-hit files", () => {
-  const row = coverageRow("api", ["used", "unused"], report());
-  assert.match(row, /api.*2.*70\.00%.*70\.00%.*70\.00%.*70\.00%/);
+  const data = report();
+  for (const metric of ["functions", "branches"]) {
+    data.unused[metric] = { total: 1, covered: 1 };
+    data.total[metric] = { total: 8, covered: 8 };
+  }
+  assert.equal(coverageRow("api", ["used", "unused"], data), "| api | 2 | 1 | 7 / 10 | 70.00% |");
 });
 
 test("a missing source, unexpected report file or empty package fails", () => {
