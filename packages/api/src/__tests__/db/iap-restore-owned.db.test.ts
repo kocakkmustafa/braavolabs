@@ -113,4 +113,14 @@ describe.skipIf(!hasTestDb)("BRA-298 owned Apple restore", () => {
     expect(await s.subscription()).toEqual(row);
     expect(await s.events()).toEqual([]);
   });
+
+  it.each(["TEAM", "BUSINESS", "ENTERPRISE"] as const)("rolls back the entire write for a stronger or unmapped legacy %s", async (plan) => {
+    const s = await seed();
+    await db.tenant.update({ where: { id: s.tenantId }, data: { plan } });
+    await expect(s.run()).rejects.toThrow("cannot safely project");
+    expect(await s.subscription()).toEqual(s.row);
+    expect(await s.events()).toEqual([]);
+    expect(await s.plan()).toBe(plan);
+    expect(await db.activityLog.count({ where: { tenantId: s.tenantId } })).toBe(0);
+  });
 });
