@@ -432,6 +432,38 @@ describe("BRA-210 — a crashed loop's PAID turns are recorded (the error carrie
     return w.at(-1)?.data.costUsd;
   };
 
+  it.each([Object.freeze(new Error("frozen")), "non-error throw"])(
+    "BRA-210: the manager and worker retain their own paid turns when a failure cannot carry them (%s)",
+    async (failure) => {
+      runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[]; govContext: { onPaid?: (delta: number) => void } }) => {
+        if (cfg.toolNames.includes("delegate")) {
+          cfg.govContext.onPaid?.(0.2);
+          await getTool("delegate")!.handler({ agentId: "worker-1", task: "a" });
+          return loopResult(0);
+        }
+        cfg.govContext.onPaid?.(0.1);
+        cfg.govContext.onPaid?.(0.3);
+        throw failure;
+      });
+      await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+      const failed = rowWrites().find((w) => w.data.status === "FAILED" && w.where.id !== "mgr-step-1");
+      expect(failed?.data.costUsd).toBeCloseTo(0.4, 9);
+      expect(finalCost()).toBeCloseTo(0.6, 9);
+    },
+  );
+
+  it("BRA-210: a frozen worker error carrying a cost cannot be charged again to the manager", async () => {
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        await getTool("delegate")!.handler({ agentId: "worker-1", task: "a" });
+        return loopResult(0);
+      }
+      throw Object.freeze(paidCrash(0.3));
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(finalCost()).toBeCloseTo(0.3, 9);
+  });
+
   it("worker 5xx after paid turns: its row is FAILED with the paid cost, and the run counter (budget gate) sees it", async () => {
     prismaMock.run.findUnique.mockResolvedValue(runRow({ jobBudget: { maxUsd: 0.5 } }));
     const outcomes: unknown[] = [];
