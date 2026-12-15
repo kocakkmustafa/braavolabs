@@ -339,7 +339,7 @@ async function claimGooglePurchaseOwnership(
         }
       }
 
-      await tx.googlePurchaseAlias.createMany({
+      const inserted = await tx.googlePurchaseAlias.createMany({
         data: aliases.map((tokenDigest) => ({
           tokenDigest,
           state: "active",
@@ -367,6 +367,13 @@ async function claimGooglePurchaseOwnership(
         ))
       ) {
         throw googleOwnershipConflict();
+      }
+      // Without a visible owner we took no subscription lock or freshness
+      // check. A skipped first insert means a concurrent claim committed
+      // during this read. After the ownership checks above, retry with a
+      // fresh receipt before touching its lineage, subscription or ledger.
+      if (visibleOwnerIds.length === 0 && inserted.count !== aliases.length) {
+        throw googleObservationStale();
       }
       const subscriptionId = claimed[0]!.mobileSubscriptionId!;
 
