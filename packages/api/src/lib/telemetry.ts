@@ -147,6 +147,16 @@ export const appleNotifyRejectedCounter = meter.createCounter("aicos.iap.apple_n
 });
 
 // Histograms
+// Obtain this meter after initTelemetry(). A meter captured at module load
+// before the SDK registers its provider stays a no-op.
+export function createReadDurationHistogram() {
+  return api.metrics.getMeter("ai-company-os", "0.1.0").createHistogram("aicos.http.read.duration_ms", {
+    description: "Completed API data GETs from router entry to response finish",
+    unit: "ms",
+    advice: { explicitBucketBoundaries: [5, 10, 25, 50, 100, 200, 300, 400, 500, 600, 750, 1000, 2500, 5000, 10000] },
+  });
+}
+
 export const runDurationHistogram = meter.createHistogram("aicos.runs.duration_ms", {
   description: "Pipeline run duration in milliseconds",
   unit: "ms",
