@@ -164,67 +164,63 @@ default privileges expect.
    never the live database).
 5. Re-issue the runtime role's grants and default privileges.
 
-   **One command (BRA-163), replacing steps 3, 4 and 5 and the checks of step 7 below** on a NEW server:
-   the empty target database must exist (`CREATE DATABASE <database>`, or on a NEW server the empty
-   `aicos_prod` that the postgres container creates). The script refuses a name that is not a plain database
-   name and a target that already has tables, and refuses `aicos_prod` unless `--new-server` is given. As the
-   owner role with `PGHOST`, `PGPORT` and `PGUSER` pointing at the new server (the script prints them first; check
-   them, an unset `PGHOST` may mean the live server):
+   **Check the target before running either procedure.** Use the owner role `aicos`
+   from step 3, never the runtime role. Confirm `PGHOST`, `PGPORT`, `PGUSER` and the
+   database name first. An unset host can select the live server through the default
+   socket. Run the commands from a checkout of this repository on the machine running
+   `psql`. Replace the quoted placeholders before running them.
 
-       packages/db/scripts/restore-with-grants.sh --new-server <dump.sql.gz> aicos_prod
+   **WARNING, same server as the live database.** Both procedures run the BRA-174
+   setup script. It enforces `NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+   NOREPLICATION NOINHERIT` and revokes memberships on the cluster-wide role
+   `aicos_app`. This can affect the live application even when restoring to a
+   different database. On that server, never target `aicos_prod` or use
+   `--new-server`. Use the other name from step 2 and obtain separate approval
+   from the Orchestration session before running this step. The production restore
+   drill omits it for this reason (section 6).
 
-   On a NEW server this is the only way (the compose files fix the name `aicos_prod`, so no step 9 renaming is
-   needed). On a server that hosts a live `aicos_prod` (a trial restore) use another name and leave the flag out;
-   the cluster-wide role WARNING below applies there. A non-empty `aicos_prod` is refused even with the flag.
+   **One command (BRA-163).** On a new server, run this after step 2 in place of
+   steps 3–5. It also covers the tenant query in step 7. You still need to compare
+   row counts. The empty target must already exist. Use `--new-server` for the
+   new server's empty `aicos_prod` so the Compose names match without renaming.
 
-   It loads the dump in one transaction (stops at the first error), runs `ANALYZE`, applies
-   `app-role-setup.sql`, compares the `app-role-verify.sql` output with
-   `app-role-verify.expected-nologin.txt` line by line, and runs `app-role-smoke.sql` (a tenant-context
-   `SELECT` and an `INSERT` as `aicos_app`, rolled back). It prints `result=PASS` (exit 0), `FAIL` (exit 1) or
-   `NOT-RUN` (exit 2, nothing written). It sets no password and never enables `LOGIN`; the WARNING below
-   about the same server as a live database applies to it unchanged. The manual form follows. Run as the owner role
-   `aicos` (the same role that ran step 3; the script refuses to run when a public
-   table belongs to someone else, and it must never run as the runtime role):
-   Target of both commands in this step, written here because the commands carry no
-   `-h` or `-U`: the server is `<new-server>` (the server where you restored in step 3),
-   the user is the owner role `aicos`, the database is `<database>`, the restored (test)
-   database: the NEW server's `aicos_prod`, or on the same server as a live database the
-   other name from step 2. `psql` connects where your shell's `PGHOST`, `PGUSER` and
-   `PGDATABASE` (or the default socket) point, so check them first. `<database>` can
-   never be the live database's name (`aicos_prod`) on the same server as the live one.
-   The path `packages/db/scripts/...` is a path in a checkout of this repository on the
-   machine running `psql`, not a path inside a container.
+       packages/db/scripts/restore-with-grants.sh --new-server "<dump.sql.gz>" aicos_prod
 
-   **WARNING, same server as the live database:** the setup script sets role attributes
-   on the cluster-wide role `aicos_app` (`ALTER ROLE aicos_app NOSUPERUSER NOBYPASSRLS
-   NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT`, plus `ALTER ROLE ... LOGIN` is never
-   run by it), and roles belong to the whole server, so running this step there also
-   changes the role the live application may be using. The attributes are the values
-   the role should already have, so no effect is expected, but that was not verified.
-   On the same server as a live database do not run this step without a separate
-   approval of the Orchestration session (the production restore drill leaves it out for
-   the same reason, section 6); a restore on a NEW server is not affected.
-   `psql -X -v ON_ERROR_STOP=1 -f packages/db/scripts/app-role-setup.sql <database>`
-   (BRA-174; idempotent, carries no secret). It creates `aicos_app` as `NOLOGIN` if the
-   server does not have it (roles are not in the dump), then `CONNECT`, `USAGE` on the
-   schema, DML on all tables, `USAGE, SELECT` on all sequences and the default
-   privileges. Then compare `psql -X -At -f packages/db/scripts/app-role-verify.sql
-   <database>` with `packages/db/scripts/app-role-verify.expected-nologin.txt`
-   (`app_role_login=true` instead of `false` when the role can log in; the `tables_*`
-   and `current_user_is_superuser` lines are not part of the comparison). On a NEW
-   server (same target `<database>` as above) the role has no login and no password: enabling it (`\password aicos_app`,
-   `ALTER ROLE aicos_app LOGIN`) is a secret and stays with the founder; the dump
-   never contains it and must not. Until the BRA-174 files are on `main` (the two scripts
-   are in #302, the expected-output file only in #308) the script is not there; use the
-   block in `docs/security/tenant-rls-stage2-runbook.md` with three changes: skip its
-   `CREATE ROLE` when the role already exists (roles are cluster-wide, so after a
-   restore on the same server it does: the statement would abort the block under
-   `ON_ERROR_STOP`), use the real database name wherever it names `aicos_prod`, and do
-   not set a password or `LOGIN` (founder, see above). If the role does not exist at all,
-   create it as `CREATE ROLE aicos_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
-   NOINHERIT NOBYPASSRLS` and leave out the block's `\password` line. The block also
-   opens `_prisma_migrations` to DML, which the BRA-174 script keeps closed: afterwards
-   run `REVOKE ALL ON TABLE public._prisma_migrations FROM aicos_app`.
+   The script prints the target and refuses invalid database names, targets with
+   existing public tables and `aicos_prod` without the flag. It loads the dump in
+   one transaction, runs `ANALYZE`, applies the setup and checks the exact `NOLOGIN`
+   output described below. A role that already has `LOGIN` fails this comparison.
+   Then `app-role-smoke.sql` runs a tenant-scoped `SELECT` and a zero-row `INSERT`
+   as `aicos_app` and rolls back. Continue to step 6 only on `result=PASS` (exit 0).
+   Stop on `FAIL` (exit 1) or `NOT-RUN` (exit 2, nothing written).
+
+   **Manual procedure (BRA-174).** After steps 3 and 4, replace `<database>` in
+   both commands with the restored database from step 3. Run the setup first.
+   It refuses to run if another role owns any public table.
+
+       psql -X -v ON_ERROR_STOP=1 -d "<database>" -f packages/db/scripts/app-role-setup.sql
+
+   The setup is idempotent. It creates a missing `aicos_app` as `NOLOGIN` without
+   a password. It grants `CONNECT` on the database, `USAGE` on the public schema,
+   `SELECT, INSERT, UPDATE, DELETE` on application tables and `USAGE, SELECT` on
+   sequences. It sets default privileges for future tables and sequences created
+   by the owner. It revokes all runtime access to the migration ledger
+   `public._prisma_migrations`.
+
+   After setup succeeds, verify the grants as the same owner.
+
+       psql -X -v ON_ERROR_STOP=1 -At -d "<database>" -f packages/db/scripts/app-role-verify.sql
+
+   Compare the `app_role_*` and `public_can_create_in_schema` lines in order with
+   `packages/db/scripts/app-role-verify.expected-nologin.txt`. Exclude `tables_*`
+   and `current_user_is_superuser` from this comparison. Require
+   `app_role_ledger_access=false`. Only for a manual restore with a role already
+   authorized for login, expect `app_role_login=true` instead of `false`. Stop on
+   any other difference or command error.
+
+   Neither procedure changes an existing role's login status or password. Only
+   the founder sets the password interactively and enables login after verification.
+   Keep the password out of dumps, commands and logs.
 6. Check that the schema version matches the application you will run: compare
    `_prisma_migrations` with `packages/db/prisma/migrations`. If the dump predates the
    release, run the previous release's API and UI images (or apply the newer
