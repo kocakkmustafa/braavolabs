@@ -59,6 +59,8 @@ export interface AppendEntitlementEventInput {
   storeEnvironment?: StoreEnvironment;
   /** BRA-330: Apple /verify only; the moment before the store read. Used as a freshness fence, never stored. */
   observedAt?: Date;
+  /** Only Google /verify synthesizes a reusable state identity. Never persist this marker. */
+  googleVerification?: true;
 }
 
 /** Digest-only proof of which Google replacement chain was provider-verified. */
@@ -338,7 +340,7 @@ export async function withCurrentGooglePurchase<T>(
 
 async function appendCurrentGoogleEvent(
   tx: Prisma.TransactionClient,
-  input: AppendEntitlementEventInput,
+  { googleVerification, ...input }: AppendEntitlementEventInput,
 ): Promise<void> {
   if (input.source !== "google") {
     throw new Error("Google entitlement fence requires a Google event");
@@ -352,30 +354,42 @@ async function appendCurrentGoogleEvent(
   const latest = await tx.entitlementEvent.findFirst({
     where: { tenantId: input.tenantId, source: "google", streamId: input.streamId },
     orderBy: [{ sourceTimestamp: "desc" }, { id: "desc" }],
-    select: { id: true, sourceTimestamp: true, type: true, sourceEventId: true },
+    select: {
+      id: true, sourceTimestamp: true, sourceEventId: true,
+      type: true, planTier: true, expiresAt: true, autoRenew: true,
+    },
   });
   const previousTime = latest?.sourceTimestamp.getTime() ?? Number.NEGATIVE_INFINITY;
   const nextTime = Math.max(input.sourceTimestamp.getTime(), previousTime + 1);
   if (!Number.isFinite(nextTime) || nextTime > 8_640_000_000_000_000) {
     throw new Error("Google entitlement event ordering exhausted");
   }
-  // /verify has no provider-issued event id. Its deterministic identity can
-  // recur when the same token reactivates after a revoke without changing its
-  // expiry or tier. Under the root lock, bind that recovery to the terminal
-  // row so repeat verification stays idempotent while a real reactivation
-  // becomes a new grant after the terminal event.
+  // Only a verification identifies a state, which may recur (on/off/on or
+  // paused/active/paused). Under the root lock, key a return to a prior
+  // state to its predecessor. An immediate retry still hits the base key.
+  // RTDN message IDs identify deliveries and must never be rewritten.
   let sourceEventId = input.sourceEventId;
-  if (latest && (latest.type === "revoke" || latest.type === "refund")
-    && (input.type === "purchase" || input.type === "renewal"
-      || input.type === "restore" || input.type === "grace")) {
+  if (googleVerification && latest && latest.sourceEventId !== sourceEventId
+    && !latest.sourceEventId.startsWith(`${sourceEventId}:after:`)) {
     const existing = await tx.entitlementEvent.findFirst({
-      where: { source: "google", sourceEventId: input.sourceEventId },
+      where: { tenantId: input.tenantId, source: "google", sourceEventId },
       select: { id: true, streamId: true },
     });
     if (existing?.streamId && existing.streamId !== input.streamId) {
       throw new Error("Google entitlement event identity crossed streams");
     }
-    if (existing) sourceEventId = `${input.sourceEventId}:after:${latest.id}`;
+    // A separate RTDN delivery can confirm the same state. A renewal and
+    // a purchase both grant active access in the reducer. Only collapse
+    // an already known verification, never the first one for a new token.
+    if (existing) {
+      const sameState = (latest.type === input.type
+        || (latest.type === "renewal" && input.type === "purchase"))
+        && latest.planTier === input.planTier
+        && latest.expiresAt?.getTime() === input.expiresAt?.getTime()
+        && latest.autoRenew === input.autoRenew;
+      if (sameState) return;
+      sourceEventId = `${input.sourceEventId}:after:${latest.id}`;
+    }
   }
   await tx.entitlementEvent.createMany({
     data: [{ ...input, sourceEventId, sourceTimestamp: new Date(nextTime) }],

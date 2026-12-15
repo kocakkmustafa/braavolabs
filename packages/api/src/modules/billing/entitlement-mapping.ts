@@ -396,6 +396,7 @@ export function mapIapVerify(
     expiresAt: granting ? grantExpiry(verified) : null,
     autoRenew: granting ? verified.autoRenew : false,
     ...withStoreEnvironment(verified),
+    ...(source === "google" ? { googleVerification: true as const } : {}),
     // BRA-330: Apple only; moment before the store read (never part of the event id or stored).
     ...(source === "apple" && observedAt ? { observedAt } : {}),
   };
