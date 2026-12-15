@@ -59,6 +59,7 @@ import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
 import { opsRouter, serverFlagState } from "./modules/ops/router";
+import { createReadLatencyMetrics } from "./middleware/readLatency";
 import { createHealthHandlers, markShuttingDown, isShuttingDown, readyDrainDelayMs } from "./lib/health";
 import { seedBenchSuites } from "./modules/bench/bench.service";
 import { userRouter } from "./modules/user/user.router";
@@ -199,6 +200,8 @@ const api = express.Router();
 // /api/v1/health alias (same handler as /health) for external probes.
 api.get("/health", healthHandler);
 api.get("/ready", readyHandler);
+// Keep probe traffic out of the read SLO, including both /api/v1 aliases.
+if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) api.use(createReadLatencyMetrics());
 // Public one-click unsubscribe (signed token, no auth). Own prefix, mounted
 // before any general router.
 api.use("/public/unsubscribe", unsubscribeRouter);
