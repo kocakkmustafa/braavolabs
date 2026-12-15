@@ -28,10 +28,10 @@ Live read-out (BRA-159, `ops-readonly-probe` mode `rls-readout`, run 46723354259
 | FORCE ROW LEVEL SECURITY | 0 tables |
 | A separate application role | does not exist |
 
-So row-level security is not in effect for the API at all: tenant separation rests on the
-`where tenantId` filters in the application code alone, and the database is not a second
-line of defence. The superuser connection also means that any bug reaching the database
-layer can alter the schema, read the migration ledger and use superuser-only features
+At the time of this reading, the API bypassed row-level security. Tenant separation
+relied on the application’s `where tenantId` filters alone. See §10 for the current
+repository inventory and the change in how the probe counts tables. A superuser
+connection can alter the schema, read the migration ledger and use superuser-only features
 (server-side file and program access).
 
 What the cutover gives, and what it does not:
@@ -170,12 +170,11 @@ Consequences, in order of importance:
 
 ## 7. Expected `rls-readout` values
 
-`ops-readonly-probe` mode `rls-readout` connects as the owner role, so the rows describing
-"the probe role" stay as they are; the rows that move are the API/role rows.
-`packages/db/scripts/app-role-verify.sql` prints these and more as `key=value`
-(booleans and counts only) for any role that can read the catalogs.
+The table holds the schema and counting rules of the 2026-12-01 reading (§1) fixed
+to illustrate the effect of the role change alone. The probe connects as the owner
+throughout. Use §10 to compare counts from the current probe and `app-role-verify.sql`.
 
-| Row | Today (live) | After the role exists (NOLOGIN) | After the API switch |
+| Row | 2026-12-01 baseline | After the role exists (NOLOGIN) | After the API switch |
 |---|---|---|---|
 | `api_db_user_matches_probe_role` | `true` | `true` | **`false`** |
 | `probe_role_superuser` / `probe_role_bypassrls` | `true` / `true` | same | same (the probe stays the owner) |
@@ -200,10 +199,10 @@ Any other value is a stop (§8). The `api_db_user_matches_probe_role` row is pri
 probe's role, `false` otherwise, `unavailable` when it cannot be read). The live figures in
 §1 come from the read-out run cited there, not from a file in this repository.
 
-Later steps move other rows (each is its own approved step): migration 1 adds the
-`email_suppressions` policy (the table exists live, see §10; `tables_rls_enabled` 51 → 52),
-and the `rls_force` migration moves `tables_rls_forced` from 0 to the number of tenant
-tables (52 in the PR #281 text, when it merges). PostgreSQL 17 and later add a `MAINTAIN` table privilege
+Recalculate the counts before each separately approved policy change. For example,
+adding RLS to `email_suppressions` alone would bring the repository inventory in §10
+from 52 to 53 enabled tables. Count forced tables separately from enabled tables.
+PostgreSQL 17 and later add a `MAINTAIN` table privilege
 that the setup and verify scripts neither revoke nor count; it does not exist on the
 production PostgreSQL 16.
 
@@ -283,39 +282,59 @@ separate steps with their own rollbacks (`docs/rls-phase2.md`, #281, when it mer
 - **`CONNECTION LIMIT`** for the role: decision (§5).
 - **Password rotation** and where the secret lives are the founder's; the role has no
   password until step 1.
-- **Not covered here:** the 17 tables without row-level security (below), the fail-closed
+- **Not covered here:** policy changes for the tables in §10, the fail-closed
   key, NOT NULL on `runs.tenant_id` / `approvals.tenant_id`.
 
-## 10. The 17 tables without row-level security
+## 10. Row-level security inventory (YENI-14)
 
-Static classification from the migrations and `schema.prisma` (no database was read). The
-schema has 67 models; 51 get `ENABLE ROW LEVEL SECURITY` in the migrations; the 16 others
-plus `_prisma_migrations` are the 17 of the live read-out (68 total, 51 enabled). The pgTAP
-catalog test (`packages/db/tests/rls/00_catalog.test.sql`, on main) keeps a list of tables
-deliberately without a tenant policy; whether it equals this set of 16 was not compared here.
+Of the **67 application tables**, **52** have RLS enabled and at least one policy.
+Of the **15 without RLS**, **4** await policies and **11** have documented exemptions.
+These counts come from the Prisma schema and migrations. The role switch alone
+does not change them.
 
-| Class | Meaning | Tables |
+### Tables without RLS
+
+| Status in [rls-exemptions.json](../rls-exemptions.json) | Access model | Tables |
 |---|---|---|
-| **A** tenant policy | carries tenant data keyed by a tenant column | `email_suppressions` (policy in #281 migration 1, when it merges) |
-| **A+B** tenant policy and system scope | tenant data that system paths also touch | `tenants` (policy `id = current_tenant_id()`; registration, login, SSO and Stripe/IAP webhook paths need system scope), `skill_reports` |
-| **B** system scope only | no tenant column; only webhook paths write | `stripe_webhook_events` (raw payment event payload: the most sensitive of the 17), `iap_webhook_deliveries` |
-| **C** no row-level security needed | global or system data, or no tenant data | `bench_runs`, `bench_suites`, `erasure_tombstones`, `push_token_fences`, `skill_packages`, `skill_revocations`, `_prisma_migrations` |
-| **D** product decision | marketplace catalogues that tenants read across and write counters on (`installCount`, ratings, referral use); a tenant policy would break that | `company_templates`, `connectors`, `referrals`, `skill_publishers`, `skill_versions` |
+| Pending (YENI-14b) | Direct tenant ownership through `tenant_id` | `email_suppressions` |
+| Pending (YENI-14b) | Private and shared catalog entries with nullable `publisher_tenant_id`. Preserve visibility, approval and install or rating updates. | `company_templates`, `connectors` |
+| Pending (YENI-14b) | Cross-tenant referral codes link `referrer_tenant_id` to an optional `referred_tenant_id`. | `referrals` |
+| Exempt | Global benchmark catalog and results | `bench_suites`, `bench_runs` |
+| Exempt | Provider delivery and deduplication records | `stripe_webhook_events`, `iap_webhook_deliveries` |
+| Exempt | Erasure markers and push token coordination | `erasure_tombstones`, `push_token_fences` |
+| Exempt | Global skill registry, including reports and revocations | `skill_publishers`, `skill_packages`, `skill_versions`, `skill_reports`, `skill_revocations` |
 
-Consequences: the decision for D is "catalogue is deliberately global (C)" or "read for
-everyone, write for the publisher or the system (mixed policy)"; adding a policy to any of
-the 15 tables breaks the exact-set catalog test and, for class B, its policy-shape rule,
-so those tests change in the same PR; and each new policy is a migration that the deploy
-gate rejects as a general rule (exit 68), so it needs its own reviewed delta. None of this
-is needed for the role switch (§8), which changes no row-level security state.
+The registry exemption includes `skill_reports`, `skill_publishers` and `skill_versions`,
+which the earlier design left under separate policy proposals. An exemption does
+not grant public access. Application authorization still applies.
 
-**The 68 versus 67 difference is explained (static check):** the read-out's table count
-(`ops-readonly-probe.yml`, `tables_total` and `tables_rls_enabled`) counts every ordinary
-table in schema `public` and does not exclude `_prisma_migrations`, so 68 = 67 models + the
-ledger, and 51 enabled + 17 without = 68 with the ledger among the 17. This also means
-`email_suppressions` exists live (the migration `20261121100000_email_suppression` is on
-main; that it was applied live is reported by an internal release record that is not in
-this repository, so it is not verified here), and the one migration the read-out calls "in
-the repository but not applied" is therefore **not** `email_suppression`; its name was not
-printed and is not known here. Whether the read-out should print table or migration names
-is Orchestration's decision.
+### Reconciling the historical count of 17
+
+The reading in §1 included the Prisma migration ledger. The current
+[probe](../../../.github/workflows/ops-readonly-probe.yml) excludes
+`_prisma_migrations` from its table counts and reports `prisma_ledger_present`
+separately (BRA-175). The [role verification query](../scripts/app-role-verify.sql)
+still counts every ordinary table in `public`.
+
+| Scope | Total | RLS enabled | Without RLS |
+|---|---:|---:|---:|
+| Historical reading in §1, including the ledger | 68 | 51 | 17 |
+| Current repository, application tables only | 67 | 52 | 15 |
+| Same repository with the ledger present and no other tables | 68 | 52 | 16 |
+
+The other change is the [tenants migration](../prisma/migrations/20261212100000_tenants_delete_policy/migration.sql)
+(BRA-359). It enabled RLS on `tenants` without forcing it. Only `DELETE` is restricted
+to the bound tenant's row. `SELECT`, `INSERT` and `UPDATE` remain open under those policies.
+The repository counts do not establish which migrations are live.
+
+### Keeping the inventory current
+
+Run `node scripts/check-rls-coverage.mjs` from the repository root. The check reports
+pending policies separately and allows them to pass. The [pgTAP catalog test](../tests/rls/00_catalog.test.sql)
+pins the same 15 names. Its separate check for columns named `tenant_id` or `company_id`
+finds only `email_suppressions` among them because the other three pending tables use
+the publisher and referral columns above.
+
+When adding a policy, remove its pending entry, update the catalog expectations and
+test the intended access in the same change. RLS migrations require a separately
+reviewed deployment exception under the [deployment gate](../../../scripts/deploy-platform.sh).
