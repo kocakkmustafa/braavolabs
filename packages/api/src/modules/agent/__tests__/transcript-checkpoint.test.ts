@@ -619,9 +619,12 @@ describe("executor — COMPLETED hygiene and HandoffInterrupt handling", () => {
 
     // Last write: PENDING reset — error/timestamps cleared, and crucially
     // NO transcript key (the checkpoint stays for the takeover).
-    // (the checkpoint writes are updateMany calls on the same spy: take the last plain `update`, keyed by id only)
-    const last = runStepUpdate.mock.calls.map((c) => c[0] as any).filter((c) => Object.keys(c.where).length === 1).at(-1);
-    expect(last.where).toEqual({ id: "rs-1" });
+    expect(transcriptPersists()[0].where).toMatchObject({ status: "RUNNING", startedAt: expect.any(Date) });
+    const last = runStepUpdate.mock.calls.map((c) => c[0] as any).find((c) => c.data.status === "PENDING");
+    expect(last.where).toEqual({
+      id: "rs-1", status: "RUNNING", startedAt: expect.any(Date),
+      run: { pipeline: { company: { tenantId: "tenant-1" } } },
+    });
     expect(last.data).toMatchObject({
       status: "PENDING",
       error: null,

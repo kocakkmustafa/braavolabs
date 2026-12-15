@@ -43,6 +43,7 @@ export interface ReplayOutcome {
 export interface RunApprovedPausedCallsArgs {
   runId: string;
   runStepId: string;
+  claimStartedAt?: Date;
   tenantId: string;
   companyId: string;
   autonomy?: "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
@@ -139,9 +140,14 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
 
   const persist = async () => {
     try {
-      const row = await prisma.runStep.findFirst({ where: { id: runStepId, run: runScope }, select: { transcript: true } });
+      const where = {
+        id: runStepId, run: runScope,
+        ...(args.claimStartedAt ? { status: "RUNNING" as const, startedAt: args.claimStartedAt } : {}),
+      };
+      const row = await prisma.runStep.findFirst({ where, select: { transcript: true } });
+      if (!row) return;
       await prisma.runStep.updateMany({
-        where: { id: runStepId, run: runScope },
+        where,
         data: { transcript: { ...asRecord(row?.transcript), messages } as never },
       });
     } catch (err) {

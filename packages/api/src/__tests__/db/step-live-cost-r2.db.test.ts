@@ -332,17 +332,12 @@ d("BRA-335 PR-2 r2: the step row never goes down; resumed/taken-over base; owner
       await db.runStep.update({ where: { id: row.id, run: { tenantId: seed.tenantId } }, data: { startedAt: new Date(Date.now() + 60_000) } });
       return real(args);
     }) as never);
-    let seen = -1;
-    loopMock.mockImplementationOnce(async (p: LoopParams) => {
-      p.govContext.onPaid?.(0.45);
-      await sleep(250);
-      seen = await costOf(runId);
-      return okResult({ totalCostUsd: 0.45 });
-    });
     const r = await step(runId);
-    expect(r.status).toBe("COMPLETED");
-    expect(r.costUsd).toBeCloseTo(0.45, 9);
-    expect(seen).toBeCloseTo(0.4, 6); // the value the new owner's row held: the old worker's 0.85 never arrived
+    expect(r).toMatchObject({ status: "INTERRUPTED", lostOwnership: true, costUsd: 0 });
+    expect(loopMock).not.toHaveBeenCalled();
+    const [winner] = await rowsOf(runId);
+    expect(winner.status).toBe("RUNNING");
+    expect(Number(winner.costUsd)).toBeCloseTo(0.4, 6);
   });
 
   // ── V3 ──

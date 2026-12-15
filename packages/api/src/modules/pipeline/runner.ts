@@ -462,6 +462,9 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
 
       globalStepIndex += stepsAtOrder.length;
 
+      // BRA-360: a replacement worker owns the next run write, including the group total.
+      const lostOwnership = parallelResults.some((r) => r.status === "fulfilled" && r.value.lostOwnership);
+
       // Collect parallel outputs — merge into an array for next sequential step
       const parallelOutputs: unknown[] = [];
       let stepFailed = false;
@@ -552,6 +555,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
 
       // teyit #391 r3 (Codex P2): a job that stands down carries nothing — its cost seed predates what the carrier added, so
       // writing it would overwrite the carrier's run cost with a stale value.
+      if (lostOwnership) return;
       if (!standDownLate) await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
 
@@ -601,6 +605,8 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
             ...stepDelivery, budget: { spentUsd: totalCost, counted: seedCounted, activeSteps: 1 },
           });
       globalStepIndex += 1;
+
+      if (result.lostOwnership) return;
 
       // BRA-227 PR-2b-2 O1 (sequential group): the step was completed by ANOTHER worker while this one waited for its park. That
       // worker carries the run on (one run = one live job); this one did nothing and exits without finalizing. (A parallel group

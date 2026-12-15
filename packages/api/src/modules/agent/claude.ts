@@ -54,6 +54,8 @@ export interface AgentGovContext {
   companyId: string;
   runId: string;
   runStepId: string;
+  /** Present for pipeline steps. A stale turn cannot replace a newer transcript. */
+  claimStartedAt?: Date;
   /**
    * Graduated autonomy (Feature D6) of the agent executing this step. Threaded
    * to executeTool() so the approval gate can relax NON-money pauses for more
@@ -623,7 +625,10 @@ async function persistTurnCheckpoint(
   try {
     // Tenant-bound write (rule #10): a step of another tenant is never touched.
     const { count } = await prisma.runStep.updateMany({
-      where: { id: govContext.runStepId, ...ownRunStep(govContext.tenantId) },
+      where: {
+        id: govContext.runStepId, ...ownRunStep(govContext.tenantId),
+        ...(govContext.claimStartedAt ? { status: "RUNNING" as const, startedAt: govContext.claimStartedAt } : {}),
+      },
       data: { transcript: checkpoint as any },
     });
     if (count === 0) {
