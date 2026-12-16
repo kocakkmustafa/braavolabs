@@ -266,6 +266,27 @@ d("BRA-335 PR-2 r2: the step row never goes down; resumed/taken-over base; owner
         return okResult({ totalCostUsd: paid });
       });
 
+    it("BRA-316: a takeover between dispatches stops this loop and preserves the replacement row", async () => {
+      const { runId } = await parkedAt(0.4);
+      const replacement = new Date(Date.now() + 60_000);
+      loopMock.mockImplementationOnce(async (p: LoopParams) => {
+        const check = p.govContext.assertResumeClaim as () => Promise<void>;
+        await check();
+        await db.runStep.update({
+          where: { id: p.govContext.runStepId, run: { tenantId: seed.tenantId } },
+          data: { startedAt: replacement },
+        });
+        p.govContext.onPaid?.(0.2);
+        await check();
+        throw new Error("continued after takeover");
+      });
+      const result = await step(runId);
+      expect(result).toMatchObject({ status: "INTERRUPTED", lostOwnership: true, costUsd: 0.2 });
+      const [winner] = await rowsOf(runId);
+      expect(winner).toMatchObject({ status: "RUNNING", startedAt: replacement });
+      expect(Number(winner.costUsd)).toBeCloseTo(0.4, 6);
+    });
+
     it("(a) a RESUMED step that paid 0.40 earlier: while it runs the row = 0.40 + the leg's 0.45 = 0.85 (never 0.45)", async () => {
       const { runId } = await parkedAt(0.4);
       const out = { seen: 0 };

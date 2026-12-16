@@ -822,3 +822,41 @@ describe("implicit zero-capability requests", () => {
     expect(registryToolHandler).not.toHaveBeenCalled(); expect(executeToolMock).not.toHaveBeenCalled();
   });
 });
+
+describe("BRA-316 resumed dispatch", () => {
+  const loop = (assertResumeClaim: () => Promise<void>) => runProviderAgentLoop({
+    systemPrompt: "system", userMessage: "clock", toolNames: ["get_time"],
+    govContext: { ...GOV, assertResumeClaim },
+  }, GROQ_CONFIG);
+  beforeEach(() => {
+    chatCompletionMock.mockReset().mockResolvedValue(completion({ content: "ok" }));
+    executeToolMock.mockReset().mockResolvedValue({ status: "COMPLETED", output: {}, durationMs: 0 });
+  });
+  it("does not start a model call after takeover", async () => {
+    const lost = new Error("claim lost");
+    await expect(loop(vi.fn().mockRejectedValue(lost))).rejects.toBe(lost);
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+  });
+  it("rechecks before a tool fallback on the same provider", async () => {
+    let active = true;
+    chatCompletionMock.mockImplementationOnce(async () => {
+      active = false;
+      throw new ToolsUnsupportedError("GROQ", GROQ_CONFIG.model, "synthetic rejection");
+    });
+    await expect(loop(async () => { if (!active) throw new Error("claim lost"); })).rejects.toThrow("claim lost");
+    expect(chatCompletionMock).toHaveBeenCalledTimes(1);
+  });
+  it("does not dispatch tools requested by an in-flight model after takeover", async () => {
+    let active = true;
+    chatCompletionMock.mockImplementationOnce(async () => {
+      active = false;
+      return completion({
+        toolCalls: [{ id: "c1", name: "get_time", argumentsJson: "{}" }],
+        stopReason: "tool_calls", toolUseMode: "native",
+      });
+    });
+    await expect(loop(async () => { if (!active) throw new Error("claim lost"); })).rejects.toThrow("claim lost");
+    expect(executeToolMock).not.toHaveBeenCalled();
+    expect(chatCompletionMock).toHaveBeenCalledTimes(1);
+  });
+});
