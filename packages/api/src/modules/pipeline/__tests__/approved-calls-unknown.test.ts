@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   checkpoint: vi.fn().mockResolvedValue({ count: 1 }),
   activityCreate: vi.fn(),
   dispatch: vi.fn(),
+  rateLimit: vi.fn().mockResolvedValue(null),
   execResult: {} as Record<string, unknown>,
 }));
 const APPROVAL_ID = "apr-1";
@@ -30,7 +31,7 @@ vi.mock("../../../lib/db", () => ({
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../agent/tool-executor", () => ({
   executeTool: async () => { h.dispatch(); return h.execResult; },
-  toolRateLimitError: async () => null,
+  toolRateLimitError: h.rateLimit,
 }));
 
 import { runApprovedPausedCalls } from "../approved-calls";
@@ -38,10 +39,10 @@ import { buildApprovalResumeGuidance } from "../approval-resume";
 import { approvalPauseText } from "../../agent/approval-pause";
 
 const claimedAt = new Date();
-const run = (assertResumeClaim?: () => Promise<void>) =>
+const run = (assertResumeClaim?: () => Promise<void>, allowedToolNames: unknown = ["generate_image"]) =>
   runApprovedPausedCalls({
     assertResumeClaim,
-    claimStartedAt: claimedAt, runId: "run-1", runStepId: "step-1", tenantId: "tenant-a", companyId: "company-a", allowedToolNames: ["generate_image"], approvalIds: [APPROVAL_ID],
+    claimStartedAt: claimedAt, runId: "run-1", runStepId: "step-1", tenantId: "tenant-a", companyId: "company-a", allowedToolNames, approvalIds: [APPROVAL_ID],
     messages: [{ role: "user", content: "go" }, { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(APPROVAL_ID) }) }] as never,
   });
 const UNKNOWN_RES = { output: {}, status: "FAILED", durationMs: 1, error: "the provider did not answer in time", outcomeUnknown: true, toolCallId: "tc-1" };
@@ -51,6 +52,24 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.existingExecution = undefined;
   h.execResult = { ...UNKNOWN_RES };
+});
+
+describe("approved replay checks the current agent tool list", () => {
+  it.each([
+    { stored: "generate_image" },
+    { stored: "generate_image_preview" },
+    { stored: null },
+    { stored: { name: "generate_image" } },
+    { stored: ["generate_image_preview"] },
+  ])("requires exact array membership for a static tool (#%#)", async ({ stored }) => {
+    const out = await run(undefined, stored);
+    expect(h.rateLimit).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(out.outcomes[0]).toMatchObject({ state: "NOT_RUN", error: "the tool is no longer available to this agent" });
+    expect(recordedState()).toBe("NOT_RUN");
+    expect(h.activityCreate.mock.calls[0][0].data.action).toBe("approval.run_skipped");
+    expect(out.messages.find(m => m.role === "tool")!.content).not.toContain("replayableApprovalId");
+  });
 });
 
 describe("R1 an UNKNOWN paid outcome is recorded as UNKNOWN", () => {
