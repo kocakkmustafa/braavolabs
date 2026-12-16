@@ -72,21 +72,15 @@ interface DelegationContext {
 
 const DELEGATION_CTX = new AsyncLocalStorage<DelegationContext>();
 
-/** Run statuses that mean "stop now, someone else owns the run" (same set as the sequential runner). */
-const EXTERNAL_STOP_STATUSES: ReadonlySet<string> = new Set(["PAUSED", "CANCELLED", "WAITING_APPROVAL"]);
-
 /**
- * Fresh read: the status an operator / the approval gate put the run in, or null while it is still ours.
- * `strict` (before a delegation starts): a failed read REJECTS, so the call is refused/fails exactly like a failed
- * governance read (fail-closed). Lenient (default, terminal paths): a failed read answers null because the caller
- * is already finalizing and a DB hiccup must not mask the real outcome. Known narrow window: with
- * JOB_STATE_DUAL_WRITE off the lifecycle writer skips the transition graph (status-only compare-and-set), so a
- * stop that lands exactly between a failed read here and the terminal write can still be overwritten.
+ * Only RUNNING belongs to this runner. A manual governance stop writes FAILED.
+ * A failed pre-delegation read blocks dispatch. Terminal paths still try the
+ * guarded lifecycle write so a read error does not hide the original failure.
  */
 async function stoppedFromOutside(runId: string, tenantId: string, opts: { strict?: boolean } = {}): Promise<string | null> {
   try {
     const current = await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } });
-    return current && EXTERNAL_STOP_STATUSES.has(current.status) ? current.status : null;
+    return current?.status === "RUNNING" ? null : current?.status ?? "UNKNOWN";
   } catch (err) {
     if (opts.strict) throw err;
     logger.warn({ runId, err: (err as Error).message }, "external-stop status read failed (non-fatal)");
@@ -519,12 +513,18 @@ export async function processHierarchicalRun(opts: {
   ensureDelegateToolRegistered();
   const { runId, tenantId, pipeline, input } = opts;
 
+  // A stop can land between the last status check and the lifecycle transaction.
+  // Require RUNNING even with the state graph off. A lost write can only raise the cost floor.
+  const finishRun = async (outcome: { error: string; costUsd?: number } | { output: { text: string }; costUsd: number }) => {
+    const status = "error" in outcome ? "FAILED" : "COMPLETED";
+    const landed = await writeLifecycle(runId, tenantId, status, { ...outcome, completedAt: new Date() }, { onlyIfStatus: ["RUNNING"] });
+    if (!landed && outcome.costUsd) await recordRunCost(runId, tenantId, outcome.costUsd);
+    return landed;
+  };
+
   if (!pipeline.managerAgentId) {
     logger.error({ runId, pipelineId: pipeline.id }, "Hierarchical pipeline missing managerAgentId");
-    await writeLifecycle(runId, tenantId, "FAILED", {
-      error: "Hierarchical pipeline is missing its manager agent.",
-      completedAt: new Date(),
-    });
+    await finishRun({ error: "Hierarchical pipeline is missing its manager agent." });
     return;
   }
 
@@ -532,19 +532,13 @@ export async function processHierarchicalRun(opts: {
   // (yönetici serbest delegasyon yapar). Kapı açıkken gated adımlı pipeline sessizce
   // atlanmasın diye fail-closed: koşu çalışmadan FAILED.
   if (isStepApprovalGateEnabled() && pipelineHasGatedSteps(pipeline.steps)) {
-    await writeLifecycle(runId, tenantId, "FAILED", {
-      error: "Step approval gate cannot be enforced in hierarchical pipelines; run refused.",
-      completedAt: new Date(),
-    });
+    await finishRun({ error: "Step approval gate cannot be enforced in hierarchical pipelines; run refused." });
     return;
   }
 
   const manager = await prisma.agent.findUnique({ where: { id: pipeline.managerAgentId } });
   if (!manager || manager.companyId !== pipeline.companyId) {
-    await writeLifecycle(runId, tenantId, "FAILED", {
-      error: "Manager agent not found or moved to a different company.",
-      completedAt: new Date(),
-    });
+    await finishRun({ error: "Manager agent not found or moved to a different company." });
     return;
   }
 
@@ -635,11 +629,7 @@ export async function processHierarchicalRun(opts: {
     }
     const message = err instanceof Error ? err.message : String(err);
     // 02c-5: CAS lost (run changed from outside) → do not overwrite, no activity row.
-    const landed = await writeLifecycle(runId, tenantId, "FAILED", {
-      error: message,
-      costUsd: ctx.totalCost.value,
-      completedAt: new Date(),
-    });
+    const landed = await finishRun({ error: message, costUsd: ctx.totalCost.value });
     if (!landed) return;
     await prisma.activityLog.create({
       data: {
@@ -704,11 +694,7 @@ export async function processHierarchicalRun(opts: {
     if (!finalBudget.allowed) ctx.budgetStop.reason = finalBudget.reason ?? "Job budget exceeded";
   }
   if (ctx.budgetStop.reason !== null) {
-    const landed = await writeLifecycle(runId, tenantId, "FAILED", {
-      error: ctx.budgetStop.reason,
-      costUsd: ctx.totalCost.value,
-      completedAt: new Date(),
-    });
+    const landed = await finishRun({ error: ctx.budgetStop.reason, costUsd: ctx.totalCost.value });
     if (!landed) return;
     // 02c-5: same audit row as the exception path (was missing here; ADR-0002).
     await prisma.activityLog.create({
@@ -724,11 +710,7 @@ export async function processHierarchicalRun(opts: {
     return;
   }
 
-  const completed = await writeLifecycle(runId, tenantId, "COMPLETED", {
-    output: { text: finalOutput } as any,
-    costUsd: ctx.totalCost.value,
-    completedAt: new Date(),
-  });
+  const completed = await finishRun({ output: { text: finalOutput }, costUsd: ctx.totalCost.value });
   if (!completed) return;
   await prisma.activityLog.create({
     data: {
