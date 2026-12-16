@@ -95,6 +95,7 @@ function remoteEnvironment(h, overrides = {}) {
     PATH: `${h.bin}:/usr/bin:/bin`,
     DEPLOY_HERMETIC_TEST: "1",
     FAKE_CALL_LOG: h.log,
+    FAKE_NODE: process.execPath,
     FAKE_STATE_ROOT: h.state,
     FAKE_GIT_SOURCE_ROOT: ROOT,
     FAKE_APP_ROOT: h.appRoot,
@@ -319,12 +320,19 @@ exec "$real" "$@"`);
   primitive(h, "timeout", `case "$1" in --signal=KILL) d="$2"; shift 2 ;; -k) d="$3"; shift 3 ;; *) exit 98 ;; esac
 [ "${'${FAKE_TIMEOUT_MISSING:-0}'}" = 1 ] && exit 127
 if [ "${'${FAKE_TIMEOUT_REAL:-0}'}" = 1 ]; then
-  "$@" & pid=$!
-  ( /bin/sleep "$d"; kill -9 $pid ) >/dev/null 2>&1 & watcher=$!
-  wait $pid 2>/dev/null; rc=$?
-  kill $watcher >/dev/null 2>&1
-  [ "$rc" = 137 ] && exit 124
-  exit $rc
+  # Reap the child directly. A shell watcher can outlive an early nonzero exit under set -e.
+  exec "$FAKE_NODE" -e '
+    const [seconds, command, ...args] = process.argv.slice(1);
+    const child = require("node:child_process").spawnSync(command, args, {
+      timeout: Number(seconds) * 1000, killSignal: "SIGKILL", stdio: "inherit",
+    });
+    if (child.error?.code === "ETIMEDOUT") {
+      require("node:fs").appendFileSync(process.env.FAKE_CALL_LOG, "expired " + process.argv.slice(1).join(" ") + "\\n");
+      process.exit(124);
+    }
+    if (child.error) throw child.error;
+    process.exit(child.status ?? 137);
+  ' "$d" "$@"
 fi
 exec "$@"`);
   primitive(h, "date", `case "$*" in *%Y%m%dT%H%M%SZ*) exec /bin/date "$@" ;; esac; printf '%s\\n' 2026-08-29T00:00:00Z`);
@@ -843,6 +851,15 @@ test("an unreadable or empty compose image list stops the release before migrati
 // BRA-178 r2: time limits, resume path, behaviour of a failed pre-pull, `--` before image names.
 const reEscape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const PREPULL_LIMITS = { FAKE_TIMEOUT_REAL: "1", PREPULL_LIST_TIMEOUT: "60", PREPULL_PULL_TIMEOUT: "1", PREPULL_TOTAL_TIMEOUT: "900" };
+test("prepull timeout fixture distinguishes expiry from a child exiting 137", () => withHarness((h) => {
+  const run = (...args) => spawnSync(join(h.bin, "timeout"), ["-k", "10", "1", ...args], {
+    env: remoteEnvironment(h, PREPULL_LIMITS), encoding: "utf8",
+  });
+  assert.equal(run("/bin/sh", "-c", "exit 137").status, 137);
+  assert.equal(run("/bin/sleep", "15").status, 124);
+  assert.deepEqual(readFileSync(h.log, "utf8").split("\n").filter(line => line.startsWith("expired ")),
+    ["expired 1 /bin/sleep 15"]);
+}));
 function assertStoppedBeforeAnything(h, result, status = 67) {
   assert.equal(result.status, status, result.stderr);
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
@@ -850,26 +867,28 @@ function assertStoppedBeforeAnything(h, result, status = 67) {
   assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
 }
 test("D1: a hanging pull is cut at its limit, inspected anyway, and stops the release (67)", () => withHarness((h) => {
-  const t0 = Date.now();
   const result = runRemote(h, { ...PREPULL_LIMITS, FAKE_PREPULL_HANG: "1" });
-  assert.ok(Date.now() - t0 < 8000, "the hanging pull must not run to its natural end");
   assertStoppedBeforeAnything(h, result);
   const lines = result.calls.split("\n");
   assert.match(result.calls, new RegExp(`timeout -k 10 1 docker pull -- ${reEscape(SIDECAR)}`));
-  const pull = lines.findIndex((line) => line.includes(`docker pull -- ${SIDECAR}`));
-  const after = lines.findIndex((line, i) => i > pull && line.includes(`docker image inspect -- ${SIDECAR}`));
+  const pull = lines.indexOf(`expired 1 docker pull -- ${SIDECAR}`);
+  const after = lines.findIndex((line, i) => i > pull && line === `docker image inspect -- ${SIDECAR}`);
   assert.ok(pull >= 0 && after > pull, "image inspect still runs after the timed-out pull");
 }));
 test("D1: the whole step is bounded by the total limit even when each pull limit is larger (67)", () => withHarness((h) => {
-  const t0 = Date.now();
   const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_PULL_TIMEOUT: "30", PREPULL_TOTAL_TIMEOUT: "1", FAKE_PREPULL_HANG: "1" });
-  assert.ok(Date.now() - t0 < 8000, "total limit applies");
+  // The budget may already be gone before the pull begins. Each command that did run must be capped.
+  const timeouts = result.calls.split("\n").filter(line => line.startsWith("timeout -k "));
+  assert.match(timeouts[0], /^timeout -k 10 1 docker compose .*config --images$/);
+  for (const line of timeouts) assert.match(line, /^timeout -k 10 1 docker /);
+  if (result.calls.split("\n").includes(`docker pull -- ${SIDECAR}`)) {
+    assert.ok(result.calls.split("\n").includes(`expired 1 docker pull -- ${SIDECAR}`));
+  }
   assertStoppedBeforeAnything(h, result);
 }));
 test("D1: a hanging image-list command is cut at its limit (67)", () => withHarness((h) => {
-  const t0 = Date.now();
   const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_LIST_TIMEOUT: "1", FAKE_COMPOSE_IMAGES_HANG: "1" });
-  assert.ok(Date.now() - t0 < 8000, "list limit applies");
+  assert.match(result.calls, /^expired 1 docker compose .*config --images$/m);
   assertStoppedBeforeAnything(h, result);
 }));
 test("D1: default limits are 60 s for the list and 300 s per pull", () => withHarness((h) => {
@@ -885,17 +904,19 @@ test("D1: a missing or unusable timeout command is a stop (67), never a pass", (
 // BRA-178 r3: every image inspection is bounded by min(remaining budget, PREPULL_INSPECT_TIMEOUT); the total deadline is checked before every return.
 const inspectCalls = (result, image) => result.calls.split("\n").filter((line) => line === `docker image inspect -- ${image}`).length;
 test("D5: a hanging first inspection is cut at its limit, counted as absent, and the pull is tried", () => withHarness((h) => {
-  const t0 = Date.now();
   const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_INSPECT_TIMEOUT: "1", FAKE_INSPECT_HANG: "first" });
-  assert.ok(Date.now() - t0 < 8000, "a hanging inspection must be cut");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.calls, new RegExp(`timeout -k 10 1 docker image inspect -- ${reEscape(SIDECAR)}`));
-  assert.ok(result.calls.includes(`docker pull -- ${SIDECAR}`), "pull attempted after the cut inspection");
+  const inspect = `docker image inspect -- ${SIDECAR}`;
+  const pull = `docker pull -- ${SIDECAR}`;
+  const expired = `expired 1 ${inspect}`;
+  // Measure the cut itself, independent of how long the subsequent successful release takes.
+  assert.deepEqual(result.calls.split("\n").filter(line => [inspect, pull, expired].includes(line)),
+    [inspect, expired, pull, inspect]);
 }));
 test("D5: a hanging inspection after the pull stops the release (67) without cutover or migration", () => withHarness((h) => {
-  const t0 = Date.now();
   const result = runRemote(h, { ...PREPULL_LIMITS, PREPULL_INSPECT_TIMEOUT: "1", FAKE_INSPECT_HANG: "after" });
-  assert.ok(Date.now() - t0 < 8000, "a hanging inspection must be cut");
+  assert.ok(result.calls.split("\n").includes(`expired 1 docker image inspect -- ${SIDECAR}`));
   assertStoppedBeforeAnything(h, result);
   assert.doesNotMatch(result.calls, /docker compose .* up -d/m);
 }));
