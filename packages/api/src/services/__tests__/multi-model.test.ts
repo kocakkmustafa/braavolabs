@@ -319,6 +319,22 @@ describe("compareAcrossModels — cost = real sum of candidates + synthesizer", 
     expect(r.totalCostUsd).toBeCloseTo(0.011 + 0.022 + 0.033 + 0.044, 10);
   });
 
+  it.each([0, 2])("skips debate and synthesis on floating point residue (requested rounds %i)", async debateRounds => {
+    installDefaultLoopMock({ DEEPSEEK: 0.09, GROQ: 0.01 });
+    const r = await compareAcrossModels(TENANT, "task under test here", { maxCandidates: 2, maxCostUsd: 0.1, debateRounds });
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(2);
+    expect(r.debateRoundsRun).toBe(0);
+    expect(r.synthesisStatus).toBe("budget_skipped");
+    expect(r.totalCostUsd).toBe(0.09 + 0.01);
+  });
+
+  it("passes the actual sub-cent balance to synthesis", async () => {
+    installDefaultLoopMock({ DEEPSEEK: 0.097 }, 0.002);
+    const r = await compareAcrossModels(TENANT, "task under test here", { maxCandidates: 1, maxCostUsd: 0.1 });
+    expect(runAgentLoopMock).toHaveBeenLastCalledWith(expect.objectContaining({ budgetUsd: 0.003 }));
+    expect(r.totalCostUsd).toBeCloseTo(0.099, 10);
+  });
+
   it("candidate phase reaching maxCostUsd SKIPS the synthesis call (budgetExceeded)", async () => {
     installDefaultLoopMock({ DEEPSEEK: 0.03, GROQ: 0.04, OPENAI: 0.05 });
 
