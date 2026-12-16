@@ -441,7 +441,7 @@ describe("loops are governed (govContext)", () => {
     const mgr = runAgentLoopMock.mock.calls.find((c) => (c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
     expect(mgr.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "mgr-step-1", autonomy: "BALANCED", hierarchical: "manager", approvalStop: { status: null }, claimStartedAt: expect.any(Date), onCheckpoint: expect.any(Function), onPaid: expect.any(Function), onUsage: expect.any(Function) });
     const wrk = runAgentLoopMock.mock.calls.find((c) => !(c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
-    expect(wrk.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "row-delegate:Researcher", autonomy: "SUPERVISED", hierarchical: "worker", approvalStop: { status: null }, onPaid: expect.any(Function), onUsage: expect.any(Function) });
+    expect(wrk.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "row-delegate:Researcher", autonomy: "SUPERVISED", hierarchical: "worker", claimStartedAt: expect.any(Date), approvalStop: { status: null }, onPaid: expect.any(Function), onUsage: expect.any(Function) });
   });
 
   it("no dispatch row id → manager loop refused (fail-closed), run FAILED, nothing ran ungoverned", async () => {

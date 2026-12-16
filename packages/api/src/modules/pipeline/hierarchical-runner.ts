@@ -69,6 +69,7 @@ interface DelegationContext {
   companyId: string;
   /** BRA-111: the `manager:dispatch` run-step; the manager loop's tool calls are recorded on it. */
   managerStepId: string | undefined;
+  managerStartedAt: Date;
   /** Tail of the serialized budget-check chain (02c-5: parallel delegate calls must not race). */
   budgetGate: { tail: Promise<unknown> };
   /** BRA-P0-04j: önceki denemenin COMPLETED delegasyonları (retry'da atlanır); ilk koşuda boş. */
@@ -283,12 +284,22 @@ function ensureDelegateToolRegistered(): void {
       await beatRun(ctx.runId, ctx.tenantId); // BRA-P0-04d: delegasyon başı
       // BRA-111 P2: an interrupted delegation (approval wait, pause, cancel, handoff) of the SAME (worker, task)
       // continues from its checkpoint on its own row; tools that already ran do not run again.
+      await ctx.assertManager?.();
+      // A stale delivery must neither reopen a finished worker nor publish its
+      // late result over the worker of a replacement manager.
+      const owned = {
+        runId: ctx.runId,
+        run: {
+          ...ownRunStep(ctx.tenantId).run,
+          steps: { some: { id: ctx.managerStepId, status: "RUNNING" as const, startedAt: ctx.managerStartedAt } },
+        },
+      };
       const resumedRow = takeInterrupted(ctx.resume, worker.id, args.task);
       const stepIndex = resumedRow ? resumedRow.stepIndex : ++ctx.stepCounter.value;
       const startedAt = new Date();
       const created = resumedRow
         ? await prisma.runStep.update({
-            where: { id: resumedRow.id, ...ownRunStep(ctx.tenantId) },
+            where: { id: resumedRow.id, status: "PENDING", ...owned },
             data: {
               status: "RUNNING",
               reasoning: "Resumed from its checkpoint after an interruption (no tool that already ran is repeated).",
@@ -336,6 +347,7 @@ function ensureDelegateToolRegistered(): void {
       // BRA-111: the worker loop is GOVERNED, exactly like a sequential step: every tool
       // call goes through executeTool (approval gate, tenant scope, rate limit, tool_calls
       // row on this delegation's run-step) and the loop honours pause/cancel at turn boundaries.
+      const workerKey = { id: stepRowId, status: "RUNNING" as const, startedAt, ...owned };
       const workerSpend = loopSpend(resumedRow);
       let workerResult: Awaited<ReturnType<typeof runAgentLoop>>;
       try {
@@ -356,6 +368,7 @@ function ensureDelegateToolRegistered(): void {
             runStepId: stepRowId,
             autonomy: worker.autonomy,
             hierarchical: "worker",
+            claimStartedAt: startedAt,
             ...(ctx.assertManager ? { assertResumeClaim: ctx.assertManager } : {}),
             approvalStop: ctx.runStop,
             onPaid: workerSpend.onPaid,
@@ -363,6 +376,7 @@ function ensureDelegateToolRegistered(): void {
           },
         });
       } catch (err) {
+        if (err instanceof ResumeClaimError && err.lost) throw err;
         if (!isTurnBoundaryInterrupt(err)) {
           // BRA-210: the crashed loop's completed turns were PAID. Count them on
           // the run counter (the next delegation's budget gate and the final write see them) and on the row (a resume's
@@ -374,7 +388,7 @@ function ensureDelegateToolRegistered(): void {
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
           try {
             await prisma.runStep.update({
-              where: { id: stepRowId, ...ownRunStep(ctx.tenantId) },
+              where: workerKey,
               data: {
                 status: "FAILED",
                 error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
@@ -402,7 +416,7 @@ function ensureDelegateToolRegistered(): void {
         ctx.totalCost.value += paidUsd;
         ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId, ctx.tenantId)) ?? "PAUSED";
         await prisma.runStep.update({
-          where: { id: stepRowId, ...ownRunStep(ctx.tenantId) },
+          where: workerKey,
           data: {
             status: "PENDING",
             reasoning:
@@ -432,7 +446,7 @@ function ensureDelegateToolRegistered(): void {
       if (approvalPause) {
         ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId, ctx.tenantId)) ?? "WAITING_APPROVAL";
         await prisma.runStep.update({
-          where: { id: stepRowId, ...ownRunStep(ctx.tenantId) },
+          where: workerKey,
           data: {
             status: "PENDING",
             reasoning: "Paused: a tool call is waiting for approval — delegation not completed.",
@@ -451,7 +465,7 @@ function ensureDelegateToolRegistered(): void {
         workerResult.turns.find((t) => t.toolCalls.some((tc) => tc.error))
           ?.toolCalls.find((tc) => tc.error)?.error;
       await prisma.runStep.update({
-        where: { id: stepRowId, ...ownRunStep(ctx.tenantId) },
+        where: workerKey,
         data: {
           status: workerError ? "FAILED" : "COMPLETED",
           output: {
@@ -594,6 +608,7 @@ export async function processHierarchicalRun(opts: {
     runStop: { status: null },
     companyId: pipeline.companyId,
     managerStepId,
+    managerStartedAt: claimedAt,
     continuedManager: !!continued,
     assertManager,
     budgetGate: { tail: Promise.resolve() },

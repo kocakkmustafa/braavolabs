@@ -56,6 +56,7 @@ vi.mock("../../../services/ai-client", async (orig) => ({
 import { buildResumeGuidance, processHierarchicalRun } from "../hierarchical-runner";
 import { registerTool } from "../../agent/registry";
 import { PARK_WAIT } from "../approval-resume";
+import * as heartbeat from "../../run/heartbeat";
 
 const T = "tenant-A";
 // Every provider call has the same token counts, so every call costs the same amount `c`.
@@ -616,6 +617,44 @@ describe("BRA-209 manager checkpoint at approval", () => {
     expect(chat).not.toHaveBeenCalled();
     expect(managerRows()).toHaveLength(1);
     expect(terminal).toBeNull();
+  });
+
+  it("a delivery stalled at the heartbeat cannot reopen or fail the replacement's completed worker", async () => {
+    await firstAttempt();
+    decide("APPROVED");
+    const [worker] = delegateRows();
+    m.runStep.update.mockClear();
+    // Both deliveries load the same PENDING worker. The redelivery wins the
+    // manager claim and finishes that worker before the old heartbeat returns.
+    const beat = vi.spyOn(heartbeat, "beatRun").mockImplementationOnce(async () => {
+      await attempt((n) => {
+        if (n === 1) return delegate();
+        if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [call("s2", "bra111r_spend", { budgetUsd: 50 })] });
+        return resp({ content: n === 3 ? "winner's worker" : "winner's answer" });
+      }, { attempt: 2 });
+      return true;
+    });
+    try {
+      await attempt(() => delegate());
+    } finally {
+      beat.mockRestore();
+    }
+    expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "winner's answer" } });
+    expect(delegateRows()).toMatchObject([{
+      id: worker.id, status: "COMPLETED", output: { text: "winner's worker" }, error: null,
+      promptTokens: 400_000, completionTokens: 40_000,
+    }]);
+    const writes = m.runStep.update.mock.calls.map(([a]) => a).filter((a) => a.where.id === worker.id);
+    // The mock does not enforce relation filters. Pin both comparison keys
+    // for a takeover in the gap between the manager check and the worker write.
+    const [manager] = managerRows();
+    const run = { steps: { some: { id: manager.id, status: "RUNNING", startedAt: manager.startedAt } } };
+    expect(writes).toMatchObject([
+      { where: { status: "PENDING", run }, data: { status: "RUNNING" } },
+      { where: { status: "RUNNING", startedAt: worker.startedAt, run }, data: { status: "COMPLETED" } },
+    ]);
+    expect(spendHandler).toHaveBeenCalledOnce();
+    expect(freeHandler).toHaveBeenCalledOnce();
   });
 
   it("a manager resumes its own approval from the complete turn and records the grant once", async () => {
