@@ -2,6 +2,7 @@
  * BRA-227 PR-4b r2 (R1, unit): a paid call whose outcome is UNKNOWN is recorded on the approval as UNKNOWN (approval.run_outcome_unknown),
  * never as NOT_RUN / approval.run_skipped; the race rules; the resume note never tells the model to call again.
  */
+import { ResumeClaimError } from "../../agent/resume-claim";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -9,6 +10,7 @@ const h = vi.hoisted(() => ({
   updateMany: vi.fn(),
   checkpoint: vi.fn().mockResolvedValue({ count: 1 }),
   activityCreate: vi.fn(),
+  dispatch: vi.fn(),
   execResult: {} as Record<string, unknown>,
 }));
 const APPROVAL_ID = "apr-1";
@@ -27,7 +29,7 @@ vi.mock("../../../lib/db", () => ({
 }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../agent/tool-executor", () => ({
-  executeTool: async () => h.execResult,
+  executeTool: async () => { h.dispatch(); return h.execResult; },
   toolRateLimitError: async () => null,
 }));
 
@@ -36,8 +38,9 @@ import { buildApprovalResumeGuidance } from "../approval-resume";
 import { approvalPauseText } from "../../agent/approval-pause";
 
 const claimedAt = new Date();
-const run = () =>
+const run = (assertResumeClaim?: () => Promise<void>) =>
   runApprovedPausedCalls({
+    assertResumeClaim,
     claimStartedAt: claimedAt, runId: "run-1", runStepId: "step-1", tenantId: "tenant-a", companyId: "company-a", allowedToolNames: ["generate_image"], approvalIds: [APPROVAL_ID],
     messages: [{ role: "user", content: "go" }, { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(APPROVAL_ID) }) }] as never,
   });
@@ -106,4 +109,13 @@ describe("R1 reader: the resume note for an UNKNOWN approval never says to call 
     expect(text).toMatch(/Do NOT call it again/);
     expect(text).not.toMatch(/Call it again with exactly the same input/);
   });
+});
+
+it("BRA-316: losing the claim during replay preflight must not run or record a tool", async () => {
+  const lost = new ResumeClaimError(true);
+  const check = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(lost);
+  await expect(run(check)).rejects.toBe(lost);
+  expect(h.dispatch).not.toHaveBeenCalled();
+  expect(h.updateMany).not.toHaveBeenCalled();
+  expect(h.checkpoint).not.toHaveBeenCalled();
 });

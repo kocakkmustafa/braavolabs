@@ -16,6 +16,7 @@
  *  - a run that is not RUNNING (stopped, paused, failed) runs nothing;
  *  - INPUT / EXTERNAL_CONTROL / step-gate approvals are never replayed here (their own paths handle them).
  */
+import { ResumeClaimError } from "../agent/resume-claim";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import type { ChatMessage } from "../../services/ai-client";
@@ -44,6 +45,8 @@ export interface RunApprovedPausedCallsArgs {
   runId: string;
   runStepId: string;
   claimStartedAt?: Date;
+  /** Only approval resumes can be taken over on the same running row. */
+  assertResumeClaim?: () => Promise<void>;
   tenantId: string;
   companyId: string;
   autonomy?: "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
@@ -156,6 +159,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
   };
 
   for (const approvalId of ordered) {
+    await args.assertResumeClaim?.();
     const row = byId.get(approvalId);
     if (!row) {
       outcomes.push({ approvalId, state: "NOT_RUN", error: "approval not found" });
@@ -247,6 +251,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         await finish("DEFERRED", limited, undefined, idx, undefined, true);
         continue;
       }
+      await args.assertResumeClaim?.();
       try {
         const res = await executeTool(toolName, meta.input, {
           runId,
@@ -278,6 +283,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
       }
     } catch (err) {
+      if (err instanceof ResumeClaimError) throw err;
       logger.warn({ runId, approvalId, err }, "approved call: replay of this approval broke — reporting it as not run (outcome unknown)");
       await finish("NOT_RUN", "its state could not be confirmed after an internal error", undefined, idx, undefined, true);
     }
