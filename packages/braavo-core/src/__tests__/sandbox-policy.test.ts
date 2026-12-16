@@ -130,6 +130,33 @@ describe("network", () => {
   it("a wildcard in the policy allowlist invalidates the policy", () => {
     expect(c(net([{ host: "*.example.com", port: 443 }]), "a.example.com")).toEqual({ decision: "deny", reason: "POLICY_INVALID" });
   });
+  it("never folds a non-ASCII allowlist entry into an ASCII grant", () => {
+    const host = "\u212A.example.test"; // Kelvin sign lowercases to ASCII k.
+    const pol = net([{ host, port: 443 }]);
+    expect(c(pol, host)).toEqual({ decision: "escape-approval-required", reason: "HOST_SPECIAL" });
+    expect(c(pol, "k.example.test")).toEqual({ decision: "escape-approval-required", reason: "NOT_IN_ALLOWLIST" });
+    const mixed = net([...pol.networkAllowlist, { host: "K.example.test", port: 80 }]);
+    expect(c(mixed, "k.example.test")).toEqual({ decision: "escape-approval-required", reason: "NOT_IN_ALLOWLIST" });
+    expect(c(mixed, "k.example.test", 80)).toEqual({ decision: "allow", reason: "NETWORK_ALLOWLISTED", needsResolvedIpCheck: true });
+  });
+  it("validates each DNS label in both the policy and the request", () => {
+    const valid = { host: "api.example.test", port: 443 };
+    for (const host of ["-edge.test", "edge-.test", "api.-edge.test", "api.edge-.test", "api..test",
+      ".api.test", "api.test.", "api_test", "a".repeat(64) + ".test", "api." + "b".repeat(64)]) {
+      expect(c(net([valid]), host)).toEqual({ decision: "deny", reason: "HOST_INVALID" });
+      expect(c(net([valid, { host, port: 443 }]), valid.host)).toEqual({ decision: "deny", reason: "POLICY_INVALID" });
+    }
+  });
+  it("allows the 253-character limit and only exact host and port pairs", () => {
+    const host = ["a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61)].join(".");
+    const pol = net([{ host, port: 1 }, { host: "a.b-2.test", port: 65535 }]);
+    expect(c(pol, host.toUpperCase(), 1)).toEqual({ decision: "allow", reason: "NETWORK_ALLOWLISTED", needsResolvedIpCheck: true });
+    expect(c(pol, "a.b-2.test", 65535)).toEqual({ decision: "allow", reason: "NETWORK_ALLOWLISTED", needsResolvedIpCheck: true });
+    expect(c(pol, host, 65535)).toEqual({ decision: "escape-approval-required", reason: "NOT_IN_ALLOWLIST" });
+    expect(c(pol, "sub.a.b-2.test", 65535)).toEqual({ decision: "escape-approval-required", reason: "NOT_IN_ALLOWLIST" });
+    expect(c(pol, host + "x", 1)).toEqual({ decision: "deny", reason: "HOST_INVALID" });
+    expect(c(net([{ host: host + "x", port: 1 }]), host, 1)).toEqual({ decision: "deny", reason: "POLICY_INVALID" });
+  });
   it("IP literals, localhost, metadata and IDN need escape approval even if allowlisted", () => {
     const hosts = ["127.0.0.1", "10.0.0.5", "169.254.169.254", "192.168.1.1", "0.0.0.0", "::1", "[::1]", "2001:db8::1", "localhost", "LOCALHOST", "foo.localhost", "metadata.google.internal", "2130706433", "0x7f000001", "bücher.de", "xn--bcher-kva.de"];
     const pol = net(hosts.map((host) => ({ host, port: 443 })));

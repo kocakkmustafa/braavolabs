@@ -100,7 +100,7 @@ function confusable(seg: string): boolean {
   return n === "." || n === ".." || n.includes("/") || n.includes("\\");
 }
 
-interface SafePolicy { root: string; allowWrite: boolean; allowlist: Array<{ host: string; port: number }> }
+interface SafePolicy { root: string; allowWrite: boolean; allowlist: Array<{ host: string | null; port: number }> }
 
 function readPolicy(policy: unknown): SafePolicy | null {
   if (!isObj(policy)) return null;
@@ -124,15 +124,17 @@ function readPolicy(policy: unknown): SafePolicy | null {
   if (!Array.isArray(list)) return null;
   const len = list.length; // read once (Proxy arrays)
   if (len > MAX_ALLOWLIST) return null;
-  const allowlist: Array<{ host: string; port: number }> = [];
+  const allowlist: SafePolicy["allowlist"] = [];
   for (let i = 0; i < len; i++) {
     const e: unknown = list[i]; // holes in sparse arrays read as undefined -> invalid
     if (!isObj(e)) return null;
     const host = e.host;
     const port = e.port;
     if (typeof host !== "string" || !isPort(port)) return null;
-    if (host.length === 0 || host.length > MAX_HOST || host.includes("*") || /[\s\u0000-\u001f\u007f]/.test(host)) return null;
-    allowlist.push({ host: host.toLowerCase(), port });
+    const name = parseNetworkHost(host);
+    if (name === undefined) return null;
+    // A special entry keeps the list nonempty for escape decisions but can never match.
+    allowlist.push({ host: name, port });
   }
   return { root, allowWrite, allowlist };
 }
@@ -237,15 +239,24 @@ function hostSpecial(h: string): boolean {
   return h === "metadata" || h === "instance-data";
 }
 
+/** An exact ASCII DNS name, null for escape-only hosts, undefined for malformed hosts. */
+function parseNetworkHost(host: string): string | null | undefined {
+  if (host.length === 0 || host.length > MAX_HOST || /[\s\u0000-\u001f\u007f*/\\@?#%]/.test(host)) return undefined;
+  // Check before lowercasing: a non-ASCII policy entry must never become an ASCII grant.
+  if (/[^\u0000-\u007f]/.test(host)) return null;
+  const h = host.toLowerCase();
+  const labels = h.split(".");
+  if (labels.some((l) => l.startsWith("xn--")) || hostSpecial(h.endsWith(".") ? h.slice(0, -1) : h)) return null;
+  if (labels.some((l) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) return undefined;
+  return h;
+}
+
 function evalNet(p: SafePolicy, host: unknown, port: unknown): SandboxDecision {
   if (typeof host !== "string" || !isPort(port)) return deny("REQUEST_INVALID");
   if (p.allowlist.length === 0) return deny("NETWORK_CLOSED");
-  if (host.length === 0 || host.length > MAX_HOST || /[\s\u0000-\u001f\u007f*/\\@?#%]/.test(host)) return deny("HOST_INVALID");
-  // Non-ASCII or punycode (IDN) hosts and IP-literal/local/metadata hosts always need escape approval.
-  if (/[^\u0000-\u007f]/.test(host) || host.toLowerCase().split(".").some((l) => l.startsWith("xn--"))) return escape("HOST_SPECIAL");
-  const h = host.toLowerCase();
-  if (hostSpecial(h.endsWith(".") ? h.slice(0, -1) : h)) return escape("HOST_SPECIAL");
-  if (h.endsWith(".") || h.startsWith(".") || h.includes("..") || !/^[a-z0-9.-]+$/.test(h)) return deny("HOST_INVALID");
+  const h = parseNetworkHost(host);
+  if (h === undefined) return deny("HOST_INVALID");
+  if (h === null) return escape("HOST_SPECIAL");
   if (p.allowlist.some((e) => e.host === h && e.port === port)) return { decision: "allow", reason: "NETWORK_ALLOWLISTED", needsResolvedIpCheck: true };
   return escape("NOT_IN_ALLOWLIST");
 }
