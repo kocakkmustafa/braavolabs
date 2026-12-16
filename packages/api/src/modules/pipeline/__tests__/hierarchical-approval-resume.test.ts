@@ -20,6 +20,7 @@ const m = vi.hoisted(() => ({
   runStep: { create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
   approvalCreate: vi.fn(), approvalFindMany: vi.fn(), approvalUpdateMany: vi.fn(), toolCallCreate: vi.fn(), ledgerFindFirst: vi.fn(),
 }));
+vi.mock("../../approval/grant-clock", () => ({ grantClock: async () => new Date() }));
 vi.mock("../../../lib/db", () => {
   const base: any = {
     agent: { findFirst: m.agentFindFirst, findUnique: m.agentFindUnique, findMany: m.agentFindMany },

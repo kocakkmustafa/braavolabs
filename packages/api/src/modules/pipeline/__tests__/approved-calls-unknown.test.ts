@@ -84,6 +84,12 @@ describe("R1 an UNKNOWN paid outcome is recorded as UNKNOWN", () => {
     await run();
     expect(h.updateMany).not.toHaveBeenCalled();
   });
+  it("a clock failure before the grant claim keeps the approval available for retry", async () => {
+    h.execResult = { output: null, status: "FAILED", durationMs: 1, error: "clock unavailable", grantClockUnavailable: true };
+    const out = await run();
+    expect(recordedState()).toBe("NOT_RUN");
+    expect(JSON.parse(out.messages.find(m => m.role === "tool")!.content as string).replayableApprovalId).toBe(APPROVAL_ID);
+  });
   it("a plain NOT_RUN on a clean approval is still recorded NOT_RUN / approval.run_skipped (unchanged)", async () => {
     h.execResult = { output: null, status: "FAILED", durationMs: 1, error: "refused", paidRefused: true };
     await run();

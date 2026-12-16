@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({ approvals: [] as Row[], seq: 0 }));
 const match = (row: Row, where: Row) => Object.entries(where).every(([k, v]) => row[k] === v);
 
 vi.mock("../../../lib/db", () => ({
+  tenantTx: (fn: (tx: unknown) => unknown) => fn({ $queryRaw: async () => [{ now: NOW }] }),
   prisma: {
     activityLog: { create: async () => ({}) },
     approval: {
@@ -77,6 +78,12 @@ describe("R1 · EXACT_ACTION_APPROVAL off + step gate on: as on main", () => {
 
 describe("R1 · EXACT_ACTION_APPROVAL on + step gate on: the window applies", () => {
   beforeEach(() => { vi.stubEnv("EXACT_ACTION_APPROVAL", "true"); });
+  it("a slow API clock does not extend the database window", async () => {
+    const row = await approvedDecidedAgo(30 * MIN);
+    vi.setSystemTime(new Date(NOW.getTime() - 4 * MIN));
+    expect((await requireStepApproval(input)).proceed).toBe(false);
+    expect(row.consumedAt).toBeNull();
+  });
   it("(c) exactly 30:00 after the decision → refused (a new card is asked), the approval is not consumed", async () => {
     const row = await approvedDecidedAgo(30 * MIN);
     const r = await requireStepApproval(input);

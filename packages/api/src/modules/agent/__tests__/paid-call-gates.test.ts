@@ -23,6 +23,7 @@ const transaction = vi.hoisted(() => vi.fn());
 const txQuery = vi.hoisted(() => vi.fn()); // the status re-read under the run lock (FOR SHARE)
 const txOptions = vi.hoisted(() => vi.fn());
 
+vi.mock("../../approval/grant-clock", () => ({ grantClock: async () => new Date() }));
 vi.mock("../../../lib/db", () => {
   const activityLog = {
     create: (...a: unknown[]) => activityLogCreate(...a),
