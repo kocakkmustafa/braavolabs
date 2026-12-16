@@ -19,10 +19,8 @@
  * in-memory map, i.e. exactly the pre-1.6 single-process behaviour. A record
  * read back from Redis is schema-checked and must match the requested tenant.
  *
- * Known limit: sequence cursors are merged by max on read and write. This is
- * correct for one writer per session (sticky routing). Two instances
- * publishing into the SAME session concurrently would need Redis-side cursor
- * reservation; that is a later step, not this one.
+ * The bus advances each durable cursor in the same operation as publication.
+ * Later snapshot saves merge both directions by max, including across writers.
  */
 import { z } from "zod";
 import type { RelayState, SessionRecord } from "./relay.core";
@@ -48,7 +46,7 @@ export interface RelayRegistryStore {
   remove(tenantId: string, sessionId: string): Promise<void>;
 }
 
-const sessionKey = (tenantId: string, sessionId: string) => `relay:registry:${tenantId}:session:${sessionId}`;
+export const sessionKey = (tenantId: string, sessionId: string) => `relay:registry:${tenantId}:session:${sessionId}`;
 const indexKey = (tenantId: string) => `relay:registry:${tenantId}:index`;
 
 const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -78,11 +76,24 @@ function parseRecord(raw: string | null, tenantId: string, sessionId: string): S
 // Run the entire merge in Redis: no read/write gap or retry budget that
 // can lose the terminal write under load. Redis cjson only encodes 14
 // significant digits, so format the two safe integer cursors separately.
-const SAVE_SESSION = `
+export const REGISTRY_CURSOR_LUA = `
 local function cursor(n)
   assert(type(n) == "number" and n >= 0 and n <= 9007199254740991 and n == math.floor(n), "invalid cursor")
   return n
 end
+local function encodeRecord(record)
+  local events, commands = cursor(record.sequence.events), cursor(record.sequence.commands)
+  local sequence = record.sequence
+  record.sequence = nil
+  local encoded = string.sub(cjson.encode(record), 1, -2)
+    .. string.format(',"sequence":{"events":%.0f,"commands":%.0f}}', events, commands)
+  record.sequence = sequence
+  return encoded
+end
+`;
+
+const SAVE_SESSION = `
+${REGISTRY_CURSOR_LUA}
 local raw = redis.call("GET", KEYS[1])
 local incoming = cjson.decode(ARGV[2])
 local record = incoming
@@ -98,11 +109,10 @@ else
   keep = record.status == "ended"
   if incoming.status == "ended" then record.status = "ended" end
 end
-local events = math.max(cursor(record.sequence.events), cursor(incoming.sequence.events))
-local commands = math.max(cursor(record.sequence.commands), cursor(incoming.sequence.commands))
-record.sequence = nil
-local value = string.sub(cjson.encode(record), 1, -2)
-  .. string.format(',"sequence":{"events":%.0f,"commands":%.0f}}', events, commands)
+for _, direction in ipairs({"events", "commands"}) do
+  record.sequence[direction] = math.max(cursor(record.sequence[direction]), cursor(incoming.sequence[direction]))
+end
+local value = encodeRecord(record)
 if keep then
   redis.call("SET", KEYS[1], value, "KEEPTTL")
 else
@@ -149,6 +159,7 @@ type Warn = (context: Record<string, unknown>, message: string) => void;
 // A successful miss invalidates a previously stored object, but a session
 // registered during an outage must still work in its original API process.
 const persisted = new WeakSet<SessionRecord>();
+export const isPersisted = (record: SessionRecord) => persisted.has(record);
 
 function adopt(state: RelayState, stored: SessionRecord): void {
   const cached = state.sessions.get(stored.sessionId);

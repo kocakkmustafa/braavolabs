@@ -9,13 +9,13 @@
  * Handlers are extracted directly from the Router stack and invoked with a
  * mock req/res/next — same harness convention as webhook/router.test.ts and
  * run/__tests__/explain-router.test.ts. The fake Redis client below
- * implements just enough of the ioredis surface (incr/persist/expire/lrange/multi/
+ * implements just enough of the ioredis surface (eval/lrange/
  * duplicate/subscribe/unsubscribe/quit/on) for bus.ts's runEvents-mirrored
  * idiom to work, with `.duplicate()` sharing the same in-memory store/bus so
  * a "companion" subscriber connection sees what a "local session" publish
  * connection writes — mirroring two real, separate Redis connections. It
  * also exposes `__relayTestControls` (test-only) so a single test can force
- * the next `multi().exec()` to fail, simulating a Redis blip for the P2-3
+ * the next publication to fail, simulating a Redis blip for the P2-3
  * confirmed-delivery test.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -97,7 +97,7 @@ vi.mock("../../../lib/redis", async () => {
       },
       eval: async (_script: string, keys: number, key: string, ...args: (string | number)[]) => {
         expireIfNeeded(shared, key);
-        if (keys === 2) {
+        if (key.startsWith("relay:registry:")) {
           registryOp(shared);
           const [index, mode, raw, active, ended] = args.map(String);
           const result = mergeRegistryWrite(shared.strings.get(key), mode, raw);
@@ -109,85 +109,43 @@ vi.mock("../../../lib/redis", async () => {
           shared.expires.set(index, shared.now + Number(active));
           return result.value;
         }
-        // Command script: the attempted append cannot survive a publish error.
-        const [payload, ttl, cap, channel] = args;
-        const previous = [...(shared.lists.get(key) ?? [])];
-        const result = await client.multi().rpush(key, payload).expire(key, ttl).ltrim(key, -cap, -1).publish(channel, payload).exec();
-        if (!result) return null;
-        if (result.some(([err]: [unknown]) => err)) {
-          shared.lists.set(key, previous);
-          return 0;
+        if (shared.forceExecError) throw new Error("simulated Redis blip (test-forced)");
+        const pause = shared.pauseExec;
+        shared.pauseExec = undefined;
+        if (pause) await pause;
+        if (shared.publishFailure === "abort") return null;
+        const registry = String(args[0]);
+        const [raw, ttl, cap, direction, proposed, tenant, id, user, mode, endTtl, channel] = args.slice(keys - 1).map(String);
+        expireIfNeeded(shared, registry);
+        const stored = shared.strings.get(registry);
+        let seq = Number(proposed);
+        if (stored) {
+          const record = JSON.parse(stored);
+          if (record.tenantId !== tenant || record.sessionId !== id || record.userId !== user) throw new Error("Identity mismatch");
+          if (direction === "commands" && record.status !== "active") return 0;
+          seq = Math.max(seq, record.sequence[direction] + 1);
+          record.sequence[direction] = seq;
+          shared.strings.set(registry, JSON.stringify(record));
+        } else if (mode === "durable") return 0;
+        if (shared.publishFailure === "error" && direction === "commands") return 0;
+        if (stored && Number(endTtl)) {
+          const record = JSON.parse(shared.strings.get(registry)!);
+          if (record.status === "active") {
+            shared.strings.set(registry, JSON.stringify({ ...record, status: "ended" }));
+            shared.expires.set(registry, shared.now + Number(endTtl));
+          }
         }
-        return 1;
-      },
-      multi: () => {
-        const ops: Array<() => unknown> = [];
-        const m: any = {
-          incr: (key: string) => {
-            ops.push(() => {
-              expireIfNeeded(shared, key);
-              const v = (shared.counters.get(key) ?? 0) + 1;
-              shared.counters.set(key, v);
-              return v;
-            });
-            return m;
-          },
-          persist: (key: string) => {
-            ops.push(() => {
-              expireIfNeeded(shared, key);
-              return shared.expires.delete(key) ? 1 : 0;
-            });
-            return m;
-          },
-          set: (key: string, value: string, mode: string, seconds: number) => {
-            ops.push(() => {
-              shared.strings.set(key, value);
-              if (mode === "EX") shared.expires.set(key, shared.now + seconds);
-              return "OK";
-            });
-            return m;
-          },
-          rpush: (key: string, val: string) => {
-            ops.push(() => {
-              expireIfNeeded(shared, key);
-              const arr = shared.lists.get(key) ?? [];
-              arr.push(val);
-              shared.lists.set(key, arr);
-            });
-            return m;
-          },
-          ltrim: (key: string, start: number, end: number) => {
-            ops.push(() => {
-              expireIfNeeded(shared, key);
-              const arr = shared.lists.get(key) ?? [];
-              const trimmed = start < 0 && end === -1 ? arr.slice(start) : arr.slice(start, end + 1);
-              shared.lists.set(key, trimmed);
-            });
-            return m;
-          },
-          expire: (key: string, seconds: number) => {
-            ops.push(() => { shared.expires.set(key, shared.now + seconds); return 1; });
-            return m;
-          },
-          publish: (channel: string, msg: string) => {
-            ops.push(() => {
-              if (shared.publishFailure === "error") throw new Error("simulated PUBLISH error");
-              shared.channels.get(channel)?.forEach((cb) => cb(msg));
-            });
-            return m;
-          },
-          exec: async () => {
-            if (shared.forceExecError) throw new Error("simulated Redis blip (test-forced)");
-            const pause = shared.pauseExec;
-            shared.pauseExec = undefined;
-            if (pause) await pause;
-            if (shared.publishFailure === "abort") return null;
-            return ops.map((op) => {
-              try { return [null, op()]; } catch (err) { return [err, null]; }
-            });
-          },
-        };
-        return m;
+        const payload = JSON.stringify({ ...JSON.parse(raw), seq });
+        shared.lists.set(key, [...(shared.lists.get(key) ?? []), payload].slice(-Number(cap)));
+        shared.expires.set(key, shared.now + Number(ttl));
+        if (shared.publishFailure !== "error") shared.channels.get(channel)?.forEach(cb => cb(payload));
+        if (keys === 3) {
+          const end = String(args[1]);
+          shared.strings.set(end, "ended");
+          shared.expires.set(end, shared.now + Number(ttl));
+          shared.channels.get(end)?.forEach(cb => cb("ended"));
+        }
+        return shared.publishFailure === "error" ? 0 : seq;
       },
       subscribe: async (channel: string) => {
         const handler = (msg: string) => messageHandlers.forEach((h) => h(channel, msg));
@@ -1153,6 +1111,8 @@ describe("relay router — transport smoke (mocked Redis)", () => {
         mockReq({ auth: auth("tenant-a", "u"), params: { id: sessionId }, body: { type: "kill" } }),
       );
       expect(nextErr?.statusCode).toBe(503);
+      expect(nextErr.message).toContain("could not be confirmed");
+      expect(nextErr.message).not.toContain("try again");
 
       __relayTestControls.setForceExecError(false);
     });
