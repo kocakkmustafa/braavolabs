@@ -148,6 +148,14 @@ describe("memory query validation", () => {
     );
   });
 
+  it("keeps empty optional filters equivalent to an unfiltered list", async () => {
+    db.company.findFirst.mockResolvedValue({ id: "alpha" });
+    db.memoryItem.findMany.mockResolvedValue([]);
+    const res = await fetch(`${base}/?companyId=alpha&type=&status=`, { headers });
+    expect(res.status).toBe(200);
+    expect(db.memoryItem.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: "alpha" } }));
+  });
+
   it("preserves not found for a well-formed but unavailable company", async () => {
     db.company.findFirst.mockResolvedValue(null);
     const res = await fetch(`${base}/?companyId=unavailable`, { headers });
