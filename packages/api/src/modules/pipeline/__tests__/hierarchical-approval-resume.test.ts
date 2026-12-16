@@ -32,7 +32,12 @@ vi.mock("../../../lib/db", () => {
     tenant: { findUnique: m.tenantFindUnique },
     handoffLedger: { findFirst: m.ledgerFindFirst, update: vi.fn().mockResolvedValue({}) },
   };
-  return { prisma: new Proxy(base, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }) }) };
+  return {
+    tenantTx: (fn: (tx: unknown) => unknown) => fn({
+      $queryRaw: async () => [{ retryCount: 0 }],
+      runStep: m.runStep,
+    }),
+    prisma: new Proxy(base, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }) }) };
 });
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));
@@ -118,10 +123,18 @@ beforeEach(() => {
   // The turn checkpoint is a tenant-bound updateMany (BRA-225): a foreign tenant's predicate matches nothing (count 0).
   m.runStep.updateMany.mockImplementation(async ({ where, data }: any) => {
     if (!checkScope("runStep.updateMany", where)) return { count: 0 };
-    const r = steps.find((s) => s.id === where.id); if (!r) return { count: 0 };
+    const r = steps.find((s) => s.id === where.id);
+    if (!r || (where.status && r.status !== where.status) ||
+        (where.startedAt && r.startedAt?.getTime() !== where.startedAt.getTime())) return { count: 0 };
     Object.assign(r, data); return { count: 1 };
   });
-  m.runStep.findFirst.mockImplementation(async (a: any) => (checkScope("runStep.findFirst", a?.where) && steps.length ? { id: steps[steps.length - 1].id } : null));
+  m.runStep.findFirst.mockImplementation(async ({ where }: any) => {
+    if (!checkScope("runStep.findFirst", where)) return null;
+    const row = [...steps].reverse().find((s) =>
+      ["id", "runId", "stepIndex", "name", "status"].every((key) => where[key] === undefined || where[key] === s[key]) &&
+      (!where.startedAt || where.startedAt.getTime() === s.startedAt?.getTime()));
+    return row ? { ...row } : null;
+  });
   m.runStep.findMany.mockImplementation(async (a: any) => {
     const w = a?.where ?? {};
     return steps
@@ -214,11 +227,13 @@ describe("approval → resume: the same delegation continues from its checkpoint
     expect(delegateRows()).toHaveLength(1);
     expect(delegateRows()[0].id).toBe(rowId);
     expect(delegateRows()[0].status).toBe("COMPLETED");
-    // Both worker legs share a row. Each manager attempt still has its own dispatch.
+    // Manager and worker each keep their own transcript and row across both legs.
+    const history = chat.mock.calls[0][2];
+    expect(history.some((msg: any) => msg.role === "tool" && msg.toolCallId === "d1")).toBe(true);
+    expect(history.at(-1).content).toContain("same worker and exact task");
     expect(delegateRows()[0]).toMatchObject({ promptTokens: 400_000, completionTokens: 40_000 });
     expect(managerRows()).toMatchObject([
-      { status: "PENDING", promptTokens: 100_000, completionTokens: 10_000 },
-      { status: "COMPLETED", promptTokens: 200_000, completionTokens: 20_000 },
+      { status: "COMPLETED", promptTokens: 300_000, completionTokens: 30_000 },
     ]);
     expect(m.runStep.findMany.mock.calls.at(-1)?.[0].select).toMatchObject({ promptTokens: true, completionTokens: true });
     // side effects: the free tool only ever ran once, the approved tool exactly once, no second approval
@@ -378,6 +393,7 @@ describe("review findings pinned", () => {
     await attempt((n) => (n === 1 ? delegate() : n === 2 ? resp({ content: "finished" }) : resp({ content: "done" })));
     expect(delegateRows()[0].status).toBe("COMPLETED");
     expect(delegateRows()[0]).toMatchObject({ promptTokens: 300_000, completionTokens: 30_000 });
+    expect(managerRows()).toMatchObject([{ status: "COMPLETED", promptTokens: 400_000, completionTokens: 40_000 }]);
     // calls: (m,w) + (m,w) + (m,w,m) = 7
     expect(Number(terminal.costUsd)).toBeCloseTo(7 * c, 9);
     expect(Number(delegateRows()[0].costUsd)).toBeCloseTo(3 * c, 9);
@@ -504,6 +520,37 @@ describe("BRA-209 manager checkpoint at approval", () => {
     expect(runStatus).toBe("RUNNING");
     expect(terminal).toBeNull();
     expect(managerRows()[0]).toMatchObject({ status: "PENDING", promptTokens: 100 });
+  });
+
+  it("a second delivery that lost the PENDING claim never starts fresh", async () => {
+    await firstAttempt();
+    decide("APPROVED");
+    m.runStep.updateMany.mockResolvedValueOnce({ count: 0 });
+    await attempt(() => resp({ content: "unexpected" }));
+    expect(chat).not.toHaveBeenCalled();
+    expect(managerRows()).toHaveLength(1);
+    expect(terminal).toBeNull();
+  });
+
+  it("a manager resumes its own approval from the complete turn and records the grant once", async () => {
+    await attempt(gate);
+    const [first] = managerRows();
+    decide("APPROVED");
+    await attempt((n) => n === 1 ? { ...gate(), inputTokens: 100 } : resp({ content: "done" }));
+    expect(chat.mock.calls[0][2].at(-1).content).toContain("APPROVED");
+    expect(managerRows()).toMatchObject([{ id: first.id, status: "COMPLETED", promptTokens: 5_100_100 }]);
+    expect(spendHandler).toHaveBeenCalledOnce();
+    expect(approvals).toHaveLength(1);
+  });
+
+  it("an invalid manager checkpoint cannot silently restart the request", async () => {
+    await firstAttempt();
+    managerRows()[0].transcript = { messages: [{ role: "tool", content: "orphan" }] };
+    decide("APPROVED");
+    await attempt(() => resp({ content: "unexpected" }));
+    expect(chat).not.toHaveBeenCalled();
+    expect(managerRows()).toHaveLength(1);
+    expect(terminal?.status).toBe("FAILED");
   });
 
   it("never asks the model to spend a consumed grant again", async () => {
