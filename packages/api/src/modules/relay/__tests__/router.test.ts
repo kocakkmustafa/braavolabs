@@ -1111,6 +1111,8 @@ describe("relay router — transport smoke (mocked Redis)", () => {
         mockReq({ auth: auth("tenant-a", "u"), params: { id: sessionId }, body: { type: "kill" } }),
       );
       expect(nextErr?.statusCode).toBe(503);
+      expect(nextErr.message).toContain("could not be confirmed");
+      expect(nextErr.message).not.toContain("try again");
 
       __relayTestControls.setForceExecError(false);
     });

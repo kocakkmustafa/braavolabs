@@ -10,11 +10,11 @@ const url = process.env.REDIS_TEST_URL;
 it.skipIf(!url)("a terminal frame fences the next writer before the HTTP request saves its snapshot", async () => {
   vi.stubEnv("REDIS_URL", url);
   const { redis } = await import("../../../lib/redis");
-  const { publishControlCommand, publishSessionEvent, relayHostEnd } = await import("../bus");
+  const { publishControlCommand, publishSessionEvent, getBufferedControlCommands, relayHostEnd } = await import("../bus");
   const store = createRedisRegistryStore(redis);
   const tenantId = randomUUID();
   try {
-    for (const mode of ["daemon", "kill", "host"]) {
+    for (const mode of ["daemon", "kill", "host", "lost reply"]) {
       const sessionId = randomUUID();
       const record: SessionRecord = {
         tenantId, sessionId, userId: randomUUID(), surface: "cli", createdAt: new Date().toISOString(),
@@ -25,7 +25,20 @@ it.skipIf(!url)("a terminal frame fences the next writer before the HTTP request
       try {
         await store.save(record, "create");
         if (mode === "host") await publishSessionEvent(record, { type: "status", state: "ended" });
-        else expect(await publishControlCommand(record, { type: "kill" })).toBe(true);
+        else if (mode === "lost reply") {
+          // Execute the real script, then drop only the acknowledgement.
+          const evaluate = redis.eval.bind(redis);
+          const drop = vi.spyOn(redis, "eval").mockImplementationOnce(async (...args) => {
+            await evaluate(...args);
+            throw new Error("lost Redis acknowledgement");
+          });
+          try {
+            expect(await publishControlCommand(record, { type: "kill" })).toBe(false);
+          } finally {
+            drop.mockRestore();
+          }
+          expect(await getBufferedControlCommands(sessionId, tenantId)).toMatchObject([{ type: "kill", seq: 1 }]);
+        } else expect(await publishControlCommand(record, { type: "kill" })).toBe(true);
         // Intentionally no persistSession here. A different process is ready to publish.
         const accepted = await publishControlCommand(stale, { type: "steer", message: "next" });
         expect(accepted, mode).toBe(mode === "daemon");

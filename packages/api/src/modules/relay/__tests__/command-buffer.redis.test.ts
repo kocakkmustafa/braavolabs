@@ -36,6 +36,15 @@ it.skipIf(!url)("a rejected command cannot be replayed or displace an accepted c
     expect(await getBufferedControlCommands(session.sessionId, session.tenantId)).toEqual(before);
     expect(await redis.ttl(key)).toBeGreaterThan(0);
     expect(await store.load(session.tenantId, session.sessionId)).toMatchObject({ status: "active", sequence: { commands: 3 } });
+    // A failed expiry must not leave an unbounded event buffer.
+    const eventKey = `relay:sess:events:buf:${tenant}:${id}`;
+    try {
+      expect(await redis.eval(script, keys, eventKey, registry, "{}", "invalid", 2, "events", 1,
+        tenant, id, user, mode, 0, channel)).toBe(0);
+      expect(await redis.exists(eventKey)).toBe(0);
+    } finally {
+      await redis.del(eventKey);
+    }
     expect(await redis.eval(script, keys, ...args, channel)).toBe(4);
     expect((await store.load(session.tenantId, session.sessionId))?.status).toBe("ended");
     expect(await getBufferedControlCommands(session.sessionId, session.tenantId)).toEqual([before[1], { type: "kill", seq: 4 }]);
