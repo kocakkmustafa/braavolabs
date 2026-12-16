@@ -9,6 +9,8 @@ import { apiFetch, api, ApiRequestError } from "../../lib/api";
 import { authErrorKey } from "../../lib/auth-errors";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../lib/store";
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export default function LoginPage() {
   const uiText = useLegacyTranslations("uiCopy");
   const t = useTranslations();
@@ -43,9 +45,12 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [pwStrength, setPwStrength] = useState(0);
+  const forgotTrigger = useRef<HTMLButtonElement>(null);
+  const forgotDialog = useRef<HTMLDialogElement>(null);
+  const forgotInput = useRef<HTMLInputElement>(null);
   const [showForgot, setShowForgot] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
-  const [forgotStatus, setForgotStatus] = useState<"idle" | "loading" | "sent" | "error">("idle");
+  const [forgotStatus, setForgotStatus] = useState<"idle" | "invalid" | "loading" | "sent" | "error">("idle");
   const [forgotError, setForgotError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -63,9 +68,50 @@ export default function LoginPage() {
     setPwStrength(s);
   }, [password]);
 
+  useEffect(() => {
+    const dialog = forgotDialog.current;
+    if (!showForgot || !dialog) return;
+    dialog.showModal();
+    forgotInput.current?.focus();
+    return () => dialog.close();
+  }, [showForgot]);
+
+  function closeForgot() {
+    forgotDialog.current?.close();
+    setShowForgot(false);
+    setForgotStatus("idle");
+    setForgotError(null);
+    setForgotEmail("");
+    forgotTrigger.current?.focus();
+  }
+
+  async function submitForgot(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const dialog = forgotDialog.current;
+    const address = forgotEmail.trim();
+    if (!dialog || forgotStatus === "loading" || !address) return;
+    forgotInput.current?.focus();
+    if (!EMAIL_PATTERN.test(address)) {
+      setForgotStatus("invalid");
+      setForgotError(t("auth.validation.emailInvalid"));
+      return;
+    }
+    setForgotStatus("loading");
+    setForgotError(null);
+    try {
+      await api.forgotPassword(address);
+      // A reply from a dismissed dialog must not update a new attempt.
+      if (dialog === forgotDialog.current) setForgotStatus("sent");
+    } catch (err) {
+      if (dialog !== forgotDialog.current) return;
+      setForgotStatus("error");
+      setForgotError(t(authErrorKey(err)));
+    }
+  }
+
   function validate(): string | null {
     if (!email.trim()) return t("auth.validation.emailRequired");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return t("auth.validation.emailInvalid");
+    if (!EMAIL_PATTERN.test(email)) return t("auth.validation.emailInvalid");
     if (!password) return t("auth.validation.passwordRequired");
     if (password.length < 8) return t("auth.validation.passwordMin");
     if (mode === "register") {
@@ -405,6 +451,8 @@ export default function LoginPage() {
                 <div className="flex justify-end mt-1.5">
                   <button
                     type="button"
+                    ref={forgotTrigger}
+                    aria-haspopup="dialog"
                     onClick={() => setShowForgot(true)}
                     style={{
                       color: "var(--color-primary)",
@@ -540,16 +588,31 @@ export default function LoginPage() {
 
       {/* ── Forgot Password Modal ─────────────────────────────── */}
       {showForgot && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        <dialog
+          ref={forgotDialog}
+          aria-labelledby="forgot-title"
+          aria-describedby={forgotStatus === "sent" ? "forgot-success" : "forgot-description"}
+          onCancel={(event) => { event.preventDefault(); closeForgot(); }}
+          onKeyDown={(event) => {
+            // Keep Tab inside the dialog even at the browser chrome boundary.
+            if (event.key !== "Tab") return;
+            const controls = event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, input:enabled");
+            const first = controls[0];
+            const last = controls[controls.length - 1];
+            if (event.target === (event.shiftKey ? first : last)) {
+              event.preventDefault();
+              (event.shiftKey ? last : first).focus();
+            }
+          }}
+          className="fixed inset-0 m-0 open:flex h-dvh max-h-none w-full max-w-none overflow-y-auto border-0 p-4 text-inherit backdrop:bg-transparent"
           style={{ background: "rgba(0,0,0,0.7)", backdropFilter: "blur(4px)" }}
         >
-          <div className="bv-glass bv-rise" style={{ width: "100%", maxWidth: 400, padding: 24 }}>
+          <div className="bv-glass bv-rise m-auto" style={{ width: "100%", maxWidth: 400, padding: 24 }}>
             <div className="flex items-center justify-between mb-4">
-              <h3 className="bv-title">{t("auth.forgot.modalTitle")}</h3>
+              <h3 id="forgot-title" className="bv-title">{t("auth.forgot.modalTitle")}</h3>
               <button
                 aria-label={t("auth.forgot.backToLogin")}
-                onClick={() => { setShowForgot(false); setForgotStatus("idle"); setForgotError(null); setForgotEmail(""); }}
+                onClick={closeForgot}
                 className="bv-btn bv-btn-ghost bv-btn-icon"
                 style={{ color: "var(--color-outline)" }}
               >
@@ -560,17 +623,22 @@ export default function LoginPage() {
             {forgotStatus === "sent" ? (
               <div className="text-center py-4">
                 <span
+                  aria-hidden="true"
                   className="material-symbols-outlined block mb-3"
                   style={{ fontSize: 40, color: "var(--color-primary)" }}
                 >
                   mark_email_read
                 </span>
-                <p className="font-semibold mb-1" style={{ color: "var(--color-on-surface)" }}>
-                  {t("auth.forgot.successTitle")}
-                </p>
-                <p className="bv-caption">{t("auth.forgot.successDesc")}</p>
+                <div id="forgot-success">
+                  <p className="font-semibold mb-1" style={{ color: "var(--color-on-surface)" }}>
+                    {t("auth.forgot.successTitle")}
+                  </p>
+                  <p className="bv-caption">{t("auth.forgot.successDesc")}</p>
+                </div>
                 <button
-                  onClick={() => { setShowForgot(false); setForgotStatus("idle"); setForgotEmail(""); }}
+                  autoFocus
+                  aria-describedby="forgot-success"
+                  onClick={closeForgot}
                   className="bv-caption mt-4"
                   style={{ color: "var(--color-primary)", background: "none", border: "none", cursor: "pointer", padding: 0 }}
                 >
@@ -578,10 +646,11 @@ export default function LoginPage() {
                 </button>
               </div>
             ) : (
-              <>
-                <p className="bv-caption mb-4">{t("auth.forgot.modalDesc")}</p>
+              <form onSubmit={submitForgot} noValidate>
+                <p id="forgot-description" className="bv-caption mb-4">{t("auth.forgot.modalDesc")}</p>
                 {forgotError && (
                   <div
+                    id="forgot-error"
                     role="alert"
                     className="px-3 py-2 rounded-xl mb-3 bv-caption"
                     style={{ background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.2)", color: "var(--color-error)" }}
@@ -590,11 +659,22 @@ export default function LoginPage() {
                   </div>
                 )}
                 <input
+                  ref={forgotInput}
                   type="email"
+                  required={forgotStatus !== "loading"}
+                  readOnly={forgotStatus === "loading"}
+                  autoComplete="email"
                   aria-label={t("auth.fields.email")}
+                  aria-invalid={forgotStatus === "invalid"}
+                  aria-describedby={forgotError ? "forgot-error" : undefined}
                   value={forgotEmail}
-                  onChange={(e) => setForgotEmail(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                  onChange={(e) => {
+                    setForgotEmail(e.target.value);
+                    if (forgotError) {
+                      setForgotStatus("idle");
+                      setForgotError(null);
+                    }
+                  }}
                   placeholder={t("auth.fields.emailPlaceholder")}
                   style={{
                     width: "100%",
@@ -604,34 +684,22 @@ export default function LoginPage() {
                     borderRadius: 12,
                     color: "var(--color-on-surface)",
                     fontSize: 14,
-                    outline: "none",
                     marginBottom: 12,
                     boxSizing: "border-box",
                   }}
                 />
                 <button
-                  onClick={async () => {
-                    if (!forgotEmail.trim()) return;
-                    setForgotStatus("loading");
-                    setForgotError(null);
-                    try {
-                      await api.forgotPassword(forgotEmail.trim());
-                      setForgotStatus("sent");
-                    } catch (err) {
-                      setForgotStatus("error");
-                      setForgotError(t(authErrorKey(err)));
-                    }
-                  }}
+                  type="submit"
                   disabled={forgotStatus === "loading" || !forgotEmail.trim()}
                   className="bv-btn bv-btn-primary w-full"
                   style={{ border: "none", cursor: "pointer", padding: "11px 20px", fontSize: 14 }}
                 >
                   {forgotStatus === "loading" ? t("auth.forgot.loading") : t("auth.forgot.submit")}
                 </button>
-              </>
+              </form>
             )}
           </div>
-        </div>
+        </dialog>
       )}
     </div>
   );
