@@ -298,10 +298,11 @@ test("README applies the public claims policy and qualifies purchases and approv
   assert.deepEqual(claimViolations(text), []);
   assert.doesNotMatch(text, /every (?:decision is logged|spend is approved|run is audited)|spend-approval gates for any action/i);
   assert.match(text, /sold only in the iOS app/i);
-  assert.match(text, /inference is (?:billed separately|not included)/i);
-  for (const gate of ["EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE"]) {
-    const line = text.split("\n").find(row => row.includes(gate));
-    assert.match(line ?? "", /off by default/i, gate);
+  assert.match(text, /web and Android purchases are unavailable/i);
+  assert.match(text, /inference is not included/i);
+  assert.match(text, /Zapier requires a JSON endpoint/i);
+  for (const gate of ["EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "IAP_SILENT_RESTORE_ENABLED"]) {
+    assert.match(text, new RegExp(gate + "[^.\\n]*off by default", "i"), gate);
   }
 });
 

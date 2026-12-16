@@ -30,20 +30,19 @@ Use this table to find the code behind a feature and check what it needs. It des
 | Task | What you can do | What to check |
 |---|---|---|
 | Set up a team | Create a [company](packages/ui/app/companies/new/page.tsx) or browse [templates](packages/api/src/modules/templates/templates.router.ts). | Templates still need credentials for the services they use. |
-| Choose a model | Use your own provider key or configure an endpoint such as Ollama. See [provider identities](packages/braavo-core/src/providers.ts). | The process making the request must be able to reach that endpoint. A local model does not make the whole workspace offline. |
+| Choose a model | Use your own provider key or configure an endpoint such as Ollama. See [provider identities](packages/braavo-core/src/providers.ts). | The calling process needs network access to the model endpoint. Hosted tools still require their own connections. |
 | Build a pipeline | Start from a description, edit steps, restore a revision or pause a schedule. See [pipeline routes](packages/api/src/modules/pipeline/router.ts). | Scheduled runs depend on Redis and a [worker](packages/api/src/modules/pipeline/runner.ts). |
 | Follow a run | [Run routes](packages/api/src/modules/run/router.ts) support event streaming, pause, resume, stop and handoff. `POST /api/v1/runs/:id/steer` queues guidance. | Steering is asynchronous. A queued message does not confirm the agent acted on it. |
-| Review a request | Use the [approvals inbox](packages/ui/app/approvals/page.tsx) to inspect pending requests. [Decisions](packages/api/src/modules/approval/router.ts) require permission. | Coverage depends on the operation and configuration. [Exact-action approval](packages/api/src/modules/approval/exact-action.ts) (`EXACT_ACTION_APPROVAL`) and the [step gate](packages/api/src/modules/pipeline/step-approval.ts) (`STEP_APPROVAL_GATE`) are off by default. |
-| Monitor other systems | [Connect](packages/api/src/modules/external/router.ts) n8n, Make, Zapier or a generic endpoint. The [poller](packages/api/src/modules/external/poller.ts) reads enabled connections. | Available controls depend on the adapter and remote account permissions. |
+| Review a request | Use the [approvals inbox](packages/ui/app/approvals/page.tsx) to inspect pending requests. [Decisions](packages/api/src/modules/approval/router.ts) require permission. | Coverage depends on the operation and configuration. [Exact-action approval](packages/api/src/modules/approval/exact-action.ts) (`EXACT_ACTION_APPROVAL`) is off by default. The [step gate](packages/api/src/modules/pipeline/step-approval.ts) (`STEP_APPROVAL_GATE`) is off by default. |
+| Monitor other systems | [Connect](packages/api/src/modules/external/router.ts) n8n, Make, Zapier or a generic endpoint. The [poller](packages/api/src/modules/external/poller.ts) reads enabled connections. | Zapier requires a JSON endpoint you provide. Controls depend on the adapter and remote permissions. |
 | Export a pipeline | The [license API](packages/api/src/modules/license/license.router.ts) can encrypt a bundle for a registered machine. | Downloads require `LICENSE_JWT_SECRET`. External calls in the workflow still need their services. |
-| Manage a subscription | The [receipt API](packages/api/src/modules/billing/iap/router.ts) verifies purchases and supports restoring owned Apple subscriptions. | Subscriptions are sold only in the iOS app through the App Store. Inference is billed separately by your provider when it charges for usage. Web and Android purchases are unavailable. |
+| Manage a subscription | The [receipt API](packages/api/src/modules/billing/iap/router.ts) verifies purchases. Silent restore for owned Apple subscriptions (`IAP_SILENT_RESTORE_ENABLED`) is off by default. | Under the [published offer](packages/ui/app/pricing/page.tsx), subscriptions are sold only in the iOS app through the App Store. Web and Android purchases are unavailable. Inference is not included. |
 
 ### Related clients
 
 The [desktop app](https://github.com/kocakkmustafa/braavolabs-desktop), [command line](https://github.com/kocakkmustafa/braavolabs-cli) and [mobile app](https://github.com/kocakkmustafa/braavolabs-mobile) have separate builds. Check each client's documentation for its supported commands and setup. The [API entry point](packages/api/src/index.ts) mounts platform routes under `/api/v1`.
 
 ---
-
 
 ## Quick start (local dev)
 
@@ -54,28 +53,34 @@ Prerequisites: Node.js >= 24.22.0 (`package.json` `engines`), pnpm 9 (`packageMa
 git clone https://github.com/kocakkmustafa/braavolabs.git
 cd braavolabs
 
-# 2. Dependencies + Prisma client
+# 2. Dependencies, Prisma client and shared packages
 pnpm install --frozen-lockfile
 pnpm --filter @ai-company-os/db generate
+for package in core memory integrations connector-sdk; do
+  pnpm --filter "@ai-company-os/$package" build || exit 1
+done
 
 # 3. Env file (see "Environment variables" below for the names)
 cp .env.example .env
 #   Generate the required secrets and put them into .env:
 #   ENCRYPTION_KEY=$(openssl rand -hex 32)
 #   JWT_SECRET=$(openssl rand -hex 32)
-#   Set POSTGRES_PASSWORD and a matching DATABASE_URL.
+#   Set POSTGRES_PASSWORD and a matching DATABASE_URL for the local
+#   aicos user and aicos_dev database. Set APP_URL=http://localhost:3000.
+#   Use a fresh local database. Check the target before migrating.
 
 # 4. Local services (Postgres 16 + pgvector, Redis 7)
 docker compose --env-file .env -f ENV/compose.yaml up -d
 
 # 5. Migrate + start dev (turbo runs api and ui)
-pnpm db:migrate
+# Prisma runs in packages/db. Pass the root file's local URL to that command.
+DATABASE_URL="$(env -u DATABASE_URL node --env-file=.env -p 'process.env.DATABASE_URL')" pnpm db:migrate
 pnpm dev
 ```
 
 The UI runs on `http://localhost:3000` (`next dev --port 3000`), the API on `http://localhost:8080` (`API_PORT` default; routes under `/api/v1`, health at `/api/v1/health`). Postgres and Redis are bound to `127.0.0.1:5432` / `127.0.0.1:6379`.
 
-Useful commands: `pnpm test` (turbo, vitest per package), `pnpm lint`, `pnpm build`, `pnpm db:seed`, `pnpm docker:down`.
+Run `pnpm test`, `pnpm lint` and `pnpm build` from the repository root. To stop the local services, run `docker compose --env-file .env -f ENV/compose.yaml down` from the same directory.
 
 ### Environment variables
 
@@ -84,7 +89,7 @@ Only names are listed here; values never go into the repository. The API validat
 | Name | Required | Note |
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres connection string |
-| `JWT_SECRET` | yes | at least 32 characters in development and 64 in production |
+| `JWT_SECRET` | yes | minimum 32 characters. Production warns below 64. |
 | `ENCRYPTION_KEY` | yes | at least 32 characters; encrypts credentials at rest |
 | `POSTGRES_PASSWORD` | yes for Docker Compose | used by `ENV/compose.yaml` |
 | `REDIS_URL` | no | defaults to `redis://localhost:6379` |
@@ -156,20 +161,11 @@ Plus product context for Claude / coding agents in [`CLAUDE.md`](CLAUDE.md).
 
 ## Self-hosting
 
-Operators who want to run their own instance:
+Read the [installer](scripts/install.sh) and [deployment guide](docs/deployment-github-actions.md) for the version you intend to run. Review the matching [Compose configuration](ENV/compose.prod.yaml) for required settings and optional services such as the worker, telemetry collector and backups.
 
-```bash
-curl -sSL https://raw.githubusercontent.com/kocakkmustafa/braavolabs/<tag>/scripts/install.sh | BRAAVOLABS_VERSION=<tag> bash
-```
+For a fresh installation or a Git checkout, use the installer from a reviewed release tag and set `BRAAVOLABS_VERSION` to that same tag. The installer checks out the tag and sets `IMAGE_TAG` for the API and UI. An existing directory without Git metadata can reuse local files without enforcing the version. Use an empty destination for a reproducible first installation.
 
-Replace `<tag>` with a release tag (for example `v1.2.3`; see the repository's Releases). Pinning both the script and the checkout to the same tag keeps an install from running whatever was pushed last; the installer refuses branch names and an unset version (it fetches `refs/tags/<tag>` explicitly, so a branch that happens to share the tag's name is never installed). It also writes `IMAGE_TAG=<tag>` into `.env`, so the `api` and `ui` container images are the ones published for that same release, not `latest`. The generated `.env` (database, Redis and signing secrets) is created readable by your user only (`0600`).
-
-The installer drops a working `docker compose` stack with the `postgres`, `redis`, `api` and `ui` services (`ENV/compose.prod.yaml`; it also defines `otel-collector` and `postgres-backup`). You bring your own:
-- Cloudflare or Caddy for TLS
-- Postgres backup off-site target (S3-compatible)
-- A model endpoint or provider account for inference
-
-See [`docs/deployment-github-actions.md`](docs/deployment-github-actions.md) for the production reference deployment.
+Before exposing an instance, configure HTTPS, production environment settings, model access and off-site backups. Verify that you can restore a backup.
 
 ---
 
