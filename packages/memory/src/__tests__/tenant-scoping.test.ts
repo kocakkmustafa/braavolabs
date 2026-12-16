@@ -97,6 +97,7 @@ function makeFake() {
       if (rel) return matches(relationModel[key], rel(row), cond as Row);
       const val = row[key];
       if (cond && typeof cond === "object" && !(cond instanceof Date)) {
+        if ("gte" in cond) return val >= cond.gte;
         if ("in" in cond) return (cond.in as unknown[]).includes(val);
         if ("contains" in cond) {
           return String(val).toLowerCase().includes(String(cond.contains).toLowerCase());
@@ -210,6 +211,23 @@ describe("searchMemory (vector)", () => {
 // ── searchMemoryText ────────────────────────────────────────────────────────
 
 describe("searchMemoryText", () => {
+  it("filters confidence inclusively before limiting the matching rows", async () => {
+    fake.data.memoryItems[0].confidence = 0.2;
+    const params = { ...input("tenant-A", "co-A"), minConfidence: 0.9, limit: 1, type: "EPISODIC" };
+    const results = await searchMemoryText(params, db);
+    expect(results.map((row) => row.id)).toEqual(["a2"]);
+    expect(await searchMemoryText({ ...params, minConfidence: 1 }, db)).toEqual([]);
+  });
+
+  it("retains zero-confidence rows by default and at a zero threshold", async () => {
+    fake.data.memoryItems[0].confidence = 0;
+    const params = input("tenant-A", "co-A");
+    for (const minConfidence of [undefined, 0]) {
+      const results = await searchMemoryText({ ...params, minConfidence }, db);
+      expect(results.map((row) => row.id)).toContain("a1");
+    }
+  });
+
   it("where carries company.tenantId and companyId", async () => {
     await searchMemoryText(input("tenant-A", "co-A"), db);
     const where = fake.db.memoryItem.findMany.mock.calls[0][0].where;
