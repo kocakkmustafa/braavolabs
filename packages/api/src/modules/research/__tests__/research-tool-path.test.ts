@@ -35,6 +35,7 @@ vi.mock("../../../lib/ssrf", () => ({
 }));
 
 import { startResearch } from "../research.service";
+import { compareAcrossModels } from "../../../services/multi-model";
 import { RESEARCH_LIMITS, clampResearchLimits } from "../research-limits";
 import { getTool } from "../../agent/registry";
 import { runWithToolCallContext } from "../../../lib/tool-call-context";
@@ -211,6 +212,105 @@ describe("(b) cancelling the run stops the research", () => {
     await startResearch({ tenantId: "tenant-1", companyId: "company-1", query: "q" });
     await settled("COMPLETED");
     expect(runStepFindMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("BRA-340 — stop paid work at the session budget", () => {
+  const followUp = (totalCostUsd: number) => ({
+    finalContent: '{"done":false,"followUps":["more"]}', totalCostUsd, turns: [],
+  });
+  const start = (multiModel = false) =>
+    startResearch({ tenantId: "tenant-1", companyId: "company-1", query: "q", multiModel });
+
+  it.each(["distill", "final"])("records metered %s failure once, without storing provider details", async phase => {
+    stubSearch();
+    sessionMock.findUnique.mockResolvedValue(persisted({ maxRounds: 1 }));
+    if (phase === "final") runAgentLoopMock.mockResolvedValueOnce(followUp(0.04));
+    const failure = Object.defineProperty(new Error("internal provider detail"), "costSoFarUsd", { value: 0.06 });
+    runAgentLoopMock.mockRejectedValueOnce(failure);
+    await start();
+    await settled("FAILED");
+    expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ costUsd: expect.closeTo(phase === "final" ? 0.1 : 0.06, 10) }),
+    }));
+    expect(JSON.stringify(sessionMock.update.mock.calls)).not.toContain("internal provider detail");
+  });
+
+  it.each([
+    { maxRounds: 1, spent: 0.1 },
+    { maxRounds: 2, spent: 0.16 },
+  ])("skips further search and synthesis after spending $spent USD", async ({ maxRounds, spent }) => {
+    stubSearch();
+    sessionMock.findUnique.mockResolvedValue(persisted({ maxRounds, maxCostUsd: 0.1 }));
+    runAgentLoopMock.mockResolvedValueOnce(followUp(spent));
+    await start(true);
+    await settled("COMPLETED");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(1);
+    expect(compareAcrossModels).not.toHaveBeenCalled();
+    expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ costUsd: spent, findings: { summary: expect.stringMatching(/budget/i), claims: [] } }),
+    }));
+  });
+
+  it("passes only the remaining balance to each call and skips compare after synthesis exhausts it", async () => {
+    stubSearch();
+    sessionMock.findUnique.mockResolvedValue(persisted({ maxRounds: 2, maxCostUsd: 0.1 }));
+    const findings = { summary: "done", claims: [] };
+    runAgentLoopMock.mockResolvedValueOnce(followUp(0.04)).mockResolvedValueOnce(followUp(0.05))
+      .mockResolvedValueOnce({ finalContent: JSON.stringify(findings), totalCostUsd: 0.01, turns: [] });
+    await start(true);
+    await settled("COMPLETED");
+    expect(runAgentLoopMock.mock.calls.map(([config]) => config.budgetUsd))
+      .toEqual([0.1, expect.closeTo(0.06, 10), expect.closeTo(0.01, 10)]);
+    expect(compareAcrossModels).not.toHaveBeenCalled();
+    expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ costUsd: expect.closeTo(0.1, 10), findings }),
+    }));
+  });
+
+  it("does not raise the existing per-loop budget for a larger session", async () => {
+    stubSearch();
+    sessionMock.findUnique.mockResolvedValue(persisted({ maxRounds: 1, maxCostUsd: 10 }));
+    runAgentLoopMock.mockResolvedValueOnce(followUp(0.1));
+    await start();
+    await settled("COMPLETED");
+    expect(runAgentLoopMock.mock.calls.map(([config]) => config.budgetUsd)).toEqual([1, 1]);
+  });
+
+  it("does not turn floating point residue into another round", async () => {
+    stubSearch();
+    sessionMock.findUnique.mockResolvedValue(persisted({ maxRounds: 3, maxCostUsd: 0.1 }));
+    runAgentLoopMock.mockResolvedValueOnce(followUp(0.09)).mockResolvedValueOnce(followUp(0.01));
+    await start();
+    await settled("COMPLETED");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps completed findings when the distill call overshoots and skips optional comparison", async () => {
+    stubSearch();
+    sessionMock.findUnique.mockResolvedValue(persisted({ maxCostUsd: 0.1 }));
+    const findings = { summary: "base", claims: [] };
+    runAgentLoopMock.mockResolvedValueOnce({ finalContent: JSON.stringify({ done: true, findings }), totalCostUsd: 0.2 });
+    await start(true);
+    await settled("COMPLETED");
+    expect(compareAcrossModels).not.toHaveBeenCalled();
+    expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ costUsd: 0.2, findings }),
+    }));
+  });
+
+  it("honours cancellation before returning a budget stop", async () => {
+    stubSearch();
+    sessionMock.findUnique.mockResolvedValue(persisted({ initiatedByRunStepId: "step-1", maxRounds: 1, maxCostUsd: 0.1 }));
+    runStepFindMock.mockResolvedValueOnce(runOf("RUNNING")).mockResolvedValueOnce(runOf("RUNNING"))
+      .mockResolvedValue(runOf("CANCELLED"));
+    runAgentLoopMock.mockResolvedValueOnce(followUp(0.1));
+    await start();
+    await settled("CANCELLED");
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(1);
+    expect(sessionMock.update).not.toHaveBeenCalledWith(terminalUpdate("COMPLETED"));
   });
 });
 

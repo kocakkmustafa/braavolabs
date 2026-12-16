@@ -34,6 +34,8 @@
 
 import { logger } from "../lib/logger";
 import { runAgentLoop } from "../modules/agent/claude";
+import { FailedComparison, failedLoopSpend, remainingResearchBudget } from "../modules/research/research-limits";
+import { failedCallCostUsd } from "./compare-metrics";
 import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CLOUD_BLOCKED_MESSAGE } from "./provider-chain";
 import type { AIProviderType } from "./ai-client";
 import { assertReasoningEffortSupported, type ReasoningEffort } from "./reasoning-effort";
@@ -59,6 +61,7 @@ export interface ModelCandidateAnswer {
 }
 
 export interface ModelCandidateFailure {
+  [failedCallCostUsd]?: number;
   provider: AIProviderType;
   model: string;
   error: string;
@@ -67,6 +70,8 @@ export interface ModelCandidateFailure {
 export type SynthesisStatus = "structured" | "plain_text" | "invalid_structured" | "unavailable" | "budget_skipped";
 
 export interface MultiModelCompareResult {
+  /** Metered failure of the synthesizer only. */
+  [failedCallCostUsd]?: number;
   /** Successful candidates, in the selected or automatic configured order. */
   perModel: ModelCandidateAnswer[];
   /** Candidates that errored — recorded, never fatal (allSettled). */
@@ -408,13 +413,18 @@ export async function compareAcrossModels(
   // debate round can re-dispatch on the SAME provider×model (aiConfigOverride).
   const perModelCandidates: typeof candidates = [];
   const failed: ModelCandidateFailure[] = [];
+  let failedCandidateCost = 0;
   settled.forEach((s, i) => {
     if (s.status === "fulfilled") {
       perModel.push(s.value);
       perModelCandidates.push(candidates[i]);
     } else {
-      const message = s.reason instanceof Error ? s.reason.message : String(s.reason);
+      const spent = failedLoopSpend(s.reason);
+      failedCandidateCost += spent ?? 0;
+      const message = spent !== undefined ? "Candidate model call failed" :
+        s.reason instanceof Error ? s.reason.message : String(s.reason);
       failed.push({
+        ...(spent !== undefined ? { [failedCallCostUsd]: spent } : {}),
         provider: candidates[i].link.provider,
         model: candidates[i].link.config.model,
         error: message.slice(0, 300),
@@ -427,11 +437,14 @@ export async function compareAcrossModels(
   });
 
   if (perModel.length === 0) {
-    throw new Error(
+    throw new FailedComparison(
       `All ${candidates.length} candidate provider(s) failed in multi-model compare: ` +
         failed.map((f) => `${f.provider}/${f.model} (${f.error})`).join("; "),
+      failedCandidateCost,
     );
   }
+
+  const candidateSpend = () => perModel.reduce((sum, candidate) => sum + candidate.costUsd, failedCandidateCost);
 
   // ── Optional debate rounds (opt-in) ──────────────────────────────────────
   // Each surviving candidate revises its answer after seeing the others'. Runs
@@ -442,8 +455,7 @@ export async function compareAcrossModels(
   let debateRoundsRun = 0;
   if (requestedRounds > 0 && perModel.length >= 2) {
     for (let round = 0; round < requestedRounds; round++) {
-      const spent = perModel.reduce((s, c) => s + c.costUsd, 0);
-      const remaining = maxCostUsd - spent;
+      const remaining = remainingResearchBudget(maxCostUsd, candidateSpend());
       if (remaining <= 0) break; // budget reached → stop debating
       const roundBudget = remaining / perModel.length;
       const answersSnapshot = perModel.map((c) => c.answer); // all debate the same round-state
@@ -473,8 +485,12 @@ export async function compareAcrossModels(
         }),
       );
 
-      revised.forEach((rr) => {
-        if (rr.status !== "fulfilled") return; // failed revision → keep prior answer
+      revised.forEach((rr, idx) => {
+        if (rr.status !== "fulfilled") {
+          // Keep the prior answer and charge only this failed revision's meter.
+          perModel[idx].costUsd += failedLoopSpend(rr.reason) ?? 0;
+          return;
+        }
         const c = perModel[rr.value.idx];
         c.answer = rr.value.answer;
         c.costUsd += rr.value.costUsd;
@@ -486,11 +502,12 @@ export async function compareAcrossModels(
     }
   }
 
-  const candidateCost = perModel.reduce((s, c) => s + c.costUsd, 0);
+  const candidateCost = candidateSpend();
 
   // Rule #8 total check (plan §2.5 budget leg): the candidate phase alone
   // exhausted the budget → do NOT dig deeper with a synthesis call.
-  if (candidateCost >= maxCostUsd) {
+  const synthesisBudget = remainingResearchBudget(maxCostUsd, candidateCost);
+  if (synthesisBudget <= 0) {
     logger.warn(
       { tenantId, candidateCost, maxCostUsd },
       "Multi-model compare budget exhausted by the candidate phase — skipping synthesis",
@@ -524,7 +541,7 @@ export async function compareAcrossModels(
       userMessage: judgeInput,
       toolNames: [],
       maxTurns: 1,
-      budgetUsd: Math.max(0.01, maxCostUsd - candidateCost),
+      budgetUsd: synthesisBudget,
       tenantId,
     });
     const parsed = parseSynthesisReply(synth.finalContent);
@@ -551,7 +568,9 @@ export async function compareAcrossModels(
   } catch (err) {
     // Candidate answers are already paid for — a dead synthesizer degrades
     // the result instead of discarding it.
-    const message = err instanceof Error ? err.message : String(err);
+    const spent = failedLoopSpend(err);
+    const message = spent !== undefined ? "Synthesis model call failed" :
+      err instanceof Error ? err.message : String(err);
     logger.warn(
       { tenantId, err: message.slice(0, 300) },
       "Multi-model synthesizer failed — returning candidates without a synthesis (non-fatal)",
@@ -567,7 +586,8 @@ export async function compareAcrossModels(
       synthesisStatus: "unavailable",
       synthesizer: null,
       synthesizerError: message.slice(0, 300),
-      totalCostUsd: candidateCost,
+      ...(spent !== undefined ? { [failedCallCostUsd]: spent } : {}),
+      totalCostUsd: candidateCost + (spent ?? 0),
       budgetExceeded: false,
       debateRoundsRun,
     };

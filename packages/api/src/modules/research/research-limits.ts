@@ -11,6 +11,31 @@ export const RESEARCH_LIMITS = {
   maxCostUsd: { min: 0.1, max: 10, default: 1.0 },
 } as const;
 
+// BRA-340: normalise subtraction noise only for deciding what can run next
+// (e.g. 0.10 - (0.09 + 0.01)). Never round or cap the recorded spend here.
+// A single model call may still overshoot before its cost is reported.
+export function remainingResearchBudget(maxCostUsd: unknown, spent: number): number {
+  const remaining = Number(maxCostUsd) - spent;
+  return Number.isFinite(remaining) && remaining > 0 ? Number(remaining.toFixed(12)) : 0;
+}
+
+// Only accept the loop's own non-enumerable data property (withCostSoFar).
+// Avoid getters, numeric coercion and parsing provider messages.
+export function failedLoopSpend(err: unknown): number | undefined {
+  if (!(err instanceof Error)) return undefined;
+  const stamp = Object.getOwnPropertyDescriptor(err, "costSoFarUsd");
+  if (!stamp || stamp.enumerable || !("value" in stamp)) return undefined;
+  const cost: unknown = stamp.value;
+  return typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+}
+
+/** A comparison with no surviving answer can still have metered spend. */
+export class FailedComparison extends Error {
+  constructor(message: string, readonly spentUsd: number) {
+    super(message);
+  }
+}
+
 function clampNumber(value: unknown, min: number, max: number, integer: boolean): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   const v = integer ? Math.trunc(value) : value;
