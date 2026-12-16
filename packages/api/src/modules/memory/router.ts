@@ -86,20 +86,28 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// Never pass an absent company id to findFirst: Prisma omits undefined filters.
+// Empty optional filters still mean "all", as in the original list endpoint.
+const listQuery = z.object({
+  companyId: z.string().trim().min(1),
+  type: searchSchema.shape.type.or(z.literal("")),
+  status: searchSchema.shape.status.or(z.literal("")),
+});
+
 // GET /api/v1/memory?companyId=xxx — list memories
 memoryRouter.get("/", async (req, res, next) => {
   try {
-    const { companyId, type, status } = req.query;
+    const { companyId, type, status } = listQuery.parse(req.query);
     const company = await prisma.company.findFirst({
-      where: { id: companyId as string, tenantId: req.auth!.tenantId },
+      where: { id: companyId, tenantId: req.auth!.tenantId },
     });
     if (!company) throw new AppError(404, "Company not found");
 
     const memories = await prisma.memoryItem.findMany({
       where: {
         companyId: company.id,
-        ...(type && { type: type as any }),
-        ...(status && { status: status as any }),
+        ...(type && { type }),
+        ...(status && { status }),
       },
       orderBy: { createdAt: "desc" },
       take: 50,
@@ -154,9 +162,12 @@ memoryRouter.post("/", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+const relatedQuery = z.object({ relation: z.string().optional() });
+
 // GET /api/v1/memory/:id/related — get related memories via graph
 memoryRouter.get("/:id/related", async (req, res, next) => {
   try {
+    const { relation } = relatedQuery.parse(req.query);
     // Verify the memory item belongs to this tenant
     const memory = await prisma.memoryItem.findUnique({
       where: { id: req.params.id },
@@ -166,10 +177,9 @@ memoryRouter.get("/:id/related", async (req, res, next) => {
       throw new AppError(404, "Memory item not found");
     }
 
-    const { relation } = req.query;
     const tenantId = req.auth!.tenantId;
     const related = await tenantTx((tx) =>
-      getRelatedMemories(tenantId, req.params.id, relation as string | undefined, "both", tx),
+      getRelatedMemories(tenantId, req.params.id, relation, "both", tx),
     );
     res.json(related);
   } catch (err) { next(err); }
