@@ -24,7 +24,13 @@ vi.mock("../../../lib/db", () => {
     userAIConfig: { findMany: m.aiCfgFindMany, findUnique: vi.fn(), upsert: vi.fn() },
     tenant: { findUnique: m.tenantFindUnique },
   };
-  return { prisma: new Proxy(base, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }) }) };
+  return {
+    tenantTx: (fn: (tx: unknown) => unknown) => fn({
+      ...base,
+      $queryRaw: async () => [{ retryCount: 0 }],
+      runStep: m.runStep,
+    }),
+    prisma: new Proxy(base, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }) }) };
 });
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));
@@ -59,7 +65,7 @@ beforeEach(async () => {
   m.run.updateMany.mockResolvedValue({ count: 1 });
   m.run.findUnique.mockResolvedValue({ id: "run-1", jobBudget: null, tenantId: null, workspaceId: null, retryCount: 0, startedAt: null, steps: [], pipeline: { company: { id: "co-1", tenantId: T } } });
   m.runStep.create.mockResolvedValue({ id: "rs" }); m.runStep.findMany.mockResolvedValue([]);
-  m.runStep.update.mockResolvedValue({}); m.runStep.findFirst.mockResolvedValue({ id: "rs" });
+  m.runStep.update.mockResolvedValue({}); m.runStep.findFirst.mockImplementation(async (q: any) => q?.where?.name === "manager:dispatch" ? null : { id: "rs" });
 });
 
 async function runManager(agentId: string) {

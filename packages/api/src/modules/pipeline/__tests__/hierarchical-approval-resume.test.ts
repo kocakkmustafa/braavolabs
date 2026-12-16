@@ -32,7 +32,13 @@ vi.mock("../../../lib/db", () => {
     tenant: { findUnique: m.tenantFindUnique },
     handoffLedger: { findFirst: m.ledgerFindFirst, update: vi.fn().mockResolvedValue({}) },
   };
-  return { prisma: new Proxy(base, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }) }) };
+  return {
+    tenantTx: (fn: (tx: unknown) => unknown) => fn({
+      ...base,
+      $queryRaw: async () => [{ retryCount: 0 }],
+      runStep: m.runStep,
+    }),
+    prisma: new Proxy(base, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }) }) };
 });
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));
@@ -42,11 +48,15 @@ vi.mock("../../../services/trial-llm", () => ({ tryConsumeTrialRun: vi.fn(), com
 const chat = vi.hoisted(() => vi.fn());
 vi.mock("../../../services/ai-client", async (orig) => ({
   ...(await orig<typeof import("../../../services/ai-client")>()),
-  chatCompletion: (...a: unknown[]) => chat(...a),
+  // The live messages array grows on later turns. Snapshot the actual request.
+  chatCompletion: (config: unknown, prompt: string, messages: unknown, ...rest: unknown[]) =>
+    chat(config, prompt, structuredClone(messages), ...rest),
 }));
 
-import { processHierarchicalRun } from "../hierarchical-runner";
+import { buildResumeGuidance, processHierarchicalRun } from "../hierarchical-runner";
 import { registerTool } from "../../agent/registry";
+import { PARK_WAIT } from "../approval-resume";
+import * as heartbeat from "../../run/heartbeat";
 
 const T = "tenant-A";
 // Every provider call has the same token counts, so every call costs the same amount `c`.
@@ -93,7 +103,7 @@ beforeEach(() => {
   m.tenantFindUnique.mockResolvedValue({ plan: "PRO" });
   m.agentFindUnique.mockImplementation(async ({ where }: any) =>
     where.id === "mgr-1"
-      ? { id: "mgr-1", companyId: "co-1", name: "Mgr", systemPrompt: "mgr", tools: [], model: null, autonomy: "BALANCED" }
+      ? { id: "mgr-1", companyId: "co-1", name: "Mgr", systemPrompt: "mgr", tools: ["bra111r_spend"], model: null, autonomy: "BALANCED" }
       : { id: where.id, companyId: "co-1", name: "Worker", systemPrompt: "w", tools: ["bra111r_free", "bra111r_spend"], model: null, autonomy: "AUTONOMOUS" });
   m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
   m.agentFindMany.mockResolvedValue([]);
@@ -118,10 +128,18 @@ beforeEach(() => {
   // The turn checkpoint is a tenant-bound updateMany (BRA-225): a foreign tenant's predicate matches nothing (count 0).
   m.runStep.updateMany.mockImplementation(async ({ where, data }: any) => {
     if (!checkScope("runStep.updateMany", where)) return { count: 0 };
-    const r = steps.find((s) => s.id === where.id); if (!r) return { count: 0 };
+    const r = steps.find((s) => s.id === where.id);
+    if (!r || (where.status && r.status !== where.status) ||
+        (where.startedAt && r.startedAt?.getTime() !== where.startedAt.getTime())) return { count: 0 };
     Object.assign(r, data); return { count: 1 };
   });
-  m.runStep.findFirst.mockImplementation(async (a: any) => (checkScope("runStep.findFirst", a?.where) && steps.length ? { id: steps[steps.length - 1].id } : null));
+  m.runStep.findFirst.mockImplementation(async ({ where }: any) => {
+    if (!checkScope("runStep.findFirst", where)) return null;
+    const row = [...steps].reverse().find((s) =>
+      ["id", "runId", "stepIndex", "name", "status"].every((key) => where[key] === undefined || where[key] === s[key]) &&
+      (!where.startedAt || where.startedAt.getTime() === s.startedAt?.getTime()));
+    return row ? { ...row } : null;
+  });
   m.runStep.findMany.mockImplementation(async (a: any) => {
     const w = a?.where ?? {};
     return steps
@@ -150,11 +168,14 @@ afterEach(() => {
   expect(runnerUnscoped(), "a run / run-step predicate without the tenant relation (rule #10)").toEqual([]); // every test in this file
 });
 
-const attempt = (script: (n: number) => object) => {
+const attempt = (
+  script: (n: number) => object,
+  delivery: { jobId?: string; attempt?: number; ownerFinished?: (jobId: string) => Promise<boolean> } = {},
+) => {
   let n = 0;
   chat.mockReset().mockImplementation(async () => script(++n));
   return processHierarchicalRun({
-    runId: "run-1", tenantId: T,
+    runId: "run-1", tenantId: T, jobId: "synthetic-job", ...delivery,
     pipeline: { id: "p", companyId: "co-1", managerAgentId: "mgr-1", maxDelegationDepth: 3, steps: [] } as never,
     input: "go",
   });
@@ -214,11 +235,13 @@ describe("approval → resume: the same delegation continues from its checkpoint
     expect(delegateRows()).toHaveLength(1);
     expect(delegateRows()[0].id).toBe(rowId);
     expect(delegateRows()[0].status).toBe("COMPLETED");
-    // Both worker legs share a row. Each manager attempt still has its own dispatch.
+    // Manager and worker each keep their own transcript and row across both legs.
+    const history = chat.mock.calls[0][2];
+    expect(history.some((msg: any) => msg.role === "tool" && msg.toolCallId === "d1")).toBe(true);
+    expect(history.at(-1).content).toContain("same worker and exact task");
     expect(delegateRows()[0]).toMatchObject({ promptTokens: 400_000, completionTokens: 40_000 });
     expect(managerRows()).toMatchObject([
-      { status: "PENDING", promptTokens: 100_000, completionTokens: 10_000 },
-      { status: "COMPLETED", promptTokens: 200_000, completionTokens: 20_000 },
+      { status: "COMPLETED", promptTokens: 300_000, completionTokens: 30_000 },
     ]);
     expect(m.runStep.findMany.mock.calls.at(-1)?.[0].select).toMatchObject({ promptTokens: true, completionTokens: true });
     // side effects: the free tool only ever ran once, the approved tool exactly once, no second approval
@@ -353,6 +376,40 @@ describe("review findings pinned", () => {
     expect(freeHandler).not.toHaveBeenCalled(); // queued behind the gated call: deferred, never started
   });
 
+  it("a fast decision cannot release later calls in the opening worker turn", async () => {
+    const update = m.run.updateMany.getMockImplementation()!;
+    m.run.updateMany.mockImplementation(async (args) => {
+      const result = await update(args);
+      // Before executeTool returns its first PENDING_APPROVAL, the decision has
+      // restored RUNNING and enqueued another delivery to continue the task.
+      if (args.data.status === "WAITING_APPROVAL" && approvals.length === 1) decide("APPROVED");
+      return result;
+    });
+    await attempt((n) => {
+      if (n === 1) return delegate();
+      if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [
+        call("gate", "bra111r_spend", { budgetUsd: 50 }),
+        call("free", "bra111r_free", {}),
+        call("same", "bra111r_spend", { budgetUsd: 50 }),
+        call("changed", "bra111r_spend", { budgetUsd: 51 }),
+      ] });
+      throw new Error("no provider call may follow the approval");
+    });
+
+    expect(freeHandler).not.toHaveBeenCalled();
+    expect(spendHandler).not.toHaveBeenCalled();
+    expect(approvals).toMatchObject([{ status: "APPROVED", consumedAt: null }]);
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(runStatus).toBe("RUNNING");
+    expect(terminal).toBeNull();
+    const [worker] = delegateRows();
+    expect(worker.status).toBe("PENDING");
+    const results = worker.transcript.messages.filter((msg: { role: string }) => msg.role === "tool");
+    expect(results.map((msg: { toolCallId: string }) => msg.toolCallId)).toEqual(["gate", "free", "same", "changed"]);
+    expect(JSON.parse(results[0].content).error).toMatch(/^Action paused/);
+    for (const msg of results.slice(1)) expect(JSON.parse(msg.content).error).toMatch(/^Deferred:/);
+  });
+
   it("the SAME delegation interrupted twice keeps one row whose cost is the running sum; the finished run counts every call once", async () => {
     // attempt 1: pause after one worker turn
     freeHandler.mockImplementationOnce(async () => { runStatus = "PAUSED"; return { drafted: true }; });
@@ -378,6 +435,7 @@ describe("review findings pinned", () => {
     await attempt((n) => (n === 1 ? delegate() : n === 2 ? resp({ content: "finished" }) : resp({ content: "done" })));
     expect(delegateRows()[0].status).toBe("COMPLETED");
     expect(delegateRows()[0]).toMatchObject({ promptTokens: 300_000, completionTokens: 30_000 });
+    expect(managerRows()).toMatchObject([{ status: "COMPLETED", promptTokens: 400_000, completionTokens: 40_000 }]);
     // calls: (m,w) + (m,w) + (m,w,m) = 7
     expect(Number(terminal.costUsd)).toBeCloseTo(7 * c, 9);
     expect(Number(delegateRows()[0].costUsd)).toBeCloseTo(3 * c, 9);
@@ -471,5 +529,271 @@ describe("BRA-209: use only measured tokens across interrupted attempts", () => 
     decide("REJECTED");
     await attempt((n) => (n === 1 ? delegate() : resp({ content: "done" })));
     expect(delegateRows()[0]).toMatchObject({ status: "COMPLETED", promptTokens: null, completionTokens: null });
+  });
+});
+
+describe("BRA-209 manager checkpoint at approval", () => {
+  const gate = () => resp({
+    stopReason: "tool_calls", toolCalls: [call("m1", "bra111r_spend", { budgetUsd: 50 })],
+    inputTokens: 5_000_000, // more than the loop budget, no following turn boundary
+  });
+
+  it("keeps a parallel worker's final answer when its sibling has already parked for approval", async () => {
+    const draft = call("d2", "delegate", { agentId: "worker-2", task: "draft" });
+    let answerStarted!: () => void;
+    const inFlight = new Promise<void>((resolve) => { answerStarted = resolve; });
+    let releaseAnswer!: () => void;
+    const parked = new Promise<void>((resolve) => { releaseAnswer = resolve; });
+    const update = m.runStep.update.getMockImplementation()!;
+    m.runStep.update.mockImplementation(async (args) => {
+      const result = await update(args);
+      if (args.data.status === "PENDING" && args.where.id === approvals[0]?.metadata.runStepId) releaseAnswer();
+      return result;
+    });
+
+    await attempt(async (n) => {
+      if (n === 1) return resp({ stopReason: "tool_calls", toolCalls: [
+        call("d1", "delegate", { agentId: "worker-1", task: "buy ads" }), draft,
+      ] });
+      const history = chat.mock.calls[n - 1][2];
+      if (history[0].content === "buy ads") {
+        await inFlight;
+        return resp({ stopReason: "tool_calls", toolCalls: [call("s1", "bra111r_spend", { budgetUsd: 50 })] });
+      }
+      if (history.length === 1) return resp({ stopReason: "tool_calls", toolCalls: [call("f1", "bra111r_free", {})] });
+      answerStarted();
+      await parked;
+      return resp({ content: "draft ready" });
+    });
+
+    expect(runStatus).toBe("WAITING_APPROVAL");
+    expect(managerRows()[0].status).toBe("PENDING");
+    expect(delegateRows().find((row) => row.agentId === "worker-1")?.status).toBe("PENDING");
+    expect(delegateRows().find((row) => row.agentId === "worker-2")).toMatchObject({
+      status: "COMPLETED", output: { text: "draft ready" }, promptTokens: 200_000, completionTokens: 20_000,
+    });
+    expect(spendHandler).not.toHaveBeenCalled();
+
+    // On resumption the same completed task reuses the answer without replaying the free tool.
+    decide("REJECTED");
+    await attempt((n) => n === 1 ? resp({ stopReason: "tool_calls", toolCalls: [draft] }) : resp({ content: "done" }));
+    expect(delegateRows()).toHaveLength(2);
+    expect(freeHandler).toHaveBeenCalledOnce();
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1][2].at(-1).content).toContain("draft ready");
+  });
+
+  it("parks on a direct last-turn gate even when the live checkpoint write failed", async () => {
+    m.runStep.updateMany.mockRejectedValueOnce(new Error("synthetic checkpoint write outage"));
+    await attempt(gate);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(approvals).toHaveLength(1);
+    expect(runStatus).toBe("WAITING_APPROVAL");
+    expect(terminal).toBeNull();
+    const [row] = managerRows();
+    expect(row).toMatchObject({ status: "PENDING", promptTokens: 5_000_000, completionTokens: 10_000 });
+    expect(row.transcript.messages.at(-1)).toMatchObject({ role: "tool", toolCallId: "m1" });
+    expect(runCost).toBeGreaterThan(1);
+    expect(spendHandler).not.toHaveBeenCalled();
+  });
+
+  it("leaves a fast decision to the queued job instead of starting another manager turn", async () => {
+    m.runStep.updateMany.mockImplementationOnce(async () => {
+      decide("APPROVED");
+      return { count: 1 };
+    });
+    await attempt((n) => n === 1 ? { ...gate(), inputTokens: 100 } : resp({ content: "unexpected" }));
+    expect(chat).toHaveBeenCalledOnce();
+    expect(runStatus).toBe("RUNNING");
+    expect(terminal).toBeNull();
+    expect(managerRows()[0]).toMatchObject({ status: "PENDING", promptTokens: 100 });
+  });
+
+  it("a second delivery that lost the PENDING claim never starts fresh", async () => {
+    await firstAttempt();
+    decide("APPROVED");
+    m.runStep.updateMany.mockResolvedValueOnce({ count: 0 });
+    await attempt(() => resp({ content: "unexpected" }));
+    expect(chat).not.toHaveBeenCalled();
+    expect(managerRows()).toHaveLength(1);
+    expect(terminal).toBeNull();
+  });
+
+  it("a delivery stalled at the heartbeat cannot reopen or fail the replacement's completed worker", async () => {
+    await firstAttempt();
+    decide("APPROVED");
+    const [worker] = delegateRows();
+    m.runStep.update.mockClear();
+    // Both deliveries load the same PENDING worker. The redelivery wins the
+    // manager claim and finishes that worker before the old heartbeat returns.
+    const beat = vi.spyOn(heartbeat, "beatRun").mockImplementationOnce(async () => {
+      await attempt((n) => {
+        if (n === 1) return delegate();
+        if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [call("s2", "bra111r_spend", { budgetUsd: 50 })] });
+        return resp({ content: n === 3 ? "winner's worker" : "winner's answer" });
+      }, { attempt: 2 });
+      return true;
+    });
+    try {
+      await attempt(() => delegate());
+    } finally {
+      beat.mockRestore();
+    }
+    expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "winner's answer" } });
+    expect(delegateRows()).toMatchObject([{
+      id: worker.id, status: "COMPLETED", output: { text: "winner's worker" }, error: null,
+      promptTokens: 400_000, completionTokens: 40_000,
+    }]);
+    const writes = m.runStep.update.mock.calls.map(([a]) => a).filter((a) => a.where.id === worker.id);
+    // The mock does not enforce relation filters. Pin both comparison keys
+    // for a takeover in the gap between the manager check and the worker write.
+    const [manager] = managerRows();
+    const run = { steps: { some: { id: manager.id, status: "RUNNING", startedAt: manager.startedAt } } };
+    expect(writes).toMatchObject([
+      { where: { status: "PENDING", run }, data: { status: "RUNNING" } },
+      { where: { status: "RUNNING", startedAt: worker.startedAt, run }, data: { status: "COMPLETED" } },
+    ]);
+    expect(spendHandler).toHaveBeenCalledOnce();
+    expect(freeHandler).toHaveBeenCalledOnce();
+  });
+
+  it("a manager resumes its own approval from the complete turn and records the grant once", async () => {
+    await attempt(gate);
+    const [first] = managerRows();
+    decide("APPROVED");
+    await attempt((n) => n === 1 ? { ...gate(), inputTokens: 100 } : resp({ content: "done" }));
+    expect(chat.mock.calls[0][2].at(-1).content).toContain("APPROVED");
+    expect(managerRows()).toMatchObject([{ id: first.id, status: "COMPLETED", promptTokens: 5_100_100 }]);
+    expect(spendHandler).toHaveBeenCalledOnce();
+    expect(approvals).toHaveLength(1);
+  });
+
+  it("an invalid manager checkpoint cannot silently restart the request", async () => {
+    await firstAttempt();
+    managerRows()[0].transcript = { messages: [{ role: "tool", content: "orphan" }] };
+    decide("APPROVED");
+    await attempt(() => resp({ content: "unexpected" }));
+    expect(chat).not.toHaveBeenCalled();
+    expect(managerRows()).toHaveLength(1);
+    expect(terminal?.status).toBe("FAILED");
+  });
+
+  it("a pause during the final response can resume and finalize without a second paid answer", async () => {
+    await attempt(() => {
+      runStatus = "PAUSED";
+      return resp({ content: "the final answer" });
+    });
+    expect(terminal).toBeNull();
+    expect(runCost).toBeGreaterThan(0);
+    const paid = runCost;
+    runStatus = "RUNNING";
+    await attempt(() => resp({ content: "billed again" }));
+    expect(chat).not.toHaveBeenCalled();
+    expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "the final answer" } });
+    expect(Number(terminal.costUsd)).toBeCloseTo(paid, 9);
+  });
+
+  it("a separate decision job recovers a failed park after the original owner finishes", async () => {
+    const update = m.run.updateMany.getMockImplementation()!;
+    // Fail the first write of the park transaction. The turn checkpoint already
+    // exists, but neither the run cost nor the final PENDING write has landed.
+    m.run.updateMany.mockImplementation(async (args) => {
+      if (args.data.costUsd !== undefined) throw new Error("synthetic park failure");
+      return update(args);
+    });
+    const ask = () => ({ ...gate(), inputTokens: 100_000 });
+    await expect(attempt(ask)).rejects.toThrow("synthetic park failure");
+    m.run.updateMany.mockImplementation(update);
+    const [row] = managerRows();
+    const originalKey = row.startedAt;
+    expect(row.status).toBe("RUNNING");
+    expect(runStatus).toBe("WAITING_APPROVAL");
+    expect(runCost).toBe(0);
+    expect(chat).toHaveBeenCalledOnce();
+    const paid = row.transcript.managerUsage.costUsd;
+    expect(paid).toBeGreaterThan(0);
+    decide("APPROVED");
+
+    const ownerFinished = vi.fn(async (_jobId: string) => true);
+    const maxMs = PARK_WAIT.maxMs;
+    try {
+      PARK_WAIT.maxMs = 0;
+      await attempt((n) => n === 1 ? ask() : resp({ content: "done" }), { jobId: "decision-job", ownerFinished });
+    } finally {
+      PARK_WAIT.maxMs = maxMs;
+    }
+    expect(ownerFinished).toHaveBeenCalledWith("synthetic-job");
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[0][2].at(-1).content).toContain("APPROVED");
+    expect(spendHandler).toHaveBeenCalledOnce();
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0].consumedAt).not.toBeNull();
+    expect(managerRows()).toMatchObject([{ id: row.id, status: "COMPLETED", promptTokens: 300_000, completionTokens: 30_000 }]);
+    expect(managerRows()[0].startedAt.getTime()).toBeGreaterThan(originalKey.getTime());
+    expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "done" } });
+    expect(Number(terminal.costUsd)).toBeCloseTo(3 * paid, 9);
+  });
+
+  it.each([
+    { label: "text", inputTokens: 100_000, toolCalls: undefined },
+    { label: "tool turn at budget stop", inputTokens: 5_000_000, toolCalls: [call("d1", "delegate", {})] },
+  ])("takeover re-reads the late $label after a failed close without buying another turn", async ({ inputTokens, toolCalls }) => {
+    const update = m.run.updateMany.getMockImplementation()!;
+    m.run.updateMany.mockImplementation(async (args) => {
+      if (args.data.status === "COMPLETED") throw new Error("synthetic close failure");
+      return update(args);
+    });
+    await expect(attempt(() => resp({ content: "paid answer", inputTokens, toolCalls, stopReason: toolCalls ? "tool_calls" : "stop" }))).rejects.toThrow("synthetic close failure");
+    m.run.updateMany.mockImplementation(update);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(terminal).toBeNull();
+    expect(runStatus).toBe("RUNNING");
+    const [row] = managerRows();
+    expect(row).toMatchObject({ status: "RUNNING", transcript: {
+      managerResult: { kind: "answer", text: "paid answer" },
+      managerUsage: { costUsd: expect.any(Number), promptTokens: inputTokens, completionTokens: 10_000 },
+    } });
+    const paid = row.transcript.managerUsage.costUsd;
+    expect(paid).toBeGreaterThan(0);
+
+    // The first SELECT started before the old owner's checkpoint committed.
+    // The replacement key's read must observe the committed answer and usage.
+    const read = m.runStep.findFirst.getMockImplementation()!;
+    m.runStep.findFirst.mockImplementationOnce(async (args) => ({ ...await read(args), transcript: null }));
+    await attempt(() => resp({ content: "billed again" }), { attempt: 2 });
+    expect(chat).not.toHaveBeenCalled();
+    expect(managerRows()).toMatchObject([{ id: row.id, status: "COMPLETED", promptTokens: inputTokens, completionTokens: 10_000 }]);
+    expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "paid answer" } });
+    expect(Number(terminal.costUsd)).toBeCloseTo(paid, 9);
+  });
+
+  it("a failed manager park cannot acknowledge the job while a RUNNING row is stranded", async () => {
+    m.runStep.update.mockRejectedValueOnce(new Error("synthetic park outage"));
+    const outcome = await attempt(gate).then(() => "returned", () => "retry");
+    if (outcome === "returned") {
+      expect(managerRows()[0]).toMatchObject({ status: "PENDING" });
+      expect(runCost).toBeGreaterThan(0);
+    }
+    expect(terminal).toBeNull();
+  });
+
+  it("a failed cost floor write cannot publish a manager checkpoint with missing spend", async () => {
+    const update = m.run.updateMany.getMockImplementation()!;
+    m.run.updateMany.mockImplementation(async (args: any) => {
+      if (args.data.costUsd !== undefined) throw new Error("synthetic cost outage");
+      return update(args);
+    });
+    await attempt(gate).catch(() => undefined);
+    expect(managerRows()[0]?.status).not.toBe("PENDING");
+    expect(terminal).toBeNull();
+  });
+
+  it("never asks the model to spend a consumed grant again", async () => {
+    await attempt(gate);
+    decide("APPROVED");
+    approvals[0].consumedAt = new Date();
+    const note = await buildResumeGuidance("run-1", T, managerRows()[0].id);
+    expect(note).toContain("already used");
+    expect(note).not.toContain("Call it again");
   });
 });

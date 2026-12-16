@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({ runAgentLoop: vi.fn(), writeLifecycle: vi.fn(), ag
 vi.mock("../../agent/claude", () => ({ runAgentLoop: (...a: unknown[]) => m.runAgentLoop(...a) }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../lib/db", () => ({
+  tenantTx: (fn: (tx: unknown) => unknown) => fn({ runStep: { update: vi.fn() }, run: { updateMany: vi.fn() } }),
   prisma: {
     agent: { findUnique: (...a: unknown[]) => m.agentFindUnique(...a) },
     run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
@@ -19,7 +20,7 @@ vi.mock("../../../lib/db", () => ({
 vi.mock("../../run/write-lifecycle", () => ({ writeLifecycle: (...a: unknown[]) => m.writeLifecycle(...a) }));
 vi.mock("../../run/heartbeat", () => ({ beatRun: vi.fn() }));
 vi.mock("../hierarchical", () => ({
-  buildManagerContext: () => "ctx", loadWorkers: async () => [], recordManagerDispatch: async () => "mgr-step-1",
+  buildManagerContext: () => "ctx", loadWorkers: async () => [], recordManagerDispatch: async () => ({ kind: "start", id: "mgr-step-1", startedAt: new Date() }),
   resolveWorker: async () => null, trackDelegation: () => {}, clearDelegationCounter: () => {},
 }));
 

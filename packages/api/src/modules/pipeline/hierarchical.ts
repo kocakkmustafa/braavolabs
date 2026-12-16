@@ -34,7 +34,9 @@
  */
 
 import type { Agent, Pipeline } from "@prisma/client";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
+import type { ChatMessage } from "../../services/ai-client";
+import { readManagerCheckpoint } from "./manager-checkpoint";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 
@@ -104,32 +106,144 @@ export async function loadWorkers(pipeline: Pipeline): Promise<Agent[]> {
   return agents.filter((a) => a.id !== pipeline.managerAgentId);
 }
 
+export type ManagerOwner = { id: string; startedAt: Date; jobId: string };
+class InvalidCheckpoint extends Error {}
+
+export type ManagerDispatch =
+  | { kind: "start"; id: string; startedAt: Date }
+  | { kind: "resume"; id: string; startedAt: Date; messages: ChatMessage[]; truncated: boolean;
+      promptTokens: number | null; completionTokens: number | null }
+  | { kind: "final"; id: string; startedAt: Date; answer: string; promptTokens: number | null; completionTokens: number | null }
+  | { kind: "failed"; id: string; startedAt: Date; error: string; promptTokens: number | null; completionTokens: number | null }
+  | { kind: "busy"; owner?: ManagerOwner } | { kind: "lost" } | { kind: "invalid" };
+
 /**
- * Snapshot the manager + worker roster onto the run record so a later
- * audit doesn't have to chase a possibly-mutated agents table.
+ * Serialize selection and creation, including the very first delivery where
+ * there is no step to compare-and-set. Never hold the lock across model I/O.
  */
 export async function recordManagerDispatch(opts: {
   runId: string;
+  tenantId: string;
   managerId: string;
   workerIds: string[];
   reasoning: string;
-}): Promise<string | undefined> {
-  // Reuse RunStep as the audit row for the manager's dispatch turn —
-  // stepIndex 0 by convention, agentId points at the manager. BRA-111: the row
-  // id is returned so the manager loop's tool calls are recorded against it
-  // (govContext.runStepId), exactly like a sequential step's.
-  const row = await prisma.runStep.create({
-    data: {
-      runId: opts.runId,
-      agentId: opts.managerId,
-      stepIndex: 0,
-      name: "manager:dispatch",
-      status: "RUNNING",
-      reasoning: opts.reasoning,
-      input: { workerIds: opts.workerIds } as any,
-    },
+  jobId?: string;
+  attempt?: number;
+  /** Queue lookup performed outside the transaction, valid for this exact key only. */
+  inactive?: ManagerOwner;
+}): Promise<ManagerDispatch> {
+  const { runId, tenantId, managerId } = opts;
+  const name = "manager:dispatch";
+  return tenantTx<ManagerDispatch>(async (tx) => {
+    const [run] = await tx.$queryRaw<Array<{ retryCount: number }>>`
+      SELECT r.retry_count AS "retryCount" FROM runs r
+      JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
+      WHERE r.id = ${runId} AND c.tenant_id = ${tenantId} AND r.status = 'RUNNING'
+        AND p.manager_agent_id = ${managerId} AND p.pipeline_type = 'HIERARCHICAL'
+      FOR UPDATE OF r
+    `;
+    if (!run) return { kind: "lost" };
+    const scope = { runId, stepIndex: 0, name, run: { pipeline: { company: { tenantId } } } };
+    // Separate statement after the lock wait. Never skip over a newer attempt
+    // (or another manager) to find an older, apparently reusable checkpoint.
+    const row = await tx.runStep.findFirst({
+      where: scope,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { id: true, agentId: true, status: true, input: true, startedAt: true },
+    });
+    const previous = row?.input as { retryCount?: number; jobId?: string; attempt?: number } | null;
+    const attempt = opts.attempt ?? 1;
+    const delivery = { jobId: opts.jobId ?? null, attempt, retryCount: run.retryCount };
+    const startedAt = new Date(Math.max(Date.now(), (row?.startedAt?.getTime() ?? 0) + 1));
+    const redelivery = !!opts.jobId && previous?.jobId === opts.jobId && attempt > (previous.attempt ?? 1);
+    if (row?.status === "RUNNING" && !redelivery) {
+      // Never rely on elapsed time as proof a manager stopped making calls.
+      if (!row.startedAt || !previous?.jobId) return { kind: "invalid" };
+      const owner = { id: row.id, startedAt: row.startedAt, jobId: previous.jobId };
+      const prior = opts.inactive;
+      if (!opts.jobId || opts.jobId === owner.jobId || prior?.id !== owner.id ||
+          prior.jobId !== owner.jobId || prior.startedAt.getTime() !== owner.startedAt.getTime()) {
+        return { kind: "busy", owner };
+      }
+    }
+    if (row?.status === "PENDING" || row?.status === "RUNNING") {
+      if (row.agentId !== managerId) return { kind: "invalid" };
+      const claimed = await tx.runStep.updateMany({
+        where: { ...scope, id: row.id, status: row.status, agentId: managerId, startedAt: row.startedAt },
+        data: { status: "RUNNING", startedAt, completedAt: null, error: null,
+          input: { ...previous, ...delivery } },
+      });
+      if (claimed.count !== 1) return { kind: "lost" };
+      // A live checkpoint can land while the step UPDATE waits, independently
+      // of the run lock. Only the post-claim read reflects the last paid turn.
+      const current = await tx.runStep.findFirst({
+        where: { ...scope, id: row.id, agentId: managerId, startedAt, status: "RUNNING" },
+        select: { transcript: true, promptTokens: true, completionTokens: true },
+      });
+      if (!current) throw new InvalidCheckpoint();
+      const payload = current.transcript as {
+        managerResult?: { kind?: unknown; text?: unknown; error?: unknown };
+        managerUsage?: { costUsd?: unknown; promptTokens?: unknown; completionTokens?: unknown };
+        truncated?: unknown;
+      } | null;
+      const saved = payload?.managerResult;
+      const answer = saved?.kind === "answer" && typeof saved.text === "string" ? saved.text : undefined;
+      const error = saved?.kind === "failure" && typeof saved.error === "string" ? saved.error : undefined;
+      const messages = readManagerCheckpoint(payload);
+      const beforeFirstTurn = row.status === "RUNNING" && redelivery && current.transcript === null;
+      if (!messages && !beforeFirstTurn && answer === undefined && error === undefined) throw new InvalidCheckpoint();
+
+      const prior = { id: row.id, startedAt, promptTokens: current.promptTokens, completionTokens: current.completionTokens };
+      // A normal park already committed totals. Recover an interrupted close
+      // with an absolute floor so the old leg cannot be counted twice.
+      if (row.status === "RUNNING" && payload?.managerUsage) {
+        const { costUsd, promptTokens, completionTokens } = payload.managerUsage;
+        const valid = (n: unknown): n is number | null => n === null ||
+          (typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 2_147_483_647);
+        if (typeof costUsd !== "number" || !Number.isFinite(costUsd) || costUsd < 0 ||
+            !valid(promptTokens) || !valid(completionTokens)) throw new InvalidCheckpoint();
+        prior.promptTokens = promptTokens;
+        prior.completionTokens = completionTokens;
+        await tx.run.updateMany({
+          where: { id: runId, pipeline: { company: { tenantId } }, OR: [{ costUsd: null }, { costUsd: { lt: costUsd } }] },
+          data: { costUsd },
+        });
+      }
+      if (row.status === "RUNNING") {
+        // The old manager may have claimed a PENDING delegation just before
+        // losing its lease. Restore its checkpoint to the next resume plan in
+        // this transaction. Finished siblings keep their outputs and usage.
+        await tx.runStep.updateMany({
+          where: {
+            runId, run: scope.run, name: { startsWith: "delegate:" },
+            stepIndex: { gt: 0 }, status: "RUNNING",
+          },
+          data: { status: "PENDING", startedAt: null },
+        });
+      }
+      if (answer !== undefined) return { kind: "final", answer, ...prior };
+      if (error !== undefined) return { kind: "failed", error, ...prior };
+      if (!messages) return { kind: "start", id: row.id, startedAt };
+      return {
+        kind: "resume", ...prior, messages,
+        truncated: payload?.truncated === true,
+      };
+    }
+    if (row && run.retryCount <= (previous?.retryCount ?? 0)) {
+      // A duplicate in the gap between manager close and run finalization.
+      return { kind: "lost" };
+    }
+    const created = await tx.runStep.create({
+      data: { runId, agentId: managerId, stepIndex: 0, name, startedAt, status: "RUNNING",
+        reasoning: opts.reasoning, input: { workerIds: opts.workerIds, ...delivery } },
+      select: { id: true },
+    });
+    return { kind: "start", id: created.id, startedAt };
+  }, { isolationLevel: "ReadCommitted" }).catch((err): ManagerDispatch => {
+    // Roll back the claim if validation fails.
+    if (err instanceof InvalidCheckpoint) return { kind: "invalid" };
+    throw err;
   });
-  return row?.id;
 }
 
 /**

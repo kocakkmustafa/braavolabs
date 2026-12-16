@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => ({
-  processor: null as null | ((job: unknown) => Promise<void>),
+  processor: null as null | ((job: unknown, token?: string) => Promise<void>),
   row: {} as Record<string, any>,
   /** Simulates a concurrent write landing between the runner's read and its write. */
   raceBeforeFinal: null as null | { status: string; state: string },
@@ -15,10 +15,14 @@ const h = vi.hoisted(() => ({
   activity: [] as any[],
   executeStep: vi.fn(),
   checkGovernance: vi.fn(),
+  manager: vi.fn(),
+  getJob: vi.fn(),
 }));
 
+vi.mock("../hierarchical-runner", () => ({ processHierarchicalRun: h.manager }));
+vi.mock("../../../lib/redis", () => ({ redis: {} }));
 vi.mock("../../../lib/queue", () => ({
-  runQueue: { add: vi.fn() },
+  runQueue: { add: vi.fn(), getJob: h.getJob },
   scheduleQueue: { add: vi.fn() },
   createWorker: (_q: string, p: (job: unknown) => Promise<void>) => {
     h.processor = p;
@@ -43,7 +47,7 @@ vi.mock("../../../lib/db", () => {
         input: {},
         pipeline: {
           name: "P",
-          pipelineType: "SEQUENTIAL",
+          pipelineType: h.row.pipelineType ?? "SEQUENTIAL",
           steps: [{ name: "s1", order: 0, agentId: "a1" }],
           company: { tenantId: "t1", agents: [] },
         },
@@ -116,6 +120,7 @@ const namesState = () =>
   h.updateManyCalls.some((c) => "state" in c.data || "state" in c.where || "retryCount" in c.where || "retryCount" in c.data);
 
 beforeEach(() => {
+  h.manager.mockReset();
   h.events.length = 0;
   h.activity.length = 0;
   h.updateManyCalls.length = 0;
@@ -382,5 +387,120 @@ describe("final job-budget check after the last order group (BRA-155)", () => {
     expect(h.row.status).toBe("FAILED");
     expect(h.row.error).toBe("step broke");
     expect(finalCalls()).toHaveLength(0);
+  });
+});
+
+describe("BRA-209: verify the previous manager job before takeover", () => {
+  beforeEach(() => {
+    h.getJob.mockReset();
+    setRow({ pipelineType: "HIERARCHICAL", status: "RUNNING", state: "RUNNING" });
+  });
+
+  const finished = async (id = "previous"): Promise<boolean> => {
+    await run();
+    const { ownerFinished } = h.manager.mock.calls[0][0];
+    return ownerFinished(id);
+  };
+
+  it("accepts an evicted queue job", async () => {
+    h.getJob.mockResolvedValue(undefined);
+    expect(await finished()).toBe(true);
+    expect(h.getJob).toHaveBeenCalledWith("previous");
+  });
+
+  it.each([
+    ["completed", true], ["failed", true], ["active", false], ["waiting", false],
+    ["delayed", false], ["unknown", false],
+  ] as const)("checks a matching job in state %s", async (state, expected) => {
+    h.getJob.mockResolvedValue({ id: "previous", data: job().data, getState: async () => state });
+    expect(await finished()).toBe(expected);
+  });
+
+  it.each([{ runId: "other-run" }, { tenantId: "other-tenant" }])(
+    "cannot use a completed job from a different scope (%o)", async (change) => {
+      h.getJob.mockResolvedValue({ id: "previous", data: { ...job().data, ...change }, getState: async () => "completed" });
+      expect(await finished()).toBe(false);
+    },
+  );
+
+  it("cannot take over its own job even if it disappeared from the queue", async () => {
+    h.getJob.mockResolvedValue(undefined);
+    expect(await finished(job().id)).toBe(false);
+  });
+
+  it.each(["lookup", "state"])("a failed %s read does not prove the owner finished", async (read) => {
+    const error = new Error("queue unavailable");
+    if (read === "lookup") h.getJob.mockRejectedValue(error);
+    else h.getJob.mockResolvedValue({ id: "previous", data: job().data, getState: vi.fn().mockRejectedValue(error) });
+    expect(await finished()).toBe(false);
+  });
+});
+
+describe("BRA-209: a busy manager delays its own delivery", () => {
+  beforeEach(() => {
+    process.env.JOB_STATE_DUAL_WRITE = "true";
+    setRow({ pipelineType: "HIERARCHICAL", status: "RUNNING", state: "RUNNING", jobBudget: { maxRetries: 0 } });
+  });
+
+  const pickup = (data: unknown = { runId: "run-1" }, attemptsStarted = 1) => ({
+    id: "decision", data, attemptsStarted, attemptsMade: 0, stalledCounter: 0,
+    updateData: vi.fn().mockResolvedValue(undefined), moveToDelayed: vi.fn().mockResolvedValue(undefined),
+  });
+  const defer = async (current = pickup()) => {
+    h.manager.mockImplementationOnce(({ deferBusy }) => deferBusy());
+    const now = Date.now();
+    await expect(h.processor!(current, "lease")).rejects.toMatchObject({ name: "DelayedError" });
+    const [at, token] = current.moveToDelayed.mock.calls[0];
+    expect(at).toBeGreaterThan(now);
+    expect(token).toBe("lease");
+    const data = current.updateData.mock.calls[0][0];
+    expect(JSON.stringify(data)).not.toContain("lease");
+    return pickup(data, current.attemptsStarted + 1);
+  };
+
+  it("allows repeated waits with zero retries, including an old job without a tenant snapshot", async () => {
+    const next = await defer(await defer());
+    await h.processor!(next, "next");
+    expect(h.manager).toHaveBeenCalledTimes(3);
+    expect(h.row).toMatchObject({ status: "RUNNING", retryCount: 0 });
+    expect(h.activity).toEqual(["run.execute"]);
+    expect(h.events).toEqual(["RUN_STARTED"]);
+  });
+
+  it.each([{ attemptsMade: 1 }, { stalledCounter: 1 }, { attemptsStarted: 3 }, { id: "other" }])(
+    "does not waive an unrelated crash or stale delay marker (%o)", async (change) => {
+      const next = await defer();
+      await h.processor!({ ...next, ...change }, "next");
+      expect(h.manager).toHaveBeenCalledOnce();
+      expect(h.row.status).toBe("FAILED");
+      expect(h.row.error).toContain("retries_exhausted");
+    },
+  );
+
+  it("a failed move stays a real failure and a retry still consumes its allowance", async () => {
+    const current = pickup();
+    current.moveToDelayed.mockRejectedValueOnce(new Error("move failed"));
+    h.manager.mockImplementationOnce(({ deferBusy }) => deferBusy());
+    await expect(h.processor!(current, "lease")).rejects.toThrow("move failed");
+    const next = pickup(current.updateData.mock.calls[0][0], 2);
+    await h.processor!({ ...next, attemptsMade: 1 }, "next");
+    expect(h.row.status).toBe("FAILED");
+  });
+
+  it("a real crash before a delay is charged only once", async () => {
+    h.row.jobBudget = { maxRetries: 1 };
+    const current = { ...pickup(undefined, 2), attemptsMade: 1 };
+    const next = await defer(current);
+    await h.processor!({ ...next, attemptsMade: 1 }, "next");
+    expect(h.row).toMatchObject({ status: "RUNNING", retryCount: 1 });
+    expect(h.manager).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not write a marker or release a job without a processor token", async () => {
+    const current = pickup();
+    h.manager.mockImplementationOnce(({ deferBusy }) => deferBusy());
+    await expect(h.processor!(current)).rejects.toThrow("lock token");
+    expect(current.updateData).not.toHaveBeenCalled();
+    expect(current.moveToDelayed).not.toHaveBeenCalled();
   });
 });

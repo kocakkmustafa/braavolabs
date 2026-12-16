@@ -79,6 +79,11 @@ export interface AgentGovContext {
    * Absent (sequential runner, bare calls) = unchanged behaviour.
    */
   hierarchical?: "manager" | "worker";
+  /** Shared only by the manager and its workers. A fast approval decision may
+   * restore RUNNING before the opening turn finishes persisting its results. */
+  approvalStop?: { status: string | null };
+  /** Keep the last full manager turn for the PENDING write even if the live write fails. */
+  onCheckpoint?: (checkpoint: TranscriptCheckpoint, finalContent?: string) => TranscriptCheckpoint;
   /**
    * BRA-227 PR-1: set by the sequential executor ONLY while EXACT_ACTION_APPROVAL is ON. A turn in which a tool call
    * opened an approval ends the loop at the turn boundary (checkpoint persisted, tool results included) by throwing
@@ -376,7 +381,7 @@ async function executeToolCalls(
   ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string },
 ): Promise<AgentTurnResult["toolCalls"]> {
   // BRA-111 P1: a hierarchical WORKER executes its calls one at a time, so a call queued behind
-  // a gated one sees the run WAITING_APPROVAL (executeTool) and is deferred instead of running.
+  // a gated one observes the shared approval stop even after a fast decision.
   const parallelism = govContext?.hierarchical === "worker" ? 1 : TOOL_PARALLELISM;
   return mapWithConcurrency(toolCalls, parallelism, async (call) => {
     const input = parseToolArgs(call.argumentsJson);
@@ -406,10 +411,21 @@ async function executeToolCalls(
       // D-005 (E5/T7): thread the request-scoped connector tools so the
       // executor resolves + gates them with their DERIVED meta.
       if (govContext.assertResumeClaim) await govContext.assertResumeClaim();
+      // BRA-209: the decision can restore RUNNING before this queued call starts.
+      // Leave a matching tool result and let the next delivery use the grant.
+      if (govContext.hierarchical && govContext.approvalStop?.status === "WAITING_APPROVAL") {
+        return {
+          id: call.id, name: call.name, input, output: null, durationMs: 0,
+          error: `Deferred: an approval paused this turn; "${call.name}" was not started`,
+        };
+      }
       const result: ToolExecResult = await executeTool(call.name, input, {
         ...govContext,
         ...(extraTools ? { extraTools } : {}),
       });
+      if (result.status === "PENDING_APPROVAL" && govContext.hierarchical && govContext.approvalStop) {
+        govContext.approvalStop.status ??= "WAITING_APPROVAL";
+      }
       const errorMsg =
         result.status === "PENDING_APPROVAL"
           ? approvalPauseText(result.approvalId)
@@ -636,7 +652,9 @@ export class ApprovalPauseInterrupt extends HandoffInterrupt {
 async function persistTurnCheckpoint(
   govContext: AgentGovContext,
   checkpoint: TranscriptCheckpoint,
+  finalContent?: string,
 ): Promise<void> {
+  const live = govContext.onCheckpoint?.(checkpoint, finalContent) ?? checkpoint;
   try {
     // Tenant-bound write (rule #10): a step of another tenant is never touched.
     const { count } = await prisma.runStep.updateMany({
@@ -644,7 +662,7 @@ async function persistTurnCheckpoint(
         id: govContext.runStepId, ...ownRunStep(govContext.tenantId),
         ...(govContext.claimStartedAt ? { status: "RUNNING" as const, startedAt: govContext.claimStartedAt } : {}),
       },
-      data: { transcript: checkpoint as any },
+      data: { transcript: live as any },
     });
     if (count === 0) {
       logger.warn(
@@ -1421,7 +1439,19 @@ async function runProviderAgentLoopInner(
       await persistTurnCheckpoint(
         govContext,
         serializeCheckpoint(checkpointMessages, turns.length, toolUseMode, totalCost, systemPromptHash),
+        // Tool turns can also end the loop. An approval interrupt takes
+        // precedence even on the very last turn (the runner checks its latch).
+        !continuing || turn + 1 >= effectiveMaxTurns ? result.content ?? "" : undefined,
       );
+    }
+
+    // BRA-209: a manager can open a gate itself or receive an interrupted delegation
+    // on the final turn. There may be no next turn to observe WAITING_APPROVAL.
+    // A sibling's approval cannot invalidate a worker's final text-only answer.
+    // Keep that result reusable instead of parking an unresumable assistant message.
+    if (govContext?.hierarchical && govContext.approvalStop?.status === "WAITING_APPROVAL" &&
+        (govContext.hierarchical === "manager" || requestedCalls.length > 0)) {
+      throw new HandoffInterrupt(govContext.runId, "WAITING_APPROVAL", null, totalCost);
     }
 
     // BRA-227 PR-1: a tool call opened an approval and the executor can resume this step (flag ON): stop HERE, at
