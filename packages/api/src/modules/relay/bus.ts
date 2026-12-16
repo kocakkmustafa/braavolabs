@@ -133,7 +133,9 @@ const BUFFER_AND_PUBLISH = `
     if size > tonumber(ARGV[3]) then displaced = redis.call("LPOP", buf) end
     redis.call("PUBLISH", ARGV[10], payload)
   end)
-  if not ok then
+  -- Rejected commands must never be replayed. Events are best effort:
+  -- preserve their history and host-end marker even if live delivery fails.
+  if not ok and direction == "commands" then
     redis.call("RPOP", buf)
     if displaced then redis.call("LPUSH", buf, displaced) end
     return 0
@@ -142,7 +144,7 @@ const BUFFER_AND_PUBLISH = `
     redis.call("SET", KEYS[3], "ended", "EX", ARGV[2])
     redis.call("PUBLISH", KEYS[3], "ended")
   end
-  return seq
+  return ok and seq or 0
 `;
 
 async function publishFrame(session: SessionRecord, direction: "commands" | "events",

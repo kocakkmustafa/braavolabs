@@ -1,6 +1,7 @@
 /** Exercise the production Lua on a disposable Redis, including a PUBLISH error at capacity. */
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { createRedisRegistryStore } from "../registry-store";
 import type { SessionRecord } from "../relay.core";
 
 const url = process.env.REDIS_TEST_URL;
@@ -19,6 +20,8 @@ it.skipIf(!url)("a rejected command cannot be replayed or displace an accepted c
     sequence: { events: 0, commands: 0 },
   };
   const key = `relay:sess:cmds:buf:${session.tenantId}:${session.sessionId}`;
+  const store = createRedisRegistryStore(redis);
+  await store.save(session, "create");
   const run = vi.spyOn(redis, "eval");
   try {
     expect(await publishControlCommand(session, { type: "steer", message: "first" })).toBe(true);
@@ -32,11 +35,13 @@ it.skipIf(!url)("a rejected command cannot be replayed or displace an accepted c
     expect(await redis.eval(script, keys, ...args)).toBe(0);
     expect(await getBufferedControlCommands(session.sessionId, session.tenantId)).toEqual(before);
     expect(await redis.ttl(key)).toBeGreaterThan(0);
-    expect(await redis.eval(script, keys, ...args, channel)).toBe(3);
-    expect(await getBufferedControlCommands(session.sessionId, session.tenantId)).toEqual([before[1], { type: "kill", seq: 3 }]);
+    expect((await store.load(session.tenantId, session.sessionId))?.sequence.commands).toBe(3);
+    expect(await redis.eval(script, keys, ...args, channel)).toBe(4);
+    expect(await getBufferedControlCommands(session.sessionId, session.tenantId)).toEqual([before[1], { type: "kill", seq: 4 }]);
   } finally {
     run.mockRestore();
     await redis.del(key);
+    await store.remove(session.tenantId, session.sessionId);
     redis.disconnect();
     vi.unstubAllEnvs();
   }
