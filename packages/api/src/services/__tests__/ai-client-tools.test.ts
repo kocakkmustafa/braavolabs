@@ -47,12 +47,12 @@ vi.mock("../../lib/logger", () => ({
 }));
 
 // Anthropic SDK — fully mocked so the projection tests never hit the wire.
+const anthropicOptions = vi.hoisted(() => vi.fn());
 const anthropicCreate = vi.hoisted(() => vi.fn());
 vi.mock("@anthropic-ai/sdk", () => ({
   default: class MockAnthropic {
     messages = { create: (...a: unknown[]) => anthropicCreate(...a) };
-    // eslint-disable-next-line @typescript-eslint/no-useless-constructor
-    constructor(_opts: unknown) {}
+    constructor(opts: unknown) { anthropicOptions(opts); }
   },
 }));
 
@@ -679,5 +679,36 @@ describe("native tool-use capability gate", () => {
         { tools: TOOLS },
       ),
     ).rejects.toBeInstanceOf(ToolsUnsupportedError);
+  });
+});
+
+describe("BRA-316 transport retries", () => {
+  it("stops a resumed request replaced during Retry-After", async () => {
+    const wire = stubFetch(async () => ({
+      ok: false, status: 429, headers: { get: () => "64" }, text: async () => "",
+    }));
+    vi.useFakeTimers();
+    try {
+      let active = true;
+      const result = chatCompletion(
+        { provider: "GROQ", model: "brand-new-model", apiKey: "synthetic" },
+        "sys", [{ role: "user", content: "hi" }], 256,
+        { assertResumeClaim: async () => { if (!active) throw new Error("claim lost"); } },
+      );
+      const check = expect(result).rejects.toThrow("claim lost");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wire).toHaveBeenCalledOnce();
+      active = false;
+      await vi.advanceTimersByTimeAsync(131_000);
+      await check;
+      expect(wire).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("leaves retries to the guarded loop instead of the Anthropic SDK", async () => {
+    anthropicCreate.mockResolvedValueOnce({ content: [], usage: { input_tokens: 1, output_tokens: 1 } });
+    await chatCompletion({ provider: "ANTHROPIC", model: "synthetic", apiKey: "synthetic" },
+      "sys", [{ role: "user", content: "hi" }], 256, { assertResumeClaim: async () => {} });
+    expect(anthropicOptions).toHaveBeenLastCalledWith(expect.objectContaining({ maxRetries: 0 }));
   });
 });

@@ -861,3 +861,23 @@ describe("BRA-316 resumed dispatch", () => {
     expect(chatCompletionMock).toHaveBeenCalledTimes(1);
   });
 });
+
+it("BRA-316: a resumed provider retry checks ownership again after backoff", async () => {
+  vi.useFakeTimers();
+  try {
+    let active = true;
+    chatCompletionMock.mockReset().mockRejectedValueOnce(new Error("503"))
+      .mockResolvedValue(completion({ content: "too late" }));
+    const attempt = runProviderAgentLoop({
+      systemPrompt: "sys", userMessage: "question", toolNames: [],
+      govContext: { ...GOV, assertResumeClaim: async () => { if (!active) throw new ResumeClaimError(true); } },
+    }, { provider: "GOOGLE", model: "gemini-2.0-flash", apiKey: "synthetic" });
+    const check = expect(attempt).rejects.toThrow(ResumeClaimError);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(chatCompletionMock).toHaveBeenCalledOnce();
+    active = false;
+    await vi.advanceTimersByTimeAsync(2000);
+    await check;
+    expect(chatCompletionMock).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});

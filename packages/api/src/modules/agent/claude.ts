@@ -288,7 +288,7 @@ async function withRetry<T>(
       lastError = err instanceof Error ? err : new Error(String(err));
       // ToolsUnsupportedError is a capability verdict, not a transient
       // fault — retrying would send the same doomed payload again.
-      if (lastError instanceof ToolsUnsupportedError) throw lastError;
+      if (lastError instanceof ToolsUnsupportedError || lastError instanceof ResumeClaimError) throw lastError;
       const isRetryable =
         lastError.message.includes("overloaded") ||
         lastError.message.includes("529") ||
@@ -879,12 +879,16 @@ async function callProvider(
   maxTokens: number,
   tools?: ChatToolDef[],
   reasoningEffort?: ReasoningEffort,
+  assertResumeClaim?: () => Promise<void>,
 ): Promise<ChatCompletionResult> {
-  const invoke = () =>
-    chatCompletion(config, systemPrompt, messages, maxTokens, {
+  const invoke = async () => {
+    if (assertResumeClaim) await assertResumeClaim();
+    return chatCompletion(config, systemPrompt, messages, maxTokens, {
       ...(tools?.length ? {tools} : {}),
       ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
+      ...(assertResumeClaim ? { assertResumeClaim } : {}),
     });
+  };
   if (config.provider === "ANTHROPIC" || config.provider === "GOOGLE") {
     return withRetry(invoke);
   }
@@ -1230,6 +1234,7 @@ async function runProviderAgentLoopInner(
           maxTokens,
           wantNativeTools ? toolDefs : undefined,
           config.reasoningEffort,
+          govContext?.assertResumeClaim,
         );
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
@@ -1244,8 +1249,7 @@ async function runProviderAgentLoopInner(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
-          if (govContext?.assertResumeClaim) await govContext.assertResumeClaim();
-          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, config.reasoningEffort);
+          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, config.reasoningEffort, govContext?.assertResumeClaim);
         }
         throw err;
       }
@@ -1259,7 +1263,6 @@ async function runProviderAgentLoopInner(
     // eslint-disable-next-line no-constant-condition
     while (true) {
       try {
-        if (govContext?.assertResumeClaim) await govContext.assertResumeClaim();
         result = await attemptTurn();
         recordProviderSuccess(cbTenant, callConfig.provider);
         break;
