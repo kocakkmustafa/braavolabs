@@ -732,6 +732,19 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       expect(res.ended).toBe(true);
     });
 
+    it("ends a command stream on a host end from another registry cache, without forwarding event data", async () => {
+      const session = await register(daemon);
+      const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
+      relayState.sessions.clear();
+      for (const state of ["idle", "ended"]) {
+        const event = await invoke(postEventHandler, mockReq({ ...session, body: { type: "status", state } }));
+        expect(event.res.statusCode).toBe(202);
+        expect(frames(res)).toEqual([]);
+        expect(res.ended).toBe(state === "ended");
+      }
+      expect(res.chunks.join("").match(/event: done/g)).toHaveLength(1);
+    });
+
     it("ignores a delayed publish on an open stream if the host ends first", async () => {
       const session = await register(daemon);
       const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
@@ -746,6 +759,7 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       }
       await pending;
       expect(frames(res)).toEqual([]);
+      expect(res.ended).toBe(true);
     });
 
     it.each([
