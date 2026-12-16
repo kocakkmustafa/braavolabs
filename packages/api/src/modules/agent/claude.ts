@@ -1,4 +1,5 @@
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
+import { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import type { MessageParam } from "@anthropic-ai/sdk/resources/messages";
 import { env } from "../../config/env";
@@ -656,7 +657,7 @@ async function readHierarchicalRun(ctx: AgentGovContext) {
         status: true,
         handoffs: {
           where: { tenantId: ctx.tenantId, status: "OPEN" }, take: 1,
-          select: { id: true, checkpoint: true },
+          select: { id: true, runStepId: true, checkpoint: true },
         },
       },
     });
@@ -677,7 +678,7 @@ async function persistTurnCheckpoint(
   govContext: AgentGovContext,
   checkpoint: TranscriptCheckpoint,
   finalContent?: string,
-): Promise<void> {
+): Promise<boolean> {
   const live = govContext.onCheckpoint?.(checkpoint, finalContent) ?? checkpoint;
   try {
     // Tenant-bound write (rule #10): a step of another tenant is never touched.
@@ -694,11 +695,13 @@ async function persistTurnCheckpoint(
         "turn checkpoint not persisted: no run step of this tenant matched (non-fatal — next turn retries)",
       );
     }
+    return count === 1;
   } catch (err) {
     logger.warn(
       { runId: govContext.runId, runStepId: govContext.runStepId, err },
       "turn checkpoint persist failed (non-fatal — next turn retries)",
     );
+    return false;
   }
 }
 
@@ -724,7 +727,7 @@ async function checkTurnBoundaryInterrupt(
 ): Promise<void> {
   if (!govContext) return;
   let runStatus: string | undefined;
-  let openLedger: { id: string; checkpoint: unknown } | null = null;
+  let openLedger: { id: string; runStepId?: string | null; checkpoint: unknown } | null = null;
   if (govContext.hierarchical) {
     const run = await readHierarchicalRun(govContext);
     runStatus = run.status;
@@ -758,9 +761,12 @@ async function checkTurnBoundaryInterrupt(
   if (!interrupted) return;
 
   const checkpoint = buildCheckpoint();
-  await persistTurnCheckpoint(govContext, checkpoint);
+  const persisted = await persistTurnCheckpoint(govContext, checkpoint);
 
-  if (openLedger && openLedger.checkpoint === null) {
+  // A handoff stops every sibling. Only the targeted step can freeze its
+  // transcript, and a replaced claim must not publish an old checkpoint.
+  if (openLedger && openLedger.checkpoint === null && (!govContext.hierarchical ||
+      (persisted && govContext.claimStartedAt && openLedger.runStepId === govContext.runStepId))) {
     // D-015: RE-derive contextSummary from the REAL frozen checkpoint here.
     // On the MANUAL early-handoff path createHandoff wrote its summary while
     // run_steps.transcript was still null (loop interrupted before its first
@@ -789,19 +795,22 @@ async function checkTurnBoundaryInterrupt(
     const contextSummary = buildContextSummary(completedStepNames, checkpoint);
 
     try {
-      await prisma.handoffLedger.update({
-        where: { id: openLedger.id, ...(govContext.hierarchical ? { tenantId: govContext.tenantId, runId: govContext.runId } : {}) },
-        // Freeze the checkpoint AND refresh the summary in one write. The
-        // summary is only ever rewritten here at the null→frozen transition
-        // (never on an already-frozen ledger), so the audit copy stays as
-        // immutable as the checkpoint itself. Skip the summary write only when
-        // the checkpoint genuinely yields no context (keeps createHandoff's
-        // own text — e.g. completed-step names — instead of clobbering it).
-        data: {
-          checkpoint: checkpoint as any,
-          ...(contextSummary !== NO_PRIOR_CONTEXT ? { contextSummary } : {}),
-        },
-      });
+      const data = {
+        checkpoint: checkpoint as any,
+        ...(contextSummary !== NO_PRIOR_CONTEXT ? { contextSummary } : {}),
+      };
+      if (govContext.hierarchical) {
+        await prisma.handoffLedger.updateMany({
+          where: {
+            id: openLedger.id, tenantId: govContext.tenantId, runId: govContext.runId,
+            runStepId: govContext.runStepId, status: "OPEN", checkpoint: { equals: Prisma.DbNull },
+            step: { status: "RUNNING", startedAt: govContext.claimStartedAt, ...ownRunStep(govContext.tenantId) },
+          },
+          data,
+        });
+      } else {
+        await prisma.handoffLedger.update({ where: { id: openLedger.id }, data });
+      }
     } catch (err) {
       logger.warn(
         { runId: govContext.runId, handoffId: openLedger.id, err },
@@ -1252,8 +1261,8 @@ async function runProviderAgentLoopInner(
   // A stop may land during steering, backoff, capability negotiation or
   // provider failover. Check at each dispatch as well as before the drain.
   const beforeModel = govContext?.hierarchical ? async () => {
-    await govContext.assertResumeClaim?.();
     await checkTurnBoundaryInterrupt(govContext, buildCheckpoint);
+    await govContext.assertResumeClaim?.();
   } : govContext?.assertResumeClaim;
 
   // Pre-flight breaker check: don't dial a head provider that just burned

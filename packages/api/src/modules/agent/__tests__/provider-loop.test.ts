@@ -14,6 +14,7 @@
  *   • model hierarchy resolveModelForProvider (§2.4 / F-020),
  *   • trial path routed through the unified loop with the maxTurns clamp.
  */
+import { Prisma } from "@prisma/client";
 import { ResumeClaimError } from "../resume-claim";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -34,6 +35,8 @@ vi.mock("../../../lib/logger", () => ({
 
 const runRead = vi.hoisted(() => vi.fn());
 const checkpointWrite = vi.hoisted(() => vi.fn());
+const freezeLedger = vi.hoisted(() => vi.fn());
+const legacyFreeze = vi.hoisted(() => vi.fn());
 const steeringFindMany = vi.hoisted(() => vi.fn());
 const steeringUpdateMany = vi.hoisted(() => vi.fn());
 const aiConfigFindMany = vi.hoisted(() => vi.fn());
@@ -44,7 +47,8 @@ const benchRunCreate = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({
   prisma: {
     run: { findFirst: runRead },
-    runStep: { updateMany: checkpointWrite },
+    runStep: { updateMany: checkpointWrite, findMany: vi.fn().mockResolvedValue([]) },
+    handoffLedger: { updateMany: freezeLedger, update: legacyFreeze },
     steeringMessage: {
       findMany: (...a: unknown[]) => steeringFindMany(...a),
       updateMany: (...a: unknown[]) => steeringUpdateMany(...a),
@@ -889,12 +893,13 @@ it("BRA-316: a resumed provider retry checks ownership again after backoff", asy
 describe.each(["manager", "worker"] as const)("BRA-111 hierarchical %s model entry", (hierarchical) => {
   const config = () => ({
     systemPrompt: "system", userMessage: "clock", toolNames: ["get_time"],
-    govContext: { ...GOV, hierarchical, assertResumeClaim: vi.fn(async () => {}) },
+    govContext: { ...GOV, hierarchical, claimStartedAt: new Date(1234), assertResumeClaim: vi.fn(async () => {}) },
   });
   const loop = () => runProviderAgentLoop(config(), GROQ_CONFIG);
   beforeEach(() => {
     runRead.mockReset().mockResolvedValue({ status: "RUNNING", handoffs: [] });
     checkpointWrite.mockReset().mockResolvedValue({ count: 1 });
+    freezeLedger.mockReset().mockResolvedValue({ count: 1 });
     chatCompletionMock.mockReset().mockResolvedValue(completion({ content: "ok" }));
   });
 
@@ -927,6 +932,43 @@ describe.each(["manager", "worker"] as const)("BRA-111 hierarchical %s model ent
     });
     await expect(loop()).rejects.toMatchObject({ name: "HandoffInterrupt", runStatus: "PAUSED" });
     expect(chatCompletionMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects takeover during the last run read before dispatch", async () => {
+    const options = config();
+    const lost = new ResumeClaimError(true);
+    steeringFindMany.mockImplementationOnce(async () => {
+      runRead.mockImplementationOnce(async () => {
+        options.govContext.assertResumeClaim.mockRejectedValue(lost);
+        return { status: "RUNNING", handoffs: [] };
+      });
+      return [];
+    });
+    await expect(runProviderAgentLoop(options, GROQ_CONFIG)).rejects.toBe(lost);
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { target: GOV.runStepId, count: 1, writes: 1 },
+    { target: "sibling", count: 1, writes: 0 },
+    { target: GOV.runStepId, count: 0, writes: 0 },
+  ])("stops on an open handoff and freezes only its owner (target $target, checkpoint count $count)", async ({ target, count, writes }) => {
+    const options = config();
+    const { tenantId, runId, runStepId, claimStartedAt } = options.govContext;
+    runRead.mockResolvedValue({ status: "RUNNING", handoffs: [{ id: "handoff", runStepId: target, checkpoint: null }] });
+    checkpointWrite.mockResolvedValue({ count });
+    await expect(runProviderAgentLoop(options, GROQ_CONFIG)).rejects.toMatchObject({ name: "HandoffInterrupt" });
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+    expect(checkpointWrite).toHaveBeenCalledOnce();
+    expect(legacyFreeze).not.toHaveBeenCalled();
+    expect(freezeLedger).toHaveBeenCalledTimes(writes);
+    if (writes) expect(freezeLedger.mock.calls[0][0]).toMatchObject({
+      where: {
+        id: "handoff", tenantId, runId, runStepId, status: "OPEN", checkpoint: { equals: Prisma.DbNull },
+        step: { status: "RUNNING", startedAt: claimStartedAt },
+      },
+      data: { checkpoint: { messages: [{ role: "user", content: "clock" }] } },
+    });
   });
 
   it("stops the fallback request when a run ends during capability negotiation", async () => {
