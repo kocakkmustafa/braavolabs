@@ -11,6 +11,14 @@ export const RESEARCH_LIMITS = {
   maxCostUsd: { min: 0.1, max: 10, default: 1.0 },
 } as const;
 
+// BRA-340: normalise subtraction noise only for deciding what can run next
+// (e.g. 0.10 - (0.09 + 0.01)). Never round or cap the recorded spend here.
+// A single model call may still overshoot before its cost is reported.
+export function remainingResearchBudget(maxCostUsd: unknown, spent: number): number {
+  const remaining = Number(maxCostUsd) - spent;
+  return Number.isFinite(remaining) && remaining > 0 ? Number(remaining.toFixed(12)) : 0;
+}
+
 function clampNumber(value: unknown, min: number, max: number, integer: boolean): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   const v = integer ? Math.trunc(value) : value;

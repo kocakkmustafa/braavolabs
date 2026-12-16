@@ -33,7 +33,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
-import { RESEARCH_LIMITS } from "./research-limits";
+import { RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
 import { summarizeCompareMetrics, stripUntrustedMetrics } from "../../services/compare-metrics";
 import { compareAcrossModels, validateModelSelections, type ModelSelection } from "../../services/multi-model";
 
@@ -407,14 +407,6 @@ async function runCompareSession(sessionId: string, opts: StartCompareOptions): 
       },
     });
   }
-}
-
-// BRA-340: normalise subtraction noise only for deciding what can run next
-// (e.g. 0.10 - (0.09 + 0.01)). Never round or cap the recorded spend here.
-// A single model call may still overshoot before its cost is reported.
-function remainingResearchBudget(maxCostUsd: unknown, spent: number): number {
-  const remaining = Number(maxCostUsd) - spent;
-  return Number.isFinite(remaining) && remaining > 0 ? Number(remaining.toFixed(12)) : 0;
 }
 
 /**

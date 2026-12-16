@@ -34,6 +34,7 @@
 
 import { logger } from "../lib/logger";
 import { runAgentLoop } from "../modules/agent/claude";
+import { remainingResearchBudget } from "../modules/research/research-limits";
 import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CLOUD_BLOCKED_MESSAGE } from "./provider-chain";
 import type { AIProviderType } from "./ai-client";
 import { assertReasoningEffortSupported, type ReasoningEffort } from "./reasoning-effort";
@@ -443,7 +444,7 @@ export async function compareAcrossModels(
   if (requestedRounds > 0 && perModel.length >= 2) {
     for (let round = 0; round < requestedRounds; round++) {
       const spent = perModel.reduce((s, c) => s + c.costUsd, 0);
-      const remaining = maxCostUsd - spent;
+      const remaining = remainingResearchBudget(maxCostUsd, spent);
       if (remaining <= 0) break; // budget reached → stop debating
       const roundBudget = remaining / perModel.length;
       const answersSnapshot = perModel.map((c) => c.answer); // all debate the same round-state
@@ -490,7 +491,8 @@ export async function compareAcrossModels(
 
   // Rule #8 total check (plan §2.5 budget leg): the candidate phase alone
   // exhausted the budget → do NOT dig deeper with a synthesis call.
-  if (candidateCost >= maxCostUsd) {
+  const synthesisBudget = remainingResearchBudget(maxCostUsd, candidateCost);
+  if (synthesisBudget <= 0) {
     logger.warn(
       { tenantId, candidateCost, maxCostUsd },
       "Multi-model compare budget exhausted by the candidate phase — skipping synthesis",
@@ -524,7 +526,7 @@ export async function compareAcrossModels(
       userMessage: judgeInput,
       toolNames: [],
       maxTurns: 1,
-      budgetUsd: Math.max(0.01, maxCostUsd - candidateCost),
+      budgetUsd: synthesisBudget,
       tenantId,
     });
     const parsed = parseSynthesisReply(synth.finalContent);
