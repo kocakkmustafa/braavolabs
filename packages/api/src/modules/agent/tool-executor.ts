@@ -469,7 +469,7 @@ export async function executeTool(
     extraTools?: Map<string, ToolDefinition>;
     /**
      * BRA-111: the call comes from a hierarchical-runner loop (see AgentGovContext.hierarchical).
-     * Such a call is deferred while the run is WAITING_APPROVAL and, with EXACT_ACTION_APPROVAL
+     * Such a call requires a RUNNING run and, with EXACT_ACTION_APPROVAL
      * off, an approval-needing tool is refused instead of opening an approval nobody can resume.
      */
     hierarchical?: "manager" | "worker";
@@ -538,26 +538,23 @@ export async function executeTool(
     };
   }
 
-  // BRA-111 P1: a hierarchical loop whose run is already waiting for a decision starts nothing
-  // new (calls queued behind the gated one, a second worker racing the first). The error text
-  // is deliberately NOT the approval-pause text: this call did not open an approval.
-  if (context.hierarchical && context.runId) {
-    // Tenant-scoped (rule #10): the run must belong to the acting tenant's pipeline/company.
-    // Fail-closed, like the runner's strict pre-delegation read: a read that fails starts nothing (the model is told
-    // the call was deferred and may retry); starting a tool on an unreadable status could repeat a side effect.
-    const runStatus = await prisma.run
-      .findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } })
-      .then((r) => r?.status ?? null)
-      .catch(() => "UNREADABLE" as const);
-    if (runStatus === "WAITING_APPROVAL" || runStatus === "UNREADABLE") {
+  // BRA-111: a queued tool must not start after a pause, manual stop or approval wait.
+  // A missing tenant-scoped row or an unreadable status cannot authorize a call.
+  if (context.hierarchical) {
+    const run = context.runId
+      ? await prisma.run
+          .findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } })
+          .catch(() => null)
+      : null;
+    if (run?.status !== "RUNNING") {
+      const reason = !run?.status
+        ? "the run status could not be read"
+        : run.status === "WAITING_APPROVAL" ? "the run is waiting for an approval" : "the run is not running";
       return {
         output: null,
         status: "FAILED",
         durationMs: Date.now() - start,
-        error:
-          runStatus === "UNREADABLE"
-            ? `Deferred: the run status could not be read; "${toolName}" was not started`
-            : `Deferred: the run is waiting for an approval; "${toolName}" was not started`,
+        error: `Deferred: ${reason}; "${toolName}" was not started`,
       };
     }
   }
