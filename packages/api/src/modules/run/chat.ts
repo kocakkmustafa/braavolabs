@@ -10,9 +10,10 @@
  * GET en yeni mesaj başta döner (createdAt desc, id desc); istemci görüntülerken ters çevirir.
  * `queued`: mesaj steer kuyruğuna girdi (PENDING/RUNNING/PAUSED/WAITING_APPROVAL). PAUSED/WAITING_APPROVAL'da ajan çalışana dek
  * tüketilmez — "iletildi/okundu" DEĞİL. Bitmiş koşuda queued:false. Durum, yazım transaction'ı İÇİNDE yeniden okunur
- * (Prisma'da FOR UPDATE yok; okuma–yazma arası geçiş yarışı kabul edilmiş, yalnız kuyruk bayrağını etkiler).
+ * ve koşu satırının kilidi kayıt tamamlanana kadar tutulur.
  * Asistan yanıtı üretimi bu işte YOK (ENGEL/KARAR): ajan döngüsü yanıtlarını sohbete yazmaz; ayrı iş.
  */
+import { lockRunForSteering } from "./steering";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
@@ -32,7 +33,7 @@ export const CHAT_RATE_LIMIT = {
   // tenantId:userId — tek üye tüm kiracının sohbetini kilitlemesin.
   identify: (req: { auth?: { tenantId: string; userId: string } }) => (req.auth ? `${req.auth.tenantId}:${req.auth.userId}` : undefined),
 } as const;
-export const STEERABLE_STATUSES = ["PENDING", "RUNNING", "PAUSED", "WAITING_APPROVAL"] as const;
+export { STEERABLE_STATUSES } from "./steering";
 
 export const chatBodySchema = z.object({ content: z.string().trim().min(1).max(CHAT_MAX_CONTENT) }).strict();
 
@@ -104,12 +105,10 @@ export async function postChat(db: any, input: { tenantId: string; userId: strin
   const { tenantId, userId } = input;
 
   return db.$transaction(async (tx: any) => {
-    const run = await tx.run.findFirst({ where: { id: input.runId, pipeline: { company: { tenantId } } }, select: { id: true, status: true } });
-    if (!run) throw new AppError(404, "Run not found");
+    const run = await lockRunForSteering(tx, tenantId, input.runId);
     const count = await tx.jobMessage.count({ where: { tenantId, runId: run.id } });
     if (count >= CHAT_MAX_MESSAGES_PER_RUN) throw new AppError(409, "Chat message limit reached for this job.", undefined, "chat_limit");
-    // Sayım READ COMMITTED altında: eşzamanlı iki POST tavanı 1-2 mesaj aşabilir (kabul edilmiş; sert kilit yok).
-    const queued = (STEERABLE_STATUSES as readonly string[]).includes(run.status);
+    const queued = run.steerable;
     if (queued) {
       const pending: Array<{ content: string }> = await tx.steeringMessage.findMany({
         where: { runId: run.id, kind: "STEER", consumedAt: null },
