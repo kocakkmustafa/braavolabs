@@ -10,7 +10,7 @@ type Row = Record<string, any>;
 const db = vi.hoisted(() => ({
   users: [] as Row[], tenants: [] as Row[], members: [] as Row[], approvals: [] as Row[], runs: [] as Row[],
   devices: [] as Row[], prefs: [] as Row[], publishers: [] as Row[], logs: [] as Row[], mobileSubs: [] as Row[],
-  selects: [] as unknown[], created: [] as Row[],
+  selects: [] as unknown[], created: [] as Row[], windows: [] as Row[],
 }));
 
 vi.mock("../../lib/db", () => {
@@ -20,7 +20,11 @@ vi.mock("../../lib/db", () => {
     if (k === "OR") return (v as Row[]).some((w) => eq(row, w));
     return row[k] === v;
   });
-  const many = (rows: () => Row[]) => vi.fn(async (a: Row) => { db.selects.push(a.select); return rows().filter((r) => eq(r, a.where ?? {})); });
+  const many = (rows: () => Row[]) => vi.fn(async (a: Row) => {
+    db.selects.push(a.select);
+    db.windows.push({ take: a.take, orderBy: a.orderBy });
+    return rows().filter((r) => eq(r, a.where ?? {})).slice(0, a.take);
+  });
   const one = (rows: () => Row[], key: string) => vi.fn(async (a: Row) => { db.selects.push(a.select); return rows().find((r) => r[key] === a.where[key]) ?? null; });
   return {
     prisma: {
@@ -108,7 +112,7 @@ function seed() {
     { id: "s1", tenantId: "tA", provider: "apple", productId: "p", status: "active", planTier: "TEAM", startedAt: new Date(), expiresAt: new Date(), autoRenew: true, originalTransactionId: "OTX_SECRET", latestReceipt: "RECEIPT_SECRET" },
     { id: "s2", tenantId: "tB", provider: "google", productId: "q", status: "active", planTier: "INDIVIDUAL", startedAt: new Date(), expiresAt: new Date(), autoRenew: true, originalTransactionId: "OTX_B" },
   ];
-  db.selects = []; db.created = [];
+  db.selects = []; db.created = []; db.windows = [];
 }
 
 function route() {
@@ -146,6 +150,46 @@ describe("BRA-145: personal data export", () => {
     expect(headers["Cache-Control"]).toBe("no-store");
     expect(headers["Content-Disposition"]).toMatch(/^attachment; filename="braavolabs-data-export-\d{4}-\d{2}-\d{2}\.json"$/);
     expect(res.statusCode).toBe(200);
+  });
+
+  it("reads one extra row per list with a unique tie-breaker on equal timestamps", async () => {
+    await exportFor("uA", "tA");
+    const windowFor = (direction: string) => ({ take: 1001, orderBy: [{ createdAt: direction }, { id: direction }] });
+    expect(db.windows).toEqual([windowFor("asc"), ...Array(5).fill(windowFor("desc"))]);
+  });
+
+  it.each([999, 1000, 1001])("reports truncation only beyond the cap for %i owned runs", async count => {
+    const [mine, otherOwner, otherTenant] = db.runs;
+    db.runs = [otherOwner, otherTenant, ...Array.from({ length: count }, (_, i) => ({ ...mine, id: `owned-${i}` }))];
+    const { res } = await exportFor("uA", "tA");
+    expect(res.body.exportLimits).toEqual({ perList: 1000, truncatedLists: count > 1000 ? ["ownedRuns"] : [] });
+    expect(res.body.ownedRuns).toHaveLength(Math.min(count, 1000));
+    expect(res.body.ownedRuns.at(-1).id).toBe(`owned-${Math.min(count, 1000) - 1}`);
+    expect(JSON.stringify(res.body)).not.toContain("owned-1000");
+  });
+
+  it.each([
+    ["members", "companyMemberships", "companyId"],
+    ["approvals", "approvalDecisions", "id"],
+    ["devices", "devices", "id"],
+    ["logs", "activity", "resourceId"],
+    ["mobileSubs", "subscription.storeSubscriptions", "productId"],
+  ] as const)("reports only the overflowing %s list and excludes its extra row", async (table, path, field) => {
+    const row = db[table][0];
+    db[table] = Array.from({ length: 1001 }, (_, i) => ({ ...row, [field]: `entry-${i}` }));
+    const { res } = await exportFor("uA", "tA");
+    expect(res.body.exportLimits).toEqual({ perList: 1000, truncatedLists: [path] });
+    expect(res.body).toHaveProperty(`${path}.length`, 1000);
+    expect(JSON.stringify(res.body)).not.toContain("entry-1000");
+  });
+
+  it("lists all truncated sections for this request only", async () => {
+    db.runs = Array(1001).fill(db.runs[0]);
+    db.logs = Array(1001).fill(db.logs[0]);
+    const a = await exportFor("uA", "tA");
+    const b = await exportFor("uB", "tB");
+    expect(a.res.body.exportLimits.truncatedLists).toEqual(["ownedRuns", "activity"]);
+    expect(b.res.body.exportLimits.truncatedLists).toEqual([]);
   });
 
   it("contains the requester's profile, memberships, decisions, devices and subscription summary", async () => {
