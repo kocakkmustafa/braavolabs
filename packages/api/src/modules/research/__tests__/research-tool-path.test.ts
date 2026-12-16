@@ -222,6 +222,20 @@ describe("BRA-340 — stop paid work at the session budget", () => {
   const start = (multiModel = false) =>
     startResearch({ tenantId: "tenant-1", companyId: "company-1", query: "q", multiModel });
 
+  it.each(["distill", "final"])("records metered %s failure once, without storing provider details", async phase => {
+    stubSearch();
+    sessionMock.findUnique.mockResolvedValue(persisted({ maxRounds: 1 }));
+    if (phase === "final") runAgentLoopMock.mockResolvedValueOnce(followUp(0.04));
+    const failure = Object.defineProperty(new Error("internal provider detail"), "costSoFarUsd", { value: 0.06 });
+    runAgentLoopMock.mockRejectedValueOnce(failure);
+    await start();
+    await settled("FAILED");
+    expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ costUsd: expect.closeTo(phase === "final" ? 0.1 : 0.06, 10) }),
+    }));
+    expect(JSON.stringify(sessionMock.update.mock.calls)).not.toContain("internal provider detail");
+  });
+
   it.each([
     { maxRounds: 1, spent: 0.1 },
     { maxRounds: 2, spent: 0.16 },

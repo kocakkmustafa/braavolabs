@@ -28,6 +28,7 @@ vi.mock("../../modules/agent/claude", () => ({
 }));
 
 import { compareAcrossModels, parseSynthesisReply, MAX_CANDIDATES } from "../multi-model";
+import { summarizeCompareMetrics } from "../compare-metrics";
 
 const TENANT = "tenant-mm";
 
@@ -200,6 +201,11 @@ describe("compareAcrossModels — candidate failures (allSettled)", () => {
     expect(runAgentLoopMock).toHaveBeenCalledTimes(2);
     expect(r.synthesisStatus).toBe("budget_skipped");
     expect(r.totalCostUsd).toBeCloseTo(0.1, 10);
+    const metrics = summarizeCompareMetrics(r);
+    expect(metrics.candidates.find((c) => !c.ok)?.costUsd).toBe(0.06);
+    expect(metrics.totals.candidateCostUsd).toBe(r.totalCostUsd);
+    expect(metrics.totals.synthesizerCostUsd).toBe(0);
+    expect(Object.keys(JSON.parse(JSON.stringify(r)).failed[0]).sort()).toEqual(["error", "model", "provider"]);
     expect(JSON.stringify(r)).not.toContain("internal provider detail");
   });
 
@@ -230,6 +236,10 @@ describe("compareAcrossModels — candidate failures (allSettled)", () => {
     expect(synthCalls()[0].budgetUsd).toBeCloseTo(0.07, 10);
     expect(r.synthesisStatus).toBe("unavailable");
     expect(r.totalCostUsd).toBeCloseTo(0.06, 10);
+    const { totals } = summarizeCompareMetrics(r);
+    expect(totals.candidateCostUsd).toBeCloseTo(0.03, 10);
+    expect(totals.synthesizerCostUsd).toBe(0.03);
+    expect(totals.candidateCostUsd + totals.synthesizerCostUsd).toBe(totals.totalCostUsd);
     expect(JSON.stringify(r)).not.toContain("internal provider detail");
   });
 
