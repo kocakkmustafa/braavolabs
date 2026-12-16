@@ -297,6 +297,8 @@
       "saveFailedToast": "Tidak dapat menyimpan — coba lagi.",
       "exportMyData": "Unduh data saya",
       "exportMyDataHint": "Unduh data pribadi Anda dalam satu atau beberapa berkas JSON. Kata sandi, token, dan kunci tidak pernah disertakan.",
+      "exportPreparing": "Menyiapkan bagian {page}…",
+      "exportRequested": "File telah diminta. Periksa unduhan di browser Anda.",
       "exportNext": "Unduh bagian {page}",
       "exportMore": "Bagian {page} telah diminta. Masih ada data yang perlu diunduh.",
       "exportComplete": "Semua bagian telah diminta. Periksa daftar unduhan di peramban Anda.",

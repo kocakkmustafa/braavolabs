@@ -352,12 +352,38 @@ it("keeps the next part after throttling and restarts after an expired continuat
   const h = settingsHarness(); await h.mount();
   await download(h, part(1, "retry"));
   await download(h, new ApiRequestError(429, "temporary"), "exportNext");
-  expect(h.feedback).toContainEqual(["app.settings.exportFailedToast", "error"]);
+  expect(h.text()).toContain("app.settings.exportFailedToast");
+  expect(h.text()).not.toContain("app.settings.exportMore");
+  expect(h.feedback).not.toContainEqual(["app.settings.exportFailedToast", "error"]);
   await download(h, new ApiRequestError(400, "expired"), "exportNext");
   expect(h.text()).toContain("app.settings.exportRestart");
+  expect(h.text()).not.toContain("app.settings.exportFailedToast");
   expect(h.downloads).toHaveLength(1);
   await download(h, part(1, null));
   expect(exportCalls(h).map(call => call[2])).toEqual([null, "retry", "retry", null]);
+  h.unmount();
+});
+
+it.each([
+  ["temporary", "exportFailedToast", "error"],
+  ["expired", "exportRestart", "error"],
+  ["complete", "exportComplete", "info"],
+  ["more", "exportMore", "info"],
+])("reports a late export result once outside the profile panel: %s", async (result, message, tone) => {
+  const h = settingsHarness(); await h.mount();
+  await download(h, part(1, "cursor"));
+  const pending = deferred();
+  h.pending["users.exportMyData"] = pending.promise;
+  const action = h.button("app.settings.exportNext").props.onClick();
+  await h.nav("navNotifications");
+  if (result === "temporary") pending.reject(new Error("offline"));
+  else if (result === "expired") pending.reject(new ApiRequestError(400, "expired"));
+  else pending.resolve(part(2, result === "more" ? "another" : null));
+  await action;
+  expect(h.feedback).toEqual([[`app.settings.${message}`, tone]]);
+  await h.nav("navProfile");
+  expect(h.text()).toContain(`app.settings.${message}`);
+  expect(h.feedback).toHaveLength(1);
   h.unmount();
 });
 
@@ -382,6 +408,8 @@ it("still downloads older exports and warns about a truncated list with no conti
   const h = settingsHarness(); await h.mount();
   const { exportLimits, ...legacy } = part(1, null);
   await download(h, legacy);
+  expect(h.text()).toContain("app.settings.exportRequested");
+  expect(h.text()).not.toContain("app.settings.exportComplete");
   expect(JSON.parse(await h.downloads[0].blob.text())).toEqual(legacy);
   await download(h, { ...legacy, exportLimits: { perList: exportLimits.perList, truncatedLists: ["activity"] } });
   expect(h.downloads).toHaveLength(2);
@@ -397,10 +425,12 @@ it("cleans up a failed download without advancing, even across a token refresh",
   await download(h, part(2, null), "exportNext");
   expect(h.revoked).toHaveLength(2);
   expect(h.text()).not.toContain("app.settings.exportComplete");
+  expect(h.text()).toContain("app.settings.exportFailedToast");
   h.session.token = "rotated"; h.render();
   h.rejectDownload = false;
   await download(h, part(2, null), "exportNext");
   expect(exportCalls(h).at(-1)?.slice(1, 3)).toEqual(["rotated", "continue"]);
+  expect(h.text()).not.toContain("app.settings.exportFailedToast");
   expect(h.downloads).toHaveLength(2);
   h.unmount();
 });

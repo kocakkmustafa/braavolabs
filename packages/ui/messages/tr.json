@@ -297,6 +297,8 @@
       "saveFailedToast": "Kaydedilemedi — tekrar dene.",
       "exportMyData": "Verilerimi indir",
       "exportMyDataHint": "Kişisel verilerini bir veya daha fazla JSON dosyası olarak indir. Parolalar, jetonlar ve anahtarlar hiçbir zaman dahil edilmez.",
+      "exportPreparing": "{page}. parça hazırlanıyor…",
+      "exportRequested": "Dosya istendi. Tarayıcının indirilenler bölümünü kontrol et.",
       "exportNext": "{page}. parçayı indir",
       "exportMore": "{page}. parça istendi. İndirilecek başka veriler var.",
       "exportComplete": "Tüm parçalar istendi. Tarayıcının indirilenler bölümünü kontrol et.",

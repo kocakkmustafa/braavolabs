@@ -297,6 +297,8 @@
       "saveFailedToast": "Échec de l'enregistrement — réessayez.",
       "exportMyData": "Télécharger mes données",
       "exportMyDataHint": "Télécharge tes données personnelles dans un ou plusieurs fichiers JSON. Les mots de passe, jetons et clés sont toujours exclus.",
+      "exportPreparing": "Préparation de la partie {page}…",
+      "exportRequested": "Fichier demandé. Vérifiez les téléchargements de votre navigateur.",
       "exportNext": "Télécharger la partie {page}",
       "exportMore": "Partie {page} demandée. Il reste des données à télécharger.",
       "exportComplete": "Toutes les parties ont été demandées. Vérifie les téléchargements de ton navigateur.",

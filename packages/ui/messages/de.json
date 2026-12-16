@@ -297,6 +297,8 @@
       "saveFailedToast": "Speichern fehlgeschlagen — erneut versuchen.",
       "exportMyData": "Meine Daten herunterladen",
       "exportMyDataHint": "Lade deine persönlichen Daten als eine oder mehrere JSON-Dateien herunter. Passwörter, Tokens und Schlüssel sind nie enthalten.",
+      "exportPreparing": "Teil {page} wird vorbereitet…",
+      "exportRequested": "Datei angefordert. Prüfe die Downloads in deinem Browser.",
       "exportNext": "Teil {page} herunterladen",
       "exportMore": "Teil {page} angefordert. Weitere Daten sind verfügbar.",
       "exportComplete": "Alle Teile angefordert. Prüfe die Downloads in deinem Browser.",

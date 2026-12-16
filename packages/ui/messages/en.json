@@ -297,6 +297,8 @@
       "saveFailedToast": "Couldn't save — try again.",
       "exportMyData": "Download my data",
       "exportMyDataHint": "Download your personal data as one or more JSON files. Passwords, tokens and keys are never included.",
+      "exportPreparing": "Preparing part {page}…",
+      "exportRequested": "File requested. Check your browser downloads.",
       "exportNext": "Download part {page}",
       "exportMore": "Part {page} requested. More data remains.",
       "exportComplete": "All parts requested. Check your browser downloads.",

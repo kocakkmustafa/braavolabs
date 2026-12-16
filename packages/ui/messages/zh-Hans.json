@@ -297,6 +297,8 @@
       "saveFailedToast": "无法保存，请重试。",
       "exportMyData": "下载我的数据",
       "exportMyDataHint": "将个人数据下载为一个或多个 JSON 文件。文件中不包含密码、令牌或密钥。",
+      "exportPreparing": "正在准备第 {page} 部分…",
+      "exportRequested": "已请求文件。请查看浏览器的下载列表。",
       "exportNext": "下载第 {page} 部分",
       "exportMore": "已请求第 {page} 部分。还有数据待下载。",
       "exportComplete": "已请求所有部分。请检查浏览器的下载列表。",
