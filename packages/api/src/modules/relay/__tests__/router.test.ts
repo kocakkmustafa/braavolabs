@@ -745,6 +745,41 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       expect(res.chunks.join("").match(/event: done/g)).toHaveLength(1);
     });
 
+    it.each(["host", "phone"])("ignores stale instructions while the registry still lags behind %s end", async source => {
+      const session = await register({ surface: "desktop" });
+      await invoke(postCommandHandler, mockReq({ ...session, body: steer }));
+      __relayTestControls.setRegistryFailure(true);
+      try {
+        const end = source === "host"
+          ? await invoke(postEventHandler, mockReq({ ...session, body: { type: "status", state: "ended" } }))
+          : await invoke(postCommandHandler, mockReq({ ...session, body: { type: "kill" } }));
+        expect(end.res.statusCode).toBe(202);
+      } finally {
+        __relayTestControls.setRegistryFailure(false);
+      }
+      relayState.sessions.clear();
+      const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
+      expect(frames(res).map((frame: { type: string }) => frame.type)).toEqual(source === "host" ? [] : ["kill"]);
+      expect(res.ended).toBe(true);
+    });
+
+    it("closes on heartbeat when end was recorded but its event was lost", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        const session = await register(daemon);
+        const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
+        __relayTestControls.setForceExecError(true);
+        const end = await invoke(postEventHandler, mockReq({ ...session, body: { type: "status", state: "ended" } }));
+        expect(end.res.statusCode).toBe(202);
+        await vi.advanceTimersByTimeAsync(25_000);
+        expect(res.ended).toBe(true);
+        expect(frames(res)).toEqual([]);
+      } finally {
+        __relayTestControls.setForceExecError(false);
+        vi.useRealTimers();
+      }
+    });
+
     it("ignores a delayed publish on an open stream if the host ends first", async () => {
       const session = await register(daemon);
       const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
