@@ -5,6 +5,25 @@ export class ResumeClaimError extends Error {
   }
 }
 
+/** Retry a failed read once. A persistent outage is not evidence of takeover.
+ * Use the ownership-guarded failure exit in that case. Parallel siblings share
+ * the first stop so an older successful read cannot restart dispatch. */
+export function createResumeGuard(isOwner: () => Promise<boolean>): () => Promise<void> {
+  let stopped: ResumeClaimError | undefined;
+  return async () => {
+    if (stopped) throw stopped;
+    let owned: boolean;
+    try {
+      owned = await isOwner().catch(isOwner);
+    } catch {
+      stopped ??= new ResumeClaimError(false);
+      throw stopped;
+    }
+    if (!owned) stopped ??= new ResumeClaimError(true);
+    if (stopped) throw stopped;
+  };
+}
+
 /** Drain already-started work before the step closes its cost ledger. */
 export async function drainDispatches<T>(pending: Promise<T>[], drain: boolean): Promise<T[]> {
   if (!drain) return Promise.all(pending);

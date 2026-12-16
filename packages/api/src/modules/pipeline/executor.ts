@@ -1,4 +1,4 @@
-import { ResumeClaimError } from "../agent/resume-claim";
+import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -590,19 +590,9 @@ export async function executeStep(
   // BRA-316: the original delivery may still be alive after losing its queue lock.
   // Only approval resumes reuse a running row. Check the original CAS key before
   // new work. This cannot revoke a request already sent or lock across network I/O.
-  let stopped: ResumeClaimError | undefined;
-  const assertResumeClaim = resumed ? async () => {
-    if (stopped) throw stopped;
-    const read = () => prisma.runStep.findFirst({ where: { ...owned, runId }, select: { id: true } });
-    // Retry a transient read once. A persistent outage is not evidence of takeover.
-    // Let the ordinary ownership-guarded failure exit handle it, never call a provider.
-    const row = await read().catch(read).catch(() => {
-      stopped ??= new ResumeClaimError(false);
-      throw stopped;
-    });
-    if (!row) stopped ??= new ResumeClaimError(true);
-    if (stopped) throw stopped;
-  } : undefined;
+  const assertResumeClaim = resumed ? createResumeGuard(async () =>
+    !!(await prisma.runStep.findFirst({ where: { ...owned, runId }, select: { id: true } })),
+  ) : undefined;
   const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
     try {
       await prisma.runStep.update({ where: owned, data });
