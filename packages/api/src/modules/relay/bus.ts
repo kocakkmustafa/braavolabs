@@ -111,6 +111,26 @@ export async function getBufferedSessionEvents(sessionId: string, tenantId: stri
   }
 }
 
+// MULTI keeps a successful RPUSH even when PUBLISH returns an error. No reader
+// may see a rejected command between that write and its removal. The script
+// owns the tail until it returns. A publish with zero listeners still succeeds.
+const BUFFER_AND_PUBLISH = `
+  local buf, payload = KEYS[1], ARGV[1]
+  local size = redis.call("RPUSH", buf, payload)
+  local displaced
+  local ok = pcall(function()
+    redis.call("EXPIRE", buf, ARGV[2])
+    if size > tonumber(ARGV[3]) then displaced = redis.call("LPOP", buf) end
+    redis.call("PUBLISH", ARGV[4], payload)
+  end)
+  if not ok then
+    redis.call("RPOP", buf)
+    if displaced then redis.call("LPUSH", buf, displaced) end
+    return 0
+  end
+  return 1
+`;
+
 /**
  * Redact, assign envelope, buffer, and publish a control command aimed at
  * the LOCAL session. Returns whether the publish actually succeeded
@@ -130,14 +150,10 @@ export async function publishControlCommand(session: SessionRecord, cmd: Control
     const full = { ...redacted, sessionId, seq, ts: new Date().toISOString() } as ControlCommandMessage;
     const payload = JSON.stringify(full);
     const buf = CMDS_BUFFER_KEY(tenantId, sessionId);
-    const result = await redis
-      .multi()
-      .rpush(buf, payload)
-      .ltrim(buf, -BUFFER_MAX, -1)
-      .expire(buf, TTL_SECONDS)
-      .publish(CMDS_CHANNEL(tenantId, sessionId), payload)
-      .exec();
-    if (!result || result.length !== 4 || result.some(([err]) => err)) {
+    const result = await redis.eval(
+      BUFFER_AND_PUBLISH, 1, buf, payload, TTL_SECONDS, BUFFER_MAX, CMDS_CHANNEL(tenantId, sessionId),
+    );
+    if (result !== 1) {
       throw new Error("Relay publish transaction failed");
     }
     return true;

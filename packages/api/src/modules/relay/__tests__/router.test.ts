@@ -94,6 +94,18 @@ vi.mock("../../../lib/redis", () => {
         expireIfNeeded(shared, key);
         return shared.lists.get(key) ?? [];
       },
+      // Command script: the attempted append cannot survive a publish error.
+      eval: async (_script: string, _keys: number, key: string, payload: string, ttl: number, cap: number, channel: string) => {
+        expireIfNeeded(shared, key);
+        const previous = [...(shared.lists.get(key) ?? [])];
+        const result = await client.multi().rpush(key, payload).expire(key, ttl).ltrim(key, -cap, -1).publish(channel, payload).exec();
+        if (!result) return null;
+        if (result.some(([err]: [unknown]) => err)) {
+          shared.lists.set(key, previous);
+          return 0;
+        }
+        return 1;
+      },
       multi: () => {
         const ops: Array<() => unknown> = [];
         const m: any = {
@@ -184,6 +196,7 @@ vi.mock("../../../lib/redis", () => {
   return {
     redis: createClient(shared),
     __relayTestControls: {
+      loseNextNotification: () => { shared.channels.clear(); },
       setForceExecError: (v: boolean) => { shared.forceExecError = v; },
       setClock: (seconds: number) => { shared.now = seconds; },
       setPublishFailure: (failure?: Shared["publishFailure"]) => { shared.publishFailure = failure; },
@@ -760,7 +773,26 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       relayState.sessions.clear();
       const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
       expect(frames(res).map((frame: { type: string }) => frame.type)).toEqual(source === "host" ? [] : ["kill"]);
+      expect((await invoke(getEventsPoll, mockReq(session))).res.body.ended).toBe(true);
+      expect((await invoke(postCommandHandler, mockReq({ ...session, body: steer }))).nextErr?.statusCode).toBe(404);
       expect(res.ended).toBe(true);
+    });
+
+    it("recovers a missed terminal Stop before closing on heartbeat", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        const session = await register({ surface: "desktop" });
+        const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
+        __relayTestControls.loseNextNotification();
+        const stop = await invoke(postCommandHandler, mockReq({ ...session, body: { type: "kill" } }));
+        expect(stop.res.statusCode).toBe(202);
+        expect(frames(res)).toEqual([]);
+        await vi.advanceTimersByTimeAsync(25_000);
+        expect(frames(res)).toMatchObject([{ type: "kill", seq: 1 }]);
+        expect(res.ended).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("closes on heartbeat when end was recorded but its event was lost", async () => {

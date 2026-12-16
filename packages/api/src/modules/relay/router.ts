@@ -394,7 +394,9 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
   }
 
   const write = (cmd: ControlCommandMessage) => {
-    if (closed || cmd.seq <= maxSeqWritten) return;
+    if (closed) return;
+    if (cmd.type === "kill" && !daemonChat) record.status = "ended";
+    if (cmd.seq <= maxSeqWritten) return;
     // A terminal Stop must still reach a reconnecting host. All other
     // instructions are obsolete after end, including a daemon's per-turn Stop.
     if (record.status === "ended" && (daemonChat || cmd.type !== "kill")) return;
@@ -435,7 +437,15 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     try {
       await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
       if (closed) return;
-      if (getSession(relayState, sessionId) !== record || record.status === "ended") return finish();
+      if (getSession(relayState, sessionId) !== record) return finish();
+      if (record.status === "ended") {
+        if (!daemonChat) {
+          const missed = await getBufferedControlCommands(sessionId, tenantId, maxSeqWritten);
+          const stop = missed.find(cmd => cmd.type === "kill");
+          if (stop) write(stop);
+        }
+        return finish();
+      }
       res.write(`: keepalive ${Date.now()}\n\n`);
     } catch { cleanup(); } finally { checking = false; }
   }, 25_000);
