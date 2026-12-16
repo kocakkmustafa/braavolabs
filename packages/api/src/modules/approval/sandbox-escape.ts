@@ -29,15 +29,14 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { computeActionHash, type ExactAction } from "./exact-action";
-import { leaksSecret, ESCAPE_TARGET_FORBIDDEN, ESCAPE_TARGET_AMBIGUOUS_SPACE } from "./details";
+import { canonicalEscapeNetworkTarget, leaksSecret, ESCAPE_TARGET_FORBIDDEN, ESCAPE_TARGET_AMBIGUOUS_SPACE, MAX_NET_TARGET_LENGTH } from "./details";
 
 export const MAX_TARGET_LENGTH = 256;
-export const MAX_NET_TARGET_LENGTH = 255;
+export { MAX_NET_TARGET_LENGTH };
 export const SANDBOX_ESCAPE_TYPE = "SANDBOX_ESCAPE" as const;
 
 const KIND_RE = /^[a-z]+\.[a-z_]+$/;
 const REASON_RE = /^[a-z0-9_-]{1,64}$/;
-const HOST_RE = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$|^\[[0-9a-f:]{2,45}\]$/;
 // C0, DEL, C1, bidi controls/isolates, ALM, zero-width, BOM, word joiner & invisible operators.
 // eslint-disable-next-line no-control-regex
 const FORBIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
@@ -73,24 +72,8 @@ function normalizeTarget(kind: string, raw: unknown): { canonical: string; displ
   }
   if (kind.startsWith("net.")) {
     if (raw.length > MAX_NET_TARGET_LENGTH) throw new SandboxEscapeRequestError("target too long");
-    if (/[?#\\@\s]/.test(raw)) throw new SandboxEscapeRequestError("invalid host:port");
-    const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw);
-    let url: URL;
-    try {
-      url = new URL(hasScheme ? raw : `x://${raw}`);
-    } catch {
-      throw new SandboxEscapeRequestError("invalid host:port");
-    }
-    if (url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) throw new SandboxEscapeRequestError("invalid host:port");
-    // URL() drops default ports (https :443); require the port to be written out.
-    const authority = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split("/")[0];
-    const pm = /:(\d{1,5})$/.exec(authority);
-    const port = pm ? Number(pm[1]) : NaN;
-    const host = url.hostname.toLowerCase();
-    if (!(port >= 1 && port <= 65535) || !HOST_RE.test(host) || leaksSecret(host)) {
-      throw new SandboxEscapeRequestError("invalid host:port");
-    }
-    const hp = `${host}:${port}`;
+    const hp = canonicalEscapeNetworkTarget(raw);
+    if (!hp) throw new SandboxEscapeRequestError("invalid host:port");
     return { canonical: hp, display: hp };
   }
   if (!raw.startsWith("/")) throw new SandboxEscapeRequestError("target must be an absolute path");
