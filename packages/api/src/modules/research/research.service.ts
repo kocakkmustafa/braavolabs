@@ -409,6 +409,14 @@ async function runCompareSession(sessionId: string, opts: StartCompareOptions): 
   }
 }
 
+// BRA-340: normalise subtraction noise only for deciding what can run next
+// (e.g. 0.10 - (0.09 + 0.01)). Never round or cap the recorded spend here.
+// A single model call may still overshoot before its cost is reported.
+function remainingResearchBudget(maxCostUsd: unknown, spent: number): number {
+  const remaining = Number(maxCostUsd) - spent;
+  return Number.isFinite(remaining) && remaining > 0 ? Number(remaining.toFixed(12)) : 0;
+}
+
 /**
  * multiModel:true leg of a research session: re-run the query — grounded
  * on a digest of the gathered sources — across the tenant's providers and
@@ -422,6 +430,11 @@ export async function augmentFindingsWithMultiModel(
   costSoFar: number,
 ): Promise<{ findings: unknown; addedCostUsd: number }> {
   try {
+    // Skip optional comparison when its minimum would exceed the balance.
+    const remainingBudget = remainingResearchBudget(session.maxCostUsd, costSoFar);
+    if (remainingBudget < RESEARCH_LIMITS.maxCostUsd.min) {
+      return { findings: stripUntrustedMetrics(findings), addedCostUsd: 0 };
+    }
     const digest = allSources
       .slice(0, 5)
       .map((s, i) => `[${i}] ${s.title ?? "(untitled)"} — ${s.url}\n${s.content.slice(0, 800)}`)
@@ -429,9 +442,7 @@ export async function augmentFindingsWithMultiModel(
     const task = digest
       ? `${session.query}\n\nBase your answer on these sources where possible:\n${digest}`
       : session.query;
-    // NOTE: the compare slice gets max(0.1, remaining), so metrics.budget
-    // (maxCostUsd/exceeded) describes THIS slice, not the session-wide cap.
-    const remainingBudget = Math.max(0.1, Number(session.maxCostUsd) - costSoFar);
+    // metrics.budget describes this slice of the session budget.
     const compare = await compareAcrossModels(session.tenantId, task, {
       maxCostUsd: remainingBudget,
     });
@@ -528,7 +539,8 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
     for (let round = 0; round < session.maxRounds; round++) {
       if (await stopIfCancelled()) return;
       if (totalSources >= session.maxSources) break;
-      if (cost >= Number(session.maxCostUsd)) break;
+      const remainingBudget = remainingResearchBudget(session.maxCostUsd, cost);
+      if (!remainingBudget) break;
 
       // Search every active query in parallel.
       const allHits = (
@@ -591,6 +603,8 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
       // more queries? The reply schema is strict JSON so we can
       // parse it deterministically.
       const distill = await runAgentLoop({
+        // Keep the agent loop's existing $1 default ceiling for larger sessions.
+        budgetUsd: Math.min(1, remainingBudget),
         systemPrompt:
           `You are a research analyst. The user asked: "${session.query}". ` +
           `Below are the sources you've gathered so far. ` +
@@ -665,10 +679,23 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
       return;
     }
 
-    // Ran out of rounds / sources / budget. Synthesise from what we
-    // have so the caller still gets something usable.
+    // Only synthesise after running out of rounds or sources if funds remain.
     if (await stopIfCancelled()) return;
+    const remainingBudget = remainingResearchBudget(session.maxCostUsd, cost);
+    if (!remainingBudget) {
+      await prisma.webResearchSession.update({
+        where: { id: sessionId, tenantId },
+        data: {
+          status: "COMPLETED",
+          findings: { summary: "Research budget reached before a final answer was available.", claims: [] },
+          costUsd: cost,
+          completedAt: new Date(),
+        },
+      });
+      return;
+    }
     const final = await runAgentLoop({
+      budgetUsd: Math.min(1, remainingBudget),
       systemPrompt:
         `Summarise the gathered sources as a concise answer to: "${session.query}". ` +
         `Return JSON: {"summary": string, "claims": [{"claim": string, "citations": [sourceIdx]}]}.`,

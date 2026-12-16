@@ -255,6 +255,15 @@ describe("BRA-340 — stop paid work at the session budget", () => {
     }));
   });
 
+  it("does not raise the existing per-loop budget for a larger session", async () => {
+    stubSearch();
+    sessionMock.findUnique.mockResolvedValue(persisted({ maxRounds: 1, maxCostUsd: 10 }));
+    runAgentLoopMock.mockResolvedValueOnce(followUp(0.1));
+    await start();
+    await settled("COMPLETED");
+    expect(runAgentLoopMock.mock.calls.map(([config]) => config.budgetUsd)).toEqual([1, 1]);
+  });
+
   it("does not turn floating point residue into another round", async () => {
     stubSearch();
     sessionMock.findUnique.mockResolvedValue(persisted({ maxRounds: 3, maxCostUsd: 0.1 }));
