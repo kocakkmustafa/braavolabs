@@ -19,6 +19,13 @@ export function remainingResearchBudget(maxCostUsd: unknown, spent: number): num
   return Number.isFinite(remaining) && remaining > 0 ? Number(remaining.toFixed(12)) : 0;
 }
 
+/** A comparison with no surviving answer can still have metered spend. */
+export class FailedComparison extends Error {
+  constructor(message: string, readonly spentUsd: number) {
+    super(message);
+  }
+}
+
 function clampNumber(value: unknown, min: number, max: number, integer: boolean): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   const v = integer ? Math.trunc(value) : value;

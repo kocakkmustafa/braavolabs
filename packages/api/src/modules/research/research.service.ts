@@ -33,7 +33,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
-import { RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
+import { FailedComparison, RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
 import { summarizeCompareMetrics, stripUntrustedMetrics } from "../../services/compare-metrics";
 import { compareAcrossModels, validateModelSelections, type ModelSelection } from "../../services/multi-model";
 
@@ -403,6 +403,7 @@ async function runCompareSession(sessionId: string, opts: StartCompareOptions): 
       data: {
         status: "FAILED",
         error: message,
+        ...(err instanceof FailedComparison ? { costUsd: err.spentUsd } : {}),
         completedAt: new Date(),
       },
     });
@@ -450,7 +451,7 @@ export async function augmentFindingsWithMultiModel(
       { sessionId: session.id, err },
       "multiModel augment failed (non-fatal) — research findings stand without it",
     );
-    return { findings: stripUntrustedMetrics(findings), addedCostUsd: 0 };
+    return { findings: stripUntrustedMetrics(findings), addedCostUsd: err instanceof FailedComparison ? err.spentUsd : 0 };
   }
 }
 
