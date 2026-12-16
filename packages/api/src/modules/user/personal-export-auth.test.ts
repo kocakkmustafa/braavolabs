@@ -29,6 +29,7 @@ let base: string;
 
 beforeAll(async () => {
   const app = express();
+  app.use(express.json());
   app.use("/api/v1/users", userRouter);
   server = http.createServer(app);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -37,6 +38,24 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
 describe("BRA-145: export endpoint requires authentication", () => {
+  it("protects POST continuation and passes only the authenticated scope to the exporter", async () => {
+    exportMock.mockClear();
+    const post = (token?: string) => fetch(`${base}/page`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ cursor: "opaque" }),
+    });
+    expect((await post()).status).toBe(401);
+    expect(exportMock).not.toHaveBeenCalled();
+    dbMock.user.findFirst.mockResolvedValue({ id: "u1", tenantId: "t1", role: "OWNER" });
+    exportMock.mockResolvedValue({ exportLimits: { page: 2 } });
+    const res = await post(jwt.sign({ userId: "u1", tenantId: "t1", role: "OWNER" }, SECRET));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.has("content-disposition")).toBe(false);
+    expect(exportMock).toHaveBeenCalledWith("u1", "t1", { paged: true, cursor: "opaque" });
+  });
+
   it("no token -> 401, export never built", async () => {
     exportMock.mockClear();
     const res = await fetch(base);
