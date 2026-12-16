@@ -101,3 +101,22 @@ describe("local platform tool dispatch boundary", () => {
     expect(result.turns[0].toolCalls[0].error).toContain("tenant-scoped pipeline"); expect(m.handler).not.toHaveBeenCalled();
   });
 });
+
+describe("BRA-316 local replay boundaries", () => {
+  it.each([false, true])("stops after takeover (already billed = %s)", async (billed) => {
+    let active = billed;
+    const onUsage = vi.fn();
+    const onPaid = vi.fn(() => { active = false; });
+    m.reply = block({});
+    await expect(runLocalAgentLoop({
+      systemPrompt: "Synthetic system", userMessage: "go", toolNames: ["synthetic_tool"],
+      maxTurns: 2, onPaid, onUsage,
+      assertResumeClaim: async () => { if (!active) throw new Error("claim lost"); },
+    })).rejects.toThrow("claim lost");
+    expect(m.handler).not.toHaveBeenCalled();
+    expect(m.spawn).toHaveBeenCalledTimes(Number(billed));
+    expect(onPaid).toHaveBeenCalledTimes(Number(billed));
+    expect(onUsage).toHaveBeenCalledTimes(Number(billed));
+    if (billed) expect(onUsage).toHaveBeenCalledWith(1, 1);
+  });
+});

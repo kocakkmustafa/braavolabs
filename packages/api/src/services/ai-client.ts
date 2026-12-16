@@ -114,6 +114,8 @@ export interface ChatCompletionResult {
 }
 
 export interface ChatCompletionOptions {
+  /** Recheck a resumed step after transport backoff, before another wire request. */
+  assertResumeClaim?: () => Promise<void>;
   reasoningEffort?: ReasoningEffort;
   /** Normalized tool definitions. When the provider/model cannot do native
    * function-calling, chatCompletion throws ToolsUnsupportedError — the
@@ -659,8 +661,10 @@ async function callAnthropic(
   messages: MessageParam[],
   maxTokens: number,
   tools?: ChatToolDef[],
+  guarded = false,
 ): Promise<ChatCompletionResult> {
-  const client = new Anthropic({ apiKey: clientApiKey(config) });
+  // On a resumed step the outer loop checks ownership between attempts.
+  const client = new Anthropic({ apiKey: clientApiKey(config), ...(guarded ? { maxRetries: 0 } : {}) });
   let response: Awaited<ReturnType<typeof client.messages.create>>;
   try {
     response = await client.messages.create({
@@ -711,6 +715,7 @@ async function callOpenAICompatible(
   maxTokens: number,
   tools?: ChatToolDef[],
   reasoningEffort?: ReasoningEffort,
+  assertResumeClaim?: () => Promise<void>,
 ): Promise<ChatCompletionResult> {
   // Resolve base URL: tenant-supplied override (Settings → AI Provider →
   // Custom base URL) wins over the per-provider hardcoded default. This
@@ -801,6 +806,7 @@ async function callOpenAICompatible(
   let response!: Response;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (attempt > 1 && assertResumeClaim) await assertResumeClaim();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -1026,7 +1032,7 @@ export async function chatCompletion(
     case "ANTHROPIC": {
       // Canonical transcript → Anthropic MessageParam[] projection
       // (tool_use / tool_result blocks included — plan §2.2 / A8).
-      return callAnthropic(config, systemPrompt, toAnthropicMessages(messages), maxTokens, tools);
+      return callAnthropic(config, systemPrompt, toAnthropicMessages(messages), maxTokens, tools, !!options.assertResumeClaim);
     }
 
     case "GOOGLE":
@@ -1047,7 +1053,7 @@ export async function chatCompletion(
     case "OLLAMA":
     case "LMSTUDIO":
     case "CUSTOM":
-      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort);
+      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort, options.assertResumeClaim);
 
     default:
       throw new Error(`Unsupported AI provider: ${config.provider}`);

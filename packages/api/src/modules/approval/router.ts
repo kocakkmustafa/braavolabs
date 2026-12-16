@@ -299,20 +299,47 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (approval.status !== "PENDING") {
       throw new AppError(409, "Approval already decided");
     }
-    // BRA-P0-05: a grant past its expiry cannot be decided late (the expiry cron
-    // may simply not have flipped it yet). NULL expiresAt = legacy row, unchanged.
-    if (approval.expiresAt && approval.expiresAt.getTime() <= Date.now()) {
+    // Keep the application-clock precheck for legacy rows. Exact grants are
+    // checked under lock below so a fast API clock cannot reject them early.
+    if (approval.actionHash == null && approval.expiresAt && approval.expiresAt.getTime() <= Date.now()) {
       throw new AppError(409, "Approval expired");
     }
 
     const result = await tenantTx(async (tx) => {
+      // BRA-343: paid reservation measures the use window against PostgreSQL.
+      // Take the same clock after acquiring the row, even if the rollout flag
+      // changes between decision and consumption. Keep the tenant-scoped CAS.
+      let decidedAt: Date;
+      if (approval.actionHash != null) {
+        const [locked] = await tx.$queryRaw<Array<{ now: Date; expiresAt: Date | null }>>`
+          WITH pending AS MATERIALIZED (
+            SELECT expires_at FROM approvals
+            WHERE id = ${approval.id} AND run_id = ${approval.runId}
+              AND tenant_id = ${req.auth!.tenantId} AND action_hash = ${approval.actionHash}
+              AND status = 'PENDING'
+            FOR UPDATE
+          )
+          SELECT clock_timestamp() AS now, expires_at AS "expiresAt" FROM pending
+        `;
+        if (!locked) return { won: false as const, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
+        const { now, expiresAt } = locked;
+        if (!(now instanceof Date) || !Number.isFinite(now.getTime()) ||
+            !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
+          throw new AppError(503, "Approval timing unavailable");
+        }
+        if (expiresAt <= now) throw new AppError(409, "Approval expired");
+        decidedAt = now;
+      } else {
+        decidedAt = new Date();
+      }
+
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
         where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
         data: {
           status: decision,
           decidedBy: req.auth!.userId,
-          decidedAt: new Date(),
+          decidedAt,
         },
       });
 

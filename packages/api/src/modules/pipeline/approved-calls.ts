@@ -16,6 +16,7 @@
  *  - a run that is not RUNNING (stopped, paused, failed) runs nothing;
  *  - INPUT / EXTERNAL_CONTROL / step-gate approvals are never replayed here (their own paths handle them).
  */
+import { ResumeClaimError } from "../agent/resume-claim";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import type { ChatMessage } from "../../services/ai-client";
@@ -44,6 +45,8 @@ export interface RunApprovedPausedCallsArgs {
   runId: string;
   runStepId: string;
   claimStartedAt?: Date;
+  /** Only approval resumes can be taken over on the same running row. */
+  assertResumeClaim?: () => Promise<void>;
   tenantId: string;
   companyId: string;
   autonomy?: "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
@@ -156,6 +159,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
   };
 
   for (const approvalId of ordered) {
+    await args.assertResumeClaim?.();
     const row = byId.get(approvalId);
     if (!row) {
       outcomes.push({ approvalId, state: "NOT_RUN", error: "approval not found" });
@@ -247,6 +251,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         await finish("DEFERRED", limited, undefined, idx, undefined, true);
         continue;
       }
+      await args.assertResumeClaim?.();
       try {
         const res = await executeTool(toolName, meta.input, {
           runId,
@@ -266,6 +271,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         // PR-4b (D-5): a paid call that was SENT but whose outcome is unknown (timeout, dropped connection): the approval was spent and the estimate
         // counts; reported "result unknown, do not repeat" (never "ran and failed", never "not run"); this approval never runs again
         if (res.outcomeUnknown) await finish("UNKNOWN", res.error ?? "the outcome of the paid call is unknown", undefined, idx, res.toolCallId, false, true);
+        else if (res.grantClockUnavailable) await finish("NOT_RUN", res.error, undefined, idx, undefined, true);
         else if (res.replayUnavailable) await finish("NOT_RUN", res.error ?? "tool unavailable", undefined, idx);
         else if (res.replayRefused) await finish("NOT_RUN", "the approval can no longer be used (expired, already used or changed)", undefined, idx);
         else if (res.paidRefused) await finish("NOT_RUN", res.error ?? "the paid call was refused", undefined, idx, undefined, !res.paidRefusedPermanent); // permanent (no budget share): final, no replayable marker (r3 M3) // refused BEFORE the grant was spent: not run, approval intact (r2 N3)
@@ -277,6 +283,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
       }
     } catch (err) {
+      if (err instanceof ResumeClaimError) throw err;
       logger.warn({ runId, approvalId, err }, "approved call: replay of this approval broke — reporting it as not run (outcome unknown)");
       await finish("NOT_RUN", "its state could not be confirmed after an internal error", undefined, idx, undefined, true);
     }

@@ -31,6 +31,7 @@ import {
   isExactActionApprovalEnabled,
   type ExactAction,
 } from "../approval/exact-action";
+import { grantClock } from "../approval/grant-clock";
 
 /** Yalnız literal "true" kapıyı açar. */
 export function isStepApprovalGateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -130,7 +131,8 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   }
 
   // The 30-minute use window belongs to the exact-action flag: with it off (step gate only) the approval is valid 24 h as on main.
-  const grant = await consumeGrant(prisma, { tenantId: input.tenantId, runId: input.runId, actionHash }, new Date(), { useWindow: isExactActionApprovalEnabled() });
+  const useWindow = isExactActionApprovalEnabled();
+  const grant = await consumeGrant(prisma, { tenantId: input.tenantId, runId: input.runId, actionHash }, useWindow ? grantClock : new Date(), { useWindow });
   if (grant.ok) {
     await prisma.activityLog.create({
       data: {

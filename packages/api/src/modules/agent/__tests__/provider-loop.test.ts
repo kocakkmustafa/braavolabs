@@ -14,6 +14,7 @@
  *   • model hierarchy resolveModelForProvider (§2.4 / F-020),
  *   • trial path routed through the unified loop with the maxTurns clamp.
  */
+import { ResumeClaimError } from "../resume-claim";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ── Module mocks (declared before importing the SUT) ──
@@ -821,4 +822,62 @@ describe("implicit zero-capability requests", () => {
     expect(row.notes).toBeUndefined();
     expect(registryToolHandler).not.toHaveBeenCalled(); expect(executeToolMock).not.toHaveBeenCalled();
   });
+});
+
+describe("BRA-316 resumed dispatch", () => {
+  const loop = (assertResumeClaim: () => Promise<void>) => runProviderAgentLoop({
+    systemPrompt: "system", userMessage: "clock", toolNames: ["get_time"],
+    govContext: { ...GOV, assertResumeClaim },
+  }, GROQ_CONFIG);
+  beforeEach(() => {
+    chatCompletionMock.mockReset().mockResolvedValue(completion({ content: "ok" }));
+    executeToolMock.mockReset().mockResolvedValue({ status: "COMPLETED", output: {}, durationMs: 0 });
+  });
+  it("does not start a model call after takeover", async () => {
+    const lost = new ResumeClaimError(true);
+    await expect(loop(vi.fn().mockRejectedValue(lost))).rejects.toBe(lost);
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+  });
+  it("rechecks before a tool fallback on the same provider", async () => {
+    let active = true;
+    chatCompletionMock.mockImplementationOnce(async () => {
+      active = false;
+      throw new ToolsUnsupportedError("GROQ", GROQ_CONFIG.model, "synthetic rejection");
+    });
+    await expect(loop(async () => { if (!active) throw new ResumeClaimError(true); })).rejects.toThrow(ResumeClaimError);
+    expect(chatCompletionMock).toHaveBeenCalledTimes(1);
+  });
+  it("does not dispatch tools requested by an in-flight model after takeover", async () => {
+    let active = true;
+    chatCompletionMock.mockImplementationOnce(async () => {
+      active = false;
+      return completion({
+        toolCalls: [{ id: "c1", name: "get_time", argumentsJson: "{}" }],
+        stopReason: "tool_calls", toolUseMode: "native",
+      });
+    });
+    await expect(loop(async () => { if (!active) throw new ResumeClaimError(true); })).rejects.toThrow(ResumeClaimError);
+    expect(executeToolMock).not.toHaveBeenCalled();
+    expect(chatCompletionMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("BRA-316: a resumed provider retry checks ownership again after backoff", async () => {
+  vi.useFakeTimers();
+  try {
+    let active = true;
+    chatCompletionMock.mockReset().mockRejectedValueOnce(new Error("503"))
+      .mockResolvedValue(completion({ content: "too late" }));
+    const attempt = runProviderAgentLoop({
+      systemPrompt: "sys", userMessage: "question", toolNames: [],
+      govContext: { ...GOV, assertResumeClaim: async () => { if (!active) throw new ResumeClaimError(true); } },
+    }, { provider: "GOOGLE", model: "gemini-2.0-flash", apiKey: "synthetic" });
+    const check = expect(attempt).rejects.toThrow(ResumeClaimError);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(chatCompletionMock).toHaveBeenCalledOnce();
+    active = false;
+    await vi.advanceTimersByTimeAsync(2000);
+    await check;
+    expect(chatCompletionMock).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
 });

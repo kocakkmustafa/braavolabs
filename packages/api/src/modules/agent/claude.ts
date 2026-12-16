@@ -1,3 +1,4 @@
+import { ResumeClaimError, drainDispatches } from "./resume-claim";
 import { createHash } from "node:crypto";
 import type { MessageParam } from "@anthropic-ai/sdk/resources/messages";
 import { env } from "../../config/env";
@@ -56,6 +57,8 @@ export interface AgentGovContext {
   runStepId: string;
   /** Present for pipeline steps. A stale turn cannot replace a newer transcript. */
   claimStartedAt?: Date;
+  /** Only approval resumes can be taken over on the same running row. */
+  assertResumeClaim?: () => Promise<void>;
   /**
    * Graduated autonomy (Feature D6) of the agent executing this step. Threaded
    * to executeTool() so the approval gate can relax NON-money pauses for more
@@ -295,7 +298,7 @@ async function withRetry<T>(
       lastError = err instanceof Error ? err : new Error(String(err));
       // ToolsUnsupportedError is a capability verdict, not a transient
       // fault — retrying would send the same doomed payload again.
-      if (lastError instanceof ToolsUnsupportedError) throw lastError;
+      if (lastError instanceof ToolsUnsupportedError || lastError instanceof ResumeClaimError) throw lastError;
       const isRetryable =
         lastError.message.includes("overloaded") ||
         lastError.message.includes("529") ||
@@ -325,6 +328,7 @@ async function mapWithConcurrency<TItem, TResult>(
   items: TItem[],
   limit: number,
   fn: (item: TItem, index: number) => Promise<TResult>,
+  drain = false,
 ): Promise<TResult[]> {
   const out: TResult[] = new Array(items.length);
   let cursor = 0;
@@ -339,7 +343,7 @@ async function mapWithConcurrency<TItem, TResult>(
       }
     })());
   }
-  await Promise.all(workers);
+  await drainDispatches(workers, drain);
   return out;
 }
 
@@ -401,6 +405,7 @@ async function executeToolCalls(
     if (govContext) {
       // D-005 (E5/T7): thread the request-scoped connector tools so the
       // executor resolves + gates them with their DERIVED meta.
+      if (govContext.assertResumeClaim) await govContext.assertResumeClaim();
       const result: ToolExecResult = await executeTool(call.name, input, {
         ...govContext,
         ...(extraTools ? { extraTools } : {}),
@@ -502,7 +507,7 @@ async function executeToolCalls(
         error,
       };
     }
-  });
+  }, !!govContext?.assertResumeClaim);
 }
 
 // ─── E3/T2 — live turn-boundary checkpoint + handoff interrupt (§2.2/§2.3a) ───
@@ -884,12 +889,16 @@ async function callProvider(
   maxTokens: number,
   tools?: ChatToolDef[],
   reasoningEffort?: ReasoningEffort,
+  assertResumeClaim?: () => Promise<void>,
 ): Promise<ChatCompletionResult> {
-  const invoke = () =>
-    chatCompletion(config, systemPrompt, messages, maxTokens, {
+  const invoke = async () => {
+    if (assertResumeClaim) await assertResumeClaim();
+    return chatCompletion(config, systemPrompt, messages, maxTokens, {
       ...(tools?.length ? {tools} : {}),
       ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
+      ...(assertResumeClaim ? { assertResumeClaim } : {}),
     });
+  };
   if (config.provider === "ANTHROPIC" || config.provider === "GOOGLE") {
     return withRetry(invoke);
   }
@@ -1214,6 +1223,7 @@ async function runProviderAgentLoopInner(
     // via HandoffInterrupt. Deliberately BEFORE the steering drain: an
     // interrupt must not consume pending steering — the takeover loop
     // drains it instead.
+    if (govContext?.assertResumeClaim) await govContext.assertResumeClaim();
     await checkTurnBoundaryInterrupt(govContext, buildCheckpoint);
 
     // Mid-run steering (v2 moat) — now on EVERY provider path, not just
@@ -1234,6 +1244,7 @@ async function runProviderAgentLoopInner(
           maxTokens,
           wantNativeTools ? toolDefs : undefined,
           config.reasoningEffort,
+          govContext?.assertResumeClaim,
         );
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
@@ -1248,7 +1259,7 @@ async function runProviderAgentLoopInner(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
-          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, config.reasoningEffort);
+          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, config.reasoningEffort, govContext?.assertResumeClaim);
         }
         throw err;
       }
@@ -1266,6 +1277,7 @@ async function runProviderAgentLoopInner(
         recordProviderSuccess(cbTenant, callConfig.provider);
         break;
       } catch (err) {
+        if (err instanceof ResumeClaimError) throw err;
         const cls = classifyProviderError(err);
         // FATAL = request-shape error; says nothing about provider health
         // and would replay identically elsewhere — never breaker-counted,
@@ -1532,6 +1544,7 @@ export async function runAgentLoop(config: {
       maxTurns: config.maxTurns,
       budgetUsd: config.budgetUsd,
       tenantId: config.tenantId,
+      assertResumeClaim: config.govContext?.assertResumeClaim,
       onPaid: (usd) => notifyPaidDelta(config.govContext?.onPaid, usd, { runStepId: config.govContext?.runStepId }),
       onUsage: (input, output) => notifyUsage(config.govContext, input, output),
     });

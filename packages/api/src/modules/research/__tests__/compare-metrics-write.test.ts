@@ -15,6 +15,20 @@ beforeEach(() => {
  m.run.mockResolvedValue({finalContent: '{"synthesis":"s","consensus":[],"disagreements":[],"finalAnswer":"final"}', totalCostUsd: 0.1, totalInputTokens: 3, totalOutputTokens: 4});
 });
 describe("metrics write points", () => {
+ it("records metered spend when every candidate fails, without serializing provider details", async () => {
+  m.run.mockRejectedValueOnce(Object.defineProperty(new Error("internal provider detail"), "costSoFarUsd", {value: 0.06}));
+  await startCompare({tenantId: "t", companyId: "company", query: "q"});
+  await vi.waitFor(() => expect(m.update).toHaveBeenCalledWith(expect.objectContaining({
+   data: expect.objectContaining({status: "FAILED", costUsd: 0.06}),
+  })));
+  expect(JSON.stringify(m.update.mock.calls)).not.toContain("internal provider detail");
+ });
+ it("retains the base findings and only adds the failed comparison spend", async () => {
+  m.run.mockRejectedValueOnce(Object.defineProperty(new Error("internal provider detail"), "costSoFarUsd", {value: 0.06}));
+  const findings = {summary: "S", claims: []};
+  const out = await augmentFindingsWithMultiModel(session, [], findings, 0.2);
+  expect(out).toEqual({findings, addedCostUsd: 0.06});
+ });
  it("runCompareSession writes metrics next to summary/claims/multiModel", async () => {
   await startCompare({tenantId: "t", companyId: "company", query: "q", selections: [{provider: "OPENAI", model: "gpt-4o"}]});
   await vi.waitFor(() => expect(m.update.mock.calls.some(c => c[0].data.findings)).toBe(true));
@@ -28,6 +42,16 @@ describe("metrics write points", () => {
   const f = out.findings as any;
   expect(f.summary).toBe("S"); expect(f.claims).toHaveLength(1); expect(f.multiModel).toBeDefined();
   expect(readCompareMetrics(f)).not.toBeNull(); expect(f.metrics.forged).toBeUndefined();
+ });
+ it.each([0.95, 1, 1.2])("skips compare below the minimum remaining budget (spent %s)", async spent => {
+  const out = await augmentFindingsWithMultiModel(session, [], {summary: "S", claims: [], metrics: {forged: true}}, spent);
+  expect(m.list).not.toHaveBeenCalled();
+  expect(m.run).not.toHaveBeenCalled();
+  expect(out).toEqual({findings: {summary: "S", claims: []}, addedCostUsd: 0});
+ });
+ it("allows exactly the minimum compare budget despite floating point subtraction", async () => {
+  await augmentFindingsWithMultiModel(session, [], {summary: "S", claims: []}, 0.9);
+  expect(m.run).toHaveBeenCalledWith(expect.objectContaining({budgetUsd: 0.1}));
  });
  it("augment failure strips forged metrics and keeps the rest", async () => {
   m.list.mockResolvedValue([]);

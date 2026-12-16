@@ -33,7 +33,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
-import { RESEARCH_LIMITS } from "./research-limits";
+import { FailedComparison, failedLoopSpend, RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
 import { summarizeCompareMetrics, stripUntrustedMetrics } from "../../services/compare-metrics";
 import { compareAcrossModels, validateModelSelections, type ModelSelection } from "../../services/multi-model";
 
@@ -403,6 +403,7 @@ async function runCompareSession(sessionId: string, opts: StartCompareOptions): 
       data: {
         status: "FAILED",
         error: message,
+        ...(err instanceof FailedComparison ? { costUsd: err.spentUsd } : {}),
         completedAt: new Date(),
       },
     });
@@ -422,6 +423,11 @@ export async function augmentFindingsWithMultiModel(
   costSoFar: number,
 ): Promise<{ findings: unknown; addedCostUsd: number }> {
   try {
+    // Skip optional comparison when its minimum would exceed the balance.
+    const remainingBudget = remainingResearchBudget(session.maxCostUsd, costSoFar);
+    if (remainingBudget < RESEARCH_LIMITS.maxCostUsd.min) {
+      return { findings: stripUntrustedMetrics(findings), addedCostUsd: 0 };
+    }
     const digest = allSources
       .slice(0, 5)
       .map((s, i) => `[${i}] ${s.title ?? "(untitled)"} — ${s.url}\n${s.content.slice(0, 800)}`)
@@ -429,9 +435,7 @@ export async function augmentFindingsWithMultiModel(
     const task = digest
       ? `${session.query}\n\nBase your answer on these sources where possible:\n${digest}`
       : session.query;
-    // NOTE: the compare slice gets max(0.1, remaining), so metrics.budget
-    // (maxCostUsd/exceeded) describes THIS slice, not the session-wide cap.
-    const remainingBudget = Math.max(0.1, Number(session.maxCostUsd) - costSoFar);
+    // metrics.budget describes this slice of the session budget.
     const compare = await compareAcrossModels(session.tenantId, task, {
       maxCostUsd: remainingBudget,
     });
@@ -447,7 +451,7 @@ export async function augmentFindingsWithMultiModel(
       { sessionId: session.id, err },
       "multiModel augment failed (non-fatal) — research findings stand without it",
     );
-    return { findings: stripUntrustedMetrics(findings), addedCostUsd: 0 };
+    return { findings: stripUntrustedMetrics(findings), addedCostUsd: err instanceof FailedComparison ? err.spentUsd : 0 };
   }
 }
 
@@ -501,6 +505,18 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
     data: { status: "RUNNING", startedAt: new Date() },
   });
   let cost = 0;
+  const runResearchModel = async (config: Parameters<typeof runAgentLoop>[0]) => {
+    try {
+      const result = await runAgentLoop(config);
+      cost += result.totalCostUsd ?? 0;
+      return result;
+    } catch (err) {
+      const spent = failedLoopSpend(err);
+      if (spent === undefined) throw err;
+      cost += spent;
+      throw new Error("Research model call failed");
+    }
+  };
   let totalSources = 0;
   let unsafeRejectedSources = 0;
   let currentQueries = [session.query];
@@ -528,7 +544,8 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
     for (let round = 0; round < session.maxRounds; round++) {
       if (await stopIfCancelled()) return;
       if (totalSources >= session.maxSources) break;
-      if (cost >= Number(session.maxCostUsd)) break;
+      const remainingBudget = remainingResearchBudget(session.maxCostUsd, cost);
+      if (!remainingBudget) break;
 
       // Search every active query in parallel.
       const allHits = (
@@ -590,7 +607,9 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
       // Ask Claude: have we got enough to answer, or do we need
       // more queries? The reply schema is strict JSON so we can
       // parse it deterministically.
-      const distill = await runAgentLoop({
+      const distill = await runResearchModel({
+        // Keep the agent loop's existing $1 default ceiling for larger sessions.
+        budgetUsd: Math.min(1, remainingBudget),
         systemPrompt:
           `You are a research analyst. The user asked: "${session.query}". ` +
           `Below are the sources you've gathered so far. ` +
@@ -608,7 +627,6 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
         toolNames: [],
         tenantId,
       });
-      cost += distill.totalCostUsd ?? 0;
 
       let parsed: { done: true; findings: unknown } | { done: false; followUps: string[] } | null = null;
       try {
@@ -665,10 +683,23 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
       return;
     }
 
-    // Ran out of rounds / sources / budget. Synthesise from what we
-    // have so the caller still gets something usable.
+    // Only synthesise after running out of rounds or sources if funds remain.
     if (await stopIfCancelled()) return;
-    const final = await runAgentLoop({
+    const remainingBudget = remainingResearchBudget(session.maxCostUsd, cost);
+    if (!remainingBudget) {
+      await prisma.webResearchSession.update({
+        where: { id: sessionId, tenantId },
+        data: {
+          status: "COMPLETED",
+          findings: { summary: "Research budget reached before a final answer was available.", claims: [] },
+          costUsd: cost,
+          completedAt: new Date(),
+        },
+      });
+      return;
+    }
+    const final = await runResearchModel({
+      budgetUsd: Math.min(1, remainingBudget),
       systemPrompt:
         `Summarise the gathered sources as a concise answer to: "${session.query}". ` +
         `Return JSON: {"summary": string, "claims": [{"claim": string, "citations": [sourceIdx]}]}.`,
@@ -678,7 +709,6 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
       toolNames: [],
       tenantId,
     });
-    cost += final.totalCostUsd ?? 0;
     let findings: unknown = { summary: final.finalContent.slice(0, 4000), claims: [] };
     try {
       findings = stripUntrustedMetrics(JSON.parse(final.finalContent.trim()));
