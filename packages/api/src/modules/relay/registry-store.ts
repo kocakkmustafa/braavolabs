@@ -83,9 +83,12 @@ local function cursor(n)
 end
 local function encodeRecord(record)
   local events, commands = cursor(record.sequence.events), cursor(record.sequence.commands)
+  local sequence = record.sequence
   record.sequence = nil
-  return string.sub(cjson.encode(record), 1, -2)
+  local encoded = string.sub(cjson.encode(record), 1, -2)
     .. string.format(',"sequence":{"events":%.0f,"commands":%.0f}}', events, commands)
+  record.sequence = sequence
+  return encoded
 end
 `;
 

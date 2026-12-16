@@ -42,6 +42,7 @@ import {
 import {
   createRelayState,
   registerSession,
+  isDaemonChat,
   canAccessSession,
   authorizeCommand,
   endSession,
@@ -305,14 +306,6 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
   const record = getSession(relayState, sessionId);
   res.json({ events, lastSeq, ended: record?.status === "ended" });
 });
-
-// BRA-259: existing daemons register "Braavo chat · <host>" (up to 60
-// characters) without a cwd. Their kill handler interrupts only the turn.
-// Match the registered record: spawned CLIs carry a cwd, and desktop titles
-// are free text. Never let command payloads select the lifecycle.
-function isDaemonChat(record: SessionRecord): boolean {
-  return record.surface === "cli" && record.cwd === undefined && /^Braavo chat · \S{1,60}$/.test(record.label ?? "");
-}
 
 // POST /relay/sessions/:id/commands — the companion sends a ControlCommand.
 // zod parse (malformed → 400) → authorizeCommand (owner/lifecycle/kind →

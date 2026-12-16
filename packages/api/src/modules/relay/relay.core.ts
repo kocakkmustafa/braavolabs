@@ -38,6 +38,14 @@ export interface SessionRecord {
   sequence: { events: number; commands: number };
 }
 
+// BRA-259: existing daemons register "Braavo chat · <host>" (up to 60
+// characters) without a cwd. Their kill handler interrupts only the turn.
+// Match the registered record: spawned CLIs carry a cwd, and desktop titles
+// are free text. Never let command payloads select the lifecycle.
+export function isDaemonChat(record: SessionRecord): boolean {
+  return record.surface === "cli" && record.cwd === undefined && /^Braavo chat · \S{1,60}$/.test(record.label ?? "");
+}
+
 export interface RelayState {
   sessions: Map<string, SessionRecord>;
   /** Monotonic counter backing the DEFAULT (test-only) mintSessionId. */

@@ -24,8 +24,8 @@
  * Redis key than the one `tenant-b`'s same-named session reads from, full
  * stop — no reliance on id uniqueness for the isolation guarantee.
  */
-import type { SessionRecord } from "./relay.core";
-import { isPersisted, REGISTRY_CURSOR_LUA, sessionKey } from "./registry-store";
+import { isDaemonChat, type SessionRecord } from "./relay.core";
+import { isPersisted, REGISTRY_CURSOR_LUA, REGISTRY_ENDED_TTL_SECONDS, sessionKey } from "./registry-store";
 import { redis } from "../../lib/redis";
 import { logger } from "../../lib/logger";
 import {
@@ -114,6 +114,7 @@ const BUFFER_AND_PUBLISH = `
   local buf, registry = KEYS[1], KEYS[2]
   local direction, seq = ARGV[4], cursor(tonumber(ARGV[5]))
   local raw = redis.call("GET", registry)
+  local terminal
   if raw then
     local record = cjson.decode(raw)
     assert(record.tenantId == ARGV[6] and record.sessionId == ARGV[7] and record.userId == ARGV[8],
@@ -122,6 +123,10 @@ const BUFFER_AND_PUBLISH = `
     seq = cursor(math.max(seq, cursor(record.sequence[direction]) + 1))
     record.sequence[direction] = seq
     redis.call("SET", registry, encodeRecord(record), "KEEPTTL")
+    if ARGV[10] ~= "0" and record.status == "active" then
+      record.status = "ended"
+      terminal = encodeRecord(record)
+    end
   elseif ARGV[9] == "durable" then
     return 0
   end
@@ -131,7 +136,7 @@ const BUFFER_AND_PUBLISH = `
   local ok = pcall(function()
     redis.call("EXPIRE", buf, ARGV[2])
     if size > tonumber(ARGV[3]) then displaced = redis.call("LPOP", buf) end
-    redis.call("PUBLISH", ARGV[10], payload)
+    redis.call("PUBLISH", ARGV[11], payload)
   end)
   -- Rejected commands must never be replayed. Events are best effort:
   -- preserve their history and host-end marker even if live delivery fails.
@@ -139,6 +144,12 @@ const BUFFER_AND_PUBLISH = `
     redis.call("RPOP", buf)
     if displaced then redis.call("LPUSH", buf, displaced) end
     return 0
+  end
+  -- No other writer can enter between PUBLISH and this lifecycle change.
+  -- An explicit command rejection returned above, leaving the session active.
+  if terminal then
+    local saved = redis.pcall("SET", registry, terminal, "EX", ARGV[10])
+    if saved.err and direction == "commands" then return -seq end
   end
   if KEYS[3] then
     redis.call("SET", KEYS[3], "ended", "EX", ARGV[2])
@@ -156,13 +167,17 @@ async function publishFrame(session: SessionRecord, direction: "commands" | "eve
   const channel = direction === "commands" ? CMDS_CHANNEL : EVENTS_CHANNEL;
   const keys = [buffer(tenantId, sessionId), sessionKey(tenantId, sessionId)];
   if (hostEnd) keys.push(relayHostEnd(tenantId, sessionId));
-  const seq = await redis.eval(BUFFER_AND_PUBLISH, keys.length, ...keys,
+  const terminal = hostEnd || (direction === "commands" && redacted.type === "kill" && !isDaemonChat(session));
+  const result = await redis.eval(BUFFER_AND_PUBLISH, keys.length, ...keys,
     payload, TTL_SECONDS, BUFFER_MAX, direction, proposed, tenantId, sessionId, userId,
-    isPersisted(session) ? "durable" : "local", channel(tenantId, sessionId));
-  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < proposed) {
+    isPersisted(session) ? "durable" : "local", terminal ? REGISTRY_ENDED_TTL_SECONDS : 0, channel(tenantId, sessionId));
+  if (typeof result !== "number" || !Number.isSafeInteger(result) || Math.abs(result) < proposed) {
     throw new Error("Relay publish transaction failed");
   }
-  session.sequence[direction] = Math.max(session.sequence[direction], seq);
+  // A confirmed command must never be retried just because the terminal
+  // write failed. The router also persists the ended record after publish.
+  if (result < 0) logger.warn({ tenantId, sessionId }, "Relay terminal write failed after delivery");
+  session.sequence[direction] = Math.max(session.sequence[direction], Math.abs(result));
 }
 
 /**

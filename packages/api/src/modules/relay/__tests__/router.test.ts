@@ -115,7 +115,7 @@ vi.mock("../../../lib/redis", async () => {
         if (pause) await pause;
         if (shared.publishFailure === "abort") return null;
         const registry = String(args[0]);
-        const [raw, ttl, cap, direction, proposed, tenant, id, user, mode, channel] = args.slice(keys - 1).map(String);
+        const [raw, ttl, cap, direction, proposed, tenant, id, user, mode, endTtl, channel] = args.slice(keys - 1).map(String);
         expireIfNeeded(shared, registry);
         const stored = shared.strings.get(registry);
         let seq = Number(proposed);
@@ -127,7 +127,14 @@ vi.mock("../../../lib/redis", async () => {
           record.sequence[direction] = seq;
           shared.strings.set(registry, JSON.stringify(record));
         } else if (mode === "durable") return 0;
-        if (shared.publishFailure === "error") return 0;
+        if (shared.publishFailure === "error" && direction === "commands") return 0;
+        if (stored && Number(endTtl)) {
+          const record = JSON.parse(shared.strings.get(registry)!);
+          if (record.status === "active") {
+            shared.strings.set(registry, JSON.stringify({ ...record, status: "ended" }));
+            shared.expires.set(registry, shared.now + Number(endTtl));
+          }
+        }
         const payload = JSON.stringify({ ...JSON.parse(raw), seq });
         shared.lists.set(key, [...(shared.lists.get(key) ?? []), payload].slice(-Number(cap)));
         shared.expires.set(key, shared.now + Number(ttl));
