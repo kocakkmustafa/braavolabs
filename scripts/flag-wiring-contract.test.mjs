@@ -8,10 +8,12 @@
 // The static and UI-runtime sets are derived by scanning the source, so a new flag that is not
 // wired breaks this test. The API list is explicit (the six flags of this change).
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { approvalSnapshot } from "./approval-flag-evidence.mjs";
 
 const ROOT = process.env.FLAG_WIRING_ROOT ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => readFileSync(join(ROOT, p), "utf8");
@@ -163,3 +165,77 @@ for (const name of API_FLAGS) {
     assert.ok(src, `${name} is no longer referenced in packages/api/src; remove it from API_FLAGS`);
   });
 }
+
+// BRA-012 checks the filtered API inventory offline. Keep these cases in the existing flag contract suite.
+const cli = fileURLToPath(new URL("./approval-flag-evidence.mjs", import.meta.url));
+const names = ["JOB_STATE_DUAL_WRITE", "EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE"];
+const flags = bits => Object.fromEntries(names.map((name, i) => [name, bits[i] === "1"]));
+const rows = bits => Object.entries(flags(bits)).map(([name, on]) => name + "=" + on);
+
+function checkReport(input, exit, expected, args = []) {
+  const run = spawnSync(process.execPath, [cli, ...args], { input, encoding: "utf8", timeout: 5000 });
+  assert.equal(run.status, exit);
+  assert.equal(run.stderr, "");
+  assert.deepEqual(JSON.parse(run.stdout), { scope: "api-container", ...expected });
+}
+
+for (const bits of ["000", "001", "010", "011", "100", "101", "110", "111"]) {
+  test("BRA-165 snapshot " + bits, () => {
+    const consistent = ["000", "100", "110", "111"].includes(bits);
+    const [dual, exact, step] = rows(bits);
+    // env-inventory emits the API rows in a different order from the rollout.
+    assert.deepEqual(approvalSnapshot([exact, step, dual].join("\n")), {
+      status: consistent ? "consistent" : "out-of-order", flags: flags(bits),
+    });
+  });
+}
+
+test("the current env-inventory allowlists fit the offline reader", () => {
+  const probe = read(".github/workflows/ops-readonly-probe.yml");
+  const lists = [...probe.matchAll(/n = split\("([A-Z0-9_ ]+)", order, " "\)/g)].map(m => m[1].split(" "));
+  const host = lists.find(list => list.includes("APPLE_ASN_ACCEPTED_ENVIRONMENTS"));
+  const api = lists.find(list => list.includes("JOB_STATE_DUAL_WRITE"));
+  assert.ok(host && api && names.every(name => api.includes(name)));
+  const lines = [
+    ...host.map(name => "host_env:" + name + "=yok"), "proxy=yok",
+    ...api.map(name => name + (names.includes(name) ? "=false" : "=unset")),
+    "apple_bundle_id_matches_expected=unavailable",
+  ];
+  assert.deepEqual(approvalSnapshot(lines.join("\n")), { status: "consistent", flags: flags("000") });
+});
+
+test("a filtered inventory with CRLF reports only the three API flags", () => {
+  checkReport([
+    "host_env:EXACT_ACTION_APPROVAL=var", "proxy=nginx", ...rows("100"),
+    "AUTH_COOKIE_MODE=other", "SENTRY_DSN=set", "apple_bundle_id_matches_expected=unavailable", "",
+  ].join("\r\n"), 0, { status: "consistent", flags: flags("100") });
+});
+
+const invalid = (input, args) => checkReport(input, 2, { status: "indeterminate" }, args);
+
+test("every flag needs one exact boolean even when the host reports its presence", () => {
+  for (const [i, name] of names.entries()) {
+    const rest = rows("000").filter((_, n) => n !== i);
+    assert.equal(approvalSnapshot(rest.join("\n")), null);
+    for (const state of ["unset", "other", "false ", "1", "TRUE"]) {
+      assert.equal(approvalSnapshot([...rest, name + "=" + state].join("\n")), null);
+    }
+    assert.equal(approvalSnapshot([...rows("000"), name + "=false"].join("\n")), null);
+    assert.equal(approvalSnapshot([...rows("000"), name + "=true"].join("\n")), null);
+  }
+  invalid("host_env:EXACT_ACTION_APPROVAL=var\nJOB_STATE_DUAL_WRITE=true\nSTEP_APPROVAL_GATE=false");
+});
+
+test("no successful snapshot or input echo on ambiguous, malformed or oversized input", () => {
+  const block = rows("110").join("\n");
+  checkReport(rows("010").join("\n"), 1, { status: "out-of-order", flags: flags("010") });
+  invalid("");
+  for (const extra of [
+    "env: no data", "api container: ambiguous", "api container: not found", block,
+    " EXACT_ACTION_APPROVAL=false", "STEP_APPROVAL_GATE=false\r", "job_state_dual_write=false",
+    "UNRECOGNIZED=true", "SENTRY_DSN=true", "AUTH_COOKIE_MODE=set", "AUTH_COOKIE_MODE=true=bad",
+    "AUTH_COOKIE_MODE=synthetic-private", "synthetic-private", "X".repeat(65536),
+  ]) invalid(block + "\n" + extra);
+  invalid(block.replace("=true", "=synthetic-private"));
+  invalid(block, ["synthetic-private"]);
+});
