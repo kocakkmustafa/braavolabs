@@ -40,7 +40,7 @@ describe("hiyerarşik pipeline × STEP_APPROVAL_GATE", () => {
   it("kapı açık + gated adım: çalışmadan FAILED, yönetici döngüsü hiç çalışmaz", async () => {
     vi.stubEnv("STEP_APPROVAL_GATE", "true");
     await processHierarchicalRun({ runId: "r1", tenantId: "t1", pipeline: pipeline(gated), input: "x" });
-    expect(m.writeLifecycle).toHaveBeenCalledWith("r1", "t1", "FAILED", expect.objectContaining({ error: expect.stringMatching(/cannot be enforced/) }));
+    expect(m.writeLifecycle).toHaveBeenCalledWith("r1", "t1", "FAILED", expect.objectContaining({ error: expect.stringMatching(/cannot be enforced/) }), { onlyIfStatus: ["RUNNING"] });
     expect(m.runAgentLoop).not.toHaveBeenCalled();
   });
 
@@ -53,7 +53,7 @@ describe("hiyerarşik pipeline × STEP_APPROVAL_GATE", () => {
   it("kapı kapalı: eski davranış (yönetici döngüsü çalışır, kapı reddi yok)", async () => {
     await processHierarchicalRun({ runId: "r1", tenantId: "t1", pipeline: pipeline(gated), input: "x" });
     expect(m.runAgentLoop).toHaveBeenCalledTimes(1);
-    expect(m.writeLifecycle).not.toHaveBeenCalledWith("r1", "t1", "FAILED", expect.objectContaining({ error: expect.stringMatching(/cannot be enforced/) }));
+    expect(m.writeLifecycle.mock.calls.some(([, , , data]) => /cannot be enforced/.test(data.error))).toBe(false);
   });
 
   it("kapı açık ama gated adım yok: normal çalışır", async () => {

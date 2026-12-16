@@ -63,6 +63,33 @@ beforeEach(() => {
 });
 afterEach(() => { delete process.env.EXACT_ACTION_APPROVAL; });
 
+describe.each(["false", "true"])("BRA-111: hierarchical dispatch requires RUNNING (EXACT=%s)", (flag) => {
+  beforeEach(() => { process.env.EXACT_ACTION_APPROVAL = flag; });
+
+  it.each(["PENDING", "PAUSED", "CANCELLED", "WAITING_APPROVAL", "FAILED", "COMPLETED", null])(
+    "no worker or manager dispatch, including approval creation, for status %s",
+    async (status) => {
+      m.run.findFirst.mockResolvedValue(status ? { status } : null);
+      for (const role of ["manager", "worker"] as const) {
+        for (const tool of ["bra111x_free", "bra111x_spend"]) {
+          const result = await executeTool(tool, { budgetUsd: 1 }, ctx(role));
+          expect(result).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^Deferred:/) });
+        }
+      }
+      expect(free).not.toHaveBeenCalled();
+      expect(spend).not.toHaveBeenCalled();
+      expect(m.approvalCreate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("never queries or dispatches without a run id", async () => {
+    const result = await executeTool("bra111x_free", {}, { ...ctx("manager"), runId: undefined });
+    expect(result.status).toBe("FAILED");
+    expect(m.run.findFirst).not.toHaveBeenCalled();
+    expect(free).not.toHaveBeenCalled();
+  });
+});
+
 describe("P3 = A — EXACT_ACTION_APPROVAL off: refused, no approval, no spend", () => {
   beforeEach(() => { process.env.EXACT_ACTION_APPROVAL = "false"; });
 

@@ -114,8 +114,8 @@ afterEach(() => {
   expect(unscoped, "a predicate without the tenant relation (rule #10)").toEqual([]);
 });
 
-describe("Durdur — no new step after pause / cancel / approval wait", () => {
-  for (const status of ["PAUSED", "CANCELLED", "WAITING_APPROVAL"]) {
+describe("Durdur — only RUNNING can start a new delegation", () => {
+  for (const status of ["PAUSED", "CANCELLED", "WAITING_APPROVAL", "FAILED", "COMPLETED", "PENDING"]) {
     it(`${status} before a delegation → refused, no worker loop, no step row, run NOT finalized`, async () => {
       prismaMock.run.findUnique.mockResolvedValue(runRow({ status }));
       const results = await delegations(2);
@@ -126,6 +126,13 @@ describe("Durdur — no new step after pause / cancel / approval wait", () => {
       expect(terminalWrites()).toEqual([]); // neither FAILED nor COMPLETED: the operator's status stands
     });
   }
+
+  it("a missing scoped run cannot start a delegation or be finalized", async () => {
+    prismaMock.run.findFirst.mockResolvedValue(null);
+    await delegations(1);
+    expect(workerLoops()).toBe(0);
+    expect(terminalWrites()).toEqual([]);
+  });
 
   it("paused in the middle: the first delegation ran, the second is refused, no further step starts", async () => {
     let reads = 0;
@@ -174,10 +181,42 @@ describe("Durdur — no new step after pause / cancel / approval wait", () => {
   });
 });
 
+describe.each(["false", "true"])("BRA-111: late stop with JOB_STATE_DUAL_WRITE=%s", (dual) => {
+  beforeEach(() => { vi.stubEnv("JOB_STATE_DUAL_WRITE", dual); });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(["success", "manager error", "budget refusal"])(
+    "a manual hard stop between the last check and the lifecycle write wins over %s",
+    async (outcome) => {
+      let checks = 0;
+      prismaMock.run.findFirst.mockImplementation(async ({ select }) => {
+        if (!select?.status) return { costUsd: 0 };
+        const status = ++checks === 1 ? "RUNNING" : "FAILED";
+        return { status, ...(select.state ? { state: status } : {}) };
+      });
+      if (outcome === "budget refusal") prismaMock.run.findUnique.mockResolvedValue(runRow({ jobBudget: { maxUsd: 0.1 } }));
+      if (outcome === "manager error") runAgentLoopMock.mockRejectedValue(Object.assign(new Error("boom"), { costSoFarUsd: 0.25 }));
+      else runAgentLoopMock.mockResolvedValue(loopResult(0.25));
+
+      await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+
+      expect(checks).toBeGreaterThanOrEqual(2);
+      expect(terminalWrites()).toEqual([]);
+      expect(prismaMock.run.updateMany).toHaveBeenCalledWith({
+        where: { id: "run-1", pipeline: { company: { tenantId: "tenant-1" } }, OR: [{ costUsd: null }, { costUsd: { lt: 0.25 } }] },
+        data: { costUsd: 0.25 },
+      });
+      expect(prismaMock.activityLog.create).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ action: expect.stringMatching(/^run\.hierarchical_/) }) }),
+      );
+    },
+  );
+});
+
 describe("review fixes: never finalize over an external stop; approval waits are not failures", () => {
-  it("paused AFTER the last delegation (no delegation saw it): manager finishes, run is NOT marked COMPLETED", async () => {
+  it.each(["PAUSED", "FAILED"])("%s after the last delegation: manager finishes without a terminal write", async (status) => {
     let managerDone = false;
-    prismaMock.run.findUnique.mockImplementation(async () => runRow({ status: managerDone ? "PAUSED" : "RUNNING" }));
+    prismaMock.run.findUnique.mockImplementation(async () => runRow({ status: managerDone ? status : "RUNNING" }));
     runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
       if (cfg.toolNames.includes("delegate")) {
         await getTool("delegate")!.handler({ agentId: "worker-1", task: "only one" });
