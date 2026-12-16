@@ -7,11 +7,17 @@
  * and the system uses the standard Anthropic SDK (claude.ts).
  */
 
+import { drainDispatches } from "./resume-claim";
 import { spawn } from "node:child_process";
 import { logger } from "../../lib/logger";
 import { getTool } from "./registry";
 import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant } from "./tool-executor";
 import type { AgentTurnResult, AgentLoopResult } from "./claude";
+
+interface LocalCallbacks {
+  onPaid?: (usd: number) => void;
+  assertResumeClaim?: () => Promise<void>;
+}
 
 interface ToolSchema {
   name: string;
@@ -163,16 +169,17 @@ async function executeLocalTurn(
   conversationHistory: string,
   toolNames: string[],
   tenantId?: string,
-  onPaid?: (usd: number) => void,
+  callbacks: LocalCallbacks = {},
 ): Promise<AgentTurnResult> {
   const start = Date.now();
   const toolsForbidden = toolNames.length === 0;
   const toolPrompt = buildToolPrompt(toolNames);
   const fullSystem = systemPrompt + toolPrompt;
 
+  if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
   const cliResult = await callClaudeCLI(conversationHistory, fullSystem);
   // The response has been billed even if parsing, dispatch or a later turn fails.
-  onPaid?.(cliResult.costUsd);
+  callbacks.onPaid?.(cliResult.costUsd);
 
   // Parse tool calls from response
   const parsedCalls = parseToolCalls(cliResult.result);
@@ -182,7 +189,7 @@ async function executeLocalTurn(
   const content = stripToolCalls(cliResult.result);
 
   // Execute tool calls
-  const toolCallResults = await Promise.all(
+  const toolCallResults = await drainDispatches(
     parsedCalls.map(async (call, index) => {
       const toolStart = Date.now();
       // SEC-BRA-06c: only tools the agent was configured with may run.
@@ -242,6 +249,7 @@ async function executeLocalTurn(
         return { id: `local_${Date.now()}_${index}`, name: call.name, input: call.input, output: null, durationMs: Date.now() - toolStart, error: paidError };
       }
 
+      if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
       try {
         const output = await registeredTool.handler(
           registeredTool.meta?.injectTenantId && tenantId ? withActingTenant(call.input, tenantId) : call.input,
@@ -266,6 +274,7 @@ async function executeLocalTurn(
         };
       }
     }),
+    !!callbacks.assertResumeClaim,
   );
 
   return {
@@ -281,14 +290,13 @@ async function executeLocalTurn(
 /**
  * Run the full agent loop using Claude CLI (local mode).
  */
-export async function runLocalAgentLoop(config: {
+export async function runLocalAgentLoop(config: LocalCallbacks & {
   systemPrompt: string;
   userMessage: string;
   toolNames: string[];
   maxTurns?: number;
   budgetUsd?: number;
   tenantId?: string;
-  onPaid?: (usd: number) => void;
 }): Promise<AgentLoopResult> {
   const {
     systemPrompt,
@@ -304,7 +312,7 @@ export async function runLocalAgentLoop(config: {
   let conversationHistory = userMessage;
 
   for (let turn = 0; turn < maxTurns && totalCost < budgetUsd; turn++) {
-    const result = await executeLocalTurn(systemPrompt, conversationHistory, toolNames, tenantId, config.onPaid);
+    const result = await executeLocalTurn(systemPrompt, conversationHistory, toolNames, tenantId, config);
     turns.push(result);
     totalCost += result.costUsd;
 

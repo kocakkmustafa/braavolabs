@@ -6,7 +6,8 @@ export class ResumeClaimError extends Error {
 }
 
 /** Drain already-started work before the step closes its cost ledger. */
-export async function drainDispatches<T>(pending: Promise<T>[]): Promise<T[]> {
+export async function drainDispatches<T>(pending: Promise<T>[], drain: boolean): Promise<T[]> {
+  if (!drain) return Promise.all(pending);
   const results = await Promise.allSettled(pending);
   for (const r of results) {
     if (r.status === "rejected" && r.reason instanceof ResumeClaimError) throw r.reason;

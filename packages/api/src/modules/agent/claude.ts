@@ -333,8 +333,7 @@ async function mapWithConcurrency<TItem, TResult>(
       }
     })());
   }
-  if (drain) await drainDispatches(workers);
-  else await Promise.all(workers);
+  await drainDispatches(workers, drain);
   return out;
 }
 
@@ -1530,6 +1529,7 @@ export async function runAgentLoop(config: {
       maxTurns: config.maxTurns,
       budgetUsd: config.budgetUsd,
       tenantId: config.tenantId,
+      assertResumeClaim: config.govContext?.assertResumeClaim,
       onPaid: (usd) => notifyPaidDelta(config.govContext?.onPaid, usd, { runStepId: config.govContext?.runStepId }),
     });
   }
