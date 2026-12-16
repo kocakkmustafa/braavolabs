@@ -132,7 +132,7 @@ export async function recordManagerDispatch(opts: {
       SELECT r.retry_count AS "retryCount" FROM runs r
       JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
       WHERE r.id = ${runId} AND c.tenant_id = ${tenantId} AND r.status = 'RUNNING'
-        AND p.manager_agent_id = ${managerId}
+        AND p.manager_agent_id = ${managerId} AND p.pipeline_type = 'HIERARCHICAL'
       FOR UPDATE OF r
     `;
     if (!run) return { kind: "lost" };
@@ -149,28 +149,30 @@ export async function recordManagerDispatch(opts: {
     const attempt = opts.attempt ?? 1;
     const delivery = { jobId: opts.jobId ?? null, attempt, retryCount: run.retryCount };
     const startedAt = new Date(Math.max(Date.now(), (row?.startedAt?.getTime() ?? 0) + 1));
-    if (row?.status === "PENDING") {
+    if (row?.status === "RUNNING" &&
+        (!opts.jobId || previous?.jobId !== opts.jobId || attempt <= (previous.attempt ?? 1))) {
+      return { kind: "busy" };
+    }
+    if (row?.status === "PENDING" || row?.status === "RUNNING") {
       const messages = readManagerCheckpoint(row.transcript);
-      if (row.agentId !== managerId || !messages) return { kind: "invalid" };
+      // Only a newer delivery of the very same job can replace a live key.
+      // Before its first checkpoint a crashed initial dispatch has no history.
+      const beforeFirstTurn = row.status === "RUNNING" && row.transcript === null;
+      if (row.agentId !== managerId || (!messages && !beforeFirstTurn)) return { kind: "invalid" };
       const claimed = await tx.runStep.updateMany({
-        where: { ...scope, id: row.id, status: "PENDING", agentId: managerId, startedAt: row.startedAt },
+        where: { ...scope, id: row.id, status: row.status, agentId: managerId, startedAt: row.startedAt },
         data: { status: "RUNNING", startedAt, completedAt: null, error: null,
           input: { ...previous, ...delivery } },
       });
       if (claimed.count !== 1) return { kind: "lost" };
+      if (!messages) return { kind: "start", id: row.id, startedAt };
       return {
         kind: "resume", id: row.id, startedAt, messages,
         truncated: (row.transcript as { truncated?: unknown }).truncated === true,
         promptTokens: row.promptTokens, completionTokens: row.completionTokens,
       };
     }
-    if (row?.status === "RUNNING") {
-      // Preserve ordinary crash redelivery of the same queue job. Another
-      // job (including a fast approval decision) must wait for the park.
-      if (!opts.jobId || previous?.jobId !== opts.jobId || attempt <= (previous.attempt ?? 1)) {
-        return { kind: "busy" };
-      }
-    } else if (row && run.retryCount <= (previous?.retryCount ?? 0)) {
+    if (row && run.retryCount <= (previous?.retryCount ?? 0)) {
       // A duplicate in the gap between manager close and run finalization.
       return { kind: "lost" };
     }

@@ -169,7 +169,7 @@ const attempt = (script: (n: number) => object) => {
   let n = 0;
   chat.mockReset().mockImplementation(async () => script(++n));
   return processHierarchicalRun({
-    runId: "run-1", tenantId: T,
+    runId: "run-1", tenantId: T, jobId: "synthetic-job",
     pipeline: { id: "p", companyId: "co-1", managerAgentId: "mgr-1", maxDelegationDepth: 3, steps: [] } as never,
     input: "go",
   });

@@ -37,6 +37,7 @@ import { delegationKey, loadDelegationResumePlan, startingCost, takeInterrupted,
 // dispatcher seeds the context before invoking the manager loop.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ownRunStep } from "../run/own-run-step";
+import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { PARK_WAIT } from "./approval-resume";
 import { env } from "../../config/env";
 import { APPROVAL_PAUSE_ERROR } from "../agent/approval-pause";
@@ -71,6 +72,7 @@ interface DelegationContext {
   /** BRA-P0-04j: önceki denemenin COMPLETED delegasyonları (retry'da atlanır); ilk koşuda boş. */
   resume: DelegationResumePlan;
   continuedManager: boolean;
+  assertManager?: () => Promise<void>;
 }
 
 const DELEGATION_CTX = new AsyncLocalStorage<DelegationContext>();
@@ -380,6 +382,7 @@ function ensureDelegateToolRegistered(): void {
             runStepId: stepRowId,
             autonomy: worker.autonomy,
             hierarchical: "worker",
+            ...(ctx.assertManager ? { assertResumeClaim: ctx.assertManager } : {}),
             approvalStop: ctx.runStop,
             onPaid: workerSpend.onPaid,
             onUsage: workerSpend.onUsage,
@@ -515,6 +518,7 @@ function requireManagerGovContext(ctx: DelegationContext, autonomy: DelegationAu
     runStepId: ctx.managerStepId,
     autonomy,
     hierarchical: "manager",
+    ...(ctx.assertManager ? { assertResumeClaim: ctx.assertManager } : {}),
     approvalStop: ctx.runStop,
   };
 }
@@ -526,6 +530,7 @@ export async function processHierarchicalRun(opts: {
   input: unknown;
   jobId?: string;
   attempt?: number;
+  deferBusy?: () => Promise<never>;
 }): Promise<void> {
   ensureDelegateToolRegistered();
   const { runId, tenantId, pipeline, input } = opts;
@@ -570,7 +575,10 @@ export async function processHierarchicalRun(opts: {
   // An approval can be decided before the opening worker parks. Wait outside
   // the transaction, then let BullMQ retry if the row is still in flight.
   while (dispatch?.kind === "busy") {
-    if (Date.now() >= deadline) throw new Error("Manager dispatch is still running");
+    if (Date.now() >= deadline) {
+      if (opts.deferBusy) return opts.deferBusy();
+      throw new Error("Manager dispatch is still running");
+    }
     await new Promise((resolve) => setTimeout(resolve, PARK_WAIT.pollMs));
     dispatch = await acquire();
   }
@@ -585,6 +593,10 @@ export async function processHierarchicalRun(opts: {
   const managerStepId = dispatch.id;
   const claimedAt = dispatch.startedAt;
   const continued = dispatch.kind === "resume" ? dispatch : undefined;
+  const managerKey = { id: managerStepId, runId, status: "RUNNING" as const, startedAt: claimedAt, ...ownRunStep(tenantId) };
+  const assertManager = opts.jobId ? createResumeGuard(async () =>
+    !!(await prisma.runStep.findFirst({ where: managerKey, select: { id: true } })),
+  ) : undefined;
 
   // BRA-P0-04j: önceki denemeden COMPLETED delegasyonlar + maliyet tohumu. İlk koşuda satır
   // yoktur → sayaç 0, eski davranış. Bayraktan bağımsız (yalnız mevcut satırları okur).
@@ -611,6 +623,7 @@ export async function processHierarchicalRun(opts: {
     companyId: pipeline.companyId,
     managerStepId,
     continuedManager: !!continued,
+    assertManager,
     budgetGate: { tail: Promise.resolve() },
     resume,
   };
@@ -618,6 +631,7 @@ export async function processHierarchicalRun(opts: {
   const managerSpend = loopSpend(continued);
   let managerCheckpoint: TranscriptCheckpoint | undefined;
   let finalOutput: string;
+  let lostManager = false;
   // BRA-111: the governed manager loop checkpoints its transcript on the `manager:dispatch` row every turn; the row
   // is closed in `finally` (like a sequential step) so it neither stays RUNNING nor keeps the whole conversation.
   let managerOutcome: { status: "COMPLETED" | "FAILED" | "PENDING"; error?: string } = { status: "COMPLETED" };
@@ -658,11 +672,16 @@ export async function processHierarchicalRun(opts: {
           onCheckpoint: (checkpoint) => { managerCheckpoint = checkpoint; },
         },
       });
+      if (assertManager) await assertManager();
       managerSpend.onResult(result);
       ctx.totalCost.value += result.totalCostUsd ?? 0;
       return result.finalContent;
     });
   } catch (err) {
+    if (err instanceof ResumeClaimError && err.lost) {
+      lostManager = true;
+      return;
+    }
     // BRA-111: a turn-boundary interrupt (pause / cancel / handoff) is NOT a failure: leave the run
     // in the status the operator set, exactly like the sequential runner does.
     if (isTurnBoundaryInterrupt(err)) {
@@ -704,7 +723,7 @@ export async function processHierarchicalRun(opts: {
     return;
   } finally {
     clearDelegationCounter(runId);
-    if (managerStepId) {
+    if (managerStepId && !lostManager) {
       // A manager that "finished" while the run was parked (approval wait / pause seen by a delegation) did not
       // complete its plan: PENDING, like the interrupted case.
       const parked = managerOutcome.status === "COMPLETED" && ctx.runStop.status !== null;
@@ -713,7 +732,7 @@ export async function processHierarchicalRun(opts: {
       if (parked) await recordRunCost(runId, tenantId, ctx.totalCost.value);
       try {
         await prisma.runStep.update({
-          where: { id: managerStepId, runId, status: "RUNNING", startedAt: claimedAt, ...ownRunStep(tenantId) },
+          where: managerKey,
           data: {
             status: closeStatus,
             ...managerSpend.tokens(),

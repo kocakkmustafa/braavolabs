@@ -1,4 +1,4 @@
-import type { Job } from "bullmq";
+import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
 import { prisma } from "../../lib/db";
@@ -45,6 +45,31 @@ interface RunJobData {
   // in-flight jobs queued before this field was introduced — those
   // skip the assertion and rely on the existing per-row tenant scope.
   tenantId?: string;
+  // One pickup only. Persist counters, never the processor's lock token.
+  managerDelay?: { jobId: string; nextStart: number; failed: number; stalled: number };
+}
+
+async function deferBusyManager(job: Job<RunJobData>, token?: string): Promise<never> {
+  if (!token || !job.id) throw new Error("A busy manager requires a job id and lock token");
+  // BullMQ increments attemptsStarted on every activation. A failed move or
+  // a crash after updateData also changes attemptsMade or stalledCounter.
+  await job.updateData({
+    ...job.data,
+    managerDelay: {
+      jobId: job.id,
+      nextStart: job.attemptsStarted + 1,
+      failed: job.attemptsMade,
+      stalled: job.stalledCounter,
+    },
+  });
+  await job.moveToDelayed(Date.now() + 30_000, token);
+  throw new DelayedError();
+}
+
+function isManagerDelay(job: Job<RunJobData>): boolean {
+  const delay = job.data.managerDelay;
+  return !!delay && !!job.id && delay.jobId === job.id && job.attemptsStarted > 1 &&
+    delay.nextStart === job.attemptsStarted && delay.failed === job.attemptsMade && delay.stalled === job.stalledCounter;
 }
 
 /**
@@ -74,15 +99,15 @@ const MAX_STEPS_PER_RUN = 50;
  * 5. Update run status throughout
  */
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
-async function processRunTracked(job: Job<RunJobData>): Promise<void> {
+async function processRunTracked(job: Job<RunJobData>, token?: string): Promise<void> {
   try {
-    await processRun(job);
+    await processRun(job, token);
   } finally {
     forgetBeat(job.data.runId);
   }
 }
 
-async function processRun(job: Job<RunJobData>): Promise<void> {
+async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
   const runStartTime = Date.now();
 
@@ -130,6 +155,25 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   if (run.status !== "PENDING" && run.status !== "RUNNING") {
     logger.warn({ runId, status: run.status, jobId: job.id }, "Pipeline runner: run is not PENDING/RUNNING — refusing to execute");
     return;
+  }
+
+  const dispatchManager = async () => {
+    const { processHierarchicalRun } = await import("./hierarchical-runner");
+    await processHierarchicalRun({
+      runId,
+      tenantId,
+      pipeline: run.pipeline,
+      input: run.input,
+      jobId: job.id,
+      deferBusy: () => deferBusyManager(job, token),
+      attempt: Math.max(job.attemptsStarted ?? 1, (job.attemptsMade ?? 0) + 1),
+    });
+  };
+
+  // The intentional delay continues the same run leg. Do not charge a crash,
+  // reset the timeout, or emit another RUN_STARTED while waiting for the park.
+  if (run.status === "RUNNING" && isHierarchicalPipeline(run.pipeline) && isManagerDelay(job)) {
+    return dispatchManager();
   }
 
   // Counted only for jobs that actually execute (a refused job is not a run).
@@ -217,18 +261,7 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
   // off to the hierarchical executor and bail out here. The
   // sequential path below is unchanged for SEQUENTIAL pipelines so
   // every existing customer keeps the exact same behaviour.
-  if (isHierarchicalPipeline(run.pipeline)) {
-    const { processHierarchicalRun } = await import("./hierarchical-runner");
-    await processHierarchicalRun({
-      runId,
-      tenantId,
-      pipeline: run.pipeline,
-      input: run.input,
-      jobId: job.id,
-      attempt: Math.max(job.attemptsStarted ?? 1, (job.attemptsMade ?? 0) + 1),
-    });
-    return;
-  }
+  if (isHierarchicalPipeline(run.pipeline)) return dispatchManager();
 
   // Sort steps and group by order for parallel execution.
   // Defence-in-depth (E5/T2): coalesce a missing `order` to the array index so

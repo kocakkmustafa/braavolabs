@@ -60,6 +60,26 @@ suite("BRA-209: one manager dispatch per run attempt", () => {
     },
   });
 
+  it("only a newer delivery of this job can replace its own resume key, without losing the checkpoint", async () => {
+    const runId = await seedRun(db, seed, "RUNNING");
+    const parked = await park(runId);
+    const jobId = randomUUID();
+    const deliver = (attempt: number) => runWithTenant(seed.tenantId, () => recordManagerDispatch({
+      runId, tenantId: seed.tenantId, managerId, workerIds: [], reasoning: "redelivery", jobId, attempt,
+    }));
+    const original = await deliver(1);
+    if (original.kind !== "resume") throw new Error("Expected a resumed manager");
+    expect((await dispatch(runId)).kind).toBe("busy");
+    const second = await deliver(2);
+    expect(second).toMatchObject({ kind: "resume", id: parked.id, messages });
+    expect((await deliver(2)).kind).toBe("busy");
+    expect(await rows(runId)).toHaveLength(1);
+    expect(await db.runStep.updateMany({
+      where: { id: parked.id, runId, status: "RUNNING", startedAt: original.startedAt },
+      data: { status: "COMPLETED" },
+    })).toEqual({ count: 0 });
+  });
+
   it("two fresh jobs produce one running row and one busy delivery", async () => {
     const runId = await seedRun(db, seed, "RUNNING");
     const results = await race(runId);
