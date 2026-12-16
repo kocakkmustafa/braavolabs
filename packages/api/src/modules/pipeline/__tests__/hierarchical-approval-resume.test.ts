@@ -371,6 +371,40 @@ describe("review findings pinned", () => {
     expect(freeHandler).not.toHaveBeenCalled(); // queued behind the gated call: deferred, never started
   });
 
+  it("a fast decision cannot release later calls in the opening worker turn", async () => {
+    const update = m.run.updateMany.getMockImplementation()!;
+    m.run.updateMany.mockImplementation(async (args) => {
+      const result = await update(args);
+      // Before executeTool returns its first PENDING_APPROVAL, the decision has
+      // restored RUNNING and enqueued another delivery to continue the task.
+      if (args.data.status === "WAITING_APPROVAL" && approvals.length === 1) decide("APPROVED");
+      return result;
+    });
+    await attempt((n) => {
+      if (n === 1) return delegate();
+      if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [
+        call("gate", "bra111r_spend", { budgetUsd: 50 }),
+        call("free", "bra111r_free", {}),
+        call("same", "bra111r_spend", { budgetUsd: 50 }),
+        call("changed", "bra111r_spend", { budgetUsd: 51 }),
+      ] });
+      throw new Error("no provider call may follow the approval");
+    });
+
+    expect(freeHandler).not.toHaveBeenCalled();
+    expect(spendHandler).not.toHaveBeenCalled();
+    expect(approvals).toMatchObject([{ status: "APPROVED", consumedAt: null }]);
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(runStatus).toBe("RUNNING");
+    expect(terminal).toBeNull();
+    const [worker] = delegateRows();
+    expect(worker.status).toBe("PENDING");
+    const results = worker.transcript.messages.filter((msg: { role: string }) => msg.role === "tool");
+    expect(results.map((msg: { toolCallId: string }) => msg.toolCallId)).toEqual(["gate", "free", "same", "changed"]);
+    expect(JSON.parse(results[0].content).error).toMatch(/^Action paused/);
+    for (const msg of results.slice(1)) expect(JSON.parse(msg.content).error).toMatch(/^Deferred:/);
+  });
+
   it("the SAME delegation interrupted twice keeps one row whose cost is the running sum; the finished run counts every call once", async () => {
     // attempt 1: pause after one worker turn
     freeHandler.mockImplementationOnce(async () => { runStatus = "PAUSED"; return { drafted: true }; });

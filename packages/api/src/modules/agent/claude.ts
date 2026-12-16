@@ -381,7 +381,7 @@ async function executeToolCalls(
   ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string },
 ): Promise<AgentTurnResult["toolCalls"]> {
   // BRA-111 P1: a hierarchical WORKER executes its calls one at a time, so a call queued behind
-  // a gated one sees the run WAITING_APPROVAL (executeTool) and is deferred instead of running.
+  // a gated one observes the shared approval stop even after a fast decision.
   const parallelism = govContext?.hierarchical === "worker" ? 1 : TOOL_PARALLELISM;
   return mapWithConcurrency(toolCalls, parallelism, async (call) => {
     const input = parseToolArgs(call.argumentsJson);
@@ -411,6 +411,14 @@ async function executeToolCalls(
       // D-005 (E5/T7): thread the request-scoped connector tools so the
       // executor resolves + gates them with their DERIVED meta.
       if (govContext.assertResumeClaim) await govContext.assertResumeClaim();
+      // BRA-209: the decision can restore RUNNING before this queued call starts.
+      // Leave a matching tool result and let the next delivery use the grant.
+      if (govContext.hierarchical && govContext.approvalStop?.status === "WAITING_APPROVAL") {
+        return {
+          id: call.id, name: call.name, input, output: null, durationMs: 0,
+          error: `Deferred: an approval paused this turn; "${call.name}" was not started`,
+        };
+      }
       const result: ToolExecResult = await executeTool(call.name, input, {
         ...govContext,
         ...(extraTools ? { extraTools } : {}),
