@@ -58,6 +58,8 @@ import {
   publishControlCommand,
   getBufferedControlCommands,
   relayCommandChannel,
+  relayHostEnd,
+  hasHostEnded,
 } from "./bus";
 import {
   createRedisRegistryStore,
@@ -354,7 +356,10 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     res.status(404).json({ error: "Session not found" });
     return;
   }
-  const daemonChat = isDaemonChat(getSession(relayState, sessionId)!);
+  const record = getSession(relayState, sessionId)!;
+  const daemonChat = isDaemonChat(record);
+  const commands = relayCommandChannel(tenantId, sessionId);
+  const endSignal = relayHostEnd(tenantId, sessionId);
   if (!tryAcquireSseSlot(tenantId)) {
     res.status(429).json({ error: "Too many concurrent relay streams for this workspace." });
     return;
@@ -379,25 +384,40 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     releaseSseSlot(tenantId);
     clearInterval(heartbeat);
     sub.removeAllListeners("message");
-    sub.unsubscribe(relayCommandChannel(tenantId, sessionId)).catch(() => {});
+    sub.unsubscribe(commands).catch(() => {});
+    sub.unsubscribe(endSignal).catch(() => {});
     sub.quit().catch(() => {});
     try { res.end(); } catch { /* already ended */ }
   }
 
+  function finish() {
+    if (closed) return;
+    try { res.write("event: done\ndata: {}\n\n"); } finally { cleanup(); }
+  }
+
   const write = (cmd: ControlCommandMessage) => {
-    if (closed || cmd.seq <= maxSeqWritten) return;
+    if (closed) return;
+    if (cmd.type === "kill" && !daemonChat) record.status = "ended";
+    if (cmd.seq <= maxSeqWritten) return;
+    // A terminal Stop must still reach a reconnecting host. All other
+    // instructions are obsolete after end, including a daemon's per-turn Stop.
+    if (record.status === "ended" && (daemonChat || cmd.type !== "kill")) return;
     maxSeqWritten = cmd.seq;
     res.write(`id: ${cmd.seq}\ndata: ${JSON.stringify(cmd)}\n\n`);
-    if (cmd.type === "kill" && !daemonChat) {
-      res.write("event: done\ndata: {}\n\n");
-      cleanup();
-    }
+    if (cmd.type === "kill" && !daemonChat) finish();
   };
 
   const pending: ControlCommandMessage[] = [];
   let backlogFlushed = false;
-  sub.on("message", (_ch: string, msg: string) => {
+  sub.on("message", (channel: string, msg: string) => {
+    if (closed) return;
     try {
+      if (channel === endSignal && msg === "ended") {
+        record.status = "ended";
+        finish();
+        return;
+      }
+      if (channel !== commands) return;
       const cmd = JSON.parse(msg) as ControlCommandMessage;
       if (backlogFlushed) write(cmd);
       else pending.push(cmd);
@@ -406,24 +426,58 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     }
   });
 
-  const heartbeat = setInterval(() => {
-    if (closed) return;
-    try { res.write(`: keepalive ${Date.now()}\n\n`); } catch { cleanup(); }
+  // If pub/sub missed the terminal event, a persisted end still retires the stream.
+  let checking = false;
+  const heartbeat = setInterval(async () => {
+    if (closed || checking || !backlogFlushed) return;
+    checking = true;
+    try {
+      await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
+      if (closed) return;
+      if (getSession(relayState, sessionId) !== record) return finish();
+      if (record.status === "ended") {
+        if (!daemonChat) {
+          const missed = await getBufferedControlCommands(sessionId, tenantId, maxSeqWritten);
+          const stop = missed.find(cmd => cmd.type === "kill");
+          if (stop) write(stop);
+        }
+        return finish();
+      }
+      res.write(`: keepalive ${Date.now()}\n\n`);
+    } catch { cleanup(); } finally { checking = false; }
   }, 25_000);
 
   req.on("close", cleanup);
 
   try {
-    await sub.subscribe(relayCommandChannel(tenantId, sessionId));
-    for (const cmd of await getBufferedControlCommands(sessionId, tenantId, lastEventId)) write(cmd);
+    await Promise.all([sub.subscribe(endSignal), sub.subscribe(commands)]);
+    if (closed) return;
+    const [backlog, hostEnded] = await Promise.all([
+      getBufferedControlCommands(sessionId, tenantId),
+      hasHostEnded(tenantId, sessionId),
+    ]);
+    // Catch an end persisted between the initial ownership check and subscription.
+    await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
+    if (closed) return;
+    if (getSession(relayState, sessionId) !== record) return finish();
+    // The end frame may already exist while the registry update is still in flight.
+    if (hostEnded) {
+      record.status = "ended";
+      return finish();
+    }
+    // Look for a terminal Stop even before the resume cursor. write() still
+    // honors that cursor, so an acknowledged Stop produces only done.
+    if (!daemonChat) {
+      const stop = backlog.find(cmd => cmd.type === "kill") ?? pending.find(cmd => cmd.type === "kill");
+      if (stop) {
+        write(stop);
+        return finish();
+      }
+    }
+    for (const cmd of backlog) write(cmd);
     backlogFlushed = true;
     for (const cmd of pending.splice(0)) write(cmd);
-
-    const record = getSession(relayState, sessionId);
-    if (!closed && record?.status === "ended") {
-      res.write("event: done\ndata: {}\n\n");
-      cleanup();
-    }
+    if (record.status === "ended") finish();
   } catch (err) {
     logger.warn({ sessionId, tenantId, err }, "relay command stream subscribe failed");
     cleanup();
