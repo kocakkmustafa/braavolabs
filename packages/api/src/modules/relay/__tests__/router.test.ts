@@ -29,7 +29,8 @@ vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 
-vi.mock("../../../lib/redis", () => {
+vi.mock("../../../lib/redis", async () => {
+  const { mergeRegistryWrite } = await import("./registry-fake");
   interface Shared {
     lists: Map<string, string[]>;
     counters: Map<string, number>;
@@ -94,9 +95,22 @@ vi.mock("../../../lib/redis", () => {
         expireIfNeeded(shared, key);
         return shared.lists.get(key) ?? [];
       },
-      // Command script: the attempted append cannot survive a publish error.
-      eval: async (_script: string, _keys: number, key: string, payload: string, ttl: number, cap: number, channel: string) => {
+      eval: async (_script: string, keys: number, key: string, ...args: (string | number)[]) => {
         expireIfNeeded(shared, key);
+        if (keys === 2) {
+          registryOp(shared);
+          const [index, mode, raw, active, ended] = args.map(String);
+          const result = mergeRegistryWrite(shared.strings.get(key), mode, raw);
+          if (!result) return null;
+          shared.strings.set(key, result.value);
+          if (!result.keep) shared.expires.set(key, shared.now + Number(result.ended ? ended : active));
+          expireIfNeeded(shared, index);
+          shared.sets.set(index, (shared.sets.get(index) ?? new Set()).add(result.id));
+          shared.expires.set(index, shared.now + Number(active));
+          return result.value;
+        }
+        // Command script: the attempted append cannot survive a publish error.
+        const [payload, ttl, cap, channel] = args;
         const previous = [...(shared.lists.get(key) ?? [])];
         const result = await client.multi().rpush(key, payload).expire(key, ttl).ltrim(key, -cap, -1).publish(channel, payload).exec();
         if (!result) return null;
@@ -1030,6 +1044,22 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       const command = await invoke(postCommandHandler, mockReq({ auth: auth("tenant-outage", "u"), params: { id }, body: { type: "steer", message: "still works" } }));
       expect(command.res.statusCode).toBe(202);
       expect(__relayTestControls.registryKeys("tenant-outage")).toEqual([]);
+      __relayTestControls.setRegistryFailure(false);
+      for (const message of ["reconnected", "again"]) {
+        const result = await invoke(postCommandHandler, mockReq({ auth: auth("tenant-outage", "u"), params: { id }, body: { type: "steer", message } }));
+        expect(result.res.statusCode).toBe(202);
+      }
+    });
+
+    it("expires previously durable sessions even on a warm API process", async () => {
+      const tenant = "tenant-warm";
+      const id = await httpRegisterSession(tenant, "u", "cli");
+      await httpRegisterSession(tenant, "u", "cli");
+      __relayTestControls.setClock(86401);
+      const late = await invoke(postCommandHandler, mockReq({ auth: auth(tenant, "u"), params: { id }, body: { type: "steer", message: "late" } }));
+      expect(late.nextErr?.statusCode).toBe(404);
+      const listed = await invoke(listHandler, mockReq({ auth: auth(tenant, "u") }));
+      expect(listed.res.body.sessions).toEqual([]);
     });
 
     it("evicted sessions leave the registry and the cap counts sessions from every instance", async () => {

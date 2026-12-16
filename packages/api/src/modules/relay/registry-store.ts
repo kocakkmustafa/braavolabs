@@ -19,7 +19,7 @@
  * in-memory map, i.e. exactly the pre-1.6 single-process behaviour. A record
  * read back from Redis is schema-checked and must match the requested tenant.
  *
- * Known limit: sequence cursors are merged by max on hydration, which is
+ * Known limit: sequence cursors are merged by max on read and write. This is
  * correct for one writer per session (sticky routing). Two instances
  * publishing into the SAME session concurrently would need Redis-side cursor
  * reservation; that is a later step, not this one.
@@ -33,18 +33,18 @@ export const REGISTRY_ENDED_TTL_SECONDS = 3600;
 
 export interface RegistryRedis {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, mode: "EX", seconds: number): Promise<unknown>;
+  eval(script: string, keys: number, ...args: (string | number)[]): Promise<unknown>;
   del(key: string): Promise<unknown>;
-  sadd(key: string, member: string): Promise<unknown>;
   srem(key: string, member: string): Promise<unknown>;
   smembers(key: string): Promise<string[]>;
-  expire(key: string, seconds: number): Promise<unknown>;
 }
+
+type WriteMode = "create" | "update";
 
 export interface RelayRegistryStore {
   load(tenantId: string, sessionId: string): Promise<SessionRecord | undefined>;
   loadTenant(tenantId: string): Promise<SessionRecord[]>;
-  save(record: SessionRecord): Promise<void>;
+  save(record: SessionRecord, mode: WriteMode): Promise<SessionRecord | undefined>;
   remove(tenantId: string, sessionId: string): Promise<void>;
 }
 
@@ -75,6 +75,44 @@ function parseRecord(raw: string | null, tenantId: string, sessionId: string): S
   return parsed.data as SessionRecord;
 }
 
+// Run the entire merge in Redis: no read/write gap or retry budget that
+// can lose the terminal write under load. Redis cjson only encodes 14
+// significant digits, so format the two safe integer cursors separately.
+const SAVE_SESSION = `
+local function cursor(n)
+  assert(type(n) == "number" and n >= 0 and n <= 9007199254740991 and n == math.floor(n), "invalid cursor")
+  return n
+end
+local raw = redis.call("GET", KEYS[1])
+local incoming = cjson.decode(ARGV[2])
+local record = incoming
+local keep = false
+if ARGV[1] == "create" then
+  assert(not raw, "relay session already exists")
+else
+  if not raw then return nil end
+  record = cjson.decode(raw)
+  assert(record.tenantId == incoming.tenantId and record.sessionId == incoming.sessionId
+    and record.userId == incoming.userId, "relay session identity mismatch")
+  assert(record.status == "active" or record.status == "ended", "invalid session status")
+  keep = record.status == "ended"
+  if incoming.status == "ended" then record.status = "ended" end
+end
+local events = math.max(cursor(record.sequence.events), cursor(incoming.sequence.events))
+local commands = math.max(cursor(record.sequence.commands), cursor(incoming.sequence.commands))
+record.sequence = nil
+local value = string.sub(cjson.encode(record), 1, -2)
+  .. string.format(',"sequence":{"events":%.0f,"commands":%.0f}}', events, commands)
+if keep then
+  redis.call("SET", KEYS[1], value, "KEEPTTL")
+else
+  redis.call("SET", KEYS[1], value, "EX", record.status == "ended" and ARGV[4] or ARGV[3])
+end
+redis.call("SADD", KEYS[2], record.sessionId)
+redis.call("EXPIRE", KEYS[2], ARGV[3])
+return value
+`;
+
 export function createRedisRegistryStore(client: RegistryRedis): RelayRegistryStore {
   return {
     async load(tenantId, sessionId) {
@@ -90,11 +128,14 @@ export function createRedisRegistryStore(client: RegistryRedis): RelayRegistrySt
       }
       return records;
     },
-    async save(record) {
-      const ttl = record.status === "ended" ? REGISTRY_ENDED_TTL_SECONDS : REGISTRY_ACTIVE_TTL_SECONDS;
-      await client.set(sessionKey(record.tenantId, record.sessionId), JSON.stringify(record), "EX", ttl);
-      await client.sadd(indexKey(record.tenantId), record.sessionId);
-      await client.expire(indexKey(record.tenantId), REGISTRY_ACTIVE_TTL_SECONDS);
+    async save(record, mode) {
+      const { tenantId, sessionId } = record;
+      const result = await client.eval(SAVE_SESSION, 2, sessionKey(tenantId, sessionId), indexKey(tenantId),
+        mode, JSON.stringify(record), REGISTRY_ACTIVE_TTL_SECONDS, REGISTRY_ENDED_TTL_SECONDS);
+      if (result === null && mode === "update") return undefined; // expired or evicted
+      const saved = typeof result === "string" && parseRecord(result, tenantId, sessionId);
+      if (!saved) throw new Error("Invalid relay registry write result");
+      return saved;
     },
     async remove(tenantId, sessionId) {
       await client.del(sessionKey(tenantId, sessionId));
@@ -105,10 +146,19 @@ export function createRedisRegistryStore(client: RegistryRedis): RelayRegistrySt
 
 type Warn = (context: Record<string, unknown>, message: string) => void;
 
+// A successful miss invalidates a previously stored object, but a session
+// registered during an outage must still work in its original API process.
+const persisted = new WeakSet<SessionRecord>();
+
 function adopt(state: RelayState, stored: SessionRecord): void {
   const cached = state.sessions.get(stored.sessionId);
-  if (!cached) { state.sessions.set(stored.sessionId, stored); return; }
+  if (!cached) {
+    persisted.add(stored);
+    state.sessions.set(stored.sessionId, stored);
+    return;
+  }
   if (cached.tenantId !== stored.tenantId || cached.userId !== stored.userId) return; // never let storage rebind ownership
+  persisted.add(cached);
   // Cursors only move forward; an ended session never comes back to life. A cached
   // cursor that is already invalid stays invalid so bus.ts keeps failing closed.
   for (const direction of ["events", "commands"] as const) {
@@ -121,8 +171,11 @@ function adopt(state: RelayState, stored: SessionRecord): void {
 /** Make sure the one record a request is about is in the cache (no-op on Redis failure). */
 export async function hydrateSession(state: RelayState, store: RelayRegistryStore, tenantId: string, sessionId: string, warn: Warn): Promise<void> {
   try {
+    const cached = state.sessions.get(sessionId);
+    const known = cached?.tenantId === tenantId && persisted.has(cached);
     const stored = await store.load(tenantId, sessionId);
     if (stored) adopt(state, stored);
+    else if (known && state.sessions.get(sessionId) === cached) state.sessions.delete(sessionId);
   } catch (err) {
     warn({ tenantId, sessionId, err }, "relay registry load failed; using in-memory registry");
   }
@@ -131,7 +184,15 @@ export async function hydrateSession(state: RelayState, store: RelayRegistryStor
 /** Load every stored session of a tenant into the cache (cap accounting and listing). */
 export async function hydrateTenant(state: RelayState, store: RelayRegistryStore, tenantId: string, warn: Warn): Promise<void> {
   try {
-    for (const stored of await store.loadTenant(tenantId)) adopt(state, stored);
+    const known = new Set([...state.sessions.values()].filter(s => s.tenantId === tenantId && persisted.has(s)));
+    for (const stored of await store.loadTenant(tenantId)) {
+      const cached = state.sessions.get(stored.sessionId);
+      if (cached) known.delete(cached);
+      adopt(state, stored);
+    }
+    for (const stale of known) {
+      if (state.sessions.get(stale.sessionId) === stale) state.sessions.delete(stale.sessionId);
+    }
   } catch (err) {
     warn({ tenantId, err }, "relay registry tenant load failed; using in-memory registry");
   }
@@ -142,9 +203,14 @@ export async function hydrateTenant(state: RelayState, store: RelayRegistryStore
  * exact record, so an in-flight publish finishing after eviction cannot
  * resurrect the evicted session in storage.
  */
-export async function persistSession(state: RelayState, store: RelayRegistryStore, record: SessionRecord, warn: Warn): Promise<void> {
+export async function persistSession(state: RelayState, store: RelayRegistryStore, record: SessionRecord, warn: Warn, mode: WriteMode = "update"): Promise<void> {
   if (state.sessions.get(record.sessionId) !== record) return;
-  try { await store.save(record); } catch (err) {
+  try {
+    const saved = await store.save(record, mode);
+    if (state.sessions.get(record.sessionId) !== record) return;
+    if (saved) adopt(state, saved);
+    else if (persisted.has(record)) state.sessions.delete(record.sessionId);
+  } catch (err) {
     warn({ tenantId: record.tenantId, sessionId: record.sessionId, err }, "relay registry save failed");
   }
 }
