@@ -1,6 +1,5 @@
 /**
- * Relay session bus — Redis pub/sub + capped replay buffer, mirroring
- * lib/runEvents.ts's idiom exactly, doubled for both directions of the
+ * Relay session bus — Redis pub/sub + capped replay buffer for both directions of the
  * relay control plane:
  *
  *   events:   LOCAL session  → companion   (relay:sess:events:{tenantId}:{id})
@@ -26,6 +25,7 @@
  * stop — no reliance on id uniqueness for the isolation guarantee.
  */
 import type { SessionRecord } from "./relay.core";
+import { isPersisted, REGISTRY_CURSOR_LUA, sessionKey } from "./registry-store";
 import { redis } from "../../lib/redis";
 import { logger } from "../../lib/logger";
 import {
@@ -64,14 +64,9 @@ export async function hasHostEnded(tenantId: string, sessionId: string): Promise
   }
 }
 
-/**
- * The registry already owns the lifetime of this single-process session.
- * Allocate synchronously before the first Redis await, so concurrent calls
- * share one cursor and an expired replay buffer cannot reset it. Ended
- * history and in-flight publishers use the same record; eviction/restart
- * releases it without leaving permanent Redis sequence keys. Never roll a
- * cursor back on failed delivery (another call may already have reserved it).
- */
+// Reserve locally before yielding, including during a registry outage. Redis
+// may return a higher value if a different process published first. Never
+// roll back a reservation on failure or an out-of-order response.
 function nextSequence(session: SessionRecord, direction: "events" | "commands"): number {
   const previous = session.sequence[direction];
   if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER) {
@@ -89,26 +84,7 @@ function nextSequence(session: SessionRecord, direction: "events" | "commands"):
 export async function publishSessionEvent(session: SessionRecord, input: SessionEventInput): Promise<void> {
   const { sessionId, tenantId } = session;
   try {
-    const redacted = redactSessionEventInput(input);
-    const seq = nextSequence(session, "events");
-    const full = { ...redacted, sessionId, seq, ts: new Date().toISOString() } as SessionEvent;
-    const payload = JSON.stringify(full);
-    const buf = EVENTS_BUFFER_KEY(tenantId, sessionId);
-    const batch = redis
-      .multi()
-      .rpush(buf, payload)
-      .ltrim(buf, -BUFFER_MAX, -1)
-      .expire(buf, TTL_SECONDS)
-      .publish(EVENTS_CHANNEL(tenantId, sessionId), payload);
-    const ending = input.type === "status" && input.state === "ended";
-    if (ending) {
-      const key = relayHostEnd(tenantId, sessionId);
-      batch.set(key, "ended", "EX", TTL_SECONDS).publish(key, "ended");
-    }
-    const result = await batch.exec();
-    if (!result || result.length !== (ending ? 6 : 4) || result.some(([err]) => err)) {
-      throw new Error("Relay publish transaction failed");
-    }
+    await publishFrame(session, "events", redactSessionEventInput(input), input.type === "status" && input.state === "ended");
   } catch (err) {
     logger.warn(
       { sessionId, tenantId, type: input.type, err },
@@ -129,25 +105,63 @@ export async function getBufferedSessionEvents(sessionId: string, tenantId: stri
   }
 }
 
-// MULTI keeps a successful RPUSH even when PUBLISH returns an error. No reader
-// may see a rejected command between that write and its removal. The script
-// owns the tail until it returns. A publish with zero listeners still succeeds.
+// Reserve and publish in the same operation: separate INCR and PUBLISH
+// calls could arrive out of order and make an SSE client skip a frame.
+// Only splice in the ID. Re-encoding the payload in Lua would turn [] into
+// {} and lose precision on large token counts.
 const BUFFER_AND_PUBLISH = `
-  local buf, payload = KEYS[1], ARGV[1]
+  ${REGISTRY_CURSOR_LUA}
+  local buf, registry = KEYS[1], KEYS[2]
+  local direction, seq = ARGV[4], cursor(tonumber(ARGV[5]))
+  local raw = redis.call("GET", registry)
+  if raw then
+    local record = cjson.decode(raw)
+    assert(record.tenantId == ARGV[6] and record.sessionId == ARGV[7] and record.userId == ARGV[8],
+      "relay session identity mismatch")
+    if direction == "commands" and record.status ~= "active" then return 0 end
+    seq = cursor(math.max(seq, cursor(record.sequence[direction]) + 1))
+    record.sequence[direction] = seq
+    redis.call("SET", registry, encodeRecord(record), "KEEPTTL")
+  elseif ARGV[9] == "durable" then
+    return 0
+  end
+  local payload = string.sub(ARGV[1], 1, -2) .. string.format(',"seq":%.0f}', seq)
   local size = redis.call("RPUSH", buf, payload)
   local displaced
   local ok = pcall(function()
     redis.call("EXPIRE", buf, ARGV[2])
     if size > tonumber(ARGV[3]) then displaced = redis.call("LPOP", buf) end
-    redis.call("PUBLISH", ARGV[4], payload)
+    redis.call("PUBLISH", ARGV[10], payload)
   end)
   if not ok then
     redis.call("RPOP", buf)
     if displaced then redis.call("LPUSH", buf, displaced) end
     return 0
   end
-  return 1
+  if KEYS[3] then
+    redis.call("SET", KEYS[3], "ended", "EX", ARGV[2])
+    redis.call("PUBLISH", KEYS[3], "ended")
+  end
+  return seq
 `;
+
+async function publishFrame(session: SessionRecord, direction: "commands" | "events",
+  redacted: ControlCommand | SessionEventInput, hostEnd = false): Promise<void> {
+  const { tenantId, sessionId, userId } = session;
+  const proposed = nextSequence(session, direction);
+  const payload = JSON.stringify({ ...redacted, sessionId, ts: new Date().toISOString() });
+  const buffer = direction === "commands" ? CMDS_BUFFER_KEY : EVENTS_BUFFER_KEY;
+  const channel = direction === "commands" ? CMDS_CHANNEL : EVENTS_CHANNEL;
+  const keys = [buffer(tenantId, sessionId), sessionKey(tenantId, sessionId)];
+  if (hostEnd) keys.push(relayHostEnd(tenantId, sessionId));
+  const seq = await redis.eval(BUFFER_AND_PUBLISH, keys.length, ...keys,
+    payload, TTL_SECONDS, BUFFER_MAX, direction, proposed, tenantId, sessionId, userId,
+    isPersisted(session) ? "durable" : "local", channel(tenantId, sessionId));
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < proposed) {
+    throw new Error("Relay publish transaction failed");
+  }
+  session.sequence[direction] = Math.max(session.sequence[direction], seq);
+}
 
 /**
  * Redact, assign envelope, buffer, and publish a control command aimed at
@@ -163,17 +177,7 @@ const BUFFER_AND_PUBLISH = `
 export async function publishControlCommand(session: SessionRecord, cmd: ControlCommand): Promise<boolean> {
   const { sessionId, tenantId } = session;
   try {
-    const redacted = redactControlCommand(cmd);
-    const seq = nextSequence(session, "commands");
-    const full = { ...redacted, sessionId, seq, ts: new Date().toISOString() } as ControlCommandMessage;
-    const payload = JSON.stringify(full);
-    const buf = CMDS_BUFFER_KEY(tenantId, sessionId);
-    const result = await redis.eval(
-      BUFFER_AND_PUBLISH, 1, buf, payload, TTL_SECONDS, BUFFER_MAX, CMDS_CHANNEL(tenantId, sessionId),
-    );
-    if (result !== 1) {
-      throw new Error("Relay publish transaction failed");
-    }
+    await publishFrame(session, "commands", redactControlCommand(cmd));
     return true;
   } catch (err) {
     logger.warn(

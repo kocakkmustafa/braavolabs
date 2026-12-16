@@ -27,12 +27,13 @@ it.skipIf(!url)("a rejected command cannot be replayed or displace an accepted c
     expect(before.map((c) => c.seq)).toEqual([1, 2]);
     // Replay the actual script with a two-entry cap and a missing channel.
     // Redis rejects the nil PUBLISH argument after the tentative append.
-    const script = run.mock.calls[0][0];
-    expect(await redis.eval(script, 1, key, "rejected", 60, 2)).toBe(0);
+    const [script, keys, buf, registry, , , , direction, , tenant, id, user, mode, channel] = run.mock.calls[0];
+    const args = [buf, registry, JSON.stringify({ type: "kill" }), 60, 2, direction, 3, tenant, id, user, mode];
+    expect(await redis.eval(script, keys, ...args)).toBe(0);
     expect(await getBufferedControlCommands(session.sessionId, session.tenantId)).toEqual(before);
     expect(await redis.ttl(key)).toBeGreaterThan(0);
-    expect(await redis.eval(script, 1, key, "third", 60, 2, key)).toBe(1);
-    expect(await redis.lrange(key, 0, -1)).toEqual([JSON.stringify(before[1]), "third"]);
+    expect(await redis.eval(script, keys, ...args, channel)).toBe(3);
+    expect(await getBufferedControlCommands(session.sessionId, session.tenantId)).toEqual([before[1], { type: "kill", seq: 3 }]);
   } finally {
     run.mockRestore();
     await redis.del(key);
