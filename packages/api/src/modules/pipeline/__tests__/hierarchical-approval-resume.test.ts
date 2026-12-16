@@ -34,6 +34,7 @@ vi.mock("../../../lib/db", () => {
   };
   return {
     tenantTx: (fn: (tx: unknown) => unknown) => fn({
+      ...base,
       $queryRaw: async () => [{ retryCount: 0 }],
       runStep: m.runStep,
     }),

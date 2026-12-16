@@ -14,6 +14,7 @@ suite("BRA-209: one manager dispatch per run attempt", () => {
   let seed: Seed;
   let other: Seed;
   let recordManagerDispatch: typeof import("../../modules/pipeline/hierarchical").recordManagerDispatch;
+  let closeManagerDispatch: typeof import("../../modules/pipeline/manager-close").closeManagerDispatch;
   const managerId = randomUUID();
   const messages = [{ role: "user", content: "go" }];
 
@@ -30,6 +31,7 @@ suite("BRA-209: one manager dispatch per run attempt", () => {
       data: { pipelineType: "HIERARCHICAL", managerAgentId: managerId },
     });
     ({ recordManagerDispatch } = await import("../../modules/pipeline/hierarchical"));
+    ({ closeManagerDispatch } = await import("../../modules/pipeline/manager-close"));
   });
 
   afterAll(async () => {
@@ -134,5 +136,104 @@ suite("BRA-209: one manager dispatch per run attempt", () => {
     const result = await dispatch(runId);
     expect(await rows(runId)).toEqual([older, terminal]);
     expect(["busy", "lost"]).toContain(result.kind);
+  });
+
+  describe("closing the manager and its run", () => {
+    type Claim = { id: string; startedAt: Date };
+    type Outcome = Parameters<typeof closeManagerDispatch>[0]["outcome"];
+    const start = async () => {
+      const runId = await seedRun(db, seed, "RUNNING");
+      const claim = await dispatch(runId);
+      if (claim.kind !== "start") throw new Error("Expected a fresh manager dispatch");
+      return { runId, claim };
+    };
+    const close = (runId: string, claim: Claim, outcome: Outcome, promptTokens = 31) =>
+      runWithTenant(seed.tenantId, () => closeManagerDispatch({
+        runId, tenantId: seed.tenantId, managerId, id: claim.id, startedAt: claim.startedAt,
+        costUsd: 0.75, promptTokens, completionTokens: 4, outcome,
+      }));
+    const runOf = (runId: string) => db.run.findFirstOrThrow({
+      where: { id: runId, tenantId: seed.tenantId },
+      select: { status: true, output: true, error: true, completedAt: true, costUsd: true },
+    });
+
+    it.each([
+      { kind: "answer", text: "stale answer" },
+      { kind: "failure", error: "stale failure" },
+      { kind: "park", checkpoint: { messages: [{ role: "user", content: "stale history" }] } },
+    ] as const)("a replaced key cannot write $kind or raise the winner's cost", async (outcome) => {
+      const runId = await seedRun(db, seed, "RUNNING");
+      await db.run.update({ where: { id: runId }, data: { costUsd: 0.12 } });
+      await park(runId);
+      const jobId = randomUUID();
+      const deliver = (attempt: number) => runWithTenant(seed.tenantId, () => recordManagerDispatch({
+        runId, tenantId: seed.tenantId, managerId, workerIds: [], reasoning: "takeover", jobId, attempt,
+      }));
+      const stale = await deliver(1);
+      const winner = await deliver(2);
+      if (stale.kind !== "resume" || winner.kind !== "resume") throw new Error("Expected two successive manager claims");
+      expect(winner.id).toBe(stale.id);
+      expect(winner.startedAt.getTime()).toBeGreaterThan(stale.startedAt.getTime());
+      const before = await rows(runId);
+      const runBefore = await runOf(runId);
+      expect(await close(runId, stale, outcome)).toBe(false);
+      expect(await rows(runId)).toEqual(before);
+      expect(await runOf(runId)).toEqual(runBefore);
+      expect(await close(runId, winner, { kind: "answer", text: "winner" })).toBe(true);
+      expect(await runOf(runId)).toMatchObject({ status: "COMPLETED", output: { text: "winner" } });
+    });
+
+    it("a pause before the final write preserves the answer for pickup on the same row", async () => {
+      const { runId, claim } = await start();
+      await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } });
+      expect(await close(runId, claim, { kind: "answer", text: "already answered" })).toBe(false);
+      const paused = await runOf(runId);
+      expect(paused).toMatchObject({ status: "PAUSED", completedAt: null, output: null });
+      expect(Number(paused.costUsd)).toBeCloseTo(0.75, 6);
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      expect(await dispatch(runId)).toMatchObject({ kind: "final", answer: "already answered" });
+      expect(await rows(runId)).toMatchObject([{ id: claim.id, promptTokens: 31, completionTokens: 4 }]);
+    });
+
+    it("parking replaces an earlier transcript, retains paid usage and leaves approval status intact", async () => {
+      const { runId, claim } = await start();
+      await db.runStep.update({ where: { id: claim.id }, data: { transcript: { messages } } });
+      await db.run.update({ where: { id: runId }, data: { status: "WAITING_APPROVAL" } });
+      const checkpoint = { messages: [
+        ...messages,
+        { role: "assistant", content: "", toolCalls: [{ id: "d1", name: "delegate", argumentsJson: "{}" }] },
+        { role: "tool", toolCallId: "d1", content: JSON.stringify({ error: "Delegation interrupted: run is WAITING_APPROVAL" }) },
+      ] };
+      expect(await close(runId, claim, { kind: "park", checkpoint })).toBe(false);
+      const waiting = await runOf(runId);
+      expect(waiting).toMatchObject({ status: "WAITING_APPROVAL", completedAt: null });
+      expect(Number(waiting.costUsd)).toBeCloseTo(0.75, 6);
+      expect(await rows(runId)).toMatchObject([{
+        id: claim.id, status: "PENDING", transcript: checkpoint, promptTokens: 31, completionTokens: 4,
+      }]);
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      expect(await dispatch(runId)).toMatchObject({ kind: "resume", id: claim.id, messages: checkpoint.messages });
+    });
+
+    it("an owned failure finalizes both rows with the measured cost and usage", async () => {
+      const { runId, claim } = await start();
+      expect(await close(runId, claim, { kind: "failure", error: "synthetic failure" })).toBe(true);
+      const failed = await runOf(runId);
+      expect(failed).toMatchObject({ status: "FAILED", error: "synthetic failure", completedAt: expect.any(Date) });
+      expect(Number(failed.costUsd)).toBeCloseTo(0.75, 6);
+      expect(await rows(runId)).toMatchObject([{
+        id: claim.id, status: "FAILED", promptTokens: 31, completionTokens: 4, completedAt: expect.any(Date),
+      }]);
+    });
+
+    it("an invalid Int write leaves neither a terminal run nor a partially updated dispatch", async () => {
+      const { runId, claim } = await start();
+      const before = await rows(runId);
+      const runBefore = await runOf(runId);
+      // One above PostgreSQL int4. The run write itself uses only valid fields.
+      await expect(close(runId, claim, { kind: "answer", text: "must not land" }, 2_147_483_648)).rejects.toThrow();
+      expect(await runOf(runId)).toEqual(runBefore);
+      expect(await rows(runId)).toEqual(before);
+    });
   });
 });

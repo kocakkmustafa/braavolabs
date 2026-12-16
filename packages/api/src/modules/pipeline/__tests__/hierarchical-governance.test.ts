@@ -24,7 +24,7 @@ const prismaMock = vi.hoisted(() => ({
   toolCall: { findMany: vi.fn() },
 }));
 // BRA-212: the governance engine reads the run via a tenant-scoped findFirst (include.steps); route it to the findUnique fake these tests already drive.
-vi.mock("../../../lib/db", () => ({ prisma: { ...prismaMock, run: { ...prismaMock.run, findFirst: (a: any) => (a?.include?.steps ? prismaMock.run.findUnique(a) : prismaMock.run.findFirst(a)) } } }));
+vi.mock("../../../lib/db", () => ({ tenantTx: (fn: (tx: unknown) => unknown) => fn(prismaMock), prisma: { ...prismaMock, run: { ...prismaMock.run, findFirst: (a: any) => (a?.include?.steps ? prismaMock.run.findUnique(a) : prismaMock.run.findFirst(a)) } } }));
 
 const dispatchMock = vi.hoisted(() => vi.fn());
 vi.mock("../hierarchical", () => ({

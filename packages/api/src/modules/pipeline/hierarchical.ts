@@ -110,6 +110,8 @@ export type ManagerDispatch =
   | { kind: "start"; id: string; startedAt: Date }
   | { kind: "resume"; id: string; startedAt: Date; messages: ChatMessage[]; truncated: boolean;
       promptTokens: number | null; completionTokens: number | null }
+  | { kind: "final"; id: string; startedAt: Date; answer: string; promptTokens: number | null; completionTokens: number | null }
+  | { kind: "failed"; id: string; startedAt: Date; error: string; promptTokens: number | null; completionTokens: number | null }
   | { kind: "busy" } | { kind: "lost" } | { kind: "invalid" };
 
 /**
@@ -155,21 +157,26 @@ export async function recordManagerDispatch(opts: {
     }
     if (row?.status === "PENDING" || row?.status === "RUNNING") {
       const messages = readManagerCheckpoint(row.transcript);
+      const saved = (row.transcript as { managerResult?: { kind?: unknown; text?: unknown; error?: unknown } } | null)?.managerResult;
+      const answer = saved?.kind === "answer" && typeof saved.text === "string" ? saved.text : undefined;
+      const error = saved?.kind === "failure" && typeof saved.error === "string" ? saved.error : undefined;
       // Only a newer delivery of the very same job can replace a live key.
       // Before its first checkpoint a crashed initial dispatch has no history.
       const beforeFirstTurn = row.status === "RUNNING" && row.transcript === null;
-      if (row.agentId !== managerId || (!messages && !beforeFirstTurn)) return { kind: "invalid" };
+      if (row.agentId !== managerId || (!messages && !beforeFirstTurn && answer === undefined && error === undefined)) return { kind: "invalid" };
       const claimed = await tx.runStep.updateMany({
         where: { ...scope, id: row.id, status: row.status, agentId: managerId, startedAt: row.startedAt },
         data: { status: "RUNNING", startedAt, completedAt: null, error: null,
           input: { ...previous, ...delivery } },
       });
       if (claimed.count !== 1) return { kind: "lost" };
+      const prior = { id: row.id, startedAt, promptTokens: row.promptTokens, completionTokens: row.completionTokens };
+      if (answer !== undefined) return { kind: "final", answer, ...prior };
+      if (error !== undefined) return { kind: "failed", error, ...prior };
       if (!messages) return { kind: "start", id: row.id, startedAt };
       return {
-        kind: "resume", id: row.id, startedAt, messages,
+        kind: "resume", ...prior, messages,
         truncated: (row.transcript as { truncated?: unknown }).truncated === true,
-        promptTokens: row.promptTokens, completionTokens: row.completionTokens,
       };
     }
     if (row && run.retryCount <= (previous?.retryCount ?? 0)) {

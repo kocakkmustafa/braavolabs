@@ -25,7 +25,7 @@ const prismaMock = vi.hoisted(() => ({
   toolCall: { findMany: vi.fn().mockResolvedValue([]) },
 }));
 // BRA-212: the governance engine reads the run via a tenant-scoped findFirst (include.steps); route it to the findUnique fake these tests already drive.
-vi.mock("../../../lib/db", () => ({ prisma: { ...prismaMock, run: { ...prismaMock.run, findFirst: (a: any) => (a?.include?.steps ? prismaMock.run.findUnique(a) : prismaMock.run.findFirst(a)) } } }));
+vi.mock("../../../lib/db", () => ({ tenantTx: (fn: (tx: unknown) => unknown) => fn(prismaMock), prisma: { ...prismaMock, run: { ...prismaMock.run, findFirst: (a: any) => (a?.include?.steps ? prismaMock.run.findUnique(a) : prismaMock.run.findFirst(a)) } } }));
 
 vi.mock("../hierarchical", () => ({
   buildManagerContext: () => "team context",
@@ -107,6 +107,8 @@ beforeEach(() => {
     return { id: row.id };
   });
   prismaMock.runStep.update.mockImplementation(async ({ where, data }: any) => {
+    // This fake stores worker rows only. The stubbed manager is separate.
+    if (where.id === "mgr-step-1" && where.stepIndex === 0) return { id: where.id };
     Object.assign(store.rows.find((r) => r.id === where.id)!, data);
     return {};
   });
