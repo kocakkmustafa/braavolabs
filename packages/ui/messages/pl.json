@@ -297,6 +297,8 @@
       "saveFailedToast": "Nie udało się zapisać — spróbuj ponownie.",
       "exportMyData": "Pobierz moje dane",
       "exportMyDataHint": "Pobierz swoje dane osobowe w jednym lub kilku plikach JSON. Hasła, tokeny i klucze nigdy nie są dołączane.",
+      "exportPreparing": "Przygotowywanie części {page}…",
+      "exportRequested": "Wysłano prośbę o plik. Sprawdź pobrane pliki w przeglądarce.",
       "exportNext": "Pobierz część {page}",
       "exportMore": "Wysłano żądanie pobrania części {page}. Pozostały jeszcze dane do pobrania.",
       "exportComplete": "Wysłano żądania pobrania wszystkich części. Sprawdź pobrane pliki w przeglądarce.",

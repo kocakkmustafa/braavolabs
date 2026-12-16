@@ -297,6 +297,8 @@
       "saveFailedToast": "저장하지 못했습니다. 다시 시도하세요.",
       "exportMyData": "내 데이터 다운로드",
       "exportMyDataHint": "개인 데이터를 하나 이상의 JSON 파일로 다운로드합니다. 비밀번호, 토큰 및 키는 포함되지 않습니다.",
+      "exportPreparing": "{page}번째 파일 준비 중…",
+      "exportRequested": "파일을 요청했습니다. 브라우저의 다운로드 목록을 확인하세요.",
       "exportNext": "{page}번째 파일 다운로드",
       "exportMore": "{page}번째 파일을 요청했습니다. 다운로드할 데이터가 더 있습니다.",
       "exportComplete": "모든 파일을 요청했습니다. 브라우저의 다운로드 목록을 확인하세요.",

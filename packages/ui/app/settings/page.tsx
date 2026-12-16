@@ -212,8 +212,10 @@ function SettingsContent() {
   const [profileName, setProfileName] = useState("");
   const [profileSaving, setProfileSaving] = useState(false);
   const exportBusy = useRef(false);
+  const exportId = useId();
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
-  const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<"preparing" | "failed" | "requested" | null>(null);
+  const exporting = exportNotice === "preparing";
 
   // AI Provider state
   const [aiConfig, setAiConfig] = useState<{
@@ -399,10 +401,25 @@ function SettingsContent() {
     if (!navigated) { portalBusy.current = false; if (current()) setPortalLoading(false); }
   }
 
+  function exportStatus() {
+    if (exporting) return t("app.settings.exportPreparing", {
+      page: exportProgress?.status === "more" ? exportProgress.page + 1 : 1,
+    });
+    if (exportNotice === "failed") return t("app.settings.exportFailedToast");
+    if (exportNotice === "requested") return t("app.settings.exportRequested");
+    switch (exportProgress?.status) {
+      case "more": return t("app.settings.exportMore", { page: exportProgress.page });
+      case "complete": return t("app.settings.exportComplete");
+      case "partial": return t("app.settings.exportPartial");
+      case "restart": return t("app.settings.exportRestart");
+      default: return null;
+    }
+  }
+
   async function handleExportMyData() {
     if (!token || !tenantId || !current() || exportBusy.current) return;
     exportBusy.current = true;
-    setExporting(true);
+    setExportNotice("preparing");
     const cursor = exportProgress?.status === "more" ? exportProgress.cursor : null;
     try {
       // A failed background profile read must not leave downloads disabled.
@@ -424,16 +441,17 @@ function SettingsContent() {
         URL.revokeObjectURL(url);
       }
       setExportProgress(part.progress);
+      setExportNotice(part.progress ? null : "requested");
     } catch (error) {
       if (!current()) return;
       if (cursor && error instanceof ApiRequestError && error.status === 400) {
         setExportProgress({ status: "restart" });
+        setExportNotice(null);
       } else {
-        toast(t("app.settings.exportFailedToast"), "error");
+        setExportNotice("failed");
       }
     } finally {
       exportBusy.current = false;
-      if (current()) setExporting(false);
     }
   }
 
@@ -684,22 +702,23 @@ function SettingsContent() {
                 />
                 <ForgeSaveBar onSave={handleSaveProfile} saved={saved} />
                 <div className="mt-6 pt-4 border-t border-outline-variant/15">
-                  <p className="bv-caption mb-3">{t("app.settings.exportMyDataHint")}</p>
+                  <p id={`${exportId}-hint`} className="bv-caption mb-3">{t("app.settings.exportMyDataHint")}</p>
+                  {/* Keep keyboard focus during the request. exportBusy guards repeated activation. */}
                   <button
                     type="button"
                     onClick={handleExportMyData}
-                    disabled={exporting || !tenantId}
-                    className="px-4 py-2 rounded-lg border border-outline-variant/30 text-sm disabled:opacity-50"
+                    disabled={!tenantId}
+                    aria-disabled={exporting || !tenantId}
+                    aria-busy={exporting}
+                    aria-describedby={`${exportId}-hint ${exportId}-status`}
+                    className="min-h-11 px-4 py-2 rounded-lg border border-outline-variant/30 text-sm aria-disabled:opacity-50"
                   >
                     {exportProgress?.status === "more"
                       ? t("app.settings.exportNext", { page: exportProgress.page + 1 })
                       : t("app.settings.exportMyData")}
                   </button>
-                  <p role="status" className="bv-caption mt-2">
-                    {exportProgress?.status === "more" && t("app.settings.exportMore", { page: exportProgress.page })}
-                    {exportProgress?.status === "complete" && t("app.settings.exportComplete")}
-                    {exportProgress?.status === "partial" && t("app.settings.exportPartial")}
-                    {exportProgress?.status === "restart" && t("app.settings.exportRestart")}
+                  <p id={`${exportId}-status`} role="status" aria-atomic="true" className="bv-caption mt-2">
+                    {exportStatus()}
                   </p>
                 </div>
               </ForgeSection>
