@@ -40,6 +40,7 @@ import {
 } from "../approval/paid-spend";
 import { roundPaidEstimateMicros } from "./paid-tools";
 import {
+  GrantClockUnavailable,
   buildApprovalStamp,
   computeActionHash,
   consumeGrant,
@@ -48,6 +49,7 @@ import {
   type ApprovalStamp,
   type ExactAction,
 } from "../approval/exact-action";
+import { grantClock } from "../approval/grant-clock";
 
 export interface ToolExecResult {
   output: unknown;
@@ -57,6 +59,8 @@ export interface ToolExecResult {
   approvalId?: string;
   /** BRA-227 PR-2b-1: a replay (context.replayApproved) could not spend a grant, so the action was NOT run. */
   replayRefused?: true;
+  /** The grant clock failed before the claim. Keep the unspent approval available for retry. */
+  grantClockUnavailable?: true;
   /** Permanently unavailable on replay. The grant was never touched. */
   replayUnavailable?: true;
   /**
@@ -1067,7 +1071,7 @@ export async function executeTool(
             exactStamp = buildApprovalStamp(action);
           }
         } else {
-          const grant = await consumeGrant(prisma, expectedGrant, new Date(), { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) });
+          const grant = await consumeGrant(prisma, expectedGrant, grantClock, { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) });
           if (grant.ok) {
             grantConsumed = true;
             await prisma.activityLog.create({
@@ -1086,6 +1090,13 @@ export async function executeTool(
           }
         }
       } catch (err) {
+        if (err instanceof GrantClockUnavailable) {
+          return {
+            output: null, status: "FAILED", durationMs: Date.now() - start,
+            error: "The approval time could not be checked. The action was not run.",
+            grantClockUnavailable: true,
+          };
+        }
         if (inputBound && paidTool && context.spend && paidEstimateMicros !== null) {
           // R3: the input WAS bound; this is a database error (grant probe, reservation set-up). Nothing was run and nothing was spent:
           // a TEMPORARY refusal ("not run"), so the approval record never says "ran and failed" and the same approval can still run.

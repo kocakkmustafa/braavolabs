@@ -48,6 +48,12 @@
     "reason": "Run row lock (`FOR UPDATE`) guarded by a presence check so test fakes work; verified both callers open the transaction with tenantTx: approval/router.ts (decision handler, tenantTx at line 308, call at line 365) and approval/expiry-cron.ts (tenantTx at line 206); the `client: unknown` parameter is not type-enforced, so a new caller must pass a tenantTx transaction."
   },
   {
+    "file": "packages/api/src/modules/approval/grant-clock.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Fixed SELECT clock_timestamp() inside tenantTx for grant expiry. No parameters or table access."
+  },
+  {
     "file": "packages/api/src/modules/approval/paid-spend.ts",
     "kind": "executeRaw",
     "count": 4,
@@ -62,8 +68,8 @@
   {
     "file": "packages/api/src/modules/approval/router.ts",
     "kind": "queryRaw",
-    "count": 4,
-    "reason": "`SELECT ... FOR UPDATE` run lock inside driveApprovedRun/cancelRunAfterReject, guarded by a presence check for test fakes; verified the tx is the DecideTx handed in by the decision handler, which opens it with tenantTx (line 308; callers at lines 359 and 367); DecideTx is derived from tenantTx's callback type, and the call sites are the only ones in this module."
+    "count": 5,
+    "reason": "Inside the decision handler's tenantTx, a materialized FOR UPDATE read locks a pending approval by bound id, run, tenant and action hash before reading expiry and the database clock. Two run row locks and their presence guards use the same tenantTx via DecideTx and bound run ids."
   },
   {
     "file": "packages/api/src/modules/automation-importer/router.ts",

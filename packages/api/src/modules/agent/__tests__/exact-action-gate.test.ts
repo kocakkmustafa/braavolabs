@@ -9,6 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const databaseTime = vi.fn();
 const approvalCreate = vi.fn();
 const approvalFindMany = vi.fn();
 const approvalUpdateMany = vi.fn();
@@ -20,6 +21,7 @@ const voiceAgentFindFirst = vi.fn();
 const placeOutboundCall = vi.fn();
 
 vi.mock("../../../lib/db", () => ({
+  tenantTx: (fn: (tx: unknown) => unknown) => fn({ $queryRaw: databaseTime }),
   prisma: {
     runStep: { findFirst: async () => ({ transcript: {} }), updateMany: async () => ({ count: 1 }) },
     approval: {
@@ -80,6 +82,7 @@ async function learnHash(): Promise<string> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  databaseTime.mockImplementation(async () => [{ now: new Date() }]);
   approvalCreate.mockResolvedValue({ id: "appr-new" });
   approvalFindMany.mockResolvedValue([]);
   approvalUpdateMany.mockResolvedValue({ count: 1 });
@@ -135,6 +138,42 @@ describe('EXACT_ACTION_APPROVAL="true"', () => {
     const where = approvalFindMany.mock.calls[0][0].where;
     expect(where).toMatchObject({ runId: "run-1", tenantId: "tenant-1", status: "APPROVED", consumedAt: null });
     expect(where.actionHash).toMatch(/^v1:/);
+  });
+
+  it("uses database time even when the API still sees a usable non-paid grant", async () => {
+    const hash = await learnHash();
+    expect(databaseTime).not.toHaveBeenCalled();
+    const now = new Date(Date.now() + 4 * 60_000);
+    databaseTime.mockResolvedValueOnce([{ now }]);
+    approvalFindMany.mockResolvedValueOnce([grantRow({
+      actionHash: hash, decidedAt: new Date(now.getTime() - 30 * 60_000), expiresAt: new Date(now.getTime() + 60_000),
+    })]);
+    await executeTool("make_outbound_call", input, ctx);
+    expect(databaseTime.mock.calls[0][0].join("")).toContain("clock_timestamp()");
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(placeOutboundCall).not.toHaveBeenCalled();
+  });
+
+  it.each(["unreadable", "rejected"])("preserves the grant when the database clock is %s", async failure => {
+    const hash = await learnHash();
+    if (failure === "rejected") databaseTime.mockRejectedValueOnce(new Error("private detail"));
+    else databaseTime.mockResolvedValueOnce([{ now: null }]);
+    approvalFindMany.mockResolvedValueOnce([grantRow({ actionHash: hash })]);
+    const result = await executeTool("make_outbound_call", input, ctx);
+    expect(result.grantClockUnavailable).toBe(true);
+    expect(result.error).not.toContain("private detail");
+    expect(databaseTime).toHaveBeenCalledOnce();
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+    expect(placeOutboundCall).not.toHaveBeenCalled();
+  });
+
+  it("keeps the non-paid spend marker on the worker clock used by replay records", async () => {
+    const hash = await learnHash();
+    const workerNow = Date.now();
+    databaseTime.mockResolvedValueOnce([{ now: new Date(workerNow + 4 * 60_000) }]);
+    approvalFindMany.mockResolvedValueOnce([grantRow({ actionHash: hash, expiresAt: new Date(workerNow + 10 * 60_000) })]);
+    expect((await executeTool("make_outbound_call", input, ctx)).status).toBe("COMPLETED");
+    expect(approvalUpdateMany.mock.calls[0][0].data.consumedAt.getTime()).toBeLessThanOrEqual(Date.now());
   });
 
   it("matching APPROVED grant → spent by CAS, no new approval, run is NOT parked again, the call runs, audit row written", async () => {

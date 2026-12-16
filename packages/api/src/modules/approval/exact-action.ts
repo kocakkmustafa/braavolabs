@@ -35,8 +35,8 @@ export const DEFAULT_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * BRA-227 PR-4a (A3): an APPROVED grant may be USED only within this long after its decision (`decided_at`), whatever its
- * 24 h expiry says: `decidedAt + 30:00 <= now` is refused (exactly 30:00 is refused). Judged on the database clock inside the
- * consuming transaction. The window is an EXPLICIT option of `evaluateGrant` / `consumeGrant` (`useWindow`): callers pass it ON only while
+ * 24 h expiry says: `decidedAt + 30:00 <= now` is refused (exactly 30:00 is refused). Paid reservations use the database clock in their
+ * transaction. Free tools and steps read the database clock after finding a candidate. The window is an EXPLICIT option of `evaluateGrant` / `consumeGrant` (`useWindow`): callers pass it ON only while
  * EXACT_ACTION_APPROVAL is on (the paid path always does). This module is ALSO reached with that flag off (the step gate, STEP_APPROVAL_GATE):
  * there `useWindow: false` keeps the legacy behaviour (24 h validity, an empty decision time accepted).
  */
@@ -212,6 +212,9 @@ export interface GrantClient {
   };
 }
 
+/** Only a failure before the claim. A failed CAS or audit write is never retryable on this signal. */
+export class GrantClockUnavailable extends Error {}
+
 /**
  * Spend one matching grant. Reads candidate rows scoped by tenant + run +
  * action hash, re-checks each in `evaluateGrant`, then claims it with a
@@ -222,7 +225,7 @@ export interface GrantClient {
 export async function consumeGrant(
   client: GrantClient,
   expected: ExpectedGrant,
-  now: Date = new Date(),
+  clock: Date | (() => Promise<Date>),
   opts: { approvalId?: string; useWindow: boolean },
 ): Promise<{ ok: true; approvalId: string } | { ok: false; reason: GrantRejection }> {
   assertWindowOption(opts); // before any database read
@@ -244,6 +247,15 @@ export async function consumeGrant(
   });
   const candidates = byId ? found.filter((r) => r.id === opts.approvalId) : found;
 
+  if (candidates.length === 0) return { ok: false, reason: "no_grant" };
+  let now: Date;
+  try {
+    now = typeof clock === "function" ? await clock() : clock;
+    if (!(now instanceof Date) || !Number.isFinite(now.getTime())) throw new Error("Invalid clock");
+  } catch {
+    throw new GrantClockUnavailable("Approval timing unavailable");
+  }
+
   let lastReason: GrantRejection = "no_grant";
   for (const row of candidates) {
     const verdict = evaluateGrant(row, expected, now, { useWindow: opts.useWindow });
@@ -254,7 +266,10 @@ export async function consumeGrant(
     // Scalar-only where: the CAS must be a single atomic UPDATE.
     const claim = await client.approval.updateMany({
       where: { id: row.id, nonce: row.nonce!, status: "APPROVED", consumedAt: null },
-      data: { consumedAt: now },
+      // Free tool replays compare consumedAt to execution.at on the worker.
+      // Preserve that clock pair. Only the eligibility check above needs DB time.
+      // Paid reservations pass a fixed transaction timestamp for both checks and writes.
+      data: { consumedAt: typeof clock === "function" ? new Date() : now },
     });
     if (claim.count === 1) return { ok: true, approvalId: row.id };
     lastReason = "already_consumed";

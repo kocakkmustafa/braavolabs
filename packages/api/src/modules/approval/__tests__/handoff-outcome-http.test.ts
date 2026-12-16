@@ -139,7 +139,7 @@ beforeEach(() => {
   m.lookup.mockImplementation(async () => { assertTenant(); return structuredClone(database.approval); });
   m.claim.mockImplementation(async ({ where, data }) => {
     assertTenant();
-    expect(where).toEqual({ id: "synthetic-approval", status: "PENDING" });
+    expect(where).toEqual({ id: "synthetic-approval", status: "PENDING", run: { pipeline: { company: { tenantId } } } });
     if (database.approval.status !== where.status) return { count: 0 };
     Object.assign(database.approval, data);
     return { count: 1 };
