@@ -696,10 +696,56 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       expect(end.res.statusCode).toBe(202);
       relayState.sessions.clear();
       const ended = await openCommandsSSE("tenant-a", "u", session.params.id);
+      expect(frames(ended.res)).toEqual([]);
       expect(ended.res.chunks.join("")).toContain("event: done");
       expect(ended.res.ended).toBe(true);
       expect((await invoke(getEventsPoll, mockReq(session))).res.body.ended).toBe(true);
       expect((await invoke(postCommandHandler, mockReq({ ...session, body: steer }))).nextErr?.statusCode).toBe(404);
+    });
+
+    it("replays only terminal Stop when old instructions preceded it", async () => {
+      const session = await register({ surface: "desktop" });
+      for (const body of [steer, { type: "approve", actionId: "a" }, { type: "reject", actionId: "b" }, { type: "kill" }]) {
+        expect((await invoke(postCommandHandler, mockReq({ ...session, body }))).res.statusCode).toBe(202);
+      }
+      relayState.sessions.clear();
+      const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
+      expect(frames(res)).toMatchObject([{ type: "kill", seq: 4 }]);
+      expect(res.chunks.join("").match(/event: done/g)).toHaveLength(1);
+      expect(res.ended).toBe(true);
+
+      const req = mockReq({ ...session, headers: { "last-event-id": "4" } });
+      const resumed = mockRes();
+      liveReqs.push(req);
+      await getCommandsSSE(req, resumed);
+      expect(frames(resumed)).toEqual([]);
+      expect(resumed.ended).toBe(true);
+    });
+
+    it("does not replay commands after the host reports an ordinary session ended", async () => {
+      const session = await register({ surface: "cli" });
+      expect((await invoke(postCommandHandler, mockReq({ ...session, body: steer }))).res.statusCode).toBe(202);
+      const end = await invoke(postEventHandler, mockReq({ ...session, body: { type: "status", state: "ended" } }));
+      expect(end.res.statusCode).toBe(202);
+      const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
+      expect(frames(res)).toEqual([]);
+      expect(res.ended).toBe(true);
+    });
+
+    it("ignores a delayed publish on an open stream if the host ends first", async () => {
+      const session = await register(daemon);
+      const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
+      const resume = __relayTestControls.pauseNextExec();
+      const pending = invoke(postCommandHandler, mockReq({ ...session, body: steer }));
+      try {
+        await vi.waitFor(() => expect(relayState.sessions.get(session.params.id)?.sequence.commands).toBe(1));
+        const end = await invoke(postEventHandler, mockReq({ ...session, body: { type: "status", state: "ended" } }));
+        expect(end.res.statusCode).toBe(202);
+      } finally {
+        resume();
+      }
+      await pending;
+      expect(frames(res)).toEqual([]);
     });
 
     it.each([
