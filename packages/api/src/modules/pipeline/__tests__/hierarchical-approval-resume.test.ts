@@ -498,6 +498,51 @@ describe("BRA-209 manager checkpoint at approval", () => {
     inputTokens: 5_000_000, // more than the loop budget, no following turn boundary
   });
 
+  it("keeps a parallel worker's final answer when its sibling has already parked for approval", async () => {
+    const draft = call("d2", "delegate", { agentId: "worker-2", task: "draft" });
+    let answerStarted!: () => void;
+    const inFlight = new Promise<void>((resolve) => { answerStarted = resolve; });
+    let releaseAnswer!: () => void;
+    const parked = new Promise<void>((resolve) => { releaseAnswer = resolve; });
+    const update = m.runStep.update.getMockImplementation()!;
+    m.runStep.update.mockImplementation(async (args) => {
+      const result = await update(args);
+      if (args.data.status === "PENDING" && args.where.id === approvals[0]?.metadata.runStepId) releaseAnswer();
+      return result;
+    });
+
+    await attempt(async (n) => {
+      if (n === 1) return resp({ stopReason: "tool_calls", toolCalls: [
+        call("d1", "delegate", { agentId: "worker-1", task: "buy ads" }), draft,
+      ] });
+      const history = chat.mock.calls[n - 1][2];
+      if (history[0].content === "buy ads") {
+        await inFlight;
+        return resp({ stopReason: "tool_calls", toolCalls: [call("s1", "bra111r_spend", { budgetUsd: 50 })] });
+      }
+      if (history.length === 1) return resp({ stopReason: "tool_calls", toolCalls: [call("f1", "bra111r_free", {})] });
+      answerStarted();
+      await parked;
+      return resp({ content: "draft ready" });
+    });
+
+    expect(runStatus).toBe("WAITING_APPROVAL");
+    expect(managerRows()[0].status).toBe("PENDING");
+    expect(delegateRows().find((row) => row.agentId === "worker-1")?.status).toBe("PENDING");
+    expect(delegateRows().find((row) => row.agentId === "worker-2")).toMatchObject({
+      status: "COMPLETED", output: { text: "draft ready" }, promptTokens: 200_000, completionTokens: 20_000,
+    });
+    expect(spendHandler).not.toHaveBeenCalled();
+
+    // On resumption the same completed task reuses the answer without replaying the free tool.
+    decide("REJECTED");
+    await attempt((n) => n === 1 ? resp({ stopReason: "tool_calls", toolCalls: [draft] }) : resp({ content: "done" }));
+    expect(delegateRows()).toHaveLength(2);
+    expect(freeHandler).toHaveBeenCalledOnce();
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1][2].at(-1).content).toContain("draft ready");
+  });
+
   it("parks on a direct last-turn gate even when the live checkpoint write failed", async () => {
     m.runStep.updateMany.mockRejectedValueOnce(new Error("synthetic checkpoint write outage"));
     await attempt(gate);

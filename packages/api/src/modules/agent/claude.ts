@@ -1435,7 +1435,10 @@ async function runProviderAgentLoopInner(
 
     // BRA-209: a manager can open a gate itself or receive an interrupted delegation
     // on the final turn. There may be no next turn to observe WAITING_APPROVAL.
-    if (govContext?.hierarchical && govContext.approvalStop?.status === "WAITING_APPROVAL") {
+    // A sibling's approval cannot invalidate a worker's final text-only answer.
+    // Keep that result reusable instead of parking an unresumable assistant message.
+    if (govContext?.hierarchical && govContext.approvalStop?.status === "WAITING_APPROVAL" &&
+        (govContext.hierarchical === "manager" || requestedCalls.length > 0)) {
       throw new HandoffInterrupt(govContext.runId, "WAITING_APPROVAL", null, totalCost);
     }
 
