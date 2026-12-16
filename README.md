@@ -4,11 +4,11 @@
 
 # Braavolabs
 
-**Your AI agents & automations workspace.**
+**Build and supervise AI workflows.**
 
-Build, run, and steer AI agent workflows in plain English — or connect the n8n / Make / Zapier automations you already run — and control them all from one workspace. BYOK, on-device optional. Every decision is logged, every spend is approved, every run is audited end-to-end. (The flagship onboarding template still spins up a fully-staffed **AI company** in ~10 minutes.)
+Set up an agent team, schedule a pipeline and follow its progress in the web dashboard. You can send instructions while a run is active and review requests that need your approval.
 
-🌍 **Production:** [braavolabs.com](https://braavolabs.com)
+[Visit Braavolabs](https://braavolabs.com)
 
 [![CI](https://github.com/kocakkmustafa/braavolabs/actions/workflows/ci.yml/badge.svg)](https://github.com/kocakkmustafa/braavolabs/actions/workflows/ci.yml)
 [![Build & Deploy](https://github.com/kocakkmustafa/braavolabs/actions/workflows/deploy.yml/badge.svg)](https://github.com/kocakkmustafa/braavolabs/actions/workflows/deploy.yml)
@@ -23,31 +23,27 @@ Build, run, and steer AI agent workflows in plain English — or connect the n8n
 
 ---
 
-## What it does
+## Feature inventory
 
-Users sign up, describe their idea (or pick a starter — Content Studio, Outreach Strategist, Market Research, Brand Voice Builder), and Braavolabs composes a multi-agent AI team with a runnable pipeline. The platform is **BYOK** — users plug in their own Claude / OpenAI / Gemini / Groq / Ollama / 9 more provider keys, or take 3 free trial runs on a platform-provided Groq pool.
+Use this table to find the code behind a feature and check what it needs. It describes this checkout. A hosted instance may run an earlier release or use different settings.
 
-Every pipeline run produces:
-- A reasoned, step-by-step audit trail (every tool call, every decision, every cost cent)
-- Spend-approval gates for any action that touches money
-- Risk stops (cost anomaly, loop detection, brand-violation, spam)
-- Optional encrypted, machine-bound exports for offline / air-gapped use
+| Task | What you can do | What to check |
+|---|---|---|
+| Set up a team | Create a [company](packages/ui/app/companies/new/page.tsx) or browse [templates](packages/api/src/modules/templates/templates.router.ts). | Templates still need credentials for the services they use. |
+| Choose a model | Use your own provider key or configure an endpoint such as Ollama. See [provider identities](packages/braavo-core/src/providers.ts). | The process making the request must be able to reach that endpoint. A local model does not make the whole workspace offline. |
+| Build a pipeline | Start from a description, edit steps, restore a revision or pause a schedule. See [pipeline routes](packages/api/src/modules/pipeline/router.ts). | Scheduled runs depend on Redis and a [worker](packages/api/src/modules/pipeline/runner.ts). |
+| Follow a run | [Run routes](packages/api/src/modules/run/router.ts) support event streaming, pause, resume, stop and handoff. `POST /api/v1/runs/:id/steer` queues guidance. | Steering is asynchronous. A queued message does not confirm the agent acted on it. |
+| Review a request | Use the [approvals inbox](packages/ui/app/approvals/page.tsx) to inspect pending requests. [Decisions](packages/api/src/modules/approval/router.ts) require permission. | Coverage depends on the operation and configuration. [Exact-action approval](packages/api/src/modules/approval/exact-action.ts) (`EXACT_ACTION_APPROVAL`) and the [step gate](packages/api/src/modules/pipeline/step-approval.ts) (`STEP_APPROVAL_GATE`) are off by default. |
+| Monitor other systems | [Connect](packages/api/src/modules/external/router.ts) n8n, Make, Zapier or a generic endpoint. The [poller](packages/api/src/modules/external/poller.ts) reads enabled connections. | Available controls depend on the adapter and remote account permissions. |
+| Export a pipeline | The [license API](packages/api/src/modules/license/license.router.ts) can encrypt a bundle for a registered machine. | Downloads require `LICENSE_JWT_SECRET`. External calls in the workflow still need their services. |
+| Manage a subscription | The [receipt API](packages/api/src/modules/billing/iap/router.ts) verifies purchases and supports restoring owned Apple subscriptions. | Subscriptions are sold only in the iOS app through the App Store. Inference is billed separately by your provider when it charges for usage. Web and Android purchases are unavailable. |
 
----
+### Related clients
 
-## New in v2
-
-The platform generalised from "an AI company" into an **agent & automation workspace** — the v1 capabilities stay; v2 adds:
-
-- **Mid-run steering (HITL moat)** — inject guidance into a live agent on its next turn (`POST /api/v1/runs/:id/steer`), or have an agent **ask the operator a question** (`ask_user`) and resume on the answer. Resume is idempotent: already-completed steps are skipped, not re-run.
-- **Connect & monitor external automations** — link an existing **n8n / Make / Zapier / generic-REST** instance; a poller mirrors its executions into one dashboard alongside native runs (`/connections` page; API `/api/v1/external-connections`).
-- **Visual builder** — `/pipelines/[id]` has a List + interactive **React-Flow DAG canvas** and a **parallel-aware step editor** (group steps into concurrent stages).
-- **Real-time** — run views stream over SSE (Redis pub/sub) instead of polling.
-- **Full i18n** — UI localized across **14 locales** (tr, en, es-419, pt-BR, de, fr, ja, ar, it, ko, id, pl, hi, zh-Hans; Arabic is RTL).
-- **CLI** — `braavo` (separate repo, [braavolabs-cli](https://github.com/kocakkmustafa/braavolabs-cli)): pipeline control (`runs`, `run`, `steer`, `handoffs`, `connections`) next to the multi-model council commands.
-- **Mobile** — pocket control (run detail, steer) and an on-device (Gemma) mode; separate private repo.
+The [desktop app](https://github.com/kocakkmustafa/braavolabs-desktop), [command line](https://github.com/kocakkmustafa/braavolabs-cli) and [mobile app](https://github.com/kocakkmustafa/braavolabs-mobile) have separate builds. Check each client's documentation for its supported commands and setup. The [API entry point](packages/api/src/index.ts) mounts platform routes under `/api/v1`.
 
 ---
+
 
 ## Quick start (local dev)
 
@@ -88,7 +84,7 @@ Only names are listed here; values never go into the repository. The API validat
 | Name | Required | Note |
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres connection string |
-| `JWT_SECRET` | yes | at least 32 characters (64 recommended in production) |
+| `JWT_SECRET` | yes | at least 32 characters in development and 64 in production |
 | `ENCRYPTION_KEY` | yes | at least 32 characters; encrypts credentials at rest |
 | `POSTGRES_PASSWORD` | yes for Docker Compose | used by `ENV/compose.yaml` |
 | `REDIS_URL` | no | defaults to `redis://localhost:6379` |
@@ -96,7 +92,7 @@ Only names are listed here; values never go into the repository. The API validat
 | `ALLOWED_ORIGINS` | no | CORS allow-list |
 | `API_PORT`, `API_HOST` | no | default `8080`, `0.0.0.0` |
 | `LICENSE_JWT_SECRET` | no | signs offline pipeline-export licence tokens |
-| `GROQ_API_KEY`, `GROQ_TRIAL_MODEL` | no | platform trial pool (empty = trial off) |
+| `GROQ_API_KEY`, `GROQ_TRIAL_MODEL` | no | optional operator-funded model access, subject to configuration and limits |
 
 Further optional names (OAuth, Stripe, Sentry, voice, outbound e-mail and others) are defined in `packages/api/src/config/env.ts` and `ENV/compose.prod.yaml`.
 
@@ -110,9 +106,9 @@ Further optional names (OAuth, Stripe, Sentry, voice, outbound e-mail and others
 | **Frontend** | Next.js 15 (App Router) + Tailwind + Material Symbols |
 | **Database** | Postgres 16 + pgvector (HNSW index) |
 | **Cache / queue** | Redis 7 + BullMQ |
-| **LLM** | Anthropic / OpenAI / Google / Mistral / Groq / OpenRouter / DeepSeek / Kimi / Qwen / Cerebras / Zhipu GLM / Ollama / LM Studio / custom (14 providers, BYOK) |
+| **LLM** | [Provider adapters](packages/api/src/services/ai-client.ts) including Anthropic, OpenAI, Google, Ollama and LM Studio |
 | **Auth** | JWT (HS256) + refresh tokens, Google + GitHub OAuth |
-| **Billing** | Stripe (webhook signature verified) |
+| **Billing** | [Mobile receipts](packages/api/src/modules/billing/iap/router.ts) and [Stripe integration code](packages/api/src/modules/billing/router.ts). The presence of Stripe code does not indicate an active checkout. |
 | **Crypto** | AES-256-GCM (scrypt + HKDF key derivation), JWT HS256 |
 | **i18n** | next-intl, 14 locales (`packages/ui/i18n/locales.ts`) |
 | **Monorepo** | pnpm workspaces + Turbo |
@@ -171,7 +167,7 @@ Replace `<tag>` with a release tag (for example `v1.2.3`; see the repository's R
 The installer drops a working `docker compose` stack with the `postgres`, `redis`, `api` and `ui` services (`ENV/compose.prod.yaml`; it also defines `otel-collector` and `postgres-backup`). You bring your own:
 - Cloudflare or Caddy for TLS
 - Postgres backup off-site target (S3-compatible)
-- LLM provider key (or set `GROQ_API_KEY` to enable trial-free user runs)
+- A model endpoint or provider account for inference
 
 See [`docs/deployment-github-actions.md`](docs/deployment-github-actions.md) for the production reference deployment.
 
@@ -179,7 +175,8 @@ See [`docs/deployment-github-actions.md`](docs/deployment-github-actions.md) for
 
 ## Status
 
-Production. CI status is shown by the badges above (the previous hard-coded test count was removed: it was not tied to a run). Security measures present in the code: AES-256-GCM at-rest credential encryption (`packages/api/src/lib/encryption.ts`), Stripe webhook signature verification (`packages/integrations/src/stripe/billing.ts`), rate limits that fail closed for auth routes when Redis is down (`packages/api/src/middleware/rateLimit.ts`), HSTS and `frame-ancestors 'none'` (`packages/ui/next.config.ts`, `packages/ui/middleware.ts`), and an SSRF guard for outbound URLs including cloud metadata endpoints (`packages/api/src/lib/ssrf.ts`).
+Check [CI results](https://github.com/kocakkmustafa/braavolabs/actions/workflows/ci.yml) for the commit you intend to use. The [release history](https://github.com/kocakkmustafa/braavolabs/releases) and [deployment guide](docs/deployment-github-actions.md) cover tagged versions. A passing test run does not establish which features are enabled on a particular server.
+
 
 ---
 
