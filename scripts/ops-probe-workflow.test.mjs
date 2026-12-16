@@ -449,6 +449,17 @@ test("workflow header describes the real behaviour (memory prints container name
 
 // BRA-554: the forbidden-forms check is proven on mutated text, so the workflow file itself stays untouched.
 const NEW_BAD_FORMS = [
+  'sudo -n "/usr/bin/docker" container "restart" x',
+  "'docker' image remove x",
+  'docker "container" re"sta"rt x',
+  "do\\cker stop x",
+  "doc\\\nker container re\\\nstart x",
+  "docker container remove x",
+  "systemctl try-restart x",
+  "systemctl reload-or-restart x",
+  "systemctl set-property x MemoryMax=1G",
+  '"systemctl" --user "restart" x',
+  "service nginx 'restart'",
   "sudo -n docker container restart x",
   "sudo -n docker image rm x",
   "sudo -n docker volume rm x",
@@ -515,15 +526,32 @@ test("BRA-554 forbidden write forms: every remote body and the whole workflow ar
   assert.deepEqual(writeForms("# docker container restart x\n# kill"), []);
 });
 
+test("BRA-554 quoted arguments and read-only commands stay allowed", () => {
+  for (const safe of [
+    'sudo -n "/usr/bin/docker" container inspect x',
+    'echo \'"docker" restart x\'',
+    'printf "%s" \'ok; "systemctl" restart x\'',
+    '[ "$x" = docker ]',
+    'ev "$pg" start',
+    '# "docker" restart x',
+    '"systemctl" --user status x',
+    'docker ps --filter "name=restart"',
+  ]) assert.deepEqual(writeForms(safe), [], safe);
+});
+
 // YENI-45: consecutive long options must not cause catastrophic backtracking in the option-skipping patterns.
 test("YENI-45 forbidden-forms patterns stay linear on many consecutive options", () => {
   const opts = Array.from({ length: 40 }, (_, i) => `--opt${i}`).join(" ");
-  for (const text of [`docker ${opts} ps`, `systemctl ${opts} status x`, `docker ${opts} restart x`]) {
+  for (const text of [
+    `docker ${opts} ps`, `systemctl ${opts} status x`, `docker ${opts} restart x`,
+    `"docker" ${opts} "restart" x`, `"systemctl" ${opts} status x`, `"docker" "${"a".repeat(50000)}`,
+  ]) {
     const t0 = performance.now();
     const found = writeForms(text);
     const ms = performance.now() - t0;
     assert.ok(ms < 1000, `took ${Math.round(ms)} ms: ${text.slice(0, 30)}`);
     if (/restart/.test(text)) assert.notDeepEqual(found, [], "write verb after many options is still caught");
+    else assert.deepEqual(found, []);
   }
 });
 
