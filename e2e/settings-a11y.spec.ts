@@ -17,7 +17,7 @@ const LOCALES = [{ tag: "en-US", file: "en" }, { tag: "de-DE", file: "de" }];
 const NAV_KEYS = ["navProfile", "navNotifications", "navBilling", "navAi", "navIntegrations", "navGovernance", "navApi", "navWebhooks", "navReferral"];
 const SECTION_COUNT = NAV_KEYS.length + 1;
 
-async function stub(page: Page, plan = "INDIVIDUAL") {
+async function stub(page: Page, plan = "INDIVIDUAL", onExport?: () => Promise<{ status: number; data: unknown }>) {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
   await page.addInitScript(() => {
     try {
@@ -31,6 +31,10 @@ async function stub(page: Page, plan = "INDIVIDUAL") {
     const cors = { "access-control-allow-origin": req.headers().origin ?? UI, "access-control-allow-credentials": "true", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const path = new URL(req.url()).pathname.replace(/^\/api\/v1/, "");
+    if (onExport && (path === "/users/me/export" || path === "/users/me/export/page")) {
+      const { status, data } = await onExport();
+      return route.fulfill({ status, headers: cors, json: data });
+    }
     const json = (data: unknown) => route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(data) });
     if (path === "/growth/referral") return json({ code: "BRAAVO-E2E", stats: { totalReferred: 3, converted: 1, rewardsApplied: 1 }, referrals: [] });
     if (path === "/users/me") return json({ id: "u1", email: "e2e@example.invalid", name: "E2E", tenant: { id: "t1", name: "E2E Workspace", slug: "e2e", plan }, createdAt: "2025-03-04T10:00:00.000Z" });
@@ -60,6 +64,50 @@ for (const loc of LOCALES) {
   test.describe(`BRA-332 ${loc.file} @390`, () => {
     test.use({ viewport: PHONE, locale: loc.tag, timezoneId: "UTC" });
     const m = messages(loc.file);
+
+    test("BRA-070 export keeps keyboard focus and announces progress, retry and completion", async ({ page }) => {
+      const copy = m.app.settings;
+      let resume!: () => void;
+      const paused = new Promise<void>(resolve => { resume = resolve; });
+      let calls = 0;
+      await stub(page, "INDIVIDUAL", async () => {
+        const attempt = ++calls;
+        if (attempt === 1) await paused;
+        if (attempt === 2) return { status: 429, data: { error: "temporary" } };
+        const first = attempt === 1;
+        return { status: 200, data: {
+          profile: { id: "u1" }, tenant: { id: "t1" }, exportedAt: "2026-01-01T00:00:00Z",
+          companyMemberships: [], approvalDecisions: [], ownedRuns: [], devices: [], activity: [{ action: "test" }],
+          notificationPreferences: null, skillPublisher: null, subscription: { storeSubscriptions: [] },
+          exportLimits: { page: first ? 1 : 2, perList: 1000, truncatedLists: first ? ["activity"] : [], nextCursor: first ? "synthetic" : null },
+        } };
+      });
+      await open(page, "profile");
+      const button = page.getByRole("button", { name: copy.exportMyData, exact: true });
+      const next = page.getByRole("button", { name: copy.exportNext.replace("{page}", "2"), exact: true });
+      await button.focus();
+      await page.keyboard.press("Enter");
+      try {
+        await expect.poll(() => calls).toBe(1);
+        await expect(button).toBeFocused();
+        await expect(button).toBeDisabled();
+        await expect(button).toHaveAttribute("aria-busy", "true");
+        await expect(button).toHaveAccessibleDescription(copy.exportMyDataHint + " " + copy.exportPreparing.replace("{page}", "1"));
+        await page.keyboard.press("Space");
+      } finally { resume(); }
+      await expect(next).toBeFocused();
+      expect(calls).toBe(1);
+      const status = page.getByTestId("settings-panel").getByRole("status").filter({ hasText: /./ });
+      await expect(status).toHaveText(copy.exportMore.replace("{page}", "1"));
+      await page.keyboard.press("Space");
+      await expect(status).toHaveText(copy.exportFailedToast);
+      await expect(next).toBeFocused();
+      await expect(next).toBeEnabled();
+      await page.keyboard.press("Enter");
+      await expect(status).toHaveText(copy.exportComplete);
+      await expect(button).toBeFocused();
+      expect(calls).toBe(3);
+    });
 
     test("S1 Sign out is at least 44x44 CSS px", async ({ page }) => {
       await stub(page);

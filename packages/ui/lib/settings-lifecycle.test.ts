@@ -352,9 +352,12 @@ it("keeps the next part after throttling and restarts after an expired continuat
   const h = settingsHarness(); await h.mount();
   await download(h, part(1, "retry"));
   await download(h, new ApiRequestError(429, "temporary"), "exportNext");
-  expect(h.feedback).toContainEqual(["app.settings.exportFailedToast", "error"]);
+  expect(h.text()).toContain("app.settings.exportFailedToast");
+  expect(h.text()).not.toContain("app.settings.exportMore");
+  expect(h.feedback).not.toContainEqual(["app.settings.exportFailedToast", "error"]);
   await download(h, new ApiRequestError(400, "expired"), "exportNext");
   expect(h.text()).toContain("app.settings.exportRestart");
+  expect(h.text()).not.toContain("app.settings.exportFailedToast");
   expect(h.downloads).toHaveLength(1);
   await download(h, part(1, null));
   expect(exportCalls(h).map(call => call[2])).toEqual([null, "retry", "retry", null]);
@@ -382,6 +385,8 @@ it("still downloads older exports and warns about a truncated list with no conti
   const h = settingsHarness(); await h.mount();
   const { exportLimits, ...legacy } = part(1, null);
   await download(h, legacy);
+  expect(h.text()).toContain("app.settings.exportRequested");
+  expect(h.text()).not.toContain("app.settings.exportComplete");
   expect(JSON.parse(await h.downloads[0].blob.text())).toEqual(legacy);
   await download(h, { ...legacy, exportLimits: { perList: exportLimits.perList, truncatedLists: ["activity"] } });
   expect(h.downloads).toHaveLength(2);
@@ -397,10 +402,12 @@ it("cleans up a failed download without advancing, even across a token refresh",
   await download(h, part(2, null), "exportNext");
   expect(h.revoked).toHaveLength(2);
   expect(h.text()).not.toContain("app.settings.exportComplete");
+  expect(h.text()).toContain("app.settings.exportFailedToast");
   h.session.token = "rotated"; h.render();
   h.rejectDownload = false;
   await download(h, part(2, null), "exportNext");
   expect(exportCalls(h).at(-1)?.slice(1, 3)).toEqual(["rotated", "continue"]);
+  expect(h.text()).not.toContain("app.settings.exportFailedToast");
   expect(h.downloads).toHaveLength(2);
   h.unmount();
 });
