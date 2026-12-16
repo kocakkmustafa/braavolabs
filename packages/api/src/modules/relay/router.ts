@@ -125,7 +125,7 @@ relayRouter.post("/sessions", async (req, res, next) => {
       // sessions — genuinely too many ACTIVE sessions for this tenant.
       throw new AppError(429, "Too many active relay sessions for this workspace. End an existing session first.");
     }
-    await persistSession(relayState, registry, result.record, warnRegistry);
+    await persistSession(relayState, registry, result.record, warnRegistry, "create");
     res.status(201).json({
       sessionId: result.sessionId,
       surface: result.record.surface,
