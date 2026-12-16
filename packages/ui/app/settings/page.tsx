@@ -403,19 +403,30 @@ function SettingsContent() {
     if (!navigated) { portalBusy.current = false; if (current()) setPortalLoading(false); }
   }
 
-  function exportStatus() {
-    if (exporting) return t("app.settings.exportPreparing", {
-      page: exportProgress?.status === "more" ? exportProgress.page + 1 : 1,
+  function exportStatus(progress: ExportProgress | null, notice: typeof exportNotice) {
+    if (notice === "preparing") return t("app.settings.exportPreparing", {
+      page: progress?.status === "more" ? progress.page + 1 : 1,
     });
-    if (exportNotice === "failed") return t("app.settings.exportFailedToast");
-    if (exportNotice === "requested") return t("app.settings.exportRequested");
-    switch (exportProgress?.status) {
-      case "more": return t("app.settings.exportMore", { page: exportProgress.page });
+    if (notice === "failed") return t("app.settings.exportFailedToast");
+    if (notice === "requested") return t("app.settings.exportRequested");
+    switch (progress?.status) {
+      case "more": return t("app.settings.exportMore", { page: progress.page });
       case "complete": return t("app.settings.exportComplete");
       case "partial": return t("app.settings.exportPartial");
       case "restart": return t("app.settings.exportRestart");
       default: return null;
     }
+  }
+
+  function finishExport(progress: ExportProgress | null, notice: "requested" | "failed" | null) {
+    if (!current()) return;
+    setExportProgress(progress);
+    setExportNotice(notice);
+    // The profile live region is unmounted when another section is open.
+    if (activePanel.current === "profile") return;
+    const message = exportStatus(progress, notice);
+    const problem = notice === "failed" || progress?.status === "restart" || progress?.status === "partial";
+    if (message) toast(message, problem ? "error" : "info");
   }
 
   async function handleExportMyData() {
@@ -442,17 +453,12 @@ function SettingsContent() {
         link.remove();
         URL.revokeObjectURL(url);
       }
-      setExportProgress(part.progress);
-      setExportNotice(part.progress ? null : "requested");
+      finishExport(part.progress, part.progress ? null : "requested");
     } catch (error) {
-      if (!current()) return;
       if (cursor && error instanceof ApiRequestError && error.status === 400) {
-        setExportProgress({ status: "restart" });
-        setExportNotice(null);
+        finishExport({ status: "restart" }, null);
       } else {
-        setExportNotice("failed");
-        // The inline live region is unmounted if the user switches sections mid-request.
-        if (activePanel.current !== "profile") toast(t("app.settings.exportFailedToast"), "error");
+        finishExport(exportProgress, "failed");
       }
     } finally {
       exportBusy.current = false;
@@ -722,7 +728,7 @@ function SettingsContent() {
                       : t("app.settings.exportMyData")}
                   </button>
                   <p id={`${exportId}-status`} role="status" aria-atomic="true" className="bv-caption mt-2">
-                    {exportStatus()}
+                    {exportStatus(exportProgress, exportNotice)}
                   </p>
                 </div>
               </ForgeSection>

@@ -364,17 +364,26 @@ it("keeps the next part after throttling and restarts after an expired continuat
   h.unmount();
 });
 
-it("still reports an export failure when the reader has left the profile panel", async () => {
+it.each([
+  ["temporary", "exportFailedToast", "error"],
+  ["expired", "exportRestart", "error"],
+  ["complete", "exportComplete", "info"],
+  ["more", "exportMore", "info"],
+])("reports a late export result once outside the profile panel: %s", async (result, message, tone) => {
   const h = settingsHarness(); await h.mount();
+  await download(h, part(1, "cursor"));
   const pending = deferred();
   h.pending["users.exportMyData"] = pending.promise;
-  const action = h.button("app.settings.exportMyData").props.onClick();
+  const action = h.button("app.settings.exportNext").props.onClick();
   await h.nav("navNotifications");
-  pending.reject(new Error("offline"));
+  if (result === "temporary") pending.reject(new Error("offline"));
+  else if (result === "expired") pending.reject(new ApiRequestError(400, "expired"));
+  else pending.resolve(part(2, result === "more" ? "another" : null));
   await action;
-  expect(h.feedback).toContainEqual(["app.settings.exportFailedToast", "error"]);
+  expect(h.feedback).toEqual([[`app.settings.${message}`, tone]]);
   await h.nav("navProfile");
-  expect(h.text()).toContain("app.settings.exportFailedToast");
+  expect(h.text()).toContain(`app.settings.${message}`);
+  expect(h.feedback).toHaveLength(1);
   h.unmount();
 });
 
