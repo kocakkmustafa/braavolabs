@@ -293,6 +293,29 @@ test("public blog posts do not mention a Team subscription in any locale (BRA-00
   assert.match(blogSources[0][1], /The Individual subscription does not include inference\./);
 });
 
+test("README applies the public claims policy and qualifies purchases and approval coverage", () => {
+  const text = read("README.md").replace(/[*_]{2}/g, "");
+  assert.deepEqual(claimViolations(text), []);
+  assert.doesNotMatch(text, /every (?:decision is logged|spend is approved|run is audited)|spend-approval gates for any action/i);
+  assert.match(text, /sold only in the iOS app/i);
+  assert.match(text, /web and Android purchases are unavailable/i);
+  assert.match(text, /inference is not included/i);
+  assert.match(text, /Zapier requires a JSON endpoint/i);
+  for (const gate of ["EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "IAP_SILENT_RESTORE_ENABLED"]) {
+    assert.match(text, new RegExp(gate + "[^.\\n]*off by default", "i"), gate);
+  }
+});
+
+test("README feature inventory links to the implementations in this checkout", () => {
+  const inventory = read("README.md").split("## Feature inventory\n")[1]?.split("\n## ")[0];
+  assert.ok(inventory, "missing feature inventory");
+  const links = [...inventory.matchAll(/\]\((packages\/[^)#]+)\)/g)].map(match => match[1]);
+  for (const area of ["pipeline", "run", "approval", "external", "billing/iap", "license"]) {
+    assert.ok(links.some(path => path.startsWith(`packages/api/src/modules/${area}/`)), area);
+  }
+  for (const path of links) assert.ok(existsSync(join(ROOT, path)), path);
+});
+
 test("complete reachable public source corpus has zero retired claims", () => {
   assert.equal(new Set(PUBLIC_CORPUS_PATHS).size, PUBLIC_CORPUS_PATHS.length, "public corpus contains duplicate paths");
   assert.equal(PUBLIC_CORPUS_PATHS.length, 32, "public corpus sentinel changed without review");
