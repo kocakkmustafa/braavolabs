@@ -7,11 +7,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Router } from "express";
 
+const findFirst = vi.hoisted(() => vi.fn());
 const findUnique = vi.hoisted(() => vi.fn());
 const tenantTxMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
-  prisma: { approval: { findUnique: (...a: unknown[]) => findUnique(...a) } },
+  prisma: { approval: { findFirst, findUnique: (...a: unknown[]) => findUnique(...a) } },
   tenantTx: (...a: unknown[]) => tenantTxMock(...a),
 }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -148,6 +149,15 @@ describe("exact-action decisions use the database clock (BRA-343)", () => {
     const { claim } = fixture([]);
     const { nextErr } = await decide();
     expect(nextErr?.message).toBe("Approval was just decided by another admin");
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  it("keeps the system closure reason when expiry or stop wins the lock", async () => {
+    const { claim } = fixture([]);
+    findFirst.mockResolvedValueOnce({ decidedBy: null });
+    const { nextErr } = await decide();
+    expect(nextErr?.statusCode).toBe(409);
+    expect(nextErr?.message).toContain("closed by the system");
     expect(claim).not.toHaveBeenCalled();
   });
 
