@@ -412,7 +412,10 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
       // lifecycle signals only here and must never become command frames.
       if (channel === events) {
         const event = JSON.parse(msg) as SessionEvent;
-        if (event.type === "status" && event.state === "ended") finish();
+        if (event.type === "status" && event.state === "ended") {
+          record.status = "ended";
+          finish();
+        }
         return;
       }
       if (channel !== commands) return;
@@ -424,9 +427,17 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     }
   });
 
-  const heartbeat = setInterval(() => {
-    if (closed) return;
-    try { res.write(`: keepalive ${Date.now()}\n\n`); } catch { cleanup(); }
+  // If pub/sub missed the terminal event, a persisted end still retires the stream.
+  let checking = false;
+  const heartbeat = setInterval(async () => {
+    if (closed || checking || !backlogFlushed) return;
+    checking = true;
+    try {
+      await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
+      if (closed) return;
+      if (getSession(relayState, sessionId) !== record || record.status === "ended") return finish();
+      res.write(`: keepalive ${Date.now()}\n\n`);
+    } catch { cleanup(); } finally { checking = false; }
   }, 25_000);
 
   req.on("close", cleanup);
@@ -434,11 +445,28 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
   try {
     await Promise.all([sub.subscribe(events), sub.subscribe(commands)]);
     if (closed) return;
-    const backlog = await getBufferedControlCommands(sessionId, tenantId, lastEventId);
+    const [backlog, history] = await Promise.all([
+      getBufferedControlCommands(sessionId, tenantId),
+      getBufferedSessionEvents(sessionId, tenantId),
+    ]);
     // Catch an end persisted between the initial ownership check and subscription.
     await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
     if (closed) return;
     if (getSession(relayState, sessionId) !== record) return finish();
+    // The end frame may already exist while the registry update is still in flight.
+    if (history.some((event) => event.type === "status" && event.state === "ended")) {
+      record.status = "ended";
+      return finish();
+    }
+    // Look for a terminal Stop even before the resume cursor. write() still
+    // honors that cursor, so an acknowledged Stop produces only done.
+    if (!daemonChat) {
+      const stop = backlog.find(cmd => cmd.type === "kill") ?? pending.find(cmd => cmd.type === "kill");
+      if (stop) {
+        write(stop);
+        return finish();
+      }
+    }
     for (const cmd of backlog) write(cmd);
     backlogFlushed = true;
     for (const cmd of pending.splice(0)) write(cmd);
