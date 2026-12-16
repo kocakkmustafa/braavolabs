@@ -78,7 +78,7 @@ async function delegations(n: number, between?: (i: number) => void) {
 beforeEach(() => {
   vi.clearAllMocks();
   runAgentLoopMock.mockReset();
-  dispatchMock.mockResolvedValue("mgr-step-1");
+  dispatchMock.mockResolvedValue({ kind: "start", id: "mgr-step-1", startedAt: new Date() });
   prismaMock.agent.findUnique.mockResolvedValue({ id: "mgr-1", companyId: "co-1", name: "Mgr", systemPrompt: "m", tools: [], model: "m", autonomy: "BALANCED" });
   prismaMock.run.findUnique.mockResolvedValue(runRow());
   prismaMock.run.update.mockResolvedValue({});
@@ -400,7 +400,7 @@ describe("loops are governed (govContext)", () => {
     prismaMock.runStep.create.mockImplementation(async (a: { data: { name: string } }) => ({ id: `row-${a.data.name}` }));
     await delegations(1);
     const mgr = runAgentLoopMock.mock.calls.find((c) => (c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
-    expect(mgr.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "mgr-step-1", autonomy: "BALANCED", hierarchical: "manager", approvalStop: { status: null }, onCheckpoint: expect.any(Function), onPaid: expect.any(Function), onUsage: expect.any(Function) });
+    expect(mgr.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "mgr-step-1", autonomy: "BALANCED", hierarchical: "manager", approvalStop: { status: null }, claimStartedAt: expect.any(Date), onCheckpoint: expect.any(Function), onPaid: expect.any(Function), onUsage: expect.any(Function) });
     const wrk = runAgentLoopMock.mock.calls.find((c) => !(c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
     expect(wrk.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "row-delegate:Researcher", autonomy: "SUPERVISED", hierarchical: "worker", approvalStop: { status: null }, onPaid: expect.any(Function), onUsage: expect.any(Function) });
   });

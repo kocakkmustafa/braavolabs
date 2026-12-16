@@ -19,7 +19,7 @@ vi.mock("../../../lib/db", () => ({
 vi.mock("../../run/write-lifecycle", () => ({ writeLifecycle: (...a: unknown[]) => m.writeLifecycle(...a) }));
 vi.mock("../../run/heartbeat", () => ({ beatRun: vi.fn() }));
 vi.mock("../hierarchical", () => ({
-  buildManagerContext: () => "ctx", loadWorkers: async () => [], recordManagerDispatch: async () => "mgr-step-1",
+  buildManagerContext: () => "ctx", loadWorkers: async () => [], recordManagerDispatch: async () => ({ kind: "start", id: "mgr-step-1", startedAt: new Date() }),
   resolveWorker: async () => null, trackDelegation: () => {}, clearDelegationCounter: () => {},
 }));
 

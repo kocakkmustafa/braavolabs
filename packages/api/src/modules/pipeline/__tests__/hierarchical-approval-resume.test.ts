@@ -47,7 +47,9 @@ vi.mock("../../../services/trial-llm", () => ({ tryConsumeTrialRun: vi.fn(), com
 const chat = vi.hoisted(() => vi.fn());
 vi.mock("../../../services/ai-client", async (orig) => ({
   ...(await orig<typeof import("../../../services/ai-client")>()),
-  chatCompletion: (...a: unknown[]) => chat(...a),
+  // The live messages array grows on later turns. Snapshot the actual request.
+  chatCompletion: (config: unknown, prompt: string, messages: unknown, ...rest: unknown[]) =>
+    chat(config, prompt, structuredClone(messages), ...rest),
 }));
 
 import { buildResumeGuidance, processHierarchicalRun } from "../hierarchical-runner";

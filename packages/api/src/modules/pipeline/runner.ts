@@ -224,6 +224,8 @@ async function processRun(job: Job<RunJobData>): Promise<void> {
       tenantId,
       pipeline: run.pipeline,
       input: run.input,
+      jobId: job.id,
+      attempt: Math.max(job.attemptsStarted ?? 1, (job.attemptsMade ?? 0) + 1),
     });
     return;
   }

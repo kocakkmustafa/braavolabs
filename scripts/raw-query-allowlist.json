@@ -150,6 +150,12 @@
     "reason": "Usage counter read; Runs inside tenantTx, which binds app.tenant_id on the transaction connection; fixed SQL, values are bound parameters (tagged template)."
   },
   {
+    "file": "packages/api/src/modules/pipeline/hierarchical.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Short FOR UPDATE OF r inside tenantTx serializes manager selection and creation. Bound run, tenant via pipelines and companies, current manager and RUNNING status. No model call holds the lock."
+  },
+  {
     "file": "packages/api/src/modules/pipeline/router.ts",
     "kind": "queryRaw",
     "count": 1,

@@ -34,7 +34,9 @@
  */
 
 import type { Agent, Pipeline } from "@prisma/client";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
+import type { ChatMessage } from "../../services/ai-client";
+import { readManagerCheckpoint } from "./manager-checkpoint";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 
@@ -104,32 +106,81 @@ export async function loadWorkers(pipeline: Pipeline): Promise<Agent[]> {
   return agents.filter((a) => a.id !== pipeline.managerAgentId);
 }
 
+export type ManagerDispatch =
+  | { kind: "start"; id: string; startedAt: Date }
+  | { kind: "resume"; id: string; startedAt: Date; messages: ChatMessage[]; truncated: boolean;
+      promptTokens: number | null; completionTokens: number | null }
+  | { kind: "busy" } | { kind: "lost" } | { kind: "invalid" };
+
 /**
- * Snapshot the manager + worker roster onto the run record so a later
- * audit doesn't have to chase a possibly-mutated agents table.
+ * Serialize selection and creation, including the very first delivery where
+ * there is no step to compare-and-set. Never hold the lock across model I/O.
  */
 export async function recordManagerDispatch(opts: {
   runId: string;
+  tenantId: string;
   managerId: string;
   workerIds: string[];
   reasoning: string;
-}): Promise<string | undefined> {
-  // Reuse RunStep as the audit row for the manager's dispatch turn —
-  // stepIndex 0 by convention, agentId points at the manager. BRA-111: the row
-  // id is returned so the manager loop's tool calls are recorded against it
-  // (govContext.runStepId), exactly like a sequential step's.
-  const row = await prisma.runStep.create({
-    data: {
-      runId: opts.runId,
-      agentId: opts.managerId,
-      stepIndex: 0,
-      name: "manager:dispatch",
-      status: "RUNNING",
-      reasoning: opts.reasoning,
-      input: { workerIds: opts.workerIds } as any,
-    },
-  });
-  return row?.id;
+  jobId?: string;
+  attempt?: number;
+}): Promise<ManagerDispatch> {
+  const { runId, tenantId, managerId } = opts;
+  const name = "manager:dispatch";
+  return tenantTx<ManagerDispatch>(async (tx) => {
+    const [run] = await tx.$queryRaw<Array<{ retryCount: number }>>`
+      SELECT r.retry_count AS "retryCount" FROM runs r
+      JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
+      WHERE r.id = ${runId} AND c.tenant_id = ${tenantId} AND r.status = 'RUNNING'
+        AND p.manager_agent_id = ${managerId}
+      FOR UPDATE OF r
+    `;
+    if (!run) return { kind: "lost" };
+    const scope = { runId, stepIndex: 0, name, run: { pipeline: { company: { tenantId } } } };
+    // Separate statement after the lock wait. Never skip over a newer attempt
+    // (or another manager) to find an older, apparently reusable checkpoint.
+    const row = await tx.runStep.findFirst({
+      where: scope,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { id: true, agentId: true, status: true, input: true, startedAt: true,
+        transcript: true, promptTokens: true, completionTokens: true },
+    });
+    const previous = row?.input as { retryCount?: number; jobId?: string; attempt?: number } | null;
+    const attempt = opts.attempt ?? 1;
+    const delivery = { jobId: opts.jobId ?? null, attempt, retryCount: run.retryCount };
+    const startedAt = new Date(Math.max(Date.now(), (row?.startedAt?.getTime() ?? 0) + 1));
+    if (row?.status === "PENDING") {
+      const messages = readManagerCheckpoint(row.transcript);
+      if (row.agentId !== managerId || !messages) return { kind: "invalid" };
+      const claimed = await tx.runStep.updateMany({
+        where: { ...scope, id: row.id, status: "PENDING", agentId: managerId, startedAt: row.startedAt },
+        data: { status: "RUNNING", startedAt, completedAt: null, error: null,
+          input: { ...previous, ...delivery } },
+      });
+      if (claimed.count !== 1) return { kind: "lost" };
+      return {
+        kind: "resume", id: row.id, startedAt, messages,
+        truncated: (row.transcript as { truncated?: unknown }).truncated === true,
+        promptTokens: row.promptTokens, completionTokens: row.completionTokens,
+      };
+    }
+    if (row?.status === "RUNNING") {
+      // Preserve ordinary crash redelivery of the same queue job. Another
+      // job (including a fast approval decision) must wait for the park.
+      if (!opts.jobId || previous?.jobId !== opts.jobId || attempt <= (previous.attempt ?? 1)) {
+        return { kind: "busy" };
+      }
+    } else if (row && run.retryCount <= (previous?.retryCount ?? 0)) {
+      // A duplicate in the gap between manager close and run finalization.
+      return { kind: "lost" };
+    }
+    const created = await tx.runStep.create({
+      data: { runId, agentId: managerId, stepIndex: 0, name, startedAt, status: "RUNNING",
+        reasoning: opts.reasoning, input: { workerIds: opts.workerIds, ...delivery } },
+      select: { id: true },
+    });
+    return { kind: "start", id: created.id, startedAt };
+  }, { isolationLevel: "ReadCommitted" });
 }
 
 /**
