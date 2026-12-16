@@ -96,3 +96,70 @@ describe("decide — expiry gate", () => {
     expect(nextErr?.message).toBe("Approval already decided");
   });
 });
+
+// The paid reservation checks the 30-minute use window against PostgreSQL.
+// A fast API clock must not extend that window, even if the flag changes after approval.
+describe("exact-action decisions use the database clock (BRA-343)", () => {
+  const now = new Date("2026-11-08T12:00:00Z");
+  const future = new Date(now.getTime() + 60_000);
+
+  function fixture(rows: unknown, expiresAt = future) {
+    const query = vi.fn().mockResolvedValue(rows);
+    // Stop after the claim, as if another admin had won the race.
+    const claim = vi.fn().mockResolvedValue({ count: 0 });
+    tenantTxMock.mockImplementationOnce(fn => fn({ $queryRaw: query, approval: { updateMany: claim } }));
+    findUnique.mockResolvedValue(approval({ actionHash: "hash", nonce: "nonce", tenantId: "tenant-1", expiresAt }));
+    return { query, claim };
+  }
+
+  it.each(["APPROVED", "REJECTED"])("stamps %s with the time after locking the pending grant even if the API is ahead", async decision => {
+    const { query, claim } = fixture([{ now, expiresAt: future }]);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(now.getTime() + 600_000));
+      const { nextErr } = await decide({ decision });
+      expect(nextErr?.message).toBe("Approval was just decided by another admin");
+      const [parts, ...values] = query.mock.calls[0];
+      expect(parts.join("?")).toMatch(/FOR UPDATE[\s\S]*clock_timestamp\(\)/i);
+      expect(values).toEqual(["ap-1", "run-1", "tenant-1", "hash"]);
+      expect(claim).toHaveBeenCalledWith({
+        where: { id: "ap-1", status: "PENDING", run: { pipeline: { company: { tenantId: "tenant-1" } } } },
+        data: { status: decision, decidedBy: "u-1", decidedAt: now },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks the locked expiry, including equality, even if the API is behind", async () => {
+    const { claim } = fixture([{ now, expiresAt: now }]);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(now.getTime() - 600_000));
+      const { nextErr } = await decide();
+      expect(nextErr?.message).toBe("Approval expired");
+      expect(claim).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not claim a row lost before the lock", async () => {
+    const { claim } = fixture([]);
+    const { nextErr } = await decide();
+    expect(nextErr?.message).toBe("Approval was just decided by another admin");
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { now: new Date(NaN), expiresAt: future },
+    { now: null, expiresAt: future },
+    { now, expiresAt: null },
+    { now, expiresAt: new Date(NaN) },
+  ])("refuses an unreadable database clock or grant expiry", async row => {
+    const { claim } = fixture([row]);
+    const { nextErr } = await decide();
+    expect(nextErr?.statusCode).toBe(503);
+    expect(claim).not.toHaveBeenCalled();
+  });
+});
