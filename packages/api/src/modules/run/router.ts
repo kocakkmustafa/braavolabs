@@ -8,6 +8,7 @@ import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
 import { runEventChannel, getBufferedRunEvents } from "../../lib/runEvents";
 import { enqueueRun } from "../pipeline/runner";
+import { isManagerDispatchRow } from "../pipeline/reserved-step-names";
 import { chatCompletion, getTenantAIConfig, LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 // D-013: resolveTenantCompletionLink is used ONLY for the /:id/explain
 // single-completion call below — it honors the same D-009 policy the run
@@ -525,7 +526,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
       where: { id: req.params.id },
       include: {
         pipeline: { include: { company: true } },
-        steps: { select: { status: true, promptTokens: true, completionTokens: true } },
+        steps: { select: { name: true, stepIndex: true, agentId: true, status: true, promptTokens: true, completionTokens: true } },
       },
     });
     if (!run || run.pipeline.company.tenantId !== tenantId) throw new AppError(404, "Run not found");
@@ -554,7 +555,9 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     // BRA-335 PR-3 (R4): the gate measures the figure the runner will start from (rows of the run summed + the recorded total), not the
     // recorded total alone: a retry accepted here must not fall at the first group with "job budget exhausted" and use up an attempt.
     const startUsd = startOfPassUsd(run.costUsd, (await readRunCostSeed(run.id, tenantId)).totalUsd);
-    const budget = evaluateRetryBudget({ jobBudget: run.jobBudget, retryCount: run.retryCount, costUsd: startUsd, steps: run.steps });
+    // BRA-209: match governance for token and step limits. A sequential step with the same name still counts.
+    const steps = run.steps.filter((step) => !isManagerDispatchRow(step, run.pipeline));
+    const budget = evaluateRetryBudget({ jobBudget: run.jobBudget, retryCount: run.retryCount, costUsd: startUsd, steps });
     if (!budget.allowed) throw retryCodes(409, "retry_budget_exhausted", { reason: budget.reason, stopped: budget.stopped });
 
     const limit = retryLimit(run.jobBudget);
