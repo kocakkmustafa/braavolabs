@@ -1177,7 +1177,7 @@ sudo() {
     ps)
       echo aicos-backup
       case "$mode" in
-        legacy|missing) ;;
+        legacy*|missing) ;;
         unrelated) echo other-backup-offsite ;;
         duplicate) echo aicos-backup-offsite; echo other-backup-offsite ;;
         *) echo aicos-backup-offsite ;;
@@ -1188,14 +1188,17 @@ sudo() {
       else echo true; fi ;;
     exec)
       name="$2"; shift 2
-      if [[ "$name" == aicos-backup-offsite || "$mode" == legacy || "$mode" == stale ]]; then
+      if [[ "$name" == aicos-backup-offsite || "$mode" == legacy* || "$mode" == stale ]]; then
         BACKUP_S3_BUCKET=private-bucket AWS_ACCESS_KEY_ID=placeholder AWS_DEFAULT_REGION=eu-central-1 "$@"
         [[ "$mode" != failed-exec ]]
       else "$@"; fi ;;
     logs)
       if [[ "$4" == aicos-backup ]]; then
+        echo read >> local-reads
+        [[ "$mode" == legacy-empty ]] && return 0
         echo 'dump done'
         echo '[2026-12-01T00:00:00+00:00] off-site sync done'
+        [[ "$mode" != *-local-failure ]]
       else
         echo 'ERROR: backup creation failed'
         if [[ "$mode" != no-copy ]]; then echo '[2026-12-01T00:00:00+00:00] off-site copy done: private-file'; fi
@@ -1207,8 +1210,11 @@ sudo() {
 ${part}`], { cwd: dir, encoding: "utf8", env: { PATH: dir, mode } });
     assert.equal(r.status, 0, r.stderr);
     assert.doesNotMatch(r.stdout, /private-|placeholder|aicos-|off-site /);
-    assert.match(r.stdout, /^log_dump_done=1$/m);
-    assert.match(r.stdout, /^log_dump_failed=0$/m);
+    assert.equal(readFileSync(join(dir, "local-reads"), "utf8"), "read\n");
+    if (!mode.endsWith("-local-failure") && mode !== "legacy-empty") {
+      assert.match(r.stdout, /^log_dump_done=1$/m);
+      assert.match(r.stdout, /^log_dump_failed=0$/m);
+    }
     return runBackupFilter(r.stdout);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1237,6 +1243,20 @@ test("backup-health does not guess a copier on partial or ambiguous deployments"
 test("backup-health distinguishes an empty copy history from failed log reads", () => {
   assert.match(runBackupLayout("no-copy"), /^offsite_last_upload_age_hours=none$/m);
   assert.match(runBackupLayout("failed-log"), /^offsite_last_upload_age_hours=unavailable$/m);
+});
+
+test("backup-health distinguishes a failed dump log read from a successful empty log", () => {
+  const empty = runBackupLayout("legacy-empty");
+  const legacy = runBackupLayout("legacy-local-failure");
+  const split = runBackupLayout("split-local-failure");
+  for (const label of ["log_dump_done", "log_dump_failed", "log_retention_removed"]) {
+    assert.match(empty, new RegExp(`^${label}=0$`, "m"));
+    assert.match(legacy, new RegExp(`^${label}=unavailable$`, "m"));
+    assert.match(split, new RegExp(`^${label}=unavailable$`, "m"));
+  }
+  assert.match(empty, /^offsite_last_upload_age_hours=none$/m);
+  assert.match(legacy, /^offsite_last_upload_age_hours=unavailable$/m);
+  assert.match(split, /^offsite_last_upload_age_hours=3$/m);
 });
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {

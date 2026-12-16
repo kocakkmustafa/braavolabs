@@ -1583,17 +1583,30 @@ jobs:
               bk_out=""
               echo "backup_container_state=not_running"
             fi
-            lg="$(timeout 20 sudo -n docker logs --tail 200 "$bk" 2>&1 || true)"
+            # Reject partial output on timeout/error. Missing counters are reported
+            # as unavailable by the runner. A successful empty read really is zero.
+            log_ok=no
+            if lg="$(timeout 20 sudo -n docker logs --tail 200 "$bk" 2>&1)"; then
+              log_ok=yes
+              echo "log_dump_done=$(num "$(printf '%s\n' "$lg" | grep -c 'dump done' || true)")"
+              echo "log_dump_failed=$(num "$(printf '%s\n' "$lg" | grep -c 'ERROR: backup creation failed' || true)")"
+              echo "log_retention_removed=$(num "$(printf '%s\n' "$lg" | grep -c 'retention: removed' || true)")"
+            fi
             # Age of the last successful off-site upload, from the log's own timestamp
             # (only the number of hours is printed). unset = no bucket configured.
             if printf '%s\n' "$bk_out" | grep -q -E '^offsite_bucket=set$'; then
               # The copier updates last_ok even on idle cycles. Use actual copy
               # events, keeping the old sync marker only for the legacy layout.
               age=unavailable
-              if upload_log="$(timeout 20 sudo -n docker logs --tail 200 "$target" 2>&1)"; then
+              if test "$layout" = legacy; then
+                event='off-site sync done'
+              else
                 event='off-site copy done: .+'
-                if test "$layout" = legacy; then event='off-site sync done'; fi
-                up_ts="$(printf '%s\n' "$upload_log" | sed -nE "s/^\\[([0-9T:+-]+)\\] ${event}\$/\\1/p" | tail -n 1)"
+                log_ok=no
+                if lg="$(timeout 20 sudo -n docker logs --tail 200 "$target" 2>&1)"; then log_ok=yes; fi
+              fi
+              if test "$log_ok" = yes; then
+                up_ts="$(printf '%s\n' "$lg" | sed -nE "s/^\\[([0-9T:+-]+)\\] ${event}\$/\\1/p" | tail -n 1)"
                 if test -z "$up_ts"; then age=none
                 elif up_s="$(date -d "$up_ts" +%s 2>/dev/null)"; then age=$(( (now_s0 - up_s) / 3600 )); fi
               fi
@@ -1603,9 +1616,6 @@ jobs:
             else
               echo "offsite_last_upload_age_hours=unavailable"
             fi
-            echo "log_dump_done=$(num "$(printf '%s\n' "$lg" | grep -c 'dump done' || true)")"
-            echo "log_dump_failed=$(num "$(printf '%s\n' "$lg" | grep -c 'ERROR: backup creation failed' || true)")"
-            echo "log_retention_removed=$(num "$(printf '%s\n' "$lg" | grep -c 'retention: removed' || true)")"
           fi
           # BRA-355 (#324): docker's health state of the backup container. none = no health check defined (expected
           # today); anything that is not one of the four words, a failed inspect, no or two containers: unknown.
