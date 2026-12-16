@@ -31,26 +31,26 @@ export async function buildPersonalExport(userId: string, tenantId: string) {
     prisma.companyMember.findMany({
       where: { userId, tenantId },
       select: { id: true, tenantId: true, companyId: true, role: true, createdAt: true, company: { select: { name: true } }, tenant: { select: { name: true } } },
-      orderBy: { createdAt: "asc" },
-      take: LIST_CAP,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: LIST_CAP + 1,
     }),
     prisma.approval.findMany({
       where: { decidedBy: userId, run: { tenantId } },
       select: { id: true, runId: true, type: true, status: true, amountUsd: true, decidedAt: true, createdAt: true },
-      orderBy: { createdAt: "desc" },
-      take: LIST_CAP,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: LIST_CAP + 1,
     }),
     prisma.run.findMany({
       where: { ownerUserId: userId, tenantId },
       select: { id: true, status: true, trigger: true, createdAt: true, completedAt: true, deliveryApprovedAt: true },
-      orderBy: { createdAt: "desc" },
-      take: LIST_CAP,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: LIST_CAP + 1,
     }),
     prisma.device.findMany({
       where: { userId },
       select: { id: true, platform: true, deviceName: true, osVersion: true, locale: true, lastSeenAt: true, createdAt: true },
-      orderBy: { createdAt: "desc" },
-      take: LIST_CAP,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: LIST_CAP + 1,
     }),
     prisma.notificationPref.findUnique({
       where: { userId },
@@ -63,14 +63,14 @@ export async function buildPersonalExport(userId: string, tenantId: string) {
     prisma.activityLog.findMany({
       where: { actor: userId, tenantId },
       select: { action: true, resource: true, resourceId: true, createdAt: true },
-      orderBy: { createdAt: "desc" },
-      take: LIST_CAP,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: LIST_CAP + 1,
     }),
     prisma.mobileSubscription.findMany({
       where: { tenantId },
       select: { provider: true, productId: true, status: true, planTier: true, startedAt: true, expiresAt: true, autoRenew: true },
-      orderBy: { createdAt: "desc" },
-      take: LIST_CAP,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: LIST_CAP + 1,
     }),
   ]);
 
@@ -81,6 +81,14 @@ export async function buildPersonalExport(userId: string, tenantId: string) {
     user.oidcSubject ? "oidc" : null,
   ].filter((p): p is string => p !== null);
 
+  // The extra row only establishes overflow. Report JSON paths, never row contents or identifiers.
+  const truncatedLists: string[] = [];
+  function bounded<T>(path: string, rows: T[]): T[] {
+    if (rows.length <= LIST_CAP) return rows;
+    truncatedLists.push(path);
+    return rows.slice(0, LIST_CAP);
+  }
+
   return {
     exportedAt: new Date().toISOString(),
     profile: {
@@ -88,16 +96,16 @@ export async function buildPersonalExport(userId: string, tenantId: string) {
       aiConsentAt: user.aiConsentAt, createdAt: user.createdAt, updatedAt: user.updatedAt, signInProviders: providers,
     },
     tenant: { id: user.tenant.id, name: user.tenant.name, role: user.role, createdAt: user.tenant.createdAt },
-    companyMemberships: memberships.map((m) => ({
+    companyMemberships: bounded("companyMemberships", memberships).map((m) => ({
       tenantId: m.tenantId, tenantName: m.tenant.name, companyId: m.companyId, companyName: m.company.name, role: m.role, createdAt: m.createdAt,
     })),
-    approvalDecisions: approvals.map((a) => ({
+    approvalDecisions: bounded("approvalDecisions", approvals).map((a) => ({
       id: a.id, runId: a.runId, type: a.type, status: a.status, amountUsd: a.amountUsd, decidedAt: a.decidedAt, createdAt: a.createdAt,
     })),
-    ownedRuns: runs.map((r) => ({
+    ownedRuns: bounded("ownedRuns", runs).map((r) => ({
       id: r.id, status: r.status, trigger: r.trigger, createdAt: r.createdAt, completedAt: r.completedAt, deliveryApprovedAt: r.deliveryApprovedAt,
     })),
-    devices: devices.map((d) => ({
+    devices: bounded("devices", devices).map((d) => ({
       id: d.id, platform: d.platform, deviceName: d.deviceName, osVersion: d.osVersion, locale: d.locale, lastSeenAt: d.lastSeenAt, createdAt: d.createdAt,
     })),
     notificationPreferences: prefs
@@ -106,14 +114,15 @@ export async function buildPersonalExport(userId: string, tenantId: string) {
     skillPublisher: publisher
       ? { handle: publisher.handle, verified: publisher.verified, official: publisher.official, status: publisher.status, strikes: publisher.strikes, createdAt: publisher.createdAt }
       : null,
-    activity: activity.map((l) => ({ action: l.action, resource: l.resource, resourceId: l.resourceId, createdAt: l.createdAt })),
+    activity: bounded("activity", activity).map((l) => ({ action: l.action, resource: l.resource, resourceId: l.resourceId, createdAt: l.createdAt })),
     subscription: {
       plan: user.tenant.plan,
       trialRunsUsed: user.tenant.trialRunsUsed,
       trialRunsLimit: user.tenant.trialRunsLimit,
-      storeSubscriptions: storeSubs.map((s) => ({
+      storeSubscriptions: bounded("subscription.storeSubscriptions", storeSubs).map((s) => ({
         provider: s.provider, productId: s.productId, status: s.status, planTier: s.planTier, startedAt: s.startedAt, expiresAt: s.expiresAt, autoRenew: s.autoRenew,
       })),
     },
+    exportLimits: { perList: LIST_CAP, truncatedLists },
   };
 }

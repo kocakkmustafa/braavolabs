@@ -179,8 +179,17 @@ describe("BRA-145: personal data export", () => {
     db[table] = Array.from({ length: 1001 }, (_, i) => ({ ...row, [field]: `entry-${i}` }));
     const { res } = await exportFor("uA", "tA");
     expect(res.body.exportLimits).toEqual({ perList: 1000, truncatedLists: [path] });
-    expect(res.body).toHaveProperty(path + ".length", 1000);
+    expect(res.body).toHaveProperty(`${path}.length`, 1000);
     expect(JSON.stringify(res.body)).not.toContain("entry-1000");
+  });
+
+  it("lists all truncated sections for this request only", async () => {
+    db.runs = Array(1001).fill(db.runs[0]);
+    db.logs = Array(1001).fill(db.logs[0]);
+    const a = await exportFor("uA", "tA");
+    const b = await exportFor("uB", "tB");
+    expect(a.res.body.exportLimits.truncatedLists).toEqual(["ownedRuns", "activity"]);
+    expect(b.res.body.exportLimits.truncatedLists).toEqual([]);
   });
 
   it("contains the requester's profile, memberships, decisions, devices and subscription summary", async () => {
