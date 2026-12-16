@@ -3,6 +3,7 @@ export * from "./stream";
 export * from "./effort";
 export * from "./company";
 export * as relay from "./relay-protocol";
+export * as signedApproval from "./signed-approval";
 export * from "./templates";
 export * from "./sandbox-policy";
 export * as metadataSync from "./metadata-sync";
