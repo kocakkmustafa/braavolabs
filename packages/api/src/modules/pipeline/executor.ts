@@ -699,7 +699,7 @@ export async function executeStep(
           tenantId: stepTenantId,
           companyId: run.pipeline.company.id,
           autonomy: agent.autonomy,
-          allowedToolNames: agent.tools as string[],
+          allowedToolNames: agent.tools,
           ...(replaySpend ? { spend: replaySpend } : {}),
           messages: resumed.checkpointMessages,
           approvalIds: resumed.approvalIds,

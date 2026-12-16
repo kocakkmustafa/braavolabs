@@ -59,7 +59,7 @@ export interface RunApprovedPausedCallsArgs {
    * The agent's tool allowlist AS OF NOW (agent.tools). The loop lets the model call only these plus the request-scoped connector
    * tools (`extraTools`); a tool removed while its call awaited approval must not run on approval (checked before the grant is spent).
    */
-  allowedToolNames: readonly string[];
+  allowedToolNames: unknown; // Agent.tools is a JSON column. Validate the stored shape at replay time.
   /**
    * PR-4a (A5): the budget share a replayed PAID call spends from (built by the executor from the loaded spend budget, before the
    * replay). Absent = every paid call replays as "no budget share" (permanent refusal). Non-paid tools ignore it.
@@ -241,7 +241,9 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         await finish("NOT_RUN", `the run is ${run?.status ?? "unknown"}, not running`, undefined, idx, undefined, true);
         continue;
       }
-      if (!args.allowedToolNames.includes(toolName) && !args.extraTools?.has(toolName)) {
+      // A JSON string also has includes(), but matches substrings instead of exact tool names.
+      const names = args.allowedToolNames;
+      if (!Array.isArray(names) || (!names.includes(toolName) && !args.extraTools?.has(toolName))) {
         await finish("NOT_RUN", "the tool is no longer available to this agent", undefined, idx);
         continue;
       }
