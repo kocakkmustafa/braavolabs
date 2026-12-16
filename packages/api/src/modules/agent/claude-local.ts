@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import { logger } from "../../lib/logger";
 import { getTool } from "./registry";
 import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant } from "./tool-executor";
-import type { AgentTurnResult, AgentLoopResult } from "./claude";
+import type { AgentGovContext, AgentTurnResult, AgentLoopResult } from "./claude";
 
 interface ToolSchema {
   name: string;
@@ -164,6 +164,7 @@ async function executeLocalTurn(
   toolNames: string[],
   tenantId?: string,
   onPaid?: (usd: number) => void,
+  onUsage?: AgentGovContext["onUsage"],
 ): Promise<AgentTurnResult> {
   const start = Date.now();
   const toolsForbidden = toolNames.length === 0;
@@ -173,6 +174,7 @@ async function executeLocalTurn(
   const cliResult = await callClaudeCLI(conversationHistory, fullSystem);
   // The response has been billed even if parsing, dispatch or a later turn fails.
   onPaid?.(cliResult.costUsd);
+  onUsage?.(cliResult.inputTokens, cliResult.outputTokens);
 
   // Parse tool calls from response
   const parsedCalls = parseToolCalls(cliResult.result);
@@ -289,6 +291,7 @@ export async function runLocalAgentLoop(config: {
   budgetUsd?: number;
   tenantId?: string;
   onPaid?: (usd: number) => void;
+  onUsage?: AgentGovContext["onUsage"];
 }): Promise<AgentLoopResult> {
   const {
     systemPrompt,
@@ -304,7 +307,7 @@ export async function runLocalAgentLoop(config: {
   let conversationHistory = userMessage;
 
   for (let turn = 0; turn < maxTurns && totalCost < budgetUsd; turn++) {
-    const result = await executeLocalTurn(systemPrompt, conversationHistory, toolNames, tenantId, config.onPaid);
+    const result = await executeLocalTurn(systemPrompt, conversationHistory, toolNames, tenantId, config.onPaid, config.onUsage);
     turns.push(result);
     totalCost += result.costUsd;
 

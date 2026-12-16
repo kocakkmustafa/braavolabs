@@ -37,6 +37,7 @@ describe("local platform tool dispatch boundary", () => {
     await expect(run()).rejects.toThrow("Tool calls are not allowed"); expect(m.handler).not.toHaveBeenCalled();
   });
   it("BRA-210: a second turn failure retains the paid first turn before tool dispatch", async () => {
+    const onUsage = vi.fn();
     const onPaid = vi.fn();
     m.reply = block({});
     m.handler.mockImplementationOnce(async () => {
@@ -44,10 +45,12 @@ describe("local platform tool dispatch boundary", () => {
       return { ok: true };
     });
     await expect(runLocalAgentLoop({
-      systemPrompt: "Synthetic system", userMessage: "go", toolNames: ["synthetic_tool"], maxTurns: 2, onPaid,
+      systemPrompt: "Synthetic system", userMessage: "go", toolNames: ["synthetic_tool"], maxTurns: 2, onPaid, onUsage,
     })).rejects.toThrow("second turn unavailable");
     expect(m.spawn).toHaveBeenCalledTimes(2);
     expect(onPaid).toHaveBeenCalledExactlyOnceWith(0.001);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(1, 1);
+    expect(onUsage.mock.invocationCallOrder[0]).toBeLessThan(m.handler.mock.invocationCallOrder[0]);
     expect(onPaid.mock.invocationCallOrder[0]).toBeLessThan(m.handler.mock.invocationCallOrder[0]);
   });
   it("BRA-210 / BRA-358: an exact-budget turn reports its cost once and never starts another", async () => {

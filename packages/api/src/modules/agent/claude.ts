@@ -104,6 +104,8 @@ export interface AgentGovContext {
    * FAILS or is CUT still reports what it already paid. A callback that throws never breaks the loop (see `notifyPaidDelta`).
    */
   onPaid?: (deltaUsd: number) => void;
+  /** BRA-209: one token pair per model response, before tool execution. Tool charges have no token usage. */
+  onUsage?: (inputTokens: number, outputTokens: number) => void;
 }
 
 /**
@@ -119,6 +121,14 @@ export function notifyPaidDelta(cb: ((deltaUsd: number) => void) | undefined, de
     cb(d);
   } catch (err) {
     logger.warn({ runStepId: ctx.runStepId, err }, "onPaid callback threw (ignored; the loop goes on)");
+  }
+}
+
+function notifyUsage(ctx: AgentGovContext | undefined, input: number, output: number): void {
+  try {
+    ctx?.onUsage?.(input, output);
+  } catch (err) {
+    logger.warn({ runStepId: ctx?.runStepId, err }, "onUsage callback threw (ignored; the loop goes on)");
   }
 }
 
@@ -1320,6 +1330,7 @@ async function runProviderAgentLoopInner(
     ledger.usd = totalCost + costUsd;
     // BRA-335 PR-1: tell the executor now (before the tools run), so a step that fails or is cut later still reports this turn
     notifyPaidDelta(govContext?.onPaid, costUsd, { runStepId: govContext?.runStepId });
+    notifyUsage(govContext, result.inputTokens, result.outputTokens);
 
     const requestedCalls = result.toolCalls ?? [];
     if (toolsForbidden && requestedCalls.length > 0) {
@@ -1521,6 +1532,7 @@ export async function runAgentLoop(config: {
       budgetUsd: config.budgetUsd,
       tenantId: config.tenantId,
       onPaid: (usd) => notifyPaidDelta(config.govContext?.onPaid, usd, { runStepId: config.govContext?.runStepId }),
+      onUsage: (input, output) => notifyUsage(config.govContext, input, output),
     });
   }
 

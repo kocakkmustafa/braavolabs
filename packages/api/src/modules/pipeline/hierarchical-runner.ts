@@ -29,7 +29,7 @@ import {
   trackDelegation,
   clearDelegationCounter,
 } from "./hierarchical";
-import { loadDelegationResumePlan, startingCost, takeInterrupted, takeReusable, type DelegationResumePlan } from "./hierarchical-resume";
+import { loadDelegationResumePlan, startingCost, takeInterrupted, takeReusable, type DelegationResumePlan, type InterruptedDelegation } from "./hierarchical-resume";
 
 // Register the `delegate` tool exactly once on module load. The
 // underlying implementation is keyed on a per-run AsyncLocalStorage
@@ -108,20 +108,48 @@ function isTurnBoundaryInterrupt(err: unknown): boolean {
  * BRA-210: keep each attempt's paid turns locally. A throw can be a primitive or
  * a frozen error. Success still uses the result total, never both sources.
  */
-function loopSpend() {
+function loopSpend(prior?: InterruptedDelegation | null) {
   let observed = 0;
+  // BRA-209: the model response is measurable even if a tool or a later turn throws.
+  // Both columns are Int. An invalid or missing pair means the cumulative total is unknown.
+  const valid = (n: number | null): n is number => n !== null && Number.isInteger(n) && n >= 0 && n <= 2_147_483_647;
+  let known = !prior || (valid(prior.promptTokens) && valid(prior.completionTokens));
+  let promptTokens = prior?.promptTokens ?? 0;
+  let completionTokens = prior?.completionTokens ?? 0;
+  let sawUsage = false;
+  function onUsage(input: number, output: number) {
+    sawUsage = true;
+    if (!known) return;
+    known = valid(input) && valid(output) && valid(promptTokens + input) && valid(completionTokens + output);
+    if (!known) return;
+    promptTokens += input;
+    completionTokens += output;
+  }
   return {
+    onUsage,
+    onResult(result: { totalInputTokens: number; totalOutputTokens: number }) {
+      // Result-only loops still supply totals. Never count both sources.
+      if (!sawUsage) onUsage(result.totalInputTokens, result.totalOutputTokens);
+    },
+    tokens() {
+      return known ? { promptTokens, completionTokens } : { promptTokens: null, completionTokens: null };
+    },
     onPaid(delta: number) {
       if (Number.isFinite(delta) && delta > 0) observed += delta;
     },
     onFailure(err: unknown, counted?: WeakSet<object>): number {
-      if (observed > 0) return observed;
+      if (observed > 0) {
+        if (!sawUsage) known = false;
+        return observed;
+      }
       // Legacy callers and interrupts can carry cost only on the error. A worker
       // rethrown through the manager has already been charged to this run.
       if (!err || typeof err !== "object" || counted?.has(err)) return 0;
       try {
         const cost = Number((err as { costSoFarUsd?: unknown }).costSoFarUsd);
-        return Number.isFinite(cost) && cost > 0 ? cost : 0;
+        if (!Number.isFinite(cost) || cost <= 0) return 0;
+        if (!sawUsage) known = false;
+        return cost;
       } catch {
         return 0;
       }
@@ -323,7 +351,7 @@ function ensureDelegateToolRegistered(): void {
       // BRA-111: the worker loop is GOVERNED, exactly like a sequential step: every tool
       // call goes through executeTool (approval gate, tenant scope, rate limit, tool_calls
       // row on this delegation's run-step) and the loop honours pause/cancel at turn boundaries.
-      const workerSpend = loopSpend();
+      const workerSpend = loopSpend(resumedRow);
       let workerResult: Awaited<ReturnType<typeof runAgentLoop>>;
       try {
         const resumeMessages = resumedRow
@@ -344,6 +372,7 @@ function ensureDelegateToolRegistered(): void {
             autonomy: worker.autonomy,
             hierarchical: "worker",
             onPaid: workerSpend.onPaid,
+            onUsage: workerSpend.onUsage,
           },
         });
       } catch (err) {
@@ -363,6 +392,7 @@ function ensureDelegateToolRegistered(): void {
                 status: "FAILED",
                 error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
                 costUsd: priorRowCostUsd + paidUsd,
+                ...workerSpend.tokens(),
                 completedAt: new Date(),
               },
             });
@@ -394,12 +424,14 @@ function ensureDelegateToolRegistered(): void {
                 : "Interrupted at a turn boundary (pause/handoff) — delegation not completed.",
             error: null,
             costUsd: priorRowCostUsd + paidUsd,
+            ...workerSpend.tokens(),
             startedAt: null,
             completedAt: null,
           },
         });
         return { error: `Delegation interrupted: run is ${ctx.runStop.status}` };
       }
+      workerSpend.onResult(workerResult);
       ctx.totalCost.value += workerResult.totalCostUsd ?? 0;
 
       // BRA-111: a gated tool call opened an approval and the run is WAITING_APPROVAL. That is a pause,
@@ -419,6 +451,7 @@ function ensureDelegateToolRegistered(): void {
             reasoning: "Paused: a tool call is waiting for approval — delegation not completed.",
             error: null,
             costUsd: priorRowCostUsd + (workerResult.totalCostUsd ?? 0),
+            ...workerSpend.tokens(),
             startedAt: null,
             completedAt: null,
           },
@@ -443,10 +476,7 @@ function ensureDelegateToolRegistered(): void {
             ...(workerResult.model ? { model: workerResult.model } : {}),
           } as any,
           costUsd: priorRowCostUsd + (workerResult.totalCostUsd ?? 0),
-          // Forge P1: real per-call token counts, same call site as
-          // cost_usd — see run_steps.prompt_tokens doc comment in schema.
-          promptTokens: workerResult.totalInputTokens,
-          completionTokens: workerResult.totalOutputTokens,
+          ...workerSpend.tokens(),
           error: workerError ?? null,
           completedAt: new Date(),
           // Same as a sequential COMPLETED step: the per-turn checkpoint is only a crash carrier.
@@ -574,8 +604,9 @@ export async function processHierarchicalRun(opts: {
         // BRA-111: the manager loop is governed too (approval gate, tenant scope, rate limit,
         // tool_calls rows on the `manager:dispatch` step, pause/cancel at turn boundaries).
         // No dispatch row → no safe place to record calls: fail closed rather than run ungoverned.
-        govContext: { ...requireManagerGovContext(ctx, manager.autonomy), onPaid: managerSpend.onPaid },
+        govContext: { ...requireManagerGovContext(ctx, manager.autonomy), onPaid: managerSpend.onPaid, onUsage: managerSpend.onUsage },
       });
+      managerSpend.onResult(result);
       ctx.totalCost.value += result.totalCostUsd ?? 0;
       return result.finalContent;
     });
@@ -630,6 +661,7 @@ export async function processHierarchicalRun(opts: {
           where: { id: managerStepId, ...ownRunStep(tenantId) },
           data: {
             status: closeStatus,
+            ...managerSpend.tokens(),
             error: managerOutcome.error ?? null,
             // Same as a sequential step: a COMPLETED / FAILED row drops its per-turn checkpoint (a crash carrier
             // only). A PENDING row keeps it, as the sequential interrupt path does ("a takeover resumes from here").

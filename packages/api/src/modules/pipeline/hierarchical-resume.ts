@@ -32,6 +32,9 @@ export interface InterruptedDelegation {
   task: string | null;
   /** Paid by the loop before it was interrupted; already inside the resume floor (`delegationCost`). */
   costUsd: number;
+  /** Null on legacy rows whose earlier turns were not measured. */
+  promptTokens: number | null;
+  completionTokens: number | null;
   /** Validated checkpoint messages; an unreadable checkpoint never gets here (the row is just not resumed). */
   messages: Array<{ role: string; content: unknown }>;
   /** The checkpoint was cut to fit its size cap: the oldest turns are gone and the model must be told. */
@@ -73,6 +76,8 @@ export function planDelegationResume(
     input: unknown;
     output: unknown;
     costUsd: unknown;
+    promptTokens?: number | null;
+    completionTokens?: number | null;
     transcript?: unknown;
   }>,
 ): DelegationResumePlan {
@@ -99,6 +104,8 @@ export function planDelegationResume(
           agentId: r.agentId,
           task: inp.task,
           costUsd: Number.isFinite(rowCost) && rowCost > 0 ? rowCost : 0,
+          promptTokens: r.promptTokens ?? null,
+          completionTokens: r.completionTokens ?? null,
           messages,
           truncated: (r.transcript as { truncated?: unknown }).truncated === true,
         });
@@ -176,7 +183,7 @@ export async function loadDelegationResumePlan(runId: string, tenantId: string):
         name: { startsWith: "delegate:" },
         run: { pipeline: { company: { tenantId } } },
       },
-      select: { id: true, stepIndex: true, status: true, agentId: true, input: true, output: true, costUsd: true, transcript: true },
+      select: { id: true, stepIndex: true, status: true, agentId: true, input: true, output: true, costUsd: true, promptTokens: true, completionTokens: true, transcript: true },
       orderBy: { stepIndex: "asc" },
     }),
     // Kiracı kapsamlı (rule #10): yalnız bu kiracının koşusunun kayıtlı maliyeti.
