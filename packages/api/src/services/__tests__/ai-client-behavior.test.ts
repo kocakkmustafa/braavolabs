@@ -275,6 +275,27 @@ describe("getTenantAIConfig — BYOK/local only", () => {
   });
 });
 
+describe("BRA-209: distinguish missing usage from a measured zero without changing numeric totals", () => {
+  it.each([
+    ["OPENAI", {}, 0, 0, true],
+    ["OPENAI", { usage: { prompt_tokens: 7 } }, 7, 0, true],
+    ["OPENAI", { usage: { prompt_tokens: 0, completion_tokens: 0 } }, 0, 0, false],
+    ["OPENAI", { usage: { prompt_eval_count: 2, eval_count: 3 } }, 2, 3, false],
+    ["GOOGLE", {}, 0, 0, true],
+    ["GOOGLE", { usageMetadata: { candidatesTokenCount: 9 } }, 0, 9, true],
+    ["GOOGLE", { usageMetadata: { promptTokenCount: 0, candidatesTokenCount: 0 } }, 0, 0, false],
+  ] as const)("%s usage %j", async (provider, fields, inputTokens, outputTokens, missing) => {
+    const stub = provider === "GOOGLE" ? stubFetch : stubSafeExternalFetch;
+    stub(async () => ({
+      ok: true, status: 200,
+      json: async () => ({ choices: [{ message: { content: "ok" } }], candidates: [{ content: { parts: [{ text: "ok" }] } }], ...fields }),
+    }));
+    const result = await chatCompletion({ provider, model: "synthetic", apiKey: "test" }, "test", [{ role: "user", content: "hi" }]);
+    expect(result).toMatchObject({ content: "ok", inputTokens, outputTokens });
+    expect(result.usageIncomplete === true).toBe(missing);
+  });
+});
+
 // ── D-001: Gemini key placement ──
 
 describe("callGoogle request shape (D-001)", () => {

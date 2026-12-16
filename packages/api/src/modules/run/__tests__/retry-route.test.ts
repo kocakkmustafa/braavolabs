@@ -69,10 +69,10 @@ vi.mock("../../../lib/db", () => {
   return {
     prisma: {
       run: {
-        findUnique: async () => ({
+        findUnique: async ({ include }: { include: { steps: { select: Record<string, boolean> } } }) => ({
           ...store.row,
-          steps: store.steps,
-          pipeline: { pipelineType: store.pipelineType, company: { tenantId: store.tenant === "none" ? "other" : "tenant-1" } },
+          steps: store.steps.map((step) => Object.fromEntries(Object.keys(include.steps.select).map((key) => [key, step[key]]))),
+          pipeline: { pipelineType: store.pipelineType, managerAgentId: "mgr", company: { tenantId: store.tenant === "none" ? "other" : "tenant-1" } },
         }),
       },
       approval: { findFirst: (...a: unknown[]) => approvalFindFirst(...a) },
@@ -177,6 +177,31 @@ describe("POST /runs/:id/retry", () => {
     const { nextErr } = await invoke(retry);
     expect(nextErr?.message).toBe("timeout");
     expect(store.row).toMatchObject({ status: "CANCELLED", state: "CANCELLED" });
+  });
+
+  const dispatch = { name: "manager:dispatch", stepIndex: 0, agentId: "mgr", status: "COMPLETED", promptTokens: 80, completionTokens: 20 };
+  it("BRA-209: retry uses the same token and step limits as governance for multiple manager dispatches", async () => {
+    store.pipelineType = "HIERARCHICAL";
+    setRun("FAILED", "FAILED", { jobBudget: { maxTokens: 100, maxSteps: 2 } });
+    store.steps = [dispatch, { ...dispatch, status: "PENDING" },
+      { name: "delegate:work", stepIndex: 1, agentId: "worker", status: "COMPLETED", promptTokens: 95, completionTokens: 4 }];
+    expect((await invoke(retry)).nextErr).toBeUndefined();
+    expect(enqueueRunMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["SEQUENTIAL", dispatch],
+    ["HIERARCHICAL", { ...dispatch, agentId: "other" }],
+    ["HIERARCHICAL", { ...dispatch, agentId: null }],
+    ["HIERARCHICAL", { ...dispatch, stepIndex: 2 }],
+    ["HIERARCHICAL", { ...dispatch, name: "delegate:work" }],
+  ] as const)("BRA-209: retry counts tokens on a real step (%s, %o)", async (kind, step) => {
+    store.pipelineType = kind;
+    setRun("FAILED", "FAILED", { jobBudget: { maxTokens: 100 } });
+    store.steps = [step];
+    expect((await invoke(retry)).nextErr?.message).toBe("retry_budget_exhausted");
+    expect(enqueueRunMock).not.toHaveBeenCalled();
+    expect(store.writes).toHaveLength(0);
   });
 
   it("quota used up (default 3) → 409 retry_budget_exhausted, nothing written or enqueued", async () => {

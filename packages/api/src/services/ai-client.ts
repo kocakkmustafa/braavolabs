@@ -101,6 +101,8 @@ export interface ChatCompletionResult {
   content: string;
   inputTokens: number;
   outputTokens: number;
+  /** BRA-209: at least one count was absent. Keep the existing numeric defaults for pricing. */
+  usageIncomplete?: true;
   model: string;
   provider: AIProviderType;
   /** Tool invocations requested by the model (normalized). Set only when non-empty. */
@@ -875,6 +877,8 @@ async function callOpenAICompatible(
   // `content` is null when the model answers with tool calls only.
   const content = typeof message.content === "string" ? message.content : "";
   const usage = data.usage ?? {};
+  const inputTokens = usage.prompt_tokens ?? usage.prompt_eval_count;
+  const outputTokens = usage.completion_tokens ?? usage.eval_count;
   const toolCalls = normalizeOpenAIToolCalls(message.tool_calls);
 
   return {
@@ -882,8 +886,9 @@ async function callOpenAICompatible(
     // Ollama returns prompt_eval_count / eval_count in /api/chat but the
     // /v1/chat/completions OpenAI-shim populates prompt_tokens /
     // completion_tokens. Some local servers omit usage entirely → 0.
-    inputTokens: usage.prompt_tokens ?? usage.prompt_eval_count ?? 0,
-    outputTokens: usage.completion_tokens ?? usage.eval_count ?? 0,
+    inputTokens: inputTokens ?? 0,
+    outputTokens: outputTokens ?? 0,
+    ...(inputTokens == null || outputTokens == null ? { usageIncomplete: true as const } : {}),
     model: config.model,
     provider: config.provider,
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -957,6 +962,7 @@ async function callGoogle(
     content,
     inputTokens: usage.promptTokenCount ?? 0,
     outputTokens: usage.candidatesTokenCount ?? 0,
+    ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null ? { usageIncomplete: true as const } : {}),
     model: config.model,
     provider: "GOOGLE",
     ...(toolCalls.length > 0 ? { toolCalls } : {}),

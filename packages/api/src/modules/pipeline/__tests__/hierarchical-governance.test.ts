@@ -400,9 +400,9 @@ describe("loops are governed (govContext)", () => {
     prismaMock.runStep.create.mockImplementation(async (a: { data: { name: string } }) => ({ id: `row-${a.data.name}` }));
     await delegations(1);
     const mgr = runAgentLoopMock.mock.calls.find((c) => (c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
-    expect(mgr.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "mgr-step-1", autonomy: "BALANCED", hierarchical: "manager", onPaid: expect.any(Function) });
+    expect(mgr.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "mgr-step-1", autonomy: "BALANCED", hierarchical: "manager", onPaid: expect.any(Function), onUsage: expect.any(Function) });
     const wrk = runAgentLoopMock.mock.calls.find((c) => !(c[0] as { toolNames: string[] }).toolNames.includes("delegate"))![0] as { govContext: Record<string, unknown> };
-    expect(wrk.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "row-delegate:Researcher", autonomy: "SUPERVISED", hierarchical: "worker", onPaid: expect.any(Function) });
+    expect(wrk.govContext).toEqual({ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "row-delegate:Researcher", autonomy: "SUPERVISED", hierarchical: "worker", onPaid: expect.any(Function), onUsage: expect.any(Function) });
   });
 
   it("no dispatch row id → manager loop refused (fail-closed), run FAILED, nothing ran ungoverned", async () => {
@@ -435,22 +435,40 @@ describe("BRA-210 — a crashed loop's PAID turns are recorded (the error carrie
   it.each([Object.freeze(new Error("frozen")), "non-error throw"])(
     "BRA-210: the manager and worker retain their own paid turns when a failure cannot carry them (%s)",
     async (failure) => {
-      runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[]; govContext: { onPaid?: (delta: number) => void } }) => {
+      runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[]; govContext: { onPaid?: (delta: number) => void; onUsage: (input: number, output: number) => void } }) => {
         if (cfg.toolNames.includes("delegate")) {
           cfg.govContext.onPaid?.(0.2);
+          cfg.govContext.onUsage(71, 4);
           await getTool("delegate")!.handler({ agentId: "worker-1", task: "a" });
           return loopResult(0);
         }
         cfg.govContext.onPaid?.(0.1);
+        cfg.govContext.onUsage(32, 3);
         cfg.govContext.onPaid?.(0.3);
+        cfg.govContext.onUsage(97, 2);
         throw failure;
       });
       await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
       const failed = rowWrites().find((w) => w.data.status === "FAILED" && w.where.id !== "mgr-step-1");
       expect(failed?.data.costUsd).toBeCloseTo(0.4, 9);
+      expect(failed?.data).toMatchObject({ promptTokens: 129, completionTokens: 5 });
+      expect(rowWrites().find((w) => w.where.id === "mgr-step-1")?.data).toMatchObject({ promptTokens: 71, completionTokens: 4 });
       expect(finalCost()).toBeCloseTo(0.6, 9);
     },
   );
+
+  it("BRA-209: a result-only loop keeps its real totals, a paid error without usage stays unknown", async () => {
+    runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+      if (cfg.toolNames.includes("delegate")) {
+        await getTool("delegate")!.handler({ agentId: "worker-1", task: "a" });
+        throw paidCrash(0.2);
+      }
+      return { ...loopResult(0.1), totalInputTokens: 33, totalOutputTokens: 6 };
+    });
+    await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+    expect(rowWrites().find((w) => w.data.status === "COMPLETED")?.data).toMatchObject({ promptTokens: 33, completionTokens: 6 });
+    expect(rowWrites().find((w) => w.data.status === "FAILED")?.data).toMatchObject({ promptTokens: null, completionTokens: null });
+  });
 
   it("BRA-210: a frozen worker error carrying a cost cannot be charged again to the manager", async () => {
     runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {

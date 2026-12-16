@@ -159,6 +159,7 @@ const attempt = (script: (n: number) => object) => {
     input: "go",
   });
 };
+const managerRows = () => steps.filter((s) => s.name === "manager:dispatch");
 const delegateRows = () => steps.filter((s) => String(s.name).startsWith("delegate:"));
 const delegate = () => resp({ stopReason: "tool_calls", toolCalls: [call("d1", "delegate", { agentId: "worker-1", task: "buy ads" })] });
 
@@ -189,6 +190,8 @@ describe("approval → resume: the same delegation continues from its checkpoint
     expect(terminal).toBeNull();
     const [row] = delegateRows();
     expect(row.status).toBe("PENDING");
+    expect(row).toMatchObject({ promptTokens: 200_000, completionTokens: 20_000 });
+    expect(managerRows()).toMatchObject([{ status: "PENDING", promptTokens: 100_000, completionTokens: 10_000 }]);
     const c = runCost / 3; // manager turn + two worker turns, each costing c
     expect(c).toBeGreaterThan(0);
     expect(Number(row.costUsd)).toBeCloseTo(2 * c, 9); // the worker's two completed turns are on its row
@@ -211,6 +214,13 @@ describe("approval → resume: the same delegation continues from its checkpoint
     expect(delegateRows()).toHaveLength(1);
     expect(delegateRows()[0].id).toBe(rowId);
     expect(delegateRows()[0].status).toBe("COMPLETED");
+    // Both worker legs share a row. Each manager attempt still has its own dispatch.
+    expect(delegateRows()[0]).toMatchObject({ promptTokens: 400_000, completionTokens: 40_000 });
+    expect(managerRows()).toMatchObject([
+      { status: "PENDING", promptTokens: 100_000, completionTokens: 10_000 },
+      { status: "COMPLETED", promptTokens: 200_000, completionTokens: 20_000 },
+    ]);
+    expect(m.runStep.findMany.mock.calls.at(-1)?.[0].select).toMatchObject({ promptTokens: true, completionTokens: true });
     // side effects: the free tool only ever ran once, the approved tool exactly once, no second approval
     expect(freeHandler).toHaveBeenCalledTimes(1);
     expect(spendHandler).toHaveBeenCalledTimes(1);
@@ -294,6 +304,8 @@ describe("an interrupted worker's paid cost is kept (pause, cancel, open handoff
       expect(chat).toHaveBeenCalledTimes(2); // manager turn, one worker turn
       const [row] = delegateRows();
       expect(row.status).toBe("PENDING");
+      expect(row).toMatchObject({ promptTokens: 100_000, completionTokens: 10_000 });
+      expect(managerRows()[0]).toMatchObject({ promptTokens: 100_000, completionTokens: 10_000 });
       const c = Number(row.costUsd); // one completed worker turn
       expect(c).toBeGreaterThan(0);
       expect(runCost).toBeCloseTo(2 * c, 9); // + the manager's one completed turn (P4b)
@@ -360,10 +372,12 @@ describe("review findings pinned", () => {
     });
     expect(delegateRows()).toHaveLength(1);
     expect(Number(delegateRows()[0].costUsd)).toBeCloseTo(2 * c, 9); // 1 turn before + 1 turn now, NOT just the latest 1
+    expect(delegateRows()[0]).toMatchObject({ promptTokens: 200_000, completionTokens: 20_000 });
     // attempt 3: resumed and finished
     runStatus = "RUNNING";
     await attempt((n) => (n === 1 ? delegate() : n === 2 ? resp({ content: "finished" }) : resp({ content: "done" })));
     expect(delegateRows()[0].status).toBe("COMPLETED");
+    expect(delegateRows()[0]).toMatchObject({ promptTokens: 300_000, completionTokens: 30_000 });
     // calls: (m,w) + (m,w) + (m,w,m) = 7
     expect(Number(terminal.costUsd)).toBeCloseTo(7 * c, 9);
     expect(Number(delegateRows()[0].costUsd)).toBeCloseTo(3 * c, 9);
@@ -418,8 +432,44 @@ describe("BRA-210 — a RESUMED delegation that then crashes keeps prior + newly
     expect(delegateRows()[0].id).toBe(rowId);
     expect(delegateRows()[0].status).toBe("FAILED");
     expect(Number(delegateRows()[0].costUsd)).toBeCloseTo(3 * c, 9); // 2c before + 1c paid in the crashed attempt
+    expect(delegateRows()[0]).toMatchObject({ promptTokens: 300_000, completionTokens: 30_000 });
     // run total: attempt 1 (3c) + attempt 2 (manager c + worker c + manager c); the crashed call cost nothing
     expect(terminal?.status).toBe("COMPLETED");
     expect(Number(terminal.costUsd)).toBeCloseTo(6 * c, 9);
+  });
+});
+
+describe("BRA-209: use only measured tokens across interrupted attempts", () => {
+  it("does not turn missing usage into measured zero or overwrite it on a later turn", async () => {
+    await attempt((n) => {
+      if (n === 1) return { ...delegate(), inputTokens: 0, outputTokens: 0, usageIncomplete: true };
+      if (n === 2) return resp({ content: "done", inputTokens: 0, outputTokens: 0 });
+      return resp({ content: "done" });
+    });
+    expect(managerRows()[0]).toMatchObject({ status: "COMPLETED", promptTokens: null, completionTokens: null });
+    expect(delegateRows()[0]).toMatchObject({ status: "COMPLETED", promptTokens: 0, completionTokens: 0 });
+  });
+
+  it("records only the manager's own usage when its next call fails", async () => {
+    await attempt((n) => {
+      if (n === 1) return { ...delegate(), inputTokens: 41, outputTokens: 3 };
+      if (n === 2) return resp({ content: "done", inputTokens: 13, outputTokens: 8 });
+      throw new Error("GROQ API error 503: upstream unavailable");
+    });
+    expect(managerRows()[0]).toMatchObject({ status: "FAILED", promptTokens: 41, completionTokens: 3 });
+    expect(delegateRows()[0]).toMatchObject({ status: "COMPLETED", promptTokens: 13, completionTokens: 8 });
+  });
+
+  it.each([
+    { promptTokens: null, completionTokens: null },
+    { promptTokens: 87, completionTokens: null },
+    { promptTokens: -1, completionTokens: 1 },
+    { promptTokens: 100, completionTokens: 2_147_483_647 },
+  ])("keeps an unknown or out-of-range pair out of the real usage totals (%o)", async (prior) => {
+    await firstAttempt();
+    Object.assign(delegateRows()[0], prior);
+    decide("REJECTED");
+    await attempt((n) => (n === 1 ? delegate() : resp({ content: "done" })));
+    expect(delegateRows()[0]).toMatchObject({ status: "COMPLETED", promptTokens: null, completionTokens: null });
   });
 });

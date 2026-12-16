@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
-const m = vi.hoisted(() => ({spawn: vi.fn(), handler: vi.fn(), reply: "", requiresApproval: false}));
+const m = vi.hoisted(() => ({spawn: vi.fn(), handler: vi.fn(), reply: "", usage: undefined as unknown, requiresApproval: false}));
 vi.mock("node:child_process", () => ({spawn: m.spawn}));
 vi.mock("../../../lib/logger", () => ({logger: {info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn()}}));
 vi.mock("../registry", () => ({getTool: (name: string) => name === "synthetic_tool" ? {
@@ -12,11 +12,11 @@ vi.mock("../registry", () => ({getTool: (name: string) => name === "synthetic_to
 } : undefined}));
 import { runLocalAgentLoop } from "../claude-local";
 beforeEach(() => {
-  vi.clearAllMocks(); m.reply = "Plain reply"; m.requiresApproval = false; m.handler.mockResolvedValue({ok: true});
+  vi.clearAllMocks(); m.reply = "Plain reply"; m.usage = {input_tokens: 1, output_tokens: 1}; m.requiresApproval = false; m.handler.mockResolvedValue({ok: true});
   m.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
       stdin: new Writable({write(_chunk, _encoding, callback) {callback();}, final(callback) {
-        callback(); queueMicrotask(() => {child.stdout.write(JSON.stringify({result: m.reply, total_cost_usd: 0.001, usage: {input_tokens: 1, output_tokens: 1}})); child.emit("close", 0);});
+        callback(); queueMicrotask(() => {child.stdout.write(JSON.stringify({result: m.reply, total_cost_usd: 0.001, usage: m.usage})); child.emit("close", 0);});
       }}),
     });
     return child;
@@ -36,7 +36,20 @@ describe("local platform tool dispatch boundary", () => {
     m.reply = "```tool_call\n{ invalid }\n```\n" + block({}) + "\n" + block({second: true});
     await expect(run()).rejects.toThrow("Tool calls are not allowed"); expect(m.handler).not.toHaveBeenCalled();
   });
+  it.each([
+    [undefined, null, null],
+    [{ input_tokens: 5 }, 5, null],
+    [{ input_tokens: 0, output_tokens: 0 }, 0, 0],
+  ] as const)("BRA-209: local CLI reports incomplete usage %j without changing numeric totals", async (usage, input, output) => {
+    m.usage = usage;
+    const onUsage = vi.fn();
+    const result = await runLocalAgentLoop({ systemPrompt: "test", userMessage: "go", toolNames: [], maxTurns: 1, onUsage });
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(input, output);
+    expect(result).toMatchObject({ totalCostUsd: 0.001, totalInputTokens: input ?? 0, totalOutputTokens: output ?? 0 });
+  });
+
   it("BRA-210: a second turn failure retains the paid first turn before tool dispatch", async () => {
+    const onUsage = vi.fn();
     const onPaid = vi.fn();
     m.reply = block({});
     m.handler.mockImplementationOnce(async () => {
@@ -44,10 +57,12 @@ describe("local platform tool dispatch boundary", () => {
       return { ok: true };
     });
     await expect(runLocalAgentLoop({
-      systemPrompt: "Synthetic system", userMessage: "go", toolNames: ["synthetic_tool"], maxTurns: 2, onPaid,
+      systemPrompt: "Synthetic system", userMessage: "go", toolNames: ["synthetic_tool"], maxTurns: 2, onPaid, onUsage,
     })).rejects.toThrow("second turn unavailable");
     expect(m.spawn).toHaveBeenCalledTimes(2);
     expect(onPaid).toHaveBeenCalledExactlyOnceWith(0.001);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(1, 1);
+    expect(onUsage.mock.invocationCallOrder[0]).toBeLessThan(m.handler.mock.invocationCallOrder[0]);
     expect(onPaid.mock.invocationCallOrder[0]).toBeLessThan(m.handler.mock.invocationCallOrder[0]);
   });
   it("BRA-210 / BRA-358: an exact-budget turn reports its cost once and never starts another", async () => {
@@ -90,15 +105,18 @@ describe("local platform tool dispatch boundary", () => {
 describe("BRA-316 local replay boundaries", () => {
   it.each([false, true])("stops after takeover (already billed = %s)", async (billed) => {
     let active = billed;
+    const onUsage = vi.fn();
     const onPaid = vi.fn(() => { active = false; });
     m.reply = block({});
     await expect(runLocalAgentLoop({
       systemPrompt: "Synthetic system", userMessage: "go", toolNames: ["synthetic_tool"],
-      maxTurns: 2, onPaid,
+      maxTurns: 2, onPaid, onUsage,
       assertResumeClaim: async () => { if (!active) throw new Error("claim lost"); },
     })).rejects.toThrow("claim lost");
     expect(m.handler).not.toHaveBeenCalled();
     expect(m.spawn).toHaveBeenCalledTimes(Number(billed));
     expect(onPaid).toHaveBeenCalledTimes(Number(billed));
+    expect(onUsage).toHaveBeenCalledTimes(Number(billed));
+    if (billed) expect(onUsage).toHaveBeenCalledWith(1, 1);
   });
 });
