@@ -103,6 +103,36 @@ suite("BRA-209: one manager dispatch per run attempt", () => {
     expect(await rows(runId)).toHaveLength(1);
   });
 
+  it("re-parks the interrupted worker on manager redelivery without reopening a completed sibling", async () => {
+    const runId = await seedRun(db, seed, "RUNNING");
+    const jobId = randomUUID();
+    const deliver = (attempt: number) => runWithTenant(seed.tenantId, () => recordManagerDispatch({
+      runId, tenantId: seed.tenantId, managerId, workerIds: [], reasoning: "redelivery", jobId, attempt,
+    }));
+    await park(runId);
+    const manager = await deliver(1);
+    if (manager.kind !== "resume") throw new Error("Expected a resumed manager");
+    const startedAt = new Date();
+    const worker = await db.runStep.create({
+      data: { runId, agentId: managerId, name: "delegate:worker", reasoning: "test", stepIndex: 1, status: "RUNNING", startedAt,
+        input: { agentId: managerId, task: "go" }, transcript: { messages }, costUsd: 0.35, promptTokens: 36 },
+    });
+    const sibling = await db.runStep.create({
+      data: { runId, agentId: managerId, name: "delegate:sibling", reasoning: "test", input: {}, stepIndex: 2, status: "COMPLETED" },
+    });
+    expect((await deliver(1)).kind).toBe("busy");
+    expect((await rows(runId)).find((r) => r.id === worker.id)?.status).toBe("RUNNING");
+    expect((await deliver(2)).kind).toBe("resume");
+    const after = await rows(runId);
+    expect(after.find((r) => r.id === sibling.id)?.status).toBe("COMPLETED");
+    expect(after.find((r) => r.id === worker.id)).toMatchObject({
+      status: "PENDING", transcript: { messages }, promptTokens: 36, costUsd: worker.costUsd,
+    });
+    expect(await db.runStep.updateMany({
+      where: { id: worker.id, startedAt, status: "RUNNING" }, data: { status: "FAILED" },
+    })).toEqual({ count: 0 });
+  });
+
   it("two fresh jobs produce one running row and one busy delivery", async () => {
     const runId = await seedRun(db, seed, "RUNNING");
     const results = await race(runId);

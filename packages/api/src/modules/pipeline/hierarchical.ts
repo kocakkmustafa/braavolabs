@@ -209,6 +209,18 @@ export async function recordManagerDispatch(opts: {
           data: { costUsd },
         });
       }
+      if (row.status === "RUNNING") {
+        // The old manager may have claimed a PENDING delegation just before
+        // losing its lease. Restore its checkpoint to the next resume plan in
+        // this transaction. Finished siblings keep their outputs and usage.
+        await tx.runStep.updateMany({
+          where: {
+            runId, run: scope.run, name: { startsWith: "delegate:" },
+            stepIndex: { gt: 0 }, status: "RUNNING",
+          },
+          data: { status: "PENDING", startedAt: null },
+        });
+      }
       if (answer !== undefined) return { kind: "final", answer, ...prior };
       if (error !== undefined) return { kind: "failed", error, ...prior };
       if (!messages) return { kind: "start", id: row.id, startedAt };
