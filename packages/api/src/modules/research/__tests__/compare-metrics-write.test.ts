@@ -15,6 +15,20 @@ beforeEach(() => {
  m.run.mockResolvedValue({finalContent: '{"synthesis":"s","consensus":[],"disagreements":[],"finalAnswer":"final"}', totalCostUsd: 0.1, totalInputTokens: 3, totalOutputTokens: 4});
 });
 describe("metrics write points", () => {
+ it("records metered spend when every candidate fails, without serializing provider details", async () => {
+  m.run.mockRejectedValueOnce(Object.defineProperty(new Error("internal provider detail"), "costSoFarUsd", {value: 0.06}));
+  await startCompare({tenantId: "t", companyId: "company", query: "q"});
+  await vi.waitFor(() => expect(m.update).toHaveBeenCalledWith(expect.objectContaining({
+   data: expect.objectContaining({status: "FAILED", costUsd: 0.06}),
+  })));
+  expect(JSON.stringify(m.update.mock.calls)).not.toContain("internal provider detail");
+ });
+ it("retains the base findings and only adds the failed comparison spend", async () => {
+  m.run.mockRejectedValueOnce(Object.defineProperty(new Error("internal provider detail"), "costSoFarUsd", {value: 0.06}));
+  const findings = {summary: "S", claims: []};
+  const out = await augmentFindingsWithMultiModel(session, [], findings, 0.2);
+  expect(out).toEqual({findings, addedCostUsd: 0.06});
+ });
  it("runCompareSession writes metrics next to summary/claims/multiModel", async () => {
   await startCompare({tenantId: "t", companyId: "company", query: "q", selections: [{provider: "OPENAI", model: "gpt-4o"}]});
   await vi.waitFor(() => expect(m.update.mock.calls.some(c => c[0].data.findings)).toBe(true));

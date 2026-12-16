@@ -190,6 +190,64 @@ describe("compareAcrossModels — 3-candidate happy path", () => {
 // ─── Partial + total failure ───
 
 describe("compareAcrossModels — candidate failures (allSettled)", () => {
+  const meteredFailure = (value: unknown) =>
+    Object.defineProperty(new Error("internal provider detail"), "costSoFarUsd", { value });
+
+  it("counts a failed candidate's metered spend once before synthesis", async () => {
+    runAgentLoopMock.mockResolvedValueOnce(loopResult({ totalCostUsd: 0.04 }))
+      .mockRejectedValueOnce(meteredFailure(0.06));
+    const r = await compareAcrossModels(TENANT, "task", { maxCandidates: 2, maxCostUsd: 0.1 });
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(2);
+    expect(r.synthesisStatus).toBe("budget_skipped");
+    expect(r.totalCostUsd).toBeCloseTo(0.1, 10);
+    expect(JSON.stringify(r)).not.toContain("internal provider detail");
+  });
+
+  it("includes failed candidates before starting a debate round", async () => {
+    runAgentLoopMock.mockResolvedValueOnce(loopResult({ totalCostUsd: 0.02 }))
+      .mockRejectedValueOnce(meteredFailure(0.06)).mockResolvedValueOnce(loopResult({ totalCostUsd: 0.02 }));
+    const r = await compareAcrossModels(TENANT, "task", { maxCostUsd: 0.1, debateRounds: 2 });
+    expect(r.debateRoundsRun).toBe(0);
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(3);
+    expect(r.totalCostUsd).toBeCloseTo(0.1, 10);
+  });
+
+  it("retains the previous answer but counts a failed debate turn before any further calls", async () => {
+    runAgentLoopMock.mockResolvedValueOnce(loopResult({ finalContent: "original" })).mockResolvedValueOnce(loopResult())
+      .mockRejectedValueOnce(meteredFailure(0.06)).mockResolvedValueOnce(loopResult({ totalCostUsd: 0.02 }));
+    const r = await compareAcrossModels(TENANT, "task", { maxCandidates: 2, maxCostUsd: 0.1, debateRounds: 2 });
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(4);
+    expect(r.debateRoundsRun).toBe(1);
+    expect(r.perModel[0].answer).toBe("original");
+    expect(r.totalCostUsd).toBeCloseTo(0.1, 10);
+    expect(r.synthesisStatus).toBe("budget_skipped");
+  });
+
+  it("counts a failed synthesis once without exposing metered errors", async () => {
+    runAgentLoopMock.mockResolvedValueOnce(loopResult()).mockRejectedValueOnce(meteredFailure(0.02))
+      .mockRejectedValueOnce(meteredFailure(0.03));
+    const r = await compareAcrossModels(TENANT, "task", { maxCandidates: 2, maxCostUsd: 0.1 });
+    expect(synthCalls()[0].budgetUsd).toBeCloseTo(0.07, 10);
+    expect(r.synthesisStatus).toBe("unavailable");
+    expect(r.totalCostUsd).toBeCloseTo(0.06, 10);
+    expect(JSON.stringify(r)).not.toContain("internal provider detail");
+  });
+
+  it("ignores invalid, inherited, enumerable or accessor spend on rejected calls", async () => {
+    const getter = vi.fn(() => 0.1);
+    for (const rejection of [
+      meteredFailure("0.1"), meteredFailure(NaN), meteredFailure(-1), meteredFailure(Infinity),
+      Object.create(meteredFailure(0.1)), Object.assign(new Error("wrong shape"), { costSoFarUsd: 0.1 }),
+      Object.defineProperty(new Error("getter"), "costSoFarUsd", { get: getter }),
+      Object.defineProperty({}, "costSoFarUsd", { value: 0.1 }),
+    ]) {
+      runAgentLoopMock.mockResolvedValueOnce(loopResult()).mockRejectedValueOnce(rejection);
+      const r = await compareAcrossModels(TENANT, "task", { maxCandidates: 2, maxCostUsd: 0.1 });
+      expect(r.totalCostUsd).toBeCloseTo(0.05, 10);
+    }
+    expect(getter).not.toHaveBeenCalled();
+  });
+
   it("one candidate fails → dropped into `failed`, compare still succeeds on the survivors", async () => {
     installDefaultLoopMock({ DEEPSEEK: 0.01, OPENAI: 0.03 });
     const base = runAgentLoopMock.getMockImplementation()!;
