@@ -25,13 +25,21 @@ memoryRouter.use(authMiddleware);
 const memorySearchLimiter = rateLimit({ windowMs: 60_000, maxRequests: 30, keyPrefix: "rl:memory:search" });
 const memoryConsolidateLimiter = rateLimit({ windowMs: 60_000, maxRequests: 5, keyPrefix: "rl:memory:consolidate" });
 
+// Keep numeric strings for existing callers, but do not coerce null,
+// booleans, blank strings or arrays into a valid score or result count.
+const numeric = z.union([z.number(), z.string().trim().min(1)]);
+const score = numeric.pipe(z.coerce.number().min(0).max(1));
+const identifier = z.string().trim().min(1);
+// Validate without stripping meaningful whitespace from a query or stored text.
+const nonBlank = z.string().refine(value => value.trim().length > 0, "Must not be blank");
+
 const searchSchema = z.object({
-  companyId: z.string(),
-  query: z.string().min(1),
+  companyId: identifier,
+  query: nonBlank,
   type: z.enum(["EPISODIC", "SEMANTIC", "PROCEDURAL"]).optional(),
   status: z.enum(["CANDIDATE", "APPROVED", "DEPRECATED"]).optional(),
-  limit: z.coerce.number().min(1).max(50).default(10),
-  minConfidence: z.coerce.number().min(0).max(1).default(0),
+  limit: numeric.pipe(z.coerce.number().int().min(1).max(50)).default(10),
+  minConfidence: score.default(0),
   mode: z.enum(["vector", "text"]).default("vector"),
 });
 
@@ -89,7 +97,7 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
 // Never pass an absent company id to findFirst: Prisma omits undefined filters.
 // Empty optional filters still mean "all", as in the original list endpoint.
 const listQuery = z.object({
-  companyId: z.string().trim().min(1),
+  companyId: identifier,
   type: searchSchema.shape.type.or(z.literal("")),
   status: searchSchema.shape.status.or(z.literal("")),
 });
@@ -117,12 +125,12 @@ memoryRouter.get("/", async (req, res, next) => {
 });
 
 const createSchema = z.object({
-  companyId: z.string(),
+  companyId: identifier,
   type: z.enum(["EPISODIC", "SEMANTIC", "PROCEDURAL"]),
-  content: z.string().min(1),
+  content: nonBlank,
   metadata: z.record(z.string(), z.unknown()).optional(),
   source: z.string().optional(),
-  confidence: z.coerce.number().min(0).max(1).default(0.5),
+  confidence: score.default(0.5),
 });
 
 // POST /api/v1/memory — store a new memory
@@ -186,10 +194,10 @@ memoryRouter.get("/:id/related", async (req, res, next) => {
 });
 
 const edgeSchema = z.object({
-  fromId: z.string(),
-  toId: z.string(),
-  relation: z.string(),
-  weight: z.coerce.number().min(0).max(1).default(1),
+  fromId: identifier,
+  toId: identifier,
+  relation: nonBlank,
+  weight: score.default(1),
 });
 
 // POST /api/v1/memory/edges — add a memory edge
