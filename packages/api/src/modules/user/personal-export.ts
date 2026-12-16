@@ -7,13 +7,15 @@
  * TOTP secrets, recovery codes, OAuth tokens, webhook secrets, store receipts/transaction ids, payment-provider ids,
  * request IPs, free-form run/log payloads, and provider account subject ids (only the provider NAME is listed).
  */
+import { exportWindow } from "./personal-export-cursor";
 import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 
 /** Upper bound per list so one export stays a bounded read. */
 const LIST_CAP = 1000;
 
-export async function buildPersonalExport(userId: string, tenantId: string) {
+export async function buildPersonalExport(userId: string, tenantId: string, options?: { paged: true; cursor?: string }) {
+  const { includes, after, bounded, limits } = exportWindow(userId, tenantId, LIST_CAP, options);
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
@@ -28,30 +30,30 @@ export async function buildPersonalExport(userId: string, tenantId: string) {
   if (!user || user.tenantId !== tenantId) throw new AppError(404, "User not found");
 
   const [memberships, approvals, runs, devices, prefs, publisher, activity, storeSubs] = await Promise.all([
-    prisma.companyMember.findMany({
-      where: { userId, tenantId },
+    includes("companyMemberships") ? prisma.companyMember.findMany({
+      where: { ...after("companyMemberships"), userId, tenantId },
       select: { id: true, tenantId: true, companyId: true, role: true, createdAt: true, company: { select: { name: true } }, tenant: { select: { name: true } } },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: LIST_CAP + 1,
-    }),
-    prisma.approval.findMany({
-      where: { decidedBy: userId, run: { tenantId } },
+    }) : [],
+    includes("approvalDecisions") ? prisma.approval.findMany({
+      where: { ...after("approvalDecisions"), decidedBy: userId, run: { tenantId } },
       select: { id: true, runId: true, type: true, status: true, amountUsd: true, decidedAt: true, createdAt: true },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: LIST_CAP + 1,
-    }),
-    prisma.run.findMany({
-      where: { ownerUserId: userId, tenantId },
+    }) : [],
+    includes("ownedRuns") ? prisma.run.findMany({
+      where: { ...after("ownedRuns"), ownerUserId: userId, tenantId },
       select: { id: true, status: true, trigger: true, createdAt: true, completedAt: true, deliveryApprovedAt: true },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: LIST_CAP + 1,
-    }),
-    prisma.device.findMany({
-      where: { userId },
+    }) : [],
+    includes("devices") ? prisma.device.findMany({
+      where: { ...after("devices"), userId },
       select: { id: true, platform: true, deviceName: true, osVersion: true, locale: true, lastSeenAt: true, createdAt: true },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: LIST_CAP + 1,
-    }),
+    }) : [],
     prisma.notificationPref.findUnique({
       where: { userId },
       select: { approvals: true, risks: true, runs: true, drafts: true },
@@ -60,18 +62,18 @@ export async function buildPersonalExport(userId: string, tenantId: string) {
       where: { userId },
       select: { handle: true, verified: true, official: true, status: true, strikes: true, createdAt: true },
     }),
-    prisma.activityLog.findMany({
-      where: { actor: userId, tenantId },
-      select: { action: true, resource: true, resourceId: true, createdAt: true },
+    includes("activity") ? prisma.activityLog.findMany({
+      where: { ...after("activity"), actor: userId, tenantId },
+      select: { id: true, action: true, resource: true, resourceId: true, createdAt: true },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: LIST_CAP + 1,
-    }),
-    prisma.mobileSubscription.findMany({
-      where: { tenantId },
-      select: { provider: true, productId: true, status: true, planTier: true, startedAt: true, expiresAt: true, autoRenew: true },
+    }) : [],
+    includes("subscription.storeSubscriptions") ? prisma.mobileSubscription.findMany({
+      where: { ...after("subscription.storeSubscriptions"), tenantId },
+      select: { id: true, createdAt: true, provider: true, productId: true, status: true, planTier: true, startedAt: true, expiresAt: true, autoRenew: true },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: LIST_CAP + 1,
-    }),
+    }) : [],
   ]);
 
   const providers = [
@@ -80,14 +82,6 @@ export async function buildPersonalExport(userId: string, tenantId: string) {
     user.appleId ? "apple" : null,
     user.oidcSubject ? "oidc" : null,
   ].filter((p): p is string => p !== null);
-
-  // The extra row only establishes overflow. Report JSON paths, never row contents or identifiers.
-  const truncatedLists: string[] = [];
-  function bounded<T>(path: string, rows: T[]): T[] {
-    if (rows.length <= LIST_CAP) return rows;
-    truncatedLists.push(path);
-    return rows.slice(0, LIST_CAP);
-  }
 
   return {
     exportedAt: new Date().toISOString(),
@@ -123,6 +117,6 @@ export async function buildPersonalExport(userId: string, tenantId: string) {
         provider: s.provider, productId: s.productId, status: s.status, planTier: s.planTier, startedAt: s.startedAt, expiresAt: s.expiresAt, autoRenew: s.autoRenew,
       })),
     },
-    exportLimits: { perList: LIST_CAP, truncatedLists },
+    exportLimits: limits(),
   };
 }

@@ -23,7 +23,7 @@
  * the spec says the right is immediate, and any delay needs an explicit
  * legal basis we don't have.
  */
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -35,6 +35,7 @@ import { env } from "../../config/env";
 import { appleAccessRemovalRequired, revokeAppleAccess, type AppleRevocationOutcome } from "./apple-revocation";
 import { rateLimit } from "../../middleware/rateLimit";
 import { buildPersonalExport } from "./personal-export";
+import { MAX_EXPORT_CURSOR_LENGTH } from "./personal-export-cursor";
 import { appendErasureLedger, recordErasureTombstones } from "./erasure-tombstones";
 
 export const userRouter = Router();
@@ -144,22 +145,46 @@ const exportLimiter = rateLimit({
   identify: (req) => (req.auth ? `${req.auth.tenantId}:${req.auth.userId}` : undefined),
 });
 
+// Continue an authenticated export without using up the five starts per hour.
+// The auth limiter family fails closed on a Redis outage, before cursor decryption.
+const pageLimiter = rateLimit({
+  windowMs: 60_000,
+  maxRequests: 20,
+  keyPrefix: "rl:auth:export-page",
+  identify: (req) => (req.auth ? `${req.auth.tenantId}:${req.auth.userId}` : undefined),
+});
+
+async function sendExport(
+  res: Response,
+  { userId, tenantId }: { userId: string; tenantId: string },
+  options?: { paged: true; cursor?: string },
+) {
+  const data = options
+    ? await buildPersonalExport(userId, tenantId, options)
+    : await buildPersonalExport(userId, tenantId);
+  await prisma.activityLog.create({
+    data: { tenantId, actor: userId, action: "user.data_export", resource: "user", resourceId: userId },
+  });
+  const day = new Date().toISOString().slice(0, 10);
+  const suffix = options && "page" in data.exportLimits ? `-part-${data.exportLimits.page}` : "";
+  res.setHeader("Content-Disposition", `attachment; filename="braavolabs-data-export-${day}${suffix}.json"`);
+  res.setHeader("Cache-Control", "no-store");
+  res.json(data);
+}
+
 userRouter.get("/me/export", exportLimiter, async (req, res, next) => {
   try {
-    const data = await buildPersonalExport(req.auth!.userId, req.auth!.tenantId);
-    await prisma.activityLog.create({
-      data: {
-        tenantId: req.auth!.tenantId,
-        actor: req.auth!.userId,
-        action: "user.data_export",
-        resource: "user",
-        resourceId: req.auth!.userId,
-      },
-    });
-    const day = new Date().toISOString().slice(0, 10);
-    res.setHeader("Content-Disposition", `attachment; filename="braavolabs-data-export-${day}.json"`);
-    res.setHeader("Cache-Control", "no-store");
-    res.json(data);
+    await sendExport(res, req.auth!, req.query?.paged === "1" ? { paged: true } : undefined);
+  } catch (err) { next(err); }
+});
+
+// Keep the opaque continuation out of query strings, browser history and access logs.
+const exportPageBody = z.object({ cursor: z.string().min(1).max(MAX_EXPORT_CURSOR_LENGTH) }).strict();
+userRouter.post("/me/export/page", pageLimiter, async (req, res, next) => {
+  try {
+    const parsed = exportPageBody.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, "Invalid or expired export cursor");
+    await sendExport(res, req.auth!, { paged: true, cursor: parsed.data.cursor });
   } catch (err) { next(err); }
 });
 

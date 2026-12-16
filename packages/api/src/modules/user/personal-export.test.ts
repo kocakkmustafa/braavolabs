@@ -4,7 +4,7 @@
  * user/tenant condition would surface other people's rows here.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Router } from "express";
+import type { Request, Router } from "express";
 
 type Row = Record<string, any>;
 const db = vi.hoisted(() => ({
@@ -143,10 +143,11 @@ describe("BRA-145: personal data export", () => {
 
   it("exists as GET /users/me/export behind a per-user hourly rate limit", () => {
     expect(route().stack.length).toBeGreaterThan(1); // limiter + handler
-    const opts = vi.mocked(rateLimit).mock.calls.find(([o]) => o.keyPrefix === "rl:user:export")![0];
+    const opts = vi.mocked(rateLimit).mock.calls.find(([o]) => o.keyPrefix === "rl:user:export")?.[0];
+    if (!opts) throw new Error("Missing export limiter");
     expect(opts.windowMs).toBe(60 * 60 * 1000);
     expect(opts.maxRequests).toBeLessThanOrEqual(10);
-    expect(opts.identify?.({ auth: { tenantId: "tA", userId: "uA" } } as Parameters<NonNullable<typeof opts.identify>>[0])).toBe("tA:uA");
+    expect(opts.identify?.({ auth: { tenantId: "tA", userId: "uA" } } as Request)).toBe("tA:uA");
   });
 
   it("answers as a no-store JSON attachment named by date", async () => {
