@@ -165,9 +165,11 @@ async function sendExport(
   await prisma.activityLog.create({
     data: { tenantId, actor: userId, action: "user.data_export", resource: "user", resourceId: userId },
   });
-  const day = new Date().toISOString().slice(0, 10);
-  const suffix = options && "page" in data.exportLimits ? `-part-${data.exportLimits.page}` : "";
-  res.setHeader("Content-Disposition", `attachment; filename="braavolabs-data-export-${day}${suffix}.json"`);
+  // Only the legacy response is itself a file. Paged clients strip nextCursor before saving.
+  if (!options) {
+    const day = new Date().toISOString().slice(0, 10);
+    res.setHeader("Content-Disposition", `attachment; filename="braavolabs-data-export-${day}.json"`);
+  }
   res.setHeader("Cache-Control", "no-store");
   res.json(data);
 }

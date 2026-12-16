@@ -291,7 +291,9 @@ describe("BRA-145: explicit paged downloads", () => {
 
   it("ends at exactly the cap without a phantom page", async () => {
     db.runs = Array.from({ length: 1000 }, (_, i) => ({ ...db.runs[0], id: String(1000 - i) }));
-    expect((await first()).res.body.exportLimits).toEqual({ perList: 1000, page: 1, truncatedLists: [], nextCursor: null });
+    const { headers, res } = await first();
+    expect(headers["Content-Disposition"]).toBeUndefined();
+    expect(res.body.exportLimits).toEqual({ perList: 1000, page: 1, truncatedLists: [], nextCursor: null });
   });
 
   it("continues each list independently across ties, a deleted boundary and a later insert", async () => {

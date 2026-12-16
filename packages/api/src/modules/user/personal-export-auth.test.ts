@@ -52,6 +52,7 @@ describe("BRA-145: export endpoint requires authentication", () => {
     const res = await post(jwt.sign({ userId: "u1", tenantId: "t1", role: "OWNER" }, SECRET));
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.has("content-disposition")).toBe(false);
     expect(exportMock).toHaveBeenCalledWith("u1", "t1", { paged: true, cursor: "opaque" });
   });
 
