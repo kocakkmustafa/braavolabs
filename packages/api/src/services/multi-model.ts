@@ -34,7 +34,8 @@
 
 import { logger } from "../lib/logger";
 import { runAgentLoop } from "../modules/agent/claude";
-import { FailedComparison, remainingResearchBudget } from "../modules/research/research-limits";
+import { FailedComparison, failedLoopSpend, remainingResearchBudget } from "../modules/research/research-limits";
+import { failedCallCostUsd } from "./compare-metrics";
 import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CLOUD_BLOCKED_MESSAGE } from "./provider-chain";
 import type { AIProviderType } from "./ai-client";
 import { assertReasoningEffortSupported, type ReasoningEffort } from "./reasoning-effort";
@@ -48,16 +49,6 @@ const ANSWER_SLICE = 4000;
 /** Task snippet embedded in the synthesizer's system prompt. */
 const TASK_SLICE = 2000;
 
-// Only accept the loop's own non-enumerable data property (withCostSoFar).
-// Avoid getters, numeric coercion and parsing provider messages.
-function failedLoopSpend(err: unknown): number | undefined {
-  if (!(err instanceof Error)) return undefined;
-  const stamp = Object.getOwnPropertyDescriptor(err, "costSoFarUsd");
-  if (!stamp || stamp.enumerable || !("value" in stamp)) return undefined;
-  const cost: unknown = stamp.value;
-  return typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
-}
-
 export interface ModelCandidateAnswer {
   /** Submitted control, when explicit; no claim about measured hidden reasoning. */
   reasoningEffort?: ReasoningEffort;
@@ -70,6 +61,7 @@ export interface ModelCandidateAnswer {
 }
 
 export interface ModelCandidateFailure {
+  [failedCallCostUsd]?: number;
   provider: AIProviderType;
   model: string;
   error: string;
@@ -78,6 +70,8 @@ export interface ModelCandidateFailure {
 export type SynthesisStatus = "structured" | "plain_text" | "invalid_structured" | "unavailable" | "budget_skipped";
 
 export interface MultiModelCompareResult {
+  /** Metered failure of the synthesizer only. */
+  [failedCallCostUsd]?: number;
   /** Successful candidates, in the selected or automatic configured order. */
   perModel: ModelCandidateAnswer[];
   /** Candidates that errored — recorded, never fatal (allSettled). */
@@ -430,6 +424,7 @@ export async function compareAcrossModels(
       const message = spent !== undefined ? "Candidate model call failed" :
         s.reason instanceof Error ? s.reason.message : String(s.reason);
       failed.push({
+        ...(spent !== undefined ? { [failedCallCostUsd]: spent } : {}),
         provider: candidates[i].link.provider,
         model: candidates[i].link.config.model,
         error: message.slice(0, 300),
@@ -591,6 +586,7 @@ export async function compareAcrossModels(
       synthesisStatus: "unavailable",
       synthesizer: null,
       synthesizerError: message.slice(0, 300),
+      ...(spent !== undefined ? { [failedCallCostUsd]: spent } : {}),
       totalCostUsd: candidateCost + (spent ?? 0),
       budgetExceeded: false,
       debateRoundsRun,

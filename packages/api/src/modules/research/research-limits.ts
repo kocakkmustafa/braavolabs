@@ -19,6 +19,16 @@ export function remainingResearchBudget(maxCostUsd: unknown, spent: number): num
   return Number.isFinite(remaining) && remaining > 0 ? Number(remaining.toFixed(12)) : 0;
 }
 
+// Only accept the loop's own non-enumerable data property (withCostSoFar).
+// Avoid getters, numeric coercion and parsing provider messages.
+export function failedLoopSpend(err: unknown): number | undefined {
+  if (!(err instanceof Error)) return undefined;
+  const stamp = Object.getOwnPropertyDescriptor(err, "costSoFarUsd");
+  if (!stamp || stamp.enumerable || !("value" in stamp)) return undefined;
+  const cost: unknown = stamp.value;
+  return typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+}
+
 /** A comparison with no surviving answer can still have metered spend. */
 export class FailedComparison extends Error {
   constructor(message: string, readonly spentUsd: number) {

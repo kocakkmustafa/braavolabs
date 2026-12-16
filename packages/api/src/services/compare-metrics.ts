@@ -10,6 +10,10 @@
  */
 import type { MultiModelCompareResult } from "./multi-model";
 
+// Internal handoff to the metrics writer. Symbol keys stay out of the
+// serialized compare response and cannot be supplied by model JSON.
+export const failedCallCostUsd = Symbol("failedCallCostUsd");
+
 export interface CandidateMetric {
   provider: string;
   model: string;
@@ -47,7 +51,7 @@ export interface CompareMetrics {
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 export function summarizeCompareMetrics(
-  result: Pick<MultiModelCompareResult, "perModel" | "failed" | "synthesizer" | "totalCostUsd" | "budgetExceeded">,
+  result: Pick<MultiModelCompareResult, "perModel" | "failed" | "synthesizer" | "totalCostUsd" | "budgetExceeded" | typeof failedCallCostUsd>,
   opts: { maxCostUsd?: number } = {},
 ): CompareMetrics {
   const ok: CandidateMetric[] = result.perModel.map((c) => ({
@@ -67,11 +71,12 @@ export function summarizeCompareMetrics(
     durationMs: null,
     inputTokens: null,
     outputTokens: null,
-    costUsd: null,
+    costUsd: f[failedCallCostUsd] ?? null,
     error: f.error,
   }));
-  const candidateCostUsd = ok.reduce((s, c) => s + (c.costUsd ?? 0), 0);
-  const synthesizerCostUsd = num(result.synthesizer?.costUsd);
+  const failedCostUsd = bad.reduce((s, c) => s + (c.costUsd ?? 0), 0);
+  const candidateCostUsd = ok.reduce((s, c) => s + (c.costUsd ?? 0), failedCostUsd);
+  const synthesizerCostUsd = num(result.synthesizer?.costUsd ?? result[failedCallCostUsd]);
   const durations = ok.map((c) => c.durationMs ?? 0);
   const maxCostUsd = typeof opts.maxCostUsd === "number" && Number.isFinite(opts.maxCostUsd) ? opts.maxCostUsd : null;
   return {

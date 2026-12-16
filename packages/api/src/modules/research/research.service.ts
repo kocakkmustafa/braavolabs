@@ -33,7 +33,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
-import { FailedComparison, RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
+import { FailedComparison, failedLoopSpend, RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
 import { summarizeCompareMetrics, stripUntrustedMetrics } from "../../services/compare-metrics";
 import { compareAcrossModels, validateModelSelections, type ModelSelection } from "../../services/multi-model";
 
@@ -505,6 +505,18 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
     data: { status: "RUNNING", startedAt: new Date() },
   });
   let cost = 0;
+  const runResearchModel = async (config: Parameters<typeof runAgentLoop>[0]) => {
+    try {
+      const result = await runAgentLoop(config);
+      cost += result.totalCostUsd ?? 0;
+      return result;
+    } catch (err) {
+      const spent = failedLoopSpend(err);
+      if (spent === undefined) throw err;
+      cost += spent;
+      throw new Error("Research model call failed");
+    }
+  };
   let totalSources = 0;
   let unsafeRejectedSources = 0;
   let currentQueries = [session.query];
@@ -595,7 +607,7 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
       // Ask Claude: have we got enough to answer, or do we need
       // more queries? The reply schema is strict JSON so we can
       // parse it deterministically.
-      const distill = await runAgentLoop({
+      const distill = await runResearchModel({
         // Keep the agent loop's existing $1 default ceiling for larger sessions.
         budgetUsd: Math.min(1, remainingBudget),
         systemPrompt:
@@ -615,7 +627,6 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
         toolNames: [],
         tenantId,
       });
-      cost += distill.totalCostUsd ?? 0;
 
       let parsed: { done: true; findings: unknown } | { done: false; followUps: string[] } | null = null;
       try {
@@ -687,7 +698,7 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
       });
       return;
     }
-    const final = await runAgentLoop({
+    const final = await runResearchModel({
       budgetUsd: Math.min(1, remainingBudget),
       systemPrompt:
         `Summarise the gathered sources as a concise answer to: "${session.query}". ` +
@@ -698,7 +709,6 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
       toolNames: [],
       tenantId,
     });
-    cost += final.totalCostUsd ?? 0;
     let findings: unknown = { summary: final.finalContent.slice(0, 4000), claims: [] };
     try {
       findings = stripUntrustedMetrics(JSON.parse(final.finalContent.trim()));
