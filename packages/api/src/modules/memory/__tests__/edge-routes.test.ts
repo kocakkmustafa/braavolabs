@@ -11,7 +11,8 @@ import { errorHandler } from "../../../middleware/error";
 const key = randomBytes(32).toString("hex");
 const db = vi.hoisted(() => ({
   user: { findFirst: vi.fn() },
-  memoryItem: { findUnique: vi.fn() },
+  company: { findFirst: vi.fn() },
+  memoryItem: { findUnique: vi.fn(), findMany: vi.fn() },
 }));
 const transaction = vi.hoisted(() => vi.fn());
 const memory = vi.hoisted(() => ({ getRelatedMemories: vi.fn(), addEdge: vi.fn() }));
@@ -33,7 +34,7 @@ beforeAll(async () => {
   if (!address || typeof address === "string") throw new Error("No test port");
   base = `http://127.0.0.1:${address.port}`;
 });
-afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
+afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
 const own = { tenantId: "tenant-A", userId: "user-A", role: "MEMBER" };
 const headers = { Authorization: `Bearer ${jwt.sign(own, key)}`, "Content-Type": "application/json" };
@@ -49,7 +50,7 @@ beforeEach(() => {
     if (!include?.company?.select?.tenantId) return { id };
     return { id, company: { tenantId: id === "foreign" ? "tenant-B" : own.tenantId } };
   });
-  transaction.mockImplementation(async fn => {
+  transaction.mockImplementation(async (fn) => {
     tx.scopedTo = currentTenantId();
     return fn(tx);
   });
@@ -91,14 +92,14 @@ describe("memory graph routes", () => {
     expect(memory.addEdge).toHaveBeenCalledWith({ ...edge, weight: 0.5, tenantId: own.tenantId }, { scopedTo: own.tenantId });
   });
 
-  it.each(["missing", "foreign"])("treats a %s related source as not found", async id => {
+  it.each(["missing", "foreign"])("treats a %s related source as not found", async (id) => {
     const res = await fetch(`${base}/${id}/related`, { headers });
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: "Memory item not found" });
     expectNoGraphAccess();
   });
 
-  it.each(["fromId", "toId"])("rejects missing and foreign %s identically", async field => {
+  it.each(["fromId", "toId"])("rejects missing and foreign %s identically", async (field) => {
     const absent = await post({ ...edge, [field]: "missing" });
     const foreign = await post({ ...edge, [field]: "foreign" });
     expect(absent.status).toBe(404);
@@ -109,6 +110,54 @@ describe("memory graph routes", () => {
 
   it("rejects an invalid weight before any memory lookup", async () => {
     expect((await post({ ...edge, weight: 1.5 })).status).toBe(400);
+    expect(db.memoryItem.findUnique).not.toHaveBeenCalled();
+    expectNoGraphAccess();
+  });
+});
+
+describe("memory query validation", () => {
+  it.each([
+    "",
+    "companyId=",
+    "companyId=%20",
+    "companyId=alpha&companyId=beta",
+    "companyId=alpha&type=UNKNOWN",
+    "companyId=alpha&status=UNKNOWN",
+    "companyId=alpha&type=SEMANTIC&type=EPISODIC",
+    "companyId=alpha&status=APPROVED&status=DEPRECATED",
+  ])("rejects ambiguous list scope or filters before reading a company: %s", async (query) => {
+    db.company.findFirst.mockResolvedValue({ id: "alpha" });
+    db.memoryItem.findMany.mockResolvedValue([]);
+    const res = await fetch(`${base}/?${query}`, { headers });
+    expect(res.status).toBe(400);
+    expect(db.company.findFirst).not.toHaveBeenCalled();
+    expect(db.memoryItem.findMany).not.toHaveBeenCalled();
+  });
+
+  it("lists only the requested company under the session tenant with valid filters", async () => {
+    db.company.findFirst.mockResolvedValue({ id: "alpha" });
+    db.memoryItem.findMany.mockResolvedValue([{ id: "first" }]);
+    const res = await fetch(`${base}/?companyId=alpha&type=SEMANTIC&status=APPROVED&tenantId=other`, { headers });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([{ id: "first" }]);
+    expect(db.company.findFirst).toHaveBeenCalledWith({ where: { id: "alpha", tenantId: own.tenantId } });
+    expect(db.memoryItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { companyId: "alpha", type: "SEMANTIC", status: "APPROVED" },
+      }),
+    );
+  });
+
+  it("preserves not found for a well-formed but unavailable company", async () => {
+    db.company.findFirst.mockResolvedValue(null);
+    const res = await fetch(`${base}/?companyId=unavailable`, { headers });
+    expect(res.status).toBe(404);
+    expect(db.memoryItem.findMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects multiple relation values before looking up a memory", async () => {
+    const res = await fetch(`${base}/first/related?relation=supports&relation=contradicts`, { headers });
+    expect(res.status).toBe(400);
     expect(db.memoryItem.findUnique).not.toHaveBeenCalled();
     expectNoGraphAccess();
   });
