@@ -29,6 +29,16 @@ describe("metrics write points", () => {
   expect(f.summary).toBe("S"); expect(f.claims).toHaveLength(1); expect(f.multiModel).toBeDefined();
   expect(readCompareMetrics(f)).not.toBeNull(); expect(f.metrics.forged).toBeUndefined();
  });
+ it.each([0.95, 1, 1.2])("skips compare below the minimum remaining budget (spent %s)", async spent => {
+  const out = await augmentFindingsWithMultiModel(session, [], {summary: "S", claims: [], metrics: {forged: true}}, spent);
+  expect(m.list).not.toHaveBeenCalled();
+  expect(m.run).not.toHaveBeenCalled();
+  expect(out).toEqual({findings: {summary: "S", claims: []}, addedCostUsd: 0});
+ });
+ it("allows exactly the minimum compare budget despite floating point subtraction", async () => {
+  await augmentFindingsWithMultiModel(session, [], {summary: "S", claims: []}, 0.9);
+  expect(m.run).toHaveBeenCalledWith(expect.objectContaining({budgetUsd: 0.1}));
+ });
  it("augment failure strips forged metrics and keeps the rest", async () => {
   m.list.mockResolvedValue([]);
   const out = await augmentFindingsWithMultiModel(session, [], {summary: "S", claims: [], metrics: {forged: true}}, 0);
