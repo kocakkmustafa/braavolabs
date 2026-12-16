@@ -162,25 +162,38 @@ d("BRA-335 PR-2: the running step records what it has paid, turn by turn", () =>
     const unhandled: unknown[] = [];
     const onUnhandled = (e: unknown) => { unhandled.push(e); };
     process.on("unhandledRejection", onUnhandled);
-    const runId = await newRun();
-    let afterThird = 0;
-    loopMock.mockImplementationOnce(async (p: LoopParams) => {
-      for (let i = 0; i < 3; i++) { await p.govContext.onPaid?.(0.1); await sleep(60); }
-      afterThird = await waitFor(() => costOnRow(runId), 0.3, 2000);
-      throw new Error("provider chain exhausted"); // exits through the failure branch
-    });
-    const r = await step(runId);
-    expect(r.status).toBe("FAILED");
-    expect(r.costUsd).toBeCloseTo(0.3, 9);
-    expect(afterThird).toBeCloseTo(0.3, 6);
-    expect(floorWrites.length).toBeGreaterThanOrEqual(3);
-    const lines = warn.mock.calls.filter((c) => /floor write failed/.test(String(c[1] ?? "")));
-    expect(lines.length).toBeGreaterThanOrEqual(1);
-    expect(JSON.stringify(lines)).not.toContain("boom-secret-sql-text");
-    await sleep(50);
-    process.off("unhandledRejection", onUnhandled);
-    expect(unhandled).toEqual([]); // a failed write is swallowed, never left as an unhandled rejection
-    warn.mockRestore();
+    try {
+      const runId = await newRun();
+      const warnings = () => warn.mock.calls.filter((c) => /floor write failed/.test(String(c[1] ?? "")));
+      let afterFailure = 0;
+      let afterThird = 0;
+      loopMock.mockImplementationOnce(async (p: LoopParams) => {
+        p.govContext.onPaid?.(0.1);
+        p.govContext.onPaid?.(0.1);
+        // The tail coalesces pending turns while a write is in flight. Wait for the
+        // failed second write before reporting turn three, even on a slow database.
+        await vi.waitFor(() => expect(warnings()).toHaveLength(1), { interval: 20, timeout: 2000 });
+        afterFailure = await costOnRow(runId);
+        p.govContext.onPaid?.(0.1);
+        afterThird = await waitFor(() => costOnRow(runId), 0.3, 2000);
+        throw new Error("provider chain exhausted"); // exits through the failure branch
+      });
+      const r = await step(runId);
+      expect(r.status).toBe("FAILED");
+      expect(r.costUsd).toBeCloseTo(0.3, 9);
+      expect(afterFailure).toBeCloseTo(0.1, 6);
+      expect(afterThird).toBeCloseTo(0.3, 6);
+      expect(floorWrites.length).toBeGreaterThanOrEqual(3);
+      expect(floorWrites[1]).toBeCloseTo(0.2, 9);
+      expect(floorWrites[2]).toBeCloseTo(0.3, 9);
+      expect(warnings()).toHaveLength(1);
+      expect(JSON.stringify(warnings())).not.toContain("boom-secret-sql-text");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]); // a failed write is swallowed, never left as an unhandled rejection
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      warn.mockRestore();
+    }
   });
 
   // ── (4) slow writes never slow the turns ──
