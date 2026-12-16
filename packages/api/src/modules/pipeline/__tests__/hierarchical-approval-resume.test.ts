@@ -108,7 +108,12 @@ beforeEach(() => {
   m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
   m.agentFindMany.mockResolvedValue([]);
   m.run.update.mockResolvedValue({});
-  m.run.findFirst.mockImplementation(async (a: any) => (checkScope("run.findFirst", a?.where) ? { status: runStatus, state: null, costUsd: runCost } : null));
+  m.run.findFirst.mockImplementation(async (a: any) => {
+    if (!checkScope("run.findFirst", a?.where)) return null;
+    const filter = a?.select?.handoffs?.where;
+    const open = filter?.tenantId === T && filter.status === "OPEN" ? await m.ledgerFindFirst() : null;
+    return { status: runStatus, state: null, costUsd: runCost, handoffs: open ? [open] : [] };
+  });
   m.run.updateMany.mockImplementation(async (a: any) => {
     if (!checkScope("run.updateMany", a?.where)) return { count: 0 };
     if (a?.data?.status) runStatus = a.data.status;

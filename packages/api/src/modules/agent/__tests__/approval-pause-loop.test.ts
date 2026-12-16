@@ -32,6 +32,7 @@ const db = vi.hoisted(() => ({
 }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
+    run: { findFirst: vi.fn().mockResolvedValue({ status: "RUNNING", handoffs: [] }) },
     userAIConfig: { findFirst: (...a: unknown[]) => db.aiConfigFindFirst(...a), findMany: (...a: unknown[]) => db.aiConfigFindMany(...a) },
     tenant: { findUnique: (...a: unknown[]) => db.tenantFindUnique(...a) },
     activityLog: { create: (...a: unknown[]) => db.activityLogCreate(...a) },
