@@ -117,9 +117,10 @@ export async function searchMemoryText(
   input: TenantScoped<MemorySearchInput>,
   db: MemoryDb,
 ): Promise<MemorySearchResult[]> {
-  const { tenantId, companyId, query, type, status, limit = 10 } = input;
+  const { tenantId, companyId, query, type, status, limit = 10, minConfidence = 0 } = input;
 
   assertTenantId("searchMemoryText", tenantId);
+  const safeConfidence = Math.max(0, Math.min(1, minConfidence));
 
   const memories = await db.memoryItem.findMany({
     where: {
@@ -127,6 +128,7 @@ export async function searchMemoryText(
       company: { tenantId },
       ...(type && { type }),
       ...(status && { status }),
+      ...(safeConfidence > 0 && { confidence: { gte: safeConfidence } }),
       content: { contains: query, mode: "insensitive" },
     },
     orderBy: [{ status: "desc" }, { confidence: "desc" }, { useCount: "desc" }],
