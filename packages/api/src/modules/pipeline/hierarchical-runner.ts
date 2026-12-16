@@ -20,6 +20,7 @@ import { writeLifecycle } from "../run/write-lifecycle";
 import { beatRun } from "../run/heartbeat";
 import { runAgentLoop, type AgentGovContext, type TranscriptCheckpoint } from "../agent/claude";
 import { isStepApprovalGateEnabled, pipelineHasGatedSteps } from "./step-approval";
+import { requireToolNames, storedToolNames } from "./stored-tools";
 import { registerTool, getTool } from "../agent/registry";
 import {
   buildManagerContext,
@@ -358,7 +359,7 @@ function ensureDelegateToolRegistered(): void {
           systemPrompt: worker.systemPrompt,
           userMessage: args.task,
           ...(resumeMessages ? { resumeMessages: resumeMessages as never } : {}),
-          toolNames: (worker.tools as string[] | null) ?? [],
+          toolNames: requireToolNames(storedToolNames(worker.tools)),
           model: worker.model ?? undefined,
           tenantId: ctx.tenantId,
           govContext: {
@@ -651,7 +652,7 @@ export async function processHierarchicalRun(opts: {
         ].join("\n"),
         userMessage: typeof input === "string" ? input : JSON.stringify(input ?? ""),
         ...(resumeMessages ? { resumeMessages } : {}),
-        toolNames: [...((manager.tools as string[] | null) ?? []), "delegate"],
+        toolNames: [...new Set([...requireToolNames(storedToolNames(manager.tools)), "delegate"])],
         model: manager.model ?? undefined,
         tenantId,
         // BRA-111: the manager loop is governed too (approval gate, tenant scope, rate limit,

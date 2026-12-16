@@ -18,6 +18,7 @@ import { AppError } from "../../middleware/error";
 import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/telemetry";
 import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
+import { requireToolNames, storedToolNames } from "./stored-tools";
 import { requireStepApproval } from "./step-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
@@ -641,14 +642,14 @@ export async function executeStep(
     // A resolution failure must not kill the step — the run continues with only
     // the static tools.
     const stepTenantId = run.pipeline.company.tenantId;
+    const toolNames = storedToolNames(agent.tools);
     let extraTools: Map<string, ToolDefinition> | undefined;
     try {
       // BRA-243: only the connector tools THIS agent lists by name are spliced. The same map feeds the loop and the
       // approved-call replay, so an unlisted connector tool is neither offered to the model nor callable.
-      const connectorTools = selectAgentConnectorTools(
-        await listConnectorToolsForTenant(stepTenantId),
-        agent.tools,
-      );
+      const connectorTools = toolNames?.length
+        ? selectAgentConnectorTools(await listConnectorToolsForTenant(stepTenantId), toolNames)
+        : [];
       if (connectorTools.length > 0) {
         extraTools = new Map(connectorTools.map((t) => [t.name, t]));
       }
@@ -699,7 +700,8 @@ export async function executeStep(
           tenantId: stepTenantId,
           companyId: run.pipeline.company.id,
           autonomy: agent.autonomy,
-          allowedToolNames: agent.tools,
+          // A malformed list must still let replay record NOT_RUN before we fail the step.
+          allowedToolNames: toolNames,
           ...(replaySpend ? { spend: replaySpend } : {}),
           messages: resumed.checkpointMessages,
           approvalIds: resumed.approvalIds,
@@ -741,7 +743,7 @@ export async function executeStep(
       loopParams: {
         systemPrompt: agent.systemPrompt,
         userMessage: stepPrompt,
-        toolNames: agent.tools as string[],
+        toolNames: requireToolNames(toolNames),
         maxTokens: agent.maxTokens,
         maxTurns: 10,
         budgetUsd: remaining / 1_000_000,
