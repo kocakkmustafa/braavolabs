@@ -364,6 +364,20 @@ it("keeps the next part after throttling and restarts after an expired continuat
   h.unmount();
 });
 
+it("still reports an export failure when the reader has left the profile panel", async () => {
+  const h = settingsHarness(); await h.mount();
+  const pending = deferred();
+  h.pending["users.exportMyData"] = pending.promise;
+  const action = h.button("app.settings.exportMyData").props.onClick();
+  await h.nav("navNotifications");
+  pending.reject(new Error("offline"));
+  await action;
+  expect(h.feedback).toContainEqual(["app.settings.exportFailedToast", "error"]);
+  await h.nav("navProfile");
+  expect(h.text()).toContain("app.settings.exportFailedToast");
+  h.unmount();
+});
+
 it("blocks overlapping and stale downloads, dropping progress before the next session renders", async () => {
   const h = settingsHarness(); await h.mount();
   await download(h, part(1, "old"));

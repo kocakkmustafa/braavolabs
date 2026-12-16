@@ -171,6 +171,8 @@ function SettingsContent() {
   }, []);
 
   const [active, setActive] = useState("profile");
+  const activePanel = useRef(active);
+  useEffect(() => { activePanel.current = active; }, [active]);
   // BRA-273 (R1): on a phone the menu stacks above the panel, so a tap must bring the panel into view (instant when the reader
   // prefers reduced motion). Only a tap does this: the first load and a ?tab= deep link never move the page by themselves.
   const panelRef = useRef<HTMLDivElement>(null);
@@ -449,6 +451,8 @@ function SettingsContent() {
         setExportNotice(null);
       } else {
         setExportNotice("failed");
+        // The inline live region is unmounted if the user switches sections mid-request.
+        if (activePanel.current !== "profile") toast(t("app.settings.exportFailedToast"), "error");
       }
     } finally {
       exportBusy.current = false;
