@@ -3,7 +3,7 @@
  * In-memory fake Prisma: every findMany/findUnique applies the `where` it is given, so a missing
  * user/tenant condition would surface other people's rows here.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Router } from "express";
 
 type Row = Record<string, any>;
@@ -16,8 +16,10 @@ const db = vi.hoisted(() => ({
 vi.mock("../../lib/db", () => {
   const eq = (row: Row, where: Row): boolean => Object.entries(where).every(([k, v]) => {
     if (v && typeof v === "object" && "tenantId" in (v as Row) && k === "run") return row.run?.tenantId === (v as Row).tenantId;
-    if (v && typeof v === "object" && "OR" in (v as Row)) return true;
     if (k === "OR") return (v as Row[]).some((w) => eq(row, w));
+    if (v instanceof Date) return row[k].getTime() === v.getTime();
+    if (v && typeof v === "object" && "lt" in v) return row[k] < v.lt;
+    if (v && typeof v === "object" && "gt" in v) return row[k] > v.gt;
     return row[k] === v;
   });
   const many = (rows: () => Row[]) => vi.fn(async (a: Row) => {
@@ -115,12 +117,13 @@ function seed() {
   db.selects = []; db.created = []; db.windows = [];
 }
 
-function route() {
-  const layer = (userRouter as Router as any).stack.find((l: any) => l.route?.path === "/me/export" && l.route.methods.get);
-  if (!layer) throw new Error("No route GET /me/export");
+function route(more = false) {
+  const path = more ? "/me/export/page" : "/me/export";
+  const layer = (userRouter as Router as any).stack.find((l: any) => l.route?.path === path && l.route.methods[more ? "post" : "get"]);
+  if (!layer) throw new Error(`No route ${path}`);
   return layer.route;
 }
-async function exportFor(userId: string, tenantId: string) {
+async function exportFor(userId: string, tenantId: string, options?: { body?: unknown }) {
   const headers: Record<string, string> = {};
   const res: any = {
     statusCode: 200, body: undefined,
@@ -129,7 +132,9 @@ async function exportFor(userId: string, tenantId: string) {
     json(p: unknown) { this.body = p; return this; },
   };
   let err: any;
-  await route().stack.at(-1).handle({ headers: {}, auth: { userId, tenantId } }, res, (e?: any) => { err = e; });
+  await route(!!options && "body" in options).stack.at(-1).handle({
+    headers: {}, auth: { userId, tenantId }, query: options ? { paged: "1" } : {}, body: options?.body,
+  }, res, (e?: any) => { err = e; });
   return { res, headers, err };
 }
 
@@ -138,10 +143,10 @@ describe("BRA-145: personal data export", () => {
 
   it("exists as GET /users/me/export behind a per-user hourly rate limit", () => {
     expect(route().stack.length).toBeGreaterThan(1); // limiter + handler
-    const opts = (rateLimit as any).mock.calls.at(-1)[0];
+    const opts = vi.mocked(rateLimit).mock.calls.find(([o]) => o.keyPrefix === "rl:user:export")![0];
     expect(opts.windowMs).toBe(60 * 60 * 1000);
     expect(opts.maxRequests).toBeLessThanOrEqual(10);
-    expect(opts.identify({ auth: { tenantId: "tA", userId: "uA" } })).toContain("uA");
+    expect(opts.identify?.({ auth: { tenantId: "tA", userId: "uA" } } as Parameters<NonNullable<typeof opts.identify>>[0])).toBe("tA:uA");
   });
 
   it("answers as a no-store JSON attachment named by date", async () => {
@@ -252,5 +257,84 @@ describe("BRA-145: personal data export", () => {
     expect(miss.err?.statusCode).toBe(404);
     await exportFor("uA", "tA");
     expect(db.created.some((l) => l.action === "user.data_export" && l.actor === "uA" && l.tenantId === "tA")).toBe(true);
+  });
+});
+
+describe("BRA-145: explicit paged downloads", () => {
+  beforeEach(() => {
+    seed();
+    vi.stubEnv("ENCRYPTION_KEY", "synthetic-export-test-key".repeat(2));
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
+
+  const first = () => exportFor("uA", "tA", {});
+  const more = (cursor: unknown) => exportFor("uA", "tA", { body: { cursor } });
+  const stamp = new Date("2025-01-01T00:00:00Z");
+
+  it("uses a separate per-user continuation quota without charging a fresh export", () => {
+    const opts = vi.mocked(rateLimit).mock.calls.find(([o]) => o.keyPrefix === "rl:auth:export-page")?.[0];
+    expect(opts).toMatchObject({ windowMs: 60000, maxRequests: 20 });
+    expect(route(true).stack.length).toBeGreaterThan(1);
+  });
+
+  it("ends at exactly the cap without a phantom page", async () => {
+    db.runs = Array.from({ length: 1000 }, (_, i) => ({ ...db.runs[0], id: String(1000 - i) }));
+    expect((await first()).res.body.exportLimits).toEqual({ perList: 1000, page: 1, truncatedLists: [], nextCursor: null });
+  });
+
+  it("continues each list independently across ties, a deleted boundary and a later insert", async () => {
+    const rows = (base: Row, prefix: string, count: number, asc = false) => Array.from({ length: count }, (_, i) => ({
+      ...base, id: prefix + String(asc ? i : count - i).padStart(5, "0"), createdAt: stamp,
+    }));
+    db.members = rows(db.members[0], "m", 1001, true).map(r => ({ ...r, companyId: r.id }));
+    db.approvals = rows(db.approvals[0], "a", 1001);
+    db.devices = rows(db.devices[0], "d", 1001);
+    db.logs = rows(db.logs[0], "private-log-", 1001).map((r, i) => ({ ...r, resourceId: String(i) }));
+    db.mobileSubs = rows(db.mobileSubs[0], "private-sub-", 1001).map((r, i) => ({ ...r, productId: String(i) }));
+    const runs = rows(db.runs[0], "run", 2001);
+    db.runs = [...runs, { ...runs[0], id: "old", createdAt: new Date(stamp.getTime() - 1) }];
+    const a = (await first()).res.body;
+    expect(a.exportLimits).toMatchObject({ page: 1, nextCursor: expect.any(String) });
+    expect(a.exportLimits.truncatedLists).toHaveLength(6);
+    db.runs.splice(999, 1);
+    db.runs.unshift({ ...runs[0], id: "new", createdAt: new Date(stamp.getTime() + 1) });
+    db.runs.push({ ...runs[0], id: "other", tenantId: "tB", createdAt: new Date(0) });
+    db.runs.push({ ...runs[0], id: "not-mine", ownerUserId: "uA2", createdAt: new Date(0) });
+    const b = (await more(a.exportLimits.nextCursor)).res.body;
+    expect(b.exportLimits).toMatchObject({ page: 2, truncatedLists: ["ownedRuns"] });
+    expect(b.companyMemberships.map((r: Row) => r.companyId)).toEqual(["m01000"]);
+    expect(b.approvalDecisions.map((r: Row) => r.id)).toEqual(["a00001"]);
+    expect(b.devices.map((r: Row) => r.id)).toEqual(["d00001"]);
+    expect(b.activity.map((r: Row) => r.resourceId)).toEqual(["1000"]);
+    expect(b.subscription.storeSubscriptions.map((r: Row) => r.productId)).toEqual(["1000"]);
+    expect(JSON.stringify([a, b])).not.toMatch(/private-log-|private-sub-|OTX_SECRET|LOG_DETAIL|HASH_SECRET/);
+    db.windows = [];
+    const c = (await more(b.exportLimits.nextCursor)).res.body;
+    expect(c.exportLimits).toEqual({ perList: 1000, page: 3, truncatedLists: [], nextCursor: null });
+    expect(db.windows).toHaveLength(1);
+    expect([c.companyMemberships, c.approvalDecisions, c.devices, c.activity, c.subscription.storeSubscriptions]).toEqual([[], [], [], [], []]);
+    expect([...a.ownedRuns, ...b.ownedRuns, ...c.ownedRuns].map(r => r.id)).toEqual([...runs.map(r => r.id), "old"]);
+    expect((await more(b.exportLimits.nextCursor)).res.body.ownedRuns).toEqual(c.ownedRuns);
+  });
+
+  it("rejects foreign, modified, noncanonical or expired cursors and never restarts on invalid input", async () => {
+    db.runs = Array(1001).fill(db.runs[0]);
+    const cursor = (await first()).res.body.exportLimits.nextCursor as string;
+    expect(cursor).toBeTypeOf("string");
+    const options = { body: { cursor } };
+    expect((await exportFor("uA2", "tA", options)).err?.statusCode).toBe(400);
+    expect((await exportFor("uB", "tB", options)).err?.statusCode).toBe(400);
+    const modified = cursor.slice(0, 12) + (cursor[12] === "a" ? "b" : "a") + cursor.slice(13);
+    for (const bad of [undefined, null, 4, [], "", "v3:old", "x".repeat(8193), modified, cursor + "!"]) {
+      expect((await more(bad)).err?.statusCode).toBe(400);
+    }
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 3600001);
+    expect((await more(cursor)).err?.statusCode).toBe(400);
+    expect(db.created).toHaveLength(1);
+    expect(db.windows).toHaveLength(6);
   });
 });
