@@ -1,0 +1,16 @@
+{
+  "fixedUsd": {
+    "hosting": "30.00",
+    "edge": "3.00",
+    "delivery": "2.00",
+    "subscriptions": "5.00",
+    "other": "0"
+  },
+  "meters": {
+    "backups": { "units": 60, "included": 10, "block": 1, "blockUsd": "0.02" },
+    "egress": { "units": 400, "included": 250, "block": 1, "blockUsd": "0.04" },
+    "mail": { "units": 4200, "included": 1000, "block": 1000, "blockUsd": "0.50" },
+    "telemetry": { "units": 20000, "included": 20000, "block": 1000, "blockUsd": "0.10" },
+    "sponsored": { "units": 0, "included": 0, "block": 1, "blockUsd": "0" }
+  }
+}

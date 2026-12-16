@@ -149,6 +149,7 @@ braavolabs/
 |---|---|
 | Custom domain split (api / app subdomains) | [docs/custom-domain-setup.md](docs/custom-domain-setup.md) |
 | Pipeline export DRM (machine-bound encryption) | [docs/pipeline-drm.md](docs/pipeline-drm.md) |
+| Monthly operating cost worksheet for 1,000 active users | [docs/perf/operating-costs.md](docs/perf/operating-costs.md) |
 | Deployment runbook (GitHub Actions → Lightsail) | [docs/deployment-github-actions.md](docs/deployment-github-actions.md) |
 | REST API (OpenAPI 3.1 **draft**, list endpoints only; source of truth is the zod contract in `packages/api/src/__tests__/contract/rest-contract.ts`) | [docs/openapi-draft.yaml](docs/openapi-draft.yaml) |
 | Runbooks (backup/restore, deploy/rollback, external connections HTTPS, SLO and incident response) | [docs/runbooks/](docs/runbooks/) |
