@@ -646,16 +646,14 @@ export async function processHierarchicalRun(opts: {
           onPaid: managerSpend.onPaid,
           onUsage: managerSpend.onUsage,
           claimStartedAt: claimedAt,
-          onCheckpoint: (checkpoint) => {
+          onCheckpoint: (checkpoint, finalContent) => {
             managerCheckpoint = checkpoint;
             // Preserve a terminal response across a crash before the close
             // transaction. Keep the handoff payload and normal park unchanged.
-            const last = checkpoint.messages.at(-1);
-            const managerResult = ctx.budgetStop.reason !== null
-              ? { kind: "failure", error: ctx.budgetStop.reason }
-              : last?.role === "assistant" && !last.toolCalls?.length
-                ? { kind: "answer", text: last.content }
-                : undefined;
+            const managerResult = ctx.runStop.status !== null ? undefined
+              : ctx.budgetStop.reason !== null ? { kind: "failure", error: ctx.budgetStop.reason }
+              : finalContent !== undefined ? { kind: "answer", text: finalContent }
+              : undefined;
             return {
               ...checkpoint,
               managerUsage: { costUsd: ctx.totalCost.value + checkpoint.costSoFarUsd, ...managerSpend.tokens() },

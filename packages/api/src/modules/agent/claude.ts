@@ -83,7 +83,7 @@ export interface AgentGovContext {
    * restore RUNNING before the opening turn finishes persisting its results. */
   approvalStop?: { status: string | null };
   /** Keep the last full manager turn for the PENDING write even if the live write fails. */
-  onCheckpoint?: (checkpoint: TranscriptCheckpoint) => TranscriptCheckpoint;
+  onCheckpoint?: (checkpoint: TranscriptCheckpoint, finalContent?: string) => TranscriptCheckpoint;
   /**
    * BRA-227 PR-1: set by the sequential executor ONLY while EXACT_ACTION_APPROVAL is ON. A turn in which a tool call
    * opened an approval ends the loop at the turn boundary (checkpoint persisted, tool results included) by throwing
@@ -652,8 +652,9 @@ export class ApprovalPauseInterrupt extends HandoffInterrupt {
 async function persistTurnCheckpoint(
   govContext: AgentGovContext,
   checkpoint: TranscriptCheckpoint,
+  finalContent?: string,
 ): Promise<void> {
-  const live = govContext.onCheckpoint?.(checkpoint) ?? checkpoint;
+  const live = govContext.onCheckpoint?.(checkpoint, finalContent) ?? checkpoint;
   try {
     // Tenant-bound write (rule #10): a step of another tenant is never touched.
     const { count } = await prisma.runStep.updateMany({
@@ -1438,6 +1439,9 @@ async function runProviderAgentLoopInner(
       await persistTurnCheckpoint(
         govContext,
         serializeCheckpoint(checkpointMessages, turns.length, toolUseMode, totalCost, systemPromptHash),
+        // Tool turns can also end the loop. An approval interrupt takes
+        // precedence even on the very last turn (the runner checks its latch).
+        !continuing || turn + 1 >= effectiveMaxTurns ? result.content ?? "" : undefined,
       );
     }
 

@@ -695,13 +695,16 @@ describe("BRA-209 manager checkpoint at approval", () => {
     expect(Number(terminal.costUsd)).toBeCloseTo(3 * paid, 9);
   });
 
-  it("a takeover re-reads a late final answer after a failed close without buying another turn", async () => {
+  it.each([
+    { label: "text", inputTokens: 100_000, toolCalls: undefined },
+    { label: "tool turn at budget stop", inputTokens: 5_000_000, toolCalls: [call("d1", "delegate", {})] },
+  ])("takeover re-reads the late $label after a failed close without buying another turn", async ({ inputTokens, toolCalls }) => {
     const update = m.run.updateMany.getMockImplementation()!;
     m.run.updateMany.mockImplementation(async (args) => {
       if (args.data.status === "COMPLETED") throw new Error("synthetic close failure");
       return update(args);
     });
-    await expect(attempt(() => resp({ content: "paid answer" }))).rejects.toThrow("synthetic close failure");
+    await expect(attempt(() => resp({ content: "paid answer", inputTokens, toolCalls, stopReason: toolCalls ? "tool_calls" : "stop" }))).rejects.toThrow("synthetic close failure");
     m.run.updateMany.mockImplementation(update);
     expect(chat).toHaveBeenCalledOnce();
     expect(terminal).toBeNull();
@@ -709,7 +712,7 @@ describe("BRA-209 manager checkpoint at approval", () => {
     const [row] = managerRows();
     expect(row).toMatchObject({ status: "RUNNING", transcript: {
       managerResult: { kind: "answer", text: "paid answer" },
-      managerUsage: { costUsd: expect.any(Number), promptTokens: 100_000, completionTokens: 10_000 },
+      managerUsage: { costUsd: expect.any(Number), promptTokens: inputTokens, completionTokens: 10_000 },
     } });
     const paid = row.transcript.managerUsage.costUsd;
     expect(paid).toBeGreaterThan(0);
@@ -720,7 +723,7 @@ describe("BRA-209 manager checkpoint at approval", () => {
     m.runStep.findFirst.mockImplementationOnce(async (args) => ({ ...await read(args), transcript: null }));
     await attempt(() => resp({ content: "billed again" }), { attempt: 2 });
     expect(chat).not.toHaveBeenCalled();
-    expect(managerRows()).toMatchObject([{ id: row.id, status: "COMPLETED", promptTokens: 100_000, completionTokens: 10_000 }]);
+    expect(managerRows()).toMatchObject([{ id: row.id, status: "COMPLETED", promptTokens: inputTokens, completionTokens: 10_000 }]);
     expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "paid answer" } });
     expect(Number(terminal.costUsd)).toBeCloseTo(paid, 9);
   });
