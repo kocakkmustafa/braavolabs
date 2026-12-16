@@ -61,8 +61,9 @@ name: Ops Read-Only Server Probe
 #                 migration_repo_not_applied_name (repo migration directories without a
 #                 matching row; names come ONLY from the public repo's directory list).
 #   backup-health BRA-162. Is the production backup healthy TODAY? Reads the backup
-#                 container (one read-only exec: ls/stat/gzip -t, time-limited and
-#                 low priority, nothing written) and a few host/docker numbers.
+#                 container (ls/stat/gzip -t) and the matching off-site copier in separate
+#                 read-only checks. Legacy installations keep both in one container.
+#                 Ambiguous or missing copier evidence leaves offsite fields unavailable.
 #                 The public log gets ONLY fixed-label numbers or yes/no/set/empty/
 #                 unset words: dump count, newest dump age (hours) / size (MB) /
 #                 non-empty / gzip-valid, leftover .part files, off-site bucket and
@@ -1480,7 +1481,9 @@ jobs:
             # log gets fixed labels with numeric / yes / no / set / empty / unset values.
             ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_BACKUP' > "$raw_out"
           set +x; set -u
-          pick() { sudo -n docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E -i "(^|[-_])$1([-_][0-9]+)?\$"; }
+          # Select both services from one snapshot, including stopped containers.
+          containers="$(sudo -n docker ps -a --format '{{.Names}}' 2>/dev/null)" || exit 1
+          pick() { printf '%s\n' "$containers" | grep -E -i "(^|[-_])$1([-_][0-9]+)?\$"; }
           num() { case "$1" in ""|*[!0-9]*) echo unavailable ;; *) echo "$1" ;; esac; }
           now_s0="$(date +%s)"; bk_out=""
           bk="$(pick backup)"; bk_n="$(printf '%s\n' "$bk" | grep -c . || true)"
@@ -1489,8 +1492,10 @@ jobs:
           else
             if test "$(sudo -n docker inspect -f '{{.State.Running}}' "$bk" 2>/dev/null)" = true; then
               echo "backup_container_state=running"
-              # One read-only exec: ls / stat / gzip -t (time-limited, low priority). Nothing is written.
-              bk_out="$(timeout 150 sudo -n docker exec "$bk" sh -c '
+              # The old compose always declared the bucket, even when empty. The
+              # split dump service never does. Consume this marker only on the host.
+              dump_out="$(timeout 150 sudo -n docker exec "$bk" sh -c '
+                if [ -n "${BACKUP_S3_BUCKET+x}" ]; then printf "legacy\n"; else printf "split\n"; fi
                 IO=""; if command -v ionice >/dev/null 2>&1; then IO="ionice -c3"; fi
                 now=$(date +%s)
                 echo "local_dumps=$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | wc -l | tr -d " ")"
@@ -1517,6 +1522,21 @@ jobs:
                   elig=$(ls -1 /backups/aicos_prod_*.sql.gz 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | while read -r f; do if [ -n "$(find "$f" -mtime +"$DAYS" 2>/dev/null)" ]; then echo x; fi; done | wc -l | tr -d " ")
                   echo "dumps_eligible_for_removal=$elig"
                 fi
+              ' 2>/dev/null)" || dump_out=""
+              layout="${dump_out%%$'\n'*}"
+              printf '%s\n' "${dump_out#*$'\n'}"
+              copier="$(pick backup-offsite)"
+              expected="$(printf '%s\n' "$bk" | sed -E 's/(backup)([-_][0-9]+)?$/\1-offsite\2/')"
+              target=""
+              if test "$layout" = legacy && test -z "$copier"; then
+                target="$bk"
+              elif test "$layout" = split && test "$copier" = "$expected" && test -n "$copier" &&
+                   test "$(sudo -n docker inspect -f '{{.State.Running}}' "$copier" 2>/dev/null)" = true; then
+                target="$copier"
+              fi
+              if test -n "$target"; then
+                bk_out="$(timeout 45 sudo -n docker exec "$target" sh -c '
+                now=$(date +%s)
                 if [ -z "${BACKUP_S3_BUCKET+x}" ]; then echo "offsite_bucket=unset"; elif [ -z "$BACKUP_S3_BUCKET" ]; then echo "offsite_bucket=empty"; else echo "offsite_bucket=set"; fi
                 if [ -z "${AWS_ACCESS_KEY_ID+x}" ]; then echo "offsite_key=unset"; elif [ -z "$AWS_ACCESS_KEY_ID" ]; then echo "offsite_key=empty"; else echo "offsite_key=set"; fi
                 # BRA-166 (read-only, fixed labels). Prefix: only set|unset, never the value.
@@ -1556,8 +1576,9 @@ jobs:
                 else
                   echo "offsite_remote_objects=unset"; echo "offsite_remote_newest_age_hours=unset"
                 fi
-              ' 2>/dev/null)"
-              printf '%s\n' "$bk_out"
+                ' 2>/dev/null)" || bk_out=""
+                printf '%s\n' "$bk_out"
+              fi
             else
               bk_out=""
               echo "backup_container_state=not_running"
@@ -1566,12 +1587,17 @@ jobs:
             # Age of the last successful off-site upload, from the log's own timestamp
             # (only the number of hours is printed). unset = no bucket configured.
             if printf '%s\n' "$bk_out" | grep -q -E '^offsite_bucket=set$'; then
-              up_ts="$(printf '%s\n' "$lg" | grep 'off-site sync done' | tail -n 1 | sed -n 's/^\[\([0-9T:+-]*\)\].*/\1/p')"
-              if test -z "$up_ts"; then echo "offsite_last_upload_age_hours=none"
-              else
-                up_s="$(date -d "$up_ts" +%s 2>/dev/null || true)"
-                if test -n "$up_s"; then echo "offsite_last_upload_age_hours=$(( (now_s0 - up_s) / 3600 ))"; else echo "offsite_last_upload_age_hours=unavailable"; fi
+              # The copier updates last_ok even on idle cycles. Use actual copy
+              # events, keeping the old sync marker only for the legacy layout.
+              age=unavailable
+              if upload_log="$(timeout 20 sudo -n docker logs --tail 200 "$target" 2>&1)"; then
+                event='off-site copy done: .+'
+                if test "$layout" = legacy; then event='off-site sync done'; fi
+                up_ts="$(printf '%s\n' "$upload_log" | sed -nE "s/^\\[([0-9T:+-]+)\\] ${event}\$/\\1/p" | tail -n 1)"
+                if test -z "$up_ts"; then age=none
+                elif up_s="$(date -d "$up_ts" +%s 2>/dev/null)"; then age=$(( (now_s0 - up_s) / 3600 )); fi
               fi
+              echo "offsite_last_upload_age_hours=$age"
             elif printf '%s\n' "$bk_out" | grep -q -E '^offsite_bucket=(unset|empty)$'; then
               echo "offsite_last_upload_age_hours=unset"
             else
