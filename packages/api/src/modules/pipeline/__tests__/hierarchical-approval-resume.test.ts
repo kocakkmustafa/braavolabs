@@ -45,6 +45,8 @@ vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));
 vi.mock("../../../lib/ssrf", () => ({ assertSafeExternalUrl: async () => {}, SsrfError: class extends Error {} }));
 vi.mock("../../../lib/encryption", () => ({ decryptForTenant: vi.fn((b: string) => b.replace("enc:", "")), encryptForTenant: vi.fn() }));
 vi.mock("../../../services/trial-llm", () => ({ tryConsumeTrialRun: vi.fn(), commitTrialRun: vi.fn(), refundTrialReservation: vi.fn() }));
+const localChat = vi.hoisted(() => vi.fn());
+vi.mock("../../agent/claude-local", () => ({ runLocalAgentLoop: localChat }));
 const chat = vi.hoisted(() => vi.fn());
 vi.mock("../../../services/ai-client", async (orig) => ({
   ...(await orig<typeof import("../../../services/ai-client")>()),
@@ -55,6 +57,7 @@ vi.mock("../../../services/ai-client", async (orig) => ({
 
 import { buildResumeGuidance, processHierarchicalRun } from "../hierarchical-runner";
 import { registerTool } from "../../agent/registry";
+import { env } from "../../../config/env";
 import { PARK_WAIT } from "../approval-resume";
 import * as heartbeat from "../../run/heartbeat";
 
@@ -108,7 +111,12 @@ beforeEach(() => {
   m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
   m.agentFindMany.mockResolvedValue([]);
   m.run.update.mockResolvedValue({});
-  m.run.findFirst.mockImplementation(async (a: any) => (checkScope("run.findFirst", a?.where) ? { status: runStatus, state: null, costUsd: runCost } : null));
+  m.run.findFirst.mockImplementation(async (a: any) => {
+    if (!checkScope("run.findFirst", a?.where)) return null;
+    const filter = a?.select?.handoffs?.where;
+    const open = filter?.tenantId === T && filter.status === "OPEN" ? await m.ledgerFindFirst() : null;
+    return { status: runStatus, state: null, costUsd: runCost, handoffs: open ? [open] : [] };
+  });
   m.run.updateMany.mockImplementation(async (a: any) => {
     if (!checkScope("run.updateMany", a?.where)) return { count: 0 };
     if (a?.data?.status) runStatus = a.data.status;
@@ -617,6 +625,31 @@ describe("BRA-209 manager checkpoint at approval", () => {
     expect(chat).not.toHaveBeenCalled();
     expect(managerRows()).toHaveLength(1);
     expect(terminal).toBeNull();
+  });
+
+  it("a local manager paused before its first dispatch starts exactly once on resume", async () => {
+    const previous = env.LLM_PROVIDER;
+    const read = m.run.findFirst.getMockImplementation()!;
+    m.run.findFirst.mockImplementation(async (args) => {
+      if (args.select?.handoffs && !localChat.mock.calls.length && runStatus === "RUNNING") runStatus = "PAUSED";
+      return read(args);
+    });
+    try {
+      env.LLM_PROVIDER = "local";
+      localChat.mockResolvedValue({ turns: [], finalContent: "local answer", totalCostUsd: 0, totalInputTokens: 1, totalOutputTokens: 1 });
+      await attempt(() => resp({ content: "unexpected" }));
+      expect(localChat).not.toHaveBeenCalled();
+      expect(managerRows()).toMatchObject([{ status: "PENDING", transcript: { beforeLocalStart: true } }]);
+      m.run.findFirst.mockImplementation(read);
+      runStatus = "RUNNING";
+      await attempt(() => resp({ content: "unexpected" }), { jobId: "resume-local" });
+      expect(localChat).toHaveBeenCalledOnce();
+      expect(chat).not.toHaveBeenCalled();
+      expect(managerRows()).toMatchObject([{ status: "COMPLETED" }]);
+      expect(terminal).toMatchObject({ output: { text: "local answer" } });
+    } finally {
+      env.LLM_PROVIDER = previous;
+    }
   });
 
   it("a delivery stalled at the heartbeat cannot reopen or fail the replacement's completed worker", async () => {

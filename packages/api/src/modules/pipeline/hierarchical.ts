@@ -33,7 +33,7 @@
  * full fidelity.
  */
 
-import type { Agent, Pipeline } from "@prisma/client";
+import { Prisma, type Agent, type Pipeline } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import type { ChatMessage } from "../../services/ai-client";
 import { readManagerCheckpoint } from "./manager-checkpoint";
@@ -182,6 +182,7 @@ export async function recordManagerDispatch(opts: {
       });
       if (!current) throw new InvalidCheckpoint();
       const payload = current.transcript as {
+        beforeLocalStart?: unknown;
         managerResult?: { kind?: unknown; text?: unknown; error?: unknown };
         managerUsage?: { costUsd?: unknown; promptTokens?: unknown; completionTokens?: unknown };
         truncated?: unknown;
@@ -190,6 +191,15 @@ export async function recordManagerDispatch(opts: {
       const answer = saved?.kind === "answer" && typeof saved.text === "string" ? saved.text : undefined;
       const error = saved?.kind === "failure" && typeof saved.error === "string" ? saved.error : undefined;
       const messages = readManagerCheckpoint(payload);
+      // Only the explicit, single-use pre-dispatch marker permits a fresh
+      // local start. An empty or unreadable parked checkpoint is still invalid.
+      if (row.status === "PENDING" && payload?.beforeLocalStart === true && Object.keys(payload).length === 1) {
+        await tx.runStep.update({
+          where: { ...scope, id: row.id, agentId: managerId, startedAt, status: "RUNNING" },
+          data: { transcript: Prisma.DbNull },
+        });
+        return { kind: "start", id: row.id, startedAt };
+      }
       const beforeFirstTurn = row.status === "RUNNING" && redelivery && current.transcript === null;
       if (!messages && !beforeFirstTurn && answer === undefined && error === undefined) throw new InvalidCheckpoint();
 

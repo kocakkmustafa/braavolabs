@@ -1,4 +1,5 @@
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
+import { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import type { MessageParam } from "@anthropic-ai/sdk/resources/messages";
 import { env } from "../../config/env";
@@ -139,8 +140,6 @@ function notifyUsage(ctx: AgentGovContext | undefined, input: number | null, out
     logger.warn({ runStepId: ctx?.runStepId, err }, "onUsage callback threw (ignored; the loop goes on)");
   }
 }
-
-const isLocalMode = env.LLM_PROVIDER === "local";
 
 // HIGH-7 fix: per-model pricing. The previous flat $3/$15 (Sonnet) was
 // applied to every response, including Opus runs at $15/$75 — making
@@ -303,7 +302,7 @@ async function withRetry<T>(
       lastError = err instanceof Error ? err : new Error(String(err));
       // ToolsUnsupportedError is a capability verdict, not a transient
       // fault — retrying would send the same doomed payload again.
-      if (lastError instanceof ToolsUnsupportedError || lastError instanceof ResumeClaimError) throw lastError;
+      if (lastError instanceof ToolsUnsupportedError || lastError instanceof ResumeClaimError || lastError instanceof HandoffInterrupt) throw lastError;
       const isRetryable =
         lastError.message.includes("overloaded") ||
         lastError.message.includes("529") ||
@@ -617,6 +616,8 @@ export class HandoffInterrupt extends Error {
      * cost ledger (the hierarchical runner's delegation rows) read it from here.
      */
     public readonly costSoFarUsd: number = 0,
+    /** Only a local manager stopped before the first CLI dispatch may start from scratch. */
+    public readonly beforeLocalStart = false,
   ) {
     super(
       `Run ${runId} interrupted at a turn boundary (status=${runStatus}` +
@@ -646,6 +647,30 @@ export class ApprovalPauseInterrupt extends HandoffInterrupt {
   }
 }
 
+/** Keep status and OPEN handoff scoped to the same run and tenant. A failed
+ * lookup is an admission error, never a provider error or proof of takeover. */
+async function readHierarchicalRun(ctx: AgentGovContext) {
+  try {
+    const run = await prisma.run.findFirst({
+      where: { id: ctx.runId, pipeline: { company: { tenantId: ctx.tenantId } } },
+      select: {
+        status: true,
+        handoffs: {
+          where: { tenantId: ctx.tenantId, status: "OPEN" }, take: 1,
+          select: { id: true, runStepId: true, checkpoint: true },
+        },
+      },
+    });
+    if (!run?.status) throw new Error("Hierarchical run unavailable");
+    return {
+      status: run.status === "RUNNING" ? ctx.approvalStop?.status ?? run.status : run.status,
+      handoff: run.handoffs?.[0] ?? null,
+    };
+  } catch {
+    throw new ResumeClaimError(false);
+  }
+}
+
 /** Persist the live checkpoint to run_steps.transcript. Errors are swallowed
  * (§2.2-1): a checkpoint miss must never kill the run — the next turn simply
  * retries the write. */
@@ -653,7 +678,7 @@ async function persistTurnCheckpoint(
   govContext: AgentGovContext,
   checkpoint: TranscriptCheckpoint,
   finalContent?: string,
-): Promise<void> {
+): Promise<boolean> {
   const live = govContext.onCheckpoint?.(checkpoint, finalContent) ?? checkpoint;
   try {
     // Tenant-bound write (rule #10): a step of another tenant is never touched.
@@ -670,11 +695,13 @@ async function persistTurnCheckpoint(
         "turn checkpoint not persisted: no run step of this tenant matched (non-fatal — next turn retries)",
       );
     }
+    return count === 1;
   } catch (err) {
     logger.warn(
       { runId: govContext.runId, runStepId: govContext.runStepId, err },
       "turn checkpoint persist failed (non-fatal — next turn retries)",
     );
+    return false;
   }
 }
 
@@ -691,8 +718,8 @@ async function persistTurnCheckpoint(
  *      An already-frozen copy is never overwritten (immutable audit fact),
  *   3. throw HandoffInterrupt for a graceful exit.
  *
- * SELECT failures are swallowed: a DB hiccup must not kill a healthy run —
- * worst case the interrupt lands one turn later.
+ * The sequential path retains best-effort reads. Hierarchical admission
+ * requires a positive tenant-scoped RUNNING read, including during retries.
  */
 async function checkTurnBoundaryInterrupt(
   govContext: AgentGovContext | undefined,
@@ -700,40 +727,46 @@ async function checkTurnBoundaryInterrupt(
 ): Promise<void> {
   if (!govContext) return;
   let runStatus: string | undefined;
-  let openLedger: { id: string; checkpoint: unknown } | null = null;
-  try {
-    const [run, ledger] = await Promise.all([
-      prisma.run.findUnique({
-        where: { id: govContext.runId },
-        select: { status: true },
-      }),
-      prisma.handoffLedger.findFirst({
-        where: { runId: govContext.runId, status: "OPEN" },
-        select: { id: true, checkpoint: true },
-      }),
-    ]);
-    runStatus = run?.status;
-    openLedger = ledger;
-  } catch (err) {
-    logger.warn(
-      { runId: govContext.runId, err },
-      "turn-boundary interrupt check failed (non-fatal — continuing the turn)",
-    );
-    return;
+  let openLedger: { id: string; runStepId?: string | null; checkpoint: unknown } | null = null;
+  if (govContext.hierarchical) {
+    const run = await readHierarchicalRun(govContext);
+    runStatus = run.status;
+    openLedger = run.handoff;
+  } else {
+    try {
+      const [run, ledger] = await Promise.all([
+        prisma.run.findUnique({
+          where: { id: govContext.runId },
+          select: { status: true },
+        }),
+        prisma.handoffLedger.findFirst({
+          where: { runId: govContext.runId, status: "OPEN" },
+          select: { id: true, checkpoint: true },
+        }),
+      ]);
+      runStatus = run?.status;
+      openLedger = ledger;
+    } catch (err) {
+      logger.warn(
+        { runId: govContext.runId, err },
+        "turn-boundary interrupt check failed (non-fatal — continuing the turn)",
+      );
+      return;
+    }
   }
 
-  const interrupted =
-    runStatus === "PAUSED" ||
-    runStatus === "CANCELLED" ||
-    openLedger !== null ||
-    // BRA-111 P1: a hierarchical loop has no runner above it that notices the gate.
-    (govContext.hierarchical !== undefined && runStatus === "WAITING_APPROVAL");
+  const interrupted = openLedger !== null || (govContext.hierarchical
+    ? runStatus !== "RUNNING"
+    : runStatus === "PAUSED" || runStatus === "CANCELLED");
   if (!interrupted) return;
 
   const checkpoint = buildCheckpoint();
-  await persistTurnCheckpoint(govContext, checkpoint);
+  const persisted = await persistTurnCheckpoint(govContext, checkpoint);
 
-  if (openLedger && openLedger.checkpoint === null) {
+  // A handoff stops every sibling. Only the targeted step can freeze its
+  // transcript, and a replaced claim must not publish an old checkpoint.
+  if (openLedger && openLedger.checkpoint === null && (!govContext.hierarchical ||
+      (persisted && govContext.claimStartedAt && openLedger.runStepId === govContext.runStepId))) {
     // D-015: RE-derive contextSummary from the REAL frozen checkpoint here.
     // On the MANUAL early-handoff path createHandoff wrote its summary while
     // run_steps.transcript was still null (loop interrupted before its first
@@ -762,19 +795,22 @@ async function checkTurnBoundaryInterrupt(
     const contextSummary = buildContextSummary(completedStepNames, checkpoint);
 
     try {
-      await prisma.handoffLedger.update({
-        where: { id: openLedger.id },
-        // Freeze the checkpoint AND refresh the summary in one write. The
-        // summary is only ever rewritten here at the null→frozen transition
-        // (never on an already-frozen ledger), so the audit copy stays as
-        // immutable as the checkpoint itself. Skip the summary write only when
-        // the checkpoint genuinely yields no context (keeps createHandoff's
-        // own text — e.g. completed-step names — instead of clobbering it).
-        data: {
-          checkpoint: checkpoint as any,
-          ...(contextSummary !== NO_PRIOR_CONTEXT ? { contextSummary } : {}),
-        },
-      });
+      const data = {
+        checkpoint: checkpoint as any,
+        ...(contextSummary !== NO_PRIOR_CONTEXT ? { contextSummary } : {}),
+      };
+      if (govContext.hierarchical) {
+        await prisma.handoffLedger.updateMany({
+          where: {
+            id: openLedger.id, tenantId: govContext.tenantId, runId: govContext.runId,
+            runStepId: govContext.runStepId, status: "OPEN", checkpoint: { equals: Prisma.DbNull },
+            step: { status: "RUNNING", startedAt: govContext.claimStartedAt, ...ownRunStep(govContext.tenantId) },
+          },
+          data,
+        });
+      } else {
+        await prisma.handoffLedger.update({ where: { id: openLedger.id }, data });
+      }
     } catch (err) {
       logger.warn(
         { runId: govContext.runId, handoffId: openLedger.id, err },
@@ -1222,6 +1258,13 @@ async function runProviderAgentLoopInner(
   const buildCheckpoint = (): TranscriptCheckpoint =>
     serializeCheckpoint(messages, turns.length, toolUseMode, totalCost, systemPromptHash);
 
+  // A stop may land during steering, backoff, capability negotiation or
+  // provider failover. Check at each dispatch as well as before the drain.
+  const beforeModel = govContext?.hierarchical ? async () => {
+    await checkTurnBoundaryInterrupt(govContext, buildCheckpoint);
+    await govContext.assertResumeClaim?.();
+  } : govContext?.assertResumeClaim;
+
   // Pre-flight breaker check: don't dial a head provider that just burned
   // 3 failures when a healthy alternative sits in the chain.
   if (
@@ -1262,7 +1305,7 @@ async function runProviderAgentLoopInner(
           maxTokens,
           wantNativeTools ? toolDefs : undefined,
           config.reasoningEffort,
-          govContext?.assertResumeClaim,
+          beforeModel,
         );
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
@@ -1277,7 +1320,7 @@ async function runProviderAgentLoopInner(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
-          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, config.reasoningEffort, govContext?.assertResumeClaim);
+          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, config.reasoningEffort, beforeModel);
         }
         throw err;
       }
@@ -1295,7 +1338,7 @@ async function runProviderAgentLoopInner(
         recordProviderSuccess(cbTenant, callConfig.provider);
         break;
       } catch (err) {
-        if (err instanceof ResumeClaimError) throw err;
+        if (err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
         const cls = classifyProviderError(err);
         // FATAL = request-shape error; says nothing about provider health
         // and would replay identically elsewhere — never breaker-counted,
@@ -1565,7 +1608,19 @@ export async function runAgentLoop(config: {
   }
 
   // Route to local CLI if configured
-  if (isLocalMode) {
+  if (env.LLM_PROVIDER === "local") {
+    const gov = config.govContext;
+    let admitted = false;
+    const checkLocal = gov?.hierarchical ? async () => {
+      const run = await readHierarchicalRun(gov);
+      await gov.assertResumeClaim?.();
+      // Local CLI has no provider transcript to freeze or resume.
+      if (run.status !== "RUNNING" || run.handoff) {
+        throw new HandoffInterrupt(gov.runId, run.status, run.handoff?.id ?? null, 0,
+          gov.hierarchical === "manager" && !admitted);
+      }
+    } : undefined;
+    await checkLocal?.();
     logger.info("Using local Claude CLI for agent loop");
     return runLocalAgentLoop({
       systemPrompt: config.systemPrompt,
@@ -1574,7 +1629,10 @@ export async function runAgentLoop(config: {
       maxTurns: config.maxTurns,
       budgetUsd: config.budgetUsd,
       tenantId: config.tenantId,
-      assertResumeClaim: config.govContext?.assertResumeClaim,
+      assertResumeClaim: checkLocal ? async () => {
+        await checkLocal();
+        admitted = true;
+      } : gov?.assertResumeClaim,
       onPaid: (usd) => notifyPaidDelta(config.govContext?.onPaid, usd, { runStepId: config.govContext?.runStepId }),
       onUsage: (input, output) => notifyUsage(config.govContext, input, output),
     });
