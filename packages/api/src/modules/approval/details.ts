@@ -125,6 +125,30 @@ const ESCAPE_TARGET = {
   test: (s: string) => s.length >= 1 && s.length <= 256 && !ESCAPE_TARGET_FORBIDDEN.test(s) && !ESCAPE_TARGET_AMBIGUOUS_SPACE.test(s),
 };
 
+export const MAX_NET_TARGET_LENGTH = 255;
+const NET_TARGET = /^([a-z][a-z0-9+.-]*:\/\/)?(\[[a-f0-9:.]+\]|[a-z0-9.-]+):(\d{1,5})\/?$/i;
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+/** Validate the original spelling before URL parsing can fold Unicode, decode escapes or remove paths.
+ * This describes a requested escape only. Special hosts can be displayed but never grant access here. */
+export function canonicalEscapeNetworkTarget(raw: string): string | null {
+  if (raw.length > MAX_NET_TARGET_LENGTH) return null;
+  const match = NET_TARGET.exec(raw);
+  if (!match) return null;
+  const [, scheme, name, portText] = match;
+  const port = Number(portText); // URL drops explicitly written default ports.
+  if (port < 1 || port > 65535) return null;
+  const ipv6 = name.startsWith("[");
+  if (!ipv6 && !name.split(".").every((label) => DNS_LABEL.test(label))) return null;
+  try {
+    const host = new URL(scheme ? raw : `x://${raw}`).hostname.toLowerCase();
+    if ((!ipv6 && host !== name.toLowerCase()) || leaksSecret(host)) return null;
+    return `${host}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
 const NULL_DETAILS: ApprovalDetails = Object.freeze({
   risk: null,
   permissions: null,
@@ -264,7 +288,10 @@ export function deriveApprovalDetails(type: unknown, metadata: unknown): Approva
       // BRA-P2-02c: the displayed action comes from metadata only (kind + masked target + code),
       // re-validated here; the agent-written `description` is never the source.
       const escapeKind = typeof m.kind === "string" && ESCAPE_KIND.test(m.kind) ? m.kind : null;
-      const target = typeof m.target === "string" && ESCAPE_TARGET.test(m.target) ? m.target : null;
+      const rawTarget = m.target;
+      let target = typeof rawTarget === "string" && ESCAPE_TARGET.test(rawTarget) ? rawTarget : null;
+      // Stored network metadata must already be the canonical host:port bound by the writer.
+      if (target && escapeKind?.startsWith("net.") && canonicalEscapeNetworkTarget(target) !== target) target = null;
       const reasonCode = typeof m.reasonCode === "string" && ESCAPE_REASON.test(m.reasonCode) ? m.reasonCode : null;
       return {
         risk: null,

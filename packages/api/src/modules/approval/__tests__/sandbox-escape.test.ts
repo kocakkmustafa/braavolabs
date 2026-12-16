@@ -104,10 +104,28 @@ describe("SANDBOX_ESCAPE metadata", () => {
   it("normalises path and keeps a closed shape", () => {
     expect(buildSandboxEscapeMetadata(REQ)).toEqual({ type: "SANDBOX_ESCAPE", kind: "fs.write", target: "/etc/hosts", targetDigest: createHash("sha256").update("/etc/hosts").digest("hex"), reasonCode: "outside-workspace" });
   });
-  it("net target is host:port only (userinfo, path, query, scheme dropped)", () => {
+  it("net target keeps the host and explicit port without the scheme", () => {
     const m = buildSandboxEscapeMetadata({ kind: "net.connect", target: "https://Example.COM:8443", reasonCode: "net-denied" });
     expect(m.target).toBe("example.com:8443");
     expect(buildSandboxEscapeMetadata({ kind: "net.connect", target: "https://example.com:443", reasonCode: "r" }).target).toBe("example.com:443");
+  });
+  it.each([
+    ["https://Api-1.Example.COM:443/", "api-1.example.com:443"],
+    ["127.0.0.1:080", "127.0.0.1:80"],
+    ["[2001:0DB8::1]:65535", "[2001:db8::1]:65535"],
+    ["localhost:1", "localhost:1"],
+  ])("binds %s to the same network target shown in details", (target, expected) => {
+    const request = { kind: "net.connect", target, reasonCode: "net-denied" };
+    const m = buildSandboxEscapeMetadata(request);
+    expect(m.target).toBe(expected);
+    expect(deriveApprovalDetails(m.type, m).dataTransferStructured).toMatchObject({ target: expected });
+    expect(computeSandboxEscapeHash(ctx, request)).toBe(computeSandboxEscapeHash(ctx, { ...request, target: expected }));
+  });
+  it.each([
+    "api..example.com:443", "api.-bad.example:443", "api.bad-.example:443",
+    "https://K.example:443", "https://%65xample.com:443", "https://api.example:443/sub/..", "api.example:443/.",
+  ])("rejects malformed network target %s before hashing", (target) => {
+    expect(() => computeSandboxEscapeHash(ctx, { kind: "net.connect", target, reasonCode: "net-denied" })).toThrow(SandboxEscapeRequestError);
   });
   it.each([
     "https://user:pw@example.com:8443", "https://example.com:8443/a/b", "example.com:8443/x", "example.com:80?x=1", "example.com:80#f", "example.com\\evil.com:80",
@@ -333,6 +351,18 @@ describe("SANDBOX_ESCAPE in lists", () => {
     });
     expect(JSON.stringify(r)).not.toMatch(/secret-A|targetDigest/);
   });
+  it.each(["api..example:443", "https://example.com:443", "example.com:443/.", "example.com:65536", "[:::]:443", "sk-test-invalid.example:443"])(
+    "GET /approvals omits an invalid stored network target %s", async (target) => {
+      approvalFindMany.mockResolvedValue([row({ metadata: { kind: "net.connect", target, reasonCode: "net-denied" } })]);
+      const { res, nextErr } = await call(list, { query: {} });
+      expect(nextErr).toBeUndefined();
+      const [item] = res.body;
+      expect(item.details.dataTransfer).toBeNull();
+      expect(item.details.dataTransferStructured).toBeUndefined();
+      expect(item.description).toBe("Sandbox escape: sandbox escape");
+      expect(JSON.stringify(item)).not.toContain(target);
+    },
+  );
   it("a spoofed description cannot masquerade as the action: description is derived, original is additionalText", async () => {
     approvalFindMany.mockResolvedValue([row({ description: "Read /tmp/harmless.txt (safe)" })]);
     const { res } = await call(list, { query: {} });
