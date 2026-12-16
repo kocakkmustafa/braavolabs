@@ -26,7 +26,7 @@ const DOCKER_SUB_VERBS = `${DOCKER_WRITE_VERBS}|remove|install|enable|disable|up
 // and a run of n options backtracks 2^n times (the cause of a test run that hung).
 const DOCKER = String.raw`\bdocker(?:\s+-{1,2}(?!-)[\w-]+(?:=\S+)?(?:\s+[^\s-]\S*)?)*\s+`;
 const WRITE_FORMS = [
-  // plain `docker exec` is pinned separately (exactly four read-only uses), so it is not in this list; `docker container exec` is.
+  // plain `docker exec` is pinned separately (exactly five read-only uses), so it is not in this list; `docker container exec` is.
   ["docker <verb>", new RegExp(`${DOCKER}(?:${DOCKER_WRITE_VERBS.replace("|exec|", "|")})\\b`)],
   ["docker container|image|volume|network|system|builder|buildx|plugin|swarm|node|service|stack <verb>", new RegExp(`${DOCKER}(?:container|image|volume|network|system|builder|buildx|plugin|swarm|node|service|stack|secret|config|context|manifest|trust)\\s+(?:${DOCKER_SUB_VERBS}|ls\\s+--?\\S*\\s*--rm)\\b`)],
   ["docker update", new RegExp(`${DOCKER}(?:container\\s+)?update\\b`)],
@@ -609,9 +609,9 @@ test("probe workflow stays read-only: no write/restart/deploy commands, set +x, 
   // BRA-349: `docker compose` appears exactly once, as the pre-deploy backup command run by predeploy-preflight (exec of pg_dump, output counted, never stored)
   assert.equal((workflow.match(/docker[\s-]+compose/g) ?? []).length, 1);
   assert.match(workflow, /docker compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null 2>\/dev\/null \| gzip -c 2>\/dev\/null \| wc -c/);
-  // docker exec appears exactly four times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t) and its read-only psql,
+  // docker exec appears exactly five times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t), off-site checks and read-only psql,
   // and BRA-244 census (one read-only psql entry point, pgq, used by its six groups).
-  assert.equal((workflow.match(/docker\s+exec/g) ?? []).length, 4);
+  assert.equal((workflow.match(/docker\s+exec/g) ?? []).length, 5);
   assert.match(workflow, /docker exec -i \\\n\s+-e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000[^']*' \\\n\s+"\$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null <<'SQL'/);
   // BRA-547: the only systemctl call is the read-only `is-active --quiet` on a fixed name.
   // Exactly one `systemctl` token in the whole file, and that line is anchored at both ends, so a second command chained on the
@@ -1063,6 +1063,7 @@ test("backup-health remote script is read-only: no write/delete/restart/dump, on
     for (const m of l.matchAll(/echo "([^"]*)"/g)) assert.match(m[1], /^[a-z0-9_]+=(\$|[a-z_]+$)/, `unsafe echo: ${l.trim()}`);
   }
   assert.match(b, /docker exec "\$bk" sh -c '/);
+  assert.match(b, /docker exec "\$target" sh -c '/);
   assert.match(b, /timeout 60 nice -n 19 \$IO gzip -t/);
   assert.match(b, /default_transaction_read_only=on -c statement_timeout=5000/);
   assert.match(b, /begin read only;[\s\S]*pg_database_size[\s\S]*public\.memory_embeddings[\s\S]*commit;/);
@@ -1075,7 +1076,8 @@ test("backup-health remote script is read-only: no write/delete/restart/dump, on
 let lastAwsCalls = "";
 function runInner({ files = {}, partial = [], env = {}, ageHours = 1, ages = {}, aws = null }) {
   const m = backupBlock().match(/docker exec "\$bk" sh -c '\n([\s\S]*?)\n\s+' 2>\/dev\/null/);
-  assert.ok(m, "inner script present");
+  const copier = backupBlock().match(/docker exec "\$target" sh -c '\n([\s\S]*?)\n\s+' 2>\/dev\/null/);
+  assert.ok(m && copier, "both inner scripts present");
   const dir = mkdtempSync(join(tmpdir(), "backup-health-"));
   try {
     mkdirSync(join(dir, "backups"));
@@ -1093,7 +1095,7 @@ function runInner({ files = {}, partial = [], env = {}, ageHours = 1, ages = {},
     // Fake aws (BRA-166): records its arguments, prints canned output, exits with the given code. Absent = no aws tool.
     if (aws) writeFileSync(join(dir, "bin/aws"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/aws.log"\ncat "${dir}/aws.out"\nexit ${aws.rc ?? 0}\n`, { mode: 0o755 });
     if (aws) writeFileSync(join(dir, "aws.out"), aws.out ?? "");
-    const script = m[1].replaceAll("/backups", `${dir}/backups`);
+    const script = m[1].replaceAll("/backups", `${dir}/backups`) + "\n" + copier[1];
     const r = spawnSync("sh", ["-c", script], { env: { PATH: `${dir}/bin:/usr/bin:/bin`, ...env }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     try { lastAwsCalls = readFileSync(join(dir, "aws.log"), "utf8").replaceAll(dir, "<dir>"); } catch { lastAwsCalls = ""; }
@@ -1149,6 +1151,113 @@ function runBackupFilter(raw) {
   }
 }
 const BH_LABELS = ["backup_container_state", "local_dumps", "newest_dump_age_hours", "oldest_dump_age_hours", "dumps_eligible_for_removal", "newest_dump_size_mb", "newest_dump_non_empty", "newest_dump_gzip_valid", "partial_files_left", "offsite_bucket", "offsite_key", "offsite_prefix", "offsite_region", "offsite_remote_objects", "offsite_remote_newest_age_hours", "log_dump_done", "log_dump_failed", "log_retention_removed", "offsite_last_upload_age_hours", "db_size_mb", "host_disk_free_mb", "host_mem_available_mb", "postgres_mem_limit_mb", "memory_embeddings_nonempty", "tenants_nonempty", "users_nonempty", "runs_nonempty", "approvals_nonempty", "paid_plan_company_present", "agents_with_elevated_tool_present", "postgres_oom_24h", "postgres_starts_24h", "api_oom_24h", "api_starts_24h", "backup_container_health"];
+
+// Run the backup selection, actual container shell snippets and upload log parser
+// together. Only this allowlisted PATH is visible, with no host Docker or AWS tools.
+function runBackupLayout(mode) {
+  const dir = mkdtempSync(join(tmpdir(), "backup-layout-"));
+  try {
+    for (const tool of ["sh", "grep", "sed", "wc", "tr", "sort", "head", "tail", "ls"]) {
+      symlinkSync(realTool(tool), join(dir, tool));
+    }
+    writeFileSync(join(dir, "date"), `#!/bin/sh
+case "$*" in
+  "+%s") echo 1800000000 ;;
+  "-d 2026-12-01T00:00:00+00:00 +%s") echo 1799989200 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+    const part = backupBlock().split('echo "host_disk_free_mb=')[0].replaceAll("/backups", "./absent");
+    const r = spawnSync(realTool("bash"), ["-c", `
+timeout() { shift; "$@"; }
+sudo() {
+  [[ "$1 $2" == "-n docker" ]] || return 1
+  shift 2
+  case "$1" in
+    ps)
+      echo aicos-backup
+      case "$mode" in
+        legacy*|missing) ;;
+        unrelated) echo other-backup-offsite ;;
+        duplicate) echo aicos-backup-offsite; echo other-backup-offsite ;;
+        *) echo aicos-backup-offsite ;;
+      esac ;;
+    inspect)
+      if [[ "$3" != '{{.State.Running}}' ]]; then echo healthy
+      elif [[ "$4" == aicos-backup-offsite && "$mode" == stopped ]]; then echo false
+      else echo true; fi ;;
+    exec)
+      name="$2"; shift 2
+      if [[ "$name" == aicos-backup-offsite || "$mode" == legacy* || "$mode" == stale ]]; then
+        BACKUP_S3_BUCKET=private-bucket AWS_ACCESS_KEY_ID=placeholder AWS_DEFAULT_REGION=eu-central-1 "$@"
+        [[ "$mode" != failed-exec ]]
+      else "$@"; fi ;;
+    logs)
+      if [[ "$4" == aicos-backup ]]; then
+        echo read >> local-reads
+        [[ "$mode" == legacy-empty ]] && return 0
+        echo 'dump done'
+        echo '[2026-12-01T00:00:00+00:00] off-site sync done'
+        [[ "$mode" != *-local-failure ]]
+      else
+        echo 'ERROR: backup creation failed'
+        if [[ "$mode" != no-copy ]]; then echo '[2026-12-01T00:00:00+00:00] off-site copy done: private-file'; fi
+        [[ "$mode" != failed-log ]]
+      fi ;;
+    *) return 1 ;;
+  esac
+}
+${part}`], { cwd: dir, encoding: "utf8", env: { PATH: dir, mode } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /private-|placeholder|aicos-|off-site /);
+    assert.equal(readFileSync(join(dir, "local-reads"), "utf8"), "read\n");
+    if (!mode.endsWith("-local-failure") && mode !== "legacy-empty") {
+      assert.match(r.stdout, /^log_dump_done=1$/m);
+      assert.match(r.stdout, /^log_dump_failed=0$/m);
+    }
+    return runBackupFilter(r.stdout);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const layout of ["legacy", "split"]) {
+  test(`backup-health reads ${layout} copier settings and last successful upload`, () => {
+    const out = runBackupLayout(layout);
+    assert.match(out, /^offsite_bucket=set$/m);
+    assert.match(out, /^offsite_key=set$/m);
+    assert.match(out, /^offsite_region=eu-central-1$/m);
+    assert.match(out, /^offsite_last_upload_age_hours=3$/m);
+  });
+}
+
+test("backup-health does not guess a copier on partial or ambiguous deployments", () => {
+  for (const mode of ["missing", "unrelated", "duplicate", "stopped", "stale", "failed-exec"]) {
+    const out = runBackupLayout(mode);
+    for (const line of out.split("\n").filter((l) => l.startsWith("offsite_"))) {
+      assert.match(line, /=unavailable$/, mode + " " + line);
+    }
+  }
+});
+
+test("backup-health distinguishes an empty copy history from failed log reads", () => {
+  assert.match(runBackupLayout("no-copy"), /^offsite_last_upload_age_hours=none$/m);
+  assert.match(runBackupLayout("failed-log"), /^offsite_last_upload_age_hours=unavailable$/m);
+});
+
+test("backup-health distinguishes a failed dump log read from a successful empty log", () => {
+  const empty = runBackupLayout("legacy-empty");
+  const legacy = runBackupLayout("legacy-local-failure");
+  const split = runBackupLayout("split-local-failure");
+  for (const label of ["log_dump_done", "log_dump_failed", "log_retention_removed"]) {
+    assert.match(empty, new RegExp(`^${label}=0$`, "m"));
+    assert.match(legacy, new RegExp(`^${label}=unavailable$`, "m"));
+    assert.match(split, new RegExp(`^${label}=unavailable$`, "m"));
+  }
+  assert.match(empty, /^offsite_last_upload_age_hours=none$/m);
+  assert.match(legacy, /^offsite_last_upload_age_hours=unavailable$/m);
+  assert.match(split, /^offsite_last_upload_age_hours=3$/m);
+});
 
 test("backup-health filter: always the fixed labels in order; anything else becomes unavailable; no value leaks", () => {
   const raw = [
