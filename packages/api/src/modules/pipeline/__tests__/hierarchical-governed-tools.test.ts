@@ -128,6 +128,26 @@ async function runScenario() {
 const terminalWrites = () => m.run.updateMany.mock.calls.map((c: any) => c[0]?.data?.status).filter((s: string) => s === "FAILED" || s === "COMPLETED");
 const delegateRows = () => m.runStep.create.mock.calls.filter((c: any) => String(c[0]?.data?.name ?? "").startsWith("delegate:"));
 
+describe("stored tool lists at hierarchical dispatch", () => {
+  it.each(["delegate", null, 42, false, { name: "delegate" }])("rejects invalid manager configuration (#%#)", async tools => {
+    m.agentFindUnique.mockResolvedValueOnce({ id: "mgr-1", companyId: "co-1", systemPrompt: "mgr", tools });
+    await runScenario();
+    expect(chat).not.toHaveBeenCalled();
+    expect(terminalWrites()).toContain("FAILED");
+    expect(JSON.stringify(m.runStep.update.mock.calls)).toContain("Invalid stored agent tool list");
+  });
+
+  it("records a malformed worker without dispatching its turn", async () => {
+    m.agentFindUnique.mockResolvedValueOnce({ id: "mgr-1", companyId: "co-1", systemPrompt: "mgr", tools: [] })
+      .mockResolvedValueOnce({ id: "worker-1", companyId: "co-1", name: "Worker", systemPrompt: "worker-secret", tools: "bra111_spend" });
+    await runScenario();
+    expect(JSON.stringify(chat.mock.calls)).not.toContain("worker-secret");
+    expect(m.runStep.update.mock.calls.some(([q]) =>
+      q.data.status === "FAILED" && q.data.error === "Invalid stored agent tool list")).toBe(true);
+    expect(spendHandler).not.toHaveBeenCalled();
+  });
+});
+
 // BRA-111 P1 (flag ON): the worker stops at the approval; nothing else runs until it is decided.
 describe("approval-gated tool in a delegated worker (EXACT_ACTION_APPROVAL=true)", () => {
   beforeEach(() => { process.env.EXACT_ACTION_APPROVAL = "true"; });
