@@ -14,6 +14,7 @@
  *   • model hierarchy resolveModelForProvider (§2.4 / F-020),
  *   • trial path routed through the unified loop with the maxTurns clamp.
  */
+import { ResumeClaimError } from "../resume-claim";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ── Module mocks (declared before importing the SUT) ──
@@ -833,7 +834,7 @@ describe("BRA-316 resumed dispatch", () => {
     executeToolMock.mockReset().mockResolvedValue({ status: "COMPLETED", output: {}, durationMs: 0 });
   });
   it("does not start a model call after takeover", async () => {
-    const lost = new Error("claim lost");
+    const lost = new ResumeClaimError(true);
     await expect(loop(vi.fn().mockRejectedValue(lost))).rejects.toBe(lost);
     expect(chatCompletionMock).not.toHaveBeenCalled();
   });
@@ -843,7 +844,7 @@ describe("BRA-316 resumed dispatch", () => {
       active = false;
       throw new ToolsUnsupportedError("GROQ", GROQ_CONFIG.model, "synthetic rejection");
     });
-    await expect(loop(async () => { if (!active) throw new Error("claim lost"); })).rejects.toThrow("claim lost");
+    await expect(loop(async () => { if (!active) throw new ResumeClaimError(true); })).rejects.toThrow(ResumeClaimError);
     expect(chatCompletionMock).toHaveBeenCalledTimes(1);
   });
   it("does not dispatch tools requested by an in-flight model after takeover", async () => {
@@ -855,7 +856,7 @@ describe("BRA-316 resumed dispatch", () => {
         stopReason: "tool_calls", toolUseMode: "native",
       });
     });
-    await expect(loop(async () => { if (!active) throw new Error("claim lost"); })).rejects.toThrow("claim lost");
+    await expect(loop(async () => { if (!active) throw new ResumeClaimError(true); })).rejects.toThrow(ResumeClaimError);
     expect(executeToolMock).not.toHaveBeenCalled();
     expect(chatCompletionMock).toHaveBeenCalledTimes(1);
   });

@@ -2,6 +2,7 @@
  * BRA-227 PR-4b r2 (R1, unit): a paid call whose outcome is UNKNOWN is recorded on the approval as UNKNOWN (approval.run_outcome_unknown),
  * never as NOT_RUN / approval.run_skipped; the race rules; the resume note never tells the model to call again.
  */
+import { ResumeClaimError } from "../../agent/resume-claim";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -105,7 +106,7 @@ describe("R1 reader: the resume note for an UNKNOWN approval never says to call 
 });
 
 it("BRA-316: losing the claim during replay preflight must not run or record a tool", async () => {
-  const lost = new Error("step replaced");
+  const lost = new ResumeClaimError(true);
   const check = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(lost);
   await expect(run(check)).rejects.toBe(lost);
   expect(h.dispatch).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import { ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -586,6 +587,22 @@ export async function executeStep(
     id: runStep.id, status: "RUNNING" as const, startedAt: claimStartedAt,
     run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } },
   };
+  // BRA-316: the original delivery may still be alive after losing its queue lock.
+  // Only approval resumes reuse a running row. Check the original CAS key before
+  // new work. This cannot revoke a request already sent or lock across network I/O.
+  let stopped: ResumeClaimError | undefined;
+  const assertResumeClaim = resumed ? async () => {
+    if (stopped) throw stopped;
+    const read = () => prisma.runStep.findFirst({ where: { ...owned, runId }, select: { id: true } });
+    // Retry a transient read once. A persistent outage is not evidence of takeover.
+    // Let the ordinary ownership-guarded failure exit handle it, never call a provider.
+    const row = await read().catch(read).catch(() => {
+      stopped ??= new ResumeClaimError(false);
+      throw stopped;
+    });
+    if (!row) stopped ??= new ResumeClaimError(true);
+    if (stopped) throw stopped;
+  } : undefined;
   const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
     try {
       await prisma.runStep.update({ where: owned, data });
@@ -688,6 +705,7 @@ export async function executeStep(
           runId: run.id,
           runStepId: runStep.id,
           claimStartedAt,
+          assertResumeClaim,
           tenantId: stepTenantId,
           companyId: run.pipeline.company.id,
           autonomy: agent.autonomy,
@@ -704,6 +722,7 @@ export async function executeStep(
           resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views) }];
         }
       } catch (err) {
+        if (err instanceof ResumeClaimError) throw err;
         logger.warn({ runId: run.id, runStepId: runStep.id, err }, "approved call replay failed — falling back to the model repeating the call");
       }
     }
@@ -748,6 +767,7 @@ export async function executeStep(
           runId: run.id,
           runStepId: runStep.id,
           claimStartedAt,
+          ...(assertResumeClaim ? { assertResumeClaim } : {}),
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
@@ -875,6 +895,7 @@ export async function executeStep(
     };
   } catch (err) {
     await costTail?.finish(); // BRA-335 PR-2: drain first on every exit below (park, re-park, cut, failure); never throws
+    if (err instanceof ResumeClaimError && err.lost) return lostClaim();
     // E3/T2 (§2.3a-2): turn-boundary interrupt is NOT a failure. The step
     // goes back to PENDING — no error, `transcript` deliberately untouched
     // (it carries the checkpoint the takeover resumes from; planResume only
