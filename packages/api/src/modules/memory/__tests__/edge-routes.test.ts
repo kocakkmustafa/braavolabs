@@ -37,17 +37,22 @@ afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
 
 const own = { tenantId: "tenant-A", userId: "user-A", role: "MEMBER" };
 const headers = { Authorization: `Bearer ${jwt.sign(own, key)}`, "Content-Type": "application/json" };
+const tx = { scopedTo: undefined as string | undefined };
 const edge = { fromId: "first", toId: "second", relation: "supports" };
 const post = (data: object) => fetch(`${base}/edges`, { method: "POST", headers, body: JSON.stringify(data) });
 
 beforeEach(() => {
   vi.resetAllMocks();
   db.user.findFirst.mockResolvedValue({ id: own.userId, tenantId: own.tenantId, role: own.role });
-  db.memoryItem.findUnique.mockImplementation(async ({ where: { id } }) => {
-    if (id === "missing") return null;
+  db.memoryItem.findUnique.mockImplementation(async ({ where: { id }, include }) => {
+    if (!["first", "second", "foreign"].includes(id)) return null;
+    if (!include?.company?.select?.tenantId) return { id };
     return { id, company: { tenantId: id === "foreign" ? "tenant-B" : own.tenantId } };
   });
-  transaction.mockImplementation(async fn => fn({ scopedTo: currentTenantId() }));
+  transaction.mockImplementation(async fn => {
+    tx.scopedTo = currentTenantId();
+    return fn(tx);
+  });
 });
 
 function expectNoGraphAccess() {
@@ -70,6 +75,8 @@ describe("memory graph routes", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([{ id: "second" }]);
     expect(transaction).toHaveBeenCalledTimes(1);
+    expect(memory.getRelatedMemories).toHaveBeenCalledTimes(1);
+    expect(memory.getRelatedMemories.mock.calls[0].at(-1)).toBe(tx);
     expect(memory.getRelatedMemories).toHaveBeenCalledWith(own.tenantId, "first", "supports", "both", { scopedTo: own.tenantId });
   });
 
@@ -79,6 +86,8 @@ describe("memory graph routes", () => {
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({ edgeId: "edge-1" });
     expect(transaction).toHaveBeenCalledTimes(1);
+    expect(memory.addEdge).toHaveBeenCalledTimes(1);
+    expect(memory.addEdge.mock.calls[0].at(-1)).toBe(tx);
     expect(memory.addEdge).toHaveBeenCalledWith({ ...edge, weight: 0.5, tenantId: own.tenantId }, { scopedTo: own.tenantId });
   });
 
