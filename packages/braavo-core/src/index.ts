@@ -11,3 +11,5 @@ export * as metadataSync from "./metadata-sync";
 export * from "./run-status";
 export * from "./redact-client";
 export * as devicePairing from "./device-pairing";
+
+export * as approvalReviewer from "./approval-reviewer";
