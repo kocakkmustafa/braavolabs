@@ -36,6 +36,7 @@
 import { Prisma, type Agent, type Pipeline } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import type { ChatMessage } from "../../services/ai-client";
+import { storedToolNames } from "./stored-tools";
 import { readManagerCheckpoint } from "./manager-checkpoint";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
@@ -69,7 +70,7 @@ export function buildManagerContext(workers: Agent[], maxDepth: number): string 
     .map(
       (w) =>
         `  • id="${w.id}" — ${w.name} (${w.role}). Tools: ${
-          Array.isArray(w.tools) && w.tools.length > 0 ? w.tools.join(", ") : "none"
+          storedToolNames(w.tools)?.join(", ") || "none"
         }.`,
     )
     .join("\n");

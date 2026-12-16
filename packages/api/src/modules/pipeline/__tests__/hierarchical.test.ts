@@ -27,6 +27,13 @@ describe("buildManagerContext", () => {
     expect(ctx).toMatch(/empty team/i);
   });
 
+  it("does not stringify nested values or malformed names into the manager prompt", () => {
+    const text = buildManagerContext([{ id: "w", name: "Worker", role: "writer",
+      tools: [["hidden"], { name: "hidden" }, "get_time", "get_time", "not a name"] } as never], 3);
+    expect(text).toContain("Tools: get_time.");
+    expect(text).not.toMatch(/hidden|object Object|not a name/);
+  });
+
   it("lists every worker with id, role, and tool roster", () => {
     const ctx = buildManagerContext(
       [

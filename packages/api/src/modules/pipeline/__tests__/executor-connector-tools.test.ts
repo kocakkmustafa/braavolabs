@@ -52,11 +52,11 @@ const DELETE = "mcp_acme_delete_record";
 const OTHER = "mcp_other_list_items";
 const def = (name: string) => ({ name, description: name, inputSchema: { type: "object" }, handler: vi.fn(), meta: undefined });
 
-const agentWith = (tools: string[]) => ({
+const agentWith = (tools: unknown) => ({
   id: "agent-1", name: "A", role: "researcher", systemPrompt: "sys",
   tools, model: null, maxTokens: null, autonomy: "BALANCED",
 });
-const runWith = (tools: string[]) => ({
+const runWith = (tools: unknown) => ({
   id: "run-1", budgetUsd: 1,
   pipeline: { company: { id: "co-1", name: "Acme", tenantId: "tenant-1", agents: [agentWith(tools)] } },
 });
@@ -83,6 +83,25 @@ beforeEach(() => {
 describe("BRA-243 executor splices only the agent's own connector tools", () => {
   it("an agent that lists no connector tool gets none, even though the tenant installed three", async () => {
     expect(await loopExtraTools(["get_time"])).toEqual([]);
+  });
+
+  it.each([READ, null, false, 42, { name: READ }, Array(201).fill(READ)].map(stored => ({ stored })))(
+    "fails a malformed tool list before dispatch (#%#)", async ({ stored }) => {
+      runFindUnique.mockResolvedValue(runWith(stored));
+      const out = await executeStep("run-1", STEP_DEF, 0, {});
+      expect(runAgentLoopMock).not.toHaveBeenCalled();
+      expect(out).toMatchObject({ status: "FAILED", costUsd: 0, reasoning: "Step failed: Invalid stored agent tool list" });
+    },
+  );
+
+  it("only offers distinct well-formed names, preserving the tenant connector", async () => {
+    const remote = "mcp_acme_List.items-v1";
+    listConnectorTools.mockResolvedValue([def(remote), def(DELETE)]);
+    runFindUnique.mockResolvedValue(runWith(["get_time", [DELETE], 3, null, remote, remote, "bad name", { name: READ }]));
+    await executeStep("run-1", STEP_DEF, 0, {});
+    const config = runAgentLoopMock.mock.calls[0][0];
+    expect(config.toolNames).toEqual(["get_time", remote]);
+    expect([...config.extraTools.keys()]).toEqual([remote]);
   });
 
   it("an agent with an empty tool list gets none", async () => {
