@@ -133,14 +133,14 @@ const BUFFER_AND_PUBLISH = `
   local payload = string.sub(ARGV[1], 1, -2) .. string.format(',"seq":%.0f}', seq)
   local size = redis.call("RPUSH", buf, payload)
   local displaced
-  local ok = pcall(function()
+  local buffered = pcall(function()
     redis.call("EXPIRE", buf, ARGV[2])
     if size > tonumber(ARGV[3]) then displaced = redis.call("LPOP", buf) end
-    redis.call("PUBLISH", ARGV[11], payload)
   end)
+  local ok = buffered and pcall(redis.call, "PUBLISH", ARGV[11], payload)
   -- Rejected commands must never be replayed. Events are best effort:
   -- preserve their history and host-end marker even if live delivery fails.
-  if not ok and direction == "commands" then
+  if not buffered or (not ok and direction == "commands") then
     redis.call("RPOP", buf)
     if displaced then redis.call("LPUSH", buf, displaced) end
     return 0
@@ -182,7 +182,7 @@ async function publishFrame(session: SessionRecord, direction: "commands" | "eve
 
 /**
  * Redact, assign envelope, buffer, and publish a control command aimed at
- * the LOCAL session. Returns whether the publish actually succeeded
+ * the LOCAL session. Returns whether Redis confirmed the publish
  * (adversarial review P2-3): unlike publishSessionEvent, a control command
  * changes agent behavior — a silently-lost `kill` leaves the companion
  * believing the session ended while the local agent keeps running, and a
@@ -199,7 +199,7 @@ export async function publishControlCommand(session: SessionRecord, cmd: Control
   } catch (err) {
     logger.warn(
       { sessionId, tenantId, type: cmd.type, err },
-      "publishControlCommand failed — command NOT delivered",
+      "Relay command delivery could not be confirmed",
     );
     return false;
   }

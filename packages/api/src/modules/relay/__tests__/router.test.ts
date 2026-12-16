@@ -138,14 +138,14 @@ vi.mock("../../../lib/redis", async () => {
         const payload = JSON.stringify({ ...JSON.parse(raw), seq });
         shared.lists.set(key, [...(shared.lists.get(key) ?? []), payload].slice(-Number(cap)));
         shared.expires.set(key, shared.now + Number(ttl));
-        shared.channels.get(channel)?.forEach(cb => cb(payload));
+        if (shared.publishFailure !== "error") shared.channels.get(channel)?.forEach(cb => cb(payload));
         if (keys === 3) {
           const end = String(args[1]);
           shared.strings.set(end, "ended");
           shared.expires.set(end, shared.now + Number(ttl));
           shared.channels.get(end)?.forEach(cb => cb("ended"));
         }
-        return seq;
+        return shared.publishFailure === "error" ? 0 : seq;
       },
       subscribe: async (channel: string) => {
         const handler = (msg: string) => messageHandlers.forEach((h) => h(channel, msg));

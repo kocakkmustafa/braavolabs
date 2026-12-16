@@ -327,7 +327,7 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
     const record = getSession(relayState, sessionId)!;
     const delivered = await publishControlCommand(record, parsed);
     if (!delivered) {
-      throw new AppError(503, "Command could not be delivered — try again.");
+      throw new AppError(503, "Command delivery could not be confirmed. Check the session before retrying.");
     }
 
     if (parsed.type === "kill" && !isDaemonChat(record)) {
