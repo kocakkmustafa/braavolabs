@@ -17,10 +17,10 @@ const envTs = readFileSync(join(ROOT, "packages/api/src/config/env.ts"), "utf8")
 // Comment lines are ignored, then backslash line continuations are joined; each entry is [name, regex].
 // `docker compose` is not listed here: it is pinned separately (exactly one pre-deploy backup exec).
 // Known limits of this text-based check (it reads text, it does not run or parse shell): command substitution,
-// `eval`, and a quoted or escaped command name are not seen. A variable used as a command name is forbidden
+// `eval`, and arbitrary shell expansions are not resolved. A variable used as a command name is forbidden
 // outright (the two `$var` entries at the end), so the common indirection is covered.
 const DOCKER_WRITE_VERBS = "restart|stop|start|kill|rm|rmi|prune|update|create|run|exec|pause|unpause|rename|cp|commit|load|import|pull|push|tag|build|connect|disconnect|save|attach|wait";
-const DOCKER_SUB_VERBS = `${DOCKER_WRITE_VERBS}|install|enable|disable|upgrade|set|scale|rollback|deploy|init|join|leave|use`;
+const DOCKER_SUB_VERBS = `${DOCKER_WRITE_VERBS}|remove|install|enable|disable|upgrade|set|scale|rollback|deploy|init|join|leave|use`;
 // docker global options (`--context x`, `-H unix:///..`, `--log-level error`) may sit before the verb
 // `(?!-)` after the dashes makes each option parse one way only; without it `--a` can split as `-`+`-a` or `--`+`a`,
 // and a run of n options backtracks 2^n times (the cause of a test run that hung).
@@ -35,7 +35,7 @@ const WRITE_FORMS = [
   ["/etc/init.d/<name>", /\/etc\/init\.d\/\S+/],
   ["invoke-rc.d", /\binvoke-rc\.d\b/],
   ["rc-service", /\brc-service\b/],
-  ["systemctl write verb", /\bsystemctl\s+(?:--?(?!-)\S+\s+)*(?:restart|stop|start|reload|kill|enable|disable|mask|unmask|reboot|poweroff|halt|isolate|daemon-reload)\b/],
+  ["systemctl write verb", /\bsystemctl\s+(?:--?(?!-)\S+\s+)*(?:restart|try-restart|reload-or-restart|reload-or-try-restart|set-property|stop|start|reload|kill|enable|disable|mask|unmask|reboot|poweroff|halt|isolate|daemon-reload)\b/],
   ["systemd-run", /\bsystemd-run\b/],
   ["nginx -s", /\bnginx\s+(?:-\S+\s+)*-s\s*(?:reload|stop|quit|reopen)\b/],
   ["fuser -k", /\bfuser\s+(?:-\S+\s+)*-[a-zA-Z]*k/],
@@ -55,9 +55,39 @@ const WRITE_FORMS = [
   ["var=<command name>", /(?<=\w)\+?=\s*\(?\s*["']?(?:docker|systemctl|service|kill|pkill|killall)\b/],
 ];
 const stripComments = (text) => text.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+// Keep the original checks. Additionally fold literal shell words for a small set
+// of commands, without treating quoted data passed to echo/printf as commands.
+// Leave expansions alone and never execute text from a fixture.
+function literalCommands(code) {
+  const commands = [];
+  for (const line of code.split("\n")) {
+    if (!/['"\\]/.test(line)) continue;
+    let command = "";
+    let quote = "";
+    const flush = () => {
+      const match = /^\s*(?:(?:sudo|command|exec)\s+(?:-\S+\s+)*)?(?:\/[\w./-]*\/|\/)?((?:docker|systemctl|service)\s.*)$/.exec(command);
+      if (match) commands.push(match[1]);
+      command = "";
+    };
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === "\\" && i + 1 < line.length && (!quote || (quote === '"' && /["\\]/.test(line[i + 1])))) command += line[++i];
+      else if (c === quote) quote = "";
+      else if (quote) command += c;
+      else if (c === "'" || c === '"') quote = c;
+      else if (c === "#" && (!command || /\s/.test(line[i - 1]))) break;
+      else if (";&|({".includes(c)) flush();
+      else command += c;
+    }
+    if (!quote) flush();
+  }
+  return commands;
+}
 const writeForms = (text) => {
-  const code = stripComments(text).replace(/\\\n\s*/g, " ");
-  return WRITE_FORMS.filter(([, re]) => re.test(code)).map(([name]) => name);
+  const code = stripComments(text).replace(/\\\r?\n/g, "");
+  const literals = literalCommands(code);
+  // A quoted argument may itself name a command. Only match a folded command at its start.
+  return WRITE_FORMS.filter(([, re]) => re.test(code) || literals.some(cmd => re.exec(cmd)?.index === 0)).map(([name]) => name);
 };
 const assertNoWriteForms = (text, label) => assert.deepEqual(writeForms(text), [], `${label}: forbidden write form`);
 // Every remote body (`bash -s` heredoc) of the workflow, by tag.
@@ -536,6 +566,9 @@ test("BRA-554 quoted arguments and read-only commands stay allowed", () => {
     '# "docker" restart x',
     '"systemctl" --user status x',
     'docker ps --filter "name=restart"',
+    'docker inspect "docker" "restart"',
+    'systemctl status "docker" restart',
+    "printf '%s' \"ok \\\"; 'docker' restart x; tail\"",
   ]) assert.deepEqual(writeForms(safe), [], safe);
 });
 
