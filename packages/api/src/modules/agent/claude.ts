@@ -105,7 +105,7 @@ export interface AgentGovContext {
    */
   onPaid?: (deltaUsd: number) => void;
   /** BRA-209: one token pair per model response, before tool execution. Tool charges have no token usage. */
-  onUsage?: (inputTokens: number, outputTokens: number) => void;
+  onUsage?: (inputTokens: number | null, outputTokens: number | null) => void;
 }
 
 /**
@@ -124,7 +124,7 @@ export function notifyPaidDelta(cb: ((deltaUsd: number) => void) | undefined, de
   }
 }
 
-function notifyUsage(ctx: AgentGovContext | undefined, input: number, output: number): void {
+function notifyUsage(ctx: AgentGovContext | undefined, input: number | null, output: number | null): void {
   try {
     ctx?.onUsage?.(input, output);
   } catch (err) {
@@ -1330,7 +1330,8 @@ async function runProviderAgentLoopInner(
     ledger.usd = totalCost + costUsd;
     // BRA-335 PR-1: tell the executor now (before the tools run), so a step that fails or is cut later still reports this turn
     notifyPaidDelta(govContext?.onPaid, costUsd, { runStepId: govContext?.runStepId });
-    notifyUsage(govContext, result.inputTokens, result.outputTokens);
+    if (result.usageIncomplete) notifyUsage(govContext, null, null);
+    else notifyUsage(govContext, result.inputTokens, result.outputTokens);
 
     const requestedCalls = result.toolCalls ?? [];
     if (toolsForbidden && requestedCalls.length > 0) {

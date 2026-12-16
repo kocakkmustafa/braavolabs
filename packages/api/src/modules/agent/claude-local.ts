@@ -93,7 +93,7 @@ function stripToolCalls(text: string): string {
 async function callClaudeCLI(
   prompt: string,
   systemPrompt?: string,
-): Promise<{ result: string; costUsd: number; inputTokens: number; outputTokens: number }> {
+): Promise<{ result: string; costUsd: number; inputTokens: number | null; outputTokens: number | null }> {
   // Use stdin piping to avoid OS argument length limits with long prompts AND system prompts
   const args = ["-p", "-", "--output-format", "json"];
 
@@ -134,8 +134,8 @@ async function callClaudeCLI(
         resolve({
           result: response.result ?? "",
           costUsd: response.total_cost_usd ?? 0,
-          inputTokens: response.usage?.input_tokens ?? 0,
-          outputTokens: response.usage?.output_tokens ?? 0,
+          inputTokens: response.usage?.input_tokens ?? null,
+          outputTokens: response.usage?.output_tokens ?? null,
         });
       } catch (parseErr) {
         logger.error({ stdout: stdout.slice(0, 500) }, "Failed to parse Claude CLI JSON output");
@@ -273,8 +273,8 @@ async function executeLocalTurn(
   return {
     content,
     toolCalls: toolCallResults,
-    inputTokens: cliResult.inputTokens,
-    outputTokens: cliResult.outputTokens,
+    inputTokens: cliResult.inputTokens ?? 0,
+    outputTokens: cliResult.outputTokens ?? 0,
     costUsd: cliResult.costUsd,
     stopReason: toolCallResults.length > 0 ? "tool_use" : "end_turn",
   };

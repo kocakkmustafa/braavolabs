@@ -439,6 +439,16 @@ describe("BRA-210 — a RESUMED delegation that then crashes keeps prior + newly
 });
 
 describe("BRA-209: use only measured tokens across interrupted attempts", () => {
+  it("does not turn missing usage into measured zero or overwrite it on a later turn", async () => {
+    await attempt((n) => {
+      if (n === 1) return { ...delegate(), inputTokens: 0, outputTokens: 0, usageIncomplete: true };
+      if (n === 2) return resp({ content: "done", inputTokens: 0, outputTokens: 0 });
+      return resp({ content: "done" });
+    });
+    expect(managerRows()[0]).toMatchObject({ status: "COMPLETED", promptTokens: null, completionTokens: null });
+    expect(delegateRows()[0]).toMatchObject({ status: "COMPLETED", promptTokens: 0, completionTokens: 0 });
+  });
+
   it("records only the manager's own usage when its next call fails", async () => {
     await attempt((n) => {
       if (n === 1) return { ...delegate(), inputTokens: 41, outputTokens: 3 };

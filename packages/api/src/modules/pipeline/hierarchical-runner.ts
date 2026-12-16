@@ -117,11 +117,13 @@ function loopSpend(prior?: InterruptedDelegation | null) {
   let promptTokens = prior?.promptTokens ?? 0;
   let completionTokens = prior?.completionTokens ?? 0;
   let sawUsage = false;
-  function onUsage(input: number, output: number) {
+  function onUsage(input: number | null, output: number | null) {
     sawUsage = true;
     if (!known) return;
-    known = valid(input) && valid(output) && valid(promptTokens + input) && valid(completionTokens + output);
-    if (!known) return;
+    if (!valid(input) || !valid(output) || !valid(promptTokens + input) || !valid(completionTokens + output)) {
+      known = false;
+      return;
+    }
     promptTokens += input;
     completionTokens += output;
   }
