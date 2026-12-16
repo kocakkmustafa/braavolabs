@@ -79,6 +79,11 @@ export interface AgentGovContext {
    * Absent (sequential runner, bare calls) = unchanged behaviour.
    */
   hierarchical?: "manager" | "worker";
+  /** Shared only by the manager and its workers. A fast approval decision may
+   * restore RUNNING before the opening turn finishes persisting its results. */
+  approvalStop?: { status: string | null };
+  /** Keep the last full manager turn for the PENDING write even if the live write fails. */
+  onCheckpoint?: (checkpoint: TranscriptCheckpoint) => void;
   /**
    * BRA-227 PR-1: set by the sequential executor ONLY while EXACT_ACTION_APPROVAL is ON. A turn in which a tool call
    * opened an approval ends the loop at the turn boundary (checkpoint persisted, tool results included) by throwing
@@ -410,6 +415,9 @@ async function executeToolCalls(
         ...govContext,
         ...(extraTools ? { extraTools } : {}),
       });
+      if (result.status === "PENDING_APPROVAL" && govContext.hierarchical && govContext.approvalStop) {
+        govContext.approvalStop.status ??= "WAITING_APPROVAL";
+      }
       const errorMsg =
         result.status === "PENDING_APPROVAL"
           ? approvalPauseText(result.approvalId)
@@ -637,6 +645,7 @@ async function persistTurnCheckpoint(
   govContext: AgentGovContext,
   checkpoint: TranscriptCheckpoint,
 ): Promise<void> {
+  govContext.onCheckpoint?.(checkpoint);
   try {
     // Tenant-bound write (rule #10): a step of another tenant is never touched.
     const { count } = await prisma.runStep.updateMany({
@@ -1422,6 +1431,12 @@ async function runProviderAgentLoopInner(
         govContext,
         serializeCheckpoint(checkpointMessages, turns.length, toolUseMode, totalCost, systemPromptHash),
       );
+    }
+
+    // BRA-209: a manager can open a gate itself or receive an interrupted delegation
+    // on the final turn. There may be no next turn to observe WAITING_APPROVAL.
+    if (govContext?.hierarchical && govContext.approvalStop?.status === "WAITING_APPROVAL") {
+      throw new HandoffInterrupt(govContext.runId, "WAITING_APPROVAL", null, totalCost);
     }
 
     // BRA-227 PR-1: a tool call opened an approval and the executor can resume this step (flag ON): stop HERE, at

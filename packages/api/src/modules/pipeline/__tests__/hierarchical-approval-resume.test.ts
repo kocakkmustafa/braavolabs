@@ -494,6 +494,18 @@ describe("BRA-209 manager checkpoint at approval", () => {
     expect(spendHandler).not.toHaveBeenCalled();
   });
 
+  it("leaves a fast decision to the queued job instead of starting another manager turn", async () => {
+    m.runStep.updateMany.mockImplementationOnce(async () => {
+      decide("APPROVED");
+      return { count: 1 };
+    });
+    await attempt((n) => n === 1 ? { ...gate(), inputTokens: 100 } : resp({ content: "unexpected" }));
+    expect(chat).toHaveBeenCalledOnce();
+    expect(runStatus).toBe("RUNNING");
+    expect(terminal).toBeNull();
+    expect(managerRows()[0]).toMatchObject({ status: "PENDING", promptTokens: 100 });
+  });
+
   it("never asks the model to spend a consumed grant again", async () => {
     await attempt(gate);
     decide("APPROVED");

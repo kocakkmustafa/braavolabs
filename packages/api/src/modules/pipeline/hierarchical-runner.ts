@@ -18,7 +18,7 @@ import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { beatRun } from "../run/heartbeat";
-import { runAgentLoop, type AgentGovContext } from "../agent/claude";
+import { runAgentLoop, type AgentGovContext, type TranscriptCheckpoint } from "../agent/claude";
 import { isStepApprovalGateEnabled, pipelineHasGatedSteps } from "./step-approval";
 import { registerTool, getTool } from "../agent/registry";
 import {
@@ -167,20 +167,21 @@ function loopSpend(prior?: InterruptedDelegation | null) {
  * new approval. Nothing is run on the model's behalf here.
  */
 export async function buildResumeGuidance(runId: string, tenantId: string, stepRowId: string, truncated = false): Promise<string> {
-  let rows: Array<{ status: string; metadata: unknown }> = [];
+  let rows: Array<{ status: string; metadata: unknown; consumedAt: Date | null }> = [];
   try {
-    rows = (await prisma.approval.findMany({
+    rows = await prisma.approval.findMany({
       // SPEND only: an ask_user answer and an external-control decision reach the loop through the steering
       // channel / the decide handler, not through "call it again".
       where: { runId, tenantId, type: "SPEND", metadata: { path: ["runStepId"], equals: stepRowId } },
-      select: { status: true, metadata: true },
+      select: { status: true, metadata: true, consumedAt: true },
       orderBy: { createdAt: "asc" },
-    })) as Array<{ status: string; metadata: unknown }>;
+    });
   } catch (err) {
     logger.warn({ runId, err: (err as Error).message }, "resume guidance: approval read failed (non-fatal) — resuming without decisions");
   }
   const lines = rows.map((a) => {
     const tool = String((a.metadata as { toolName?: unknown } | null)?.toolName ?? "a tool").slice(0, 80);
+    if (a.consumedAt) return `- ${tool}: approval already used. Do not repeat this call.`;
     if (a.status === "APPROVED") return `- ${tool}: APPROVED. Call it again with exactly the same input to run it once.`;
     if (a.status === "PENDING") return `- ${tool}: still waiting for a decision. Do not call it again.`;
     return `- ${tool}: ${a.status === "REJECTED" ? "REJECTED" : "EXPIRED"}. It was not run; do not retry it, continue without it or report that it was refused.`;
@@ -373,6 +374,7 @@ function ensureDelegateToolRegistered(): void {
             runStepId: stepRowId,
             autonomy: worker.autonomy,
             hierarchical: "worker",
+            approvalStop: ctx.runStop,
             onPaid: workerSpend.onPaid,
             onUsage: workerSpend.onUsage,
           },
@@ -507,6 +509,7 @@ function requireManagerGovContext(ctx: DelegationContext, autonomy: DelegationAu
     runStepId: ctx.managerStepId,
     autonomy,
     hierarchical: "manager",
+    approvalStop: ctx.runStop,
   };
 }
 
@@ -586,6 +589,7 @@ export async function processHierarchicalRun(opts: {
   };
 
   const managerSpend = loopSpend();
+  let managerCheckpoint: TranscriptCheckpoint | undefined;
   let finalOutput: string;
   // BRA-111: the governed manager loop checkpoints its transcript on the `manager:dispatch` row every turn; the row
   // is closed in `finally` (like a sequential step) so it neither stays RUNNING nor keeps the whole conversation.
@@ -606,7 +610,12 @@ export async function processHierarchicalRun(opts: {
         // BRA-111: the manager loop is governed too (approval gate, tenant scope, rate limit,
         // tool_calls rows on the `manager:dispatch` step, pause/cancel at turn boundaries).
         // No dispatch row → no safe place to record calls: fail closed rather than run ungoverned.
-        govContext: { ...requireManagerGovContext(ctx, manager.autonomy), onPaid: managerSpend.onPaid, onUsage: managerSpend.onUsage },
+        govContext: {
+          ...requireManagerGovContext(ctx, manager.autonomy),
+          onPaid: managerSpend.onPaid,
+          onUsage: managerSpend.onUsage,
+          onCheckpoint: (checkpoint) => { managerCheckpoint = checkpoint; },
+        },
       });
       managerSpend.onResult(result);
       ctx.totalCost.value += result.totalCostUsd ?? 0;
@@ -667,7 +676,9 @@ export async function processHierarchicalRun(opts: {
             error: managerOutcome.error ?? null,
             // Same as a sequential step: a COMPLETED / FAILED row drops its per-turn checkpoint (a crash carrier
             // only). A PENDING row keeps it, as the sequential interrupt path does ("a takeover resumes from here").
-            ...(closeStatus === "PENDING" ? {} : { transcript: Prisma.DbNull, completedAt: new Date() }),
+            ...(closeStatus === "PENDING"
+              ? managerCheckpoint ? { transcript: managerCheckpoint as unknown as Prisma.InputJsonValue } : {}
+              : { transcript: Prisma.DbNull, completedAt: new Date() }),
           },
         });
       } catch (err) {
