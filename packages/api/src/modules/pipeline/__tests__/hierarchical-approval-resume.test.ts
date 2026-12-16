@@ -45,7 +45,7 @@ vi.mock("../../../services/ai-client", async (orig) => ({
   chatCompletion: (...a: unknown[]) => chat(...a),
 }));
 
-import { processHierarchicalRun } from "../hierarchical-runner";
+import { buildResumeGuidance, processHierarchicalRun } from "../hierarchical-runner";
 import { registerTool } from "../../agent/registry";
 
 const T = "tenant-A";
@@ -93,7 +93,7 @@ beforeEach(() => {
   m.tenantFindUnique.mockResolvedValue({ plan: "PRO" });
   m.agentFindUnique.mockImplementation(async ({ where }: any) =>
     where.id === "mgr-1"
-      ? { id: "mgr-1", companyId: "co-1", name: "Mgr", systemPrompt: "mgr", tools: [], model: null, autonomy: "BALANCED" }
+      ? { id: "mgr-1", companyId: "co-1", name: "Mgr", systemPrompt: "mgr", tools: ["bra111r_spend"], model: null, autonomy: "BALANCED" }
       : { id: where.id, companyId: "co-1", name: "Worker", systemPrompt: "w", tools: ["bra111r_free", "bra111r_spend"], model: null, autonomy: "AUTONOMOUS" });
   m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
   m.agentFindMany.mockResolvedValue([]);
@@ -471,5 +471,35 @@ describe("BRA-209: use only measured tokens across interrupted attempts", () => 
     decide("REJECTED");
     await attempt((n) => (n === 1 ? delegate() : resp({ content: "done" })));
     expect(delegateRows()[0]).toMatchObject({ status: "COMPLETED", promptTokens: null, completionTokens: null });
+  });
+});
+
+describe("BRA-209 manager checkpoint at approval", () => {
+  const gate = () => resp({
+    stopReason: "tool_calls", toolCalls: [call("m1", "bra111r_spend", { budgetUsd: 50 })],
+    inputTokens: 5_000_000, // more than the loop budget, no following turn boundary
+  });
+
+  it("parks on a direct last-turn gate even when the live checkpoint write failed", async () => {
+    m.runStep.updateMany.mockRejectedValueOnce(new Error("synthetic checkpoint write outage"));
+    await attempt(gate);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(approvals).toHaveLength(1);
+    expect(runStatus).toBe("WAITING_APPROVAL");
+    expect(terminal).toBeNull();
+    const [row] = managerRows();
+    expect(row).toMatchObject({ status: "PENDING", promptTokens: 5_000_000, completionTokens: 10_000 });
+    expect(row.transcript.messages.at(-1)).toMatchObject({ role: "tool", toolCallId: "m1" });
+    expect(runCost).toBeGreaterThan(1);
+    expect(spendHandler).not.toHaveBeenCalled();
+  });
+
+  it("never asks the model to spend a consumed grant again", async () => {
+    await attempt(gate);
+    decide("APPROVED");
+    approvals[0].consumedAt = new Date();
+    const note = await buildResumeGuidance("run-1", T, managerRows()[0].id);
+    expect(note).toContain("already used");
+    expect(note).not.toContain("Call it again");
   });
 });
