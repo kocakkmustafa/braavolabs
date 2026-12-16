@@ -125,6 +125,14 @@ vi.mock("../../../lib/redis", () => {
             });
             return m;
           },
+          set: (key: string, value: string, mode: string, seconds: number) => {
+            ops.push(() => {
+              shared.strings.set(key, value);
+              if (mode === "EX") shared.expires.set(key, shared.now + seconds);
+              return "OK";
+            });
+            return m;
+          },
           rpush: (key: string, val: string) => {
             ops.push(() => {
               expireIfNeeded(shared, key);
@@ -961,6 +969,7 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       }
       expect(relayState.sessions.size).toBe(50);
       expect(__relayTestControls.keys("tenant-churn").length).toBe(160);
+      expect(__relayTestControls.ttl(`relay:sess:ended:tenant-churn:${[...relayState.sessions.keys()][0]}`)).toBe(3600);
       expect(__relayTestControls.keys("tenant-churn").every((key: string) => !key.includes(":seq:") && __relayTestControls.ttl(key) === 3600)).toBe(true);
       __relayTestControls.setClock(86401);
       expect(__relayTestControls.keys("tenant-churn")).toEqual([]);

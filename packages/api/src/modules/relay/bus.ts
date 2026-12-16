@@ -51,6 +51,19 @@ const CMDS_BUFFER_KEY = (tenantId: string, sessionId: string) => `relay:sess:cmd
 export const relayEventChannel = EVENTS_CHANNEL;
 export const relayCommandChannel = CMDS_CHANNEL;
 
+// A small host-end marker and notification on the same tenant-scoped name.
+// Command listeners never have to load or subscribe to the host's output history.
+export const relayHostEnd = (tenantId: string, sessionId: string) => `relay:sess:ended:${ns(tenantId, sessionId)}`;
+
+export async function hasHostEnded(tenantId: string, sessionId: string): Promise<boolean> {
+  try {
+    return await redis.get(relayHostEnd(tenantId, sessionId)) === "ended";
+  } catch (err) {
+    logger.warn({ tenantId, sessionId, err }, "Relay end marker unavailable, using session registry");
+    return false;
+  }
+}
+
 /**
  * The registry already owns the lifetime of this single-process session.
  * Allocate synchronously before the first Redis await, so concurrent calls
@@ -81,14 +94,19 @@ export async function publishSessionEvent(session: SessionRecord, input: Session
     const full = { ...redacted, sessionId, seq, ts: new Date().toISOString() } as SessionEvent;
     const payload = JSON.stringify(full);
     const buf = EVENTS_BUFFER_KEY(tenantId, sessionId);
-    const result = await redis
+    const batch = redis
       .multi()
       .rpush(buf, payload)
       .ltrim(buf, -BUFFER_MAX, -1)
       .expire(buf, TTL_SECONDS)
-      .publish(EVENTS_CHANNEL(tenantId, sessionId), payload)
-      .exec();
-    if (!result || result.length !== 4 || result.some(([err]) => err)) {
+      .publish(EVENTS_CHANNEL(tenantId, sessionId), payload);
+    const ending = input.type === "status" && input.state === "ended";
+    if (ending) {
+      const key = relayHostEnd(tenantId, sessionId);
+      batch.set(key, "ended", "EX", TTL_SECONDS).publish(key, "ended");
+    }
+    const result = await batch.exec();
+    if (!result || result.length !== (ending ? 6 : 4) || result.some(([err]) => err)) {
       throw new Error("Relay publish transaction failed");
     }
   } catch (err) {

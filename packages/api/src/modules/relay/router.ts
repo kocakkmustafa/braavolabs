@@ -58,6 +58,8 @@ import {
   publishControlCommand,
   getBufferedControlCommands,
   relayCommandChannel,
+  relayHostEnd,
+  hasHostEnded,
 } from "./bus";
 import {
   createRedisRegistryStore,
@@ -357,7 +359,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
   const record = getSession(relayState, sessionId)!;
   const daemonChat = isDaemonChat(record);
   const commands = relayCommandChannel(tenantId, sessionId);
-  const events = relayEventChannel(tenantId, sessionId);
+  const endSignal = relayHostEnd(tenantId, sessionId);
   if (!tryAcquireSseSlot(tenantId)) {
     res.status(429).json({ error: "Too many concurrent relay streams for this workspace." });
     return;
@@ -383,7 +385,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     clearInterval(heartbeat);
     sub.removeAllListeners("message");
     sub.unsubscribe(commands).catch(() => {});
-    sub.unsubscribe(events).catch(() => {});
+    sub.unsubscribe(endSignal).catch(() => {});
     sub.quit().catch(() => {});
     try { res.end(); } catch { /* already ended */ }
   }
@@ -410,14 +412,9 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
   sub.on("message", (channel: string, msg: string) => {
     if (closed) return;
     try {
-      // Host end can originate on another API instance. Session events are
-      // lifecycle signals only here and must never become command frames.
-      if (channel === events) {
-        const event = JSON.parse(msg) as SessionEvent;
-        if (event.type === "status" && event.state === "ended") {
-          record.status = "ended";
-          finish();
-        }
+      if (channel === endSignal && msg === "ended") {
+        record.status = "ended";
+        finish();
         return;
       }
       if (channel !== commands) return;
@@ -453,18 +450,18 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
   req.on("close", cleanup);
 
   try {
-    await Promise.all([sub.subscribe(events), sub.subscribe(commands)]);
+    await Promise.all([sub.subscribe(endSignal), sub.subscribe(commands)]);
     if (closed) return;
-    const [backlog, history] = await Promise.all([
+    const [backlog, hostEnded] = await Promise.all([
       getBufferedControlCommands(sessionId, tenantId),
-      getBufferedSessionEvents(sessionId, tenantId),
+      hasHostEnded(tenantId, sessionId),
     ]);
     // Catch an end persisted between the initial ownership check and subscription.
     await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
     if (closed) return;
     if (getSession(relayState, sessionId) !== record) return finish();
     // The end frame may already exist while the registry update is still in flight.
-    if (history.some((event) => event.type === "status" && event.state === "ended")) {
+    if (hostEnded) {
       record.status = "ended";
       return finish();
     }
