@@ -12,6 +12,8 @@ export const UI_LAB_PORT = Number(process.env.E2E_UI_LAB_PORT ?? 4312);
 
 /** BRA-UX-05e: third UI instance (same build) with İşler + iş sayfası flags ON but the code-change flag OFF (proves "flag off = no card, no request"). */
 export const UI_WS_PORT = Number(process.env.E2E_UI_WS_PORT ?? 4313);
+/** BRA-240: only this instance redirects approvals into the unified inbox. */
+export const UI_INBOX_PORT = Number(process.env.E2E_UI_INBOX_PORT ?? 4315);
 
 /** Loopback origin of the real API (request contexts talk to it directly). */
 export const API_ORIGIN = `http://127.0.0.1:${API_PORT}`;
@@ -21,6 +23,7 @@ export const UI = `http://operator.example:${UI_PORT}`;
 export const UI_LAB = `http://operator.example:${UI_LAB_PORT}`;
 /** Authority of the İşler/iş sayfası-ON, code-change-OFF UI instance (BRA-UX-05e). */
 export const UI_WS = `http://operator.example:${UI_WS_PORT}`;
+export const UI_INBOX = `http://operator.example:${UI_INBOX_PORT}`;
 
 /** BRA-P0-10: deterministic fake OpenAI-compatible LLM (e2e/support/fake-llm.ts). Loopback only. */
 export const FAKE_LLM_PORT = Number(process.env.E2E_FAKE_LLM_PORT ?? 4314);
