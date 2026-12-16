@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
+import { prepareExportPart } from "./personal-export";
+import { ApiRequestError } from "./api";
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -18,7 +20,7 @@ async function settle() { for (let n = 0; n < 8; n++) await Promise.resolve(); }
 function settingsHarness() {
   const h: any = {
     session: { token: "synthetic-A", tenantId: "tenant-A", revision: 1 },
-    calls: [], writes: [], feedback: [], pending: {}, tree: null,
+    downloads: [], revoked: [], calls: [], writes: [], feedback: [], pending: {}, tree: null,
   };
   const instances = new Map<string, any>();
   let context: any;
@@ -50,7 +52,7 @@ function settingsHarness() {
       billingUsage: { plan: "INDIVIDUAL", live: { runs: 0, toolCalls: 0 } }, billingSubscription: {}, billingEntitlement: { effectiveTier: null, provider: null, expiresAt: null, autoRenew: null },
       getReferral: { code: "synthetic-referral", stats: {} },
       listProviders: [{ provider: "fixture", name: "Fixture", fields: [], setupGuide: "fixture" }],
-      "users.me": { name: "Profile-A", email: "private-A@example.invalid", createdAt: "2026-01-01", tenant: { name: "Workspace-A" } },
+      "users.me": { id: "user-A", name: "Profile-A", email: "private-A@example.invalid", createdAt: "2026-01-01", tenant: { name: "Workspace-A" } },
       getNotificationPrefs: {}, listCompanies: [{ id: "company-A", name: "Company-A" }, { id: "company-B", name: "Company-B" }],
       listIntegrations: [{ provider: "fixture", status: "ACTIVE", fieldsSet: [] }],
       "ai-get": { provider: "ANTHROPIC", model: "stored-A", hasApiKey: true, maskedApiKey: "masked-A", baseUrl: "" },
@@ -88,7 +90,8 @@ function settingsHarness() {
     if (name === "react/jsx-runtime") return { jsx: element, jsxs: element };
     if (name === "next/navigation") return { useRouter: () => ({ replace: (path: string) => h.feedback.push(["replace", path]) }) };
     if (name === "next-intl") return { useLocale: () => "en", useTranslations: () => (key: string) => key };
-    if (name.endsWith("/api")) return { api, apiFetch };
+    if (name.endsWith("/personal-export")) return { prepareExportPart };
+    if (name.endsWith("/api")) return { api, apiFetch, ApiRequestError };
     if (name.endsWith("/store")) return { useAppStore: store, captureAuthSession: () => ({ ...h.session }), isAuthSessionCurrent: current };
     if (name.endsWith("/useAuthGuard")) return { useAuthGuard: () => ({ token: h.session.token, hydrated: true }) };
     if (name.endsWith("/Toast")) return { useToast: () => ({ toast: (...args: any[]) => h.feedback.push(args) }) };
@@ -102,7 +105,18 @@ function settingsHarness() {
     throw new Error(`Unexpected Settings import: ${name}`);
   };
   runInNewContext("(function(require,module,exports){" + code + "\n})", {
-    console, AbortController, setTimeout, clearTimeout, fetch: rawFetch,
+    console, AbortController, setTimeout, clearTimeout, fetch: rawFetch, Blob,
+    URL: { createObjectURL(blob: Blob) { h.blob = blob; return "blob:fixture"; }, revokeObjectURL(url: string) { h.revoked.push(url); } },
+    document: {
+      body: { appendChild() {} },
+      createElement: () => ({
+        download: "", remove() {},
+        click() {
+          if (h.rejectDownload) throw new Error("Download blocked");
+          h.downloads.push({ name: this.download, blob: h.blob });
+        },
+      }),
+    },
     window: { location: { search: "", set href(value: string) { h.feedback.push(["href", value]); } } },
   })(requireLocal, module, module.exports);
   function renderComponent(component: any, id: string) {
@@ -285,5 +299,142 @@ it("BRA-326 settings: the error is announced to assistive technology (role=alert
   const h = settingsHarness(); await pressManageBilling(h, Promise.resolve({}));
   const alert = h.find((n: any) => n.props?.role === "alert");
   expect(JSON.stringify(alert.props.children)).toContain("app.billing.portalUnavailable");
+  h.unmount();
+});
+
+// BRA-145: run the Settings callbacks with synthetic responses and download links.
+const part = (page: number, nextCursor: string | null) => ({
+  profile: { id: "user-A" }, tenant: { id: "tenant-A" }, activity: [{ action: "test" }],
+  exportedAt: "2026-01-01T00:00:00Z", notificationPreferences: null, skillPublisher: null,
+  companyMemberships: [], approvalDecisions: [], devices: [], ownedRuns: [],
+  subscription: { storeSubscriptions: [{ id: page }] },
+  exportLimits: { page, perList: 1000, truncatedLists: nextCursor ? ["subscription.storeSubscriptions"] : [], nextCursor },
+});
+type ExportHarness = {
+  calls: [string, string, string | null, AbortSignal][];
+  pending: Record<string, Promise<unknown>>;
+  button(key: string): { props: { onClick(): Promise<void> } };
+  render(): void;
+};
+const exportCalls = (h: ExportHarness) => h.calls.filter(([name]) => name === "users.exportMyData");
+async function download(h: ExportHarness, result: unknown, button = "exportMyData") {
+  const press = h.button(`app.settings.${button}`).props.onClick;
+  h.pending["users.exportMyData"] = result instanceof Error ? Promise.reject(result) : Promise.resolve(result);
+  await press();
+  h.render();
+}
+
+it("downloads separate JSON parts, strips the continuation, and shows whether more data remains", async () => {
+  const h = settingsHarness(); await h.mount();
+  await download(h, part(1, "synthetic-cursor"));
+  expect(h.text()).toContain("app.settings.exportMore");
+  expect(h.text()).not.toContain("synthetic-cursor");
+  expect(exportCalls(h)).toHaveLength(1);
+  expect(h.downloads).toHaveLength(1);
+  await download(h, part(2, null), "exportNext");
+  expect(exportCalls(h).map(call => call[2])).toEqual([null, "synthetic-cursor"]);
+  expect(h.text()).toContain("app.settings.exportComplete");
+  expect(h.text()).not.toContain("app.settings.exportNext");
+  expect(h.revoked).toHaveLength(2);
+  expect(h.downloads).toHaveLength(2);
+  for (const [i, file] of h.downloads.entries()) {
+    expect(file.name.endsWith(`-part-${i + 1}.json`)).toBe(true);
+    expect(file.name).not.toContain("synthetic-cursor");
+    const saved = JSON.parse(await file.blob.text());
+    expect(saved.exportLimits).not.toHaveProperty("nextCursor");
+    expect(saved.exportLimits.page).toBe(i + 1);
+    expect(saved.subscription.storeSubscriptions).toEqual([{ id: i + 1 }]);
+  }
+  h.unmount();
+});
+
+it("keeps the next part after throttling and restarts after an expired continuation", async () => {
+  const h = settingsHarness(); await h.mount();
+  await download(h, part(1, "retry"));
+  await download(h, new ApiRequestError(429, "temporary"), "exportNext");
+  expect(h.feedback).toContainEqual(["app.settings.exportFailedToast", "error"]);
+  await download(h, new ApiRequestError(400, "expired"), "exportNext");
+  expect(h.text()).toContain("app.settings.exportRestart");
+  expect(h.downloads).toHaveLength(1);
+  await download(h, part(1, null));
+  expect(exportCalls(h).map(call => call[2])).toEqual([null, "retry", "retry", null]);
+  h.unmount();
+});
+
+it("blocks overlapping and stale downloads, dropping progress before the next session renders", async () => {
+  const h = settingsHarness(); await h.mount();
+  await download(h, part(1, "old"));
+  const pending = deferred(); h.pending["users.exportMyData"] = pending.promise;
+  const press = h.button("app.settings.exportNext").props.onClick;
+  const first = press(); const second = press();
+  expect(exportCalls(h)).toHaveLength(2);
+  h.session.revision++; h.render();
+  expect(h.text()).not.toContain("app.settings.exportNext");
+  h.writes = [];
+  pending.resolve(part(2, null)); await Promise.all([first, second]); await press();
+  expect(h.downloads).toHaveLength(1);
+  expect(exportCalls(h)).toHaveLength(2);
+  expect(h.writes).toEqual([]);
+  h.unmount();
+});
+
+it("still downloads older exports and warns about a truncated list with no continuation", async () => {
+  const h = settingsHarness(); await h.mount();
+  const { exportLimits, ...legacy } = part(1, null);
+  await download(h, legacy);
+  expect(JSON.parse(await h.downloads[0].blob.text())).toEqual(legacy);
+  await download(h, { ...legacy, exportLimits: { perList: exportLimits.perList, truncatedLists: ["activity"] } });
+  expect(h.downloads).toHaveLength(2);
+  expect(h.text()).toContain("app.settings.exportPartial");
+  expect(h.text()).not.toContain("app.settings.exportComplete");
+  h.unmount();
+});
+
+it("cleans up a failed download without advancing, even across a token refresh", async () => {
+  const h = settingsHarness(); await h.mount();
+  await download(h, part(1, "continue"));
+  h.rejectDownload = true;
+  await download(h, part(2, null), "exportNext");
+  expect(h.revoked).toHaveLength(2);
+  expect(h.text()).not.toContain("app.settings.exportComplete");
+  h.session.token = "rotated"; h.render();
+  h.rejectDownload = false;
+  await download(h, part(2, null), "exportNext");
+  expect(exportCalls(h).at(-1)?.slice(1, 3)).toEqual(["rotated", "continue"]);
+  expect(h.downloads).toHaveLength(2);
+  h.unmount();
+});
+
+it("cancels the export on unmount and ignores a late result", async () => {
+  const h = settingsHarness(); await h.mount();
+  const pending = deferred(); h.pending["users.exportMyData"] = pending.promise;
+  const action = h.button("app.settings.exportMyData").props.onClick();
+  h.unmount(); h.writes = [];
+  expect(exportCalls(h)[0][3].aborted).toBe(true);
+  pending.resolve(part(1, "discard")); await action;
+  expect(h.downloads).toEqual([]);
+  expect(h.writes).toEqual([]);
+  h.unmount();
+});
+
+it("retries owner verification on demand when the initial profile request failed", async () => {
+  const h = settingsHarness(); const profile = deferred();
+  h.pending["users.me"] = profile.promise;
+  const mounted = h.mount(); profile.reject(new Error("offline")); await mounted;
+  expect(h.button("app.settings.exportMyData").props.disabled).toBe(false);
+  delete h.pending["users.me"];
+  await download(h, part(1, null));
+  expect(h.calls.filter(([name]: string[]) => name === "users.me")).toHaveLength(2);
+  expect(h.downloads).toHaveLength(1);
+  h.unmount();
+});
+
+it("does not save a malformed last part or report completion", async () => {
+  const h = settingsHarness(); await h.mount();
+  await download(h, part(1, "next"));
+  await download(h, { ...part(2, null), subscription: {} }, "exportNext");
+  expect(h.downloads).toHaveLength(1);
+  expect(h.text()).toContain("app.settings.exportNext");
+  expect(h.text()).not.toContain("app.settings.exportComplete");
   h.unmount();
 });

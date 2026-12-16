@@ -12,7 +12,8 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useEffect, useRef, useState, useId } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { api, apiFetch } from "../../lib/api";
+import { prepareExportPart, type ExportProgress } from "../../lib/personal-export";
+import { api, apiFetch, ApiRequestError } from "../../lib/api";
 import { useAppStore, captureAuthSession, isAuthSessionCurrent } from "../../lib/store";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { settingsTabFromSearch } from "../../lib/settingsTab";
@@ -205,11 +206,13 @@ function SettingsContent() {
 
   // Profile state — loaded from /users/me, saved via PATCH /users/me
   const [profile, setProfile] = useState<{
-    name: string; email: string; emailVerified: boolean;
+    id: string; name: string; email: string; emailVerified: boolean;
     tenantName: string; memberSince: string;
   } | null>(null);
   const [profileName, setProfileName] = useState("");
   const [profileSaving, setProfileSaving] = useState(false);
+  const exportBusy = useRef(false);
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [exporting, setExporting] = useState(false);
 
   // AI Provider state
@@ -265,6 +268,7 @@ function SettingsContent() {
     api.users.me(token).then((u) => {
       if (!publish()) return;
       setProfile({
+        id: u.id,
         name: u.name ?? "",
         email: u.email,
         emailVerified: !!u.emailVerifiedAt,
@@ -396,23 +400,39 @@ function SettingsContent() {
   }
 
   async function handleExportMyData() {
-    if (!token || exporting) return;
+    if (!token || !tenantId || !current() || exportBusy.current) return;
+    exportBusy.current = true;
     setExporting(true);
+    const cursor = exportProgress?.status === "more" ? exportProgress.cursor : null;
     try {
-      const data = await api.users.exportMyData(token);
+      // A failed background profile read must not leave downloads disabled.
+      const userId = profile?.id ?? (await api.users.me(token)).id;
       if (!current()) return;
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
+      const data = await api.users.exportMyData(token, cursor, ownerAbort.current.signal);
+      if (!current()) return;
+      const part = prepareExportPart(data, userId, tenantId, exportProgress);
+      const blob = new Blob([JSON.stringify(part.payload, null, 2)], { type: "application/json" });
       const link = document.createElement("a");
-      link.href = url;
-      link.download = `braavolabs-data-export-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-    } catch {
-      if (current()) toast(t("app.settings.exportFailedToast"), "error");
+      const url = URL.createObjectURL(blob);
+      try {
+        link.href = url;
+        link.download = part.filename;
+        document.body.appendChild(link);
+        link.click();
+      } finally {
+        link.remove();
+        URL.revokeObjectURL(url);
+      }
+      setExportProgress(part.progress);
+    } catch (error) {
+      if (!current()) return;
+      if (cursor && error instanceof ApiRequestError && error.status === 400) {
+        setExportProgress({ status: "restart" });
+      } else {
+        toast(t("app.settings.exportFailedToast"), "error");
+      }
     } finally {
+      exportBusy.current = false;
       if (current()) setExporting(false);
     }
   }
@@ -668,11 +688,19 @@ function SettingsContent() {
                   <button
                     type="button"
                     onClick={handleExportMyData}
-                    disabled={exporting}
+                    disabled={exporting || !tenantId}
                     className="px-4 py-2 rounded-lg border border-outline-variant/30 text-sm disabled:opacity-50"
                   >
-                    {t("app.settings.exportMyData")}
+                    {exportProgress?.status === "more"
+                      ? t("app.settings.exportNext", { page: exportProgress.page + 1 })
+                      : t("app.settings.exportMyData")}
                   </button>
+                  <p role="status" className="bv-caption mt-2">
+                    {exportProgress?.status === "more" && t("app.settings.exportMore", { page: exportProgress.page })}
+                    {exportProgress?.status === "complete" && t("app.settings.exportComplete")}
+                    {exportProgress?.status === "partial" && t("app.settings.exportPartial")}
+                    {exportProgress?.status === "restart" && t("app.settings.exportRestart")}
+                  </p>
                 </div>
               </ForgeSection>
             )}
