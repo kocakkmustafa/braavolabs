@@ -600,6 +600,42 @@ describe("BRA-209 manager checkpoint at approval", () => {
     expect(terminal?.status).toBe("FAILED");
   });
 
+  it("a pause during the final response can resume and finalize without a second paid answer", async () => {
+    await attempt(() => {
+      runStatus = "PAUSED";
+      return resp({ content: "the final answer" });
+    });
+    expect(terminal).toBeNull();
+    expect(runCost).toBeGreaterThan(0);
+    const paid = runCost;
+    runStatus = "RUNNING";
+    await attempt(() => resp({ content: "billed again" }));
+    expect(chat).not.toHaveBeenCalled();
+    expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "the final answer" } });
+    expect(Number(terminal.costUsd)).toBeCloseTo(paid, 9);
+  });
+
+  it("a failed manager park cannot acknowledge the job while a RUNNING row is stranded", async () => {
+    m.runStep.update.mockRejectedValueOnce(new Error("synthetic park outage"));
+    const outcome = await attempt(gate).then(() => "returned", () => "retry");
+    if (outcome === "returned") {
+      expect(managerRows()[0]).toMatchObject({ status: "PENDING" });
+      expect(runCost).toBeGreaterThan(0);
+    }
+    expect(terminal).toBeNull();
+  });
+
+  it("a failed cost floor write cannot publish a manager checkpoint with missing spend", async () => {
+    const update = m.run.updateMany.getMockImplementation()!;
+    m.run.updateMany.mockImplementation(async (args: any) => {
+      if (args.data.costUsd !== undefined) throw new Error("synthetic cost outage");
+      return update(args);
+    });
+    await attempt(gate).catch(() => undefined);
+    expect(managerRows()[0]?.status).not.toBe("PENDING");
+    expect(terminal).toBeNull();
+  });
+
   it("never asks the model to spend a consumed grant again", async () => {
     await attempt(gate);
     decide("APPROVED");
