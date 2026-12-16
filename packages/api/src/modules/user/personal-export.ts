@@ -31,7 +31,7 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
 
   const [memberships, approvals, runs, devices, prefs, publisher, activity, storeSubs] = await Promise.all([
     includes("companyMemberships") ? prisma.companyMember.findMany({
-      where: { ...after("companyMemberships"), userId, tenantId },
+      where: { ...after("companyMemberships"), userId, tenantId, company: { tenantId } },
       select: { id: true, tenantId: true, companyId: true, role: true, createdAt: true, company: { select: { name: true } }, tenant: { select: { name: true } } },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: LIST_CAP + 1,
