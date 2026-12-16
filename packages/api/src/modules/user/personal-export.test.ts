@@ -15,7 +15,7 @@ const db = vi.hoisted(() => ({
 
 vi.mock("../../lib/db", () => {
   const eq = (row: Row, where: Row): boolean => Object.entries(where).every(([k, v]) => {
-    if (v && typeof v === "object" && "tenantId" in (v as Row) && k === "run") return row.run?.tenantId === (v as Row).tenantId;
+    if (v && typeof v === "object" && "tenantId" in (v as Row) && (k === "run" || k === "company")) return row[k]?.tenantId === (v as Row).tenantId;
     if (k === "OR") return (v as Row[]).some((w) => eq(row, w));
     if (v instanceof Date) return row[k].getTime() === v.getTime();
     if (v && typeof v === "object" && "lt" in v) return row[k] < v.lt;
@@ -78,10 +78,10 @@ function seed() {
     { id: "uB", tenantId: "tB", email: "b@example.invalid", name: "Bob", role: "OWNER", googleId: null, createdAt: new Date("2026-02-03"), ...secretUser },
   ];
   db.members = [
-    { id: "m1", tenantId: "tA", companyId: "cA", userId: "uA", role: "OWNER", createdAt: new Date(), company: { name: "Co A" }, tenant: { name: "Tenant A" } },
-    { id: "m2", tenantId: "tB", companyId: "cB", userId: "uA", role: "MEMBER", createdAt: new Date(), company: { name: "Co B" }, tenant: { name: "Tenant B" } }, // member of both
-    { id: "m3", tenantId: "tB", companyId: "cB", userId: "uB", role: "OWNER", createdAt: new Date(), company: { name: "Co B" }, tenant: { name: "Tenant B" } },
-    { id: "m4", tenantId: "tA", companyId: "cA", userId: "uA2", role: "MEMBER", createdAt: new Date(), company: { name: "Co A" }, tenant: { name: "Tenant A" } },
+    { id: "m1", tenantId: "tA", companyId: "cA", userId: "uA", role: "OWNER", createdAt: new Date(), company: { tenantId: "tA", name: "Co A" }, tenant: { name: "Tenant A" } },
+    { id: "m2", tenantId: "tB", companyId: "cB", userId: "uA", role: "MEMBER", createdAt: new Date(), company: { tenantId: "tB", name: "Co B" }, tenant: { name: "Tenant B" } }, // member of both
+    { id: "m3", tenantId: "tB", companyId: "cB", userId: "uB", role: "OWNER", createdAt: new Date(), company: { tenantId: "tB", name: "Co B" }, tenant: { name: "Tenant B" } },
+    { id: "m4", tenantId: "tA", companyId: "cA", userId: "uA2", role: "MEMBER", createdAt: new Date(), company: { tenantId: "tA", name: "Co A" }, tenant: { name: "Tenant A" } },
   ];
   db.approvals = [
     { id: "ap1", decidedBy: "uA", run: { tenantId: "tA" }, runId: "r1", type: "SPEND", status: "APPROVED", decidedAt: new Date(), createdAt: new Date(), amountUsd: "1.00", description: "x", metadata: {} },
@@ -229,6 +229,14 @@ describe("BRA-145: personal data export", () => {
     const asked = JSON.stringify(db.selects);
     for (const k of ["passwordHash", "pushToken", "pushTokenHash", "encryptedApiKey", "resetTokenHash", "emailVerifyTokenHash", "latestReceipt", "originalTransactionId", "stripeCustomerId", "stripeSubscriptionId", "ip"]) {
       expect(asked, k).not.toContain(`"${k}"`);
+    }
+  });
+
+  it("omits an inconsistent membership pointing to a company in another tenant", async () => {
+    db.members.push({ ...db.members[0], companyId: "foreign-company", company: db.members[1].company });
+    for (const options of [undefined, {}]) {
+      const { res } = await exportFor("uA", "tA", options);
+      expect(res.body.companyMemberships.map((m: Row) => m.companyId)).toEqual(["cA"]);
     }
   });
 
