@@ -19,6 +19,7 @@ it("requests one personal export page at a time, with the continuation only in t
   expect(first.method ?? "GET").toBe("GET");
   expect(first.body).toBeUndefined();
   expect(first.cache).toBe("no-store");
+  expect(first.redirect).toBe("error");
 
   const cursor = "fixture+/=";
   await api.users.exportMyData("fixture", cursor);
@@ -26,7 +27,7 @@ it("requests one personal export page at a time, with the continuation only in t
   const [nextUrl, next] = request.mock.calls[1];
   expect(nextUrl).toMatch(/\/users\/me\/export\/page$/);
   expect(JSON.stringify([nextUrl, next.headers])).not.toContain(cursor);
-  expect(next).toMatchObject({ method: "POST", cache: "no-store", body: JSON.stringify({ cursor }) });
+  expect(next).toMatchObject({ method: "POST", cache: "no-store", redirect: "error", body: JSON.stringify({ cursor }) });
 });
 
 const owner = {

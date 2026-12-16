@@ -363,9 +363,9 @@ export const api = {
     /** Personal data export (JSON document); the caller turns it into a file download. */
     exportMyData: (token: string, cursor: string | null, signal?: AbortSignal) =>
       cursor === null
-        ? apiFetch<unknown>("/users/me/export?paged=1", { token, signal, cache: "no-store" })
+        ? apiFetch<unknown>("/users/me/export?paged=1", { token, signal, cache: "no-store", redirect: "error" })
         : apiFetch<unknown>("/users/me/export/page", {
-            token, signal, cache: "no-store", method: "POST", body: JSON.stringify({ cursor }),
+            token, signal, cache: "no-store", redirect: "error", method: "POST", body: JSON.stringify({ cursor }),
           }),
     updateMe: (token: string, data: { name: string }) =>
       apiFetch<{ id: string; email: string; name: string | null }>("/users/me", {
