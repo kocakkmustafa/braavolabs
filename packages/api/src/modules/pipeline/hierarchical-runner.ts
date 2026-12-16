@@ -621,8 +621,9 @@ export async function processHierarchicalRun(opts: {
     runId, tenantId, managerId: manager.id, id: managerStepId, startedAt: claimedAt,
     costUsd: ctx.totalCost.value, ...managerSpend.tokens(), outcome, observedStop,
   });
-  const park = () => settle({
+  const park = (beforeLocalStart = false) => settle({
     kind: "park",
+    ...(beforeLocalStart ? { checkpoint: { beforeLocalStart: true } } : {}),
     ...(managerCheckpoint ? { checkpoint: managerCheckpoint as unknown as Prisma.InputJsonValue } : {}),
   });
   let finalOutput: string;
@@ -686,7 +687,7 @@ export async function processHierarchicalRun(opts: {
     if (err instanceof ResumeClaimError && err.lost) return;
     ctx.totalCost.value += managerSpend.onFailure(err, ctx.countedWorkerErrors);
     if (isTurnBoundaryInterrupt(err) || ctx.runStop.status !== null) {
-      await park();
+      await park(isTurnBoundaryInterrupt(err) && (err as { beforeLocalStart?: boolean }).beforeLocalStart === true);
       return;
     }
     const outside = await stoppedFromOutside(runId, tenantId);

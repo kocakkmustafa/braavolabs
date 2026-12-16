@@ -140,8 +140,6 @@ function notifyUsage(ctx: AgentGovContext | undefined, input: number | null, out
   }
 }
 
-const isLocalMode = env.LLM_PROVIDER === "local";
-
 // HIGH-7 fix: per-model pricing. The previous flat $3/$15 (Sonnet) was
 // applied to every response, including Opus runs at $15/$75 — making
 // the reported `costUsd` 5× lower than reality and letting
@@ -617,6 +615,8 @@ export class HandoffInterrupt extends Error {
      * cost ledger (the hierarchical runner's delegation rows) read it from here.
      */
     public readonly costSoFarUsd: number = 0,
+    /** Only a local manager stopped before the first CLI dispatch may start from scratch. */
+    public readonly beforeLocalStart = false,
   ) {
     super(
       `Run ${runId} interrupted at a turn boundary (status=${runStatus}` +
@@ -1599,14 +1599,16 @@ export async function runAgentLoop(config: {
   }
 
   // Route to local CLI if configured
-  if (isLocalMode) {
+  if (env.LLM_PROVIDER === "local") {
     const gov = config.govContext;
+    let admitted = false;
     const checkLocal = gov?.hierarchical ? async () => {
-      await gov.assertResumeClaim?.();
       const run = await readHierarchicalRun(gov);
+      await gov.assertResumeClaim?.();
       // Local CLI has no provider transcript to freeze or resume.
       if (run.status !== "RUNNING" || run.handoff) {
-        throw new HandoffInterrupt(gov.runId, run.status, run.handoff?.id ?? null);
+        throw new HandoffInterrupt(gov.runId, run.status, run.handoff?.id ?? null, 0,
+          gov.hierarchical === "manager" && !admitted);
       }
     } : undefined;
     await checkLocal?.();
@@ -1618,7 +1620,10 @@ export async function runAgentLoop(config: {
       maxTurns: config.maxTurns,
       budgetUsd: config.budgetUsd,
       tenantId: config.tenantId,
-      assertResumeClaim: checkLocal ?? gov?.assertResumeClaim,
+      assertResumeClaim: checkLocal ? async () => {
+        await checkLocal();
+        admitted = true;
+      } : gov?.assertResumeClaim,
       onPaid: (usd) => notifyPaidDelta(config.govContext?.onPaid, usd, { runStepId: config.govContext?.runStepId }),
       onUsage: (input, output) => notifyUsage(config.govContext, input, output),
     });
