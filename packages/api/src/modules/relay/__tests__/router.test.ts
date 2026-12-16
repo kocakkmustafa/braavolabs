@@ -902,6 +902,9 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       const retry = await invoke(postCommandHandler, mockReq({ auth: auth("tenant-a", "u"), params: { id: sessionId }, body: { type: "steer", message: "retry" } }));
       expect(retry.res.statusCode).toBe(202);
       expect(frames(local.res).map((frame: any) => frame.seq)).toEqual([2]);
+      const reconnected = await openCommandsSSE("tenant-a", "u", sessionId);
+      expect(frames(reconnected.res)).toMatchObject([{ type: "steer", message: "retry", seq: 2 }]);
+      expect(reconnected.res.ended).toBe(false);
     });
 
     it("concurrent publishes reserve distinct ordered cursors with independent directions", async () => {
