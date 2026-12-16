@@ -83,6 +83,20 @@ describe("automatic approval review", () => {
     })).toBeNull();
   });
 
+  it.each([5000, 5100])("rejects an answer at %d ms even before the timeout callback runs", async elapsed => {
+    vi.useFakeTimers();
+    const row = pending();
+    const result = await approvalReviewer.review(() => row, async () => {
+      vi.setSystemTime(Date.now() + elapsed);
+      return { flag: "CHECK_SCOPE" };
+    });
+    expect(result).toEqual({
+      kind: "advisory", source: "unavailable",
+      flags: ["SPEND", "HIGH_RISK", "EXTERNAL_TRANSFER", "APPROVAL_REQUIRED"],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("aborts a stalled reviewer and never reports after expiry", async () => {
     vi.useFakeTimers();
     for (const remaining of [50, 60_000]) {

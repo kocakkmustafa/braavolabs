@@ -38,17 +38,24 @@ export interface Advisory {
 }
 
 async function consult(agent: Reviewer, input: Snapshot["facts"], timeLeft: number) {
-  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const controller = new AbortController();
+    const limit = Math.min(timeLeft, 5000);
+    const started = Date.now();
+    const monotonic = performance.now();
     const deadline = new Promise<null>(resolve => {
       timer = setTimeout(() => {
         resolve(null);
         controller.abort();
-      }, Math.min(timeLeft, 5000));
+      }, limit);
     });
     const reply = await Promise.race([deadline, agent(Object.freeze(input), controller.signal)]);
     const result = finding.safeParse(reply);
+    // A busy event loop can resolve a late reply before firing the timer.
+    // Check elapsed time independently, including at the exact deadline.
+    const elapsed = Date.now() - started;
+    if (elapsed < 0 || elapsed >= limit || performance.now() - monotonic >= limit) return null;
     return result.success ? result.data.flag : null;
   } catch {
     return null;
