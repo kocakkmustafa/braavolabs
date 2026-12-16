@@ -61,24 +61,34 @@ it.skipIf(!hasTestDb || !redisUrl)("BRA-145: two full activity pages cross a tim
       return body.exportLimits;
     };
     buckets.push(`rl:user:export:${tenantId}:${owner}`, ...[owner, peer].map(id => `rl:auth:export-page:${tenantId}:${id}`));
+    const audits = () => db.activityLog.findMany({
+      where: { tenantId, action: "user.data_export" }, select: { actor: true },
+    });
     const first = await fetch(`${base}?paged=1`, { headers: auth(owner) });
     const limits = await checkPage(first, newer);
     expect(limits).toEqual({ page: 1, perList: 1000, truncatedLists: ["activity"], nextCursor: expect.any(String) });
     expect(first.headers.get("x-ratelimit-remaining")).toBe("4");
+    expect(await audits()).toEqual([{ actor: owner }]);
     expect((await next(limits.nextCursor)).status).toBe(401);
     expect((await next(limits.nextCursor, peer)).status).toBe(400);
+    expect(await audits()).toEqual([{ actor: owner }]);
 
     const second = await next(limits.nextCursor, owner);
     expect(await checkPage(second, older)).toEqual({ page: 2, perList: 1000, truncatedLists: [], nextCursor: null });
     expect(second.headers.get("x-ratelimit-remaining")).toBe("19");
     // Each successful page logs one export. Neither new entry belongs on the continuation.
-    expect(await db.activityLog.count({ where: { actor: owner, tenantId, action: "user.data_export" } })).toBe(2);
+    expect(await audits()).toEqual([{ actor: owner }, { actor: owner }]);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
-    if (buckets.length) await redis.del(...buckets);
-    redis.disconnect();
-    await dropTenants(db, tenants);
-    await Promise.all([prisma.$disconnect(), db.$disconnect()]);
-    vi.unstubAllEnvs();
+    const deadline = setTimeout(() => redis.disconnect(), 2000);
+    try {
+      if (buckets.length && redis.status === "ready") await redis.del(...buckets);
+    } finally {
+      clearTimeout(deadline);
+      redis.disconnect();
+      vi.unstubAllEnvs();
+      await dropTenants(db, tenants);
+      await Promise.all([prisma.$disconnect(), db.$disconnect()]);
+    }
   }
 }, 30_000);
