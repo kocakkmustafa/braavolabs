@@ -48,6 +48,7 @@ import {
   getSession,
   listSessions,
   type RelayState,
+  type SessionRecord,
   type SessionIdGenerator,
 } from "./relay.core";
 import {
@@ -175,10 +176,7 @@ relayRouter.post("/sessions/:id/events", async (req, res, next) => {
     const record = getSession(relayState, sessionId)!;
     await publishSessionEvent(record, parsed);
 
-    // The local session reporting its own graceful end is the authoritative
-    // lifecycle signal (a `kill` ControlCommand only REQUESTS this — see the
-    // /commands handler below, which also marks the session ended so no
-    // further commands are authorized against it either way).
+    // The host's own graceful end is authoritative, including for daemon chat.
     if (parsed.type === "status" && parsed.state === "ended") {
       endSession(relayState, sessionId);
     }
@@ -306,13 +304,20 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
   res.json({ events, lastSeq, ended: record?.status === "ended" });
 });
 
+// BRA-259: existing daemons register "Braavo chat · <host>" (up to 60
+// characters) without a cwd. Their kill handler interrupts only the turn.
+// Match the registered record: spawned CLIs carry a cwd, and desktop titles
+// are free text. Never let command payloads select the lifecycle.
+function isDaemonChat(record: SessionRecord): boolean {
+  return record.surface === "cli" && record.cwd === undefined && /^Braavo chat · \S{1,60}$/.test(record.label ?? "");
+}
+
 // POST /relay/sessions/:id/commands — the companion sends a ControlCommand.
 // zod parse (malformed → 400) → authorizeCommand (owner/lifecycle/kind →
 // 404, no existence leak) → publish, CHECKING delivery (adversarial review
 // P2-3: a silently-lost command must not look like a success — see
-// publishControlCommand's doc). `kill` only marks the session ended AFTER a
-// confirmed publish, so the companion is never told "ended" while the
-// local session never actually received the kill.
+// publishControlCommand's doc). Terminal kills only end the session after
+// confirmed publish. Daemon chat stays available for the next turn.
 relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
   try {
     const sessionId = req.params.id as string;
@@ -330,7 +335,7 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
       throw new AppError(503, "Command could not be delivered — try again.");
     }
 
-    if (parsed.type === "kill") {
+    if (parsed.type === "kill" && !isDaemonChat(record)) {
       endSession(relayState, sessionId);
     }
     await persistSession(relayState, registry, record, warnRegistry);
@@ -349,6 +354,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     res.status(404).json({ error: "Session not found" });
     return;
   }
+  const daemonChat = isDaemonChat(getSession(relayState, sessionId)!);
   if (!tryAcquireSseSlot(tenantId)) {
     res.status(429).json({ error: "Too many concurrent relay streams for this workspace." });
     return;
@@ -382,7 +388,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     if (closed || cmd.seq <= maxSeqWritten) return;
     maxSeqWritten = cmd.seq;
     res.write(`id: ${cmd.seq}\ndata: ${JSON.stringify(cmd)}\n\n`);
-    if (cmd.type === "kill") {
+    if (cmd.type === "kill" && !daemonChat) {
       res.write("event: done\ndata: {}\n\n");
       cleanup();
     }

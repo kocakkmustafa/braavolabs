@@ -650,9 +650,82 @@ describe("relay router — transport smoke (mocked Redis)", () => {
     expect(received).toContain("second event");
   });
 
+  const frames = (res: any) => res.chunks.filter((chunk: string) => chunk.startsWith("id: "))
+    .map((chunk: string) => JSON.parse(chunk.split("data: ")[1]!.trim()));
+
+  describe("BRA-259 — phone Stop", () => {
+    const owner = auth("tenant-a", "u");
+    const daemon = { surface: "cli", label: "Braavo chat · laptop" };
+    const steer = { type: "steer", message: "next turn" };
+    async function register(body: object) {
+      const { res } = await invoke(registerHandler, mockReq({ auth: owner, body }));
+      expect(res.statusCode).toBe(201);
+      return { auth: owner, params: { id: res.body.sessionId as string } };
+    }
+
+    it("delivers kill and the next turn on the same live daemon stream and keeps phone polling active", async () => {
+      const session = await register(daemon);
+      const { res } = await openCommandsSSE("tenant-a", "u", session.params.id);
+      const stop = await invoke(postCommandHandler, mockReq({ ...session, body: { type: "kill" } }));
+      expect(stop.res.statusCode).toBe(202);
+      expect(frames(res)).toMatchObject([{ type: "kill", seq: 1 }]);
+      expect(res.ended).toBe(false);
+      expect(res.chunks.join("")).not.toContain("event: done");
+      const idle = await invoke(postEventHandler, mockReq({ ...session, body: { type: "status", state: "idle" } }));
+      expect(idle.res.statusCode).toBe(202);
+      const poll = await invoke(getEventsPoll, mockReq(session));
+      expect(poll.res.body).toMatchObject({ ended: false, events: [{ type: "status", state: "idle" }] });
+      const turn = await invoke(postCommandHandler, mockReq({ ...session, body: steer }));
+      expect(turn.res.statusCode).toBe(202);
+      expect(frames(res)).toMatchObject([{ type: "kill", seq: 1 }, { ...steer, seq: 2 }]);
+    });
+
+    it("replays past a buffered daemon kill after restart and honors an actual host end", async () => {
+      const session = await register(daemon);
+      await invoke(postCommandHandler, mockReq({ ...session, body: { type: "kill" } }));
+      relayState.sessions.clear();
+      const turn = await invoke(postCommandHandler, mockReq({ ...session, body: steer }));
+      expect(turn.nextErr).toBeUndefined();
+      expect(turn.res.statusCode).toBe(202);
+      const replay = await openCommandsSSE("tenant-a", "u", session.params.id);
+      expect(frames(replay.res)).toMatchObject([{ type: "kill", seq: 1 }, { ...steer, seq: 2 }]);
+      expect(replay.res.ended).toBe(false);
+      replay.req.__close();
+
+      const end = await invoke(postEventHandler, mockReq({ ...session, body: { type: "status", state: "ended" } }));
+      expect(end.res.statusCode).toBe(202);
+      relayState.sessions.clear();
+      const ended = await openCommandsSSE("tenant-a", "u", session.params.id);
+      expect(ended.res.chunks.join("")).toContain("event: done");
+      expect(ended.res.ended).toBe(true);
+      expect((await invoke(getEventsPoll, mockReq(session))).res.body.ended).toBe(true);
+      expect((await invoke(postCommandHandler, mockReq({ ...session, body: steer }))).nextErr?.statusCode).toBe(404);
+    });
+
+    it.each([
+      { surface: "desktop", label: daemon.label },
+      { surface: "cli", label: "vendor", cwd: "/work" },
+      { surface: "cli", label: daemon.label, cwd: "/work" },
+      { surface: "cli", label: "Braavo chat job" },
+      { surface: "cli", label: "Braavo chat ·" },
+      { surface: "cli" },
+    ])("ends a regular job using registration metadata only (%j)", async (registration) => {
+      const session = await register(registration);
+      const live = await openCommandsSSE("tenant-a", "u", session.params.id);
+      const stop = await invoke(postCommandHandler, mockReq({ ...session, body: { type: "kill", ...daemon } }));
+      expect(stop.res.statusCode).toBe(202);
+      const replay = await openCommandsSSE("tenant-a", "u", session.params.id);
+      for (const { res } of [live, replay]) {
+        expect(frames(res)).toMatchObject([{ type: "kill", seq: 1 }]);
+        expect(res.chunks.join("")).toContain("event: done");
+        expect(res.ended).toBe(true);
+      }
+      expect((await invoke(getEventsPoll, mockReq(session))).res.body.ended).toBe(true);
+      expect((await invoke(postCommandHandler, mockReq({ ...session, body: steer }))).nextErr?.statusCode).toBe(404);
+    });
+  });
+
   describe("sequence lifetime (mock Redis clock, actual bus and router)", () => {
-    const frames = (res: any) => res.chunks.filter((chunk: string) => chunk.startsWith("id: "))
-      .map((chunk: string) => JSON.parse(chunk.split("data: ")[1]!.trim()));
 
     for (const direction of ["commands", "events"] as const) {
       const publish = direction === "commands" ? postCommandHandler : postEventHandler;
