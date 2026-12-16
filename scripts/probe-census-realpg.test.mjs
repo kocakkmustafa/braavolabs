@@ -77,9 +77,7 @@ const BUCKET_RE = /^(0|1-4|5-19|20-99|100\+)$/;
 
 // ---- fixture: users ------------------------------------------------------------------------------------------------
 const NOW = new Date();
-const Y = NOW.getUTCFullYear();
-const M = NOW.getUTCMonth();
-const monthStart = (k) => new Date(Date.UTC(Y, M - k, 1)); // k months back, UTC
+const monthStart = (k, at = NOW) => new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() - k, 1)); // k months back, UTC
 const tsOf = (d) => d.toISOString().replace("T", " ").replace("Z", "");
 const agoH = (h) => new Date(NOW.getTime() - h * 3600_000);
 const mid = (k) => new Date(monthStart(k).getTime() + 14 * 86400_000 + 12 * 3600_000);
@@ -104,7 +102,7 @@ const lastSeen = (u) => Math.min(...(u.act ?? []), u.dev ?? Infinity);
 const activeIn = (days) => users.filter((u) => lastSeen(u) < days * 24).length;
 
 const emailDomain = (e) => { const i = e.lastIndexOf("@"); return i < 0 ? "" : e.slice(i + 1).toLowerCase(); };
-const bucket = (d) => { for (let i = 0; i <= 11; i++) if (d >= monthStart(i)) return String(i); return "older"; };
+const bucket = (d, at) => { for (let i = 0; i <= 11; i++) if (d >= monthStart(i, at)) return String(i); return "older"; };
 
 // ---- fixture: tenants, runs, subscriptions, connections ------------------------------------------------------------
 // t13..t17 hold the internal-domain / relay users of the BRA-285 audit group (each has a store record), t18..t21 hold a store record and NO user at all
@@ -227,10 +225,11 @@ const published = (t) => t.vis === "PUBLIC" && t.ok === true;
 const agentLists = (t) => (Array.isArray(t.snapshot?.agents) ? t.snapshot.agents.map((a) => (a && typeof a === "object" && !Array.isArray(a) ? a.tools : undefined)) : []);
 const verList = (v) => (v[1] && typeof v[1] === "object" ? v[1].tools : undefined);
 
-function expected() {
-  const e = { census_utc_date: NOW.toISOString().slice(0, 10), users_total: users.length };
-  for (let i = 0; i <= 11; i++) e[`users_created_month_${i}`] = users.filter((u) => bucket(u.created) === String(i)).length;
-  e.users_created_older_than_12_months = users.filter((u) => bucket(u.created) === "older").length;
+const utcDay = (at) => at.toISOString().slice(0, 10);
+function expected(at = NOW) {
+  const e = { census_utc_date: utcDay(at), users_total: users.length };
+  for (let i = 0; i <= 11; i++) e[`users_created_month_${i}`] = users.filter((u) => bucket(u.created, at) === String(i)).length;
+  e.users_created_older_than_12_months = users.filter((u) => bucket(u.created, at) === "older").length;
   const dom = (u) => emailDomain(u.email);
   e.users_email_example_invalid = users.filter((u) => dom(u) === "example.invalid").length;
   e.users_email_yulalab_com = users.filter((u) => dom(u) === "yulalab.com").length;
@@ -282,7 +281,46 @@ function expected() {
   e.runs_waiting_approval_total = RUNS.filter((r) => RUN_STATUS[r[0]] === "WAITING_APPROVAL").length;
   return e;
 }
-const expectedMasked = () => Object.fromEntries(Object.entries(expected()).map(([k, v]) => [k, k === "census_utc_date" ? v : mask(v)]));
+const expectedMasked = (at) => Object.fromEntries(Object.entries(expected(at)).map(([k, v]) => [k, k === "census_utc_date" ? v : mask(v)]));
+
+// The shell prints the UTC day before SQLC1 reads its own clock. Bound both by this
+// invocation, not by fixture setup. At month rollover all 13 buckets must match ONE month.
+function expectedForRun(kv, start, end) {
+  const first = expectedMasked(start);
+  if (kv.census_utc_date !== first.census_utc_date) {
+    assert.equal(kv.census_utc_date, utcDay(end), "census_utc_date");
+    return expectedMasked(end);
+  }
+  if (monthStart(0, start).getTime() !== monthStart(0, end).getTime() &&
+      Object.keys(first).some((k) => k.startsWith("users_created_") && kv[k] !== first[k])) {
+    return { ...expectedMasked(end), census_utc_date: first.census_utc_date };
+  }
+  return first;
+}
+
+test("the census clock accepts only UTC days spanned by that run, even across midnight", () => {
+  const before = new Date("2026-12-15T23:59:59.999Z");
+  const after = new Date("2026-12-16T00:00:00.000Z");
+  const old = { census_utc_date: "2026-12-15" };
+  const fresh = { census_utc_date: "2026-12-16" };
+  assert.equal(expectedForRun(old, before, after).census_utc_date, old.census_utc_date);
+  assert.equal(expectedForRun(fresh, before, after).census_utc_date, fresh.census_utc_date);
+  assert.throws(() => expectedForRun(old, after, after), /census_utc_date/);
+  assert.throws(() => expectedForRun(fresh, before, before), /census_utc_date/);
+});
+
+test("SQLC1 can cross a UTC month after the date prints, but cannot mix two months", () => {
+  const end = monthStart(-1);
+  const start = new Date(end.getTime() - 1);
+  const first = expectedMasked(start);
+  const last = { ...expectedMasked(end), census_utc_date: utcDay(start) };
+  assert.equal(last.users_created_month_0, "0");
+  assert.equal(last.users_created_month_1, first.users_created_month_0);
+  assert.deepEqual(expectedForRun(first, start, end), first);
+  assert.deepEqual(expectedForRun(last, start, end), last);
+  const mixed = { ...last, users_created_month_0: first.users_created_month_0 };
+  assert.notDeepEqual(expectedForRun(mixed, start, end), mixed);
+});
 
 before(async () => {
   if (skipReason) return;
@@ -349,13 +387,16 @@ after(() => {
 function runCensus({ script = SCRIPT, containers } = {}) {
   const env = { ...process.env, PATH: `${shims}:${PGBIN}:${process.env.PATH}`, PGHOST: "127.0.0.1", PGPORT: String(port) };
   if (containers !== undefined) env.FAKE_CONTAINERS = containers;
+  const start = new Date();
   const r = spawnSync("bash", ["-s"], { input: script, encoding: "utf8", env });
+  const end = new Date();
   assert.equal(r.status, 0, "remote script failed: " + r.stderr);
   const dir = mkdtempSync(join(tmp, "filter-"));
   writeFileSync(join(dir, "raw.txt"), r.stdout);
   const f = spawnSync("bash", ["-c", `set -euo pipefail\nraw_out=raw.txt\nprobe_out=out.txt\n${FILTER}\ncat out.txt`], { cwd: dir, encoding: "utf8" });
   assert.equal(f.status, 0, f.stderr);
-  return { raw: r.stdout, out: f.stdout, kv: Object.fromEntries(f.stdout.split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)])) };
+  const kv = Object.fromEntries(f.stdout.split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+  return { raw: r.stdout, out: f.stdout, kv, exp: expectedForRun(kv, start, end) };
 }
 const tableDigest = () => sql(`SELECT md5(concat_ws('|', ${["approvals", "tenants", "users", "activity_log", "devices", "companies", "pipelines", "runs", "mobile_subscriptions", "entitlement_events", "external_connections", "company_templates", "agent_versions"].map((t) => `(SELECT count(*) || md5(string_agg(x::text, '|' ORDER BY x::text)) FROM ${t} x)`).join(", ")}))`);
 
@@ -373,9 +414,8 @@ test("the fixture exercises every case: four of the five buckets, exactly 5, emp
 });
 
 test("the census prints every fixed label once, in order, with the oracle's numbers as buckets", T, () => {
-  const { out, kv } = runCensus();
+  const { out, kv, exp } = runCensus();
   assert.deepEqual(out.split("\n").filter(Boolean).map((l) => l.split("=")[0]), LABELS);
-  const exp = expectedMasked();
   for (const l of LABELS) assert.equal(kv[l], exp[l], l);
   // the thirteen month buckets add up to the total (the fixture has no future-dated user)
   const sum = Array.from({ length: 12 }, (_, i) => expected()[`users_created_month_${i}`]).reduce((a, b) => a + b, expected().users_created_older_than_12_months);
@@ -416,8 +456,7 @@ test("the census changes nothing: row digests of every table equal before and af
 test("one failing group hides only its own labels: the other four groups still print", T, () => {
   sql("ALTER TABLE runs RENAME TO runs_gone");
   try {
-    const { kv } = runCensus();
-    const exp = expectedMasked();
+    const { kv, exp } = runCensus();
     // SQLC3 (tenants, runs join) and SQLC7 (expired approvals, runs) read the renamed table: exactly their labels go
     const hidden = ["tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", ...EXPIRED_LABELS];
     for (const l of hidden) assert.equal(kv[l], "unavailable", l);
@@ -462,8 +501,7 @@ function mutated(from, to) {
   return SCRIPT.replaceAll(from, () => to); // a function: "$'" in the replacement text must stay literal
 }
 const differs = (script, labels) => {
-  const { kv } = runCensus({ script });
-  const exp = expectedMasked();
+  const { kv, exp } = runCensus({ script });
   return labels.filter((l) => kv[l] !== exp[l]);
 };
 test("mutation: without the server-side bucket conversion the filter still stops every exact count (unavailable, never printed)", T, () => {
@@ -504,8 +542,7 @@ test("mutation: activity without the devices branch, or with a 7 day window for 
 test("the store subscription groups failing (SQLC3, SQLC8) hide exactly their labels, and the later Stripe group still prints", T, () => {
   sql("ALTER TABLE mobile_subscriptions RENAME TO mobile_subscriptions_gone");
   try {
-    const { kv } = runCensus();
-    const exp = expectedMasked();
+    const { kv, exp } = runCensus();
     // SQLC3 (store subscription tenants) and SQLC8 read mobile_subscriptions: exactly their labels go (SQLC9 reads tenants only)
     const hidden = ["tenants_total", "tenants_with_run", "tenants_with_store_subscription", "users_in_tenants_with_store_subscription", ...SUB_LABELS, ...REVERIFY_LABELS]; // the BRA-314 groups (SQLC11, SQLC12) read mobile_subscriptions too
     for (const l of hidden) assert.equal(kv[l], "unavailable", l);
@@ -518,8 +555,7 @@ test("the store subscription groups failing (SQLC3, SQLC8) hide exactly their la
 test("the Stripe group (SQLC9, no longer the last) failing hides exactly its labels and the later audit group still prints", T, () => {
   sql("ALTER TABLE tenants RENAME COLUMN stripe_customer_id TO stripe_customer_id_gone");
   try {
-    const { kv } = runCensus();
-    const exp = expectedMasked();
+    const { kv, exp } = runCensus();
     for (const l of STRIPE_LABELS) assert.equal(kv[l], "unavailable", l);
     for (const l of LABELS.filter((x) => !STRIPE_LABELS.includes(x))) assert.equal(kv[l], exp[l], l);
   } finally {
@@ -529,8 +565,7 @@ test("the Stripe group (SQLC9, no longer the last) failing hides exactly its lab
 test("an earlier group failing (approvals: SQLC6 and SQLC7) hides exactly its labels", T, () => {
   sql("ALTER TABLE approvals RENAME TO approvals_gone");
   try {
-    const { kv } = runCensus();
-    const exp = expectedMasked();
+    const { kv, exp } = runCensus();
     const hidden = ["approvals_total", "approvals_created_last_30d", "approvals_approved", ...EXPIRED_LABELS];
     for (const l of hidden) assert.equal(kv[l], "unavailable", l);
     for (const l of LABELS.filter((x) => !hidden.includes(x))) assert.equal(kv[l], exp[l], l);
@@ -694,10 +729,10 @@ test("BRA-314 mutation: a wrongly counted row (phase 1 edges) or a window one si
 test("BRA-314: without the store_environment column only closed_real_env_60d is unavailable; the five other re-verification buckets are still printed (real schema)", T, () => {
   sql("ALTER TABLE mobile_subscriptions RENAME COLUMN store_environment TO store_environment_gone");
   try {
-    const { kv } = runCensus();
+    const { kv, exp: baseline } = runCensus();
     const exp = reverifyOracle(SUBS);
     for (const l of REVERIFY_LABELS) assert.equal(kv[l], l === "reverify_candidates_closed_real_env_60d" ? "unavailable" : mask(exp[l]), l);
-    for (const l of LABELS.filter((x) => !REVERIFY_LABELS.includes(x))) assert.equal(kv[l], expectedMasked()[l], l); // nothing else is touched
+    for (const l of LABELS.filter((x) => !REVERIFY_LABELS.includes(x))) assert.equal(kv[l], baseline[l], l); // nothing else is touched
     // the answer to "which labels are unavailable on a schema without store_environment (live today, until the v0.2.10 migration)": exactly one
     assert.deepEqual(Object.entries(kv).filter(([, v]) => v === "unavailable").map(([k]) => k), ["reverify_candidates_closed_real_env_60d"]);
     // SQLC12 is now the LAST group: its failing is why the trailing `true` is needed; without it the script would not exit 0
@@ -711,8 +746,7 @@ test("BRA-314: without the store_environment column only closed_real_env_60d is 
 test("the audit group (SQLC10, no longer the last: the BRA-314 groups follow) failing hides exactly its four labels and the groups after it still print", T, () => {
   sql("ALTER TABLE entitlement_events RENAME TO entitlement_events_gone");
   try {
-    const { kv } = runCensus();
-    const exp = expectedMasked();
+    const { kv, exp } = runCensus();
     for (const l of AUDIT_LABELS) assert.equal(kv[l], "unavailable", l);
     for (const l of LABELS.filter((x) => !AUDIT_LABELS.includes(x))) assert.equal(kv[l], exp[l], l);
   } finally {
