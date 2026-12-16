@@ -27,7 +27,8 @@ const memoryConsolidateLimiter = rateLimit({ windowMs: 60_000, maxRequests: 5, k
 
 // Keep numeric strings for existing callers, but do not coerce null,
 // booleans, blank strings or arrays into a valid score or result count.
-const numeric = z.union([z.number(), z.string().trim().min(1)]);
+const decimal = z.string().trim().regex(/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/);
+const numeric = z.union([z.number(), decimal]);
 const score = numeric.pipe(z.coerce.number().min(0).max(1));
 const identifier = z.string().trim().min(1);
 // Validate without stripping meaningful whitespace from a query or stored text.

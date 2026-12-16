@@ -202,13 +202,13 @@ describe("memory request bodies", () => {
   it.each([
     { companyId: "  " }, { query: "\t " }, { query: " ", mode: "text" },
     { limit: 1.5 }, { limit: "1.5", mode: "text" }, { limit: [5] }, { limit: true },
-    { limit: 0 }, { limit: 51 },
+    { limit: 0 }, { limit: 51 }, { limit: "0x10" },
   ])("rejects invalid searches before lookup or embedding (%j)", async invalid => {
     expect((await send("/search", { ...search, ...invalid })).status).toBe(400);
     expectNoWork();
   });
 
-  it.each([null, false, true, "", " ", [], [0.5], -0.1, 1.1].map(value => ({ value })))(
+  it.each([null, false, true, "", " ", "0b1", [], [0.5], -0.1, 1.1].map(value => ({ value })))(
     "rejects invalid confidence and weight ($value)", async ({ value }) => {
       expect((await send("/search", { ...search, minConfidence: value })).status).toBe(400);
       expect((await send("/", { ...create, confidence: value })).status).toBe(400);
@@ -225,6 +225,13 @@ describe("memory request bodies", () => {
       expect((await post({ ...edge, ...invalid })).status).toBe(400);
     }
     expectNoWork();
+  });
+
+  it("normalizes identifiers and applies the default edge weight", async () => {
+    expect((await send("/search", { ...search, companyId: " co " })).status).toBe(200);
+    expect(db.company.findFirst).toHaveBeenCalledWith({ where: { id: "co", tenantId: own.tenantId } });
+    expect((await post({ ...edge, fromId: " first ", toId: " second " })).status).toBe(201);
+    expect(memory.addEdge).toHaveBeenCalledWith(expect.objectContaining({ ...edge, weight: 1 }), tx);
   });
 
   it("keeps defaults, numeric strings, boundary values and significant whitespace", async () => {
