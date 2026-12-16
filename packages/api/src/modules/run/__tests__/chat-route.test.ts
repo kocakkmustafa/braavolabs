@@ -4,6 +4,7 @@ import type { Router } from "express";
 
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 const runFindFirst = vi.hoisted(() => vi.fn());
+const lockedRun = vi.hoisted(() => vi.fn());
 const msgFindMany = vi.hoisted(() => vi.fn());
 const msgCreate = vi.hoisted(() => vi.fn());
 const steerCreate = vi.hoisted(() => vi.fn());
@@ -20,7 +21,8 @@ vi.mock("../../../lib/db", () => ({
   },
   // BRA-204 F2: postChat runs through tenantTxDb -> tenantTx (prisma.$transaction removed on purpose).
   tenantTx: async (fn: (tx: unknown) => unknown) => fn({
-    run: { findFirst: (...a: unknown[]) => runFindFirst(...a), update: approvalWrite },
+    $queryRaw: lockedRun,
+    run: { update: approvalWrite },
     approval: { create: approvalWrite, update: approvalWrite, updateMany: approvalWrite },
     jobMessage: { create: (...a: unknown[]) => msgCreate(...a), count: (...a: unknown[]) => msgCount(...a) },
     steeringMessage: { create: (...a: unknown[]) => steerCreate(...a), findMany: (...a: unknown[]) => steerFindMany(...a) },
@@ -60,6 +62,7 @@ const row = (id: string, sec: number, over: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   runFindFirst.mockResolvedValue({ id: "run-1", status: "RUNNING" });
+  lockedRun.mockResolvedValue([{ id: "run-1", status: "RUNNING" }]);
   msgFindMany.mockResolvedValue([]);
   msgCount.mockResolvedValue(0);
   steerFindMany.mockResolvedValue([]);
@@ -124,10 +127,10 @@ describe("chat route'ları", () => {
 
   describe("POST", () => {
     it("yabancı tenant/run → 404; hiçbir şey yazılmaz", async () => {
-      runFindFirst.mockResolvedValue(null);
+      lockedRun.mockResolvedValue([]);
       const { err } = await call(postLayer, { tenantId: "t2", body: { content: "x" } });
       expect(err?.statusCode).toBe(404);
-      expect(runFindFirst.mock.calls[0][0].where).toEqual({ id: "run-1", pipeline: { company: { tenantId: "t2" } } });
+      expect(lockedRun.mock.calls[0].slice(1)).toEqual(["run-1", "t2"]);
       expect(msgCreate).not.toHaveBeenCalled(); expect(steerCreate).not.toHaveBeenCalled(); expect(logCreate).not.toHaveBeenCalled();
     });
     it("kullanıcı mesajı USER olarak, tenantId+runId+authorUserId ile kaydedilir; 201", async () => {
@@ -143,7 +146,7 @@ describe("chat route'ları", () => {
       expect(res.body.queued).toBe(true);
     });
     it.each(["COMPLETED", "FAILED", "CANCELLED"])("%s koşu: kaydedilir ama steer'e gitmez; queued false", async (status) => {
-      runFindFirst.mockResolvedValue({ id: "run-1", status });
+      lockedRun.mockResolvedValue([{ id: "run-1", status }]);
       const { res } = await call(postLayer, { body: { content: "not" } });
       expect(steerCreate).not.toHaveBeenCalled();
       expect(msgCreate).toHaveBeenCalled();
@@ -184,14 +187,15 @@ describe("chat route'ları", () => {
       expect(steerCreate.mock.calls[0][0].data.kind).toBe("STEER");
     });
     it.each(["PAUSED", "WAITING_APPROVAL", "PENDING"])("%s: yalnız kuyruğa girer (queued true), iletildi sayılmaz", async (status) => {
-      runFindFirst.mockResolvedValue({ id: "run-1", status });
+      lockedRun.mockResolvedValue([{ id: "run-1", status }]);
       const { res } = await call(postLayer, { body: { content: "x" } });
       expect(res.body).toHaveProperty("queued", true);
       expect(res.body).not.toHaveProperty("delivered");
     });
     it("durum tx İÇİNDE okunur: koşu sorgusu tek çağrı (pre-check yok)", async () => {
       await call(postLayer, { body: { content: "x" } });
-      expect(runFindFirst).toHaveBeenCalledTimes(1);
+      expect(lockedRun).toHaveBeenCalledTimes(1);
+      expect(runFindFirst).not.toHaveBeenCalled();
     });
     it("sıra/hata yayılımı (mock rollback yapmaz; gerçek atomiklik $transaction'a dayanır): steer hata verirse hata iletilir, başarı dönmez, log yazılmaz", async () => {
       steerCreate.mockRejectedValueOnce(new Error("db down"));
@@ -226,7 +230,7 @@ describe("chat route'ları", () => {
     it("steer birikimi tavanın altında kabul; bitmiş koşuda kuyruk sorgulanmaz", async () => {
       steerFindMany.mockResolvedValue([{ content: "a" }]);
       expect((await call(postLayer, { body: { content: "x" } })).res.statusCode).toBe(201);
-      steerFindMany.mockClear(); runFindFirst.mockResolvedValue({ id: "run-1", status: "COMPLETED" });
+      steerFindMany.mockClear(); lockedRun.mockResolvedValue([{ id: "run-1", status: "COMPLETED" }]);
       await call(postLayer, { body: { content: "x" } });
       expect(steerFindMany).not.toHaveBeenCalled();
     });

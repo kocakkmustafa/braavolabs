@@ -204,6 +204,12 @@
     "reason": "Not a call: `typeof client.$transaction` presence check that disables the savepoint path on a plain client."
   },
   {
+    "file": "packages/api/src/modules/run/steering.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "One tenantTx row lock shared by chat and steer. Bound run ID and pipeline company tenant ID. FOR NO KEY UPDATE OF r orders operator writes against run completion without changing status."
+  },
+  {
     "file": "packages/api/src/modules/run/transition.ts",
     "kind": "executeRawUnsafe",
     "count": 1,

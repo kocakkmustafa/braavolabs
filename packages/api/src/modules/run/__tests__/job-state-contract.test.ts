@@ -17,7 +17,7 @@ import {
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 const findMany = vi.hoisted(() => vi.fn());
 const count = vi.hoisted(() => vi.fn());
-const findFirst = vi.hoisted(() => vi.fn());
+const lockedRun = vi.hoisted(() => vi.fn());
 const findUnique = vi.hoisted(() => vi.fn());
 const steerCreate = vi.hoisted(() => vi.fn());
 const logCreate = vi.hoisted(() => vi.fn());
@@ -26,12 +26,14 @@ vi.mock("../../../lib/db", () => ({
     run: {
       findMany: (...a: unknown[]) => findMany(...a),
       count: (...a: unknown[]) => count(...a),
-      findFirst: (...a: unknown[]) => findFirst(...a),
       findUnique: (...a: unknown[]) => findUnique(...a),
     },
-    steeringMessage: { create: (...a: unknown[]) => steerCreate(...a) },
-    activityLog: { create: (...a: unknown[]) => logCreate(...a) },
   },
+  tenantTx: async (fn: (tx: unknown) => unknown) => fn({
+    $queryRaw: lockedRun,
+    steeringMessage: { create: steerCreate },
+    activityLog: { create: logCreate },
+  }),
 }));
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_q: unknown, _s: unknown, next: () => void) => next() }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
@@ -161,23 +163,26 @@ describe("POST /runs/:id/steer — geçişler", () => {
   });
 
   it("kiracı kapsamı where içinde; başka kiracının koşusu → 404, yazma yok", async () => {
-    findFirst.mockResolvedValue(null);
+    lockedRun.mockResolvedValue([]);
     const { nextErr } = await call(h, { params: { id: "run-1" }, body: { content: "dur" } }, "tenant-9");
     expect(nextErr?.statusCode).toBe(404);
-    expect(findFirst.mock.calls[0][0].where).toEqual({ id: "run-1", pipeline: { company: { tenantId: "tenant-9" } } });
+    const [sql, ...values] = lockedRun.mock.calls[0];
+    expect(sql.join("?")).toContain("WHERE r.id = ? AND c.tenant_id = ?");
+    expect(sql.join("?")).toContain("FOR NO KEY UPDATE OF r");
+    expect(values).toEqual(["run-1", "tenant-9"]);
     expect(steerCreate).not.toHaveBeenCalled();
     expect(logCreate).not.toHaveBeenCalled();
   });
 
   it.each(["COMPLETED", "FAILED", "CANCELLED"])("bitmiş koşu (%s) → 400, yazma yok", async (status) => {
-    findFirst.mockResolvedValue({ id: "run-1", status });
+    lockedRun.mockResolvedValue([{ id: "run-1", status }]);
     const { nextErr } = await call(h, { params: { id: "run-1" }, body: { content: "x" } });
     expect(nextErr?.statusCode).toBe(400);
     expect(steerCreate).not.toHaveBeenCalled();
   });
 
   it.each(["PENDING", "RUNNING", "PAUSED", "WAITING_APPROVAL"])("canlı koşu (%s) → 201 + {success,id}; durum değişmez", async (status) => {
-    findFirst.mockResolvedValue({ id: "run-1", status });
+    lockedRun.mockResolvedValue([{ id: "run-1", status }]);
     const { res, nextErr } = await call(h, { params: { id: "run-1" }, body: { content: " yönlendir " } });
     expect(nextErr).toBeUndefined();
     expect(res.statusCode).toBe(201);
@@ -186,9 +191,17 @@ describe("POST /runs/:id/steer — geçişler", () => {
     expect(logCreate).toHaveBeenCalledTimes(1);
   });
 
+  it("does not acknowledge an aborted steering transaction", async () => {
+    lockedRun.mockResolvedValue([{ id: "run-1", status: "RUNNING" }]);
+    logCreate.mockRejectedValueOnce(new Error("audit failed"));
+    const { res, nextErr } = await call(h, { params: { id: "run-1" }, body: { content: "hello" } });
+    expect(nextErr?.message).toBe("audit failed");
+    expect(res.body).toBeUndefined();
+  });
+
   it.each([{}, { content: "   " }, { content: 5 }])("boş/geçersiz içerik %j → 400, koşu okunmaz", async (body) => {
     const { nextErr } = await call(h, { params: { id: "run-1" }, body });
     expect(nextErr?.statusCode).toBe(400);
-    expect(findFirst).not.toHaveBeenCalled();
+    expect(lockedRun).not.toHaveBeenCalled();
   });
 });

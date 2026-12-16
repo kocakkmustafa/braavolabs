@@ -38,6 +38,7 @@ import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query"
 import { loadRunActivity } from "./activity";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
 import { deriveStepGraph } from "./step-graph";
+import { lockRunForSteering } from "./steering";
 import { loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
@@ -947,36 +948,25 @@ runRouter.post("/:id/steer", async (req, res, next) => {
     const targetAgentId = typeof req.body?.targetAgentId === "string" ? req.body.targetAgentId : null;
     if (!content) throw new AppError(400, "content is required");
 
-    const run = await prisma.run.findFirst({
-      where: { id: req.params.id, pipeline: { company: { tenantId: req.auth!.tenantId } } },
-    });
-    if (!run) throw new AppError(404, "Run not found");
-    if (!["PENDING", "RUNNING", "PAUSED", "WAITING_APPROVAL"].includes(run.status)) {
-      throw new AppError(400, "Run is not steerable (already finished)");
-    }
+    const { tenantId, userId } = req.auth!;
+    const id = await tenantTx(async (tx) => {
+      const run = await lockRunForSteering(tx, tenantId, req.params.id as string);
+      if (!run.steerable) throw new AppError(400, "Run is not steerable (already finished)");
 
-    const msg = await prisma.steeringMessage.create({
-      data: {
-        runId: run.id,
-        kind: "STEER",
-        content: content.slice(0, 4000),
-        targetAgentId,
-        createdBy: req.auth!.userId,
-      },
-    });
-
-    await prisma.activityLog.create({
-      data: {
-        tenantId: req.auth!.tenantId,
-        actor: req.auth!.userId,
-        action: "run.steer",
-        resource: "run",
-        resourceId: run.id,
-        details: { steeringMessageId: msg.id, targetAgentId },
-      },
+      const msg = await tx.steeringMessage.create({
+        data: { runId: run.id, kind: "STEER", content: content.slice(0, 4000), targetAgentId, createdBy: userId },
+        select: { id: true },
+      });
+      await tx.activityLog.create({
+        data: {
+          tenantId, actor: userId, action: "run.steer", resource: "run", resourceId: run.id,
+          details: { steeringMessageId: msg.id, targetAgentId },
+        },
+      });
+      return msg.id;
     });
 
-    res.status(201).json({ success: true, id: msg.id });
+    res.status(201).json({ success: true, id });
   } catch (err) { next(err); }
 });
 
