@@ -29,6 +29,7 @@ d("BRA-145: personal data export is user- and tenant-scoped on a real database",
   let A: Seed;
   let B: Seed;
   let exportHandler: Handler;
+  let pageHandler: Handler;
   const uA = randomUUID();
   const uA2 = randomUUID();
   const uB = randomUUID();
@@ -36,7 +37,7 @@ d("BRA-145: personal data export is user- and tenant-scoped on a real database",
   // mobile_subscriptions_google_identity_format_check: google rows must be `google:` + 64 lowercase hex.
   const GOOGLE_B_IDENTITY = `google:${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "")}`;
 
-  async function exportOf(userId: string, tenantId: string) {
+  async function exportOf(userId: string, tenantId: string, page?: { cursor?: string }) {
     const { runWithTenant } = await import("../../lib/tenant-context");
     const headers: Record<string, string> = {};
     const res = {
@@ -47,7 +48,9 @@ d("BRA-145: personal data export is user- and tenant-scoped on a real database",
     };
     let err: unknown;
     await runWithTenant(tenantId, async () => {
-      await exportHandler({ headers: {}, body: {}, query: {}, auth: { userId, tenantId, role: "OWNER" } }, res, (e?: unknown) => { err = e; });
+      const handler = page?.cursor !== undefined ? pageHandler : exportHandler;
+      const query = page && page.cursor === undefined ? { paged: "1" } : {};
+      await handler({ headers: {}, body: page ?? {}, query, auth: { userId, tenantId, role: "OWNER" } }, res, (e?: unknown) => { err = e; });
     });
     if (err) throw err;
     return { body: res.body, headers, json: JSON.stringify(res.body) };
@@ -104,6 +107,7 @@ d("BRA-145: personal data export is user- and tenant-scoped on a real database",
 
     const { userRouter } = await import("../../modules/user/user.router");
     exportHandler = getHandler(userRouter as Router, "get", "/me/export");
+    pageHandler = getHandler(userRouter as Router, "post", "/me/export/page");
   });
 
   afterAll(async () => {
@@ -151,4 +155,50 @@ d("BRA-145: personal data export is user- and tenant-scoped on a real database",
   it("a token for the wrong tenant gets nothing", async () => {
     await expect(exportOf(uA, B.tenantId)).rejects.toMatchObject({ statusCode: 404 });
   });
+
+  it("pages tied timestamps in both directions after the boundary rows are removed", async () => {
+    const userId = randomUUID();
+    const { tenantId } = A;
+    await db.user.create({ data: { id: userId, tenantId, email: `${userId}@example.invalid`, role: "MEMBER" } });
+    const createdAt = new Date("2025-01-01T00:00:00Z");
+    const ids = (count: number) => Array.from({ length: count }, (_, i) => `${userId}-${String(i).padStart(4, "0")}`);
+    const companies = ids(1001);
+    await db.company.createMany({ data: companies.map(id => ({ id, tenantId, name: id, slug: id })) });
+    await db.companyMember.createMany({
+      data: companies.map(companyId => ({ id: companyId, tenantId, companyId, userId, createdAt })),
+    });
+
+    const events = ids(2001).reverse();
+    const activity = { actor: userId, tenantId, action: "user.update", resource: "user", createdAt };
+    await db.activityLog.createMany({
+      data: [
+        ...events.map(id => ({ ...activity, id, resourceId: id })),
+        // Both would land on a later page if either scope predicate went missing.
+        { ...activity, id: `${userId}-0001a`, actor: uA2 },
+        { ...activity, id: `${userId}-0001b`, tenantId: B.tenantId },
+      ],
+    });
+
+    const first = await exportOf(userId, tenantId, {});
+    expect(first.headers["Cache-Control"]).toBe("no-store");
+    expect(first.headers["Content-Disposition"]).toBeUndefined();
+    expect(first.body.exportLimits).toMatchObject({
+      page: 1, truncatedLists: ["companyMemberships", "activity"], nextCursor: expect.any(String),
+    });
+    const cursor = first.body.exportLimits.nextCursor;
+    await expect(exportOf(uA2, tenantId, { cursor })).rejects.toMatchObject({ statusCode: 400 });
+    await expect(exportOf(uB, B.tenantId, { cursor })).rejects.toMatchObject({ statusCode: 400 });
+    await db.companyMember.delete({ where: { id: companies[999] } });
+    await db.activityLog.delete({ where: { id: events[999] } });
+
+    const second = await exportOf(userId, tenantId, { cursor });
+    expect(second.body.exportLimits).toMatchObject({ page: 2, truncatedLists: ["activity"], nextCursor: expect.any(String) });
+    const last = await exportOf(userId, tenantId, { cursor: second.body.exportLimits.nextCursor });
+    expect(last.body.exportLimits).toEqual({ page: 3, perList: 1000, truncatedLists: [], nextCursor: null });
+    const pages = [first.body, second.body, last.body];
+    expect(pages.map(p => p.companyMemberships.length)).toEqual([1000, 1, 0]);
+    expect(pages.map(p => p.activity.length)).toEqual([1000, 1000, 1]);
+    expect(pages.flatMap(p => p.companyMemberships.map((m: { companyId: string }) => m.companyId))).toEqual(companies);
+    expect(pages.flatMap(p => p.activity.map((a: { resourceId: string }) => a.resourceId))).toEqual(events);
+  }, 30_000);
 });
