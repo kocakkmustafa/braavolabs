@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { API_PORT, UI_PORT, UI, UI_LAB_PORT, UI_WS_PORT, FAKE_LLM_PORT } from "./e2e/ports";
+import { API_PORT, UI_PORT, UI, UI_LAB_PORT, UI_WS_PORT, UI_INBOX_PORT, FAKE_LLM_PORT } from "./e2e/ports";
 
 /**
  * E2E configuration (BR-P0-005).
@@ -60,6 +60,7 @@ function uiServer(port: number, extraEnv: Record<string, string>) {
       NEXT_PUBLIC_API_URL: "https://api.operator.example/api/v1",
       HOSTNAME: "127.0.0.1",
       PORT: String(port),
+      NEXT_PUBLIC_UX_INBOX: "0",
       ...extraEnv,
     },
   };
@@ -143,5 +144,7 @@ export default defineConfig({
     // BRA-018: aynı lab örneği CSP_NONCE_MODE açık (istek anında okunur); UI_PORT bugünkü politikayı sunar.
     // BRA-UX-05e: İşler + iş sayfası AÇIK ama kod değişikliği kartı bayrağı KAPALI örnek (kart yok, `/code-summary` isteği yok kanıtı).
     uiServer(UI_WS_PORT, { NEXT_PUBLIC_UX_JOBS: "1", NEXT_PUBLIC_UX_WORKSPACE: "1" }),
+    // BRA-240: keep /approvals on the lab server intact. Only this instance redirects to the inbox.
+    { ...uiServer(UI_INBOX_PORT, { NEXT_PUBLIC_UX_INBOX: "1" }), reuseExistingServer: false },
   ],
 });
