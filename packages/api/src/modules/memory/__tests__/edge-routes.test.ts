@@ -12,10 +12,17 @@ const key = randomBytes(32).toString("hex");
 const db = vi.hoisted(() => ({
   user: { findFirst: vi.fn() },
   company: { findFirst: vi.fn() },
+  activityLog: { create: vi.fn() },
   memoryItem: { findUnique: vi.fn(), findMany: vi.fn() },
 }));
 const transaction = vi.hoisted(() => vi.fn());
-const memory = vi.hoisted(() => ({ getRelatedMemories: vi.fn(), addEdge: vi.fn() }));
+const memory = vi.hoisted(() => ({
+  getRelatedMemories: vi.fn(), addEdge: vi.fn(), generateEmbedding: vi.fn(),
+  searchMemory: vi.fn(), searchMemoryText: vi.fn(), storeSemanticMemory: vi.fn(),
+  storeEpisodicMemory: vi.fn(), storeProceduralMemory: vi.fn(),
+}));
+const embed = vi.hoisted(() => vi.fn());
+vi.mock("../embed-background", () => ({ embedInBackground: embed }));
 vi.mock("../../../config/env", () => ({ env: { JWT_SECRET: key, AUTH_COOKIE_MODE: false } }));
 vi.mock("../../../lib/db", () => ({ prisma: db, tenantTx: transaction }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn() } }));
@@ -168,5 +175,69 @@ describe("memory query validation", () => {
     expect(res.status).toBe(400);
     expect(db.memoryItem.findUnique).not.toHaveBeenCalled();
     expectNoGraphAccess();
+  });
+});
+
+describe("memory request bodies", () => {
+  const search = { companyId: "co", query: "hello" };
+  const create = { companyId: "co", type: "SEMANTIC", content: "  indented\n" };
+  const send = (path: string, data: object) => fetch(base + path, { method: "POST", headers, body: JSON.stringify(data) });
+
+  beforeEach(() => {
+    db.company.findFirst.mockResolvedValue({ id: "co" });
+    memory.searchMemoryText.mockResolvedValue([]);
+    memory.searchMemory.mockResolvedValue([]);
+    memory.storeSemanticMemory.mockResolvedValue("mem-1");
+  });
+
+  function expectNoWork() {
+    expect(db.company.findFirst).not.toHaveBeenCalled();
+    expect(db.memoryItem.findUnique).not.toHaveBeenCalled();
+    expect(memory.generateEmbedding).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(embed).not.toHaveBeenCalled();
+    expect(db.activityLog.create).not.toHaveBeenCalled();
+  }
+
+  it.each([
+    { companyId: "  " }, { query: "\t " }, { query: " ", mode: "text" },
+    { limit: 1.5 }, { limit: "1.5", mode: "text" }, { limit: [5] }, { limit: true },
+    { limit: 0 }, { limit: 51 },
+  ])("rejects invalid searches before lookup or embedding (%j)", async invalid => {
+    expect((await send("/search", { ...search, ...invalid })).status).toBe(400);
+    expectNoWork();
+  });
+
+  it.each([null, false, true, "", " ", [], [0.5], -0.1, 1.1].map(value => ({ value })))(
+    "rejects invalid confidence and weight ($value)", async ({ value }) => {
+      expect((await send("/search", { ...search, minConfidence: value })).status).toBe(400);
+      expect((await send("/", { ...create, confidence: value })).status).toBe(400);
+      expect((await post({ ...edge, weight: value })).status).toBe(400);
+      expectNoWork();
+    },
+  );
+
+  it("rejects empty identifiers and whitespace-only content or relations", async () => {
+    for (const invalid of [{ content: "  \n " }, { companyId: " " }]) {
+      expect((await send("/", { ...create, ...invalid })).status).toBe(400);
+    }
+    for (const invalid of [{ fromId: "" }, { toId: " " }, { relation: "  " }]) {
+      expect((await post({ ...edge, ...invalid })).status).toBe(400);
+    }
+    expectNoWork();
+  });
+
+  it("keeps defaults, numeric strings, boundary values and significant whitespace", async () => {
+    expect((await send("/search", search)).status).toBe(200);
+    expect(memory.searchMemory).toHaveBeenCalledWith(expect.objectContaining({ limit: 10, minConfidence: 0 }), tx);
+    const query = "  hello ";
+    expect((await send("/search", { ...search, mode: "text", query, limit: "50", minConfidence: "1" })).status).toBe(200);
+    expect(memory.searchMemoryText).toHaveBeenCalledWith(expect.objectContaining({ query, limit: 50, minConfidence: 1 }), tx);
+    expect((await send("/", create)).status).toBe(201);
+    expect(memory.storeSemanticMemory).toHaveBeenCalledWith(expect.objectContaining({ ...create, confidence: 0.5 }), tx);
+    expect((await send("/", { ...create, confidence: "0" })).status).toBe(201);
+    expect(memory.storeSemanticMemory).toHaveBeenLastCalledWith(expect.objectContaining({ ...create, confidence: 0 }), tx);
+    expect((await post({ ...edge, weight: "0.25" })).status).toBe(201);
+    expect(memory.addEdge).toHaveBeenCalledWith(expect.objectContaining({ ...edge, weight: 0.25 }), tx);
   });
 });
