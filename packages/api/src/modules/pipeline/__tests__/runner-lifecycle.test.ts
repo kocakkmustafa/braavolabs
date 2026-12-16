@@ -16,12 +16,13 @@ const h = vi.hoisted(() => ({
   executeStep: vi.fn(),
   checkGovernance: vi.fn(),
   manager: vi.fn(),
+  getJob: vi.fn(),
 }));
 
 vi.mock("../hierarchical-runner", () => ({ processHierarchicalRun: h.manager }));
 vi.mock("../../../lib/redis", () => ({ redis: {} }));
 vi.mock("../../../lib/queue", () => ({
-  runQueue: { add: vi.fn() },
+  runQueue: { add: vi.fn(), getJob: h.getJob },
   scheduleQueue: { add: vi.fn() },
   createWorker: (_q: string, p: (job: unknown) => Promise<void>) => {
     h.processor = p;
@@ -386,6 +387,52 @@ describe("final job-budget check after the last order group (BRA-155)", () => {
     expect(h.row.status).toBe("FAILED");
     expect(h.row.error).toBe("step broke");
     expect(finalCalls()).toHaveLength(0);
+  });
+});
+
+describe("BRA-209: verify the previous manager job before takeover", () => {
+  beforeEach(() => {
+    h.getJob.mockReset();
+    setRow({ pipelineType: "HIERARCHICAL", status: "RUNNING", state: "RUNNING" });
+  });
+
+  const finished = async (id = "previous"): Promise<boolean> => {
+    await run();
+    const { ownerFinished } = h.manager.mock.calls[0][0];
+    return ownerFinished(id);
+  };
+
+  it("accepts an evicted queue job", async () => {
+    h.getJob.mockResolvedValue(undefined);
+    expect(await finished()).toBe(true);
+    expect(h.getJob).toHaveBeenCalledWith("previous");
+  });
+
+  it.each([
+    ["completed", true], ["failed", true], ["active", false], ["waiting", false],
+    ["delayed", false], ["unknown", false],
+  ] as const)("checks a matching job in state %s", async (state, expected) => {
+    h.getJob.mockResolvedValue({ id: "previous", data: job().data, getState: async () => state });
+    expect(await finished()).toBe(expected);
+  });
+
+  it.each([{ runId: "other-run" }, { tenantId: "other-tenant" }])(
+    "cannot use a completed job from a different scope (%o)", async (change) => {
+      h.getJob.mockResolvedValue({ id: "previous", data: { ...job().data, ...change }, getState: async () => "completed" });
+      expect(await finished()).toBe(false);
+    },
+  );
+
+  it("cannot take over its own job even if it disappeared from the queue", async () => {
+    h.getJob.mockResolvedValue(undefined);
+    expect(await finished(job().id)).toBe(false);
+  });
+
+  it.each(["lookup", "state"])("a failed %s read does not prove the owner finished", async (read) => {
+    const error = new Error("queue unavailable");
+    if (read === "lookup") h.getJob.mockRejectedValue(error);
+    else h.getJob.mockResolvedValue({ id: "previous", data: job().data, getState: vi.fn().mockRejectedValue(error) });
+    expect(await finished()).toBe(false);
   });
 });
 

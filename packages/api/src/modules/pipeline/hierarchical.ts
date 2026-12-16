@@ -106,13 +106,16 @@ export async function loadWorkers(pipeline: Pipeline): Promise<Agent[]> {
   return agents.filter((a) => a.id !== pipeline.managerAgentId);
 }
 
+export type ManagerOwner = { id: string; startedAt: Date; jobId: string };
+class InvalidCheckpoint extends Error {}
+
 export type ManagerDispatch =
   | { kind: "start"; id: string; startedAt: Date }
   | { kind: "resume"; id: string; startedAt: Date; messages: ChatMessage[]; truncated: boolean;
       promptTokens: number | null; completionTokens: number | null }
   | { kind: "final"; id: string; startedAt: Date; answer: string; promptTokens: number | null; completionTokens: number | null }
   | { kind: "failed"; id: string; startedAt: Date; error: string; promptTokens: number | null; completionTokens: number | null }
-  | { kind: "busy" } | { kind: "lost" } | { kind: "invalid" };
+  | { kind: "busy"; owner?: ManagerOwner } | { kind: "lost" } | { kind: "invalid" };
 
 /**
  * Serialize selection and creation, including the very first delivery where
@@ -126,6 +129,8 @@ export async function recordManagerDispatch(opts: {
   reasoning: string;
   jobId?: string;
   attempt?: number;
+  /** Queue lookup performed outside the transaction, valid for this exact key only. */
+  inactive?: ManagerOwner;
 }): Promise<ManagerDispatch> {
   const { runId, tenantId, managerId } = opts;
   const name = "manager:dispatch";
@@ -144,39 +149,72 @@ export async function recordManagerDispatch(opts: {
     const row = await tx.runStep.findFirst({
       where: scope,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      select: { id: true, agentId: true, status: true, input: true, startedAt: true,
-        transcript: true, promptTokens: true, completionTokens: true },
+      select: { id: true, agentId: true, status: true, input: true, startedAt: true },
     });
     const previous = row?.input as { retryCount?: number; jobId?: string; attempt?: number } | null;
     const attempt = opts.attempt ?? 1;
     const delivery = { jobId: opts.jobId ?? null, attempt, retryCount: run.retryCount };
     const startedAt = new Date(Math.max(Date.now(), (row?.startedAt?.getTime() ?? 0) + 1));
-    if (row?.status === "RUNNING" &&
-        (!opts.jobId || previous?.jobId !== opts.jobId || attempt <= (previous.attempt ?? 1))) {
-      return { kind: "busy" };
+    const redelivery = !!opts.jobId && previous?.jobId === opts.jobId && attempt > (previous.attempt ?? 1);
+    if (row?.status === "RUNNING" && !redelivery) {
+      // Never rely on elapsed time as proof a manager stopped making calls.
+      if (!row.startedAt || !previous?.jobId) return { kind: "invalid" };
+      const owner = { id: row.id, startedAt: row.startedAt, jobId: previous.jobId };
+      const prior = opts.inactive;
+      if (!opts.jobId || opts.jobId === owner.jobId || prior?.id !== owner.id ||
+          prior.jobId !== owner.jobId || prior.startedAt.getTime() !== owner.startedAt.getTime()) {
+        return { kind: "busy", owner };
+      }
     }
     if (row?.status === "PENDING" || row?.status === "RUNNING") {
-      const messages = readManagerCheckpoint(row.transcript);
-      const saved = (row.transcript as { managerResult?: { kind?: unknown; text?: unknown; error?: unknown } } | null)?.managerResult;
-      const answer = saved?.kind === "answer" && typeof saved.text === "string" ? saved.text : undefined;
-      const error = saved?.kind === "failure" && typeof saved.error === "string" ? saved.error : undefined;
-      // Only a newer delivery of the very same job can replace a live key.
-      // Before its first checkpoint a crashed initial dispatch has no history.
-      const beforeFirstTurn = row.status === "RUNNING" && row.transcript === null;
-      if (row.agentId !== managerId || (!messages && !beforeFirstTurn && answer === undefined && error === undefined)) return { kind: "invalid" };
+      if (row.agentId !== managerId) return { kind: "invalid" };
       const claimed = await tx.runStep.updateMany({
         where: { ...scope, id: row.id, status: row.status, agentId: managerId, startedAt: row.startedAt },
         data: { status: "RUNNING", startedAt, completedAt: null, error: null,
           input: { ...previous, ...delivery } },
       });
       if (claimed.count !== 1) return { kind: "lost" };
-      const prior = { id: row.id, startedAt, promptTokens: row.promptTokens, completionTokens: row.completionTokens };
+      // A live checkpoint can land while the step UPDATE waits, independently
+      // of the run lock. Only the post-claim read reflects the last paid turn.
+      const current = await tx.runStep.findFirst({
+        where: { ...scope, id: row.id, agentId: managerId, startedAt, status: "RUNNING" },
+        select: { transcript: true, promptTokens: true, completionTokens: true },
+      });
+      if (!current) throw new InvalidCheckpoint();
+      const payload = current.transcript as {
+        managerResult?: { kind?: unknown; text?: unknown; error?: unknown };
+        managerUsage?: { costUsd?: unknown; promptTokens?: unknown; completionTokens?: unknown };
+        truncated?: unknown;
+      } | null;
+      const saved = payload?.managerResult;
+      const answer = saved?.kind === "answer" && typeof saved.text === "string" ? saved.text : undefined;
+      const error = saved?.kind === "failure" && typeof saved.error === "string" ? saved.error : undefined;
+      const messages = readManagerCheckpoint(payload);
+      const beforeFirstTurn = row.status === "RUNNING" && redelivery && current.transcript === null;
+      if (!messages && !beforeFirstTurn && answer === undefined && error === undefined) throw new InvalidCheckpoint();
+
+      const prior = { id: row.id, startedAt, promptTokens: current.promptTokens, completionTokens: current.completionTokens };
+      // A normal park already committed totals. Recover an interrupted close
+      // with an absolute floor so the old leg cannot be counted twice.
+      if (row.status === "RUNNING" && payload?.managerUsage) {
+        const { costUsd, promptTokens, completionTokens } = payload.managerUsage;
+        const valid = (n: unknown): n is number | null => n === null ||
+          (typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 2_147_483_647);
+        if (typeof costUsd !== "number" || !Number.isFinite(costUsd) || costUsd < 0 ||
+            !valid(promptTokens) || !valid(completionTokens)) throw new InvalidCheckpoint();
+        prior.promptTokens = promptTokens;
+        prior.completionTokens = completionTokens;
+        await tx.run.updateMany({
+          where: { id: runId, pipeline: { company: { tenantId } }, OR: [{ costUsd: null }, { costUsd: { lt: costUsd } }] },
+          data: { costUsd },
+        });
+      }
       if (answer !== undefined) return { kind: "final", answer, ...prior };
       if (error !== undefined) return { kind: "failed", error, ...prior };
       if (!messages) return { kind: "start", id: row.id, startedAt };
       return {
         kind: "resume", ...prior, messages,
-        truncated: (row.transcript as { truncated?: unknown }).truncated === true,
+        truncated: payload?.truncated === true,
       };
     }
     if (row && run.retryCount <= (previous?.retryCount ?? 0)) {
@@ -189,7 +227,11 @@ export async function recordManagerDispatch(opts: {
       select: { id: true },
     });
     return { kind: "start", id: created.id, startedAt };
-  }, { isolationLevel: "ReadCommitted" });
+  }, { isolationLevel: "ReadCommitted" }).catch((err): ManagerDispatch => {
+    // Roll back the claim if validation fails.
+    if (err instanceof InvalidCheckpoint) return { kind: "invalid" };
+    throw err;
+  });
 }
 
 /**

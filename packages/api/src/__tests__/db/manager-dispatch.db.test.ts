@@ -82,6 +82,27 @@ suite("BRA-209: one manager dispatch per run attempt", () => {
     })).toEqual({ count: 0 });
   });
 
+  it("only a confirmed inactive job can hand its checkpoint to a decision delivery", async () => {
+    const runId = await seedRun(db, seed, "RUNNING");
+    const owner = await dispatch(runId);
+    if (owner.kind !== "start") throw new Error("Expected a fresh manager");
+    const [row] = await rows(runId);
+    const jobId = (row.input as { jobId: string }).jobId;
+    await db.runStep.update({
+      where: { id: row.id, runId },
+      data: { transcript: { messages, managerUsage: { costUsd: 1.75, promptTokens: 84, completionTokens: 6 } } },
+    });
+    const next = (inactive: string) => runWithTenant(seed.tenantId, () => recordManagerDispatch({
+      runId, tenantId: seed.tenantId, managerId, workerIds: [], reasoning: "decision",
+      jobId: "decision", inactive: { jobId: inactive, id: row.id, startedAt: owner.startedAt },
+    }));
+    expect((await next("another-job")).kind).toBe("busy");
+    expect(await next(jobId)).toMatchObject({ kind: "resume", id: row.id, messages, promptTokens: 84, completionTokens: 6 });
+    expect(Number((await db.run.findUniqueOrThrow({ where: { id: runId } })).costUsd)).toBeCloseTo(1.75, 6);
+    expect((await next(jobId)).kind).toBe("busy");
+    expect(await rows(runId)).toHaveLength(1);
+  });
+
   it("two fresh jobs produce one running row and one busy delivery", async () => {
     const runId = await seedRun(db, seed, "RUNNING");
     const results = await race(runId);

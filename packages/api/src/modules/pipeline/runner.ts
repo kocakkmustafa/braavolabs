@@ -166,6 +166,20 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       input: run.input,
       jobId: job.id,
       deferBusy: () => deferBusyManager(job, token),
+      ownerFinished: async (id) => {
+        if (!id || id === job.id) return false;
+        try {
+          const owner = await runQueue.getJob(id);
+          // BullMQ evicts terminal jobs once the retention count is reached.
+          if (!owner) return true;
+          if (owner.data.runId !== runId || owner.data.tenantId !== tenantId) return false;
+          const state = await owner.getState();
+          return state === "completed" || state === "failed";
+        } catch {
+          // A queue outage is not evidence the owner's lease has ended.
+          return false;
+        }
+      },
       attempt: Math.max(job.attemptsStarted ?? 1, (job.attemptsMade ?? 0) + 1),
     });
   };

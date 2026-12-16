@@ -55,6 +55,7 @@ vi.mock("../../../services/ai-client", async (orig) => ({
 
 import { buildResumeGuidance, processHierarchicalRun } from "../hierarchical-runner";
 import { registerTool } from "../../agent/registry";
+import { PARK_WAIT } from "../approval-resume";
 
 const T = "tenant-A";
 // Every provider call has the same token counts, so every call costs the same amount `c`.
@@ -166,11 +167,14 @@ afterEach(() => {
   expect(runnerUnscoped(), "a run / run-step predicate without the tenant relation (rule #10)").toEqual([]); // every test in this file
 });
 
-const attempt = (script: (n: number) => object) => {
+const attempt = (
+  script: (n: number) => object,
+  delivery: { jobId?: string; attempt?: number; ownerFinished?: (jobId: string) => Promise<boolean> } = {},
+) => {
   let n = 0;
   chat.mockReset().mockImplementation(async () => script(++n));
   return processHierarchicalRun({
-    runId: "run-1", tenantId: T, jobId: "synthetic-job",
+    runId: "run-1", tenantId: T, jobId: "synthetic-job", ...delivery,
     pipeline: { id: "p", companyId: "co-1", managerAgentId: "mgr-1", maxDelegationDepth: 3, steps: [] } as never,
     input: "go",
   });
@@ -647,6 +651,77 @@ describe("BRA-209 manager checkpoint at approval", () => {
     await attempt(() => resp({ content: "billed again" }));
     expect(chat).not.toHaveBeenCalled();
     expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "the final answer" } });
+    expect(Number(terminal.costUsd)).toBeCloseTo(paid, 9);
+  });
+
+  it("a separate decision job recovers a failed park after the original owner finishes", async () => {
+    const update = m.run.updateMany.getMockImplementation()!;
+    // Fail the first write of the park transaction. The turn checkpoint already
+    // exists, but neither the run cost nor the final PENDING write has landed.
+    m.run.updateMany.mockImplementation(async (args) => {
+      if (args.data.costUsd !== undefined) throw new Error("synthetic park failure");
+      return update(args);
+    });
+    const ask = () => ({ ...gate(), inputTokens: 100_000 });
+    await expect(attempt(ask)).rejects.toThrow("synthetic park failure");
+    m.run.updateMany.mockImplementation(update);
+    const [row] = managerRows();
+    const originalKey = row.startedAt;
+    expect(row.status).toBe("RUNNING");
+    expect(runStatus).toBe("WAITING_APPROVAL");
+    expect(runCost).toBe(0);
+    expect(chat).toHaveBeenCalledOnce();
+    const paid = row.transcript.managerUsage.costUsd;
+    expect(paid).toBeGreaterThan(0);
+    decide("APPROVED");
+
+    const ownerFinished = vi.fn(async (_jobId: string) => true);
+    const maxMs = PARK_WAIT.maxMs;
+    try {
+      PARK_WAIT.maxMs = 0;
+      await attempt((n) => n === 1 ? ask() : resp({ content: "done" }), { jobId: "decision-job", ownerFinished });
+    } finally {
+      PARK_WAIT.maxMs = maxMs;
+    }
+    expect(ownerFinished).toHaveBeenCalledWith("synthetic-job");
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[0][2].at(-1).content).toContain("APPROVED");
+    expect(spendHandler).toHaveBeenCalledOnce();
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0].consumedAt).not.toBeNull();
+    expect(managerRows()).toMatchObject([{ id: row.id, status: "COMPLETED", promptTokens: 300_000, completionTokens: 30_000 }]);
+    expect(managerRows()[0].startedAt.getTime()).toBeGreaterThan(originalKey.getTime());
+    expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "done" } });
+    expect(Number(terminal.costUsd)).toBeCloseTo(3 * paid, 9);
+  });
+
+  it("a takeover re-reads a late final answer after a failed close without buying another turn", async () => {
+    const update = m.run.updateMany.getMockImplementation()!;
+    m.run.updateMany.mockImplementation(async (args) => {
+      if (args.data.status === "COMPLETED") throw new Error("synthetic close failure");
+      return update(args);
+    });
+    await expect(attempt(() => resp({ content: "paid answer" }))).rejects.toThrow("synthetic close failure");
+    m.run.updateMany.mockImplementation(update);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(terminal).toBeNull();
+    expect(runStatus).toBe("RUNNING");
+    const [row] = managerRows();
+    expect(row).toMatchObject({ status: "RUNNING", transcript: {
+      managerResult: { kind: "answer", text: "paid answer" },
+      managerUsage: { costUsd: expect.any(Number), promptTokens: 100_000, completionTokens: 10_000 },
+    } });
+    const paid = row.transcript.managerUsage.costUsd;
+    expect(paid).toBeGreaterThan(0);
+
+    // The first SELECT started before the old owner's checkpoint committed.
+    // The replacement key's read must observe the committed answer and usage.
+    const read = m.runStep.findFirst.getMockImplementation()!;
+    m.runStep.findFirst.mockImplementationOnce(async (args) => ({ ...await read(args), transcript: null }));
+    await attempt(() => resp({ content: "billed again" }), { attempt: 2 });
+    expect(chat).not.toHaveBeenCalled();
+    expect(managerRows()).toMatchObject([{ id: row.id, status: "COMPLETED", promptTokens: 100_000, completionTokens: 10_000 }]);
+    expect(terminal).toMatchObject({ status: "COMPLETED", output: { text: "paid answer" } });
     expect(Number(terminal.costUsd)).toBeCloseTo(paid, 9);
   });
 

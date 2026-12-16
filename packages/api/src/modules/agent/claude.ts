@@ -83,7 +83,7 @@ export interface AgentGovContext {
    * restore RUNNING before the opening turn finishes persisting its results. */
   approvalStop?: { status: string | null };
   /** Keep the last full manager turn for the PENDING write even if the live write fails. */
-  onCheckpoint?: (checkpoint: TranscriptCheckpoint) => void;
+  onCheckpoint?: (checkpoint: TranscriptCheckpoint) => TranscriptCheckpoint;
   /**
    * BRA-227 PR-1: set by the sequential executor ONLY while EXACT_ACTION_APPROVAL is ON. A turn in which a tool call
    * opened an approval ends the loop at the turn boundary (checkpoint persisted, tool results included) by throwing
@@ -653,7 +653,7 @@ async function persistTurnCheckpoint(
   govContext: AgentGovContext,
   checkpoint: TranscriptCheckpoint,
 ): Promise<void> {
-  govContext.onCheckpoint?.(checkpoint);
+  const live = govContext.onCheckpoint?.(checkpoint) ?? checkpoint;
   try {
     // Tenant-bound write (rule #10): a step of another tenant is never touched.
     const { count } = await prisma.runStep.updateMany({
@@ -661,7 +661,7 @@ async function persistTurnCheckpoint(
         id: govContext.runStepId, ...ownRunStep(govContext.tenantId),
         ...(govContext.claimStartedAt ? { status: "RUNNING" as const, startedAt: govContext.claimStartedAt } : {}),
       },
-      data: { transcript: checkpoint as any },
+      data: { transcript: live as any },
     });
     if (count === 0) {
       logger.warn(

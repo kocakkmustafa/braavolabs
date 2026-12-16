@@ -25,6 +25,7 @@ import {
   buildManagerContext,
   loadWorkers,
   recordManagerDispatch,
+  type ManagerOwner,
   resolveWorker,
   trackDelegation,
   clearDelegationCounter,
@@ -504,6 +505,7 @@ export async function processHierarchicalRun(opts: {
   jobId?: string;
   attempt?: number;
   deferBusy?: () => Promise<never>;
+  ownerFinished?: (jobId: string) => Promise<boolean>;
 }): Promise<void> {
   ensureDelegateToolRegistered();
   const { runId, tenantId, pipeline, input } = opts;
@@ -534,7 +536,8 @@ export async function processHierarchicalRun(opts: {
 
   const workers = await loadWorkers(pipeline);
   const dispatchReasoning = `Hierarchical pipeline dispatched: ${workers.length} worker(s) available, max delegation depth ${pipeline.maxDelegationDepth}.`;
-  const acquire = () => recordManagerDispatch({
+  const acquire = (inactive?: ManagerOwner) => recordManagerDispatch({
+    inactive,
     runId, tenantId, jobId: opts.jobId, attempt: opts.attempt,
     managerId: manager.id, workerIds: workers.map((w) => w.id), reasoning: dispatchReasoning,
   });
@@ -544,6 +547,10 @@ export async function processHierarchicalRun(opts: {
   // the transaction, then let BullMQ retry if the row is still in flight.
   while (dispatch?.kind === "busy") {
     if (Date.now() >= deadline) {
+      if (dispatch.owner && await opts.ownerFinished?.(dispatch.owner.jobId)) {
+        dispatch = await acquire(dispatch.owner);
+        if (dispatch.kind !== "busy") break;
+      }
       if (opts.deferBusy) return opts.deferBusy();
       throw new Error("Manager dispatch is still running");
     }
@@ -639,7 +646,22 @@ export async function processHierarchicalRun(opts: {
           onPaid: managerSpend.onPaid,
           onUsage: managerSpend.onUsage,
           claimStartedAt: claimedAt,
-          onCheckpoint: (checkpoint) => { managerCheckpoint = checkpoint; },
+          onCheckpoint: (checkpoint) => {
+            managerCheckpoint = checkpoint;
+            // Preserve a terminal response across a crash before the close
+            // transaction. Keep the handoff payload and normal park unchanged.
+            const last = checkpoint.messages.at(-1);
+            const managerResult = ctx.budgetStop.reason !== null
+              ? { kind: "failure", error: ctx.budgetStop.reason }
+              : last?.role === "assistant" && !last.toolCalls?.length
+                ? { kind: "answer", text: last.content }
+                : undefined;
+            return {
+              ...checkpoint,
+              managerUsage: { costUsd: ctx.totalCost.value + checkpoint.costSoFarUsd, ...managerSpend.tokens() },
+              ...(managerResult ? { managerResult } : {}),
+            };
+          },
         },
       });
       if (assertManager) await assertManager();
