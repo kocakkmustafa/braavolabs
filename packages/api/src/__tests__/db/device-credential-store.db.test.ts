@@ -2,7 +2,8 @@ import { delegationService, ownerPurpose } from "../../modules/device-pairing/de
 import { delegatedEnrollment } from "../../modules/device-pairing/delegated-enrollment";
 import { fingerprint, possessionInput } from "../../modules/device-pairing/delegation-contract";
 import { createHash, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Request } from "express";
+import { vi, afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as protocol from "../../../../braavo-core/src/device-pairing";
 import { enrollmentInput, type Scope } from "../../modules/device-pairing/contract";
 import { pairingService } from "../../modules/device-pairing/service";
@@ -34,9 +35,9 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
   });
 
   const keys = () => crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  async function fixture(age = 0) {
-    const scope: Scope = { tenantId, userId, sessionId: randomUUID() };
-    const phone = randomUUID();
+  async function fixture(age = 0, sessions?: { owner: Scope; mobile: Scope }) {
+    const scope: Scope = sessions?.owner ?? { tenantId, userId, sessionId: randomUUID() };
+    const phone = sessions?.mobile.sessionId ?? randomUUID();
     const binding = { deviceId: randomUUID(), keyId: randomUUID() };
     const now = Date.now() - age;
     const adapter = store(scope, phone);
@@ -142,13 +143,13 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
     return rows.map(r => r.action).sort();
   }
 
-  async function delegation() {
+  async function delegation(sessions?: { owner: Scope; mobile: Scope }) {
     const { pairingAuthority } = await import("../../lib/pairing-authority");
-    const f = await fixture();
+    const f = await fixture(0, sessions);
     const account = { userId, tenantId };
     const phone = { ...account, sessionId: f.phone };
     const base = { ...account, authenticatedAt: new Date(Date.now() - 5000), expiresAt: new Date(Date.now() + 120000) };
-    await db.pairingSession.createMany({ data: [
+    if (!sessions) await db.pairingSession.createMany({ data: [
       { ...base, side: "phone", id: phone.sessionId }, { ...base, side: "owner", id: f.scope.sessionId },
     ] });
     const as = (actor: Scope) => pairingAuthority(actor, action => db.$transaction(action));
@@ -182,6 +183,92 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
     const enroll = () => delegatedEnrollment(protocol, mobile.enrollment)(undefined, f.body);
     return { ...f, phone, owner, mobile, decide, enroll, receipt, intentId, as, retry: () => request("begin", undefined, begin) };
   }
+
+  it("binds fresh verified passwords to separate requests, review and logout", () => runWithTenant(tenantId, async () => {
+    const { startPairingSession: start, resetWithRetirement, configurePairingSessions, bindPairingRequest: bind, confirmPairingDecision: confirm } =
+      await import("../../modules/auth/pairing-sessions");
+    const { revokeAllRefreshTokens } = await import("../../modules/auth/auth.service");
+    const { hashPassword } = await import("../../modules/auth/password-hash");
+    const account = { tenantId, userId };
+    const password = randomUUID();
+    const map = new WeakMap<Request, Scope>();
+    const req = () => ({ auth: account }) as Request;
+    let failAudit = false;
+    let onLock: (() => void) | undefined;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    configurePairingSessions(action => db.$transaction(tx => action(new Proxy(tx, {
+      get(target, property) {
+        if (failAudit && property === "activityLog") return { create: async () => { throw new Error("audit failed"); } };
+        if (onLock && property === "user") return { findFirst: async (args: any) => {
+          onLock?.();
+          onLock = undefined;
+          await gate;
+          return target.user.findFirst(args);
+        } };
+        return Reflect.get(target, property);
+      },
+    }))));
+    vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "false");
+    try {
+      await expect(start(account, "owner", password)).rejects.toThrow("unavailable");
+      vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
+      await db.user.update({ where: { id: userId }, data: { passwordHash: await hashPassword(password, 4) } });
+      expect(await start(account, "owner", password)).toBeNull();
+      await db.user.update({ where: { id: userId }, data: { emailVerifiedAt: new Date() } });
+      expect(await start(account, "owner", "wrong")).toBeNull();
+      failAudit = true;
+      await expect(start(account, "owner", password)).rejects.toThrow("audit failed");
+      expect(await db.pairingSession.count({ where: account })).toBe(0);
+      failAudit = false;
+      const a = (await start(account, "owner", password))!;
+      const b = (await start(account, "phone", password))!;
+      const desktop = req();
+      const phone = req();
+      expect(a).not.toEqual(b);
+      expect(await bind(map, desktop, "owner", a)).toBe(true);
+      expect(await bind(map, phone, "phone", b)).toBe(true);
+      expect(map.has(req())).toBe(false);
+      const owner = map.get(desktop)!;
+      const mobile = map.get(phone)!;
+      expect(owner.sessionId).not.toEqual(a);
+      expect(await bind(map, phone, "phone", a)).toBe(false);
+      expect(map.has(phone)).toBe(false);
+      expect(await bind(map, phone, "phone", mobile.sessionId)).toBe(false);
+      await expect(runWithTenant(other, () => bind(map, phone, "phone", b))).rejects.toThrow("account");
+      const f = await delegation({ owner, mobile });
+      const body = { intentId: f.intentId, decision: "APPROVE", fingerprint: fingerprint(f.data.publicKey) };
+      expect(await confirm(account, a, { ...body, fingerprint: "0".repeat(64) }, password)).toBe(false);
+      expect(await confirm(account, b, body, password)).toBe(false);
+      expect(await confirm(account, a, body, "wrong")).toBe(false);
+      expect((await f.decide("APPROVE")).status).toBe(403);
+      expect(await confirm(account, a, body, password)).toBe(true);
+      expect(await confirm(account, a, body, password)).toBe(false);
+      expect((await f.decide("DENY")).status).toBe(403);
+      expect((await f.decide("APPROVE")).status).toBe(200);
+      failAudit = true;
+      await expect(resetWithRetirement(account, async tx => (await tx!.user.updateMany({
+        where: { id: userId, tenantId }, data: { passwordHash: null },
+      })).count)).rejects.toThrow("audit failed");
+      failAudit = false;
+      expect(await bind(map, desktop, "owner", a)).toBe(true);
+      const locked = new Promise<void>(resolve => { onLock = resolve; });
+      const pending = start(account, "phone", password);
+      await locked;
+      const logout = revokeAllRefreshTokens(userId);
+      release();
+      const late = (await pending)!;
+      await logout;
+      expect(await bind(map, phone, "phone", late)).toBe(false);
+      expect(await db.pairingSession.count({ where: { ...account, revokedAt: null } })).toBe(0);
+      expect(await bind(map, desktop, "owner", a)).toBe(false);
+      expect(await bind(map, phone, "phone", b)).toBe(false);
+      expect((await f.enroll()).status).toBe(403);
+    } finally {
+      vi.unstubAllEnvs();
+      await db.user.update({ where: { id: userId }, data: { passwordHash: null, emailVerifiedAt: null } });
+    }
+  }), 15000);
 
   it("requires separate purpose-bound reauthentication and claims exactly once", () => runWithTenant(tenantId, async () => {
     const f = await delegation();

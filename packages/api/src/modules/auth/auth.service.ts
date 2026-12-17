@@ -1,3 +1,4 @@
+import { resetWithRetirement, retirePairingSessions } from "./pairing-sessions";
 /**
  * Auth Service — register, login, JWT generation, password reset.
  */
@@ -294,6 +295,8 @@ export async function revokeAllRefreshTokens(userId: string): Promise<void> {
     // Redis unavailable — silently continue. The token rotation path
     // already fails closed when Redis is down, so the residual risk
     // window from an un-revoked token is bounded by its TTL.
+  } finally {
+    await retirePairingSessions(userId);
   }
 }
 
@@ -882,15 +885,18 @@ export async function resetPassword(token: string, newPassword: string): Promise
 
   const passwordHash = await hashPassword(newPassword, 12);
 
-  const reset = await prisma.user.updateMany({
-    where: {
-      id: user.id,
-      resetTokenHash: tokenHash,
-      resetTokenExpiresAt: { gt: new Date() },
-    },
-    data: { passwordHash, resetTokenHash: null, resetTokenExpiresAt: null },
+  const count = await resetWithRetirement({ userId: user.id, tenantId: user.tenantId }, async tx => {
+    const reset = await (tx ?? prisma).user.updateMany({
+      where: {
+        id: user.id, tenantId: user.tenantId,
+        resetTokenHash: tokenHash,
+        resetTokenExpiresAt: { gt: new Date() },
+      },
+      data: { passwordHash, resetTokenHash: null, resetTokenExpiresAt: null },
+    });
+    return reset.count;
   });
-  if (reset.count !== 1) throw new AppError(400, "Invalid or expired reset token");
+  if (count !== 1) throw new AppError(400, "Invalid or expired reset token");
 
   // Revoke every refresh token issued before this reset. Without this,
   // an attacker who stole a refresh token before the user reset their
