@@ -22,7 +22,7 @@ export function fingerprint(publicKey: string) {
 
 // intentId is a fresh 256-bit server nonce bound immutably to both live
 // sessions. No session identifiers need to cross the wire.
-export function possessionInput(intentId: string, challengeHash: string, phone: z.infer<typeof beginSchema>) {
+export function possessionInput(intentId: string, challengeHash: string, phone: Omit<z.infer<typeof beginSchema>, "qrText">) {
   return JSON.stringify(["braavo.device-possession", 1, "ES256", intentId, challengeHash,
     phone.deviceId, phone.keyId, fingerprint(phone.publicKey)]);
 }
