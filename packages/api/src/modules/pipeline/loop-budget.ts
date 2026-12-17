@@ -98,3 +98,75 @@ export async function claimLoopEvent(store: LoopBudgetStore, input: LoopEvent): 
     return unknown;
   }
 }
+
+// GOZ-03: evaluate under the run lock BEFORE another tool dispatch. This is
+// independent of failed-step detection. A success does not clear a repetition.
+export type ToolLoopState = Readonly<{
+  tenantId: string;
+  runId: string;
+  sequence: number; // last committed distinct tool completion, retained on resume
+  tool: string | null;
+  consecutive: number;
+  paused: boolean;
+}>;
+
+type ToolCompletion = Readonly<{
+  tenantId: string;
+  runId: string;
+  sequence: number; // durable ordinal assigned once per unique completed tool call
+  tool: string; // canonical registry identity, never arguments or output
+  outcome: "success" | "failure";
+}>;
+
+type ToolLoopPolicy = Readonly<{ enabledStops: readonly string[]; maxConsecutiveFailures: number }>;
+
+// Persist next, pause and unique owner outbox entry together. The event key
+// is a tuple, not a joined string. Only authorized resume may clear paused
+// and reset tool/consecutive, without rewinding sequence or dropping receipts.
+export function evaluateToolLoop(policy: ToolLoopPolicy, state: ToolLoopState, event: ToolCompletion) {
+  const version = "tool-loop.v1";
+  const blocked = { version, action: "block", reason: "unknown" } as const;
+  const id = (s: unknown) => typeof s === "string" && s.length > 0 && s.trim() === s;
+  if (
+    !id(state?.tenantId) ||
+    !id(state.runId) ||
+    state.tenantId !== event?.tenantId ||
+    state.runId !== event.runId ||
+    !validCount(state.sequence) ||
+    !validCount(state.consecutive) ||
+    state.consecutive > state.sequence ||
+    (state.consecutive === 0 ? state.tool !== null : !id(state.tool)) ||
+    typeof state.paused !== "boolean"
+  )
+    return blocked;
+  if (state.paused) return { version, action: "block", reason: "paused" } as const;
+  if (
+    !validCount(event.sequence) ||
+    event.sequence === 0 ||
+    !id(event.tool) ||
+    (event.outcome !== "success" && event.outcome !== "failure")
+  )
+    return blocked;
+  if (event.sequence <= state.sequence) return { version, action: "block", reason: "replay" } as const;
+  if (event.sequence !== state.sequence + 1 || !Array.isArray(policy?.enabledStops)) return blocked;
+
+  const enabled = policy.enabledStops.includes("loop_stop");
+  const limit = policy.maxConsecutiveFailures;
+  if (enabled && (!validCount(limit) || limit === 0)) return blocked;
+  const consecutive = enabled ? (state.tool === event.tool ? state.consecutive + 1 : 1) : 0;
+  const paused = enabled && consecutive >= limit;
+  const next: ToolLoopState = { ...state, sequence: event.sequence, tool: enabled ? event.tool : null, consecutive, paused };
+  if (!paused) return { version, action: "continue", next } as const;
+  return {
+    version,
+    action: "pause",
+    stopType: "loop_stop",
+    reason: "repeated_tool",
+    next,
+    notice: {
+      recipient: "owner",
+      key: [state.tenantId, state.runId, "repeated_tool", event.sequence],
+      details: { consecutiveCalls: consecutive },
+    },
+  } as const;
+}
