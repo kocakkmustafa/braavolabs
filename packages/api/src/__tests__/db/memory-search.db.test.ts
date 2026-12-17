@@ -1,0 +1,143 @@
+/** E8: authenticated memory search through Express and PostgreSQL, with no provider traffic. */
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import express from "express";
+import jwt from "jsonwebtoken";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
+
+bindEnvToTestDb();
+const redisUrl = process.env.TEST_REDIS_URL;
+
+describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
+  const key = randomUUID();
+  const userId = randomUUID();
+  const match = randomUUID();
+  const query = "project timeline";
+  const http = globalThis.fetch;
+  const provider = vi.fn(async () => { throw new Error("Unexpected outbound request"); });
+  let db: ReturnType<typeof makeClient>;
+  let own: Seed;
+  let foreign: Seed;
+  let url: string;
+
+  beforeAll(async () => {
+    vi.stubEnv("JWT_SECRET", key);
+    vi.stubEnv("REDIS_URL", redisUrl);
+    vi.stubEnv("VOYAGE_API_KEY", "");
+    vi.stubEnv("MEMORY_ALLOW_HASH_EMBEDDING", "0");
+    vi.stubGlobal("fetch", provider);
+    const { memoryRouter } = await import("../../modules/memory/router");
+    const { errorHandler } = await import("../../middleware/error");
+    const { redis } = await import("../../lib/redis");
+    const { prisma } = await import("../../lib/db");
+    const { generateEmbedding, storeEmbedding } = await import("@ai-company-os/memory");
+    db = makeClient();
+    const tenants: string[] = [];
+    const app = express();
+    app.use("/memory", express.json(), memoryRouter, errorHandler);
+    const server = app.listen(0, "127.0.0.1");
+    async function cleanup() {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      redis.disconnect();
+      await dropTenants(db, tenants);
+      await Promise.all([prisma.$disconnect(), db.$disconnect()]);
+    }
+    try {
+      await once(server, "listening");
+      url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/memory/search`;
+      own = await seedTenant(db, "search-own");
+      tenants.push(own.tenantId);
+      foreign = await seedTenant(db, "search-foreign");
+      tenants.push(foreign.tenantId);
+      await db.user.create({ data: { id: userId, email: `${userId}@example.invalid`, tenantId: own.tenantId, role: "MEMBER" } });
+      const sibling = await db.company.create({
+        data: { tenantId: own.tenantId, name: "Sibling", slug: randomUUID() },
+      });
+      const rows = [
+        { id: match, companyId: own.companyId, confidence: 0.9, content: query },
+        { id: randomUUID(), companyId: own.companyId, confidence: 0.2, content: query },
+        { id: randomUUID(), companyId: sibling.id, confidence: 1, content: query },
+        { id: randomUUID(), companyId: foreign.companyId, confidence: 1, content: query },
+      ];
+      await db.memoryItem.createMany({ data: rows.map(row => ({ ...row, type: "SEMANTIC" as const })) });
+      // This high-confidence row belongs to the right company but neither
+      // contains the search text nor has an embedding.
+      await db.memoryItem.create({
+        data: { companyId: own.companyId, type: "SEMANTIC", confidence: 1, content: "unrelated" },
+      });
+      // The deterministic test embedding exercises the real pgvector comparison.
+      const vector = await generateEmbedding(query);
+      for (const row of rows) {
+        await storeEmbedding(row.companyId === foreign.companyId ? foreign.tenantId : own.tenantId, row.id, vector, db);
+      }
+      return cleanup;
+    } catch (err) {
+      await cleanup();
+      throw err;
+    }
+  }, 30_000);
+
+  function search(overrides: object) {
+    const token = jwt.sign({ tenantId: own.tenantId, userId, role: "MEMBER" }, key);
+    return http(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ companyId: own.companyId, query, mode: "text", ...overrides }),
+    });
+  }
+
+  const audits = () => db.activityLog.findMany({
+    where: { tenantId: own.tenantId, actor: userId, action: "memory.search" },
+    select: { details: true },
+  });
+
+  it.each(["text", "vector"])("applies the inclusive decimal threshold and authenticates %s search", async mode => {
+    const before = await audits();
+    const response = await search({ mode, minConfidence: "0.9", limit: "10", tenantId: foreign.tenantId });
+    expect(response.status).toBe(200);
+    expect(response.headers.has("x-memory-search-disabled")).toBe(false);
+    const results = await response.json();
+    expect(results).toMatchObject([{ id: match, confidence: 0.9 }]);
+    if (mode === "vector") expect(results[0].similarity).toBeCloseTo(1);
+    const after = await audits();
+    expect(after).toHaveLength(before.length + 1);
+    expect(after).toContainEqual({ details: expect.objectContaining({ mode, resultCount: 1 }) });
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("rejects a foreign company before searching or recording an audit", async () => {
+    const before = await audits();
+    expect((await search({ companyId: foreign.companyId })).status).toBe(404);
+    expect(await audits()).toHaveLength(before.length);
+  });
+
+  it.each([
+    { limit: 1.5 }, { limit: true }, { limit: "0x10" }, { minConfidence: null },
+    { minConfidence: [0.5] }, { companyId: " " }, { mode: "vector", query: "  " },
+  ])("rejects malformed input without a search audit (%j)", async invalid => {
+    const before = await audits();
+    expect((await search(invalid)).status).toBe(400);
+    expect(await audits()).toHaveLength(before.length);
+  });
+
+  it("reports disabled vector search even with indexed matches when neither provider nor test hash is enabled", async () => {
+    const before = await audits();
+    // NODE_ENV=test alone opts in to hash embeddings. Change it only after app initialization.
+    const previous = process.env.NODE_ENV;
+    vi.stubEnv("NODE_ENV", "development");
+    try {
+      const response = await search({ mode: "vector" });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-memory-search-disabled")).toBe("true");
+      expect(await response.json()).toEqual([]);
+      expect(provider).not.toHaveBeenCalled();
+      expect(await audits()).toHaveLength(before.length);
+    } finally {
+      vi.stubEnv("NODE_ENV", previous);
+    }
+  });
+});
