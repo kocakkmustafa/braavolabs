@@ -66,7 +66,7 @@ async function setup() {
     },
   };
   return {
-    calls, admissions, store, db, tenantId, denyReceipt() { allowReceipt = false; },
+    transaction, calls, admissions, store, db, tenantId, denyReceipt() { allowReceipt = false; },
     async read() {
       const rows = await db.spendHold.findMany({ where: { tenantId } });
       return {
@@ -108,10 +108,62 @@ async function setup() {
 
 describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
   registerSpendStoreContract(setup);
-  it.each(["settle", "timeout", "missing", "overrun", "trial", "noReceipt", "smallBudget"])("governed provider boundary: %s", async mode => {
+  it.each(["turn", "agent_message"] as const)("G07 serializes the last %s, rollback and restart", async kind => {
+    const f = await setup();
+    const { runLoopStore } = await import("../../lib/run-loop-store");
+    const { claimLoopEvent } = await import("../../modules/pipeline/loop-budget");
+    const a = f.admissions[0];
+    const { tenantId } = f;
+    const { runId, companyId } = a;
+    const scope = { tenantId, runId, companyId, runStepId: a.stepId, claimStartedAt: a.claimAt };
+    const event = (id: string) => ({ tenantId, runId, kind, eventId: id.repeat(64), binding: "a".repeat(64) });
+    const claim = (e: ReturnType<typeof event>, context = tenantId) => runWithTenant(context, () =>
+      claimLoopEvent(runLoopStore(scope, f.transaction), e));
+    try {
+      vi.stubEnv("RUN_MAX_TURNS", "1");
+      vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "1");
+      expect(await claim(event("0"), "other")).toMatchObject({ reason: "forbidden" });
+      expect(await runWithTenant(tenantId, () => claimLoopEvent(runLoopStore(scope,
+        fn => f.transaction(async tx => {
+          await fn(tx);
+          await tx.runLoopReceipt.findFirstOrThrow({ where: { tenantId, runId } });
+          throw new Error("synthetic post-write failure");
+        })), event("0")))).toMatchObject({ reason: "unknown" });
+      expect(await f.db.runLoopReceipt.count({ where: { tenantId } })).toBe(0);
+      const result = await f.race(() => claim(event("1")), () => claim(event("2")));
+      expect(result.map(r => r.action).sort()).toEqual(["allow", "stop"]);
+      expect(result.find(r => r.action === "stop")).toMatchObject({ reason: kind === "turn" ? "turns" : "agentMessages" });
+      const winner = event(result[0].action === "allow" ? "1" : "2");
+      expect(await claim(winner)).toMatchObject({ reason: "duplicate" });
+      expect(await claim({ ...winner, binding: "b".repeat(64) })).toMatchObject({ reason: "conflict" });
+      vi.stubEnv("RUN_MAX_TURNS", "2");
+      expect(await claim(event("3"))).toMatchObject({ reason: "unknown" });
+      vi.stubEnv("RUN_MAX_TURNS", "1");
+      expect(await claim({ ...event("4"), kind: kind === "turn" ? "agent_message" : "turn" })).toMatchObject({
+        action: "allow", usage: { turns: 1, agentMessages: 1 },
+      });
+      expect(await f.db.activityLog.count({ where: { tenantId, action: "run.loop.claim" } })).toBe(2);
+      const first = await f.db.runLoopReceipt.findFirstOrThrow({ where: { tenantId, runId, sequence: 1n } });
+      await expect(f.db.runLoopReceipt.create({ data: { ...first, eventId: "6".repeat(64), sequence: 3n,
+        maxTurns: 3n, turns: 2n, agentMessages: 1n } })).rejects.toThrow(/predecessor/);
+      await expect(f.db.runLoopReceipt.updateMany({ where: { tenantId }, data: { maxTurns: 5n } })).rejects.toThrow(/invalid loop/);
+      await expect(f.db.runLoopReceipt.deleteMany({ where: { tenantId } })).rejects.toThrow(/retained loop/);
+      expect(await runWithTenant(tenantId, () => claimLoopEvent(runLoopStore({ ...scope, claimStartedAt: new Date(1) }),
+        event("5")))).toMatchObject({ reason: "forbidden" });
+      await f.stop(f.calls[0]);
+      expect(await claim(event("5"))).toMatchObject({ reason: "forbidden" });
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  });
+
+  it.each(["settle", "loop", "timeout", "missing", "overrun", "trial", "noReceipt", "smallBudget"])("governed provider boundary: %s", async mode => {
     const f = await setup();
     const a = f.admissions[0];
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    if (mode === "loop") {
+      vi.stubEnv("RUN_LOOP_BUDGET", "true");
+      vi.stubEnv("RUN_MAX_TURNS", "2");
+      vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "1");
+    }
     try {
       const { runProviderAgentLoop } = await import("../../modules/agent/claude");
       const observed: bigint[] = [];
@@ -125,6 +177,7 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
         systemPrompt: "test", userMessage: message, toolNames: [], tenantId: f.tenantId, maxTurns: 1, budgetUsd: mode === "smallBudget" ? 0.002 : 1,
         govContext: {
           tenantId: f.tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
+          ...(mode === "loop" ? { hierarchical: "worker" as const } : {}),
           providerAuthority: mode === "missing" ? undefined : {
             forAttempt: request => ({
               admit: async () => ({ ...a, model: request.model }), reconcile: async () => true,
@@ -133,20 +186,37 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
           },
         },
       }, { provider: "DEEPSEEK", model: "deepseek-chat", apiKey: "synthetic" }, mode === "trial" ? { source: "trial" } : undefined));
-      if (mode === "settle") expect((await attempt()).totalCostUsd).toBe(0.003);
+      if (mode === "loop") {
+        vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+        await expect(attempt()).rejects.toThrow(/loop requires spend authority/);
+        vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+        vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "0");
+        await expect(attempt()).rejects.toThrow(/loop agentMessages/);
+        expect((await f.read()).holds).toHaveLength(0);
+        expect(observed).toEqual([]);
+        vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "1");
+      }
+      const success = mode === "settle" || mode === "loop";
+      if (success) expect((await attempt()).totalCostUsd).toBe(0.003);
       else await expect(attempt()).rejects.toThrow(/spend blocked/i);
       await expect(attempt()).rejects.toThrow(/spend blocked/i);
       await expect(attempt("changed")).rejects.toThrow(/spend blocked/i);
       expect(observed).toEqual(["missing", "trial", "smallBudget"].includes(mode) ? [] : [6000n]);
       expect(await f.read()).toMatchObject({
-        open: mode === "timeout" || mode === "noReceipt" ? 6000n : 0n, spent: mode === "overrun" ? 7000n : mode === "settle" ? 3000n : 0n,
+        open: mode === "timeout" || mode === "noReceipt" ? 6000n : 0n, spent: mode === "overrun" ? 7000n : success ? 3000n : 0n,
       });
-      if (mode === "settle") {
+      if (success) {
         await expect(attempt("again", true)).rejects.toThrow(/unverified checkpoint/);
         a.claimAt = new Date(a.claimAt.getTime() + 1);
         await f.db.runStep.update({ where: { id: a.stepId }, data: { startedAt: a.claimAt } });
         expect((await attempt("approved", true)).totalCostUsd).toBe(0.003);
         expect(await f.read()).toMatchObject({ spent: 6000n, postings: 2, open: 0n });
+        if (mode === "loop") expect(await f.db.runLoopReceipt.findMany({ where: { tenantId: f.tenantId }, orderBy: { sequence: "asc" },
+          select: { kind: true, turns: true, agentMessages: true } })).toEqual([
+          { kind: "agent_message", turns: 0n, agentMessages: 1n },
+          { kind: "turn", turns: 1n, agentMessages: 1n },
+          { kind: "turn", turns: 2n, agentMessages: 1n },
+        ]);
       }
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 30000);

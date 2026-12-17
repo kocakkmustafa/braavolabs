@@ -1263,6 +1263,9 @@ async function runProviderAgentLoopInner(
 
   // E3/T2: base-prompt fingerprint — travels in every checkpoint (§2.1).
   const systemPromptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 16);
+  if (govContext && process.env.RUN_LOOP_BUDGET === "true" && process.env.PROVIDER_SPEND_CAP !== "true") {
+    throw new SpendBlocked("loop requires spend authority");
+  }
   const turnBase = govContext && process.env.PROVIDER_SPEND_CAP === "true" && config.resumeMessages?.length
     ? await resumedTurnBase(govContext) : 0;
   const buildCheckpoint = (): TranscriptCheckpoint =>
@@ -1646,7 +1649,7 @@ export async function runAgentLoop(config: {
   // Route to local CLI if configured
   if (env.LLM_PROVIDER === "local") {
     const gov = config.govContext;
-    if (gov && process.env.PROVIDER_SPEND_CAP === "true") throw new SpendBlocked("unbounded");
+    if (gov && (process.env.PROVIDER_SPEND_CAP === "true" || process.env.RUN_LOOP_BUDGET === "true")) throw new SpendBlocked("unbounded");
     let admitted = false;
     const checkLocal = gov?.hierarchical ? async () => {
       const run = await readHierarchicalRun(gov);
