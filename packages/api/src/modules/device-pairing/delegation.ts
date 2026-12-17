@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { Binding, Scope, scopeSchema } from "./contract";
 import { beginSchema, decisionSchema, fingerprint, possessionInput, proveSchema, reviewSchema } from "./delegation-contract";
-import { Challenge, PairingProtocol, unavailable } from "./service";
+import { Challenge, PairingProtocol, unavailable, type Operation as PairingOperation } from "./service";
 
 type Action = z.infer<typeof decisionSchema>["decision"];
 type Operation = "begin" | "prove" | "review" | "decide";
@@ -24,7 +24,7 @@ type Receipt = z.infer<typeof receiptSchema>;
 
 export interface DelegationAuthority<Context> {
   // Server context only. Resolve a live authenticated principal, never a body field.
-  session(context: Context, op: Operation): Promise<Scope | null>;
+  session(context: Context, op: Operation | Exclude<PairingOperation, "enroll">): Promise<Scope | null>;
   // Independently verified, explicit owner action after review. Look up an
   // existing purpose-bound step-up, never mint a receipt from the request.
   stepUp(context: Context, purposeHash: string): Promise<Receipt | null>;
