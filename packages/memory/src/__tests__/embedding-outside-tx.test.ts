@@ -259,3 +259,40 @@ describe("embedding dimension guard (BRA-222)", () => {
     expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("BRA-222: malformed provider responses", () => {
+  beforeEach(() => { vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage"); });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["missing item", { data: [] }],
+    ["missing embedding", { data: [{}] }],
+    ["string instead of vector", { data: [{ embedding: "x".repeat(EMBEDDING_DIM) }] }],
+    ["null coordinate", { data: [{ embedding: [null, ...vec().slice(1)] }] }],
+    ["zero norm", { data: [{ embedding: vec(0) }] }],
+  ])("rejects %s before opening the write transaction", async (_, response) => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(response)));
+    const events: string[] = [];
+    const { tx, runInTx } = makeTx(events);
+    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx)).rejects.toMatchObject({ code: "EMBEDDING_INVALID_RESPONSE" });
+    expect(events).toEqual(["tx:open", "tx:read", "tx:close"]);
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-finite, zero and sparse vectors before either database operation", async () => {
+    const { tx } = makeTx([]);
+    const db = tx as unknown as MemoryDb;
+    const sparse = vec();
+    delete sparse[2];
+    for (const embedding of [vec(Infinity), vec(NaN), vec(0), sparse]) {
+      await expect(storeEmbedding(TENANT, ITEM, embedding, db)).rejects.toMatchObject({ code: "EMBEDDING_INVALID_RESPONSE" });
+      await expect(searchMemory({ tenantId: TENANT, companyId: "co", query: "q", queryEmbedding: embedding }, db))
+        .rejects.toMatchObject({ code: "EMBEDDING_INVALID_RESPONSE" });
+    }
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+});

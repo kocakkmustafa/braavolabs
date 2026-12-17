@@ -248,3 +248,45 @@ describe("memory request bodies", () => {
     expect(memory.addEdge).toHaveBeenCalledWith(expect.objectContaining({ ...edge, weight: 0.25 }), tx);
   });
 });
+
+describe("memory search provider failures", () => {
+  it.each([
+    ["malformed JSON", () => new Response("provider-private"), 502, "EMBEDDING_INVALID_RESPONSE"],
+    ["invalid data", () => Response.json({ data: [] }), 502, "EMBEDDING_INVALID_RESPONSE"],
+    ["wrong width", () => Response.json({ data: [{ embedding: Array(1024).fill(1) }] }), 503, "EMBEDDING_DIM_MISMATCH"],
+    ["upstream rejection", () => new Response("provider-private", { status: 503 }), 502, "EMBEDDING_PROVIDER_ERROR"],
+    ["network error", () => { throw new TypeError("provider-private"); }, 502, "EMBEDDING_PROVIDER_ERROR"],
+    ["response timeout", () => ({ ok: true, json: async () => { throw new DOMException("provider-private", "AbortError"); } }),
+      504, "EMBEDDING_TIMEOUT"],
+  ] as const)("maps %s without treating it as invalid caller input", async (_, response, expectedStatus, code) => {
+    const { generateEmbedding } = await vi.importActual<typeof import("@ai-company-os/memory")>("@ai-company-os/memory");
+    memory.generateEmbedding.mockImplementationOnce(generateEmbedding);
+    db.company.findFirst.mockResolvedValue({ id: "co" });
+    const http = globalThis.fetch;
+    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
+    const provider = vi.fn(async () => response());
+    vi.stubGlobal("fetch", provider);
+    try {
+      const result = await http(`${base}/search`, {
+        method: "POST", headers, body: JSON.stringify({ companyId: "co", query: "private-query" }),
+      });
+      expect(provider).toHaveBeenCalledTimes(1);
+      expect(result.status).toBe(expectedStatus);
+      expect(result.headers.has("x-memory-search-disabled")).toBe(false);
+      const body = await result.json();
+      expect(body.code).toBe(code);
+      expect(JSON.stringify(body)).not.toMatch(/provider-private|private-query|voyage|1024|1536/i);
+      expect(transaction).not.toHaveBeenCalled();
+      expect(db.activityLog.create).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps malformed caller JSON a 400", async () => {
+    const res = await fetch(`${base}/search`, { method: "POST", headers, body: "{" });
+    expect(res.status).toBe(400);
+    expect(memory.generateEmbedding).not.toHaveBeenCalled();
+  });
+});
