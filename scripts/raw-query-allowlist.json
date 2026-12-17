@@ -6,6 +6,12 @@
     "reason": "/health liveness probe `SELECT 1`: touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
   },
   {
+    "file": "packages/api/src/lib/run-loop-store.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Serialize loop admissions under tenantTx. Bound tenant, company, run, active step and claim timestamp in SQL, locking run and step FOR UPDATE."
+  },
+  {
     "file": "packages/api/src/lib/db.ts",
     "kind": "transaction",
     "count": 3,
