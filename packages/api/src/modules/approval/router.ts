@@ -15,6 +15,7 @@ import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { toPublicCompany } from "../company/redact";
 import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay } from "./list-select";
+import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import {
@@ -111,10 +112,19 @@ approvalRouter.get("/", async (req, res, next) => {
     const cursor = cursorQ === undefined ? undefined : decodeCursor(cursorQ);
     if (cursor === null) throw new AppError(400, "Invalid cursor.");
 
+    // The cron stores REJECTED for compatibility. Only the EXPIRED view
+    // includes system expirations, filtered before pagination in PostgreSQL.
+    const expiryView = status === "EXPIRED" && expiryNotificationsEnabled();
     const approvals = await prisma.approval.findMany({
       where: {
         run: { pipeline: { company: { tenantId: req.auth!.tenantId } } },
-        status: status as (typeof APPROVAL_STATUSES)[number],
+        ...(expiryView ? {
+          OR: [
+            { status: "EXPIRED" as const },
+            { status: "REJECTED" as const, decidedBy: null, decidedAt: { not: null },
+              metadata: { path: ["closedBy"], equals: "system:expiry" } },
+          ],
+        } : { status: status as (typeof APPROVAL_STATUSES)[number] }),
         ...(cursor ? { AND: [afterCursorWhere(cursor)] } : {}),
       },
       select: APPROVAL_LIST_SELECT,
@@ -127,6 +137,7 @@ approvalRouter.get("/", async (req, res, next) => {
     // BRA-SEC-01: strip Company.config secrets (webhookSecret etc.) from the nested company.
     const safe = page.map((ap) => ({
       ...ap,
+      ...(expiryView ? { status: "EXPIRED" as const } : {}),
       run: ap.run && {
         ...ap.run,
         pipeline: ap.run.pipeline && { ...ap.run.pipeline, company: toPublicCompany(ap.run.pipeline.company) },

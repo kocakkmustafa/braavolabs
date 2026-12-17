@@ -196,3 +196,18 @@ describe("expiry cron — SANDBOX_ESCAPE", () => {
     expect(steeringCreate).not.toHaveBeenCalled();
   });
 });
+
+const notify = vi.hoisted(() => vi.fn());
+vi.mock("../../../services/push", () => ({ notifyTenantUsers: notify }));
+
+it("DGR-06: escape denial is committed even if its later audit transaction fails", async () => {
+  vi.stubEnv("APPROVAL_EXPIRY_NOTIFICATIONS", "true");
+  try {
+    approvalFindMany.mockResolvedValue([stale("SANDBOX_ESCAPE")]);
+    activityLogCreate.mockRejectedValueOnce(new Error("audit unavailable"));
+    await runApprovalExpiry();
+    expect(activityLogCreate).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledExactlyOnceWith("tenant-1", "approval",
+      expect.objectContaining({ data: { kind: "approval", id: "a1" } }));
+  } finally { vi.unstubAllEnvs(); }
+});
