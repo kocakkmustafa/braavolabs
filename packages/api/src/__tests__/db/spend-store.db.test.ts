@@ -1,3 +1,4 @@
+import { registerSpendStoreContract } from "../../modules/spend-cap/__tests__/store-contract";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
@@ -106,6 +107,7 @@ async function setup() {
 }
 
 describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
+  registerSpendStoreContract(setup);
   it.each(["settle", "timeout", "missing", "overrun", "trial", "noReceipt", "smallBudget"])("governed provider boundary: %s", async mode => {
     const f = await setup();
     const a = f.admissions[0];
