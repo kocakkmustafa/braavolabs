@@ -1,25 +1,10 @@
-import { expect, it } from "vitest";
-import { z } from "zod";
+import { afterEach, expect, it, vi } from "vitest";
+import { receiptV1, decisionReceipt, type DecisionAuthority } from "../decision-receipt";
 import { type Decision, signingInput, verifySignature } from "../../../../../braavo-core/src/signed-approval";
 import { deviceProof } from "../proof";
 import approved from "./proof.json";
 import rejected from "./proof-rejected.json";
 import receipts from "./audit-receipt-v1.json";
-
-// Consumer contract only. Parsing a receipt never authenticates the server.
-const ref = z.string().regex(/^[0-9a-f]{32}$/);
-const receiptV1 = z.strictObject({
-  protocol: z.literal("braavo.decision-audit"),
-  version: z.literal(1),
-  receiptRef: ref,
-  actorRef: ref,
-  deviceRef: ref,
-  sessionRef: ref,
-  phoneSessionRef: ref,
-  decidedAtMs: z.number().int().positive().max(8_640_000_000_000_000),
-  decision: z.enum(["APPROVED", "REJECTED"]),
-  scope: z.strictObject({ tenantRef: ref, runRef: ref, approvalRef: ref, actionRef: ref }),
-}).refine(r => r.sessionRef !== r.phoneSessionRef);
 
 // Independent synthetic server facts. Never construct expectations from a message.
 const owner = { tenantId: "tenant1", userId: "user1", sessionId: "desktop1" };
@@ -70,4 +55,69 @@ it("rejects leaked fields, ambiguous sessions, malformed time, unknown versions 
     { phoneSessionRef: r.sessionRef }, { decidedAtMs: 0 }, { decidedAtMs: 1.5 }, { version: 2 },
     { decision: "PENDING" }, { deviceRef: null },
   ]) expect(receiptV1.safeParse({ ...r, ...patch }).success).toBe(false);
+});
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+async function committedFixture(test: typeof cases[number]) {
+  const { receipt, expected, vector, decidedAtMs } = test;
+  vi.spyOn(Date, "now").mockReturnValue(decidedAtMs - 1);
+  const key = await crypto.subtle.importKey("jwk", vector.publicJwk,
+    { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const phone = { ...owner, sessionId: "mobile1" };
+  const { actorRef, deviceRef, sessionRef, phoneSessionRef, scope, receiptRef } = receipt;
+  const references = { actorRef, deviceRef, sessionRef, phoneSessionRef, scope };
+  const row = { status: "committed" as const, decision: expected, phoneSessionId: phone.sessionId, references, receiptRef, decidedAtMs };
+  let claimed = false;
+  const claimOnce = vi.fn(async () => {
+    if (claimed) return null;
+    claimed = true;
+    return row;
+  });
+  const authority: DecisionAuthority<Decision> = {
+    origin: owner, phone, references, expected, activeKey: async () => key, claimOnce,
+  };
+  const run = (body: unknown = vector.envelope) =>
+    decisionReceipt<Decision>({ signingInput, verifySignature }, authority, body);
+  return { authority, run, claimOnce, row, key };
+}
+
+it.each(cases)("returns one committed $expected.decision receipt under contention", async test => {
+  const { run, claimOnce, key, authority } = await committedFixture(test);
+  const results = await Promise.all([run(), run()]);
+  expect(results.filter(Boolean)).toEqual([test.receipt]);
+  expect(claimOnce).toHaveBeenCalledWith(test.expected, authority.phone, key);
+  expect(await run()).toBeNull();
+});
+
+it("never attempts a claim for invalid evidence or an unbound phone", async () => {
+  const { run, claimOnce, authority } = await committedFixture(cases[0]);
+  expect(await run(rejected.envelope)).toBeNull();
+  expect(await run({ ...approved.envelope, receipt: receipts.approved })).toBeNull();
+  const phone = authority.phone;
+  for (const patch of [{ tenantId: "other" }, { userId: "other" }, { sessionId: owner.sessionId }]) {
+    authority.phone = { ...phone, ...patch };
+    expect(await run()).toBeNull();
+  }
+  authority.phone = phone;
+  authority.activeKey = async () => null;
+  expect(await run()).toBeNull();
+  expect(claimOnce).not.toHaveBeenCalled();
+});
+
+it("suppresses receipts on rollback, stale decisions and mismatched committed facts", async () => {
+  const { run, authority, row } = await committedFixture(cases[0]);
+  authority.claimOnce = async () => { throw Error("sensitive failure"); };
+  expect(await run()).toBeNull();
+  for (const patch of [
+    { decision: { ...row.decision, actionId: "other" } },
+    { phoneSessionId: "other" },
+    { decidedAtMs: pending.expiresAtMs },
+    { receiptRef: "private" },
+    { references: { ...row.references, actorRef: "1".repeat(32) } },
+    { references: { ...row.references, scope: receipts.rejected.scope } },
+  ]) {
+    authority.claimOnce = async () => ({ ...row, ...patch });
+    expect(await run()).toBeNull();
+  }
 });

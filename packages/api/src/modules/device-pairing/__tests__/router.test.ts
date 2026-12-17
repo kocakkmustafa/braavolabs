@@ -1,9 +1,10 @@
 import { request, type Request } from "express";
 import type { Prisma } from "@prisma/client";
-import { expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import * as protocol from "../../../../../braavo-core/src/device-pairing";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { authMiddleware } from "../../../middleware/auth";
+import { configurePairingSessions, startPairingSession } from "../../auth/pairing-sessions";
 import { pairingRouter } from "../router";
 import type { Scope } from "../contract";
 import v from "./v1.json";
@@ -13,14 +14,43 @@ vi.mock("../../../middleware/auth", () => ({ authMiddleware: vi.fn() }));
 const tenantTx = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({ tenantTx }));
 
-const owner = v.scope;
+vi.mock("../../../lib/redis", () => ({ redis: { eval: async () => 1 } }));
+vi.mock("../../auth/password-hash", () => ({ comparePassword: async () => true }));
+
+// Real #628 issuance and binding, with only the credential and database edges simulated.
+const owner = { ...v.scope };
 const phone = { ...owner, sessionId: "phoneSession" };
+const secrets = new Map<string, string>();
+beforeAll(async () => {
+  vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
+  const sessions = new Map<string, string>();
+  const tx = {
+    $queryRaw: async () => [],
+    user: { findFirst: async () => ({ passwordHash: "synthetic" }) },
+    activityLog: { create: async () => ({}) },
+    pairingSession: {
+      create: async ({ data }: { data: { id: string; side: string } }) => sessions.set(data.side, data.id),
+      findFirst: async ({ where }: { where: { id: string; side: string } }) =>
+        sessions.get(where.side) === where.id ? { id: where.id } : null,
+    },
+  };
+  configurePairingSessions(work => work(tx as unknown as Prisma.TransactionClient));
+  for (const [side, actor] of [["owner", owner], ["phone", phone]] as const) {
+    const handle = await runWithTenant(actor.tenantId, () => startPairingSession(actor, side, "synthetic"));
+    const sessionId = sessions.get(side);
+    if (!handle || !sessionId) throw Error("Missing synthetic session");
+    actor.sessionId = sessionId;
+    secrets.set(sessionId, handle);
+  }
+});
+afterAll(() => { vi.unstubAllEnvs(); });
+
 const paths = ["issue", "list", "revoke", "enroll", "delegation/begin", "delegation/prove",
   "delegation/review", "delegation/decide"];
 
 function fixture() {
   // Exercise the real authority queries against synthetic rows, no privileged connection.
-  const verified = new WeakMap<Request, Scope>();
+  const handles = new WeakMap<Request, string>();
   const lookup = vi.fn(async (_query: { where: {
     side: string; revokedAt: null; authenticatedAt: { lte: Date }; expiresAt: { gt: Date };
   } }) => null as { id: string } | null);
@@ -37,9 +67,9 @@ function fixture() {
     deviceCredential: { findMany: list },
   };
   tenantTx.mockReset().mockImplementation(work => work(tx));
-  const router = pairingRouter(protocol, verified, work => work(tx as unknown as Prisma.TransactionClient));
+  const router = pairingRouter(protocol, handles, work => work(tx as unknown as Prisma.TransactionClient));
 
-  async function post(path: string, actor?: Scope, body: unknown = {}, auth = owner) {
+  async function post(path: string, actor?: Scope, body: unknown = {}, auth = actor ?? owner) {
     const layer = router.stack.find(l => l.route?.path === "/" + path);
     expect(layer?.route?.stack).toHaveLength(2);
     expect(layer?.route?.stack[0].handle).toBe(authMiddleware);
@@ -47,9 +77,10 @@ function fixture() {
     const req: Request = Object.create(request);
     req.auth = { tenantId: auth.tenantId, userId: auth.userId, role: "owner", pushSessionId: owner.sessionId };
     req.body = body;
-    if (actor) verified.set(req, actor);
+    if (actor) handles.set(req, secrets.get(actor.sessionId) ?? "invalid");
     const res = { set: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn() };
-    await runWithTenant(owner.tenantId, () => handler(req, res));
+    await runWithTenant(auth.tenantId, () => handler(req, res));
+    expect(handles.has(req)).toBe(false);
     expect(res.set).toHaveBeenCalledWith("Cache-Control", "no-store");
     return { status: res.status.mock.calls[0][0], body: res.json.mock.calls[0][0] };
   }
@@ -131,4 +162,23 @@ it("cannot approve without a fresh server-side receipt for the reviewed purpose"
   expect((await post("delegation/decide", owner, d.decide.request)).status).toBe(403);
   expect(receipt).toHaveBeenCalledWith({ where: { ...owner, consumedAt: null,
     purposeHash: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+});
+
+it("never swaps owner and phone handles or falls back to a client-supplied scope", async () => {
+  const { post, lookup } = fixture();
+  expect((await post("list", phone)).status).toBe(403);
+  expect((await post("enroll", owner, v.enroll.request)).status).toBe(403);
+  expect((await post("issue", { ...owner, sessionId: "invalid" })).status).toBe(403);
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it("fails closed when the session authority is disabled", async () => {
+  const { post, lookup } = fixture();
+  vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "false");
+  try {
+    expect(await post("list", owner)).toEqual({ status: 503, body: { error: "unavailable" } });
+    expect(lookup).not.toHaveBeenCalled();
+  } finally {
+    vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
+  }
 });
