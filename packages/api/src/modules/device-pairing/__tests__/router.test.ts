@@ -1,4 +1,4 @@
-import type { Request } from "express";
+import { request, type Request } from "express";
 import type { Prisma } from "@prisma/client";
 import { expect, it, vi } from "vitest";
 import * as protocol from "../../../../../braavo-core/src/device-pairing";
@@ -44,7 +44,9 @@ function fixture() {
     expect(layer?.route?.stack).toHaveLength(2);
     expect(layer?.route?.stack[0].handle).toBe(authMiddleware);
     const handler = layer?.route?.stack[1].handle as unknown as (req: Request, res: unknown) => Promise<void>;
-    const req = { auth: { ...auth, role: "owner", pushSessionId: owner.sessionId }, body } as Request;
+    const req: Request = Object.create(request);
+    req.auth = { tenantId: auth.tenantId, userId: auth.userId, role: "owner", pushSessionId: owner.sessionId };
+    req.body = body;
     if (actor) verified.set(req, actor);
     const res = { set: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn() };
     await runWithTenant(owner.tenantId, () => handler(req, res));
