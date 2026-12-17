@@ -1,0 +1,82 @@
+{
+  "scope": {
+    "tenantId": "tenant1",
+    "userId": "user1",
+    "sessionId": "desktop1"
+  },
+  "publicJwk": {
+    "kty": "EC",
+    "x": "mTe5nKHHoTIjx9YAuFcNm1xYmbsZkalbStmRtXmsX78",
+    "y": "ICfISjbGLGl_v3K5AIft5Hv6YtboCi_26GIziICdZCA",
+    "crv": "P-256"
+  },
+  "challengeHash": "262f0680ca73afd9dd2d50e514ee02eb3df617d2ace1252a167a586efb6d1f2b",
+  "input": "[\"braavo.device-pairing\",1,\"ES256\",\"tenant1\",\"user1\",\"262f0680ca73afd9dd2d50e514ee02eb3df617d2ace1252a167a586efb6d1f2b\",\"phone1\",\"key1\",true]",
+  "issue": {
+    "request": {},
+    "response": {
+      "qrText": "BRAAVO-PAIR|1|abababababababababababababababababababababababababababababababab",
+      "expiresAtMs": 1800000120000,
+      "link": "braavolabs://pair/v1#abababababababababababababababababababababababababababababababab"
+    }
+  },
+  "enroll": {
+    "request": {
+      "deviceId": "phone1",
+      "keyId": "key1",
+      "qrText": "BRAAVO-PAIR|1|abababababababababababababababababababababababababababababababab",
+      "confirmed": true,
+      "signature": "80uhCwoKE-KkPLzas9h4iDUbJXRhqmSz2wITyXs9EXdZnlAF-I9m6fjwrbbo2LD5gJ6tmHP1Mxf7SOh-Kat0XQ"
+    },
+    "response": {
+      "deviceId": "phone1",
+      "keyId": "key1"
+    }
+  },
+  "negative": [
+    {
+      "request": {
+        "deviceId": "phone1",
+        "keyId": "key1",
+        "qrText": "BRAAVO-PAIR|1|abababababababababababababababababababababababababababababababab",
+        "confirmed": false,
+        "signature": "80uhCwoKE-KkPLzas9h4iDUbJXRhqmSz2wITyXs9EXdZnlAF-I9m6fjwrbbo2LD5gJ6tmHP1Mxf7SOh-Kat0XQ"
+      },
+      "status": 400,
+      "error": "invalid"
+    },
+    {
+      "request": {
+        "deviceId": "phone1",
+        "keyId": "other",
+        "qrText": "BRAAVO-PAIR|1|abababababababababababababababababababababababababababababababab",
+        "confirmed": true,
+        "signature": "80uhCwoKE-KkPLzas9h4iDUbJXRhqmSz2wITyXs9EXdZnlAF-I9m6fjwrbbo2LD5gJ6tmHP1Mxf7SOh-Kat0XQ"
+      },
+      "status": 403,
+      "error": "denied"
+    }
+  ],
+  "list": {
+    "request": {},
+    "response": {
+      "devices": [
+        {
+          "deviceId": "phone1",
+          "keyId": "key1"
+        }
+      ]
+    }
+  },
+  "revoke": {
+    "request": {
+      "deviceId": "phone1",
+      "keyId": "key1",
+      "confirmed": true
+    },
+    "response": {
+      "deviceId": "phone1",
+      "keyId": "key1"
+    }
+  }
+}
