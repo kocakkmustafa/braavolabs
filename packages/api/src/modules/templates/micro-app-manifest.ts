@@ -298,3 +298,10 @@ export function toMicroAppManifest(
     syntheticDataRef: safeSlug(opts.syntheticDataRef) ?? null,
   });
 }
+
+// Reuse the same credential and PII screening for portable definitions.
+// Never keep the remainder of a secret-bearing field (e.g. a PEM body).
+export function unsafeTemplateText(value: string): boolean {
+  return value.length > 65536 || REDACT_TEST.test(value) ||
+    /(?:authorization|bearer\s+|basic\s+\S+={1,2}|(?:secret|token|password|passwd|api[-_ ]?key|credential|cookie|private[-_ ]?key|memory)\s*["']?\s*[:=]|[a-z]+:\/\/)/i.test(value);
+}
