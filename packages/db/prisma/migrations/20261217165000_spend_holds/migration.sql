@@ -4,6 +4,7 @@ BEGIN;
 -- One serialization point per tenant, including first use and period rollover.
 CREATE TABLE spend_fences (
   tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  target_run TEXT,
   revision BIGINT NOT NULL DEFAULT 0,
   halted BOOLEAN NOT NULL DEFAULT false,
   observed_at TIMESTAMPTZ(3) NOT NULL DEFAULT clock_timestamp()
@@ -42,6 +43,16 @@ CREATE FUNCTION guard_spend_fence() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF OLD.tenant_id <> NEW.tenant_id OR (OLD.halted AND NOT NEW.halted) THEN
     RAISE EXCEPTION 'invalid spend fence';
+  END IF;
+  IF NEW.target_run IS NOT NULL THEN
+    -- Lock limits before reading them. Concurrent edits either precede
+    -- this reservation or wait for its transaction to commit.
+    PERFORM 1 FROM public.runs r JOIN public.pipelines p ON p.id = r.pipeline_id
+      JOIN public.companies c ON c.id = p.company_id JOIN public.tenants t ON t.id = c.tenant_id
+      WHERE t.id = NEW.tenant_id AND r.id = NEW.target_run FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'invalid spend target'; END IF;
+    PERFORM 1 FROM public.run_steps WHERE run_id = NEW.target_run FOR SHARE;
+    NEW.target_run := NULL;
   END IF;
   NEW.observed_at := clock_timestamp();
   RETURN NEW;

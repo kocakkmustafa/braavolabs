@@ -1,0 +1,79 @@
+import { createHash } from "node:crypto";
+import type { ChatCompletionResult } from "../services/ai-client";
+import type { ProviderChainSource } from "../services/provider-chain";
+import { reserve, resolveHold, type Call } from "../modules/spend-cap/reservation";
+import { currentTenantContext, runWithTenant } from "./tenant-context";
+import { tenantTx } from "./db";
+import { spendStore, type SpendAuthority } from "./spend-store";
+
+export class SpendBlocked extends Error {
+  constructor(readonly reason: string) { super("Provider spend blocked: " + reason); }
+}
+
+type Attempt = Readonly<Call & {
+  runId: string; stepId: string; companyId: string; provider: string; model: string;
+  source: ProviderChainSource | undefined;
+}>;
+export interface ProviderAuthority {
+  // No network I/O here. A server-issued quote must cover the complete
+  // request, including input, output, tools, reasoning and provider fees.
+  forAttempt(attempt: Attempt): Omit<SpendAuthority, "target">;
+  finalMicros(attempt: Attempt, result: ChatCompletionResult): Promise<bigint | null>;
+}
+
+const digest = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+export async function reservedProviderCall(
+  scope: { tenantId: string; runId: string; runStepId: string; companyId: string;
+    claimStartedAt?: Date; providerAuthority?: ProviderAuthority },
+  request: { provider: string; model: string; source?: ProviderChainSource; remaining: number; turn: number; payload: unknown[] },
+  dispatch: () => Promise<ChatCompletionResult>,
+) {
+  const { tenantId, runId, runStepId: stepId, companyId, claimStartedAt, providerAuthority } = scope;
+  if (!providerAuthority || !claimStartedAt) throw new SpendBlocked("unbounded");
+  const { provider, model, source, turn } = request;
+  if (source === "trial") throw new SpendBlocked("trial unsupported");
+  // Same logical attempt on redelivery cannot spend again. The separate
+  // binding also detects changed model, credential route or request.
+  const callId = digest(["provider.v1", tenantId, runId, stepId, turn]);
+  const binding = digest([callId, companyId, claimStartedAt.getTime(), provider, model, source, request.payload]);
+  const attempt = Object.freeze({ tenantId, runId, stepId, companyId, provider, model, source, binding, callId });
+  const authority = providerAuthority.forAttempt(attempt);
+  const store = spendStore({
+    target: () => runId,
+    async admit(tx, call, period) {
+      const a = await authority.admit(tx, call, period);
+      if (!a || a.runId !== runId || a.stepId !== stepId || a.companyId !== companyId ||
+          a.claimAt.getTime() !== claimStartedAt.getTime() || a.model !== model) return null;
+      if (!Number.isFinite(request.remaining) || request.remaining < 0 ||
+          (a.maximum !== null && a.maximum > BigInt(Math.floor(request.remaining * 1e6)))) return null;
+      return a;
+    },
+    reconcile: (tx, call, row, change) => authority.reconcile(tx, call, row, change),
+  });
+  const context = currentTenantContext();
+  if (context?.kind !== "tenant" && !(context?.kind === "system" && context.reason === "worker:pipeline-runs")) {
+    throw new SpendBlocked("invalid context");
+  }
+  if (context.kind === "tenant" && context.tenantId !== tenantId) throw new SpendBlocked("tenant mismatch");
+  const decision = await runWithTenant(tenantId, () => reserve(store, attempt));
+  if (decision.decision !== "allow") throw new SpendBlocked(decision.reason);
+  // A lost response, Stop or exception is NOT proof of no charge. Never
+  // replay this attempt or use token-price estimates as final evidence.
+  const live = await runWithTenant(tenantId, () => tenantTx(async tx => {
+    const gate = await tx.spendFence.findUnique({ where: { tenantId } });
+    return gate && !gate.halted && await tx.spendHold.findFirst({
+      where: { tenantId, callId, binding, state: "open" }, select: { callId: true },
+    }) && await tx.runStep.findFirst({
+      where: { id: stepId, runId, startedAt: claimStartedAt, status: "RUNNING",
+        run: { status: "RUNNING", pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
+      select: { id: true },
+    });
+  }));
+  if (!live) throw new SpendBlocked("stopped");
+  const result = await dispatch();
+  const actual = await providerAuthority.finalMicros(attempt, result);
+  if (actual === null) throw new SpendBlocked("pending receipt");
+  const state = await runWithTenant(tenantId, () => resolveHold(store, attempt, { kind: "final", actual }));
+  if (state !== "settled" && state !== "overrun") throw new SpendBlocked(state);
+  return { result, actual, overrun: state === "overrun" };
+}

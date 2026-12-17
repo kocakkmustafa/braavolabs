@@ -1,3 +1,4 @@
+import { reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
 import { observeServerLoop } from "../run/execution-host";
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
 import { Prisma } from "@prisma/client";
@@ -53,6 +54,7 @@ import { createPaidSpend, type PaidSpend } from "../approval/paid-spend";
  * directly against the registry — safer subset of tools should be used there.
  */
 export interface AgentGovContext {
+  providerAuthority?: ProviderAuthority;
   tenantId: string;
   companyId: string;
   runId: string;
@@ -1301,8 +1303,31 @@ async function runProviderAgentLoopInner(
     /** One turn against the ACTIVE provider, with the ToolsUnsupported →
      * prompt-embedding downgrade handled inline so provider errors from
      * either dial funnel into the failover catch below. */
+    let settled: { actual: bigint; overrun: boolean } | undefined;
     const attemptTurn = async (): Promise<ChatCompletionResult> => {
       const wantNativeTools = toolUseMode === "native" && toolDefs.length > 0;
+      if (govContext && process.env.PROVIDER_SPEND_CAP === "true") {
+        const tools = wantNativeTools ? toolDefs : undefined;
+        try {
+          await beforeModel?.();
+          const posted = await reservedProviderCall(govContext, {
+            provider: callConfig.provider, model: callConfig.model, source: activeSource, remaining: budgetUsd - totalCost, turn,
+            payload: [effectiveSystemPrompt, messages, maxTokens, tools, config.reasoningEffort],
+          }, async () => {
+            await beforeModel?.();
+            return chatCompletion(callConfig, effectiveSystemPrompt, messages, maxTokens, {
+              tools, reasoningEffort: config.reasoningEffort,
+              // Disables SDK retries and denies a second transport attempt.
+              assertResumeClaim: async () => { throw new SpendBlocked("retry"); },
+            });
+          });
+          settled = posted;
+          return posted.result;
+        } catch (err) {
+          if (err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked) throw err;
+          throw new SpendBlocked("unavailable");
+        }
+      }
       try {
         return await callProvider(
           callConfig,
@@ -1344,7 +1369,7 @@ async function runProviderAgentLoopInner(
         recordProviderSuccess(cbTenant, callConfig.provider);
         break;
       } catch (err) {
-        if (err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
+        if (err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
         const cls = classifyProviderError(err);
         // FATAL = request-shape error; says nothing about provider health
         // and would replay identically elsewhere — never breaker-counted,
@@ -1398,7 +1423,7 @@ async function runProviderAgentLoopInner(
 
     // Cost: real per-model pricing on every path (plan §2.6). Use the
     // model the provider actually answered with when reported.
-    const costUsd = costForUsage(
+    const costUsd = settled ? Number(settled.actual) / 1_000_000 : costForUsage(
       callConfig.provider,
       result.model || callConfig.model,
       result.inputTokens,
@@ -1412,6 +1437,7 @@ async function runProviderAgentLoopInner(
     if (result.usageIncomplete) notifyUsage(govContext, null, null);
     else notifyUsage(govContext, result.inputTokens, result.outputTokens);
 
+    if (settled?.overrun) throw new SpendBlocked("overrun");
     const requestedCalls = result.toolCalls ?? [];
     if (toolsForbidden && requestedCalls.length > 0) {
       throw new Error("Tool calls are not allowed for this request");
@@ -1616,6 +1642,7 @@ export async function runAgentLoop(config: {
   // Route to local CLI if configured
   if (env.LLM_PROVIDER === "local") {
     const gov = config.govContext;
+    if (gov && process.env.PROVIDER_SPEND_CAP === "true") throw new SpendBlocked("unbounded");
     let admitted = false;
     const checkLocal = gov?.hierarchical ? async () => {
       const run = await readHierarchicalRun(gov);

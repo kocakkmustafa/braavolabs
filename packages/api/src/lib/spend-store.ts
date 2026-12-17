@@ -2,6 +2,7 @@ import type { Prisma, SpendHold } from "@prisma/client";
 import { tenantTx } from "./db";
 import { currentTenantId } from "./tenant-context";
 import { validateBudgetInput } from "../modules/company/budget";
+import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
 import { parseJobBudget } from "../modules/run/job-budget";
 import { scopes, type Balances, type Call, type Hold, type Scope, type SpendStore } from "../modules/spend-cap/reservation";
 
@@ -16,6 +17,7 @@ export type Admission = {
   outside: Balances | null;
 };
 export interface SpendAuthority {
+  target(call: Call): string | null;
   // Server only, called under the tenant fence. Revalidate the binding,
   // principal, applicable approvals, enforceable maximum and legacy balances.
   admit(tx: Tx, call: Call, periodStart: Date): Promise<Admission | null>;
@@ -37,7 +39,7 @@ function micros(value: unknown) {
   if (!Number.isFinite(amount) || amount < 0 || !Number.isSafeInteger(Math.round(amount * 1e6))) {
     throw new Error("Invalid spend limit");
   }
-  return BigInt(Math.floor(amount * 1e6 + Number.EPSILON * amount * 1e6));
+  return BigInt(Math.round(amount * 1e6));
 }
 
 async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
@@ -54,16 +56,26 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
   const company = config?.monthlyBudgetUsd == null ? null : validateBudgetInput(config.monthlyBudgetUsd);
   const job = parseJobBudget(run.jobBudget);
   if (!job.ok || (company && !company.ok) || !a.outside) return { balances: null };
+  const tools = await tx.activityLog.findMany({
+    where: { tenantId, resourceId: runId, resource: "run", action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
+    select: { id: true, action: true, details: true }, take: SPEND_READ_CAP,
+  });
+  const recorded = sumRecordedSpend(tools, { tenantId, runId });
+  if (tools.length === SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) return { balances: null };
   const limits: Record<Scope, bigint | null> = {
     tenant: micros(tenant.monthlyBudgetUsd), company: micros(company?.value),
     project: null, agent: null, run: micros(run.budgetUsd), job: micros(job.budget?.maxUsd),
   };
   const filters = { tenant: {}, company: { companyId }, project: { projectId }, agent: { agentId }, run: { runId }, job: { runId } };
+  // Existing Run and RunStep amounts may overlap posted provider calls.
+  // They are coverage checks, never extra line items. Refuse an incomplete
+  // outside ledger instead of treating an unaccounted legacy row as free.
   const balances = {} as Record<Scope, Balances[Scope]>;
   for (const scope of scopes) {
     const base = a.outside[scope];
     if (!base || typeof base.open !== "bigint" || base.open < 0n || typeof base.spent !== "bigint" ||
         base.spent < 0n || (base.limit !== null && (typeof base.limit !== "bigint" || base.limit < 0n))) return { balances: null };
+    if ((scope === "run" || scope === "job") && base.open + base.spent < BigInt(recorded.micros)) return { balances: null };
     const where = { tenantId, ...filters[scope] };
     // Outstanding exposure survives UTC rollover. A late bill is posted
     // in its settlement month. Run and job caps cover their entire lifetime.
@@ -72,6 +84,20 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
       where: { ...where, state: "settled", ...(scope === "run" || scope === "job" ? {} : { closedAt: { gte: start } }) },
       _sum: { actual: true },
     });
+    const runFilter = {
+      pipeline: { company: { tenantId }, ...(scope === "company" ? { companyId } : {}) },
+      ...(scope === "project" ? { pipelineId: projectId } : {}),
+      ...(scope === "run" || scope === "job" ? { id: runId } : { createdAt: { gte: start } }),
+    };
+    const covered = base.spent + (posted._sum.actual ?? 0n);
+    if (scope !== "agent") {
+      const summary = await tx.run.aggregate({ where: runFilter, _sum: { costUsd: true } });
+      if ((micros(summary._sum.costUsd) ?? 0n) > covered) return { balances: null };
+    }
+    const steps = await tx.runStep.aggregate({
+      where: { run: runFilter, ...(scope === "agent" ? { agentId } : {}) }, _sum: { costUsd: true },
+    });
+    if ((micros(steps._sum.costUsd) ?? 0n) > covered) return { balances: null };
     const limit = limits[scope];
     balances[scope] = {
       limit: limit === null || (base.limit !== null && base.limit < limit) ? base.limit : limit,
@@ -90,14 +116,15 @@ export function spendStore(authority: SpendAuthority, transaction: Transaction =
       if (currentTenantId() !== tenantId) throw new Error("Invalid spend tenant");
       return transaction(async tx => {
         await tx.spendFence.createMany({ data: [{ tenantId }], skipDuplicates: true });
-        const fence = await tx.spendFence.update({ where: { tenantId }, data: { revision: { increment: 1 } } });
+        const targetRun = action === "reserve" ? authority.target(call) : null;
+        const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun, revision: { increment: 1 } } });
         const key = { tenantId, callId };
         const row = await tx.spendHold.findUnique({ where: { tenantId_callId: key } });
         const previous = prior(row);
         const at = fence.observedAt;
         const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
         const admission = action === "reserve" && !fence.halted ? await authority.admit(tx, call, start) : null;
-        const view = admission ? await snapshot(tx, tenantId, admission, start) : null;
+        const view = admission && targetRun && admission.runId === targetRun ? await snapshot(tx, tenantId, admission, start) : null;
         const authorized = action === "resolve" ? !!row && row.binding === binding : !!view;
         const { write, result } = transition({ authorized, prior: previous, balances: view?.balances ?? null,
           maximum: admission?.maximum ?? null });

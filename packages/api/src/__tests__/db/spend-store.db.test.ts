@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
-import { runWithTenant } from "../../lib/tenant-context";
+import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { reserve, resolveHold, scopes, type Call, type Balances, type SpendStore } from "../../modules/spend-cap/reservation";
 import type { Admission } from "../../lib/spend-store";
 
 bindEnvToTestDb();
+const dispatch = vi.hoisted(() => vi.fn());
+vi.mock("../../services/ai-client", async original => ({
+  ...await original<typeof import("../../services/ai-client")>(), chatCompletion: dispatch,
+}));
 
 async function setup() {
   const { spendStore } = await import("../../lib/spend-store");
@@ -48,6 +52,7 @@ async function setup() {
       return value;
     });
   const raw = spendStore({
+    target: call => admissions[calls.findIndex(c => c.callId === call.callId)]?.runId ?? null,
     async admit(_tx, call) {
       const index = calls.findIndex(c => c.callId === call.callId && c.binding === call.binding && c.tenantId === call.tenantId);
       return admissions[index] ?? null;
@@ -101,6 +106,41 @@ async function setup() {
 }
 
 describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
+  it.each(["settle", "timeout", "missing", "overrun", "trial", "noReceipt", "smallBudget"])("governed provider boundary: %s", async mode => {
+    const f = await setup();
+    const a = f.admissions[0];
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    try {
+      const { runProviderAgentLoop } = await import("../../modules/agent/claude");
+      const observed: bigint[] = [];
+      dispatch.mockReset().mockImplementation(async () => {
+        observed.push((await f.read()).open);
+        if (mode === "timeout") throw new Error("synthetic timeout");
+        return { content: "done", inputTokens: 3, outputTokens: 1, model: "deepseek-chat", provider: "DEEPSEEK" };
+      });
+      const attempt = (message = "test") => runWithoutTenant("worker:pipeline-runs", () => runProviderAgentLoop({
+        systemPrompt: "test", userMessage: message, toolNames: [], tenantId: f.tenantId, maxTurns: 1, budgetUsd: mode === "smallBudget" ? 0.002 : 1,
+        govContext: {
+          tenantId: f.tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
+          providerAuthority: mode === "missing" ? undefined : {
+            forAttempt: request => ({
+              admit: async () => ({ ...a, model: request.model }), reconcile: async () => true,
+            }),
+            finalMicros: async () => mode === "noReceipt" ? null : mode === "overrun" ? 7000n : 3000n,
+          },
+        },
+      }, { provider: "DEEPSEEK", model: "deepseek-chat", apiKey: "synthetic" }, mode === "trial" ? { source: "trial" } : undefined));
+      if (mode === "settle") expect((await attempt()).totalCostUsd).toBe(0.003);
+      else await expect(attempt()).rejects.toThrow(/spend blocked/i);
+      await expect(attempt()).rejects.toThrow(/spend blocked/i);
+      await expect(attempt("changed")).rejects.toThrow(/spend blocked/i);
+      expect(observed).toEqual(["missing", "trial", "smallBudget"].includes(mode) ? [] : [6000n]);
+      expect(await f.read()).toMatchObject({
+        open: mode === "timeout" || mode === "noReceipt" ? 6000n : 0n, spent: mode === "overrun" ? 7000n : mode === "settle" ? 3000n : 0n,
+      });
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
   it("serializes two runs, persists an overrun halt", async () => {
     const f = await setup();
     try {
@@ -112,6 +152,26 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
       expect((await reserve(f.store, f.calls[2])).reason).toBe("forbidden");
       expect(await f.read()).toMatchObject({ spent: 7000n, postings: 1, open: 0n });
       expect((await f.db.spendFence.findUniqueOrThrow({ where: { tenantId: f.tenantId } })).halted).toBe(true);
+    } finally { await f.dispose(); }
+  });
+
+  it("refuses uncovered legacy charges and honors agent, project and job caps", async () => {
+    const f = await setup();
+    try {
+      const [a] = f.admissions;
+      for (const scope of ["agent", "project", "job"] as const) {
+        const old = a.outside!;
+        a.outside = { ...old, [scope]: { limit: 5000n, open: 0n, spent: 0n } };
+        expect((await reserve(f.store, f.calls[0])).reason).toBe(scope);
+        a.outside = old;
+      }
+      await f.db.run.update({ where: { id: a.runId }, data: { costUsd: "0.005" } });
+      expect((await reserve(f.store, f.calls[0])).reason).toBe("incomplete");
+      await f.db.run.update({ where: { id: a.runId }, data: { costUsd: null } });
+      await f.db.activityLog.create({ data: { tenantId: f.tenantId, resource: "run", resourceId: a.runId,
+        actor: "system", action: "tool.spend", details: { estimatedMicros: 5000 } } });
+      expect((await reserve(f.store, f.calls[0])).reason).toBe("incomplete");
+      expect((await f.read()).holds).toHaveLength(0);
     } finally { await f.dispose(); }
   });
 
