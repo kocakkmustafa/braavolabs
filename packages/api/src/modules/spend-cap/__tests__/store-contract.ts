@@ -22,7 +22,9 @@ export interface SpendFixture {
   // Bound the wait and drain both transactions even on failure before disposing.
   race<L, R>(left: () => Promise<L>, right: () => Promise<R>): Promise<readonly [L, R]>;
   stop(call: Call): Promise<void>; // Commit a run Stop, not a no-charge receipt.
-  failNext(action: "reserve" | "resolve"): Promise<void>; // Throw AFTER writes, BEFORE commit.
+  // Return a counter of actual injected failures after writes, before commit.
+  // Count the observed fault, not arming the hook or catching an unrelated error.
+  failNext(action: "reserve" | "resolve"): Promise<() => number>;
   dispose(): Promise<void>;
 }
 
@@ -67,6 +69,20 @@ export const spendStoreScenarios = {
     expect(results.map((r) => r.reason).sort()).toEqual(["duplicate", "reserved"]);
     checkCommitted(await f.read(), a);
   },
+  async unstoppedControl(f: SpendFixture) {
+    const a = await open(f);
+    expect(await resolveHold(f.store, a, final)).toBe("settled");
+    checkCommitted(await f.read(), a, "settled");
+    expect((await reserve(f.store, f.calls[2])).decision).toBe("allow");
+    const snapshot = await f.read();
+    expect(snapshot.open).toBe(6000n);
+    expect(snapshot.spent).toBe(final.actual);
+    expect(snapshot.postings).toBe(1);
+    expect(snapshot.holds).toHaveLength(2);
+    expect(snapshot.holds).toContainEqual(
+      expect.objectContaining({ callId: f.calls[2].callId, binding: f.calls[2].binding, state: "open", maximum: 6000n }),
+    );
+  },
   async stoppedLateCharge(f: SpendFixture) {
     const a = await open(f);
     await f.stop(a);
@@ -101,15 +117,17 @@ export const spendStoreScenarios = {
     checkCommitted(await f.read(), a, left === "cancelled" ? "cancelled" : "settled");
   },
   async reserveRollback(f: SpendFixture) {
-    await f.failNext("reserve");
+    const failures = await f.failNext("reserve");
     expect((await reserve(f.store, f.calls[0])).reason).toBe("unavailable");
+    expect(failures()).toBe(1);
     checkCommitted(await f.read());
     await open(f);
   },
   async settlementRollback(f: SpendFixture) {
     const a = await open(f);
-    await f.failNext("resolve");
+    const failures = await f.failNext("resolve");
     expect(await resolveHold(f.store, a, final)).toBe("unknown");
+    expect(failures()).toBe(1);
     checkCommitted(await f.read(), a);
     expect((await reserve(f.store, f.calls[1])).reason).toBe("company");
     expect(await resolveHold(f.store, a, final)).toBe("settled");
