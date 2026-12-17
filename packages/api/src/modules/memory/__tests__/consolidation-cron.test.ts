@@ -1,6 +1,6 @@
 /**
  * Memory consolidation cron (BRA-221 follow-up, "tenant-less sweep"): the cross-tenant part is ONLY
- * the company listing. Every company's promote/deprecate/log runs as ONE tenantTx under THAT company's
+ * the company listing. Every company's deprecate/log runs as ONE tenantTx under THAT company's
  * own tenant, filters on `company.tenantId`, and one failing company does not stop the others.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -125,13 +125,12 @@ describe("memory consolidation cron — tenant scoping", () => {
   it("runs each company's unit in ONE tenantTx bound to that company's own tenant", async () => {
     await runConsolidation();
     expect(state.txTenants).toEqual(["t1", "t2"]);
-    expect(statusOf("a")).toBe("APPROVED"); // promoted
+    expect(statusOf("a")).toBe("CANDIDATE");
     expect(statusOf("b")).toBe("DEPRECATED"); // stale
-    expect(statusOf("c")).toBe("APPROVED");
+    expect(statusOf("c")).toBe("CANDIDATE");
     expect(statusOf("low")).toBe("CANDIDATE"); // below the confidence bar
     expect(state.logs).toEqual([
-      expect.objectContaining({ tenantId: "t1", resourceId: "c1", details: { promoted: 1, deprecated: 1 } }),
-      expect.objectContaining({ tenantId: "t2", resourceId: "c2", details: { promoted: 1, deprecated: 0 } }),
+      expect.objectContaining({ tenantId: "t1", resourceId: "c1", details: { promoted: 0, deprecated: 1 } }),
     ]);
   });
 
@@ -146,7 +145,7 @@ describe("memory consolidation cron — tenant scoping", () => {
     expect(state.logs).toEqual([]);
   });
 
-  it("thresholds: confidence 0.8 and use count 3 promote; below either does not; stale needs a lastUsedAt older than 90 days", async () => {
+  it("former promotion thresholds never authorize a write; stale needs a lastUsedAt older than 90 days", async () => {
     state.items = [
       item("edge", "c1", { confidence: 0.8, useCount: 3 }),
       item("lowc", "c1", { confidence: 0.79, useCount: 9 }),
@@ -156,14 +155,14 @@ describe("memory consolidation cron — tenant scoping", () => {
       item("stale", "c1", { status: "APPROVED", lastUsedAt: OLD }),
     ];
     await runConsolidation();
-    expect(statusOf("edge")).toBe("APPROVED");
+    expect(statusOf("edge")).toBe("CANDIDATE");
     expect(statusOf("lowc")).toBe("CANDIDATE");
     expect(statusOf("lowu")).toBe("CANDIDATE");
     expect(statusOf("never-used")).toBe("APPROVED"); // lastUsedAt null is never deprecated
     expect(statusOf("recent")).toBe("APPROVED");
     expect(statusOf("stale")).toBe("DEPRECATED");
     expect(vi.mocked(logger.info)).toHaveBeenCalledWith(
-      expect.objectContaining({ totalPromoted: 1, totalDeprecated: 1, companiesProcessed: 2, companiesFailed: 0 }),
+      expect.objectContaining({ totalPromoted: 0, totalDeprecated: 1, companiesProcessed: 2, companiesFailed: 0 }),
       "Memory consolidation completed",
     );
   });
@@ -175,17 +174,18 @@ describe("memory consolidation cron — tenant scoping", () => {
   });
 
   it("a failing company does not stop the others (before: one error aborted the whole sweep)", async () => {
+    state.items.push(item("d", "c2", { status: "APPROVED", lastUsedAt: OLD }));
     state.failTenant = "t1";
     await runConsolidation();
     expect(statusOf("a")).toBe("CANDIDATE"); // c1's unit failed
-    expect(statusOf("c")).toBe("APPROVED"); // c2 still processed
+    expect(statusOf("d")).toBe("DEPRECATED"); // c2 still processed
     expect(vi.mocked(logger.error)).toHaveBeenCalledWith(
       expect.objectContaining({ companyId: "c1", tenantId: "t1" }),
       "Memory consolidation failed for company",
     );
     // a sweep with failures is a WARN (not the normal "completed" info line)
     expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
-      expect.objectContaining({ totalPromoted: 1, companiesProcessed: 1, companiesFailed: 1 }),
+      expect.objectContaining({ totalPromoted: 0, companiesProcessed: 1, companiesFailed: 1 }),
       "Memory consolidation completed with failures",
     );
     expect(vi.mocked(logger.info)).not.toHaveBeenCalledWith(expect.anything(), "Memory consolidation completed");

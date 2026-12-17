@@ -1,7 +1,6 @@
 /**
- * Memory Consolidation Cron — runs daily to promote/deprecate memory items.
+ * Memory Consolidation Cron — runs daily to deprecate memory items.
  *
- * - Promotes CANDIDATE memories with high confidence + use count to APPROVED
  * - Deprecates APPROVED memories not used in 90 days
  * - Logs all consolidation activity
  */
@@ -21,25 +20,14 @@ export async function runConsolidation() {
 type SweepCompany = { id: string; tenantId: string };
 
 /**
- * One company's promote + deprecate + activity log, as ONE tenant-bound transaction (BRA-ADAY-7
+ * One company's deprecate + activity log, as ONE tenant-bound transaction (BRA-ADAY-7
  * pattern, same as approval/expiry-cron.ts): the writes are RLS-bound to the company's own tenant,
  * each `where` also names `company.tenantId` (defence in depth, same shape as recallMemory), and a
- * failure rolls the whole unit back instead of leaving promoted rows without their log.
+ * failure rolls the whole unit back instead of leaving deprecated rows without their log.
  */
 async function consolidateCompany(company: SweepCompany, staleDate: Date) {
   return tenantTx(async (tx) => {
-    // Promote candidates with high confidence and use count
-    const promoted = await tx.memoryItem.updateMany({
-      where: {
-        companyId: company.id,
-        company: { tenantId: company.tenantId },
-        status: "CANDIDATE",
-        confidence: { gte: 0.8 },
-        useCount: { gte: 3 },
-      },
-      data: { status: "APPROVED", promotedAt: new Date() },
-    });
-
+    // SOH-06: automated maintenance cannot approve memory candidates.
     // Deprecate stale approved memories (not used in 90 days)
     const deprecated = await tx.memoryItem.updateMany({
       where: {
@@ -51,7 +39,7 @@ async function consolidateCompany(company: SweepCompany, staleDate: Date) {
       data: { status: "DEPRECATED" },
     });
 
-    if (promoted.count > 0 || deprecated.count > 0) {
+    if (deprecated.count > 0) {
       await tx.activityLog.create({
         data: {
           tenantId: company.tenantId,
@@ -59,11 +47,11 @@ async function consolidateCompany(company: SweepCompany, staleDate: Date) {
           action: "memory.consolidation",
           resource: "company",
           resourceId: company.id,
-          details: { promoted: promoted.count, deprecated: deprecated.count },
+          details: { promoted: 0, deprecated: deprecated.count },
         },
       });
     }
-    return { promoted: promoted.count, deprecated: deprecated.count };
+    return { promoted: 0, deprecated: deprecated.count };
   });
 }
 

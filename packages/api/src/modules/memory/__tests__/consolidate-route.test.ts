@@ -43,7 +43,7 @@ function getPost(router: Router, path: string) {
 }
 
 beforeEach(() => {
-  runConsolidation.mockReset().mockResolvedValue({ promoted: 1, deprecated: 0, edgesCreated: 0, holdingBrainCandidates: 0, embeddingsGenerated: 0 });
+  runConsolidation.mockReset().mockResolvedValue({ promoted: 0, deprecated: 0, edgesCreated: 0, holdingBrainCandidates: 0, embeddingsGenerated: 0 });
   activityCreate.mockReset().mockResolvedValue({});
   tenantTxMock.mockReset().mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn({ tag: "tx" }));
 });
@@ -70,7 +70,7 @@ describe("POST /memory/consolidate (BRA-221)", () => {
     await runInTx(async () => "second");
     expect(tenantTxMock).toHaveBeenCalledTimes(2);
 
-    expect(res.body).toMatchObject({ promoted: 1 });
+    expect(res.body).toMatchObject({ promoted: 0 });
     expect(activityCreate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ tenantId: "tenant-1", action: "memory.consolidate" }) }),
     );
