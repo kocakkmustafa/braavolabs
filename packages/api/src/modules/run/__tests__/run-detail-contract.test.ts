@@ -9,6 +9,7 @@
  * Scalars are enumerated from Prisma's own RunScalarFieldEnum.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { observeServerLoop } from "../execution-host";
 import type { Router } from "express";
 import { Prisma } from "@prisma/client";
 
@@ -59,6 +60,7 @@ function getHandler(router: Router, method: string, path: string) {
 
 async function invoke(req: any) {
   const res: any = {
+    set: vi.fn(),
     statusCode: 200,
     body: undefined,
     status(code: number) { this.statusCode = code; return this; },
@@ -173,5 +175,64 @@ describe("GET /runs/:id — BRA-P2-04 adım grafiği alanları (ek, geriye uyuml
     const { res } = await invoke({});
     expect(res.body.steps[1]).toMatchObject({ id: "s2", stepIndex: 1, name: "b", status: "RUNNING", toolCalls: [], order: 1, group: 1, dependsOn: ["s1"], parentStepId: null, graphSource: "order" });
     expect(res.body.steps[0].dependsOn).toEqual([]);
+  });
+});
+
+describe("MOB-04 executionHost", () => {
+  const claim = { tenantId: "tenant-1", runId: "run-1", runStepId: "s", claimStartedAt: new Date(5000) };
+  const step = { id: "s", stepIndex: 0, status: "RUNNING", startedAt: new Date(5000) };
+  const run = { ...fullRow(), id: claim.runId, status: "RUNNING", steps: [step] };
+
+  it("requires fresh and unambiguous evidence for every running step, with no cache", async () => {
+    vi.stubEnv("RUN_EXECUTION_HOST", "true");
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    const first = observeServerLoop(claim)!;
+    const second = observeServerLoop(claim)!;
+    try {
+      first.turn();
+      second.turn();
+      runFindUnique.mockResolvedValue(run);
+      expect((await invoke({})).res.body.executionHost).toBe("unknown");
+      first.close();
+      const { res } = await invoke({});
+      expect(res.body.executionHost).toBe("server");
+      expect(res.set).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+      expect(Object.keys(res.body).sort()).toEqual([...RUN_SCALAR_KEYS, ...RELATION_KEYS, "executionHost"].sort());
+      for (const change of [
+        { status: "WAITING_APPROVAL" }, { status: "COMPLETED" }, { id: "other" }, { steps: [] },
+        { steps: [{ ...step, startedAt: null }] }, { steps: [{ ...step, startedAt: new Date(5001) }] },
+        { steps: [step, { ...step, id: "other" }] },
+      ]) {
+        runFindUnique.mockResolvedValueOnce({ ...run, ...change });
+        expect((await invoke({})).res.body.executionHost).toBe("unknown");
+      }
+      clock.mockReturnValue(60100);
+      expect((await invoke({})).res.body.executionHost).toBe("unknown");
+      second.turn();
+      expect((await invoke({})).res.body.executionHost).toBe("server");
+      second.close();
+      expect((await invoke({})).res.body.executionHost).toBe("unknown");
+    } finally {
+      first.close();
+      second.close();
+      clock.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("never trusts another tenant, input, heartbeat, query or device metadata", async () => {
+    vi.stubEnv("RUN_EXECUTION_HOST", "true");
+    const other = observeServerLoop({ ...claim, tenantId: "other" })!;
+    try {
+      other.turn();
+      runFindUnique.mockResolvedValue({ ...run, heartbeatAt: new Date(), input: { executionHost: "server", deviceId: "d" } });
+      expect((await invoke({ query: { executionHost: "server" } })).res.body.executionHost).toBe("unknown");
+      expect((await invoke({ auth: { tenantId: "other" } })).nextErr.statusCode).toBe(404);
+      vi.stubEnv("RUN_EXECUTION_HOST", "1");
+      expect((await invoke({})).res.body).not.toHaveProperty("executionHost");
+    } finally {
+      other.close();
+      vi.unstubAllEnvs();
+    }
   });
 });
