@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { bindingSchema, scopeSchema, type Binding, type Scope } from "../modules/device-pairing/contract";
 import type { Challenge, PairingStore, PublicKey } from "../modules/device-pairing/service";
@@ -7,6 +8,17 @@ import { currentTenantId } from "./tenant-context";
 async function decode(hex: string): Promise<PublicKey> {
   return crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(hex, "hex")),
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+}
+
+// A domain-separated correlation id only. Never log QR text, hashes used
+// for lookup, intent/session ids, bindings, keys, signatures or receipts.
+export async function auditPairing(tx: Prisma.TransactionClient, scope: Scope, challengeHash: string,
+  event: "issue" | "begin" | "prove" | "review" | "approve" | "deny" | "enroll" | "revoke") {
+  await tx.activityLog.create({ data: {
+    tenantId: scope.tenantId, actor: scope.userId, action: "pairing." + event,
+    resource: "device_pairing",
+    resourceId: createHash("sha256").update("braavo.audit.pairing.v1:" + challengeHash).digest("hex"),
+  } });
 }
 
 const digest = /^[a-f0-9]{64}$/;
@@ -44,7 +56,10 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
           !digest.test(record.challengeHash)) throw new Error("Invalid pairing record");
       const data = { ...owner, challengeHash: record.challengeHash, version: BigInt(1),
         issuedAt: new Date(record.issuedAtMs), expiresAt: new Date(record.expiresAtMs) };
-      await scoped(record, tx => tx.pairingChallenge.create({ data }));
+      await scoped(record, async tx => {
+        await tx.pairingChallenge.create({ data });
+        await auditPairing(tx, owner, data.challengeHash, "issue");
+      });
     },
     async find(scope, challengeHash) {
       if (typeof challengeHash !== "string" || !digest.test(challengeHash)) return null;
@@ -86,6 +101,7 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
           where: { ...owner, id: delegation.id, publicKey, phoneSession, challengeHash: challenge.challengeHash,
             decision: "APPROVE", claimedAt: { not: null } }, select: { id: true },
         })) throw new Error("Missing delegation claim");
+        await auditPairing(tx, owner, challenge.challengeHash, "enroll");
         return true;
       });
     },
@@ -96,8 +112,16 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
     },
     async revoke(scope, binding) {
       const where = { ...account, ...bindingSchema.parse(binding), ...active };
-      const result = await scoped(scope, tx => tx.deviceCredential.updateMany({ where, data: { revokedAt: new Date() } }));
-      return result.count === 1;
+      return scoped(scope, async tx => {
+        const row = await tx.deviceCredential.findFirst({ where, select: { challengeHash: true } });
+        if (!row) return false;
+        const result = await tx.deviceCredential.updateMany({
+          where: { ...where, challengeHash: row.challengeHash }, data: { revokedAt: new Date() },
+        });
+        if (result.count !== 1) return false;
+        await auditPairing(tx, owner, row.challengeHash, "revoke");
+        return true;
+      });
     },
     async activeKey(scope, binding) {
       if (!phoneSession) return null;

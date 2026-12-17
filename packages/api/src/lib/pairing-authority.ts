@@ -4,7 +4,7 @@ import { ownerPurpose, type DelegationAuthority, type DelegationStore, type Inte
 import { fingerprint } from "../modules/device-pairing/delegation-contract";
 import type { EnrollmentAuthority } from "../modules/device-pairing/delegated-enrollment";
 import type { Challenge } from "../modules/device-pairing/service";
-import { deviceCredentialStore, type AuthorityTransaction } from "./device-credential-store";
+import { auditPairing, deviceCredentialStore, type AuthorityTransaction } from "./device-credential-store";
 import { currentTenantId } from "./tenant-context";
 
 function challenge(row: PairingChallenge | null): Challenge | null {
@@ -77,7 +77,12 @@ export function pairingAuthority(verified: Scope, transaction: AuthorityTransact
     },
     async begin(row) {
       if (!owns(row.challenge) || row.phoneSession !== actor.sessionId) return false;
-      return scoped(async tx => (await tx.pairingIntent.createMany({ data: [identity(row)], skipDuplicates: true })).count === 1);
+      return scoped(async tx => {
+        const result = await tx.pairingIntent.createMany({ data: [identity(row)], skipDuplicates: true });
+        if (result.count !== 1) return false;
+        await auditPairing(tx, actor, row.challenge.challengeHash, "begin");
+        return true;
+      });
     },
     async pending(phone, id) {
       if (!same(phone)) return null;
@@ -87,17 +92,23 @@ export function pairingAuthority(verified: Scope, transaction: AuthorityTransact
     },
     async prove(row) {
       if (!owns(row.challenge) || row.phoneSession !== actor.sessionId) return false;
-      return scoped(async tx => (await tx.pairingIntent.updateMany({
-        where: { ...identity(row), provenAt: null }, data: { provenAt: new Date() },
-      })).count === 1);
+      return scoped(async tx => {
+        const result = await tx.pairingIntent.updateMany({
+          where: { ...identity(row), provenAt: null }, data: { provenAt: new Date() },
+        });
+        if (result.count !== 1) return false;
+        await auditPairing(tx, actor, row.challenge.challengeHash, "prove");
+        return true;
+      });
     },
     async review(owner, challengeHash) {
       if (!same(owner)) return null;
       return scoped(async tx => {
-        await tx.pairingIntent.updateMany({
+        const result = await tx.pairingIntent.updateMany({
           where: { ...actor, challengeHash, provenAt: { not: null }, reviewedAt: null },
           data: { reviewedAt: new Date() },
         });
+        if (result.count === 1) await auditPairing(tx, actor, challengeHash, "review");
         return reviewed(tx, { challengeHash });
       });
     },
@@ -124,6 +135,7 @@ export function pairingAuthority(verified: Scope, transaction: AuthorityTransact
         if (!await tx.pairingReceipt.findFirst({ where: { ...actor, id: fact.id, consumedAt: { not: null } } })) {
           throw new Error("Missing receipt consumption");
         }
+        await auditPairing(tx, actor, stored.challenge.challengeHash, decision === "APPROVE" ? "approve" : "deny");
         return true;
       });
     },
