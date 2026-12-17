@@ -1,0 +1,29 @@
+{
+  "publicJwk": {
+    "kty": "EC",
+    "x": "_8SCpfo3ZWpEX_4mTCszZLQAQcQFfhmHLw3aLRovd8E",
+    "y": "T2GgL8PIw6ZO6_vZpqgXUbyRo3jSHlrvwvHSywGatdY",
+    "crv": "P-256"
+  },
+  "input": "[\"braavo.signed-approval\",1,\"ES256\",\"tenant1\",\"user1\",\"phone3\",\"key3\",\"desktop1\",\"run1\",\"approval2\",\"action2\",\"v1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",1800000120000,\"REJECTED\"]",
+  "envelope": {
+    "protocol": "braavo.signed-approval",
+    "version": 1,
+    "algorithm": "ES256",
+    "payload": {
+      "tenantId": "tenant1",
+      "userId": "user1",
+      "sessionId": "desktop1",
+      "deviceId": "phone3",
+      "keyId": "key3",
+      "runId": "run1",
+      "approvalId": "approval2",
+      "actionId": "action2",
+      "actionHash": "v1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "nonce": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expiresAtMs": 1800000120000,
+      "decision": "REJECTED"
+    },
+    "signature": "r77RcIEKNv8N129_gPMr6QouFceBYeL8AcVf6U5O2fihYvoQFkUcXhnWB-QVblY6BZJbe8TyWaLdLFud3pcctw"
+  }
+}
