@@ -167,7 +167,7 @@ it.each(["0 9 * * * * token=private", "0 9 * * * * https://private.invalid", "0 
   await expect(exportCompanyToTemplate("co-1", "tenant-1")).rejects.toMatchObject({ statusCode: 400 });
 });
 
-it.each(["*/15 8-18 * * MON-FRI", "0 30 8 1,15 JAN,JUN *"])("preserves an exact cron: %s", async schedule => {
+it.each(["0  9 * * *", "*/15 8-18 * * MON-FRI", "0 30 8 1,15 JAN,JUN *"])("preserves an exact cron: %s", async schedule => {
   m.pipelineFindMany.mockResolvedValue([{ ...pipelineRow(stepsOf("a")), trigger: "SCHEDULED", schedule }]);
   expect((await exportCompanyToTemplate("co-1", "tenant-1")).pipelines[0].schedule).toBe(schedule);
 });
@@ -176,12 +176,12 @@ it("strips embedded memory references and nested tool settings while preserving 
   const id = "c" + "a".repeat(24);
   m.memoryFindMany.mockResolvedValue([{ id }]);
   m.agentFindMany.mockResolvedValue([{ id: "old", name: "Agent", role: "writer",
-    systemPrompt: "Draft using item_" + id + "_today", model: "small", maxTokens: 500,
+    systemPrompt: "ctx" + id + "x", model: "small", maxTokens: 500,
     tools: [{ name: "draft", connector: "mail", scopes: ["drafts.create"], settings: { token: "private" } }] }]);
   const snapshot = await exportCompanyToTemplate("co-1", "tenant-1");
   expect(m.memoryFindMany).toHaveBeenCalledWith({
-    where: { companyId: "co-1", id: { in: [id] } }, select: { id: true },
+    where: { companyId: "co-1", id: { in: expect.arrayContaining([id]) } }, select: { id: true },
   });
-  expect(snapshot.agents[0].systemPrompt).toBe("Draft using item_[redacted]_today");
+  expect(snapshot.agents[0].systemPrompt).toBe("[redacted]");
   expect(snapshot.agents[0].tools).toEqual([{ name: "draft", connector: "mail", scopes: ["drafts.create"] }]);
 });

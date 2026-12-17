@@ -93,13 +93,24 @@ export async function exportCompanyToTemplate(
   // only referenced IDs, never memory contents, metadata or embeddings.
   const references = new Set<string>();
   for (const agent of companyAgents) {
-    for (const id of agent.systemPrompt.match(/c[a-z0-9]{24}/g) ?? []) references.add(id);
+    if (agent.systemPrompt.length > 65536) continue; // fully redacted by portableSnapshot
+    for (const [, id] of agent.systemPrompt.matchAll(/(?=(c[a-z0-9]{24}))/g)) {
+      references.add(id);
+      if (references.size > 4096) throw new AppError(400, "Too many template references");
+    }
   }
   const privateIds = await prisma.memoryItem.findMany({
     where: { companyId: company.id, id: { in: [...references] } },
     select: { id: true },
   });
   const privateMemory = new Set(privateIds.map(row => row.id));
+  function portablePrompt(prompt: string) {
+    if (prompt.length > 65536) return "[redacted]";
+    for (const [, id] of prompt.matchAll(/(?=(c[a-z0-9]{24}))/g)) {
+      if (privateMemory.has(id)) return "[redacted]";
+    }
+    return prompt;
+  }
 
   // Stable handles so the installer can map manager refs even after
   // ids are reissued.
@@ -111,8 +122,7 @@ export async function exportCompanyToTemplate(
       handle,
       name: a.name,
       role: a.role,
-      systemPrompt: a.systemPrompt.replace(/c[a-z0-9]{24}/g, id =>
-        privateMemory.has(id) ? "[redacted]" : id),
+      systemPrompt: portablePrompt(a.systemPrompt),
       model: a.model,
       maxTokens: a.maxTokens,
       tools: a.tools,

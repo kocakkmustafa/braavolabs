@@ -34,7 +34,7 @@ const step = z.object({
 // entire expression to be made of cron tokens before handing it to the parser.
 function portableSchedule(value: string): boolean {
   if (value.length > 160 || unsafeTemplateText(value)) return false;
-  const fields = value.split(" ");
+  const fields = value.trim().split(/ +/);
   if (fields.length !== 5 && fields.length !== 6) return false;
   const month = /^(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|aug(ust)?|sep(tember)?|oct(ober)?|nov(ember)?|dec(ember)?)$/i;
   const day = /^(sun(day)?|mon(day)?|tue(sday)?|wed(nesday)?|thu(rsday)?|fri(day)?|sat(urday)?)$/i;
