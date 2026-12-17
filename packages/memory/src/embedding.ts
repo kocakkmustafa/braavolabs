@@ -30,6 +30,33 @@ export function assertEmbeddingDim(embedding: readonly number[], source: string)
   if (embedding.length !== EMBEDDING_DIM) throw new EmbeddingDimensionError(embedding.length, source);
 }
 
+class EmbeddingProviderError extends Error {
+  constructor(
+    readonly code: "EMBEDDING_INVALID_RESPONSE" | "EMBEDDING_PROVIDER_ERROR" | "EMBEDDING_TIMEOUT",
+    message: string,
+  ) {
+    super(message);
+    this.name = "EmbeddingProviderError";
+  }
+}
+
+/** pgvector stores single-precision coordinates. Cosine distance also requires a nonzero vector. */
+export function assertUsableEmbedding(value: unknown, source: string): asserts value is number[] {
+  const invalid = () => new EmbeddingProviderError("EMBEDDING_INVALID_RESPONSE", `Invalid embedding from ${source}`);
+  if (!Array.isArray(value) || !value.length) throw invalid();
+  assertEmbeddingDim(value, source);
+  // pgvector accumulates the squared norm in float32. A coordinate can
+  // be representable even when its square or the sum would be zero or infinite.
+  let normSquared = 0;
+  for (const coordinate of value) {
+    if (!Number.isFinite(coordinate)) throw invalid();
+    const rounded = Math.fround(coordinate);
+    if (!Number.isFinite(rounded) || (coordinate !== 0 && rounded === 0)) throw invalid();
+    normSquared = Math.fround(normSquared + Math.fround(rounded * rounded));
+  }
+  if (!Number.isFinite(normSquared) || normSquared === 0) throw invalid();
+}
+
 /**
  * No embedding provider is configured, so memory search is off (BRA-222). Without a key the
  * old fallback produced a meaningless hash vector that looked like a real result; callers now
@@ -86,9 +113,9 @@ function embeddingTimeoutMs(): number {
 
 async function voyageEmbed(text: string): Promise<number[]> {
   const timeoutMs = embeddingTimeoutMs();
-  let res: Response;
+  let body: unknown;
   try {
-    res = await fetch("https://api.voyageai.com/v1/embeddings", {
+    const res = await fetch("https://api.voyageai.com/v1/embeddings", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -99,16 +126,23 @@ async function voyageEmbed(text: string): Promise<number[]> {
       // holds) forever: abort after the budget and fail with a clear error.
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (!res.ok) throw new EmbeddingProviderError("EMBEDDING_PROVIDER_ERROR", `Voyage API error: ${res.status}`);
+    body = await res.json();
   } catch (err) {
+    if (err instanceof EmbeddingProviderError) throw err;
     if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
-      throw new Error(`Voyage API timeout after ${timeoutMs}ms`);
+      throw new EmbeddingProviderError("EMBEDDING_TIMEOUT", `Voyage API timeout after ${timeoutMs}ms`);
     }
-    throw err;
+    // Do not propagate provider response text or a SyntaxError that the API
+    // would attribute to the incoming HTTP request.
+    if (err instanceof SyntaxError) {
+      throw new EmbeddingProviderError("EMBEDDING_INVALID_RESPONSE", "Invalid JSON from embedding provider");
+    }
+    throw new EmbeddingProviderError("EMBEDDING_PROVIDER_ERROR", "Embedding provider request failed");
   }
-  if (!res.ok) throw new Error(`Voyage API error: ${res.status}`);
-  const data = (await res.json()) as { data: Array<{ embedding: number[] }> };
-  const embedding = data.data[0].embedding;
-  assertEmbeddingDim(embedding, "voyage-3");
+  const data = (body as { data?: unknown } | null)?.data;
+  const embedding: unknown = Array.isArray(data) && data.length === 1 ? data[0]?.embedding : undefined;
+  assertUsableEmbedding(embedding, "voyage-3");
   return embedding;
 }
 
@@ -145,7 +179,7 @@ export async function storeEmbedding(
   db: MemoryDb,
 ): Promise<void> {
   assertTenantId("storeEmbedding", tenantId);
-  assertEmbeddingDim(embedding, "storeEmbedding");
+  assertUsableEmbedding(embedding, "storeEmbedding");
   const vecStr = `[${embedding.join(",")}]`;
   const affected = await db.$executeRaw(
     Prisma.sql`INSERT INTO memory_embeddings (id, memory_item_id, embedding, created_at)

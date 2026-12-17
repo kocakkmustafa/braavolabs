@@ -66,11 +66,22 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
       } catch (err) {
         // BRA-222: no embedding key -> an explicit "disabled" answer (empty result + flag), not a
         // meaningless hash-vector ranking. Matched by `code` (the package is mocked in API tests).
-        if ((err as { code?: unknown } | null)?.code === "MEMORY_SEARCH_DISABLED") {
+        const code = (err as { code?: unknown } | null)?.code;
+        if (code === "MEMORY_SEARCH_DISABLED") {
           logger.warn({ tenantId, code: "MEMORY_SEARCH_DISABLED" }, "Memory vector search disabled: no embedding key");
           res.setHeader("X-Memory-Search-Disabled", "true");
           res.json([]);
           return;
+        }
+        if (code === "EMBEDDING_DIM_MISMATCH") {
+          logger.error({ tenantId, code }, "Embedding dimension does not fit the memory index");
+          throw new AppError(503, "Vector search is unavailable. Use text search.", undefined, code);
+        }
+        if (code === "EMBEDDING_TIMEOUT") {
+          throw new AppError(504, "The vector search provider timed out.", undefined, code);
+        }
+        if (code === "EMBEDDING_INVALID_RESPONSE" || code === "EMBEDDING_PROVIDER_ERROR") {
+          throw new AppError(502, "The vector search provider failed.", undefined, code);
         }
         throw err;
       }
