@@ -2909,8 +2909,11 @@ function writeTenantsPolicyDelta(input, paths = [TENANTS_POLICY_PATH], options =
 }
 function buildTenantsPolicyInput(h) {
   const input = join(h.root, "tenants-policy-input");
+  // Preserve the reviewed 68-file tree independently of subsequent migrations.
+  useReviewedMigrationSnapshot(h, "9275d8ce310972bed40a7c4636022dea01496737", 68);
   mkdirSync(join(input, "packages/db/prisma"), { recursive: true });
-  cpSync(join(ROOT, "packages/db/prisma/migrations"), join(input, "packages/db/prisma/migrations"), { recursive: true });
+  cpSync(join(h.sourceRoot, "packages/db/prisma/migrations"), join(input, "packages/db/prisma/migrations"), { recursive: true });
+  delete h.sourceRoot;
   writeTenantsPolicyDelta(input);
   return input;
 }
@@ -2933,6 +2936,14 @@ test("tenants policy SQL is the reviewed bytes the deploy script pins", () => {
   assert.ok(readFileSync(SCRIPT, "utf8").includes(`${sha256File(join(ROOT, TENANTS_POLICY_PATH))}'`));
   assert.ok(readFileSync(join(ROOT, TENANTS_POLICY_PATH), "utf8").includes("CREATE POLICY"));
 });
+test("tenants policy: device credential migration is outside the reviewed release", () => withHarness((h) => {
+  const input = buildTenantsPolicyInput(h);
+  const path = "packages/db/prisma/migrations/20261217120000_device_credentials/migration.sql";
+  mkdirSync(dirname(join(input, path)));
+  cpSync(join(ROOT, path), join(input, path));
+  writeTenantsPolicyDelta(input, [TENANTS_POLICY_PATH, path]);
+  assert.equal(runTenantsPolicyGuard(h, input).status, 68);
+}));
 test("tenants policy: an unpinned RLS migration (CREATE POLICY) is refused with 68", () => withHarness((h) => {
   const input = buildTenantsPolicyInput(h);
   const unpinned = "packages/db/prisma/migrations/20991231000000_other_policy/migration.sql";
