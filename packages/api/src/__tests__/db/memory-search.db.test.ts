@@ -54,16 +54,25 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
       foreign = await seedTenant(db, "search-foreign");
       tenants.push(foreign.tenantId);
       await db.user.create({ data: { id: userId, email: `${userId}@example.invalid`, tenantId: own.tenantId, role: "MEMBER" } });
+      const sibling = await db.company.create({
+        data: { tenantId: own.tenantId, name: "Sibling", slug: randomUUID() },
+      });
       const rows = [
         { id: match, companyId: own.companyId, confidence: 0.9, content: query },
         { id: randomUUID(), companyId: own.companyId, confidence: 0.2, content: query },
+        { id: randomUUID(), companyId: sibling.id, confidence: 1, content: query },
         { id: randomUUID(), companyId: foreign.companyId, confidence: 1, content: query },
       ];
       await db.memoryItem.createMany({ data: rows.map(row => ({ ...row, type: "SEMANTIC" as const })) });
+      // This high-confidence row belongs to the right company but neither
+      // contains the search text nor has an embedding.
+      await db.memoryItem.create({
+        data: { companyId: own.companyId, type: "SEMANTIC", confidence: 1, content: "unrelated" },
+      });
       // The deterministic test embedding exercises the real pgvector comparison.
       const vector = await generateEmbedding(query);
       for (const row of rows) {
-        await storeEmbedding(row.companyId === own.companyId ? own.tenantId : foreign.tenantId, row.id, vector, db);
+        await storeEmbedding(row.companyId === foreign.companyId ? foreign.tenantId : own.tenantId, row.id, vector, db);
       }
       return cleanup;
     } catch (err) {
