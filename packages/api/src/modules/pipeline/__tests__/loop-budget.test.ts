@@ -158,6 +158,14 @@ describe("GOZ-03 repeated tools", () => {
     });
   });
 
+  it("never treats invalid stop settings as disabling protection", () => {
+    for (const enabledStops of [[null], ["loop_stpo"], ["toString"], ["loop_stop", ""]]) {
+      expect(evaluateToolLoop({ ...policy, enabledStops: enabledStops as string[] }, once, second)).toMatchObject({
+        action: "block", reason: "unknown",
+      });
+    }
+  });
+
   it("blocks gaps, wrong scopes and incomplete state without a notice", () => {
     for (const patch of [{ sequence: 3 }, { tenantId: "other" }, { runId: "other" }, { tool: " " }]) {
       expect(evaluateToolLoop(policy, once, { ...second, ...patch })).toEqual({

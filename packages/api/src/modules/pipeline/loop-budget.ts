@@ -1,3 +1,4 @@
+import { RISK_STOP_DESCRIPTIONS } from "@ai-company-os/core";
 import { resolveSpendLimit, usdToMicros } from "../approval/paid-spend";
 
 export interface GroupBudget {
@@ -149,6 +150,9 @@ export function evaluateToolLoop(policy: ToolLoopPolicy, state: ToolLoopState, e
     return blocked;
   if (event.sequence <= state.sequence) return { version, action: "block", reason: "replay" } as const;
   if (event.sequence !== state.sequence + 1 || !Array.isArray(policy?.enabledStops)) return blocked;
+  for (const stop of policy.enabledStops) {
+    if (typeof stop !== "string" || !Object.hasOwn(RISK_STOP_DESCRIPTIONS, stop)) return blocked;
+  }
 
   const enabled = policy.enabledStops.includes("loop_stop");
   const limit = policy.maxConsecutiveFailures;
