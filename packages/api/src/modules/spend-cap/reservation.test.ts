@@ -104,3 +104,14 @@ it("records the entire anomalous charge", async () => {
   expect(await resolveHold(store, key, { kind: "final", actual: 9n })).toBe("overrun");
   expect(config.spent).toBe(13n);
 });
+it("replays the breach after a lost settlement reply without posting twice", async () => {
+  const { store, config } = fixture();
+  await reserve(store, key);
+  const receipt = { kind: "final", actual: 9n } as const;
+  config.loseReply = true;
+  expect(await resolveHold(store, key, receipt)).toBe("unknown");
+  config.loseReply = false;
+  expect(await resolveHold(store, key, receipt)).toBe("overrun");
+  expect(await resolveHold(store, key, final)).toBe("conflict");
+  expect(config.spent).toBe(13n);
+});

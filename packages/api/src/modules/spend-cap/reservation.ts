@@ -36,6 +36,7 @@ type Change<T> = { result: T; write?: Hold };
  * holds under lock. Include crossing-period exposure. Reject stale identities.
  * Authorize reconciliation independently of dispatch. Audit in the transaction.
  * Apply write once, posting settled actual to existing accounting atomically.
+ * Persist the halt on actual > maximum in that same transaction.
  * Return ONLY the committed result. No provider I/O or automatic dispatch retries.
  */
 export interface SpendStore {
@@ -108,12 +109,14 @@ export async function resolveHold(store: SpendStore, key: Call, receipt: Receipt
         return { result: "conflict" };
       }
       const state = actual === null ? "cancelled" : "settled";
+      const overrun = actual !== null && actual > prior.maximum;
       if (prior.state !== "open") {
-        return { result: prior.state === state && prior.actual === (actual ?? undefined) ? "duplicate" : "conflict" };
+        if (prior.state !== state || prior.actual !== (actual ?? undefined)) return { result: "conflict" };
+        return { result: overrun ? "overrun" : "duplicate" };
       }
       // Never clip an anomalous bill. Surface the breach for immediate halt and investigation.
       return {
-        result: actual !== null && actual > prior.maximum ? "overrun" : state,
+        result: overrun ? "overrun" : state,
         write: { ...prior, state, actual: actual ?? undefined },
       };
     });
