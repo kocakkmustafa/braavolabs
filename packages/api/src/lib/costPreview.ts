@@ -86,7 +86,7 @@ export function estimateFanout(
   const legs = synthesizer ? [...perModel, synthesizer] : perModel;
   const base = { perModel, synthesizer, modelCount: modelIds.length, upperBoundUsd: null };
   const unknown = { ...base, totalUsd: null, status: "unknown", anyPaid: true } as const;
-  if (!legs.length || !validTokens(inputTokens) || !validTokens(outputTokens)) return unknown;
+  if (!perModel.length || !validTokens(inputTokens) || !validTokens(outputTokens)) return unknown;
   let micros = 0;
   for (const leg of legs) {
     if (leg.usd === null) return unknown;

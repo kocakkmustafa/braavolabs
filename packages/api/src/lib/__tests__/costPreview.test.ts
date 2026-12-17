@@ -68,6 +68,9 @@ describe("estimateFanout (ask-all preview)", () => {
 });
 
 describe("MAL-02 unbounded estimates", () => {
+  it.each(["cheap", "glm-flash"])("rejects an empty fan-out even with %s synthesis", (synthesizerId) => {
+    expect(estimateFanout([], 1, 1, { synthesizerId }, pricer)).toMatchObject({ status: "unknown", totalUsd: null, anyPaid: true });
+  });
   it("keeps missing, invalid and unavailable prices unknown", () => {
     for (const lookup of [
       () => null,
