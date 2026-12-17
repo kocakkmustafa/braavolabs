@@ -22,6 +22,35 @@ export interface ProviderAuthority {
 }
 
 const digest = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+function attemptId(tenant: string, run: string, step: string, turn: number) {
+  return digest(["provider.v1", tenant, run, step, turn]);
+}
+
+// Only a persisted, settled checkpoint of a previous claim can advance
+// the attempt sequence. An old, truncated or modified prompt is not a counter.
+export async function resumedTurnBase(scope: {
+  tenantId: string; runId: string; runStepId: string; claimStartedAt?: Date;
+}) {
+  const { tenantId, runId, runStepId: stepId, claimStartedAt } = scope;
+  const context = currentTenantContext();
+  if (!claimStartedAt || !context || (context.kind === "tenant" ? context.tenantId !== tenantId
+    : context.reason !== "worker:pipeline-runs")) throw new SpendBlocked("invalid resume");
+  return runWithTenant(tenantId, () => tenantTx(async tx => {
+    const step = await tx.runStep.findFirst({
+      where: { id: stepId, runId, startedAt: claimStartedAt, status: "RUNNING",
+        run: { status: "RUNNING", pipeline: { company: { tenantId } } } },
+      select: { transcript: true },
+    });
+    const turn = (step?.transcript as { turn?: unknown } | null)?.turn;
+    if (typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 1 ||
+        !await tx.spendHold.findFirst({
+          where: { tenantId, runId, stepId, callId: attemptId(tenantId, runId, stepId, turn - 1),
+            state: "settled", claimAt: { not: claimStartedAt } }, select: { callId: true },
+        })) throw new SpendBlocked("unverified checkpoint");
+    return turn;
+  }));
+}
+
 export async function reservedProviderCall(
   scope: { tenantId: string; runId: string; runStepId: string; companyId: string;
     claimStartedAt?: Date; providerAuthority?: ProviderAuthority },
@@ -34,7 +63,7 @@ export async function reservedProviderCall(
   if (source === "trial") throw new SpendBlocked("trial unsupported");
   // Same logical attempt on redelivery cannot spend again. The separate
   // binding also detects changed model, credential route or request.
-  const callId = digest(["provider.v1", tenantId, runId, stepId, turn]);
+  const callId = attemptId(tenantId, runId, stepId, turn);
   const binding = digest([callId, companyId, claimStartedAt.getTime(), provider, model, source, request.payload]);
   const attempt = Object.freeze({ tenantId, runId, stepId, companyId, provider, model, source, binding, callId });
   const authority = providerAuthority.forAttempt(attempt);

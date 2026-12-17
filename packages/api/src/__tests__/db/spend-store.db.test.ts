@@ -118,7 +118,8 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
         if (mode === "timeout") throw new Error("synthetic timeout");
         return { content: "done", inputTokens: 3, outputTokens: 1, model: "deepseek-chat", provider: "DEEPSEEK" };
       });
-      const attempt = (message = "test") => runWithoutTenant("worker:pipeline-runs", () => runProviderAgentLoop({
+      const attempt = (message = "test", resume = false) => runWithoutTenant("worker:pipeline-runs", () => runProviderAgentLoop({
+        ...(resume ? { resumeMessages: [{ role: "user" as const, content: "continue" }] } : {}),
         systemPrompt: "test", userMessage: message, toolNames: [], tenantId: f.tenantId, maxTurns: 1, budgetUsd: mode === "smallBudget" ? 0.002 : 1,
         govContext: {
           tenantId: f.tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
@@ -138,6 +139,13 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
       expect(await f.read()).toMatchObject({
         open: mode === "timeout" || mode === "noReceipt" ? 6000n : 0n, spent: mode === "overrun" ? 7000n : mode === "settle" ? 3000n : 0n,
       });
+      if (mode === "settle") {
+        await expect(attempt("again", true)).rejects.toThrow(/unverified checkpoint/);
+        a.claimAt = new Date(a.claimAt.getTime() + 1);
+        await f.db.runStep.update({ where: { id: a.stepId }, data: { startedAt: a.claimAt } });
+        expect((await attempt("approved", true)).totalCostUsd).toBe(0.003);
+        expect(await f.read()).toMatchObject({ spent: 6000n, postings: 2, open: 0n });
+      }
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 30000);
 

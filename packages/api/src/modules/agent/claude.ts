@@ -1,4 +1,4 @@
-import { reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
+import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
 import { observeServerLoop } from "../run/execution-host";
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
 import { Prisma } from "@prisma/client";
@@ -1262,8 +1262,10 @@ async function runProviderAgentLoopInner(
 
   // E3/T2: base-prompt fingerprint — travels in every checkpoint (§2.1).
   const systemPromptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 16);
+  const turnBase = govContext && process.env.PROVIDER_SPEND_CAP === "true" && config.resumeMessages?.length
+    ? await resumedTurnBase(govContext) : 0;
   const buildCheckpoint = (): TranscriptCheckpoint =>
-    serializeCheckpoint(messages, turns.length, toolUseMode, totalCost, systemPromptHash);
+    serializeCheckpoint(messages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash);
 
   // A stop may land during steering, backoff, capability negotiation or
   // provider failover. Check at each dispatch as well as before the drain.
@@ -1311,7 +1313,7 @@ async function runProviderAgentLoopInner(
         try {
           await beforeModel?.();
           const posted = await reservedProviderCall(govContext, {
-            provider: callConfig.provider, model: callConfig.model, source: activeSource, remaining: budgetUsd - totalCost, turn,
+            provider: callConfig.provider, model: callConfig.model, source: activeSource, remaining: budgetUsd - totalCost, turn: turnBase + turn,
             payload: [effectiveSystemPrompt, messages, maxTokens, tools, config.reasoningEffort],
           }, async () => {
             await beforeModel?.();
@@ -1513,7 +1515,7 @@ async function runProviderAgentLoopInner(
           ];
       await persistTurnCheckpoint(
         govContext,
-        serializeCheckpoint(checkpointMessages, turns.length, toolUseMode, totalCost, systemPromptHash),
+        serializeCheckpoint(checkpointMessages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash),
         // Tool turns can also end the loop. An approval interrupt takes
         // precedence even on the very last turn (the runner checks its latch).
         !continuing || turn + 1 >= effectiveMaxTurns ? result.content ?? "" : undefined,
