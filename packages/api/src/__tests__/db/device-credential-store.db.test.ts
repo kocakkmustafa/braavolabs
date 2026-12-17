@@ -1,4 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { delegationService, ownerPurpose } from "../../modules/device-pairing/delegation";
+import { delegatedEnrollment } from "../../modules/device-pairing/delegated-enrollment";
+import { fingerprint, possessionInput } from "../../modules/device-pairing/delegation-contract";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as protocol from "../../../../braavo-core/src/device-pairing";
 import { enrollmentInput, type Scope } from "../../modules/device-pairing/contract";
@@ -54,7 +57,7 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
     const provision = () => db.deviceCredential.create({ data });
     const enroll = () => service("enroll", scope, body);
     const challenge = () => db.pairingChallenge.findUniqueOrThrow({ where: { challengeHash } });
-    return { scope, adapter, phone, binding, service, data, body, challenge, provision, enroll, sign };
+    return { scope, adapter, phone, binding, service, data, body, challenge, provision, enroll, sign, pair };
   }
 
   it("consumes once under contention and permanently retires the exact key", () => runWithTenant(tenantId, async () => {
@@ -129,5 +132,159 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
       expect(await tx.deviceCredential.count()).toBe(0);
       expect(await tx.pairingChallenge.count()).toBe(0);
     }));
+  }));
+
+  // The isolated schema owner stands in for an independent authority only.
+  async function events(hash: string) {
+    const resourceId = createHash("sha256").update("braavo.audit.pairing.v1:" + hash).digest("hex");
+    const rows = await db.activityLog.findMany({ where: { resourceId, resource: "device_pairing" } });
+    for (const row of rows) expect(row).toMatchObject({ tenantId, actor: userId, details: {} });
+    return rows.map(r => r.action).sort();
+  }
+
+  async function delegation() {
+    const { pairingAuthority } = await import("../../lib/pairing-authority");
+    const f = await fixture();
+    const account = { userId, tenantId };
+    const phone = { ...account, sessionId: f.phone };
+    const base = { ...account, authenticatedAt: new Date(Date.now() - 5000), expiresAt: new Date(Date.now() + 120000) };
+    await db.pairingSession.createMany({ data: [
+      { ...base, side: "phone", id: phone.sessionId }, { ...base, side: "owner", id: f.scope.sessionId },
+    ] });
+    const as = (actor: Scope) => pairingAuthority(actor, action => db.$transaction(action));
+    const owner = as(f.scope);
+    const mobile = as(phone);
+    const request = delegationService(protocol, mobile.authority, mobile.store);
+    const review = delegationService(protocol, owner.authority, owner.store);
+    const { publicKey, challengeHash } = f.data;
+    const begin = { ...f.binding, publicKey, qrText: f.body.qrText };
+    const issued = await request("begin", undefined, begin);
+    expect(issued.status).toBe(200);
+    if (!("intentId" in issued.body)) throw new Error("no intent");
+    const { intentId } = issued.body;
+    expect((await request("begin", undefined, begin)).status).toBe(403);
+    expect((await review("review", undefined, { challengeHash })).status).toBe(403);
+    const signed = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, f.pair.privateKey,
+      new TextEncoder().encode(possessionInput(intentId, challengeHash, { ...f.binding, publicKey })));
+    const proof = { intentId, signature: Buffer.from(signed).toString("base64url") };
+    expect((await request("prove", undefined, proof)).status).toBe(200);
+    expect((await request("prove", undefined, proof)).status).toBe(403);
+    expect((await request("review", undefined, { challengeHash })).status).toBe(403);
+    expect((await review("review", undefined, { challengeHash })).status).toBe(200);
+    const row = (await owner.store.reviewed(f.scope, intentId))!;
+    expect((await review("review", undefined, { challengeHash })).status).toBe(200);
+    expect(await owner.store.reviewed(f.scope, intentId)).toEqual(row);
+    const receipt = (decision: "APPROVE" | "DENY") => db.pairingReceipt.create({ data: {
+      ...f.scope, id: randomUUID(), purposeHash: ownerPurpose(row, decision), verifiedAt: new Date(),
+    } });
+    const decide = (decision: "APPROVE" | "DENY") => review("decide", undefined,
+      { intentId, decision, fingerprint: fingerprint(publicKey) });
+    const enroll = () => delegatedEnrollment(protocol, mobile.enrollment)(undefined, f.body);
+    return { ...f, phone, owner, mobile, decide, enroll, receipt, intentId, as, retry: () => request("begin", undefined, begin) };
+  }
+
+  it("requires separate purpose-bound reauthentication and claims exactly once", () => runWithTenant(tenantId, async () => {
+    const f = await delegation();
+    expect((await f.decide("APPROVE")).status).toBe(403);
+    const receipt = await f.receipt("APPROVE");
+    expect((await f.decide("DENY")).status).toBe(403);
+    expect((await Promise.all([f.decide("APPROVE"), f.decide("APPROVE")])).map(r => r.status).sort()).toEqual([200, 403]);
+    expect((await db.pairingReceipt.findUniqueOrThrow({ where: { id: receipt.id } })).consumedAt).not.toBeNull();
+    expect(await f.adapter.candidate(f.scope, f.binding)).toBeNull();
+    expect(await f.as({ ...f.phone, userId: peer }).enrollment.phone(undefined)).toBeNull();
+    expect(await f.owner.enrollment.phone(undefined)).toBeNull();
+    const [one, two, retry] = await Promise.all([f.enroll(), f.enroll(), f.retry()]);
+    expect(retry.status).toBe(403);
+    const results = [one, two];
+    expect(results.map(r => r.status).sort()).toEqual([200, 403]);
+    expect((await f.challenge()).consumedAt).not.toBeNull();
+    expect((await db.pairingIntent.findUniqueOrThrow({ where: { id: f.intentId } })).claimedAt).not.toBeNull();
+    expect(await f.adapter.list(f.scope)).toContainEqual(f.binding);
+    expect(await f.adapter.revoke(f.scope, f.binding)).toBe(true);
+    expect(await events(f.data.challengeHash)).toEqual([
+      "pairing.approve", "pairing.begin", "pairing.enroll", "pairing.issue",
+      "pairing.prove", "pairing.review", "pairing.revoke",
+    ]);
+  }));
+
+  it("denial consumes the receipt without creating a key", () => runWithTenant(tenantId, async () => {
+    const f = await delegation();
+    const receipt = await f.receipt("DENY");
+    expect((await f.decide("DENY")).status).toBe(200);
+    expect(await events(f.data.challengeHash)).toEqual([
+      "pairing.begin", "pairing.deny", "pairing.issue", "pairing.prove", "pairing.review",
+    ]);
+    expect((await f.decide("DENY")).status).toBe(403);
+    expect((await f.enroll()).status).toBe(403);
+    expect(await db.deviceCredential.count({ where: { publicKey: f.data.publicKey } })).toBe(0);
+    expect((await db.pairingReceipt.findUniqueOrThrow({ where: { id: receipt.id } })).consumedAt).not.toBeNull();
+  }));
+
+  it.each(["APPROVE", "DENY"] as const)("rolls back %s if audit fails", decision => runWithTenant(tenantId, async () => {
+    const f = await delegation();
+    const receipt = await f.receipt(decision);
+    const { pairingAuthority } = await import("../../lib/pairing-authority");
+    let attempted = false;
+    const broken = pairingAuthority(f.scope, action => db.$transaction(tx => action(new Proxy(tx, {
+      get(target, property) {
+        if (property === "activityLog") return { create: async () => {
+          attempted = true;
+          throw new Error("synthetic audit failure");
+        } };
+        return Reflect.get(target, property);
+      },
+    }))));
+    const decide = delegationService(protocol, broken.authority, broken.store);
+    expect((await decide("decide", undefined, { intentId: f.intentId, decision,
+      fingerprint: fingerprint(f.data.publicKey) })).status).toBe(503);
+    expect(attempted).toBe(true);
+    expect((await db.pairingReceipt.findUniqueOrThrow({ where: { id: receipt.id } })).consumedAt).toBeNull();
+    expect((await db.pairingIntent.findUniqueOrThrow({ where: { id: f.intentId } })).decision).toBeNull();
+    expect(await db.deviceCredential.count({ where: { publicKey: f.data.publicKey } })).toBe(0);
+    expect((await f.decide(decision)).status).toBe(200);
+  }));
+
+  it("rolls back decision and receipt if a candidate cannot be inserted", () => runWithTenant(tenantId, async () => {
+    const f = await delegation();
+    const receipt = await f.receipt("APPROVE");
+    await db.deviceCredential.create({ data: { ...f.data, challengeHash: "f".repeat(64), keyId: randomUUID() } });
+    expect((await f.decide("APPROVE")).status).toBe(503);
+    expect((await db.pairingReceipt.findUniqueOrThrow({ where: { id: receipt.id } })).consumedAt).toBeNull();
+    expect((await db.pairingIntent.findUniqueOrThrow({ where: { id: f.intentId } })).decision).toBeNull();
+  }));
+
+  it.each(["owner", "phone"])("rolls back QR and enrollment after %s revocation", side => runWithTenant(tenantId, async () => {
+    const f = await delegation();
+    await f.receipt("APPROVE");
+    expect((await f.decide("APPROVE")).status).toBe(200);
+    const grant = (await f.mobile.enrollment.approved(f.phone, f.data.challengeHash))!;
+    const credentials = f.mobile.enrollment.credentials(grant);
+    const record = (await credentials.find(f.scope, f.data.challengeHash))!;
+    const key = (await credentials.candidate(f.scope, f.binding))!;
+    await db.pairingSession.update({ where: { id: side === "phone" ? f.phone.sessionId : f.scope.sessionId },
+      data: { revokedAt: new Date() } });
+    await expect(credentials.consumeLive(grant, record, f.binding, key)).rejects.toThrow(/delegation unavailable/);
+    expect((await f.challenge()).consumedAt).toBeNull();
+    expect((await db.deviceCredential.findUniqueOrThrow({ where: { publicKey: f.data.publicKey } })).enrolledAt).toBeNull();
+    expect((await db.pairingIntent.findUniqueOrThrow({ where: { id: f.intentId } })).claimedAt).toBeNull();
+  }));
+
+  it.skipIf(!hasRuntimeRoleDb)("ordinary runtime cannot read or issue authority records", () => runWithTenant(tenantId, async () => {
+    const f = await delegation();
+    await f.receipt("APPROVE");
+    const { tenantTx } = await import("../../lib/db");
+    await tenantTx(async tx => {
+      expect(await tx.pairingIntent.count()).toBe(0);
+      expect(await tx.pairingReceipt.count()).toBe(0);
+      expect(await tx.pairingSession.count()).toBe(0);
+    });
+    expect((await f.decide("APPROVE")).status).toBe(200);
+    await expect(tenantTx(tx => tx.deviceCredential.updateMany({
+      where: { publicKey: f.data.publicKey }, data: { enrolledAt: new Date() },
+    }))).rejects.toThrow(/delegation unavailable/);
+    expect((await f.challenge()).consumedAt).toBeNull();
+    expect((await f.enroll()).status).toBe(200);
+    await expect(tenantTx(tx => tx.pairingSession.create({ data: { tenantId, userId, id: randomUUID(),
+      side: "owner", authenticatedAt: new Date(), expiresAt: new Date(Date.now() + 60000) } }))).rejects.toThrow(/row-level security/);
   }));
 });
