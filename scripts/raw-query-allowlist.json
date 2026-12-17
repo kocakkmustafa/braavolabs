@@ -252,6 +252,12 @@
     "reason": "Restore-time erasure re-application must delete tenant rows across tenants: `client` is the schema-owner connection opened by the restore script (exempt from the tenants DELETE policy); without a client the same code runs through tenantTx."
   },
   {
+    "file": "packages/api/src/modules/auth/pairing-sessions.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Serialize pairing password verification and revocation with FOR UPDATE in a restricted authority transaction. Both tenant and user are bound in SQL after account resolution."
+  },
+  {
     "file": "packages/api/src/modules/user/owner-transfer.ts",
     "kind": "queryRaw",
     "count": 3,

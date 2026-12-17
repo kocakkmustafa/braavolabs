@@ -1,0 +1,178 @@
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import type { Request } from "express";
+import type { AuthorityTransaction } from "../../lib/device-credential-store";
+import type { Prisma } from "@prisma/client";
+import { redis } from "../../lib/redis";
+import { currentTenantId } from "../../lib/tenant-context";
+import { scopeSchema, type Scope } from "../device-pairing/contract";
+import { decisionSchema, fingerprint } from "../device-pairing/delegation-contract";
+import { ownerPurpose } from "../device-pairing/delegation";
+import { comparePassword } from "./password-hash";
+
+type Side = "owner" | "phone";
+type Account = Pick<Scope, "tenantId" | "userId">;
+let executor: AuthorityTransaction | undefined;
+
+// No runtime executor or HTTP mount yet. Every auth process must have a
+// restricted executor before enabling this, including logout-only processes.
+export function configurePairingSessions(transaction: AuthorityTransaction) {
+  if (executor) throw new Error("Pairing authority already configured");
+  executor = transaction;
+}
+
+function authority() {
+  if (!executor || process.env.PAIRING_PASSWORD_SESSIONS !== "true") throw new Error("Pairing unavailable");
+  return executor;
+}
+
+type Tx = Prisma.TransactionClient;
+
+async function lock(tx: Tx, { tenantId, userId }: Account) {
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} AND tenant_id = ${tenantId} FOR UPDATE`;
+}
+
+async function audit(tx: Tx, account: Account, event: "authenticated" | "retired" | "reauthenticated") {
+  await tx.activityLog.create({ data: {
+    tenantId: account.tenantId, actor: account.userId, action: "pairing." + event, resource: "device_pairing",
+  } });
+}
+
+async function retire(tx: Tx, account: Account) {
+  const changed = await tx.pairingSession.updateMany({
+    where: { ...account, revokedAt: null }, data: { revokedAt: new Date() },
+  });
+  if (changed.count) await audit(tx, account, "retired");
+}
+
+function revocationExecutor() {
+  if (!executor && process.env.PAIRING_PASSWORD_SESSIONS === "true") throw new Error("Pairing revocation unavailable");
+  return executor;
+}
+
+export async function retirePairingSessions(userId: string) {
+  await revocationExecutor()?.(async tx => {
+    const user = await tx.user.findUnique({ where: { id: userId }, select: { tenantId: true } });
+    if (!user) return;
+    const account = { userId, tenantId: user.tenantId };
+    if (currentTenantId() && currentTenantId() !== account.tenantId) throw new Error("Invalid pairing account");
+    await lock(tx, account);
+    await retire(tx, account);
+  });
+}
+
+// Reset and retirement must commit together even if Redis revocation fails.
+export async function resetWithRetirement(account: Account, update: (tx?: Tx) => Promise<number>) {
+  const transaction = revocationExecutor();
+  if (!transaction) return update();
+  return transaction(async tx => {
+    await lock(tx, account);
+    const count = await update(tx);
+    if (count === 1) await retire(tx, account);
+    return count;
+  });
+}
+
+function accountOf(subject: Account) {
+  const { tenantId, userId } = subject;
+  if (!tenantId || currentTenantId() !== tenantId || !userId) throw new Error("Invalid pairing account");
+  return { tenantId, userId };
+}
+
+// Only fresh credentials on a verified password account. Never derive a
+// pairing handle from access/refresh tokens, push sessions or QR payloads.
+async function allowed(account: Account, password: string) {
+  if (!password || typeof password !== "string" || Buffer.byteLength(password) > 72) return null;
+  const key = "pairing:attempts:" + account.userId;
+  const attempts = await redis.eval(
+    "local n = redis.call('INCR', KEYS[1]) if n == 1 then redis.call('EXPIRE', KEYS[1], 300) end return n",
+    1, key,
+  );
+  if (typeof attempts !== "number" || attempts < 1 || attempts > 10) return null;
+  return true;
+}
+
+async function authenticate(tx: Tx, account: Account, password: string) {
+  await lock(tx, account);
+  const row = await tx.user.findFirst({
+    where: { id: account.userId, tenantId: account.tenantId, emailVerifiedAt: { not: null } },
+    select: { passwordHash: true },
+  });
+  return row?.passwordHash && await comparePassword(password, row.passwordHash) ? row.passwordHash : null;
+}
+
+function session(account: Account, side: Side, secret: string, hash: string) {
+  const sessionId = createHmac("sha256", secret)
+    .update(JSON.stringify(["pairing.v1", account.tenantId, account.userId, side, hash])).digest("hex");
+  return scopeSchema.parse({ ...account, sessionId });
+}
+
+export async function startPairingSession(subject: Account, side: Side, password: string) {
+  const account = accountOf(subject);
+  const transaction = authority();
+  if ((side !== "phone" && side !== "owner") || !await allowed(account, password)) return null;
+  const secret = randomBytes(32).toString("hex");
+  return transaction(async tx => {
+    const hash = await authenticate(tx, account, password);
+    if (!hash) return null;
+    const authenticatedAt = new Date();
+    await tx.pairingSession.create({ data: {
+      ...account, id: session(account, side, secret, hash).sessionId, side, authenticatedAt,
+      expiresAt: new Date(authenticatedAt.getTime() + 300_000),
+    } });
+    await audit(tx, account, "authenticated");
+    return secret;
+  });
+}
+
+async function resolve(account: Account, side: Side, secret: string) {
+  if (typeof secret !== "string" || !/^[a-f0-9]{64}$/.test(secret)) return null;
+  return authority()(async tx => {
+    const row = await tx.user.findFirst({ where: { id: account.userId, tenantId: account.tenantId,
+      emailVerifiedAt: { not: null } }, select: { passwordHash: true } });
+    if (!row?.passwordHash) return null;
+    const actor = session(account, side, secret, row.passwordHash);
+    const now = new Date();
+    return await tx.pairingSession.findFirst({ where: { ...account, id: actor.sessionId, side,
+      revokedAt: null, authenticatedAt: { lte: now }, expiresAt: { gt: now } }, select: { id: true } }) ? actor : null;
+  });
+}
+
+export async function bindPairingRequest(map: WeakMap<Request, Scope>, req: Request, side: Side, secret: string) {
+  map.delete(req);
+  if (!req.auth) return false;
+  const actor = await resolve(accountOf(req.auth), side, secret);
+  if (!actor) return false;
+  map.set(req, actor);
+  return true;
+}
+
+export async function confirmPairingDecision(subject: Account, secret: string, body: unknown, password: string) {
+  const account = accountOf(subject);
+  const parsed = decisionSchema.safeParse(body);
+  if (!parsed.success) return false;
+  const actor = await resolve(account, "owner", secret);
+  if (!actor) return false;
+  const { intentId, decision } = parsed.data;
+  const { pairingAuthority } = await import("../../lib/pairing-authority");
+  const row = await pairingAuthority(actor, authority()).store.reviewed(actor, intentId);
+  if (!row || fingerprint(row.publicKey) !== parsed.data.fingerprint) return false;
+  const purposeHash = ownerPurpose(row, decision);
+  if (!await allowed(account, password)) return false;
+  return authority()(async tx => {
+    const hash = await authenticate(tx, account, password);
+    if (!hash || session(account, "owner", secret, hash).sessionId !== actor.sessionId) return false;
+
+    const verifiedAt = new Date();
+    if (verifiedAt.getTime() >= row.challenge.expiresAtMs || verifiedAt.getTime() < row.reviewedAt ||
+        await tx.pairingSession.count({ where: { ...account, OR: [{ id: actor.sessionId, side: "owner" }, { id: row.phoneSession, side: "phone" }], revokedAt: null,
+          authenticatedAt: { lte: verifiedAt }, expiresAt: { gt: verifiedAt } } }) !== 2 ||
+        !await tx.pairingIntent.findFirst({ where: { ...actor, id: intentId, decision: null,
+          reviewedAt: new Date(row.reviewedAt) }, select: { id: true } })) return false;
+    const receipt = await tx.pairingReceipt.createMany({ data: [
+      { ...actor, id: randomUUID(), purposeHash, verifiedAt },
+    ], skipDuplicates: true });
+    if (receipt.count !== 1) return false;
+    await audit(tx, account, "reauthenticated");
+    return true;
+  });
+}
