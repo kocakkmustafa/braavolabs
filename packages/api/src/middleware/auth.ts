@@ -12,6 +12,8 @@ export interface AuthPayload {
   role: string;
   /** Server-issued stable push authority; optional for ordinary/legacy auth. */
   pushSessionId?: string;
+  /** Per-user revocation counter (JWT claim `tv`); signing-side only. */
+  tokenVersion?: number;
 }
 
 declare global {
@@ -60,9 +62,9 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
     return;
   }
 
-  let payload: AuthPayload & { typ?: string };
+  let payload: AuthPayload & { typ?: string; tv?: number };
   try {
-    payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] }) as AuthPayload & { typ?: string };
+    payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] }) as AuthPayload & { typ?: string; tv?: number };
   } catch {
     res.status(401).json({ error: "Invalid or expired token" });
     return;
@@ -108,13 +110,22 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
     try {
       user = await prisma.user.findFirst({
         where: { id: payload.userId, tenantId: payload.tenantId },
-        select: { id: true, tenantId: true, role: true },
+        select: { id: true, tenantId: true, role: true, tokenVersion: true },
       });
     } catch {
       res.status(503).json({ error: "Authentication service temporarily unavailable" });
       return;
     }
     if (!user) {
+      res.status(401).json({ error: "Invalid or expired token" });
+      return;
+    }
+
+    // Bulk revocation (password reset, unverified-link cutoff, sign-out
+    // everywhere): the membership row is read on every request anyway, so the
+    // version check needs no cache and takes effect on the very next request.
+    // A token without `tv` (issued before this claim existed) counts as 0.
+    if ((typeof payload.tv === "number" ? payload.tv : 0) !== (user.tokenVersion ?? 0)) {
       res.status(401).json({ error: "Invalid or expired token" });
       return;
     }

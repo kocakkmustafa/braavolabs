@@ -36,7 +36,7 @@ describe("signed SID preservation through real auth membership validation", () =
     expect(res.statusCode).toBe(200);
     expect(next).toHaveBeenCalledOnce();
     expect(req.auth).toEqual({ ...identity, role: "MEMBER", pushSessionId: sid });
-    expect(findUser).toHaveBeenCalledWith({ where: { id: identity.userId, tenantId: identity.tenantId }, select: { id: true, tenantId: true, role: true } });
+    expect(findUser).toHaveBeenCalledWith({ where: { id: identity.userId, tenantId: identity.tenantId }, select: { id: true, tenantId: true, role: true, tokenVersion: true } });
     expect(currentTenantContext()).toBeUndefined();
   });
 

@@ -46,9 +46,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   findMember.mockImplementation(async ({ where, select }) => {
     expect(currentTenantContext()).toEqual({ kind: "tenant", tenantId: where.tenantId });
-    expect(select).toEqual({ id: true, tenantId: true, role: true });
+    expect(select).toEqual({ id: true, tenantId: true, role: true, tokenVersion: true });
     const role = ["OWNER", "ADMIN", "MEMBER"].find(value => where.id === `u-${value}`);
-    return role && where.tenantId === "t1" ? { id: where.id, tenantId: "t1", role } : null;
+    return role && where.tenantId === "t1" ? { id: where.id, tenantId: "t1", role, tokenVersion: 0 } : null;
   });
 });
 
@@ -116,7 +116,7 @@ async function call(method: string, path: string, role?: string) {
 
 function expectMembership(role: string) {
   expect(findMember).toHaveBeenCalledOnce();
-  expect(findMember).toHaveBeenCalledWith({ where: { id: `u-${role}`, tenantId: "t1" }, select: { id: true, tenantId: true, role: true } });
+  expect(findMember).toHaveBeenCalledWith({ where: { id: `u-${role}`, tenantId: "t1" }, select: { id: true, tenantId: true, role: true, tokenVersion: true } });
 }
 
 function expectDenied(label: string, role: string) {

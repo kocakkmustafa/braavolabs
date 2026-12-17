@@ -51,8 +51,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   m.member.mockImplementation(async ({where, select}) => {
     expect(currentTenantContext()).toEqual({kind: "tenant", tenantId: TENANT});
-    expect(select).toEqual({id: true, tenantId: true, role: true});
-    return where.id === "user-a" && where.tenantId === TENANT ? {id: "user-a", tenantId: TENANT, role: "MEMBER"} : null;
+    expect(select).toEqual({id: true, tenantId: true, role: true, tokenVersion: true});
+    return where.id === "user-a" && where.tenantId === TENANT ? {id: "user-a", tenantId: TENANT, role: "MEMBER", tokenVersion: null} : null;
   });
   m.company.mockImplementation(async ({where}) => {
     expect(currentTenantContext()).toEqual({kind: "tenant", tenantId: TENANT});
@@ -111,7 +111,7 @@ describe("selected compare over HTTP with real authentication", () => {
   });
   it("registers the endpoint, verifies JWT membership and runs the exact non-default model", async () => {
     expect(await post({...payload, maxCandidates: 1})).toEqual({status: 201, body: {id: "http-session", status: "PENDING"}});
-    expect(m.member).toHaveBeenCalledWith({where: {id: "user-a", tenantId: TENANT}, select: {id: true, tenantId: true, role: true}});
+    expect(m.member).toHaveBeenCalledWith({where: {id: "user-a", tenantId: TENANT}, select: {id: true, tenantId: true, role: true, tokenVersion: true}});
     expect(m.company).toHaveBeenCalledWith({where: {id: "company-a", tenantId: TENANT}});
     expect(m.configs).toHaveBeenCalledWith({where: {tenantId: TENANT}});
     expect(m.incr).toHaveBeenCalledWith(`rl:research:compare:${TENANT}`);
@@ -247,7 +247,7 @@ describe("compare options tenant and offline boundaries", () => {
     const bearer = jwt.sign({userId: "user-b", tenantId: tenant, role: "MEMBER"}, SECRET);
     m.member.mockImplementation(async ({where}) => {
       expect(currentTenantContext()).toEqual({kind: "tenant", tenantId: tenant});
-      return where.id === "user-b" && where.tenantId === tenant ? {id: "user-b", tenantId: tenant, role: "MEMBER"} : null;
+      return where.id === "user-b" && where.tenantId === tenant ? {id: "user-b", tenantId: tenant, role: "MEMBER", tokenVersion: null} : null;
     });
     m.company.mockImplementation(async ({where}) => where.id === "company-b" && where.tenantId === tenant ? {id: "company-b", tenantId: tenant} : null);
     m.configs.mockImplementation(async ({where}) => {

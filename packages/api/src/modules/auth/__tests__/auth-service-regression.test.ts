@@ -39,7 +39,8 @@ const googleConstructor = vi.hoisted(() => vi.fn());
 const appleVerify = vi.hoisted(() => vi.fn());
 const providerFetch = vi.hoisted(() => vi.fn());
 vi.mock("../../../config/env", () => ({ env: envMock }));
-vi.mock("../../../lib/db", () => ({ prisma: db, tenantTx: (fn: (tx: typeof db) => unknown) => fn(db) }));
+const tenantTx = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/db", () => ({ prisma: db, tenantTx }));
 vi.mock("../../../lib/redis", () => ({ redis: redisMock }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 vi.mock("../../../integrations/email-templates", () => ({
@@ -65,12 +66,13 @@ vi.mock("jose", () => ({
 import {
   appleMobileSignIn, appleWebCallback, githubCallback, githubMobileSignIn,
   googleCallback, googleMobileSignIn, googleMobileCodeSignIn, refreshTokens, resetPassword, redeemOAuthExchange,
+  revokeAllSessions, issueTokenPair,
 } from "../auth.service";
 
 type UserRow = {
   id: string; tenantId: string; email: string; name: string;
   role: string; googleId: string | null; appleId: string | null; githubId: string | null;
-  emailVerifiedAt: Date | null;
+  emailVerifiedAt: Date | null; tokenVersion: number | null;
   avatarUrl: string | null; passwordHash: string;
   resetTokenHash: string | null; resetTokenExpiresAt: Date | null;
   tenant: { id: string; name: string; slug: string; plan: string };
@@ -84,7 +86,7 @@ function makeUser(overrides: Partial<UserRow> = {}): UserRow {
   return {
     id: "user-a", tenantId: "tenant-a", email: "owner@gmail.com", name: "Owner",
     role: "OWNER", googleId: null, appleId: null, githubId: null,
-    emailVerifiedAt: null, avatarUrl: null,
+    emailVerifiedAt: null, tokenVersion: null, avatarUrl: null,
     passwordHash: "old-password-hash", resetTokenHash: resetHash,
     resetTokenExpiresAt: new Date(Date.now() + 60_000),
     tenant: { id: "tenant-a", name: "Tenant", slug: "tenant", plan: "INDIVIDUAL" },
@@ -140,6 +142,7 @@ function githubProfile(
 
 beforeEach(() => {
   vi.resetAllMocks();
+  tenantTx.mockImplementation((fn) => fn(db));
   vi.stubGlobal("fetch", providerFetch);
   providerFetch.mockImplementation(async () => { throw new Error("Unexpected provider request in auth test"); });
   users = [makeUser()];
@@ -156,12 +159,18 @@ beforeEach(() => {
   db.user.update.mockImplementation(async ({ where, data }) => {
     const user = users.find((u) => matches(u, where));
     if (!user) throw new Error("No matching test user");
-    Object.assign(user, data);
+    for (const [k, v] of Object.entries(data as Record<string, any>)) {
+      (user as any)[k] = v && typeof v === "object" && "increment" in v ? ((user as any)[k] ?? 0) + v.increment : v;
+    }
     return { ...user };
   });
   db.user.updateMany.mockImplementation(async ({ where, data }) => {
     const selected = users.filter((u) => matches(u, where));
-    selected.forEach((u) => Object.assign(u, data));
+    selected.forEach((u) => {
+      for (const [k, v] of Object.entries(data as Record<string, any>)) {
+        (u as any)[k] = v && typeof v === "object" && "increment" in v ? ((u as any)[k] ?? 0) + v.increment : v;
+      }
+    });
     return { count: selected.length };
   });
   db.user.create.mockImplementation(async ({ data }) => {
@@ -444,7 +453,7 @@ describe.each([
     expect((users[0] as any)[field]).toBe(subject);
     expect(users[0].emailVerifiedAt).toBeInstanceOf(Date);
     expect(db.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "user-a", email: "owner@gmail.com", [field]: null, emailVerifiedAt: null },
+      where: { id: "user-a", email: "owner@gmail.com", [field]: null, emailVerifiedAt: null, tokenVersion: null },
     }));
   });
 
@@ -693,32 +702,46 @@ describe.each([
     expect(users[0].resetTokenExpiresAt).toBeNull();
     expect(users[0].emailVerifiedAt).toBeInstanceOf(Date);
     expect(db.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null }),
+      where: expect.objectContaining({ tokenVersion: null }),
+      data: expect.objectContaining({ passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null, tokenVersion: 1 }),
     }));
     // A session that existed before the link no longer refreshes...
     await expect(refreshTokens(earlierRefresh)).rejects.toMatchObject({ statusCode: 401 });
     // ...while the session issued for the proven owner does.
     await expect(refreshTokens(result.refreshToken)).resolves.toMatchObject({ user: { id: "user-a" } });
+    // The version was bumped and the freshly minted pair carries it.
+    expect(users[0].tokenVersion).toBe(1);
+    expect((jwt.decode(result.token) as { tv?: number }).tv).toBe(1);
+    expect((jwt.decode(result.refreshToken) as { tv?: number }).tv).toBe(1);
     // Other accounts are untouched.
     expect(users[1].passwordHash).toBe("old-password-hash");
     expect(users[1].resetTokenHash).toBe(resetHash);
   });
 
-  it("removes push sessions and devices of the unproven account before and after the link", async () => {
+  it("removes push sessions and devices before and after the link commits", async () => {
     users = [makeUser({ passwordHash: "chosen-at-registration" })];
     profile("owner@gmail.com");
 
+    const tx = {
+      user: { updateMany: vi.fn(db.user.updateMany.getMockImplementation()!) },
+      pushSession: { deleteMany: vi.fn() },
+      device: { deleteMany: vi.fn() },
+    };
+    tenantTx.mockImplementationOnce(async (fn) => {
+      const result = await fn(tx);
+      expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
+      expect(db.device.deleteMany).not.toHaveBeenCalled();
+      return result;
+    });
     await signIn();
 
-    for (const del of [db.pushSession.deleteMany, db.device.deleteMany]) {
-      expect(del).toHaveBeenCalledWith({ where: { userId: "user-a" } });
-      expect(del.mock.calls.length).toBe(2);
+    expect(tx.user.updateMany).toHaveBeenCalledOnce();
+    expect(db.user.updateMany).not.toHaveBeenCalled();
+    for (const client of [tx, db]) {
+      for (const del of [client.pushSession.deleteMany, client.device.deleteMany]) {
+        expect(del).toHaveBeenCalledExactlyOnceWith({ where: { userId: "user-a" } });
+      }
     }
-    // First purge happens before the link is written, the second after it.
-    const link = db.user.updateMany.mock.invocationCallOrder[0]!;
-    const sessionPurges = db.pushSession.deleteMany.mock.invocationCallOrder;
-    expect(sessionPurges[0]!).toBeLessThan(link);
-    expect(sessionPurges[1]!).toBeGreaterThan(link);
   });
 
   it("does not touch push state of an account whose email was already verified", async () => {
@@ -729,6 +752,23 @@ describe.each([
 
     expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
     expect(db.device.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("keeps the account unchanged when another revocation wins before the link", async () => {
+    users[0].tokenVersion = 4;
+    profile("owner@gmail.com");
+    const write = db.user.updateMany.getMockImplementation()!;
+    db.user.updateMany.mockImplementationOnce(async (args) => {
+      users[0].tokenVersion = 5;
+      return write(args);
+    });
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 401 });
+    expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
+    expect(db.device.deleteMany).not.toHaveBeenCalled();
+    expect(users[0]).toMatchObject({
+      tokenVersion: 5, passwordHash: "old-password-hash", resetTokenHash: resetHash,
+      googleId: null, appleId: null, githubId: null, emailVerifiedAt: null,
+    });
   });
 
   it("does not link or take over when the email became verified between read and write", async () => {
@@ -772,6 +812,97 @@ describe.each([
 
     expect(users[0].passwordHash).toBe("chosen-at-registration");
     await expect(refreshTokens(earlierRefresh)).resolves.toMatchObject({ user: { id: "user-a" } });
+  });
+});
+
+describe("bulk revocation by per-user token version (BRA-094)", () => {
+  const claims = () => ({ userId: "user-a", tenantId: "tenant-a", role: "OWNER" });
+  const tvOf = (t: string) => (jwt.decode(t) as { tv?: number }).tv;
+
+  it("stamps tv on both tokens of a new pair (null column reads as 0)", async () => {
+    const pair = await issueTokenPair({ ...claims(), tokenVersion: users[0].tokenVersion ?? 0 });
+    expect(tvOf(pair.token)).toBe(0);
+    expect(tvOf(pair.refreshToken)).toBe(0);
+  });
+
+  it("revokeAllSessions bumps the version from NULL and clears the refresh allowlist", async () => {
+    refreshTokenFor();
+    await revokeAllSessions("user-a");
+    expect(users[0].tokenVersion).toBe(1);
+    expect(keys.size).toBe(0);
+    await revokeAllSessions("user-a");
+    expect(users[0].tokenVersion).toBe(2);
+  });
+
+  it("revokeAllSessions still bumps the version when Redis is down", async () => {
+    redisMock.scan.mockRejectedValue(new Error("redis down"));
+    await revokeAllSessions("user-a");
+    expect(users[0].tokenVersion).toBe(1);
+  });
+
+  it("old refresh token (no tv claim) works at version 0 and rotates into a tv-stamped pair", async () => {
+    const rotated = await refreshTokens(refreshTokenFor());
+    expect(tvOf(rotated.token)).toBe(0);
+  });
+
+  it("old refresh token is 401 after a revocation, even if its allowlist key survived", async () => {
+    const token = refreshTokenFor();
+    users[0].tokenVersion = 1;
+    await expect(refreshTokens(token)).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it("a refresh token minted after the bump works and carries the new version", async () => {
+    users[0].tokenVersion = 1;
+    const jti = "fresh";
+    keys.set(`refresh:user-a:${jti}`, "1");
+    const token = jwt.sign({ ...claims(), tv: 1, typ: "refresh", jti }, envMock.JWT_SECRET, { algorithm: "HS256", expiresIn: "7d" });
+    const rotated = await refreshTokens(token);
+    expect(tvOf(rotated.token)).toBe(1);
+  });
+
+  it("logout-style revoke with the CURRENT version bumps it for real (unmocked service)", async () => {
+    users[0].tokenVersion = 2;
+    await expect(revokeAllSessions("user-a", 2)).resolves.toBe(3);
+    expect(users[0].tokenVersion).toBe(3);
+  });
+
+  it("a stale (already revoked) token cannot bump again: no-op, newer sessions survive", async () => {
+    users[0].tokenVersion = 3;
+    keys.set("refresh:user-a:newer", "1");
+    await expect(revokeAllSessions("user-a", 2)).resolves.toBeNull();
+    expect(users[0].tokenVersion).toBe(3);
+    expect(keys.has("refresh:user-a:newer")).toBe(true);
+  });
+
+  it("a tv-less token (presented as 0) logging out from a NULL column bumps to 1", async () => {
+    await expect(revokeAllSessions("user-a", 0)).resolves.toBe(1);
+    expect(users[0].tokenVersion).toBe(1);
+  });
+
+  it("consumes the reset link and increments a nonzero version in one guarded write", async () => {
+    users[0].tokenVersion = 4;
+    await resetPassword(resetToken, "NewPassword1");
+    expect(db.user.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: expect.objectContaining({ id: "user-a", tokenVersion: 4, resetTokenHash: resetHash }),
+      data: expect.objectContaining({ passwordHash: "test-hash:NewPassword1", resetTokenHash: null, tokenVersion: 5 }),
+    });
+    expect(users[0].tokenVersion).toBe(5);
+  });
+
+  it("keeps the reset link usable if another session change wins during hashing", async () => {
+    hashMock.mockImplementationOnce(async () => {
+      users[0].tokenVersion = 1;
+      return "stale-password-hash";
+    });
+    await expect(resetPassword(resetToken, "NewPassword1")).rejects.toMatchObject({ statusCode: 400 });
+    expect(users[0]).toMatchObject({ passwordHash: "old-password-hash", resetTokenHash: resetHash, tokenVersion: 1 });
+    await resetPassword(resetToken, "NewPassword1");
+    expect(users[0].tokenVersion).toBe(2);
+  });
+
+  it("password reset bumps the version", async () => {
+    await resetPassword(resetToken, "NewPassword1");
+    expect(users[0].tokenVersion).toBe(1);
   });
 });
 

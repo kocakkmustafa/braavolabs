@@ -9,6 +9,7 @@ import jwt from "jsonwebtoken";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { sendWelcomeEmail, sendPasswordResetEmail, sendVerifyEmail } from "../../integrations/email-templates";
 import { OAuth2Client, type TokenPayload } from "google-auth-library";
+import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
 import { env } from "../../config/env";
@@ -30,15 +31,22 @@ function getGoogleClient(): OAuth2Client {
   );
 }
 
+// `tokenVersion` is carried as the compact `tv` claim (bulk-revocation counter,
+// see revokeAllSessions); a missing claim on old tokens counts as 0.
+function claimsOf(payload: AuthPayload): Record<string, unknown> {
+  const { tokenVersion, ...rest } = payload;
+  return { ...rest, tv: tokenVersion ?? 0 };
+}
+
 function signToken(payload: AuthPayload): string {
-  return jwt.sign(payload as object, env.JWT_SECRET, {
+  return jwt.sign(claimsOf(payload), env.JWT_SECRET, {
     expiresIn: env.JWT_EXPIRES_IN as any,
     algorithm: "HS256",
   });
 }
 
 function signRefreshToken(payload: AuthPayload & { jti: string }): string {
-  return jwt.sign({ ...payload as object, typ: "refresh" }, env.JWT_SECRET, {
+  return jwt.sign({ ...claimsOf(payload), typ: "refresh" }, env.JWT_SECRET, {
     expiresIn: env.JWT_REFRESH_EXPIRES_IN as any,
     algorithm: "HS256",
   });
@@ -104,6 +112,7 @@ export async function issueTokenPair(
 }
 
 type RefreshTokenPayload = AuthPayload & {
+  tv?: number;
   typ?: string;
   jti?: string;
 };
@@ -160,10 +169,18 @@ export async function refreshTokens(
     throw new AppError(401, "User no longer exists");
   }
 
+  // Bulk revocation: a refresh token minted before the last revokeAllSessions
+  // carries an older `tv` (missing claim = 0, so pre-change tokens stay valid
+  // until the first revocation).
+  if ((decoded.tv ?? 0) !== (user.tokenVersion ?? 0)) {
+    throw new AppError(401, "Refresh token has been revoked");
+  }
+
   const payload: AuthPayload = {
     userId: user.id,
     tenantId: user.tenantId,
     role: user.role,
+    tokenVersion: user.tokenVersion ?? 0,
   };
 
   const tokens = await issueTokenPair(payload, {
@@ -265,6 +282,36 @@ export function userIdFromRefreshToken(refreshToken: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Invalidate every outstanding session of a user: bumps the per-user token
+ * version (kills ACCESS and refresh tokens at verification time, independent of
+ * Redis) and clears the Redis refresh allowlist (best effort). The DB bump is
+ * NOT swallowed: if it fails the caller must fail rather than report success.
+ */
+export async function revokeAllSessions(userId: string, presentedVersion?: number): Promise<number | null> {
+  // The column is nullable (NULL = 0) and NULL + 1 stays NULL, so materialise 0 first.
+  await prisma.user.updateMany({ where: { id: userId, tokenVersion: null }, data: { tokenVersion: 0 } });
+  if (presentedVersion !== undefined) {
+    // Caller proved itself with a token of this version (logout). A token that
+    // was already revoked must not be able to keep ending the user's NEWER
+    // sessions: bump only if the version is still the one presented (atomic).
+    const bumpedIfCurrent = await prisma.user.updateMany({
+      where: { id: userId, tokenVersion: presentedVersion },
+      data: { tokenVersion: { increment: 1 } },
+    });
+    if (bumpedIfCurrent.count !== 1) return null;
+    await revokeAllRefreshTokens(userId);
+    return presentedVersion + 1;
+  }
+  const bumped = await prisma.user.update({
+    where: { id: userId },
+    data: { tokenVersion: { increment: 1 } },
+    select: { tokenVersion: true },
+  });
+  await revokeAllRefreshTokens(userId);
+  return bumped.tokenVersion ?? 0;
 }
 
 export async function revokeAllRefreshTokens(userId: string): Promise<void> {
@@ -443,6 +490,7 @@ export async function register(data: {
     userId: result.user.id,
     tenantId: result.tenant.id,
     role: result.user.role,
+    tokenVersion: (result.user as { tokenVersion?: number }).tokenVersion ?? 0,
   });
 
   // Welcome email — fire-and-forget. Already swallows errors internally,
@@ -577,6 +625,7 @@ export async function login(
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion ?? 0,
   });
 
   try {
@@ -610,14 +659,16 @@ export function getGoogleAuthUrl(state?: string): string {
  * local account whose email was never verified: whoever created that account
  * (by registering with this address and choosing a password) is not the proven
  * owner. The password and any pending reset token are therefore dropped in the
- * same write as the link, and existing sessions are revoked afterwards, so the
+ * same write as the link and session version bump, so the
  * credentials chosen at registration stop working. A verified account keeps its
  * password (the owner linked a provider to an account they already proved).
  */
-function unverifiedAccountResetData(user: { emailVerifiedAt?: Date | null }) {
+// Each caller guards the same UPDATE by the exact version it read, including
+// NULL. A concurrent revocation must win without consuming the credential.
+function unverifiedAccountResetData(user: { emailVerifiedAt: Date | null; tokenVersion: number | null }) {
   return user.emailVerifiedAt
     ? {}
-    : { passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null };
+    : { passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null, tokenVersion: (user.tokenVersion ?? 0) + 1 };
 }
 
 /**
@@ -627,19 +678,39 @@ function unverifiedAccountResetData(user: { emailVerifiedAt?: Date | null }) {
  * cascade from their session; the second delete covers legacy rows that never
  * had one. Failures propagate, so a refused cleanup aborts the sign-in.
  */
-async function purgePushStateOfUnverifiedAccount(user: { id: string; emailVerifiedAt?: Date | null }) {
+async function purgePushStateOfUnverifiedAccount(
+  user: { id: string; emailVerifiedAt: Date | null },
+  client: Prisma.TransactionClient,
+) {
   if (user.emailVerifiedAt) return;
-  await prisma.pushSession.deleteMany({ where: { userId: user.id } });
-  await prisma.device.deleteMany({ where: { userId: user.id } });
+  await client.pushSession.deleteMany({ where: { userId: user.id } });
+  await client.device.deleteMany({ where: { userId: user.id } });
 }
 
-/** Cut off sessions that predate an ownership-proving link (refresh revocation is best effort, like password reset). */
-async function revokeSessionsAfterUnverifiedLink(user: { id: string; emailVerifiedAt?: Date | null }) {
+// A lost link race must not delete the winning owner's push state. Purge
+// only after winning the conditional write, before making the link visible.
+async function linkProvider(
+  user: { id: string; emailVerifiedAt: Date | null },
+  change: Prisma.UserUpdateManyArgs,
+  provider: string,
+) {
+  await tenantTx(async (tx) => {
+    const linked = await tx.user.updateMany(change);
+    if (linked.count !== 1) {
+      throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
+    }
+    await purgePushStateOfUnverifiedAccount(user, tx);
+  });
+  await cleanupAfterUnverifiedLink(user);
+}
+
+/** The link already revoked access and refresh tokens in its database write. */
+async function cleanupAfterUnverifiedLink(user: { id: string; emailVerifiedAt: Date | null }): Promise<void> {
   if (user.emailVerifiedAt) return;
   await revokeAllRefreshTokens(user.id);
   // Again after the link: a password sign-in that raced the first purge could
   // have created a fresh session; the password no longer works from here on.
-  await purgePushStateOfUnverifiedAccount(user);
+  await tenantTx((tx) => purgePushStateOfUnverifiedAccount(user, tx));
 }
 
 /** Resolve a verified Google token by its stable subject before any email link. */
@@ -678,21 +749,16 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
     }
     if (!user.googleId) {
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
-      await purgePushStateOfUnverifiedAccount(user);
-      const linked = await prisma.user.updateMany({
+      await linkProvider(user, {
         // The verification state we decided on must still hold at write time.
-        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        where: { id: user.id, email, googleId: null, emailVerifiedAt: user.emailVerifiedAt ?? null, tokenVersion: user.tokenVersion },
         data: {
           googleId,
           avatarUrl: payload.picture ?? user.avatarUrl,
           emailVerifiedAt,
           ...unverifiedAccountResetData(user),
         },
-      });
-      if (linked.count !== 1) {
-        throw new AppError(401, "Sign in to your existing account before linking Google");
-      }
-      await revokeSessionsAfterUnverifiedLink(user);
+      }, "Google");
       user = {
         ...user,
         googleId,
@@ -805,6 +871,7 @@ export async function googleCallback(
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion ?? 0,
   });
 
   return {
@@ -882,28 +949,21 @@ export async function resetPassword(token: string, newPassword: string): Promise
 
   const passwordHash = await hashPassword(newPassword, 12);
 
+  // Consume the reset link, change the password and revoke all existing tokens
+  // in one write. A stale version leaves the link intact for a fresh attempt.
   const reset = await prisma.user.updateMany({
     where: {
       id: user.id,
       resetTokenHash: tokenHash,
       resetTokenExpiresAt: { gt: new Date() },
+      tokenVersion: user.tokenVersion,
     },
-    data: { passwordHash, resetTokenHash: null, resetTokenExpiresAt: null },
+    data: { passwordHash, resetTokenHash: null, resetTokenExpiresAt: null, tokenVersion: (user.tokenVersion ?? 0) + 1 },
   });
   if (reset.count !== 1) throw new AppError(400, "Invalid or expired reset token");
 
-  // Revoke every refresh token issued before this reset. Without this,
-  // an attacker who stole a refresh token before the user reset their
-  // password keeps full access until each token's natural expiry — which
-  // defeats the whole point of resetting. fail-soft: if Redis is down,
-  // the password change still succeeds (the user can self-recover) and
-  // the operator alarm on Redis covers the residual exposure window.
-  try {
-    await revokeAllRefreshTokens(user.id);
-  } catch {
-    // Redis unreachable — refresh tokens cannot be revoked. The new
-    // password still applies on next access-token renewal.
-  }
+  // Redis cleanup remains best effort. The version above is authoritative.
+  await revokeAllRefreshTokens(user.id);
 
   // Audit the reset so support can confirm the user (not an attacker)
   // initiated it during dispute investigations.
@@ -1001,21 +1061,16 @@ async function resolveVerifiedProviderIdentity(
     }
     if (!user[idField]) {
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
-      await purgePushStateOfUnverifiedAccount(user);
-      const linked = await prisma.user.updateMany({
+      await linkProvider(user, {
         // The verification state we decided on must still hold at write time.
-        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null },
+        where: { id: user.id, email, [idField]: null, emailVerifiedAt: user.emailVerifiedAt ?? null, tokenVersion: user.tokenVersion },
         data: {
           [idField]: providerUserId,
           avatarUrl: avatarUrl ?? user.avatarUrl,
           emailVerifiedAt,
           ...unverifiedAccountResetData(user),
         },
-      });
-      if (linked.count !== 1) {
-        throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
-      }
-      await revokeSessionsAfterUnverifiedLink(user);
+      }, provider);
       user = {
         ...user,
         [idField]: providerUserId,
@@ -1169,6 +1224,7 @@ export async function githubCallback(
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion ?? 0,
   });
 
   return {
@@ -1282,6 +1338,7 @@ async function upsertAndIssueTokens(args: {
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion ?? 0,
   });
 
   return {
