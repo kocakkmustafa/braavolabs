@@ -53,7 +53,7 @@ export async function resumedTurnBase(scope: {
 
 export async function reservedProviderCall(
   scope: { tenantId: string; runId: string; runStepId: string; companyId: string;
-    claimStartedAt?: Date; providerAuthority?: ProviderAuthority },
+    claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker" },
   request: { provider: string; model: string; source?: ProviderChainSource; remaining: number; turn: number; payload: unknown[] },
   dispatch: () => Promise<ChatCompletionResult>,
 ) {
@@ -84,6 +84,23 @@ export async function reservedProviderCall(
     throw new SpendBlocked("invalid context");
   }
   if (context.kind === "tenant" && context.tenantId !== tenantId) throw new SpendBlocked("tenant mismatch");
+  if (process.env.RUN_LOOP_BUDGET === "true") {
+    const { runLoopStore } = await import("./run-loop-store");
+    const { claimLoopEvent } = await import("../modules/pipeline/loop-budget");
+    const loop = runLoopStore({ tenantId, runId, companyId, runStepId: stepId, claimStartedAt });
+    const claim = async (kind: "agent_message" | "turn", eventId: string) => {
+      const result = await runWithTenant(tenantId, () => claimLoopEvent(loop, {
+        tenantId, runId, kind, eventId, binding,
+      }));
+      if (result.action !== "allow") throw new SpendBlocked("loop " + result.reason);
+    };
+    // A directed delegation is delivered to its worker on the first turn.
+    // Resumed turns continue that same message. User chat is never counted.
+    if (scope.hierarchical === "worker" && turn === 0) {
+      await claim("agent_message", digest(["delegation.v1", tenantId, runId, stepId]));
+    }
+    await claim("turn", callId);
+  }
   const decision = await runWithTenant(tenantId, () => reserve(store, attempt));
   if (decision.decision !== "allow") throw new SpendBlocked(decision.reason);
   // A lost response, Stop or exception is NOT proof of no charge. Never
