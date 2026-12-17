@@ -14,6 +14,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
   const key = randomUUID();
   const userId = randomUUID();
   const match = randomUUID();
+  const literal = randomUUID();
   const query = "project timeline";
   const http = globalThis.fetch;
   const provider = vi.fn(async () => { throw new Error("Unexpected outbound request"); });
@@ -69,6 +70,12 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
       await db.memoryItem.create({
         data: { companyId: own.companyId, type: "SEMANTIC", confidence: 1, content: "unrelated" },
       });
+      await db.memoryItem.createMany({
+        data: [
+          { id: literal, companyId: own.companyId, type: "SEMANTIC", confidence: 0.7, content: "Build_80% C:\\Work" },
+          { id: randomUUID(), companyId: own.companyId, type: "SEMANTIC", confidence: 1, content: "BuildX800 C:Work" },
+        ],
+      });
       // The deterministic test embedding exercises the real pgvector comparison.
       const vector = await generateEmbedding(query);
       for (const row of rows) {
@@ -107,6 +114,18 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
     expect(after).toHaveLength(before.length + 1);
     expect(after).toContainEqual({ details: expect.objectContaining({ mode, resultCount: 1 }) });
     expect(provider).not.toHaveBeenCalled();
+  });
+
+  it.each(["%", "_", "\\", "build_80%", "c:\\work"])("treats %j as literal text before limiting results", async value => {
+    const response = await search({ query: value, limit: 1 });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([{ id: literal }]);
+  });
+
+  it("does not interpret a caller's backslash as an escape for an underscore", async () => {
+    const response = await search({ query: "build\\_80%" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([]);
   });
 
   it("rejects a foreign company before searching or recording an audit", async () => {
