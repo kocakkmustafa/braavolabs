@@ -51,3 +51,44 @@ export function breakdown(run: Run, posted: bigint | null, rows: readonly Entry[
     models: Array.from(models, ([model, value]) => ({ model, microUsd: value.toString() })),
   } as const;
 }
+
+type AgentCharge = Entry & { agentId: string };
+
+// GOZ-04: only for an authorized run and its complete, server-attributed posted
+// charges. Never infer an agent from a model name, job owner or current assignee.
+export function jobCostByAgent(run: Run, posted: bigint | null, rows: readonly AgentCharge[]) {
+  const version = "job-agent-cost.v1";
+  const unknown = { version, status: "unknown" } as const;
+  const validId = (value: unknown) => typeof value === "string" && value.length > 0 && value.trim() === value;
+  if (!validId(run.tenantId) || !validId(run.runId)) return unknown;
+  const actors = new Map<string, string>();
+  const groups = new Map<string, { total: bigint; calls: number; models: Map<string, bigint> }>();
+  for (const row of rows) {
+    if (!validId(row.agentId) || !validId(row.model) || !validId(row.callId)) return unknown;
+    const prior = actors.get(row.callId);
+    if (prior !== undefined && prior !== row.agentId) return unknown;
+    actors.set(row.callId, row.agentId);
+  }
+  // Existing reconciliation verifies scope, money, duplicate payloads and exact ledger equality.
+  const job = breakdown(run, posted, rows);
+  if (job.status !== "matched") return { version, status: job.status } as const;
+  for (const row of rows) {
+    if (!actors.delete(row.callId)) continue;
+    const group = groups.get(row.agentId) ?? { total: 0n, calls: 0, models: new Map<string, bigint>() };
+    group.total += row.actual;
+    group.calls++;
+    group.models.set(row.model, (group.models.get(row.model) ?? 0n) + row.actual);
+    groups.set(row.agentId, group);
+  }
+  return {
+    ...job,
+    version,
+    runId: run.runId,
+    agents: Array.from(groups, ([agentId, group]) => ({
+      agentId,
+      calls: group.calls,
+      microUsd: group.total.toString(),
+      models: Array.from(group.models, ([model, value]) => ({ model, microUsd: value.toString() })),
+    })),
+  } as const;
+}
