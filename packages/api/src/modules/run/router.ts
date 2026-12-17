@@ -1,3 +1,4 @@
+import { executionHost } from "./execution-host";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -199,7 +200,9 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
     const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id) }));
-    res.json({ ...run, steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
+    const host = executionHost(req.auth!.tenantId, run);
+    if (host.executionHost) res.set("Cache-Control", "private, no-store");
+    res.json({ ...run, ...host, steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }
 });
 
