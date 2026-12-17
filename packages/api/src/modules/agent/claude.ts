@@ -1,3 +1,4 @@
+import { observeTurn } from "../run/cost-attribution";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
 import { observeServerLoop } from "../run/execution-host";
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
@@ -1439,6 +1440,7 @@ async function runProviderAgentLoopInner(
     if (result.usageIncomplete) notifyUsage(govContext, null, null);
     else notifyUsage(govContext, result.inputTokens, result.outputTokens);
 
+    if (govContext && process.env.RUN_COST_ATTRIBUTION === "true") await observeTurn(govContext, callConfig, result, activeSource);
     if (settled?.overrun) throw new SpendBlocked("overrun");
     const requestedCalls = result.toolCalls ?? [];
     if (toolsForbidden && requestedCalls.length > 0) {

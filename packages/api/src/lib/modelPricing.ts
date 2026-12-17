@@ -209,3 +209,9 @@ export function estimatePipelineCostUsd(
 function round6(n: number): number {
   return Math.round(n * 1_000_000) / 1_000_000;
 }
+
+// Only exact public catalog identifiers are safe to expose. Pricing's fuzzy
+// matching would also accept arbitrary suffixes from a provider or proxy.
+export function reportedModel(value: unknown): string | undefined {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(MODEL_PRICES, value) ? value : undefined;
+}

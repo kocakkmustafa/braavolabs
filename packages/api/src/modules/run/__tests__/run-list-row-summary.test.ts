@@ -5,7 +5,8 @@ import type { Router } from "express";
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 const findMany = vi.hoisted(() => vi.fn());
 const count = vi.hoisted(() => vi.fn());
-vi.mock("../../../lib/db", () => ({ prisma: { run: { findMany: (...a: unknown[]) => findMany(...a), count: (...a: unknown[]) => count(...a) } } }));
+const activity = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/db", () => ({ prisma: { activityLog: { findMany: activity }, run: { findMany: (...a: unknown[]) => findMany(...a), count: (...a: unknown[]) => count(...a) } } }));
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_q: unknown, _s: unknown, n: () => void) => n() }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, n: () => void) => n() }));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
@@ -25,7 +26,7 @@ function getHandler(router: Router, path: string) {
 }
 const handler = getHandler(runRouter, "/");
 async function invoke(query: Record<string, unknown> = {}, tenantId = "tenant-1") {
-  const res: any = { statusCode: 200, body: undefined, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
+  const res: any = { statusCode: 200, set: vi.fn(), body: undefined, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
   await handler({ auth: { tenantId, userId: "u", role: "admin" }, query, params: {}, body: {} }, res, () => {});
   return res;
 }
@@ -127,4 +128,28 @@ describe("deriveApprovalRisk", () => {
     expect(deriveApprovalRisk("EXTERNAL_CONTROL", { riskLevel: "Low" })).toBe("low");
     expect(deriveApprovalRisk("HANDOFF", { riskLevel: "high" })).toBeNull();
   });
+});
+
+it("loads only the visible page once and rejects non-catalog or extra fields", async () => {
+  vi.stubEnv("RUN_COST_ATTRIBUTION", "true");
+  try {
+    findMany.mockResolvedValueOnce([row(1), row(2), row(3)]);
+    const details = { model: "deepseek-chat", keySource: "byok-default", payer: "tenant" };
+    activity.mockResolvedValueOnce([
+      { resourceId: "run-1", details },
+      { resourceId: "run-2", details: { ...details, apiKey: "synthetic" } },
+      { resourceId: "run-2", details: { ...details, model: "deepseek-chat-synthetic" } },
+      { resourceId: "run-2", details: { ...details, keySource: "unknown" } },
+    ]);
+    const res = await invoke({ limit: "2" });
+    expect(activity).toHaveBeenCalledTimes(1);
+    expect(activity).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      tenantId: "tenant-1", actor: "system", resource: "run", action: "run.model.observed", resourceId: { in: ["run-1", "run-2"] },
+    } }));
+    expect(res.set).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+    expect(res.body.runs.map((r: any) => r.costAttribution)).toEqual([
+      { version: "run-cost-source.v1", status: "observed", sources: [details] },
+      { version: "run-cost-source.v1", status: "unknown", sources: [] },
+    ]);
+  } finally { vi.unstubAllEnvs(); }
 });
