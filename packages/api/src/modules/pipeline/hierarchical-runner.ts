@@ -170,25 +170,25 @@ function loopSpend(prior?: Pick<InterruptedDelegation, "promptTokens" | "complet
  * new approval. Nothing is run on the model's behalf here.
  */
 export async function buildResumeGuidance(runId: string, tenantId: string, stepRowId: string, truncated = false): Promise<string> {
-  let rows: Array<{ status: string; metadata: unknown; consumedAt: Date | null }> = [];
-  try {
-    rows = await prisma.approval.findMany({
-      // SPEND only: an ask_user answer and an external-control decision reach the loop through the steering
-      // channel / the decide handler, not through "call it again".
-      where: { runId, tenantId, type: "SPEND", metadata: { path: ["runStepId"], equals: stepRowId } },
-      select: { status: true, metadata: true, consumedAt: true },
-      orderBy: { createdAt: "asc" },
-    });
-  } catch (err) {
-    logger.warn({ runId, err: (err as Error).message }, "resume guidance: approval read failed (non-fatal) — resuming without decisions");
-  }
+  // A persisted INPUT answer may be the only continuation for this step,
+  // even after a flag rollback. Never continue past an unreadable decision.
+  const rows = await prisma.approval.findMany({
+    where: { runId, tenantId, type: { in: ["SPEND", "INPUT"] }, metadata: { path: ["runStepId"], equals: stepRowId } },
+    select: { type: true, status: true, metadata: true, consumedAt: true },
+    orderBy: { createdAt: "asc" },
+  });
   const lines = rows.map((a) => {
+    if (a.type === "INPUT") {
+      const meta = a.metadata as { questionAgentId?: unknown; note?: unknown } | null;
+      if (typeof meta?.questionAgentId !== "string" || a.status !== "APPROVED" || typeof meta.note !== "string") return "";
+      return `- [Human-in-the-loop answer]: ${JSON.stringify(meta.note.slice(0, 4000))}`;
+    }
     const tool = String((a.metadata as { toolName?: unknown } | null)?.toolName ?? "a tool").slice(0, 80);
     if (a.consumedAt) return `- ${tool}: approval already used. Do not repeat this call.`;
     if (a.status === "APPROVED") return `- ${tool}: APPROVED. Call it again with exactly the same input to run it once.`;
     if (a.status === "PENDING") return `- ${tool}: still waiting for a decision. Do not call it again.`;
     return `- ${tool}: ${a.status === "REJECTED" ? "REJECTED" : "EXPIRED"}. It was not run; do not retry it, continue without it or report that it was refused.`;
-  });
+  }).filter(Boolean);
   return [
     "Your task was paused and is now resumed from where you stopped. Everything above already happened; do not repeat the tool calls that already succeeded.",
     ...(truncated ? ["The earliest part of this conversation was trimmed to fit its size limit; rely on the recent turns and do not assume what was trimmed."] : []),

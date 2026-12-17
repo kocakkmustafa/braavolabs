@@ -25,7 +25,7 @@ vi.mock("../../../lib/db", () => {
   const base: any = {
     agent: { findFirst: m.agentFindFirst, findUnique: m.agentFindUnique, findMany: m.agentFindMany },
     run: { ...m.run, findFirst: (a: any) => (a?.include?.steps ? m.run.findUnique(a) : m.run.findFirst(a)) }, runStep: m.runStep,
-    approval: { create: m.approvalCreate, findMany: m.approvalFindMany, findFirst: vi.fn().mockResolvedValue(null), updateMany: m.approvalUpdateMany, deleteMany: vi.fn() },
+    approval: { count: vi.fn().mockResolvedValue(0), create: m.approvalCreate, findMany: m.approvalFindMany, findFirst: vi.fn().mockResolvedValue(null), updateMany: m.approvalUpdateMany, deleteMany: vi.fn() },
     activityLog: { create: vi.fn().mockResolvedValue({}), findFirst: vi.fn().mockResolvedValue(null) },
     toolCall: { findMany: vi.fn().mockResolvedValue([]), create: m.toolCallCreate },
     userAIConfig: { findMany: m.aiCfgFindMany, findUnique: vi.fn(), upsert: vi.fn() },
@@ -35,6 +35,7 @@ vi.mock("../../../lib/db", () => {
   return {
     tenantTx: (fn: (tx: unknown) => unknown) => fn({
       ...base,
+      $executeRaw: vi.fn().mockResolvedValue(1),
       $queryRaw: async () => [{ retryCount: 0 }],
       runStep: m.runStep,
     }),
@@ -107,7 +108,7 @@ beforeEach(() => {
   m.agentFindUnique.mockImplementation(async ({ where }: any) =>
     where.id === "mgr-1"
       ? { id: "mgr-1", companyId: "co-1", name: "Mgr", systemPrompt: "mgr", tools: ["bra111r_spend"], model: null, autonomy: "BALANCED" }
-      : { id: where.id, companyId: "co-1", name: "Worker", systemPrompt: "w", tools: ["bra111r_free", "bra111r_spend"], model: null, autonomy: "AUTONOMOUS" });
+      : { id: where.id, companyId: "co-1", name: "Worker", systemPrompt: "w", tools: ["bra111r_free", "bra111r_spend", "ask_user"], model: null, autonomy: "AUTONOMOUS" });
   m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
   m.agentFindMany.mockResolvedValue([]);
   m.run.update.mockResolvedValue({});
@@ -158,7 +159,7 @@ beforeEach(() => {
   m.approvalFindMany.mockImplementation(async (a: any) => {
     const w = a?.where ?? {};
     if (w.actionHash) return approvals.filter((x) => x.actionHash === w.actionHash && x.status === "APPROVED" && x.consumedAt === null && x.runId === w.runId && x.tenantId === w.tenantId);
-    if (w.metadata?.path) return approvals.filter((x) => x.runId === w.runId && x.tenantId === w.tenantId && x.type === w.type && x.metadata?.[w.metadata.path[0]] === w.metadata.equals);
+    if (w.metadata?.path) return approvals.filter((x) => x.runId === w.runId && x.tenantId === w.tenantId && (w.type.in ? w.type.in.includes(x.type) : x.type === w.type) && x.metadata?.[w.metadata.path[0]] === w.metadata.equals);
     return [];
   });
   m.approvalUpdateMany.mockImplementation(async (a: any) => {
@@ -208,6 +209,34 @@ const decide = (status: "APPROVED" | "REJECTED") => {
 };
 
 describe("approval → resume: the same delegation continues from its checkpoint", () => {
+  it("SOH-05: a worker answer enters only its resumed transcript, without re-asking", async () => {
+    vi.stubEnv("AGENT_QUESTION_LIMIT", "true");
+    try {
+      await attempt(n => {
+        if (n === 1) return delegate();
+        if (n === 2) return resp({ stopReason: "tool_calls", toolCalls: [call("q1", "ask_user", { question: "Region?" })] });
+        throw new Error("must park");
+      });
+      expect(runStatus).toBe("WAITING_APPROVAL");
+      const rowId = delegateRows()[0].id;
+      expect(approvals[0]).toMatchObject({ type: "INPUT", metadata: { runStepId: rowId, questionAgentId: "worker-1" } });
+      decide("APPROVED");
+      approvals[0].metadata.note = "Europe only";
+      vi.stubEnv("AGENT_QUESTION_LIMIT", "false");
+      await attempt(n => n === 1 ? delegate() : resp({ content: n === 2 ? "worker finished" : "done" }));
+      expect(chat).toHaveBeenCalledTimes(3);
+      expect(JSON.stringify(chat.mock.calls[0][2])).not.toContain("Europe only");
+      expect(JSON.stringify(chat.mock.calls[1][2])).toContain("Europe only");
+      expect(delegateRows()).toMatchObject([{ id: rowId, status: "COMPLETED" }]);
+      expect(approvals).toHaveLength(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("SOH-05: refuses to resume without a readable decision history", async () => {
+    m.approvalFindMany.mockRejectedValueOnce(new Error("offline"));
+    await expect(buildResumeGuidance("run-1", T, "step-1")).rejects.toThrow("offline");
+  });
+
   it("attempt 1 parks: one approval, the free tool ran once, nothing else; the run's stored cost covers manager + worker (P4/P4b)", async () => {
     await firstAttempt();
     expect(approvals).toHaveLength(1);

@@ -4,6 +4,7 @@
  */
 
 import { prisma, tenantTx } from "../../lib/db";
+import { openBoundedQuestion } from "./question-limit";
 import { transitionRun } from "../run/transition";
 import { logger } from "../../lib/logger";
 import { errorForLog } from "../../lib/error-log";
@@ -701,32 +702,43 @@ export async function executeTool(
         ? (scopedInput as any).question
         : "The agent requested input.";
 
-    const approval = await prisma.approval.create({
-      data: {
-        runId: context.runId,
-        // SEC-BRA-05: owner written directly (not only via exact-action stamp).
-        tenantId: context.tenantId,
-        type: "INPUT",
-        description: question.slice(0, 2000),
-        metadata: { toolName, question } as any,
-        status: "PENDING",
-      },
-    });
+    let approval: { id: string };
+    if (process.env.AGENT_QUESTION_LIMIT === "true") {
+      const gate = await openBoundedQuestion(context, toolName, question);
+      if (gate === "limit") {
+        return { output: null, status: "FAILED", durationMs: Date.now() - start,
+          error: "Agent question limit reached for this run. Do not ask again." };
+      }
+      if (!gate) return gateTransitionFailed(start);
+      approval = gate;
+    } else {
+      approval = await prisma.approval.create({
+        data: {
+          runId: context.runId,
+          // SEC-BRA-05: owner written directly (not only via exact-action stamp).
+          tenantId: context.tenantId,
+          type: "INPUT",
+          description: question.slice(0, 2000),
+          metadata: { toolName, question } as any,
+          status: "PENDING",
+        },
+      });
 
-    if (!(await enterWaitingApproval(context.runId, context.tenantId, approval.id))) {
-      return gateTransitionFailed(start);
+      if (!(await enterWaitingApproval(context.runId, context.tenantId, approval.id))) {
+        return gateTransitionFailed(start);
+      }
+
+      await prisma.activityLog.create({
+        data: {
+          tenantId: context.tenantId,
+          actor: "system",
+          action: "input.requested",
+          resource: "run",
+          resourceId: context.runId,
+          details: { approvalId: approval.id, question: question.slice(0, 500) } as any,
+        },
+      });
     }
-
-    await prisma.activityLog.create({
-      data: {
-        tenantId: context.tenantId,
-        actor: "system",
-        action: "input.requested",
-        resource: "run",
-        resourceId: context.runId,
-        details: { approvalId: approval.id, question: question.slice(0, 500) } as any,
-      },
-    });
 
     await publishRunEvent(context.runId, {
       type: "INPUT_REQUESTED",
