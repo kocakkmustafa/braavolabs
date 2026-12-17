@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import * as protocol from "../../../../../braavo-core/src/device-pairing";
+import { qrFromLink } from "../contract";
 import { Challenge, PairingStore, pairingService } from "../service";
 import v from "./v1.json";
 
@@ -49,7 +50,7 @@ it("issues a #585 QR and persists only the scoped record", async () => {
 
 it("verifies the synthetic signature, serializes competing claims and retires an exact key", async () => {
   const { run } = await fixture();
-  const race = await Promise.all([run("enroll", scope, request), run("enroll", scope, request)]);
+  const race = await Promise.all([run("enroll", scope, request), run("enroll", scope, { ...request, qrText: qrFromLink(v.issue.response.link) })]);
   expect(race.map(r => r.status).sort()).toEqual([200, 403]);
   expect(race.find(r => r.status === 200)?.body).toEqual(response);
   expect((await run("enroll", scope, request)).status).toBe(403);

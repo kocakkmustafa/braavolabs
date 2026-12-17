@@ -1,4 +1,4 @@
-import { Binding, Scope, bindingSchema, empty, enrollSchema, enrollmentInput, revokeSchema, scopeSchema } from "./contract";
+import { Binding, Scope, bindingSchema, empty, enrollSchema, enrollmentInput, pairingLink, revokeSchema, scopeSchema } from "./contract";
 
 export type Challenge = Scope & {
   version: 1;
@@ -50,7 +50,7 @@ export function pairingService(protocol: PairingProtocol, store: PairingStore, n
           const issued = await protocol.issuePairingChallenge(scope, now());
           if (!issued) return unavailable;
           await store.insert(issued.record);
-          return ok({ qrText: issued.qrText, expiresAtMs: issued.record.expiresAtMs });
+          return ok({ qrText: issued.qrText, link: pairingLink(issued.qrText), expiresAtMs: issued.record.expiresAtMs });
         }
         case "enroll": {
           const parsed = enrollSchema.safeParse(body);

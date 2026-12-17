@@ -16,7 +16,8 @@
     "request": {},
     "response": {
       "qrText": "BRAAVO-PAIR|1|abababababababababababababababababababababababababababababababab",
-      "expiresAtMs": 1800000120000
+      "expiresAtMs": 1800000120000,
+      "link": "braavolabs://pair/v1#abababababababababababababababababababababababababababababababab"
     }
   },
   "enroll": {
@@ -55,5 +56,27 @@
       "status": 403,
       "error": "denied"
     }
-  ]
+  ],
+  "list": {
+    "request": {},
+    "response": {
+      "devices": [
+        {
+          "deviceId": "phone1",
+          "keyId": "key1"
+        }
+      ]
+    }
+  },
+  "revoke": {
+    "request": {
+      "deviceId": "phone1",
+      "keyId": "key1",
+      "confirmed": true
+    },
+    "response": {
+      "deviceId": "phone1",
+      "keyId": "key1"
+    }
+  }
 }

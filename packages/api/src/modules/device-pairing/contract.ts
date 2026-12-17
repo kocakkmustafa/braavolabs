@@ -20,3 +20,16 @@ export function enrollmentInput(scope: Scope, digest: string, binding: Binding):
   return JSON.stringify(["braavo.device-pairing", 1, "ES256", scope.tenantId, scope.userId,
     digest, binding.deviceId, binding.keyId, true]);
 }
+
+// EK2-01 transports the same challenge, not a second grant. No query strings,
+// redirects or implicit enrollment. The scanner submits the recovered QR text.
+const linkPrefix = "braavolabs://pair/v1#";
+export function pairingLink(qrText: string): string {
+  return linkPrefix + enrollSchema.shape.qrText.parse(qrText).slice("BRAAVO-PAIR|1|".length);
+}
+
+export function qrFromLink(link: unknown): string | null {
+  if (typeof link !== "string" || !link.startsWith(linkPrefix)) return null;
+  const parsed = enrollSchema.shape.qrText.safeParse("BRAAVO-PAIR|1|" + link.slice(linkPrefix.length));
+  return parsed.success ? parsed.data : null;
+}
