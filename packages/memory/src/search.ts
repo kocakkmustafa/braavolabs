@@ -1,7 +1,7 @@
 import type { MemorySearchInput, MemorySearchResult } from "@ai-company-os/core";
 import { Prisma } from "@prisma/client";
 import { assertTenantId, type MemoryDb, type TenantScoped } from "./db";
-import { generateEmbedding, assertEmbeddingDim } from "./embedding";
+import { generateEmbedding, assertUsableEmbedding } from "./embedding";
 import { logger } from "./logger";
 
 // Whitelists to prevent injection via enum-like fields
@@ -44,14 +44,7 @@ export async function searchMemory(
   // it BEFORE opening the tx and pass it in, so the provider network call never
   // holds a pooled connection (BRA-202). Without one, generate it here.
   const queryEmbedding = input.queryEmbedding ?? (await generateEmbedding(query));
-  if (
-    !Array.isArray(queryEmbedding) ||
-    queryEmbedding.length === 0 ||
-    !queryEmbedding.every((n) => typeof n === "number" && Number.isFinite(n))
-  ) {
-    throw new Error("searchMemory: queryEmbedding must be a non-empty array of finite numbers");
-  }
-  assertEmbeddingDim(queryEmbedding, "searchMemory queryEmbedding");
+  assertUsableEmbedding(queryEmbedding, "searchMemory queryEmbedding");
   const vecStr = `[${queryEmbedding.join(",")}]`;
 
   // Build parameterized filter conditions (no string interpolation)
