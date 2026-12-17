@@ -34,6 +34,8 @@ import { logger } from "../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { transitionRun } from "../run/transition";
 import { resumeAfterEscapeDenied } from "./escape-denied";
+import { expiryNotificationsEnabled } from "./expiry-notifications";
+import { notifyTenantUsers } from "../../services/push";
 import { enqueueRun } from "../pipeline/runner";
 import { revertRunAfterEnqueueFailure } from "../run/resume";
 
@@ -78,6 +80,7 @@ async function runApprovalExpiryImpl(): Promise<void> {
     return;
   }
 
+  const notices: Array<{ tenantId: string; id: string }> = [];
   let rejected = 0;
   let failed = 0;
   for (const approval of stale) {
@@ -88,7 +91,15 @@ async function runApprovalExpiryImpl(): Promise<void> {
     // (tenantTx), instead of autocommit statements with no tenant binding.
     try {
       const done = await runWithTenant(tenantId, () => expireOne(approval, tenantId));
-      if (done) rejected += 1;
+      if (done) {
+        rejected += 1;
+        if (expiryNotificationsEnabled()) notices.push({ tenantId, id: approval.id });
+        // Escape denial commits before resume and has a separate audit transaction.
+        // Preserve its failure signal without dropping the already committed notice.
+        if (approval.type === "SANDBOX_ESCAPE") {
+          await runWithTenant(tenantId, () => tenantTx((tx) => logExpired(tx, approval, tenantId, false)));
+        }
+      }
     } catch (err) {
       // One approval failing must not kill the tick or the summary log.
       failed += 1;
@@ -98,6 +109,21 @@ async function runApprovalExpiryImpl(): Promise<void> {
 
   // A failing approval used to be visible only as a per-row error while the tick said "rejected 0" at info level
   // (BRA-250: the FK failure hid for months). One greppable summary line carries the failure count.
+  // Claim all rows before doing any network I/O. A failed delivery must never
+  // roll back a decision, retry a claim or prevent the next tenant's notice.
+  for (const { tenantId, id } of notices) {
+    try {
+      await runWithTenant(tenantId, () => notifyTenantUsers(tenantId, "approval", {
+        title: "Approval expired",
+        body: "The time to respond has passed.",
+        localized: { title: "push.expiryTitle", body: "push.expiryBody" },
+        data: { kind: "approval", id },
+      }));
+    } catch {
+      logger.warn({ approvalId: id }, "Approval expiry notification failed");
+    }
+  }
+
   if (failed > 0) {
     logger.error({ scanned: stale.length, rejected, failed }, `approval.expiry.failed count=${failed}`);
   }
@@ -220,8 +246,6 @@ async function expireOne(approval: StaleApproval, tenantId: string): Promise<boo
       logger.warn({ approvalId: approval.id, runId: approval.runId, err }, "Approval expiry: escape-denied resume failed (approval already REJECTED)");
     }
   }
-
-  await tenantTx((tx) => logExpired(tx, approval, tenantId, false));
 
   return true;
 }

@@ -8,7 +8,7 @@
  *   4. the number equals the length of `GET /approvals?status=PENDING` (bell = list)
  *   5. the tenant comes from the session only: a hostile query string changes nothing
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import { randomUUID } from "node:crypto";
@@ -139,5 +139,36 @@ d("GET /inbox/waiting-count on a real Postgres", () => {
     const empty = await seedTenant(db, "inb-empty");
     tenants.push(empty.tenantId);
     expect(await ask(empty)).toEqual({ approvals: 0, stuck: 0, stuckWindowHours: 24 });
+  });
+
+  it("DGR-06: paginates native and cron expirations without leaking other rejections or tenants", async () => {
+    const runId = await seedRun(db, a, "COMPLETED", "COMPLETED");
+    const base = { runId, tenantId: a.tenantId, description: "expired", decidedAt: new Date() };
+    const cron = { ...base, status: "REJECTED" as const, metadata: { closedBy: "system:expiry", secret: "private" } };
+    const nativeId = randomUUID();
+    const cronId = randomUUID();
+    await db.approval.createMany({ data: [
+      { ...base, status: "EXPIRED", id: nativeId },
+      { ...cron, id: cronId },
+      { ...cron, id: randomUUID(), metadata: { closedBy: "system:stop" } },
+      { ...cron, id: randomUUID(), decidedAt: null },
+      { ...cron, id: randomUUID(), tenantId: b.tenantId, runId: await seedRun(db, b, "COMPLETED", "COMPLETED") },
+    ] });
+    vi.stubEnv("APPROVAL_EXPIRY_NOTIFICATIONS", "true");
+    try {
+      const query = { status: "EXPIRED", limit: "1", tenantId: b.tenantId };
+      const first = await invoke(listApprovals, { query }, a.tenantId);
+      expect(first.nextErr).toBeUndefined();
+      const cursor = first.headers["X-Next-Cursor"];
+      expect(cursor).toBeTruthy();
+      const last = await invoke(listApprovals, { query: { ...query, cursor } }, a.tenantId);
+      expect(last.nextErr).toBeUndefined();
+      expect(last.headers["X-Next-Cursor"]).toBeUndefined();
+      const rows = [first, last].flatMap(r => r.res.body as Array<{ id: string; status: string }>);
+      expect(rows.map(r => r.id).sort()).toEqual([nativeId, cronId].sort());
+      expect(rows.every(r => r.status === "EXPIRED")).toBe(true);
+      expect(JSON.stringify(rows)).not.toMatch(/system:expiry|private/);
+      expect((await db.approval.findUniqueOrThrow({ where: { id: cronId } })).status).toBe("REJECTED");
+    } finally { vi.unstubAllEnvs(); }
   });
 });

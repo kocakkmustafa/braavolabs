@@ -185,3 +185,22 @@ describe("GET /approvals: artifact lookup is per company, not per approval (BRA-
     expect(JSON.stringify(byId.get("ap-3").artifact)).toContain("co-b");
   });
 });
+
+it("DGR-06: projects only system expirations into the authorized EXPIRED view", async () => {
+  vi.stubEnv("APPROVAL_EXPIRY_NOTIFICATIONS", "true");
+  try {
+    const row = { ...ap(1), status: "REJECTED", decidedBy: null, decidedAt: new Date(),
+      metadata: { closedBy: "system:expiry", input: { secret: "private" } } };
+    approvalFindMany.mockResolvedValue([row]);
+    const { res, nextErr } = await invoke({ status: "EXPIRED", groupBy: "run" });
+    expect(nextErr).toBeUndefined();
+    expect(approvalFindMany.mock.calls[0][0].where).toMatchObject({
+      run: { pipeline: { company: { tenantId: "tenant-1" } } },
+      OR: [{ status: "EXPIRED" }, { status: "REJECTED", decidedBy: null, decidedAt: { not: null },
+        metadata: { path: ["closedBy"], equals: "system:expiry" } }],
+    });
+    expect(res.body.groups[0].approvals[0]).toMatchObject({ id: row.id, status: "EXPIRED", metadata: {} });
+    expect(JSON.stringify(res.body)).not.toMatch(/private|closedBy|system:expiry/);
+    expect((await invoke({ status: "REJECTED" })).res.body[0].status).toBe("REJECTED");
+  } finally { vi.unstubAllEnvs(); }
+});

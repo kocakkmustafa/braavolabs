@@ -157,3 +157,44 @@ describe("expiry cron — HANDOFF branch (B6.1)", () => {
     expect(activityLogCreate).not.toHaveBeenCalled();
   });
 });
+
+const notify = vi.hoisted(() => vi.fn());
+vi.mock("../../../services/push", () => ({ notifyTenantUsers: notify }));
+
+describe("DGR-06 expiry push", () => {
+  it("is opt-in and does not notify on legacy ticks", async () => {
+    vi.stubEnv("APPROVAL_EXPIRY_NOTIFICATIONS", "false");
+    try {
+      approvalFindMany.mockResolvedValue([staleApproval("a", "INPUT")]);
+      await runApprovalExpiry();
+      expect(notify).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("only notifies committed winners, in their tenant, and tolerates push failure", async () => {
+    vi.stubEnv("APPROVAL_EXPIRY_NOTIFICATIONS", "true");
+    try {
+      approvalUpdateMany.mockResolvedValueOnce({ count: 0 });
+      activityLogCreate.mockRejectedValueOnce(new Error("rollback"));
+      approvalFindMany.mockResolvedValue([
+        staleApproval("lost", "INPUT"), staleApproval("rollback", "INPUT"),
+        { ...staleApproval("ok", "SPEND"), metadata: { input: "private" } },
+        { ...staleApproval("other", "HANDOFF"), run: { pipeline: { company: { tenantId: "tenant-2" } } } },
+      ]);
+      const { currentTenantId } = await import("../../../lib/tenant-context");
+      const contexts: unknown[] = [];
+      notify.mockImplementation(async () => {
+        contexts.push(currentTenantId());
+        if (contexts.length === 1) throw new Error("offline");
+      });
+      await runApprovalExpiry();
+      expect(contexts).toEqual(["tenant-1", "tenant-2"]);
+      expect(notify.mock.calls.map(([tenant, kind, payload]) => [tenant, kind, payload.data])).toEqual([
+        ["tenant-1", "approval", { kind: "approval", id: "ok" }],
+        ["tenant-2", "approval", { kind: "approval", id: "other" }],
+      ]);
+      expect(JSON.stringify(notify.mock.calls)).not.toContain("private");
+      expect(activityLogCreate).toHaveBeenCalledTimes(3);
+    } finally { vi.unstubAllEnvs(); }
+  });
+});
