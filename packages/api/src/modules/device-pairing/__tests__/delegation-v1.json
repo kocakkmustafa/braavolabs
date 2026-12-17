@@ -1,0 +1,67 @@
+{
+  "begin": {
+    "request": {
+      "deviceId": "phone3",
+      "keyId": "key3",
+      "qrText": "BRAAVO-PAIR|1|abababababababababababababababababababababababababababababababab",
+      "publicKey": "04ad62c810186603ab5b9c80a50cd6e8411afe2d92227c78b7a04a2195dc93f5baac5def8b30932a018e94fdd0c6e9c42226bd61057468a230d6891d01f1eff5df"
+    },
+    "response": {
+      "intentId": "4545454545454545454545454545454545454545454545454545454545454545",
+      "expiresAtMs": 1800000120000
+    }
+  },
+  "input": "[\"braavo.device-possession\",1,\"ES256\",\"4545454545454545454545454545454545454545454545454545454545454545\",\"262f0680ca73afd9dd2d50e514ee02eb3df617d2ace1252a167a586efb6d1f2b\",\"phone3\",\"key3\",\"bafa52ea561cd9d79975130a8e818c06ddf4ae3d82b108c561caf1aa11ffeb33\"]",
+  "prove": {
+    "request": {
+      "intentId": "4545454545454545454545454545454545454545454545454545454545454545",
+      "signature": "VPmp--YoSvvaOj6NV0xKD8Y0Jf2L97itvki5sz93_xQ5WEr6CV4uPqbKZTUyVvnjOpiqiXjvxn7oyYVQhNIMrQ"
+    },
+    "response": {
+      "intentId": "4545454545454545454545454545454545454545454545454545454545454545",
+      "fingerprint": "bafa52ea561cd9d79975130a8e818c06ddf4ae3d82b108c561caf1aa11ffeb33"
+    }
+  },
+  "review": {
+    "request": {
+      "challengeHash": "262f0680ca73afd9dd2d50e514ee02eb3df617d2ace1252a167a586efb6d1f2b"
+    },
+    "response": {
+      "intentId": "4545454545454545454545454545454545454545454545454545454545454545",
+      "deviceId": "phone3",
+      "keyId": "key3",
+      "fingerprint": "bafa52ea561cd9d79975130a8e818c06ddf4ae3d82b108c561caf1aa11ffeb33",
+      "expiresAtMs": 1800000120000
+    }
+  },
+  "decide": {
+    "request": {
+      "intentId": "4545454545454545454545454545454545454545454545454545454545454545",
+      "fingerprint": "bafa52ea561cd9d79975130a8e818c06ddf4ae3d82b108c561caf1aa11ffeb33",
+      "decision": "APPROVE"
+    },
+    "response": {
+      "decision": "APPROVE",
+      "validUntil": 1800000061000
+    }
+  },
+  "negative": [
+    {
+      "request": {
+        "intentId": "4545454545454545454545454545454545454545454545454545454545454545",
+        "fingerprint": "bafa52ea561cd9d79975130a8e818c06ddf4ae3d82b108c561caf1aa11ffeb33",
+        "decision": "APPROVE",
+        "confirmed": true
+      },
+      "status": 400
+    },
+    {
+      "request": {
+        "intentId": "4545454545454545454545454545454545454545454545454545454545454545",
+        "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+        "decision": "APPROVE"
+      },
+      "status": 403
+    }
+  ]
+}
