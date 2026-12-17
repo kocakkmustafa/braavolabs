@@ -59,7 +59,8 @@ it("issues distinct nonces, retains no QR and verifies a fresh phone signature",
   const signature = sign("sha256", Buffer.from(bytes), { key: pair.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
   const proof = { intentId: row.intentId, signature };
   expect((await run("prove", phone, proof)).body).toEqual({ intentId: row.intentId, fingerprint: fingerprint(publicKey) });
-  store.pending = async () => ({ ...row, intentId: second.body.intentId });
+  const otherId = second.body.intentId;
+  store.pending = async () => ({ ...row, intentId: otherId });
   expect((await run("prove", phone, { ...proof, intentId: second.body.intentId })).status).toBe(403);
 });
 
