@@ -89,6 +89,18 @@ export async function exportCompanyToTemplate(
     prisma.pipeline.findMany({ where: { companyId: company.id } }),
   ]);
 
+  // Older agent prompts can refer directly to a private memory row. Resolve
+  // only referenced IDs, never memory contents, metadata or embeddings.
+  const references = new Set<string>();
+  for (const agent of companyAgents) {
+    for (const id of agent.systemPrompt.match(/c[a-z0-9]{24}/g) ?? []) references.add(id);
+  }
+  const privateIds = await prisma.memoryItem.findMany({
+    where: { companyId: company.id, id: { in: [...references] } },
+    select: { id: true },
+  });
+  const privateMemory = new Set(privateIds.map(row => row.id));
+
   // Stable handles so the installer can map manager refs even after
   // ids are reissued.
   const handleByOldId = new Map<string, string>();
@@ -99,7 +111,8 @@ export async function exportCompanyToTemplate(
       handle,
       name: a.name,
       role: a.role,
-      systemPrompt: a.systemPrompt,
+      systemPrompt: a.systemPrompt.replace(/c[a-z0-9]{24}/g, id =>
+        privateMemory.has(id) ? "[redacted]" : id),
       model: a.model,
       maxTokens: a.maxTokens,
       tools: a.tools,

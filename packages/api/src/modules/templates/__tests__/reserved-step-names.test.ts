@@ -121,7 +121,9 @@ describe("portable company definitions", () => {
       pipelineType: "HIERARCHICAL", managerAgentId: "source-manager", trigger: "SCHEDULED",
       schedule: "0 9 * * *", config: { headers: [{ Authorization: "private-header" }] } }]);
     const exported = await exportCompanyToTemplate("co-1", "tenant-1");
-    expect(m.memoryFindMany).not.toHaveBeenCalled();
+    expect(m.memoryFindMany).toHaveBeenCalledWith({
+      where: { companyId: "co-1", id: { in: [] } }, select: { id: true },
+    });
     expect(JSON.stringify(exported)).not.toMatch(/private-|source-manager/);
     expect(exported.memorySeeds).toEqual([]);
     expect(exported.primitives).toEqual(["CONTENT"]);
@@ -157,4 +159,29 @@ it("rejects malformed approval config before any write", async () => {
   await expect(materialiseTemplate("tpl", "tenant", bad, {}, "user", { role: "OWNER" }))
     .rejects.toMatchObject({ statusCode: 400 });
   expect(m.tenantTx).not.toHaveBeenCalled();
+});
+
+it.each(["0 9 * * * * token=private", "0 9 * * * * https://private.invalid", "0 9 * * * * extra",
+  "0 9 * * *private", "0 1 2 3 4 5 password=private"])("rejects extra or embedded schedule text: %s", async schedule => {
+  m.pipelineFindMany.mockResolvedValue([{ ...pipelineRow(stepsOf("a")), trigger: "SCHEDULED", schedule }]);
+  await expect(exportCompanyToTemplate("co-1", "tenant-1")).rejects.toMatchObject({ statusCode: 400 });
+});
+
+it.each(["*/15 8-18 * * MON-FRI", "0 30 8 1,15 JAN,JUN *"])("preserves an exact cron: %s", async schedule => {
+  m.pipelineFindMany.mockResolvedValue([{ ...pipelineRow(stepsOf("a")), trigger: "SCHEDULED", schedule }]);
+  expect((await exportCompanyToTemplate("co-1", "tenant-1")).pipelines[0].schedule).toBe(schedule);
+});
+
+it("strips embedded memory references and nested tool settings while preserving portable labels", async () => {
+  const id = "c" + "a".repeat(24);
+  m.memoryFindMany.mockResolvedValue([{ id }]);
+  m.agentFindMany.mockResolvedValue([{ id: "old", name: "Agent", role: "writer",
+    systemPrompt: "Draft using item_" + id + "_today", model: "small", maxTokens: 500,
+    tools: [{ name: "draft", connector: "mail", scopes: ["drafts.create"], settings: { token: "private" } }] }]);
+  const snapshot = await exportCompanyToTemplate("co-1", "tenant-1");
+  expect(m.memoryFindMany).toHaveBeenCalledWith({
+    where: { companyId: "co-1", id: { in: [id] } }, select: { id: true },
+  });
+  expect(snapshot.agents[0].systemPrompt).toBe("Draft using item_[redacted]_today");
+  expect(snapshot.agents[0].tools).toEqual([{ name: "draft", connector: "mail", scopes: ["drafts.create"] }]);
 });

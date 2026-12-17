@@ -10,7 +10,8 @@ export const primitiveEnum = z.enum([
 ]);
 
 export function portablePrimitives(value: unknown) {
-  return Array.isArray(value) ? value.filter(item => primitiveEnum.safeParse(item).success) : [];
+  return Array.isArray(value) ? value.filter(item =>
+    typeof item === "string" && primitiveEnum.safeParse(item.toUpperCase()).success) : [];
 }
 
 const text = z.string().transform(value => unsafeTemplateText(value) ? "[redacted]" : value);
@@ -29,21 +30,46 @@ const step = z.object({
   }).nullish(),
 });
 
+// node-cron may accept trailing fields or numeric prefixes. Require the
+// entire expression to be made of cron tokens before handing it to the parser.
+function portableSchedule(value: string): boolean {
+  if (value.length > 160 || unsafeTemplateText(value)) return false;
+  const fields = value.split(" ");
+  if (fields.length !== 5 && fields.length !== 6) return false;
+  const month = /^(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|aug(ust)?|sep(tember)?|oct(ober)?|nov(ember)?|dec(ember)?)$/i;
+  const day = /^(sun(day)?|mon(day)?|tue(sday)?|wed(nesday)?|thu(rsday)?|fri(day)?|sat(urday)?)$/i;
+  return fields.every((field, index) => field.split(",").every(part => {
+    const [range, step, extra] = part.split("/");
+    if (extra !== undefined || (step !== undefined && !/^[1-9]\d?$/.test(step))) return false;
+    if (range === "*") return true;
+    const bounds = range.split("-");
+    return bounds.length <= 2 && bounds.every(token => /^\d{1,2}$/.test(token) ||
+      (index === fields.length - 2 && month.test(token)) ||
+      (index === fields.length - 1 && day.test(token)));
+  })) && cron.validate(value);
+}
+
+// The micro-app exporter also understands connector requests. Keep labels
+// only. The existing tool policy still validates every publish/install.
+const tool = z.union([identifier, z.object({
+  name: identifier.optional(), connector: identifier.optional(), scopes: z.array(identifier).optional(),
+})]);
+
 const definition = z.object({
   name: text,
   description: text.nullable(),
   primitives: z.unknown().transform(portablePrimitives),
   agents: z.array(z.object({
     handle: identifier, name: text, role: text, systemPrompt: text, model: identifier,
-    maxTokens: z.number().int().positive(), tools: z.array(identifier).nullish().transform(v => v ?? []),
+    maxTokens: z.number().int().positive(), tools: z.array(tool).nullish().transform(v => v ?? []),
   })),
   pipelines: z.array(z.object({
     name: text, description: text.nullish().transform(v => v ?? undefined),
     trigger: z.enum(["MANUAL", "SCHEDULED", "WEBHOOK", "EVENT"]),
-    schedule: z.string().max(160).refine(v => v.length <= 160 && cron.validate(v)).nullish(),
+    schedule: z.string().refine(portableSchedule).nullish(),
     pipelineType: z.enum(["SEQUENTIAL", "HIERARCHICAL"]),
     managerAgentHandle: identifier.optional(),
-    maxDelegationDepth: z.number().int().min(1).max(10),
+    maxDelegationDepth: z.number().int().min(0).max(10),
     steps: z.array(step),
   })),
 });
