@@ -189,6 +189,8 @@ model User {
   // Prisma cannot model partial indexes, so it is not declared here.
   @@map("users")
   pushSessions PushSession[]
+  pairingChallenges PairingChallenge[]
+  deviceCredentials DeviceCredential[]
   companyMemberships CompanyMember[]
 }
 
@@ -2421,4 +2423,42 @@ model EmailSuppression {
   @@unique([tenantId, email])
   @@index([tenantId])
   @@map("email_suppressions")
+}
+
+// G05. Store the challenge digest only, never the scanned bearer value.
+model PairingChallenge {
+  challengeHash String    @id @map("challenge_hash")
+  tenantId      String    @map("tenant_id")
+  userId        String    @map("user_id")
+  sessionId     String    @map("session_id")
+  version       BigInt
+  issuedAt      DateTime  @map("issued_at") @db.Timestamptz(3)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(3)
+  consumedAt    DateTime? @map("consumed_at") @db.Timestamptz(3)
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId, tenantId])
+  @@index([expiresAt])
+  @@map("pairing_challenges")
+}
+
+// Inserted ONLY by a separate trusted provisioning authority. No application
+// insert/delete policy. Revocation retains the canonical key until user erasure.
+model DeviceCredential {
+  publicKey     String    @id @map("public_key")
+  tenantId      String    @map("tenant_id")
+  userId        String    @map("user_id")
+  sessionId     String    @map("session_id")
+  phoneSession  String    @map("phone_session")
+  challengeHash String    @unique @map("challenge_hash")
+  deviceId      String    @map("device_id")
+  keyId         String    @map("key_id")
+  authorizedAt  DateTime  @map("authorized_at") @db.Timestamptz(3)
+  validUntil    DateTime  @map("valid_until") @db.Timestamptz(3)
+  enrolledAt    DateTime? @map("enrolled_at") @db.Timestamptz(3)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(3)
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([userId, tenantId, keyId])
+  @@map("device_credentials")
 }
