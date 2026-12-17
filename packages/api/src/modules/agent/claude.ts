@@ -1,3 +1,4 @@
+import { observeServerLoop } from "../run/execution-host";
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
 import { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
@@ -1057,10 +1058,13 @@ export async function runProviderAgentLoop(
   // abandons its own result, but the turns it already finished were PAID. Carry that spend on the error so callers
   // with a cost ledger (the hierarchical runner) can record it. HandoffInterrupt already carries its own.
   const ledger = { usd: 0 };
+  const observation = observeServerLoop(config.govContext);
   try {
-    return await runProviderAgentLoopInner(config, aiConfig, failover, ledger);
+    return await runProviderAgentLoopInner(config, aiConfig, failover, ledger, observation);
   } catch (err) {
     throw withCostSoFar(err, ledger.usd);
+  } finally {
+    observation?.close();
   }
 }
 
@@ -1089,6 +1093,7 @@ async function runProviderAgentLoopInner(
   aiConfig: AIClientConfig,
   failover: ProviderFailoverOptions | undefined,
   ledger: { usd: number },
+  observation: ReturnType<typeof observeServerLoop>,
 ): Promise<AgentLoopResult> {
   const {
     systemPrompt,
@@ -1291,6 +1296,7 @@ async function runProviderAgentLoopInner(
     // Anthropic (E2/T4 parity).
     const steering = await drainSteeringText(govContext, pendingReplySteers);
     if (steering) injectSteering(messages, steering);
+    observation?.turn();
 
     /** One turn against the ACTIVE provider, with the ToolsUnsupported →
      * prompt-embedding downgrade handled inline so provider errors from
