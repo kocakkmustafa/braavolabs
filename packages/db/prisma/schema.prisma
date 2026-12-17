@@ -191,6 +191,9 @@ model User {
   pushSessions PushSession[]
   pairingChallenges PairingChallenge[]
   deviceCredentials DeviceCredential[]
+  pairingSessions PairingSession[]
+  pairingReceipts PairingReceipt[]
+  pairingIntents PairingIntent[]
   companyMemberships CompanyMember[]
 }
 
@@ -2445,6 +2448,7 @@ model PairingChallenge {
 // Inserted ONLY by a separate trusted provisioning authority. No application
 // insert/delete policy. Revocation retains the canonical key until user erasure.
 model DeviceCredential {
+  delegationId String? @map("delegation_id")
   publicKey     String    @id @map("public_key")
   tenantId      String    @map("tenant_id")
   userId        String    @map("user_id")
@@ -2461,4 +2465,56 @@ model DeviceCredential {
 
   @@unique([userId, tenantId, keyId])
   @@map("device_credentials")
+}
+
+model PairingSession {
+  id               String      @id
+  tenantId         String      @map("tenant_id")
+  userId           String      @map("user_id")
+  side             String
+  authenticatedAt  DateTime    @map("authenticated_at") @db.Timestamptz(3)
+  expiresAt        DateTime    @map("expires_at") @db.Timestamptz(3)
+  revokedAt        DateTime?   @map("revoked_at") @db.Timestamptz(3)
+  user             User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId, tenantId])
+  @@map("pairing_sessions")
+}
+
+model PairingReceipt {
+  id               String      @id
+  tenantId         String      @map("tenant_id")
+  userId           String      @map("user_id")
+  sessionId        String      @map("session_id")
+  purposeHash      String      @unique @map("purpose_hash")
+  verifiedAt       DateTime    @map("verified_at") @db.Timestamptz(3)
+  consumedAt       DateTime?   @map("consumed_at") @db.Timestamptz(3)
+  user             User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId, tenantId])
+  @@map("pairing_receipts")
+}
+
+model PairingIntent {
+  id               String      @id
+  tenantId         String      @map("tenant_id")
+  userId           String      @map("user_id")
+  sessionId        String      @map("session_id")
+  phoneSession     String      @map("phone_session")
+  challengeHash    String      @unique @map("challenge_hash")
+  deviceId         String      @map("device_id")
+  keyId            String      @map("key_id")
+  publicKey        String      @map("public_key")
+  createdAt        DateTime    @map("created_at") @db.Timestamptz(3)
+  provenAt         DateTime?   @map("proven_at") @db.Timestamptz(3)
+  reviewedAt       DateTime?   @map("reviewed_at") @db.Timestamptz(3)
+  decision         String?
+  receiptId        String?     @unique @map("receipt_id")
+  authorizedAt     DateTime?   @map("authorized_at") @db.Timestamptz(3)
+  validUntil       DateTime?   @map("valid_until") @db.Timestamptz(3)
+  claimedAt        DateTime?   @map("claimed_at") @db.Timestamptz(3)
+  user             User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId, tenantId])
+  @@map("pairing_intents")
 }
