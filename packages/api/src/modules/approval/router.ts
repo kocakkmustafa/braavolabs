@@ -281,8 +281,7 @@ const decideSchema = z.object({
   // answer so approving with a reason never sends that text to the agent.
   reason: z.string().max(4000).optional(),
   // Optional operator note. For INPUT approvals (agent ask_user), an APPROVED
-  // note is the answer — stored as a SteeringMessage the agent loop injects
-  // on resume. For SPEND it's just an audit note ("approve-with-note").
+  // note is required for bounded questions. For SPEND it is audit-only.
   note: z.string().max(4000).optional(),
 });
 
@@ -314,6 +313,15 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     // checked under lock below so a fast API clock cannot reject them early.
     if (approval.actionHash == null && approval.expiresAt && approval.expiresAt.getTime() <= Date.now()) {
       throw new AppError(409, "Approval expired");
+    }
+
+    const prevMeta =
+      approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
+        ? (approval.metadata as Record<string, unknown>)
+        : {};
+    const boundedInput = approval.type === "INPUT" && typeof prevMeta.questionAgentId === "string";
+    if (boundedInput && decision === "APPROVED" && !note?.trim()) {
+      throw new AppError(400, "An answer is required for this question");
     }
 
     const result = await tenantTx(async (tx) => {
@@ -424,15 +432,14 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // INPUT (ask_user answer), queue it as a SteeringMessage so the agent
       // loop injects the answer when the run resumes.
       if (note && note.trim()) {
-        const prevMeta =
-          approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
-            ? (approval.metadata as Record<string, unknown>)
-            : {};
         await tx.approval.update({
           where: { id: approval.id, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
           data: { metadata: { ...prevMeta, note: note.trim() } as any },
         });
-        if (approval.type === "INPUT" && decision === "APPROVED") {
+        // A bounded hierarchical question is answered via its own resumed
+        // step, even if the rollout flag changes while waiting for the user.
+        const stepAnswer = boundedInput && typeof prevMeta.runStepId === "string";
+        if (approval.type === "INPUT" && decision === "APPROVED" && !stepAnswer) {
           await tx.steeringMessage.create({
             data: {
               runId: approval.runId,

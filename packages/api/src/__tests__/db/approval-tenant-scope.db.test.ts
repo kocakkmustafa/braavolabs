@@ -82,6 +82,92 @@ d("BRA-270: the approval decision is tenant-scoped on a real database (and under
   const approvalRow = (id: string) => db.approval.findUniqueOrThrow({ where: { id } });
   const runStatus = async (id: string) => (await db.run.findUniqueOrThrow({ where: { id } })).status;
 
+  describe("SOH-05: governed questions", () => {
+    beforeEach(() => {
+      vi.stubEnv("AGENT_QUESTION_LIMIT", "true");
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    async function fixture() {
+      const runId = await seedRun(db, seed, "RUNNING", "RUNNING");
+      const agent = async () => (await db.agent.create({ data: {
+        companyId: seed.companyId, name: randomUUID(), role: "research", systemPrompt: "test",
+      } })).id;
+      const worker = await agent();
+      const second = await agent();
+      const step = async (agentId: string, stepIndex: number) => (await db.runStep.create({ data: {
+        runId, agentId, stepIndex, name: "delegate:test", status: "RUNNING", reasoning: "fixture",
+      } })).id;
+      const first = await step(worker, 1);
+      const sibling = await step(worker, 2);
+      const independent = await step(second, 3);
+      const { executeTool } = await import("../../modules/agent/tool-executor");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      const ask = (runStepId: string, tenantId = seed.tenantId) => runWithTenant(tenantId, () =>
+        executeTool("ask_user", { question: "Which region?" }, {
+          tenantId, companyId: seed.companyId, runId, runStepId, hierarchical: "worker",
+        }));
+      const answer = async (id: string) => {
+        const result = await invoke(decide, { params: { id }, auth: authOf(seed, userId),
+          body: { decision: "APPROVED", note: "Only Europe" } }, seed.tenantId);
+        expect(result.nextErr).toBeUndefined();
+        expect(await runStatus(runId)).toBe("RUNNING");
+      };
+      return { runId, worker, first, sibling, independent, ask, answer, runWithTenant };
+    }
+
+    it("binds a mobile answer to its interrupted worker step, never the manager or sibling", async () => {
+      const { runId, first, sibling, worker, ask, answer, runWithTenant } = await fixture();
+      const result = await ask(first);
+      expect(result.status).toBe("PENDING_APPROVAL");
+      expect((await approvalRow(result.approvalId!)).metadata).toMatchObject({ questionAgentId: worker, runStepId: first });
+      for (const note of [undefined, "   "]) {
+        const empty = await invoke(decide, { params: { id: result.approvalId }, auth: authOf(seed, userId),
+          body: { decision: "APPROVED", reason: "audit only", note } }, seed.tenantId);
+        expect(empty.nextErr?.statusCode).toBe(400);
+        expect((await approvalRow(result.approvalId!)).status).toBe("PENDING");
+        expect(await runStatus(runId)).toBe("WAITING_APPROVAL");
+      }
+      await answer(result.approvalId!);
+      expect(enqueueRunMock).toHaveBeenCalledTimes(1);
+      expect(await db.steeringMessage.count({ where: { runId } })).toBe(0);
+      const { buildResumeGuidance } = await import("../../modules/pipeline/hierarchical-runner");
+      const resume = (step: string) => runWithTenant(seed.tenantId, () => buildResumeGuidance(runId, seed.tenantId, step));
+      expect(await resume(first)).toContain("Only Europe");
+      expect(await resume(first)).not.toContain("Call it again");
+      expect(await resume(sibling)).not.toContain("Only Europe");
+      expect(await resume("manager-step")).not.toContain("Only Europe");
+    });
+
+    it("shares three slots across steps of one agent, serializes the last slot and isolates another agent", async () => {
+      const { runId, first, sibling, independent, ask, answer } = await fixture();
+      for (const id of [first, sibling]) {
+        const result = await ask(id);
+        expect(result.status).toBe("PENDING_APPROVAL");
+        await answer(result.approvalId!);
+      }
+      const race = await Promise.all([ask(first), ask(sibling)]);
+      const winners = race.filter(r => r.status === "PENDING_APPROVAL");
+      expect(winners).toHaveLength(1);
+      await answer(winners[0].approvalId!);
+      expect(await ask(first)).toMatchObject({ status: "FAILED", error: expect.stringContaining("question limit") });
+      expect(await db.approval.count({ where: { runId, type: "INPUT" } })).toBe(3);
+      expect(await runStatus(runId)).toBe("RUNNING");
+      expect((await ask(independent)).status).toBe("PENDING_APPROVAL");
+    });
+
+    it("fails closed for missing, foreign or completed steps without pausing the run", async () => {
+      const { runId, first, ask } = await fixture();
+      expect((await ask(randomUUID())).status).toBe("FAILED");
+      expect((await ask(first, other.tenantId)).status).toBe("FAILED");
+      await db.runStep.update({ where: { id: first }, data: { status: "COMPLETED" } });
+      expect((await ask(first)).status).toBe("FAILED");
+      expect(await db.approval.count({ where: { runId } })).toBe(0);
+      expect(await runStatus(runId)).toBe("RUNNING");
+    });
+  });
+
   describe("1. another tenant's admin", () => {
     it.each([
       ["approve", "APPROVED" as const],
