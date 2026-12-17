@@ -4,6 +4,7 @@ import { transitionRun } from "../run/transition";
 // SOH-05: a run is the lifetime of the budget, including resumes and retries.
 // Identity comes from the persisted step, never from model-supplied arguments.
 const MAX_QUESTIONS = 3;
+class QuestionLimitReached extends Error {}
 
 export async function openBoundedQuestion(
   context: { runId?: string; runStepId?: string; tenantId: string; companyId: string; hierarchical?: "manager" | "worker" },
@@ -13,9 +14,6 @@ export async function openBoundedQuestion(
   const { tenantId, companyId, runId, runStepId } = context;
   if (!tenantId || !companyId || !runId || !runStepId) return null;
   return tenantTx(async tx => {
-    // Serialize quota reads with creation. All waiting-state changes and the
-    // approval commit together, so a rollback leaves no orphaned question.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('agent-input'), hashtext(${runId}))`;
     const step = await tx.runStep.findFirst({
       where: {
         id: runStepId, runId, status: "RUNNING",
@@ -25,14 +23,17 @@ export async function openBoundedQuestion(
       select: { agentId: true },
     });
     if (!step?.agentId) return null;
-    const count = await tx.approval.count({
-      where: { tenantId, runId, type: "INPUT", metadata: { path: ["questionAgentId"], equals: step.agentId } },
-    });
-    if (count >= MAX_QUESTIONS) return "limit" as const;
+    // Winning the RUNNING -> WAITING_APPROVAL update locks this run until
+    // commit. Count only after that lock, including earlier answered questions.
+    // Throw on exhaustion to roll back the wait transition as well.
     const parked = await transitionRun(tx, runId, "NEEDS_APPROVAL", {
       tenantId, legacyUnchecked: true, onlyIfStatus: ["RUNNING"],
     });
-    if (!parked.ok) return null;
+    if (!parked.ok || parked.noop) return null;
+    const count = await tx.approval.count({
+      where: { tenantId, runId, type: "INPUT", metadata: { path: ["questionAgentId"], equals: step.agentId } },
+    });
+    if (count >= MAX_QUESTIONS) throw new QuestionLimitReached();
     const approval = await tx.approval.create({
       data: {
         tenantId, runId, type: "INPUT", status: "PENDING", description: question.slice(0, 2000),
@@ -52,5 +53,8 @@ export async function openBoundedQuestion(
       },
     });
     return approval;
+  }).catch((error: unknown) => {
+    if (error instanceof QuestionLimitReached) return "limit" as const;
+    throw error;
   });
 }
