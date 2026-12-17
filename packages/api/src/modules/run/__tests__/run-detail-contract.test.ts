@@ -18,8 +18,9 @@ vi.mock("../../../lib/logger", () => ({
 }));
 
 const runFindUnique = vi.hoisted(() => vi.fn());
+const activity = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({
-  prisma: { run: { findUnique: (...a: unknown[]) => runFindUnique(...a) } },
+  prisma: { activityLog: { findMany: activity }, run: { findUnique: (...a: unknown[]) => runFindUnique(...a) } },
 }));
 vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next(),
@@ -235,4 +236,20 @@ describe("MOB-04 executionHost", () => {
       vi.unstubAllEnvs();
     }
   });
+});
+
+it("requires run access before reading attribution and tolerates unavailable observations", async () => {
+  vi.stubEnv("RUN_COST_ATTRIBUTION", "true");
+  try {
+    runFindUnique.mockResolvedValue({ ...fullRow(), id: "run-1" });
+    expect((await invoke({ auth: { tenantId: "other" } })).nextErr.statusCode).toBe(404);
+    expect(activity).not.toHaveBeenCalled();
+    activity.mockRejectedValueOnce(new Error("synthetic"));
+    const { res } = await invoke({});
+    expect(res.body.costAttribution).toEqual({ version: "run-cost-source.v1", status: "unknown", sources: [] });
+    expect(res.set).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+    const details = { model: "deepseek-chat", keySource: "byok-default", payer: "tenant" };
+    activity.mockResolvedValueOnce([{ resourceId: "run-1", details }]);
+    expect((await invoke({})).res.body.costAttribution.sources).toEqual([details]);
+  } finally { vi.unstubAllEnvs(); }
 });

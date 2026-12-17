@@ -1,3 +1,4 @@
+import { costLabels } from "./cost-attribution";
 import { executionHost } from "./execution-host";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
@@ -153,8 +154,11 @@ runRouter.get("/", async (req, res, next) => {
       take: limit + 1,
     });
     const page = rows.slice(0, limit);
+    const labels = await costLabels(req.auth!.tenantId, page.map(r => r.id));
+    if (labels) res.set("Cache-Control", "private, no-store");
     const runs = page.map((raw) => withRowSummary(raw)).map((r) => ({
       ...r,
+      ...labels?.(r.id),
       bucket: jobBucket({
         state: r.state,
         status: r.status,
@@ -201,8 +205,9 @@ runRouter.get("/:id", async (req, res, next) => {
     const graph = deriveStepGraph(run.steps, run.pipeline);
     const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id) }));
     const host = executionHost(req.auth!.tenantId, run);
-    if (host.executionHost) res.set("Cache-Control", "private, no-store");
-    res.json({ ...run, ...host, steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
+    const labels = await costLabels(req.auth!.tenantId, [run.id]);
+    if (host.executionHost || labels) res.set("Cache-Control", "private, no-store");
+    res.json({ ...run, ...host, ...labels?.(run.id), steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }
 });
 

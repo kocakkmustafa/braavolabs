@@ -1,3 +1,4 @@
+import { reportedModel } from "../lib/modelPricing";
 /**
  * Unified AI Client — routes to the correct provider based on tenant config.
  *
@@ -98,6 +99,8 @@ export interface ChatMessage {
 export type ChatStopReason = "stop" | "tool_calls" | "length" | "unknown";
 
 export interface ChatCompletionResult {
+  /** Exact catalog id from the wire only. Never use configured fallback for attribution. */
+  reportedModel?: string;
   content: string;
   inputTokens: number;
   outputTokens: number;
@@ -697,6 +700,7 @@ async function callAnthropic(
     outputTokens: response.usage.output_tokens,
     // Report the model the API actually answered with (handles server-side
     // downgrades / tier overrides) — pricing consumers depend on it.
+    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(response.model) } : {}),
     model: response.model ?? config.model,
     provider: "ANTHROPIC",
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -889,6 +893,7 @@ async function callOpenAICompatible(
     inputTokens: inputTokens ?? 0,
     outputTokens: outputTokens ?? 0,
     ...(inputTokens == null || outputTokens == null ? { usageIncomplete: true as const } : {}),
+    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.model) } : {}),
     model: config.model,
     provider: config.provider,
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -963,6 +968,7 @@ async function callGoogle(
     inputTokens: usage.promptTokenCount ?? 0,
     outputTokens: usage.candidatesTokenCount ?? 0,
     ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null ? { usageIncomplete: true as const } : {}),
+    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.modelVersion) } : {}),
     model: config.model,
     provider: "GOOGLE",
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
