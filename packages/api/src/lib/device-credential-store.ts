@@ -1,0 +1,102 @@
+import type { Prisma } from "@prisma/client";
+import { bindingSchema, scopeSchema, type Binding, type Scope } from "../modules/device-pairing/contract";
+import type { Challenge, PairingStore, PublicKey } from "../modules/device-pairing/service";
+import { tenantTx } from "./db";
+import { currentTenantId } from "./tenant-context";
+
+async function decode(hex: string): Promise<PublicKey> {
+  return crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(hex, "hex")),
+    { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+}
+
+const digest = /^[a-f0-9]{64}$/;
+const active = { enrolledAt: { not: null }, revokedAt: null };
+
+// Internal and unmounted. Construct per request from an independently verified
+// origin (or delegation) and authenticated phone session, never from scan data.
+// Session liveness must also be enforced by that authority at activation.
+export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string): PairingStore & {
+  // Proof preflight only. Decision writes must independently lock/recheck the key.
+  activeKey(scope: Scope, binding: Binding): Promise<PublicKey | null>;
+} {
+  const owner = scopeSchema.parse(origin);
+  const { tenantId, userId, sessionId } = owner;
+  const account = { tenantId, userId };
+  const phoneSession = scopeSchema.shape.sessionId.optional().parse(authenticatedPhone);
+  const candidates = new WeakMap<PublicKey, string>();
+
+  function scoped<T>(scope: Scope, work: (tx: Prisma.TransactionClient) => Promise<T>) {
+    if (currentTenantId() !== tenantId || scope.tenantId !== tenantId ||
+        scope.userId !== userId || scope.sessionId !== sessionId) throw new Error("Invalid pairing scope");
+    return tenantTx(async tx => {
+      const user = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { id: true } });
+      if (!user) throw new Error("Invalid pairing owner");
+      return work(tx);
+    });
+  }
+
+  return {
+    async insert(record) {
+      if (record.version !== 1 || record.consumedAtMs !== null || typeof record.challengeHash !== "string" ||
+          !digest.test(record.challengeHash)) throw new Error("Invalid pairing record");
+      const data = { ...owner, challengeHash: record.challengeHash, version: BigInt(1),
+        issuedAt: new Date(record.issuedAtMs), expiresAt: new Date(record.expiresAtMs) };
+      await scoped(record, tx => tx.pairingChallenge.create({ data }));
+    },
+    async find(scope, challengeHash) {
+      if (typeof challengeHash !== "string" || !digest.test(challengeHash)) return null;
+      const row = await scoped(scope, tx => tx.pairingChallenge.findFirst({
+        where: { ...owner, challengeHash, version: BigInt(1), consumedAt: null },
+      }));
+      return row && { ...owner, challengeHash, version: 1, issuedAtMs: row.issuedAt.getTime(),
+        expiresAtMs: row.expiresAt.getTime(), consumedAtMs: null };
+    },
+    async candidate(scope, binding) {
+      if (!phoneSession || phoneSession === sessionId) return null;
+      const where = { ...owner, ...bindingSchema.parse(binding), phoneSession, enrolledAt: null, revokedAt: null };
+      const row = await scoped(scope, tx => tx.deviceCredential.findFirst({ where, select: { publicKey: true } }));
+      if (!row) return null;
+      const key = await decode(row.publicKey);
+      candidates.set(key, row.publicKey);
+      return key;
+    },
+    async consumeAndEnroll(record: Challenge, binding, key) {
+      const publicKey = candidates.get(key);
+      if (!phoneSession || !publicKey || record.version !== 1 || record.consumedAtMs !== null ||
+          typeof record.challengeHash !== "string" || !digest.test(record.challengeHash)) return false;
+      const challenge = { ...owner, challengeHash: record.challengeHash, version: BigInt(1),
+        issuedAt: new Date(record.issuedAtMs), expiresAt: new Date(record.expiresAtMs), consumedAt: null };
+      const where = { ...owner, ...bindingSchema.parse(binding), publicKey, phoneSession,
+        challengeHash: challenge.challengeHash, enrolledAt: null, revokedAt: null };
+      return scoped(record, async tx => {
+        if (!await tx.pairingChallenge.findFirst({ where: challenge, select: { challengeHash: true } })) return false;
+        // The DB trigger consumes the immutable challenge and stamps both rows
+        // after locking them. Expiry or a lost race suppresses the UPDATE.
+        const result = await tx.deviceCredential.updateMany({ where, data: { enrolledAt: new Date() } });
+        if (result.count !== 1) return false;
+        // A schema-only installation without the trigger must roll back too.
+        const consumed = await tx.pairingChallenge.findFirst({
+          where: { ...challenge, consumedAt: { not: null } }, select: { consumedAt: true },
+        });
+        if (!consumed) throw new Error("Challenge consumption missing");
+        return true;
+      });
+    },
+    async list(scope) {
+      return scoped(scope, tx => tx.deviceCredential.findMany({
+        where: { ...account, ...active }, select: { deviceId: true, keyId: true }, orderBy: { keyId: "asc" },
+      }));
+    },
+    async revoke(scope, binding) {
+      const where = { ...account, ...bindingSchema.parse(binding), ...active };
+      const result = await scoped(scope, tx => tx.deviceCredential.updateMany({ where, data: { revokedAt: new Date() } }));
+      return result.count === 1;
+    },
+    async activeKey(scope, binding) {
+      if (!phoneSession) return null;
+      const where = { ...owner, ...bindingSchema.parse(binding), phoneSession, ...active };
+      const row = await scoped(scope, tx => tx.deviceCredential.findFirst({ where, select: { publicKey: true } }));
+      return row ? decode(row.publicKey) : null;
+    },
+  };
+}
