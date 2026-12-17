@@ -129,7 +129,9 @@ export async function searchMemoryText(
       ...(type && { type }),
       ...(status && { status }),
       ...(safeConfidence > 0 && { confidence: { gte: safeConfidence } }),
-      content: { contains: query, mode: "insensitive" },
+      // Prisma uses ILIKE for contains on Postgres. Treat the caller's
+      // text literally, including the escape character in paths.
+      content: { contains: query.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" },
     },
     orderBy: [{ status: "desc" }, { confidence: "desc" }, { useCount: "desc" }],
     take: limit,

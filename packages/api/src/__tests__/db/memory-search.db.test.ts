@@ -122,6 +122,12 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
     expect(await response.json()).toMatchObject([{ id: literal }]);
   });
 
+  it("does not interpret a caller's backslash as an escape for an underscore", async () => {
+    const response = await search({ query: "build\\_80%" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([]);
+  });
+
   it("rejects a foreign company before searching or recording an audit", async () => {
     const before = await audits();
     expect((await search({ companyId: foreign.companyId })).status).toBe(404);
