@@ -273,6 +273,9 @@ describe("BRA-222: malformed provider responses", () => {
     ["string instead of vector", { data: [{ embedding: "x".repeat(EMBEDDING_DIM) }] }],
     ["null coordinate", { data: [{ embedding: [null, ...vec().slice(1)] }] }],
     ["zero norm", { data: [{ embedding: vec(0) }] }],
+    ["underflowing norm", { data: [{ embedding: vec(1e-30) }] }],
+    ["overflowing norm", { data: [{ embedding: vec(1e30) }] }],
+    ["overflowing sum of squares", { data: [{ embedding: vec(1e18) }] }],
   ])("rejects %s before opening the write transaction", async (_, response) => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json(response)));
     const events: string[] = [];

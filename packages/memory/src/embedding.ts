@@ -45,14 +45,16 @@ export function assertUsableEmbedding(value: unknown, source: string): asserts v
   const invalid = () => new EmbeddingProviderError("EMBEDDING_INVALID_RESPONSE", `Invalid embedding from ${source}`);
   if (!Array.isArray(value) || !value.length) throw invalid();
   assertEmbeddingDim(value, source);
-  let nonzero = false;
+  // pgvector accumulates the squared norm in float32. A coordinate can
+  // be representable even when its square or the sum would be zero or infinite.
+  let normSquared = 0;
   for (const coordinate of value) {
     if (!Number.isFinite(coordinate)) throw invalid();
     const rounded = Math.fround(coordinate);
     if (!Number.isFinite(rounded) || (coordinate !== 0 && rounded === 0)) throw invalid();
-    if (rounded !== 0) nonzero = true;
+    normSquared = Math.fround(normSquared + Math.fround(rounded * rounded));
   }
-  if (!nonzero) throw invalid();
+  if (!Number.isFinite(normSquared) || normSquared === 0) throw invalid();
 }
 
 /**
