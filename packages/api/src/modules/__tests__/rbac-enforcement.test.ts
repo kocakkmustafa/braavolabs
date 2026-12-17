@@ -169,3 +169,44 @@ describe("privileged routes actually enforce the matrix", () => {
     expect(businessQuery).not.toHaveBeenCalled();
   });
 });
+
+describe("AJS-04: only a current privileged user may decide an agent request", () => {
+  const path = "/api/v1/approvals/a1/decide";
+  async function decide(token: string) {
+    return fetch(baseUrl + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ decision: "APPROVED", decidedBy: "u-OWNER", role: "OWNER" }),
+    });
+  }
+
+  it.each(["requesting-agent", "delegated-worker"])("rejects %s even with a signed owner claim", async (id) => {
+    // Synthetic upper bound: even a valid signature cannot create user membership for an agent.
+    const jwt = (await import("jsonwebtoken")).default;
+    const token = jwt.sign({ userId: id, tenantId: "t1", role: "OWNER" }, SECRET, { expiresIn: "1h" });
+    const response = await decide(token);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "Invalid or expired token" });
+    expect(findMember).toHaveBeenCalledExactlyOnceWith({
+      where: { id, tenantId: "t1" }, select: { id: true, tenantId: true, role: true },
+    });
+    expect(handlerReached).not.toHaveBeenCalled();
+    expect(businessQuery).not.toHaveBeenCalled();
+  });
+
+  it("ignores a claimed owner in the decision body for a current member", async () => {
+    expect((await decide(tok.MEMBER)).status).toBe(403);
+    expectDenied("approval:decide", "MEMBER");
+  });
+
+  it("lets a real admin reach the approval lookup under their own identity", async () => {
+    // The stub returns no approval, so admission ends at the scoped lookup.
+    expect((await decide(tok.ADMIN)).status).toBe(404);
+    expect(handlerReached).toHaveBeenCalledExactlyOnceWith("approval:decide", {
+      userId: "u-ADMIN", tenantId: "t1", role: "ADMIN",
+    });
+    expect(businessQuery).toHaveBeenCalledExactlyOnceWith("approval", "findUnique", [
+      expect.objectContaining({ where: { id: "a1" } }),
+    ]);
+  });
+});

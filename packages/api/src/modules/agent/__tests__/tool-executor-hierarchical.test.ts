@@ -133,6 +133,35 @@ describe("P3 = A — EXACT_ACTION_APPROVAL off: refused, no approval, no spend",
 describe("P1 / A2 — EXACT_ACTION_APPROVAL on", () => {
   beforeEach(() => { process.env.EXACT_ACTION_APPROVAL = "true"; });
 
+  it.each(["direct", "manager", "worker"] as const)(
+    "AJS-04: %s cannot supply its own spend decision",
+    async (role) => {
+      const result = await executeTool("bra111x_spend", {
+        budgetUsd: 50, status: "APPROVED", decision: "APPROVED", decidedBy: "u-OWNER",
+      }, ctx(role === "direct" ? undefined : role));
+
+      expect(result.status, result.error).toBe("PENDING_APPROVAL");
+      expect(m.approvalCreate).toHaveBeenCalledTimes(1);
+      const card = m.approvalCreate.mock.calls[0][0].data;
+      expect(card).toMatchObject({ tenantId: T, runId: "run-1", status: "PENDING", type: "SPEND" });
+      expect(card.decidedBy).toBeUndefined();
+      expect(card.decidedAt).toBeUndefined();
+      expect(card.metadata.runStepId).toBe(role === "direct" ? undefined : "step-1");
+      expect(m.approvalUpdateMany).not.toHaveBeenCalled();
+      expect(spend).not.toHaveBeenCalled();
+      expect(runStatus).toBe("WAITING_APPROVAL");
+    },
+  );
+
+  it.each(["approvalId", "runStepId"])("AJS-04: a worker cannot borrow a parent %s through tool input", async (key) => {
+    const result = await executeTool("bra111x_spend", { budgetUsd: 50, [key]: "parent-record" }, ctx("worker"));
+    expect(result).toMatchObject({ status: "FAILED", error: "Access denied: referenced record is not in your workspace" });
+    expect(m.approvalCreate).not.toHaveBeenCalled();
+    expect(m.approvalUpdateMany).not.toHaveBeenCalled();
+    expect(spend).not.toHaveBeenCalled();
+    expect(runStatus).toBe("RUNNING");
+  });
+
   it("opens ONE approval, carries the delegation's run-step id, parks the run, never runs the handler", async () => {
     const r = await executeTool("bra111x_spend", { budgetUsd: 50 }, ctx("worker"));
     expect(r.status).toBe("PENDING_APPROVAL");
