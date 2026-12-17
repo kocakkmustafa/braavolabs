@@ -7,7 +7,7 @@ import { addEdge } from "./graph";
  * Memory Consolidation Engine
  *
  * Daily batch job that:
- * 1. Promotes high-confidence candidates → APPROVED
+ * 1. Leaves approval to human review (BRA-526)
  * 2. Deprecates stale/unused memories
  * 3. Detects similar memories and creates graph edges
  * 4. Checks cross-company patterns for holding brain promotion
@@ -26,6 +26,7 @@ import { addEdge } from "./graph";
  */
 
 export interface ConsolidationResult {
+  /** Compatibility field. Automated consolidation cannot grant consent. */
   promoted: number;
   deprecated: number;
   edgesCreated: number;
@@ -63,7 +64,6 @@ export async function runConsolidation(
 
   for (const company of companies) {
     const companyResult = await consolidateCompany(tenantId, company.id, runInTx);
-    result.promoted += companyResult.promoted;
     result.deprecated += companyResult.deprecated;
     result.edgesCreated += companyResult.edgesCreated;
     result.embeddingsGenerated += companyResult.embeddingsGenerated;
@@ -90,7 +90,6 @@ async function consolidateCompany(
   companyId: string,
   runInTx: TenantTxRunner,
 ): Promise<{
-  promoted: number;
   deprecated: number;
   edgesCreated: number;
   embeddingsGenerated: number;
@@ -98,46 +97,13 @@ async function consolidateCompany(
   let edgesCreated = 0;
   let embeddingsGenerated = 0;
 
-  const sevenDaysAgo = new Date();
-  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
   const ninetyDaysAgo = new Date();
   ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-  // ── 1+2. Promote and deprecate: one short transaction (no network inside) ──
-  const { promoted, deprecated } = await runInTx(async (tx) => {
-    // Promote high-confidence candidates.
-    // Requirements: confidence >= 0.7, used >= 3 times, aged >= 7 days
-    const promotable = await tx.memoryItem.findMany({
-      where: {
-        companyId,
-        company: { tenantId },
-        status: "CANDIDATE",
-        confidence: { gte: 0.7 },
-        useCount: { gte: 3 },
-        createdAt: { lte: sevenDaysAgo },
-      },
-      select: { id: true },
-    });
-
-    let promotedCount = 0;
-    if (promotable.length > 0) {
-      // Scope and lifecycle are re-stated on the write itself: only a still-CANDIDATE item of
-      // THIS tenant's company can become APPROVED (an item that changed state since the read,
-      // or an id from anywhere else, matches nothing).
-      const promoteResult = await tx.memoryItem.updateMany({
-        where: {
-          id: { in: promotable.map((p) => p.id) },
-          companyId,
-          company: { tenantId },
-          status: "CANDIDATE",
-        },
-        data: { status: "APPROVED", promotedAt: new Date() },
-      });
-      promotedCount = promoteResult.count;
-    }
-
+  // Age, confidence and usage cannot substitute for human consent (SOH-06).
+  const deprecated = await runInTx(async (tx) => {
     // Deprecate stale memories: APPROVED memories not used in 90 days
     const staleResult = await tx.memoryItem.updateMany({
       where: {
@@ -165,11 +131,8 @@ async function consolidateCompany(
       data: { status: "DEPRECATED" },
     });
 
-    return { promoted: promotedCount, deprecated: staleResult.count + abandonedResult.count };
+    return staleResult.count + abandonedResult.count;
   });
-  if (promoted > 0) {
-    logger.info({ companyId, promoted }, "Memories promoted to APPROVED");
-  }
 
   // ── 3. Generate missing embeddings ─────────────────────
   const withoutEmbeddings = await runInTx((tx) =>
@@ -247,7 +210,7 @@ async function consolidateCompany(
     }
   }
 
-  return { promoted, deprecated, edgesCreated, embeddingsGenerated };
+  return { deprecated, edgesCreated, embeddingsGenerated };
 }
 
 /**

@@ -49,7 +49,7 @@ function seed() {
     { id: "co-A2", tenantId: "tenant-A" },
     { id: "co-B", tenantId: "tenant-B" },
   ];
-  // eligible-for-promotion shape: CANDIDATE, confidence >= 0.7, used >= 3, older than 7 days
+  // former auto-promotion thresholds: CANDIDATE, confidence >= 0.7, used >= 3, older than 7 days
   const promotable = { confidence: 0.9, useCount: 5, createdAt: ago(30) };
   const items: Row[] = [
     item("a-promote", "co-A1", promotable),
@@ -73,7 +73,7 @@ function seed() {
   return { companies, items };
 }
 
-function makeFake(opts: { onPromotableRead?: (rows: Row[]) => void } = {}) {
+function makeFake() {
   const data = seed();
   const companyOf = (row: Row) => data.companies.find((c) => c.id === row.companyId);
 
@@ -111,8 +111,6 @@ function makeFake(opts: { onPromotableRead?: (rows: Row[]) => void } = {}) {
         let rows = data.items.filter((r) => matches(r, args.where));
         if (args.orderBy?.createdAt === "desc") rows = [...rows].sort((a, b) => +b.createdAt - +a.createdAt);
         if (args.take) rows = rows.slice(0, args.take);
-        const isPromotableRead = args.where?.status === "CANDIDATE" && args.where?.confidence?.gte === 0.7;
-        if (isPromotableRead) opts.onPromotableRead?.(rows);
         return rows.map((r) => ({ ...r }));
       }),
       updateMany: vi.fn(async (args: any) => {
@@ -178,11 +176,11 @@ afterEach(() => {
 });
 
 describe("runConsolidation (BRA-221)", () => {
-  it("tenant A: promotes/deprecates/embeds only A's rows; B's twins are untouched", async () => {
+  it("tenant A: leaves candidates pending and deprecates/embeds only A's rows; B's twins are untouched", async () => {
     const result = await runConsolidation("tenant-A", makeRunner());
 
-    expect(result.promoted).toBe(1);
-    expect(status("a-promote")).toBe("APPROVED");
+    expect(result.promoted).toBe(0);
+    expect(status("a-promote")).toBe("CANDIDATE");
     expect(status("a-young")).toBe("CANDIDATE");
     expect(status("a-stale")).toBe("DEPRECATED");
     expect(status("a-abandoned")).toBe("DEPRECATED");
@@ -199,8 +197,8 @@ describe("runConsolidation (BRA-221)", () => {
   it("tenant B: the mirror image, A's rows are untouched", async () => {
     const result = await runConsolidation("tenant-B", makeRunner());
 
-    expect(result.promoted).toBe(1);
-    expect(status("b-promote")).toBe("APPROVED");
+    expect(result.promoted).toBe(0);
+    expect(status("b-promote")).toBe("CANDIDATE");
     expect(status("b-stale")).toBe("DEPRECATED");
     expect(status("b-abandoned")).toBe("DEPRECATED");
     expect(hasEmbedding("b-noemb")).toBe(true);
@@ -219,23 +217,18 @@ describe("runConsolidation (BRA-221)", () => {
     for (const [args] of calls) {
       expect((args as any).where.company).toEqual({ tenantId: "tenant-A" });
     }
-    // and the promotion write re-states scope + lifecycle on the write itself
-    const promoteWrite = fake.db.memoryItem.updateMany.mock.calls.find(([a]: any) => a.data?.status === "APPROVED")![0] as any;
-    expect(promoteWrite.where).toMatchObject({ companyId: "co-A1", status: "CANDIDATE", company: { tenantId: "tenant-A" } });
-    expect(promoteWrite.where.id.in).toEqual(["a-promote"]);
+    for (const [write] of fake.db.memoryItem.updateMany.mock.calls) {
+      expect(write.data).toEqual({ status: "DEPRECATED" });
+    }
   });
 
-  it("an item that left CANDIDATE between the read and the write is not promoted (lifecycle guard)", async () => {
-    fake = makeFake({
-      onPromotableRead: (rows) => {
-        // simulate another writer deprecating the item after this engine read it
-        for (const r of rows) fake.data.items.find((x) => x.id === r.id)!.status = "DEPRECATED";
-      },
-    });
-    const result = await runConsolidation("tenant-A", makeRunner());
-
-    expect(result.promoted).toBe(0);
-    expect(status("a-promote")).toBe("DEPRECATED");
+  it("repeated consolidation never treats confidence, age or usage as human consent", async () => {
+    const candidate = fake.data.items.find((row) => row.id === "a-promote")!;
+    for (let i = 0; i < 2; i++) {
+      const result = await runConsolidation("tenant-A", makeRunner());
+      expect(result.promoted).toBe(0);
+      expect(candidate).toMatchObject({ status: "CANDIDATE", promotedAt: null });
+    }
   });
 
   it("creates edges only between the tenant's own items (a same-text twin in another tenant is never linked)", async () => {

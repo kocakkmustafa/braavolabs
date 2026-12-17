@@ -600,7 +600,7 @@ registerZodTool({
 registerTool({
   name: "consolidate_memories",
   description:
-    "Trigger memory consolidation — promote high-confidence candidates, deprecate stale ones.",
+    "Trigger memory consolidation — deprecate stale approved memories.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -611,17 +611,7 @@ registerTool({
   handler: async (input) => {
     const { companyId } = input as { companyId: string };
 
-    // Promote candidates with high confidence and use count
-    const promoted = await prisma.memoryItem.updateMany({
-      where: {
-        companyId,
-        status: "CANDIDATE",
-        confidence: { gte: 0.8 },
-        useCount: { gte: 3 },
-      },
-      data: { status: "APPROVED", promotedAt: new Date() },
-    });
-
+    // SOH-06: automated maintenance cannot approve memory candidates.
     // Deprecate stale approved memories (not used in 90 days)
     const staleDate = new Date();
     staleDate.setDate(staleDate.getDate() - 90);
@@ -636,7 +626,7 @@ registerTool({
 
     return {
       companyId,
-      promoted: promoted.count,
+      promoted: 0,
       deprecated: deprecated.count,
     };
   },
