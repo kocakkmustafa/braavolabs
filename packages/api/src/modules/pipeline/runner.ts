@@ -1,7 +1,7 @@
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
 import { runWithoutTenant } from "../../lib/tenant-context";
@@ -36,6 +36,61 @@ import {
   runCostHistogram,
   governanceStopCounter,
 } from "../../lib/telemetry";
+
+type ScheduledScope = Readonly<{ tenantId: string; companyId: string; pipelineId: string }>;
+
+// Supplied only by worker startup, never by a job or a model. Read the
+// current schedule revision in this transaction. A step-loop limit is not
+// a schedule failure setting. No resolver means no configured auto-pause.
+export type ScheduledFailurePolicy = (
+  tx: Prisma.TransactionClient, scope: ScheduledScope,
+) => Promise<{ threshold: number; activeSince: Date } | null>;
+
+/** True means the tick must stop. The run table, not delivery events, is
+ * the source of truth. On replay the same run contributes at most once.
+ * Keeping the scheduler registered avoids removing a concurrently resumed
+ * schedule. Disabled pipelines are already rejected at fire time. */
+export async function stopForScheduledFailures(scope: ScheduledScope, policy: ScheduledFailurePolicy): Promise<boolean> {
+  const { tenantId, companyId, pipelineId } = scope;
+  return tenantTx(async tx => {
+    const active = {
+      id: pipelineId, companyId, company: { tenantId, status: "ACTIVE" },
+      enabled: true, trigger: "SCHEDULED", schedule: { not: null },
+    } as const;
+    const pipeline = await tx.pipeline.findFirst({ where: active, select: { updatedAt: true } });
+    if (!pipeline) return true;
+    const rule = await policy(tx, scope);
+    if (rule === null) return false;
+    const { threshold, activeSince } = rule;
+    if (!Number.isSafeInteger(threshold) || threshold <= 0 || !(activeSince instanceof Date) ||
+        !Number.isFinite(activeSince.getTime()) || activeSince.getTime() > Date.now()) {
+      throw new Error("Invalid scheduled failure policy");
+    }
+    const scheduled = { tenantId, workspaceId: companyId, pipelineId, trigger: "scheduled" };
+    // Only an uninterrupted tail of failed scheduled runs is evidence.
+    // Never infer a failure across a success, cancellation or unresolved
+    // run. An ambiguous tie with a non-failure does not count.
+    const boundary = await tx.run.findFirst({
+      where: { ...scheduled, createdAt: { gte: activeSince }, status: { not: "FAILED" } },
+      orderBy: { createdAt: "desc" }, select: { createdAt: true },
+    });
+    const consecutiveFailures = await tx.run.count({
+      where: { ...scheduled, status: "FAILED", createdAt: boundary ? { gt: boundary.createdAt } : { gte: activeSince } },
+    });
+    if (consecutiveFailures < threshold) return false;
+
+    const paused = await tx.pipeline.updateMany({
+      where: { ...active, updatedAt: pipeline.updatedAt }, data: { enabled: false },
+    });
+    if (paused.count === 1) {
+      await tx.activityLog.create({ data: {
+        tenantId, actor: "system", action: "pipeline.schedule.pause", resource: "pipeline",
+        resourceId: pipelineId, details: { reason: "consecutive_failures", threshold, consecutiveFailures },
+      } });
+    }
+    return true;
+  }, { isolationLevel: "Serializable" });
+}
 
 interface RunJobData {
   runId: string;
@@ -99,12 +154,31 @@ const MAX_STEPS_PER_RUN = 50;
  * 5. Update run status throughout
  */
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
-async function processRunTracked(job: Job<RunJobData>, token?: string): Promise<void> {
-  try {
-    await processRun(job, token);
-  } finally {
-    forgetBeat(job.data.runId);
-  }
+function processRunTracked(policy?: ScheduledFailurePolicy) {
+  return async (job: Job<RunJobData>, token?: string): Promise<void> => {
+    try {
+      await processRun(job, token);
+      if (policy && job.data.tenantId) {
+        const tenantId = job.data.tenantId;
+        // A terminal redelivery can repair a missed pause. Reconciliation
+        // failure never retries execution: the tick checks again before quota.
+        try {
+          const failed = await prisma.run.findFirst({
+            where: { id: job.data.runId, tenantId, trigger: "scheduled", status: "FAILED",
+              pipeline: { company: { tenantId } } },
+            select: { pipelineId: true, workspaceId: true },
+          });
+          if (failed?.workspaceId) {
+            await stopForScheduledFailures({ tenantId, companyId: failed.workspaceId, pipelineId: failed.pipelineId }, policy);
+          }
+        } catch {
+          logger.warn({ runId: job.data.runId }, "Scheduled failure check deferred to next tick");
+        }
+      }
+    } finally {
+      forgetBeat(job.data.runId);
+    }
+  };
 }
 
 async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
@@ -849,13 +923,13 @@ export async function enqueueRun(runId: string, opts: { jobId?: string } = {}): 
  * RUN_WORKER_ENABLED=false this process does not consume the queue (API-only;
  * a separate worker process owns it — see runStandaloneWorker).
  */
-export function initPipelineRunner(): void {
+export function initPipelineRunner(policy?: ScheduledFailurePolicy): void {
   if (!isWorkerEnabled()) {
     logger.info("Pipeline runner worker disabled (RUN_WORKER_ENABLED=false)");
     return;
   }
   const concurrency = resolveRunWorkerConcurrency();
-  createWorker<RunJobData>("pipeline-runs", processRunTracked, { concurrency });
+  createWorker<RunJobData>("pipeline-runs", processRunTracked(policy), { concurrency });
   logger.info({ concurrency }, "Pipeline runner worker initialized");
 }
 
@@ -866,11 +940,11 @@ export function initPipelineRunner(): void {
  * afterDrain (e.g. telemetry flush) runs once the workers have drained or the
  * drain timed out. Returns the shutdown function for callers/tests.
  */
-export function runStandaloneWorker(afterDrain?: () => Promise<void>): () => Promise<void> {
-  createWorker<RunJobData>("pipeline-runs", processRunTracked, {
+export function runStandaloneWorker(afterDrain?: () => Promise<void>, policy?: ScheduledFailurePolicy): () => Promise<void> {
+  createWorker<RunJobData>("pipeline-runs", processRunTracked(policy), {
     concurrency: resolveRunWorkerConcurrency(),
   });
-  initScheduledTickWorker();
+  initScheduledTickWorker(policy);
   const shutdown = async () => {
     logger.info("Worker shutting down — draining in-flight jobs");
     await closeWorkers();
@@ -1173,7 +1247,7 @@ function liveRunFreshness(nowMs: number): Prisma.RunWhereInput {
  * initScheduledTickWorker). claimQuota has no rollback, so a retry after a
  * post-claim throw would double-bill. We never retry the tick.
  */
-export async function processScheduledTick(job: Job<ScheduledTickData>): Promise<void> {
+export async function processScheduledTick(job: Job<ScheduledTickData>, policy?: ScheduledFailurePolicy): Promise<void> {
   const { pipelineId } = job.data;
 
   const pipeline = await prisma.pipeline.findUnique({
@@ -1296,6 +1370,10 @@ export async function processScheduledTick(job: Job<ScheduledTickData>): Promise
     return;
   }
 
+  if (policy && await stopForScheduledFailures({
+    tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId,
+  }, policy)) return;
+
   // Atomic quota claim before enqueue (ISS-010). Skip the tick if the tenant
   // is over limit — scheduled runs shouldn't quietly burn the entire monthly
   // quota because the cron keeps firing after the quota is exhausted.
@@ -1355,7 +1433,7 @@ export async function processScheduledTick(job: Job<ScheduledTickData>): Promise
  * See processScheduledTick doc (A2): claimQuota has no rollback, so a
  * post-claim throw must not be retried by BullMQ.
  */
-export function initScheduledTickWorker(): void {
+export function initScheduledTickWorker(policy?: ScheduledFailurePolicy): void {
   createWorker<ScheduledTickData>("pipeline-schedules", async (job) => {
     // Defensive: the schedule queue only ever carries SCHEDULED_TICK_JOB jobs
     // (registerSchedule is the only producer). This guard is belt-and-braces
@@ -1368,7 +1446,7 @@ export function initScheduledTickWorker(): void {
       );
       return;
     }
-    await processScheduledTick(job as Job<ScheduledTickData>);
+    await processScheduledTick(job as Job<ScheduledTickData>, policy);
   });
   logger.info("Scheduled-tick worker initialized (queue=pipeline-schedules)");
 }
