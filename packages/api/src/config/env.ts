@@ -15,6 +15,18 @@ const envShape = z.object({
   API_HOST: z.string().default("0.0.0.0"),
   LOG_LEVEL: z.string().default("debug"),
   DATABASE_URL: z.string(),
+  PAIRING_PASSWORD_SESSIONS: z.enum(["true", "false"]).optional(),
+  // Once provisioned this separate pool is required on every API, including
+  // during rollback, to retire sessions on logout. Never echo a supplied URL.
+  PAIRING_DATABASE_URL: z.string().optional().refine(value => {
+    if (!value) return true;
+    try {
+      const url = new URL(value);
+      return ["postgresql:", "postgres:"].includes(url.protocol) && url.username === "aicos_pairing"
+        && !!url.hostname && url.pathname.length > 1 && !url.hash
+        && url.searchParams.getAll("schema").every(schema => schema === "public");
+    } catch { return false; }
+  }, "Invalid dedicated pairing connection"),
   // ── DB transaction wrapper budget (RLS-real) ──
   // The RLS binding wraps every model op in an interactive transaction. Prisma's
   // interactive-tx DEFAULTS (timeout 5s / maxWait 2s) are far tighter than the

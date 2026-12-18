@@ -14,7 +14,7 @@ export async function bootstrapPairing() {
     // can issue handles. Provision the executor on every API before login.
     const [role] = await runWithoutTenant("startup:pairing", () => tenantTx(tx =>
       tx.$queryRaw<{ configured: boolean }[]>`SELECT EXISTS (SELECT FROM pg_roles r
-        WHERE rolname = 'aicos_pairing' AND has_table_privilege(r.oid, 'public.pairing_sessions', 'INSERT')) AS configured`));
+        WHERE rolname = 'aicos_pairing' AND has_table_privilege(r.oid, to_regclass('public.pairing_sessions'), 'INSERT')) AS configured`));
     if (role?.configured) throw new Error("Pairing retirement executor required");
     return null;
   }
