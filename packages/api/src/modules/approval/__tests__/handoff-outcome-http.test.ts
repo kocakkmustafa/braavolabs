@@ -163,6 +163,7 @@ beforeEach(() => {
       const snapshot = structuredClone(database);
       try {
         return await work({
+          $queryRaw: async () => [{ now: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
           approval: { updateMany: m.claim, update: m.approvalUpdate },
           run: {
             // 02c-3: transitionRun reads status and writes via updateMany (CAS); adapted onto the same spy.

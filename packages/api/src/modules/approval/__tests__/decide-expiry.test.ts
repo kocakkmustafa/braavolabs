@@ -1,7 +1,7 @@
 /**
  * BRA-P0-05 — POST /approvals/:id/decide refuses an approval past its expiry
  * (the expiry cron may not have flipped it yet) with no state change. Legacy
- * rows with a NULL expiry are unchanged. Handler driven directly; persistence
+ * rows with a NULL expiry use the database age limit. Handler driven directly; persistence
  * synthetic. RBAC for this route is covered by decision-reason-http.test.ts.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -57,25 +57,17 @@ beforeEach(() => {
 });
 
 describe("decide — expiry gate", () => {
-  it("expired (past expiresAt, still PENDING) → 409 'Approval expired'; no transaction opened", async () => {
-    findUnique.mockResolvedValue(approval({ expiresAt: new Date(Date.now() - 1000) }));
-    const { nextErr } = await decide();
-    expect(nextErr?.statusCode).toBe(409);
+  it.each([0, -1000])("rejects legacy expiry at database time plus %i ms under lock", async delta => {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + delta);
+    const claim = vi.fn();
+    tenantTxMock.mockImplementationOnce(fn => fn({
+      $queryRaw: async () => [{ now, expiresAt }], approval: { updateMany: claim },
+    }));
+    findUnique.mockResolvedValue(approval({ expiresAt }));
+    const { nextErr } = await decide({ decision: "REJECTED" });
     expect(nextErr?.message).toBe("Approval expired");
-    expect(tenantTxMock).not.toHaveBeenCalled();
-  });
-
-  it("exactly at the boundary counts as expired", async () => {
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date("2026-11-08T12:00:00Z"));
-      findUnique.mockResolvedValue(approval({ expiresAt: new Date("2026-11-08T12:00:00Z") }));
-      const { nextErr } = await decide({ decision: "REJECTED" });
-      expect(nextErr?.message).toBe("Approval expired");
-      expect(tenantTxMock).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(claim).not.toHaveBeenCalled();
   });
 
   it("not yet expired → proceeds to the transition", async () => {
@@ -85,10 +77,18 @@ describe("decide — expiry gate", () => {
     expect(nextErr?.message).toBe("Approval was just decided by another admin"); // our stub's lost-race answer
   });
 
-  it("legacy row with NULL expiresAt → unchanged behaviour", async () => {
+  it("legacy NULL expiry still goes through the database deadline guard", async () => {
     findUnique.mockResolvedValue(approval({ expiresAt: null }));
     await decide();
     expect(tenantTxMock).toHaveBeenCalledOnce();
+  });
+
+  it("reports a suppressed late claim before the hourly sweep", async () => {
+    findUnique.mockResolvedValue(approval({ expiresAt: null }));
+    findFirst.mockResolvedValueOnce({ status: "PENDING", decidedBy: null });
+    const { nextErr } = await decide();
+    expect(nextErr?.statusCode).toBe(409);
+    expect(nextErr?.message).toBe("Approval expired");
   });
 
   it("already-decided is still reported first as 409 'already decided'", async () => {

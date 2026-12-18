@@ -6,7 +6,7 @@
  * enqueue site is what burns the slot).
  *
  * Behaviour:
- *   1. Find approvals where status=PENDING and createdAt < now - 24h.
+ *   1. Find approvals where status=PENDING and the earlier of their explicit deadline and 24h age reached.
  *   2. Atomically flip them to REJECTED (decided_by stays NULL; the closer goes to metadata.closedBy).
  *   3. Cancel the linked run, ONLY if it is still WAITING_APPROVAL (a finished/running/paused run is left alone).
  *   4. Log the auto-action so the user sees it in their activity feed.
@@ -34,6 +34,7 @@ import { logger } from "../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { transitionRun } from "../run/transition";
 import { resumeAfterEscapeDenied } from "./escape-denied";
+import { grantClock } from "./grant-clock";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { notifyTenantUsers } from "../../services/push";
 import { enqueueRun } from "../pipeline/runner";
@@ -52,7 +53,10 @@ export async function runApprovalExpiry(): Promise<void> {
 }
 
 async function runApprovalExpiryImpl(): Promise<void> {
-  const cutoff = new Date(Date.now() - APPROVAL_TTL_MS);
+  const now = await grantClock();
+  if (!Number.isFinite(now.getTime())) throw new Error("Approval timing unavailable");
+  const cutoff = new Date(now.getTime() - APPROVAL_TTL_MS);
+  const due = { OR: [{ createdAt: { lte: cutoff } }, { expiresAt: { lte: now } }] };
 
   // Pull stale approvals — keep the include shallow so we have what we
   // need to update the linked run + write the activity log without a
@@ -60,7 +64,7 @@ async function runApprovalExpiryImpl(): Promise<void> {
   const stale = await prisma.approval.findMany({
     where: {
       status: "PENDING",
-      createdAt: { lt: cutoff },
+      ...due,
     },
     select: {
       id: true,
@@ -73,6 +77,7 @@ async function runApprovalExpiryImpl(): Promise<void> {
         },
       },
     },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     take: 200, // bound the per-tick blast radius
   });
 
@@ -90,7 +95,7 @@ async function runApprovalExpiryImpl(): Promise<void> {
     // tenant so each unit is RLS-bound and multi-statement units are atomic
     // (tenantTx), instead of autocommit statements with no tenant binding.
     try {
-      const done = await runWithTenant(tenantId, () => expireOne(approval, tenantId));
+      const done = await runWithTenant(tenantId, () => expireOne(approval, tenantId, due, now));
       if (done) {
         rejected += 1;
         if (expiryNotificationsEnabled()) notices.push({ tenantId, id: approval.id });
@@ -169,17 +174,17 @@ async function markClosedBy(tx: Prisma.TransactionClient, approval: StaleApprova
 }
 
 /** Expire one approval under its tenant's context. Returns whether this tick won the claim. */
-async function expireOne(approval: StaleApproval, tenantId: string): Promise<boolean> {
+async function expireOne(approval: StaleApproval, tenantId: string, due: Prisma.ApprovalWhereInput, now: Date): Promise<boolean> {
   const claimOnce = (tx: Prisma.TransactionClient) =>
     // Atomic state transition — only the row that's still PENDING wins.
     // If a human admin decided in the last few seconds, we lose this
     // race cleanly and skip the run.update. The tenant filter is defense in depth.
     tx.approval.updateMany({
-      where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId } } } },
+      where: { ...due, id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId } } } },
       // decidedBy stays NULL: approvals.decided_by is a FOREIGN KEY to users(id), so a "system:*" marker made this
       // write fail on a real database and an expired approval stayed PENDING forever (BRA-250). The system closure is
       // recorded in metadata.closedBy (markClosedBy) and in the approval.expired activity row.
-      data: { status: "REJECTED", decidedAt: new Date() },
+      data: { status: "REJECTED", decidedAt: now },
     });
 
   if (approval.type !== "SANDBOX_ESCAPE") {
