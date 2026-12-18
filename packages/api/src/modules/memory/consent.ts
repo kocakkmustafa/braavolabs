@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { lockMember } from "./access";
 import { env } from "../../config/env";
 import { tenantTx } from "../../lib/db";
 import { currentTenantId } from "../../lib/tenant-context";
@@ -18,13 +19,43 @@ const input = z.union([
 ]);
 const windowMs = 5 * 60_000;
 
+type Actor = { userId: string; tenantId: string };
+const discovery = z.strictObject({ companyId, cursor: z.string().min(1).max(200).optional() });
+
+function requireConsent(actor: Actor) {
+  if (process.env.MEMORY_CONSENT !== "true" || !actor.tenantId || !actor.userId ||
+      currentTenantId() !== actor.tenantId) throw new AppError(404, "Review unavailable");
+}
+
+// Discovery discloses only ordinary candidate IDs. Each page must still
+// satisfy the same live membership and tenant role as a fresh PREVIEW.
+export async function pendingCandidates(actor: Actor, query: unknown) {
+  requireConsent(actor);
+  const { companyId, cursor } = discovery.parse(query);
+  const { tenantId, userId } = actor;
+  return tenantTx(async tx => {
+    await lockMember(tx, actor, companyId);
+    const reviewer = await tx.user.findFirst({
+      where: { id: userId, tenantId, role: { in: ["ADMIN", "OWNER"] } }, select: { id: true },
+    });
+    if (!reviewer) throw new AppError(404, "Review unavailable");
+    const rows = await tx.memoryItem.findMany({
+      where: {
+        companyId, company: { tenantId }, status: "CANDIDATE",
+        editParentId: null, editParentAt: null, editProposerId: null,
+        ...(cursor && { id: { gt: cursor } }),
+      },
+      select: { id: true }, orderBy: { id: "asc" }, take: 51,
+    });
+    return { version: "memory-candidates.v1", items: rows.slice(0, 50), nextCursor: rows.length > 50 ? rows[49].id : null };
+  });
+}
+
 // Explicit admin review of a candidate for passive prompt use. No inference,
 // client-supplied actor, automatic promotion or memory content in the audit.
-export async function memoryConsent(actor: { userId: string; tenantId: string }, id: string, body: unknown) {
+export async function memoryConsent(actor: Actor, id: string, body: unknown) {
   const { tenantId, userId } = actor;
-  if (process.env.MEMORY_CONSENT !== "true" || !tenantId || currentTenantId() !== tenantId) {
-    throw new AppError(404, "Review unavailable");
-  }
+  requireConsent(actor);
   const request = input.parse(body);
   const scope = { id, companyId: request.companyId, company: { tenantId } };
   return tenantTx(async tx => {
@@ -67,7 +98,9 @@ export async function memoryConsent(actor: { userId: string; tenantId: string },
       item.confidence, item.updatedAt.getTime(), expiresAtMs, ...(replacement ? [replacement] : []),
     ])).digest();
     if (request.action === "PREVIEW") {
-      return { version, expiresAtMs, review: mac.toString("hex"), item, ...(replacement && { replaces: replacement }) };
+      // The same locked DB sample fixes the MAC-bound expiry. Never accept
+      // a client clock or change the existing v1 decision format.
+      return { version, serverNowMs: now, expiresAtMs, review: mac.toString("hex"), item, ...(replacement && { replaces: replacement }) };
     }
     if (!timingSafeEqual(mac, Buffer.from(request.review, "hex"))) throw new AppError(409, "Review changed");
     const approved = request.action === "APPROVE";
