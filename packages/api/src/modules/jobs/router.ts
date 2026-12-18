@@ -1,3 +1,4 @@
+import { goalQuery, lookupGoal } from "./goal-verification";
 import { changeWorkSession, checkSessionReplay, sessionRequest, sessionsEnabled } from "../../lib/work-session";
 import { Router } from "express";
 import { z } from "zod";
@@ -28,6 +29,22 @@ const startLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "
 
 export const jobsRouter = Router();
 jobsRouter.use(authMiddleware);
+
+jobsRouter.post("/goal-verification", planLimiter, async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    const query = goalQuery.parse(req.body);
+    const { tenantId, userId } = req.auth!;
+    const result = await lookupGoal({ tenantId, userId }, query);
+    await prisma.activityLog.create({
+      data: {
+        tenantId, actor: userId, action: "job.goal_verification_read", resource: "goal",
+        details: { goalId: query.goalId, revision: query.revision, matched: !!result },
+      },
+    });
+    res.json({ result });
+  } catch (err) { next(err); }
+});
 
 for (const path of ["/work-sessions", "/work-sessions/:id/close"]) {
   jobsRouter.post(path, startLimiter, async (req, res, next) => {
