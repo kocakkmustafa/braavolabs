@@ -1,3 +1,4 @@
+import { signedApproval } from "@braavo/core";
 import { takePairingHandle } from "../device-pairing/handle";
 import type { Prisma } from "@prisma/client";
 import type { Request } from "express";
@@ -9,7 +10,7 @@ import { bindPairingRequest } from "../auth/pairing-sessions";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { beginSchema } from "../device-pairing/delegation-contract";
 import { createRedisRegistryStore, type RegistryRedis } from "../relay/registry-store";
-import { ACTION_HASH_VERSION, isExactActionApprovalEnabled } from "./exact-action";
+import { ACTION_HASH_VERSION, computeActionHash, isExactActionApprovalEnabled } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
 
 const id = scopeSchema.shape.sessionId;
@@ -123,5 +124,48 @@ export async function pairedApproval(req: Request, lookup: Lookup) {
       return null;
     }
     return { approvalId: b.approvalId, runId: b.runId, pipelineId: b.pipelineId, companyId: b.companyId };
+  });
+}
+
+const confirmation = z.strictObject({
+  confirmed: z.literal(true),
+  decision: z.enum(["APPROVED", "REJECTED"]),
+  envelope: z.record(z.string(), z.unknown()),
+});
+
+// Only the original phone can fetch the full review. Nothing here belongs
+// in a notification, watch message, error report or tenant-wide list.
+export async function phoneDecision(req: Request, operation: "review" | "decide") {
+  const adapter = source;
+  const approvalId = req.params.id;
+  if (typeof approvalId !== "string" || !adapter || process.env.PAIRED_PHONE_DECISIONS !== "true" || !isExactActionApprovalEnabled() ||
+      !/^p16_[a-f0-9-]{36}$/.test(approvalId) || !req.auth || currentTenantId() !== req.auth.tenantId ||
+      !req.is("application/json")) return null;
+  const choice = operation === "decide" ? confirmation.safeParse(req.body).data : null;
+  if (operation === "decide" ? !choice : !z.strictObject({}).safeParse(req.body).success) return null;
+  const secret = takePairingHandle(req);
+  const verified = new WeakMap<Request, Scope>();
+  if (!secret || !await bindPairingRequest(verified, req, "phone", secret)) return null;
+  const actor = verified.get(req);
+  if (!actor || actor.userId !== req.auth.userId || actor.tenantId !== req.auth.tenantId) return null;
+  const { readPairedReview, commitPairedDecision } = await import("../../lib/paired-outbox");
+  return adapter.transaction(async tx => {
+    const review = await readPairedReview(tx, actor, approvalId);
+    if (!review) return null;
+    const { binding: b, action, nonce, deviceId, keyId } = review;
+    if (b.approvalId !== approvalId || b.recipientUserId !== actor.userId || b.tenantId !== actor.tenantId ||
+        b.phoneSessionId !== actor.sessionId || !b.claimedAt || b.revokedAt ||
+        action.type !== "SPEND" || action.tenantId !== actor.tenantId || action.runId !== b.runId ||
+        computeActionHash(action) !== b.actionHash) return null;
+    const fields = { ...actor, deviceId, keyId, runId: b.runId, approvalId, actionId: b.localActionId,
+      actionHash: b.actionHash, nonce, expiresAtMs: b.expiresAt.getTime() };
+    if (!signedApproval.signingInput({ ...fields, decision: "APPROVED" })) return null;
+    const result = { fields, companyId: b.companyId, pipelineId: b.pipelineId, surface: b.surface,
+        action: { toolName: action.toolName, amountUsd: action.amountUsd, input: action.input } };
+    if (Buffer.byteLength(JSON.stringify(result)) > 16384) return null;
+    if (!choice) return result;
+    // Re-lock and verify the exact envelope against DB state in this same transaction.
+    if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope)) return null;
+    return { success: true, approvalId, actionHash: b.actionHash, decision: choice.decision };
   });
 }

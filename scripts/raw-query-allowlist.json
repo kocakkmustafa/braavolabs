@@ -2,8 +2,8 @@
   {
     "file": "packages/api/src/lib/paired-outbox.ts",
     "kind": "queryRaw",
-    "count": 2,
-    "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies."
+    "count": 5,
+    "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies. Read immutable review under lock and CAS the verified ES256 decision only."
   },
   {
     "file": "packages/api/src/lib/paired-outbox.ts",

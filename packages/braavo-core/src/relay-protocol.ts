@@ -1,4 +1,4 @@
-// Copied verbatim from packages/api/src/modules/relay/protocol.ts (platform 300e17d) so the local
+// Copied verbatim from packages/api/src/modules/relay/protocol.ts (platform c01df3b3) so the local
 // daemon, desktop and CLI can share one contract. src/__tests__/parity.test.ts fails if the two
 // copies drift; vectors/relay-contract.json (BRA-115) pins the behaviour for every client.
 /**
@@ -111,12 +111,20 @@ export type SessionRegistration = z.infer<typeof SessionRegistrationSchema>;
 // Governed-action approval mirror (R6 governance). `kind` here is the
 // governed action's OWN kind (e.g. "shell.exec"), unrelated to the outer
 // union discriminant.
+// Advisory only. The reference lives outside the decision id namespace.
+const CommandRisks = z.array(z.enum(["destructive", "secret", "unknown"]))
+  .min(1).max(3).refine(values => new Set(values).size === values.length);
 export const ApprovalRequestEventSchema = z.object({
   type: z.literal("approval-request"),
   actionId: z.string().trim().min(1).max(MAX_ACTION_ID_LEN),
   kind: z.string().trim().min(1).max(MAX_ACTION_KIND_LEN),
   dialogText: z.string().trim().min(1).max(MAX_TEXT_LEN),
-});
+  commandRisks: CommandRisks.optional(),
+}).refine(event => {
+  if (!event.kind.startsWith("command-review.") && event.commandRisks === undefined) return true;
+  return event.kind === "command-review.v1" && /^review_ap_[0-9a-f]{8}$/.test(event.actionId) &&
+    event.dialogText === "Review on computer only: " + event.actionId.slice(7) && !!event.commandRisks;
+}, "Invalid command review");
 
 // Redacted turn summary — never the raw transcript.
 export const AgentTurnEventSchema = z.object({
