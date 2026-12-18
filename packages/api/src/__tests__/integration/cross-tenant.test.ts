@@ -146,6 +146,9 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
     const company = await db.company.create({
       data: { id: randomUUID(), tenantId, name: `Co-${label}`, slug: `co-${label}-${tenantId.slice(0, 8)}`, status: "ACTIVE" },
     });
+    await db.companyMember.create({
+      data: { tenantId, companyId: company.id, userId: user.id, role: "OWNER" },
+    });
     const pipeline = await db.pipeline.create({
       data: { id: randomUUID(), companyId: company.id, name: `P-${label}`, trigger: "MANUAL", steps: [] as any },
     });
@@ -305,6 +308,9 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
       },
     });
 
+    await db.companyMember.create({
+      data: { tenantId: me.tenantId, companyId: disposable.id, userId: me.userId, role: "OWNER" },
+    });
     const patchedName = `Disposable-${label}-patched`;
     const patched = await req(
       "PATCH",
