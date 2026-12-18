@@ -207,6 +207,9 @@ services:
       # (The API runs its queue workers in-process; there is no separate worker service.)
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
+      # Provision on all API replicas before enabling issuance. Retain for logout.
+      PAIRING_DATABASE_URL: ${PAIRING_DATABASE_URL:-}
+      PAIRING_PASSWORD_SESSIONS: ${PAIRING_PASSWORD_SESSIONS:-false}
       AUTH_COOKIE_MODE: ${AUTH_COOKIE_MODE:-false}
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}

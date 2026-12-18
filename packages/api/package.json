@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@ai-company-os/connector-sdk": "workspace:*",
+    "@braavo/core": "workspace:*",
     "@ai-company-os/core": "workspace:*",
     "@ai-company-os/db": "workspace:*",
     "@ai-company-os/integrations": "workspace:*",

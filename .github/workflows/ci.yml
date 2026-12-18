@@ -37,7 +37,7 @@ jobs:
         run: pnpm --filter @ai-company-os/db exec prisma generate
 
       - name: Build core package
-        run: pnpm --filter @ai-company-os/core build
+        run: pnpm --filter @braavo/core --filter @ai-company-os/core build
 
       - name: Build memory package
         run: pnpm --filter @ai-company-os/memory build
@@ -92,7 +92,7 @@ jobs:
         run: pnpm --filter @ai-company-os/db exec prisma generate
       - name: Build deps for test
         run: |
-          pnpm --filter @ai-company-os/core build
+          pnpm --filter @braavo/core --filter @ai-company-os/core build
           pnpm --filter @ai-company-os/memory build
           pnpm --filter @ai-company-os/integrations build
           pnpm --filter @ai-company-os/connector-sdk build
@@ -393,10 +393,20 @@ jobs:
         run: pnpm --filter @ai-company-os/db exec prisma generate
       - name: Build deps for DB tests
         run: |
-          pnpm --filter @ai-company-os/core build
+          pnpm --filter @braavo/core --filter @ai-company-os/core build
           pnpm --filter @ai-company-os/memory build
           pnpm --filter @ai-company-os/integrations build
           pnpm --filter @ai-company-os/connector-sdk build
+      - name: Provision disposable restricted pairing executor
+        env:
+          OWNER_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci
+        run: |
+          set -euo pipefail
+          PAIR_PW="$(openssl rand -hex 20)"
+          echo "::add-mask::$PAIR_PW"
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/pairing-role-setup.sql
+          echo "ALTER ROLE aicos_pairing LOGIN PASSWORD '$PAIR_PW'" | psql "$OWNER_URL" -X -v ON_ERROR_STOP=1
+          echo "TEST_PAIRING_DATABASE_URL=postgresql://aicos_pairing:$PAIR_PW@localhost:5432/aicos_ci?schema=public" >> "$GITHUB_ENV"
       - name: DB-backed tests (CAS race, consumeGrant race, RLS, A/B write-skew)
         env:
           TEST_DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
@@ -548,7 +558,7 @@ jobs:
       # unit-test job before loading the routers.
       - name: Build deps for cross-tenant matrix
         run: |
-          pnpm --filter @ai-company-os/core build
+          pnpm --filter @braavo/core --filter @ai-company-os/core build
           pnpm --filter @ai-company-os/memory build
           pnpm --filter @ai-company-os/integrations build
           pnpm --filter @ai-company-os/connector-sdk build

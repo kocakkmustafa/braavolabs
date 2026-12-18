@@ -14,7 +14,7 @@ async function decode(hex: string): Promise<PublicKey> {
 // for lookup, intent/session ids, bindings, keys, signatures or receipts.
 export async function auditPairing(tx: Prisma.TransactionClient, scope: Scope, challengeHash: string,
   event: "issue" | "begin" | "prove" | "review" | "approve" | "deny" | "enroll" | "revoke") {
-  await tx.activityLog.create({ data: {
+  await tx.activityLog.create({ select: { id: true }, data: {
     tenantId: scope.tenantId, actor: scope.userId, action: "pairing." + event,
     resource: "device_pairing",
     resourceId: createHash("sha256").update("braavo.audit.pairing.v1:" + challengeHash).digest("hex"),
@@ -29,8 +29,22 @@ const active = { enrolledAt: { not: null }, revokedAt: null };
 // Session liveness must also be enforced by that authority at activation.
 export type AuthorityTransaction = <T>(action: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>;
 
+let configured: AuthorityTransaction | undefined;
+export async function requirePairingActor(tx: Prisma.TransactionClient, actor: Scope) {
+  if (!configured) return;
+  const [member] = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM users WHERE id = ${actor.userId} AND tenant_id = ${actor.tenantId}
+      AND email_verified_at IS NOT NULL AND role IN ('ADMIN','OWNER') FOR SHARE`;
+  if (!member) throw new Error("Ineligible pairing actor");
+}
+
+export function configureCredentialExecutor(transaction: AuthorityTransaction) {
+  if (configured) throw new Error("Credential executor already configured");
+  configured = transaction;
+}
+
 export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string,
-  delegation?: { id: string; transaction: AuthorityTransaction }): PairingStore & {
+  delegation?: { id: string; transaction: AuthorityTransaction }, transaction?: AuthorityTransaction): PairingStore & {
   // Proof preflight only. Decision writes must independently lock/recheck the key.
   activeKey(scope: Scope, binding: Binding): Promise<PublicKey | null>;
 } {
@@ -43,9 +57,18 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
   function scoped<T>(scope: Scope, work: (tx: Prisma.TransactionClient) => Promise<T>) {
     if (currentTenantId() !== tenantId || scope.tenantId !== tenantId ||
         scope.userId !== userId || scope.sessionId !== sessionId) throw new Error("Invalid pairing scope");
-    return (delegation?.transaction ?? tenantTx)(async tx => {
+    return (delegation?.transaction ?? transaction ?? configured ?? tenantTx)(async tx => {
       const user = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { id: true } });
       if (!user) throw new Error("Invalid pairing owner");
+      if (configured && !delegation) {
+        const [live] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT s.id FROM pairing_sessions s JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
+          WHERE s.id = ${sessionId} AND s.user_id = ${userId} AND s.tenant_id = ${tenantId}
+            AND s.side = 'owner' AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
+            AND u.role IN ('ADMIN','OWNER') AND u.email_verified_at IS NOT NULL
+          FOR SHARE OF s,u`;
+        if (!live) throw new Error("Inactive pairing owner");
+      }
       return work(tx);
     });
   }

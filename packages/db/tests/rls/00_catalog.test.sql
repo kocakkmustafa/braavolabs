@@ -85,8 +85,9 @@ SELECT is(
      FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('pairing_challenges', 'device_credentials')),
   $policies$pairing_challenges:challenge_issue:INSERT:PERMISSIVE:{public}:-:((tenant_id = current_tenant_id()) AND (consumed_at IS NULL))
 pairing_challenges:challenge_read:SELECT:PERMISSIVE:{public}:(tenant_id = current_tenant_id()):-
-pairing_challenges:challenge_use:UPDATE:PERMISSIVE:{public}:((tenant_id = current_tenant_id()) AND (consumed_at IS NULL)):((tenant_id = current_tenant_id()) AND (consumed_at IS NOT NULL))
+pairing_challenges:challenge_use:UPDATE:PERMISSIVE:{public}:((tenant_id = current_tenant_id()) AND ((consumed_at IS NULL) OR ((CURRENT_USER = 'aicos_pairing'::name) AND (pg_trigger_depth() = 2)))):((tenant_id = current_tenant_id()) AND (consumed_at IS NOT NULL))
 device_credentials:credential_change:UPDATE:PERMISSIVE:{public}:((tenant_id = current_tenant_id()) AND (revoked_at IS NULL)):(tenant_id = current_tenant_id())
+device_credentials:credential_delegate:INSERT:PERMISSIVE:{public}:-:((CURRENT_USER = 'aicos_pairing'::name) AND (tenant_id = current_tenant_id()) AND (pg_trigger_depth() = 1) AND (delegation_id IS NOT NULL) AND (revoked_at IS NULL) AND (enrolled_at IS NULL))
 device_credentials:credential_read:SELECT:PERMISSIVE:{public}:(tenant_id = current_tenant_id()):-$policies$,
   'pairing policies forbid self-provisioning and deletion and restrict state transitions');
 
