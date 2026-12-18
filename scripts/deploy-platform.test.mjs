@@ -1754,6 +1754,9 @@ async function signalAt(h, pauseAt, extra = {}) {
     cwd: ROOT,
     detached: true,
     env: remoteEnvironment(h, { PAUSE_AT: pauseAt, ...extra }),
+    // Synchronous marker polling cannot drain pipes. Manifest verification prints
+    // each migration twice before pull. Keep diagnostics and use the call log as before.
+    stdio: ["ignore", "ignore", "inherit"],
   });
   const marker = pauseAt === "pull" ? "docker pull" :
     pauseAt === "backup" ? "postgres-backup" :
