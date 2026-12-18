@@ -42,7 +42,9 @@ jobsRouter.post("/goal-verification", planLimiter, async (req, res, next) => {
         details: { goalId: query.goalId, revision: query.revision, matched: !!result },
       },
     });
-    res.json({ result });
+    // A withdrawal, replacement or expiry during the audit must win.
+    const current = result && await lookupGoal({ tenantId, userId }, query);
+    res.json({ result: current && JSON.stringify(current) === JSON.stringify(result) ? current : null });
   } catch (err) { next(err); }
 });
 
