@@ -67,12 +67,12 @@ export function containsRawSecret(text: string): boolean {
   return SECRET_PATTERNS.some((re) => re.test(text));
 }
 
-export interface ChatMessageDto { id: string; role: "USER" | "ASSISTANT" | "SYSTEM"; content: string; createdAt: string; mine: boolean }
+export interface ChatMessageDto { id: string; role: "USER" | "ASSISTANT" | "SYSTEM"; content: string; createdAt: string; mine: boolean; revision: number }
 export interface ChatPage { messages: ChatMessageDto[]; nextCursor: string | null }
 
 /** authorUserId yanıta GİRMEZ (kimlik sızıntısı yok); yalnız `mine`. */
-export function toChatDto(m: { id: string; role: "USER" | "ASSISTANT" | "SYSTEM"; content: string; createdAt: Date; authorUserId: string | null }, userId: string): ChatMessageDto {
-  return { id: m.id, role: m.role, content: m.content, createdAt: m.createdAt.toISOString(), mine: m.role === "USER" && m.authorUserId === userId };
+export function toChatDto(m: { id: string; role: "USER" | "ASSISTANT" | "SYSTEM"; content: string; createdAt: Date; authorUserId: string | null; revision: bigint; editedContent: string | null }, userId: string): ChatMessageDto {
+  return { id: m.id, role: m.role, content: m.editedContent ?? m.content, revision: Number(m.revision), createdAt: m.createdAt.toISOString(), mine: m.role === "USER" && m.authorUserId === userId };
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -88,7 +88,7 @@ export async function loadChat(db: any, input: { tenantId: string; userId: strin
     where: { AND: [{ tenantId, runId: run.id }, ...(cursor ? [afterCursorWhere(cursor)] : [])] },
     orderBy: LIST_ORDER,
     take: limit + 1,
-    select: { id: true, role: true, content: true, createdAt: true, authorUserId: true },
+    select: { id: true, role: true, content: true, createdAt: true, authorUserId: true, revision: true, editedContent: true },
   });
   const page = rows.slice(0, limit);
   return {
@@ -130,5 +130,41 @@ export async function postChat(db: any, input: { tenantId: string; userId: strin
       data: { tenantId, actor: userId, action: "run.chat.send", resource: "run", resourceId: run.id, details: { messageId: created.id, queued } },
     });
     return { message: toChatDto(created, userId), queued };
+  });
+}
+
+const editSchema = chatBodySchema.extend({ revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER - 1) });
+
+// Transcript only. Keep the original for steering/reply correlation (chat-reply.ts).
+// An edit neither replays instructions nor changes what the agent received.
+export async function editChat(
+  tenantTx: typeof import("../../lib/db").tenantTx,
+  input: { tenantId: string; userId: string; runId: string; messageId: string; body: unknown },
+) {
+  const parsed = editSchema.safeParse(input.body);
+  if (!parsed.success || containsRawSecret(parsed.data.content) || parsed.data.content.includes("\0")) {
+    throw new AppError(400, "Invalid chat edit. Supply a revision and non-sensitive text.");
+  }
+  const { tenantId, userId, runId, messageId } = input;
+  const { revision, content } = parsed.data;
+  const scope = {
+    tenantId, runId, id: messageId, role: "USER" as const, authorUserId: userId,
+    author: { tenantId }, run: { pipeline: { company: { tenantId } } },
+  };
+  return tenantTx(async (tx) => {
+    const result = await tx.jobMessage.updateMany({
+      where: { ...scope, revision: BigInt(revision) },
+      data: { editedContent: content, revision: { increment: 1 } },
+    });
+    if (!result.count) {
+      const own = await tx.jobMessage.findFirst({ where: scope, select: { id: true } });
+      if (!own) throw new AppError(404, "Message not found");
+      throw new AppError(409, "Message changed. Reload before editing again.", undefined, "chat_conflict");
+    }
+    const next = revision + 1;
+    await tx.activityLog.create({
+      data: { tenantId, actor: userId, action: "run.chat.edit", resource: "run", resourceId: runId, details: { messageId, revision: next } },
+    });
+    return { messageId, revision: next };
   });
 }
