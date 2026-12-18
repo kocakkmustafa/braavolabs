@@ -1,4 +1,7 @@
 import crypto from "crypto";
+import * as cron from "node-cron";
+import { defaultRepeatStrategy } from "bullmq";
+import { TOOL_PROVIDER_MAP, PROVIDER_INFO } from "../integration/checker";
 import { spawn } from "node:child_process";
 import { env } from "../../config/env";
 import { prisma, tenantTx } from "../../lib/db";
@@ -119,6 +122,7 @@ export interface CompanySpec {
     name: string;
     trigger: string;
     schedule?: string;
+    schedulePreview?: SchedulePreview;
     steps: Array<{
       name: string;
       agentRole: string;
@@ -130,6 +134,48 @@ export interface CompanySpec {
     provider: string;
     reason: string;
   }>;
+}
+
+interface SchedulePreview {
+  pattern: string;
+  timeZone: string;
+  nextFireAt: string;
+  nextFireLocal: string;
+}
+
+// Mirror registerSchedule's validation and BullMQ's job scheduler strategy.
+// Bound ranges and reject zero steps before node-cron expands model input.
+function previewSchedule(raw: unknown, now: number): SchedulePreview {
+  const pattern = typeof raw === "string" && raw.length <= 160 ? raw.trim().replace(/\s+/g, " ") : "";
+  const fields = pattern.split(" ");
+  const part = /^(?:\*|(?:\d{1,2}|[a-z]{3,9})(?:-(?:\d{1,2}|[a-z]{3,9}))?)(?:\/[1-9]\d?)?$/i;
+  const timeZone = env.SCHEDULER_TZ;
+  try {
+    if (!timeZone || ![5, 6].includes(fields.length) ||
+        !fields.every(field => field.split(",").every(value => part.test(value))) || !cron.validate(pattern)) {
+      throw new Error();
+    }
+    const local = new Intl.DateTimeFormat("sv-SE", {
+      timeZone, dateStyle: "short", timeStyle: "medium", hourCycle: "h23",
+    });
+    const next = defaultRepeatStrategy(now, { pattern, tz: timeZone });
+    if (next === undefined || next <= now) throw new Error();
+    return { pattern, timeZone, nextFireAt: new Date(next).toISOString(), nextFireLocal: local.format(next) };
+  } catch {
+    throw new AppError(400, "Cannot preview this schedule", undefined, "INVALID_BUILD_SCHEDULE");
+  }
+}
+
+function checkSchedulePreviews(spec: CompanySpec) {
+  const now = Date.now();
+  for (const pipeline of spec.pipelines) {
+    const preview = pipeline.schedulePreview;
+    if (!preview && pipeline.trigger !== "SCHEDULED") continue;
+    if (!preview || pipeline.trigger !== "SCHEDULED" || preview.pattern !== pipeline.schedule ||
+        preview.timeZone !== env.SCHEDULER_TZ || preview.nextFireAt !== previewSchedule(pipeline.schedule, now).nextFireAt) {
+      throw new AppError(409, "Schedule changed or expired. Start a new preview.", undefined, "STALE_BUILD_SCHEDULE");
+    }
+  }
 }
 
 const SYSTEM_PROMPT = `You are the AI Company Builder for Braavolabs.
@@ -149,6 +195,7 @@ ${PRIMITIVES.map((p) => `- **${p.id}**: ${p.description}`).join("\n")}
 - Which primitives are needed
 - What agents to create (name, role, tools)
 - What pipelines to set up (name, trigger, steps)
+- Express scheduled times as cron in ${env.SCHEDULER_TZ}. Ask when the intended time zone is unclear.
 - Target channels/platforms if applicable
 
 ## Pipeline Step Rule (STRICT)
@@ -422,8 +469,9 @@ export async function continueBuildSession(
   const parsed = parseBuilderResponse(assistantText);
 
   if (parsed.ready) {
-    session.status = "ready";
+    if (session.status !== "clarifying") throw new AppError(409, "Build session already answered");
     session.companySpec = buildSpec(parsed.company);
+    session.status = "ready";
   } else if (session.turn >= MAX_CLARIFICATION_TURNS) {
     // Force ready after max turns — Claude should make best guesses
     session.messages.push({
@@ -438,8 +486,9 @@ export async function continueBuildSession(
     session.turn++;
 
     const finalParsed = parseBuilderResponse(finalText);
-    session.status = "ready";
+    if (session.status !== "clarifying") throw new AppError(409, "Build session already answered");
     session.companySpec = buildSpec(finalParsed.company ?? {});
+    session.status = "ready";
   }
 
   sessions.set(sessionId, session);
@@ -467,6 +516,7 @@ export async function confirmBuild(
   }
 
   const spec = session.companySpec;
+  checkSchedulePreviews(spec);
   // BRA-217: the agents' tool lists are model output. Filter them with the confirming user's role and plan BEFORE
   // the transaction (names the actor may not assign, unknown names: dropped, logged by filterAgentTools).
   const agentTools: string[][] = [];
@@ -536,6 +586,8 @@ export async function confirmBuild(
         },
       },
     });
+    // A lock wait or a long write may have crossed the reviewed tick. Roll back.
+    checkSchedulePreviews(spec);
     return created;
   });
 
@@ -612,6 +664,7 @@ function parseBuilderResponse(text: string): BuilderOutput {
 }
 
 function buildSpec(raw: any): CompanySpec {
+  const now = Date.now();
   const name = raw?.name ?? "My AI Company";
   const agents = (raw?.agents ?? []).map((a: any) => ({
     name: a.name ?? "Agent",
@@ -623,7 +676,6 @@ function buildSpec(raw: any): CompanySpec {
   }));
 
   // Detect required integrations from agent tools
-  const { TOOL_PROVIDER_MAP, PROVIDER_INFO } = require("../integration/checker");
   const allTools = agents.flatMap((a: any) => a.tools);
   const providerSet = new Map<string, string>();
   for (const tool of allTools) {
@@ -655,11 +707,12 @@ function buildSpec(raw: any): CompanySpec {
       if (!VALID_TRIGGERS.includes(trigger)) {
         trigger = p.schedule ? "SCHEDULED" : "MANUAL";
       }
-      if (trigger === "SCHEDULED" && !p.schedule) trigger = "MANUAL";
+      const schedulePreview = trigger === "SCHEDULED" ? previewSchedule(p.schedule, now) : undefined;
       return {
         name: p.name ?? "Default Pipeline",
         trigger,
-        schedule: p.schedule,
+        schedule: schedulePreview?.pattern,
+        schedulePreview,
         steps: (p.steps ?? []).map((s: any, i: number) => {
           // The model occasionally assigns steps to humans ("Founder",
           // "Owner") or roles it never created — those can never resolve
