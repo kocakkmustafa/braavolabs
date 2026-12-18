@@ -97,29 +97,30 @@ function fromMarkdown(payload: string) {
   return readDefinitions(rows.length ? rows : [{ content: payload }]);
 }
 
+function isDefinition(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  // MCP server descriptions use a prompts array, distinct from a skill's
+  // {system,user} prompt templates. Never reinterpret that inventory.
+  return ("fileName" in value && "content" in value) || "systemPrompt" in value ||
+    ("prompts" in value && !!value.prompts && typeof value.prompts === "object" && !Array.isArray(value.prompts)) ||
+    ("role" in value && "tools" in value);
+}
+
 export function definitionDraft(sourceType: string, payload: string) {
-  let definitions: ReturnType<typeof readDefinitions>;
-  if (sourceType === "claude-code-routine" || sourceType === "claude-automation") {
-    definitions = fromMarkdown(payload);
-  } else {
-    const manifest = sourceType === "openclaw" || sourceType === "nemoclaw";
-    let parsed: unknown;
-    try { parsed = JSON.parse(payload); } catch {
-      if (manifest) throw invalid();
-      return null;
-    }
-    // The format selector is untrusted. Even a package labelled n8n
-    // can be a Braavo bundle. Its extra nodes must never reach an adapter.
-    if (!manifest) {
-      const isFile = (v: unknown) => !!v && typeof v === "object" && (
-        ("fileName" in v && "content" in v) || "systemPrompt" in v || "prompts" in v || ("role" in v && "tools" in v)
-      );
-      const isPackage = parsed && typeof parsed === "object" &&
-        ("skills" in parsed || "agents" in parsed || "claudeMd" in parsed || isFile(parsed) || (Array.isArray(parsed) && parsed.some(isFile)));
-      if (!isPackage) return null;
-    }
-    definitions = readDefinitions(parsed);
+  const markdown = sourceType === "claude-code-routine" || sourceType === "claude-automation";
+  const manifest = sourceType === "openclaw" || sourceType === "nemoclaw";
+  let parsed: unknown;
+  try { parsed = JSON.parse(payload); } catch {
+    if (manifest) throw invalid();
+    if (!markdown) return null;
   }
+  // The format selector is untrusted. Even a package labelled n8n can
+  // be a Braavo bundle. Its extra nodes must never reach an adapter.
+  const packaged = parsed && typeof parsed === "object" &&
+    ("skills" in parsed || "agents" in parsed || "claudeMd" in parsed ||
+      isDefinition(parsed) || (Array.isArray(parsed) && parsed.some(isDefinition)));
+  if (!manifest && !markdown && !packaged) return null;
+  const definitions = markdown && !packaged ? fromMarkdown(payload) : readDefinitions(parsed);
 
   // enabled=false only disables scheduled triggers. The manual run guard
   // also requires zero steps. No executable agent, trigger or settings.

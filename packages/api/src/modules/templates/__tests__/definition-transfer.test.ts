@@ -74,3 +74,10 @@ it("does not pass raw agent definitions or prompt manifests on to graph conversi
     expect(JSON.stringify(result)).not.toContain("private");
   }
 });
+it("leaves the MCP prompt inventory with its own adapter", () => {
+  expect(definitionDraft("mcp", JSON.stringify({ name: "server", prompts: [{ name: "demo" }], tools: [] }))).toBeNull();
+});
+it.each(["claude-code-routine", "claude-automation"])("recognizes structured files behind a %s label", source => {
+  const bundle = shareDefinitions([privateAgent, privateAgent]);
+  expect(definitionDraft(source, JSON.stringify(bundle))?.config.definitions).toEqual(readDefinitions(bundle));
+});
