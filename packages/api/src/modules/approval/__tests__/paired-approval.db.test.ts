@@ -35,6 +35,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
   // Synthetic TLS terminator on loopback only. Exercise the actual native
   // header path, including Express proxy trust, with no client-scope injection.
   app.set("trust proxy", "loopback");
+  const { capturePairingHandle } = await import("../../device-pairing/handle");
+  app.use(capturePairingHandle);
   app.use(express.json());
   app.use("/auth", authRouter);
   app.use("/device-pairing/v1", pairingRouter(protocol, action => db.$transaction(action)));
@@ -94,11 +96,24 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
       const decision = { intentId, decision: "APPROVE", fingerprint: fingerprint(publicKey) };
       // Fresh purpose-bound reauthentication belongs to the auth authority.
       expect((await post("delegation/decide", owner.secret, decision)).status).toBe(403);
-      expect(await auth.confirmPairingDecision(account, owner.secret, decision, password)).toBe(true);
-      expect((await post("delegation/decide", owner.secret, decision)).status).toBe(200);
+      const decide = (body: unknown, handle = owner.secret) => post("delegation/decide", handle, body);
+      const confirmed = { ...decision, password };
+      expect((await decide(confirmed, phone.secret)).status).toBe(403);
+      expect((await decide({ ...confirmed, receiptId: "client" })).status).toBe(400);
+      expect((await decide({ ...confirmed, password: "ü".repeat(37) })).status).toBe(400);
+      expect((await decide({ ...confirmed, fingerprint: "0".repeat(64) })).status).toBe(403);
+      expect((await decide({ ...confirmed, password: "wrong" })).status).toBe(403);
+      expect(await db.pairingReceipt.count({ where: account })).toBe(0);
+      const accepted = await decide(confirmed);
+      expect(accepted.status).toBe(200);
+      expect(await accepted.json()).toEqual({ decision: "APPROVE", validUntil: expect.any(Number) });
+      expect((await decide(confirmed)).status).toBe(403);
+      expect(await db.pairingReceipt.count({ where: { ...account, consumedAt: { not: null } } })).toBe(1);
       expect((await post("enroll", phone.secret, {
         ...binding, confirmed: true, qrText, signature: await sign(enrollmentInput(owner.scope, challengeHash, binding)),
       })).status).toBe(200);
+      const devices = await post("list", owner.secret, {});
+      expect(await devices.json()).toEqual({ devices: [binding] });
       return { owner, phone, publicKey, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
     });
 
