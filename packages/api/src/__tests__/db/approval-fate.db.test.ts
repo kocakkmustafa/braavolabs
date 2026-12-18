@@ -18,6 +18,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import type { PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import { randomUUID } from "node:crypto";
+import { AsyncResource } from "node:async_hooks";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
@@ -183,6 +184,20 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
       expect(enqueueRunMock).not.toHaveBeenCalled();
     });
 
+    it("expires an actual tool gate and refuses late replay without dispatch or enqueue", async () => {
+      const runId = await seedRun(db, seed, "RUNNING");
+      expect((await callGate(runId)).status).toBe("PENDING_APPROVAL");
+      const [gate] = await approvalsOf(runId);
+      await db.approval.update({ where: { id: gate.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      await runApprovalExpiry();
+      const late = await invoke(decide, { params: { id: gate.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId);
+      expect(late.nextErr?.statusCode).toBe(409);
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("CANCELLED");
+      expect((await approvalsOf(runId)).map(a => a.status)).toEqual(["REJECTED"]);
+      expect(paidHandler).not.toHaveBeenCalled();
+      expect(enqueueRunMock).not.toHaveBeenCalled();
+    });
+
     it("control: a RUNNING run still enters the gate (PENDING approval, run WAITING_APPROVAL, tool not run)", async () => {
       delete process.env.JOB_STATE_DUAL_WRITE;
       const runId = await seedRun(db, seed, "RUNNING");
@@ -221,6 +236,113 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
         await expect(db.approval.update({ where: { id: a.id }, data: { status: "REJECTED", decidedBy: marker } })).rejects.toMatchObject({ code: "P2003" });
       }
     });
+
+    it("a stop already in flight closes the remaining gate if expiry wins after the stop read", async () => {
+      const runId = await seedRun(db, seed, "WAITING_APPROVAL");
+      const expired = await pendingSpend(runId, { expiresAt: new Date(Date.now() - 1000) });
+      const sibling = await pendingSpend(runId);
+      const store = await import("../../lib/db");
+      const transaction = store.tenantTx;
+      const sweep = AsyncResource.bind(runApprovalExpiry);
+      let completion: Date | null = null;
+      // Force the interleaving without sleeps. Both writers use their real transactions.
+      const spy = vi.spyOn(store, "tenantTx").mockImplementationOnce(async (...args) => {
+        await sweep();
+        completion = (await db.run.findUniqueOrThrow({ where: { id: runId } })).completedAt;
+        return transaction(...args);
+      });
+      try {
+        const result = await invoke(stop, { params: { id: runId }, auth: auth() }, seed.tenantId);
+        expect(result.nextErr).toBeUndefined();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(completion).not.toBeNull();
+      const run = await db.run.findUniqueOrThrow({ where: { id: runId } });
+      expect(run.status).toBe("CANCELLED");
+      expect(run.completedAt).toEqual(completion);
+      expect(await db.approval.count({ where: { runId, status: "REJECTED" } })).toBe(2);
+      expect(await db.activityLog.count({ where: { resourceId: expired.id, action: "approval.expired" } })).toBe(1);
+      expect(await db.activityLog.count({ where: { resourceId: sibling.id, action: "approval.closed_by_stop" } })).toBe(1);
+      expect(await db.activityLog.count({ where: { resourceId: runId, action: "run.stop" } })).toBe(0);
+    });
+
+    it.each([false, true])("stop racing expiry produces one closure with dual write %s", async dual => {
+      process.env.JOB_STATE_DUAL_WRITE = String(dual);
+      const runId = await seedRun(db, seed, "WAITING_APPROVAL", dual ? "NEEDS_APPROVAL" : null);
+      const gate = await pendingSpend(runId, { expiresAt: new Date(Date.now() - 1000) });
+      const [result] = await Promise.all([
+        invoke(stop, { params: { id: runId }, auth: auth() }, seed.tenantId),
+        runApprovalExpiry(), runApprovalExpiry(),
+      ]);
+      expect([undefined, 400]).toContain(result.nextErr?.statusCode);
+      const run = await db.run.findUniqueOrThrow({ where: { id: runId } });
+      expect(run.status).toBe("CANCELLED");
+      if (dual) expect(run.state).toBe("CANCELLED");
+      expect((await db.approval.findUniqueOrThrow({ where: { id: gate.id } })).status).toBe("REJECTED");
+      expect(await db.activityLog.count({ where: {
+        resourceId: gate.id, action: { in: ["approval.expired", "approval.closed_by_stop"] },
+      } })).toBe(1);
+    });
+
+    it("drains tied legacy pages and short deadlines across tenants once under concurrent sweeps", async () => {
+      const other = await seedTenant(db, "expiry-peer");
+      const prefix = randomUUID();
+      const old = new Date(Date.now() - 26 * 3600_000);
+      const rows = Array.from({ length: 205 }, (_, i) => {
+        const s = i % 2 ? seed : other;
+        return { id: prefix + String(i).padStart(3, "0"), pipelineId: s.pipelineId,
+          tenantId: s.tenantId, workspaceId: s.companyId, status: "WAITING_APPROVAL" as const };
+      });
+      const ids = rows.map(r => r.id);
+      const runFilter = { id: { in: ids } };
+      try {
+        await db.run.createMany({ data: rows });
+        await db.approval.createMany({ data: rows.map(r => ({
+          id: r.id, runId: r.id, tenantId: r.tenantId, description: "legacy", createdAt: old,
+        })) });
+        await db.approval.updateMany({ where: runFilter, data: { expiresAt: null } });
+        // A malformed earlier row must be isolated and retried only once its scope is repaired.
+        const badRun = await seedRun(db, other, "WAITING_APPROVAL");
+        const badGate = await pendingSpend(badRun, { createdAt: new Date(old.getTime() - 1000) });
+        const short = await seedRun(db, other, "WAITING_APPROVAL");
+        const shortGate = await pendingSpend(short, { tenantId: other.tenantId, expiresAt: new Date(Date.now() - 1000) });
+        const fresh = await seedRun(db, other, "WAITING_APPROVAL");
+        const freshGate = await pendingSpend(fresh, { tenantId: other.tenantId });
+        const handoff = await seedRun(db, other, "FAILED");
+        const proposal = await pendingSpend(handoff, { tenantId: other.tenantId, type: "HANDOFF", createdAt: old });
+        await Promise.all([runApprovalExpiry(), runApprovalExpiry()]);
+        expect(await db.run.count({ where: { ...runFilter, status: "CANCELLED" } })).toBe(rows.length);
+        expect(await db.approval.count({ where: { ...runFilter, status: "REJECTED" } })).toBe(rows.length);
+        expect((await db.approval.findUniqueOrThrow({ where: { id: shortGate.id } })).status).toBe("REJECTED");
+        expect((await db.run.findUniqueOrThrow({ where: { id: short } })).status).toBe("CANCELLED");
+        expect((await db.approval.findUniqueOrThrow({ where: { id: freshGate.id } })).status).toBe("PENDING");
+        expect((await db.run.findUniqueOrThrow({ where: { id: fresh } })).status).toBe("WAITING_APPROVAL");
+        expect((await db.approval.findUniqueOrThrow({ where: { id: proposal.id } })).status).toBe("REJECTED");
+        expect((await db.run.findUniqueOrThrow({ where: { id: handoff } })).status).toBe("FAILED");
+        await runApprovalExpiry();
+        expect((await db.approval.findUniqueOrThrow({ where: { id: badGate.id } })).status).toBe("PENDING");
+        expect((await db.run.findUniqueOrThrow({ where: { id: badRun } })).status).toBe("WAITING_APPROVAL");
+        await db.approval.update({ where: { id: badGate.id }, data: { tenantId: other.tenantId } });
+        await runApprovalExpiry();
+        expect((await db.run.findUniqueOrThrow({ where: { id: badRun } })).status).toBe("CANCELLED");
+        const expected = new Map<string, string>(rows.map(r => [r.id, r.tenantId]));
+        expected.set(badGate.id, other.tenantId);
+        expected.set(proposal.id, other.tenantId);
+        expected.set(shortGate.id, other.tenantId);
+        const audits = await db.activityLog.findMany({
+          where: { action: "approval.expired", resourceId: { in: [...expected.keys()] } },
+        });
+        expect(audits).toHaveLength(expected.size);
+        for (const audit of audits) {
+          expect(expected.get(audit.resourceId!)).toBe(audit.tenantId);
+          expected.delete(audit.resourceId!);
+        }
+        expect(expected.size).toBe(0);
+      } finally {
+        await dropTenants(db, [other.tenantId]);
+      }
+    }, 60000);
 
     it("G17 stamps new pending inputs, preserves shorter deadlines and rejects while unattended", async () => {
       const runId = await seedRun(db, seed, "WAITING_APPROVAL");
