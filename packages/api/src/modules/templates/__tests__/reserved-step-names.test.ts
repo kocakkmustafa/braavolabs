@@ -121,9 +121,7 @@ describe("portable company definitions", () => {
       pipelineType: "HIERARCHICAL", managerAgentId: "source-manager", trigger: "SCHEDULED",
       schedule: "0 9 * * *", config: { headers: [{ Authorization: "private-header" }] } }]);
     const exported = await exportCompanyToTemplate("co-1", "tenant-1");
-    expect(m.memoryFindMany).toHaveBeenCalledWith({
-      where: { companyId: "co-1", id: { in: [] } }, select: { id: true },
-    });
+    expect(m.memoryFindMany).not.toHaveBeenCalled();
     expect(JSON.stringify(exported)).not.toMatch(/private-|source-manager/);
     expect(exported.memorySeeds).toEqual([]);
     expect(exported.primitives).toEqual(["CONTENT"]);
@@ -179,9 +177,7 @@ it("strips embedded memory references and nested tool settings while preserving 
     systemPrompt: "ctx" + id + "x", model: "small", maxTokens: 500,
     tools: [{ name: "draft", connector: "mail", scopes: ["drafts.create"], settings: { token: "private" } }] }]);
   const snapshot = await exportCompanyToTemplate("co-1", "tenant-1");
-  expect(m.memoryFindMany).toHaveBeenCalledWith({
-    where: { companyId: "co-1", id: { in: expect.arrayContaining([id]) } }, select: { id: true },
-  });
+  expect(m.memoryFindMany).not.toHaveBeenCalled();
   expect(snapshot.agents[0].systemPrompt).toBe("[redacted]");
   expect(snapshot.agents[0].tools).toEqual([{ name: "draft", connector: "mail", scopes: ["drafts.create"] }]);
 });

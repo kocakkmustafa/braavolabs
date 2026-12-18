@@ -1,5 +1,6 @@
 import * as cron from "node-cron";
 import { z } from "zod";
+import { CONNECTOR_TOOL_NAME_PATTERN } from "../agent/tool-policy-config";
 import { AppError } from "../../middleware/error";
 import { unsafeTemplateText } from "./micro-app-manifest";
 import type { CompanyTemplateSnapshot } from "./templates.service";
@@ -14,15 +15,23 @@ export function portablePrimitives(value: unknown) {
     typeof item === "string" && primitiveEnum.safeParse(item.toUpperCase()).success) : [];
 }
 
-const text = z.string().transform(value => unsafeTemplateText(value) ? "[redacted]" : value);
-const identifier = z.string().min(1).max(256).regex(/^[a-zA-Z0-9_.:/-]+$/).refine(value => !unsafeTemplateText(value));
+// Descriptions and instructions have no trusted public/private boundary, even
+// in legacy snapshots. Retain only short structural labels. Reject ambiguous
+// labels instead of collapsing distinct roles or step names to one placeholder.
+const safeLabel = (value: string) => !unsafeTemplateText(value) &&
+  !/(secret|password|passwd|credential|bearer|api[-_ ]?key|private[-_ ]?key|cookie|(?:^|[ ._-])token(?:$|[ ._-])|c[a-z0-9]{24}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})/i.test(value);
+const label = z.string().min(1).max(120)
+  .regex(/^[\p{L}\p{M}\p{N}_.-]+(?: [\p{L}\p{M}\p{N}_.-]+){0,7}$/u).refine(safeLabel);
+const reference = z.string().min(1).max(256).regex(/^[a-zA-Z0-9_.:/-]+$/);
+const identifier = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/).refine(safeLabel);
+const model = z.string().max(128).regex(/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)?(?::[\w.-]+)?$/).refine(safeLabel);
 
 // Project only known definition fields. Opaque connector config, arbitrary
 // nested JSON, memory, bindings and execution state must never travel.
 // Reject ambiguous gate values instead of dropping an approval requirement.
 const step = z.object({
-  name: text,
-  agentRole: text,
+  name: z.union([label, z.string().regex(/^(manager:dispatch|delegate:[a-z0-9_.-]+)$/i).max(120).refine(safeLabel)]),
+  agentRole: label,
   order: z.number(),
   config: z.object({
     needsApproval: z.boolean().optional(),
@@ -51,24 +60,28 @@ function portableSchedule(value: string): boolean {
 
 // The micro-app exporter also understands connector requests. Keep labels
 // only. The existing tool policy still validates every publish/install.
-const tool = z.union([identifier, z.object({
-  name: identifier.optional(), connector: identifier.optional(), scopes: z.array(identifier).optional(),
+// Dynamic MCP names resolve against a tenant's own enabled servers. Never
+// grant a same-named tool in the destination or expose a source server ID.
+const tool = z.union([z.string().regex(CONNECTOR_TOOL_NAME_PATTERN), identifier, z.object({
+  name: identifier.refine(v => !CONNECTOR_TOOL_NAME_PATTERN.test(v)).optional(), connector: identifier.optional(), scopes: z.array(identifier).optional(),
 })]);
 
 const definition = z.object({
-  name: text,
-  description: text.nullable(),
+  name: label,
+  description: z.string().nullable().transform(() => null),
   primitives: z.unknown().transform(portablePrimitives),
   agents: z.array(z.object({
-    handle: identifier, name: text, role: text, systemPrompt: text, model: identifier,
-    maxTokens: z.number().int().positive(), tools: z.array(tool).nullish().transform(v => v ?? []),
+    handle: reference, name: label, role: label,
+    systemPrompt: z.string().transform(() => "[redacted]"), model,
+    maxTokens: z.number().int().positive(), tools: z.array(tool).nullish().transform(v =>
+      (v ?? []).filter(t => typeof t !== "string" || !CONNECTOR_TOOL_NAME_PATTERN.test(t))),
   })),
   pipelines: z.array(z.object({
-    name: text, description: text.nullish().transform(v => v ?? undefined),
+    name: label,
     trigger: z.enum(["MANUAL", "SCHEDULED", "WEBHOOK", "EVENT"]),
     schedule: z.string().refine(portableSchedule).nullish(),
     pipelineType: z.enum(["SEQUENTIAL", "HIERARCHICAL"]),
-    managerAgentHandle: identifier.optional(),
+    managerAgentHandle: reference.optional(),
     maxDelegationDepth: z.number().int().min(0).max(10),
     steps: z.array(step),
   })),
@@ -78,12 +91,16 @@ export function portableSnapshot(raw: unknown): CompanyTemplateSnapshot {
   const parsed = definition.safeParse(raw);
   if (!parsed.success) throw new AppError(400, "Invalid template definition");
   const { agents, pipelines, ...company } = parsed.data;
-  const handles = new Set(agents.map(a => a.handle));
+  const handles = new Map(agents.map((a, i) => [a.handle, `agent-${i + 1}`]));
   if (handles.size !== agents.length || pipelines.some(p =>
     (p.pipelineType === "HIERARCHICAL" || p.managerAgentHandle) && !handles.has(p.managerAgentHandle ?? ""))) {
     throw new AppError(400, "Invalid template agent reference");
   }
-  return { ...company, agents, pipelines: pipelines.map(p => ({
-    ...p, schedule: p.trigger === "SCHEDULED" ? p.schedule ?? undefined : undefined, config: {},
-  })), memorySeeds: [] };
+  return { ...company,
+    agents: agents.map(a => ({ ...a, handle: handles.get(a.handle)! })),
+    pipelines: pipelines.map(p => ({
+      ...p, managerAgentHandle: p.managerAgentHandle ? handles.get(p.managerAgentHandle) : undefined,
+      schedule: p.trigger === "SCHEDULED" ? p.schedule ?? undefined : undefined, config: {},
+    })), memorySeeds: [],
+  };
 }
