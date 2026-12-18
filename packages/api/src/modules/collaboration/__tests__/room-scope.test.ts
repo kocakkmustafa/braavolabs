@@ -424,6 +424,19 @@ describe("EKP-02 room control", () => {
     expect((await read()).control).toEqual(owner);
   });
 
+  it("allows a fresh claim after leaving and rejoining past expiry before cleanup", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const stale = await claim();
+    await leave(a, id);
+    vi.setSystemTime(Date.now() + 91_000);
+    const joined = await join(a, id);
+    const current = (joined.res.body as View).control;
+    expect(current.controllerUserId).toBeNull();
+    expect((await command(a, "claim", stale.revision)).error?.statusCode).toBe(409);
+    expect((await command(a, "claim", current.revision)).error).toBeUndefined();
+    expect((await read()).control.controllerUserId).toBe(a.userId);
+  });
+
   it("expires a controller before a late heartbeat without evicting another tenant", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const now = Date.now();

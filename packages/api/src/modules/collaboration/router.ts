@@ -446,9 +446,14 @@ collaborationRouter.post(
       const key = roomKey(tenantId, roomId);
       expireRoom(tenantId, key);
 
-      // Ensure user has a presence entry
+      // A returning user may have left the room before presence expired.
+      expirePresence(tenantId, userId, Date.now());
       const users = getTenantPresence(tenantId);
-      if (!users.has(userId)) {
+      const existing = users.get(userId);
+      if (existing) {
+        existing.lastSeen = new Date().toISOString();
+        existing.status = "online";
+      } else {
         users.set(userId, {
           userId,
           userName: userName ?? "User",
