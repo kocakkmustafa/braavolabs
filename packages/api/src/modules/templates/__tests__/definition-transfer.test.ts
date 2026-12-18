@@ -1,0 +1,30 @@
+import { describe, expect, it } from "vitest";
+import { readDefinitions, shareDefinitions } from "../definition-transfer";
+
+const privateAgent = {
+  id: "private-id", name: "private-name", role: "content_writer", systemPrompt: "private-prose",
+  model: "private-model", tools: ["mcp_private_endpoint", "recall_memory", { name: "create_draft", token: "private" }],
+  memory: ["private"], config: { key: "private" }, autoApprove: true,
+};
+describe("definition files", () => {
+  it("round trips public structure without exporting source labels, prompts, grants or tool arguments", () => {
+    const exported = shareDefinitions([privateAgent, { ...privateAgent, role: "private" }]);
+    expect(JSON.stringify(exported)).not.toContain("private");
+    expect(readDefinitions(exported)).toEqual([
+      { name: "Agent-1", role: "content_writer", tools: ["create_draft", "recall_memory"], setupRequired: true },
+      { name: "Agent-2", role: "role-2", tools: ["create_draft", "recall_memory"], setupRequired: true },
+    ]);
+    expect(readDefinitions(exported.skills)).toEqual(readDefinitions(exported));
+  });
+  it("rebuilds individual and legacy definitions and discards file and command content", () => {
+    const item = { ...privateAgent, fileName: "../private", content: "private", enabled: true, signature: "private" };
+    const projected = readDefinitions(item);
+    expect(readDefinitions({ skills: [item], settings: { command: "private" }, hooks: ["private"] })).toEqual(projected);
+    expect(JSON.stringify(projected)).not.toMatch(/private|enabled|signature/);
+  });
+  it.each([null, "private", {}, { skills: [] }, { skills: "private" }, { tools: "private" }, { skills: [privateAgent, null] }])(
+    "rejects a malformed input without leaking its fields", raw => {
+      expect(() => readDefinitions(raw)).toThrow("Invalid definition package");
+    },
+  );
+});
