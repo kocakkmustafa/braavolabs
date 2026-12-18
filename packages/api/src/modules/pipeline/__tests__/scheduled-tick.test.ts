@@ -8,12 +8,12 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 
 const prismaMock = vi.hoisted(() => ({
-  pipeline: { findUnique: vi.fn(), update: vi.fn() },
+  pipeline: { findUnique: vi.fn(), update: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
   // run.findUnique is used by enqueueRun to snapshot the run's tenantId.
-  run: { create: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn() },
+  run: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn() },
   activityLog: { create: vi.fn() },
 }));
-vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
+vi.mock("../../../lib/db", () => ({ prisma: prismaMock, tenantTx: (fn: (tx: unknown) => unknown) => fn(prismaMock) }));
 
 const claimQuotaMock = vi.hoisted(() => vi.fn());
 const incrementMeterMock = vi.hoisted(() => vi.fn());
@@ -720,5 +720,46 @@ describe("processScheduledTick — PENDING/RUNNING overlap (BRA-P2-06)", () => {
     await processScheduledTick(makeJob());
     expect(prismaMock.run.findFirst).not.toHaveBeenCalled();
     expect(slotKeyCalls()).toHaveLength(0);
+  });
+});
+
+describe("OTO-05 scheduled failure guard before quota", () => {
+  beforeEach(() => {
+    prismaMock.pipeline.findUnique.mockResolvedValue(activePipeline);
+    prismaMock.pipeline.findFirst.mockResolvedValue({ updatedAt: new Date(1) });
+    prismaMock.pipeline.updateMany.mockResolvedValue({ count: 1 });
+    prismaMock.run.count.mockResolvedValue(2);
+  });
+
+  it("uses trusted settings, persists only the reason and takes no quota or queue slot", async () => {
+    const policy = vi.fn().mockResolvedValue({ threshold: 2, activeSince: new Date(0) });
+    const job = makeJob();
+    job.data.threshold = 20;
+    await processScheduledTick(job, policy);
+    expect(policy).toHaveBeenCalledWith(prismaMock, {
+      tenantId: "tenant-1", companyId: "co-1", pipelineId: "pipe-1",
+    });
+    expect(prismaMock.pipeline.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { enabled: false } }));
+    expect(prismaMock.activityLog.create).toHaveBeenCalledWith({ data: {
+      tenantId: "tenant-1", actor: "system", action: "pipeline.schedule.pause",
+      resource: "pipeline", resourceId: "pipe-1",
+      details: { reason: "consecutive_failures", threshold: 2, consecutiveFailures: 2 },
+    } });
+    expect(claimQuotaMock).not.toHaveBeenCalled();
+    expect(runQueueMock.add).not.toHaveBeenCalled();
+  });
+
+  it.each([0, -1, NaN, 1.5])("never substitutes a default for invalid threshold %s", async threshold => {
+    await expect(processScheduledTick(makeJob(), async () => ({ threshold, activeSince: new Date(0) })))
+      .rejects.toThrow("Invalid scheduled failure policy");
+    expect(prismaMock.pipeline.updateMany).not.toHaveBeenCalled();
+    expect(claimQuotaMock).not.toHaveBeenCalled();
+  });
+
+  it("a concurrent schedule edit produces neither false reason nor charge", async () => {
+    prismaMock.pipeline.updateMany.mockResolvedValueOnce({ count: 0 });
+    await processScheduledTick(makeJob(), async () => ({ threshold: 2, activeSince: new Date(0) }));
+    expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
+    expect(claimQuotaMock).not.toHaveBeenCalled();
   });
 });
