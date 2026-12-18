@@ -1,5 +1,17 @@
 [
   {
+    "file": "packages/api/src/lib/paired-outbox.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies."
+  },
+  {
+    "file": "packages/api/src/lib/paired-outbox.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Only a fresh pending grant may consume the transaction-local attestation. Column-restricted INSERT uses DB defaults and parameterized values."
+  },
+  {
     "file": "packages/api/src/lib/device-credential-store.ts",
     "kind": "queryRaw",
     "count": 2,
