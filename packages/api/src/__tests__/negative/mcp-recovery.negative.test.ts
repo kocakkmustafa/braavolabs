@@ -47,6 +47,14 @@ describe("MCP recovery through the tool executor", () => {
     decrypt.mockReturnValue(JSON.stringify({ apiKey: SECRET }));
   });
 
+  it.each(["{", "{}", '{"result":null}'])("treats unusable replies as uncertain: %s", async body => {
+    transport.mockResolvedValue(new Response(body));
+    const res = await executeTool("mcp_acme_lookup", {}, { ...ctx, extraTools: await connectorTool() });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe("FAILED");
+    expect(res.error).toContain("The action may have run");
+  });
+
   it.each([0, 404, 408, 504])("does not replay or echo transport failure %i", async status => {
     if (status) transport.mockResolvedValue(new Response(SECRET, { status }));
     else transport.mockRejectedValue(new Error("socket closed " + SECRET));

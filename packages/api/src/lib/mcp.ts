@@ -63,6 +63,7 @@ async function callMcp<T>(
   // SSRF: validate + pin the resolved address to the socket (no DNS-rebinding
   // gap) and re-validate every redirect hop. The connector credentials must
   // never follow a redirect to another origin or an internal address.
+  const invoking = body.method === "tools/call";
   let res: Response;
   const auth = authHeaders(authMethod, creds);
   // A query string can carry a token too, so it also forces HTTPS.
@@ -85,11 +86,16 @@ async function callMcp<T>(
     }, {
       // Credentials must never travel in cleartext: HTTPS is mandatory
       // (initial URL and every redirect hop) whenever auth headers are sent.
+      // Even a same-origin 307/308 would send the action twice.
+      ...(invoking ? { maxRedirects: 0 } : {}),
       requireHttps: Object.keys(auth).length > 0 || hasQuery,
     });
   } catch (err) {
+    if (invoking && err instanceof SsrfError && err.message === "Too many redirects") {
+      throw new AppError(502, interrupted);
+    }
     if (err instanceof SsrfResponseTooLargeError) {
-      throw new AppError(502, "MCP server response too large");
+      throw new AppError(502, invoking ? interrupted : "MCP server response too large");
     }
     if (err instanceof SsrfError && /HTTPS is required/.test(err.message)) {
       throw new AppError(
@@ -100,14 +106,14 @@ async function callMcp<T>(
     if (err instanceof SsrfError) {
       throw new AppError(400, `Connector URL rejected: ${err.message}`);
     }
-    throw new AppError(502, body.method === "tools/call" ? interrupted : "MCP connection interrupted. Check the server and reconnect.");
+    throw new AppError(502, invoking ? interrupted : "MCP connection interrupted. Check the server and reconnect.");
   }
   if (!res.ok) {
     logger.warn({ status: res.status }, "MCP HTTP error");
     if (res.status === 404) {
-      throw new AppError(502, body.method === "tools/call" ? missingSession : "MCP returned 404. Check the connector URL and reconnect.");
+      throw new AppError(502, invoking ? missingSession : "MCP returned 404. Check the connector URL and reconnect.");
     }
-    if (body.method === "tools/call" && (res.status === 408 || res.status >= 500)) {
+    if (invoking && (res.status < 400 || res.status === 408 || res.status >= 500)) {
       throw new AppError(502, interrupted);
     }
     throw new AppError(502, `MCP server returned ${res.status}`);
@@ -117,15 +123,15 @@ async function callMcp<T>(
     json = (await res.json()) as JsonRpcResponse;
   } catch {
     // Parser errors can quote upstream text; never forward them.
-    throw new AppError(502, "MCP yanıtı geçersiz JSON");
+    throw new AppError(502, invoking ? interrupted : "MCP yanıtı geçersiz JSON");
   }
   // A body of `null`, a scalar or an array is valid JSON but not a JSON-RPC response.
   if (json === null || typeof json !== "object" || Array.isArray(json)) {
-    throw new AppError(502, "MCP yanıtı geçersiz");
+    throw new AppError(502, invoking ? interrupted : "MCP yanıtı geçersiz");
   }
   if (json.error !== undefined && json.error !== null) {
     if (typeof json.error !== "object" || Array.isArray(json.error)) {
-      throw new AppError(502, "MCP sunucusu hata döndürdü");
+      throw new AppError(502, invoking ? interrupted : "MCP sunucusu hata döndürdü");
     }
     const msg = scrubSecrets(`MCP error ${json.error.code}: ${json.error.message}`, credentialSecrets(authMethod, creds));
     throw new AppError(502, msg as string);
@@ -170,5 +176,8 @@ export async function callTool(
     authMethod,
     creds,
   );
-  return result ?? {};
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    throw new AppError(502, interrupted);
+  }
+  return result;
 }
