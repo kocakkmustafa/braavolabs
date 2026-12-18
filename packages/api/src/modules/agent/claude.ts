@@ -8,6 +8,7 @@ import type { MessageParam } from "@anthropic-ai/sdk/resources/messages";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 import { getTool, type ToolDefinition } from "./registry";
+import { controlInput } from "../external/webhook";
 import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant, type ToolExecResult } from "./tool-executor";
 import { runLocalAgentLoop } from "./claude-local";
 import { approvalIdFromPauseError, approvalPauseText } from "./approval-pause";
@@ -1453,7 +1454,11 @@ async function runProviderAgentLoopInner(
 
     if (govContext && process.env.RUN_COST_ATTRIBUTION === "true") await observeTurn(govContext, callConfig, result, activeSource);
     if (settled?.overrun) throw new SpendBlocked("overrun");
-    const requestedCalls = result.toolCalls ?? [];
+    const requestedCalls = (result.toolCalls ?? []).map((call) =>
+      call.name === "external_control" || call.name === "list_webhook_targets"
+        ? { ...call, argumentsJson: JSON.stringify(controlInput(call.name, parseToolArgs(call.argumentsJson))) }
+        : call,
+    );
     if (toolsForbidden && requestedCalls.length > 0) {
       throw new Error("Tool calls are not allowed for this request");
     }

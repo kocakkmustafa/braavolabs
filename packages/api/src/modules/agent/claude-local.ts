@@ -7,6 +7,7 @@
  * and the system uses the standard Anthropic SDK (claude.ts).
  */
 
+import { controlInput } from "../external/webhook";
 import { drainDispatches } from "./resume-claim";
 import { spawn } from "node:child_process";
 import { logger } from "../../lib/logger";
@@ -77,10 +78,10 @@ function parseToolCalls(
     try {
       const parsed = JSON.parse(match[1].trim());
       if (parsed.tool) {
-        calls.push({ name: parsed.tool, input: parsed.input ?? {} });
+        calls.push({ name: parsed.tool, input: controlInput(parsed.tool, parsed.input ?? {}) });
       }
     } catch {
-      logger.warn({ raw: match[1] }, "Failed to parse tool_call block");
+      logger.warn({}, "Failed to parse tool_call block");
     }
   }
 

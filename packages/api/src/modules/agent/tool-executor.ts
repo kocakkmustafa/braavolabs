@@ -3,6 +3,7 @@
  * rate limiting, tenant isolation, and audit logging.
  */
 
+import { allowedTarget, controlInput, usesWebhook } from "../external/webhook";
 import { prisma, tenantTx } from "../../lib/db";
 import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
 import { openBoundedQuestion } from "./question-limit";
@@ -202,7 +203,7 @@ const SECONDARY_ID_VALIDATORS: Record<
 //   - voiceId    → external ElevenLabs voice identifier, not a DB row
 //   - tenantId   → if present in input it is ignored; context.tenantId wins
 //   - targetId   → external_control: a platform workflow/scenario id or a
-//                  webhook URL, NOT a Braavolabs row (the connectionId it acts
+//                  webhook id, NOT a Braavolabs row (the connectionId it acts
 //                  through is what's tenant-validated above)
 const SAFE_INPUT_ID_FIELDS = new Set(["companyId", "voiceId", "tenantId", "targetId"]);
 
@@ -274,6 +275,7 @@ export async function guardUngovernedTenantScope(
   toolName: string,
   tenantId?: string,
 ): Promise<string | null> {
+  if (toolName === "list_webhook_targets" && !tenantId) return "Tenant scope required";
   if (requiresGovernedTenantScope(tool, input)) {
     return `Tool "${toolName}" requires a tenant-scoped pipeline run (companyId in input)`;
   }
@@ -518,6 +520,7 @@ export async function executeTool(
   },
 ): Promise<ToolExecResult> {
   const start = Date.now();
+  input = controlInput(toolName, input);
   const guard = context.toolGuard;
   const {tenantId, companyId, runId, runStepId, claimStartedAt} = context;
   const event = guard && runId && runStepId && claimStartedAt && context.toolOrdinal ? {
@@ -763,7 +766,7 @@ export async function executeTool(
     if (!dynamicTool && tool.meta?.injectTenantId) scopedInput = withActingTenant(scopedInput, context.tenantId);
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
-    logger.warn({ toolName, tenantId: context.tenantId, error }, "Tool tenant isolation blocked");
+    logger.warn({ toolName, tenantId: context.tenantId, error: tool.meta?.externalControl ? "Invalid control input" : error }, "Tool tenant isolation blocked");
     return {
       output: null,
       status: "FAILED",
@@ -891,7 +894,7 @@ export async function executeTool(
     // platform + label for a human-readable approval card.
     const conn = await prisma.externalConnection.findFirst({
       where: { id: connectionId, tenantId: context.tenantId },
-      select: { platform: true, label: true },
+      select: { id: true, tenantId: true, platform: true, label: true, enabled: true, encryptedCredentials: true },
     });
     if (!conn) {
       return {
@@ -901,7 +904,12 @@ export async function executeTool(
         error: "Connection not found in your workspace",
       };
     }
-    const description = `${action} ${conn.platform} automation "${conn.label}"`;
+    if (!allowedTarget(conn, action, targetId)) {
+      return { output: null, status: "FAILED", durationMs: Date.now() - start, error: "Invalid control target" };
+    }
+    const description = usesWebhook(conn.platform)
+      ? `${action} ${conn.platform} webhook ${targetId}`
+      : `${action} ${conn.platform} automation "${conn.label}"`;
     const approval = await prisma.approval.create({
       data: {
         runId: context.runId,

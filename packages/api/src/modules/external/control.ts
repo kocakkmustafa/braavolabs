@@ -16,6 +16,7 @@
  * That gate is intentionally NOT in this slice — runControlAction is the shared
  * executor both paths will call once the approval layer lands.
  */
+import { allowedTarget, usesWebhook, webhookAad, webhookCipher, webhookId } from "./webhook";
 import { prisma } from "../../lib/db";
 import { decrypt } from "../../lib/encryption";
 import { AppError } from "../../middleware/error";
@@ -36,6 +37,7 @@ const NO_CAPS: ExternalCapabilities = {
 
 /** What can be controlled on a platform — drives the UI buttons + the gate. */
 export function capabilitiesFor(platform: string): ExternalCapabilities {
+  if (usesWebhook(platform)) return { ...NO_CAPS, discover: true, trigger: true };
   return ADAPTERS[platform]?.capabilities ?? NO_CAPS;
 }
 
@@ -44,6 +46,7 @@ interface ControllableConnection {
   tenantId: string;
   platform: string;
   baseUrl: string;
+  enabled?: boolean;
   encryptedCredentials: string;
 }
 
@@ -60,6 +63,10 @@ function decryptKey(conn: ControllableConnection): string {
 export async function listExternalWorkflows(
   conn: ControllableConnection,
 ): Promise<ExternalWorkflowSummary[]> {
+  if (usesWebhook(conn.platform)) {
+    const id = webhookId(conn);
+    return id ? [{ id, name: "Webhook", active: true }] : [];
+  }
   const adapter = ADAPTERS[conn.platform];
   if (!adapter?.capabilities.discover || !adapter.discoverWorkflows) {
     throw new AppError(400, `${conn.platform} does not support listing automations`);
@@ -75,7 +82,7 @@ export async function listExternalWorkflows(
 /**
  * Run a control action against the connected platform and audit it.
  * `targetId` is platform-specific (workflow/scenario id, execution id, or — for
- * GENERIC trigger — a full https webhook URL).
+ * GENERIC trigger — an opaque webhook id).
  */
 export async function runControlAction(args: {
   conn: ControllableConnection;
@@ -87,13 +94,16 @@ export async function runControlAction(args: {
   const adapter = ADAPTERS[conn.platform];
   if (!adapter) throw new AppError(400, `No adapter for platform ${conn.platform}`);
   const caps = adapter.capabilities;
+  if (!allowedTarget(conn, type, targetId)) throw new AppError(400, "Invalid control target");
+  const webhook = usesWebhook(conn.platform);
+  let destination = targetId;
 
   // Map action → required capability + bound executor. Refuse anything the
   // platform can't actually back (honest control surface).
   let exec: (() => Promise<ControlResult>) | null = null;
   const cfg = { baseUrl: conn.baseUrl, apiKey: "", cursor: null as string | null };
   if (type === "TRIGGER" && caps.trigger && adapter.triggerWorkflow) {
-    exec = () => adapter.triggerWorkflow!(cfg, targetId);
+    exec = () => adapter.triggerWorkflow!(cfg, destination);
   } else if (type === "PAUSE" && caps.pauseResume && adapter.setActive) {
     exec = () => adapter.setActive!(cfg, targetId, false);
   } else if (type === "RESUME" && caps.pauseResume && adapter.setActive) {
@@ -103,14 +113,23 @@ export async function runControlAction(args: {
   }
   if (!exec) throw new AppError(400, `${conn.platform} does not support ${type}`);
 
-  cfg.apiKey = decryptKey(conn);
+  if (webhook) {
+    try {
+      destination = decrypt(webhookCipher(conn.encryptedCredentials)!, webhookAad(conn));
+    } catch {
+      throw new AppError(502, "Webhook unavailable");
+    }
+  } else {
+    cfg.apiKey = decryptKey(conn);
+  }
 
   try {
-    const result = await exec();
+    const response = await exec();
+    const result = webhook ? { ok: true, detail: "Webhook triggered" } : response;
     await writeAudit(conn, actor, type, targetId, true, result.detail);
     return result;
   } catch (err) {
-    const message = (err as Error).message.slice(0, 300);
+    const message = webhook ? "Webhook unavailable" : (err as Error).message.slice(0, 300);
     await writeAudit(conn, actor, type, targetId, false, message);
     throw new AppError(502, `${type} failed: ${message}`);
   }

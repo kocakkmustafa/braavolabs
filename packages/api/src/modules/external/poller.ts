@@ -13,6 +13,7 @@
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runWithoutTenant } from "../../lib/tenant-context";
+import { pollCredential } from "./webhook";
 import { decrypt } from "../../lib/encryption";
 import { n8nAdapter } from "./adapters/n8n";
 import { makeAdapter } from "./adapters/make";
@@ -101,7 +102,7 @@ async function pollConnectionImpl(conn: PollableConnection): Promise<void> {
 
   let apiKey: string;
   try {
-    apiKey = decrypt(conn.encryptedCredentials, credentialsAad(conn.tenantId, conn.id));
+    apiKey = decrypt(pollCredential(conn.encryptedCredentials), credentialsAad(conn.tenantId, conn.id));
   } catch {
     await prisma.externalConnection.update({
       where: { id: conn.id },
