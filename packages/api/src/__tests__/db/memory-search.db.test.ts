@@ -89,6 +89,17 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
     }
   }, 30_000);
 
+  const record = async (memory: { id: string; content: string; companyId: string; type: string }, pipelineId: string, failed = false) => {
+    const run = await db.run.create({ data: { pipelineId, status: failed ? "FAILED" : "COMPLETED" } });
+    const step = await db.runStep.create({ data: {
+      runId: run.id, name: "recall", stepIndex: 0, reasoning: "test recall", status: "COMPLETED",
+    } });
+    await db.toolCall.create({ data: {
+      runStepId: step.id, toolName: "recall_memory", input: { companyId: memory.companyId },
+      status: "COMPLETED", output: { results: [{ id: memory.id, content: memory.content, type: memory.type }] },
+    } });
+  };
+
   it("SOH-06 requires a fresh human review of the exact company candidate and only commits once", async () => {
     const admin = randomUUID();
     const peer = randomUUID();
@@ -132,16 +143,6 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
       await db.memoryItem.update({ where: { id: candidate.id }, data: { content: "changed candidate" } });
       expect((await post(candidate.id, old)).status).toBe(409);
       const fresh = await review(candidate.id);
-      const record = async (memory: typeof candidate, pipelineId: string, failed = false) => {
-        const run = await db.run.create({ data: { pipelineId, status: failed ? "FAILED" : "COMPLETED" } });
-        const step = await db.runStep.create({ data: {
-          runId: run.id, name: "recall", stepIndex: 0, reasoning: "test recall", status: "COMPLETED",
-        } });
-        await db.toolCall.create({ data: {
-          runStepId: step.id, toolName: "recall_memory", input: { companyId: memory.companyId },
-          status: "COMPLETED", output: { results: [{ id: memory.id, content: memory.content, type: memory.type }] },
-        } });
-      };
       const current = await db.memoryItem.findUniqueOrThrow({ where: { id: candidate.id } });
       await record(current, own.pipelineId);
       await record(current, own.pipelineId);
@@ -177,6 +178,95 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
       expect(JSON.stringify(logs)).not.toMatch(/candidate|hidden/);
       expect(provider).not.toHaveBeenCalled();
     } finally { vi.stubEnv("MEMORY_CONSENT", "false"); }
+  });
+
+  it("SOH-07 serializes proposals, withdrawal and consent against the exact saved revision", async () => {
+    const { tenantId, companyId } = own;
+    const owner = randomUUID();
+    const peer = randomUUID();
+    for (const id of [owner, peer]) {
+      await db.user.create({ data: { id, tenantId, role: "ADMIN", email: id + "@example.invalid" } });
+      await db.companyMember.create({ data: { tenantId, companyId, userId: id, role: "OWNER" } });
+    }
+    const saved = await db.memoryItem.create({
+      data: { companyId, type: "SEMANTIC", status: "APPROVED", content: "original approved" },
+    });
+    const send = (id: string, path: string, body: object, actor = owner) =>
+      http(url.replace("/search", "/" + id + "/" + path), {
+        method: "POST", body: JSON.stringify({ companyId, ...body }),
+        headers: { Authorization: "Bearer " + jwt.sign({ tenantId, userId: actor, role: "OWNER" }, key), "Content-Type": "application/json" },
+      });
+    const edit = (body: object, actor = owner) =>
+      send(saved.id, "edit", { confirmed: true, version: "memory-edit.v1", ...body }, actor);
+    const proposal = { action: "PROPOSE", content: "new synthetic text", updatedAt: saved.updatedAt.toISOString() };
+    const read = (id: string) => db.memoryItem.findUniqueOrThrow({ where: { id } });
+    const undo = (candidateId: string, actor = owner) => edit({ action: "UNDO", candidateId }, actor);
+    vi.stubEnv("MEMORY_SAVED_EDIT", "false");
+    expect((await edit(proposal)).status).toBe(404);
+    vi.stubEnv("MEMORY_SAVED_EDIT", "true");
+    vi.stubEnv("MEMORY_CONSENT", "true");
+    try {
+      expect((await edit(proposal, userId)).status).toBe(403);
+      expect((await edit({ ...proposal, companyId: foreign.companyId })).status).toBe(404);
+      expect((await edit({ ...proposal, confirmed: false })).status).toBe(400);
+      expect((await edit({ ...proposal, content: " " })).status).toBe(400);
+      expect((await edit({ ...proposal, updatedAt: new Date(0).toISOString() })).status).toBe(409);
+      const race = await Promise.all([edit(proposal), edit(proposal)]);
+      expect(race.map(r => r.status).sort()).toEqual([200, 409]);
+      const { candidateId } = await race.find(r => r.ok)!.json() as { candidateId: string };
+      expect(await read(saved.id)).toEqual(saved);
+      expect((await undo(candidateId, peer)).status).toBe(409);
+      const member = { tenantId, companyId, userId: owner };
+      await db.companyMember.updateMany({ where: member, data: { role: "MEMBER" } });
+      expect((await undo(candidateId)).status).toBe(404);
+      await db.companyMember.updateMany({ where: member, data: { role: "OWNER" } });
+      expect(await (await undo(candidateId)).json()).toEqual({
+        version: "memory-edit.v1", id: saved.id, candidateId, status: "DEPRECATED",
+      });
+      expect((await undo(candidateId)).status).toBe(409);
+      expect(await read(saved.id)).toEqual(saved);
+      const replacement = await (await edit(proposal)).json() as { candidateId: string };
+      const next = replacement.candidateId;
+      const consent = (body: object) => send(next, "consent", body);
+      const preview = await (await consent({ action: "PREVIEW" })).json() as {
+        review: string; expiresAtMs: number; version: string;
+      };
+      expect(preview).toMatchObject({ version: "memory-replacement.v1", replaces: { id: saved.id, updatedAt: proposal.updatedAt } });
+      const decision = { confirmed: true, action: "APPROVE", version: preview.version, review: preview.review, expiresAtMs: preview.expiresAtMs };
+      expect((await consent({ ...decision, version: "memory-consent.v1" })).status).toBe(409);
+      expect((await consent(decision)).status).toBe(409);
+      const sibling = await db.company.create({ data: { tenantId, name: "Other", slug: randomUUID() } });
+      const pipeline = await db.pipeline.create({ data: { companyId: sibling.id, name: "Recall", steps: [] } });
+      const copy = await db.memoryItem.create({ data: { companyId: sibling.id, type: "SEMANTIC", content: proposal.content } });
+      await record(await read(next), own.pipelineId);
+      await record(copy, pipeline.id);
+      expect((await consent(decision)).status).toBe(200);
+      expect((await undo(next)).status).toBe(409);
+      expect((await read(saved.id)).status).toBe("DEPRECATED");
+      expect((await read(next)).status).toBe("APPROVED");
+      const logs = await db.activityLog.findMany({ where: { tenantId, actor: owner, resource: "memory" } });
+      expect(logs).toHaveLength(4);
+      expect(JSON.stringify(logs)).not.toContain(proposal.content);
+
+      const parent = await read(next);
+      const again = (actor: typeof owner) => send(next, "edit", {
+        ...proposal, confirmed: true, version: "memory-edit.v1", content: "second proposal",
+        updatedAt: parent.updatedAt.toISOString(),
+      }, actor);
+      const orphan = await (await again(owner)).json() as { candidateId: string };
+      expect((await again(peer)).status).toBe(409);
+      await db.companyMember.deleteMany({ where: member });
+      expect((await again(peer)).status).toBe(200);
+      expect((await read(orphan.candidateId)).status).toBe("DEPRECATED");
+      expect(await read(next)).toEqual(parent);
+      expect(await db.activityLog.count({
+        where: { tenantId, actor: peer, resourceId: next, action: "memory.edit.orphaned" },
+      })).toBe(1);
+      expect(provider).not.toHaveBeenCalled();
+    } finally {
+      vi.stubEnv("MEMORY_SAVED_EDIT", "false");
+      vi.stubEnv("MEMORY_CONSENT", "false");
+    }
   });
 
   it("SOH-08 scopes saved reads and writes to live members, including same-tenant revocation", async () => {

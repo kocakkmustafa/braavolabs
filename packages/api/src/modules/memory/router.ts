@@ -27,6 +27,13 @@ memoryRouter.use((_req, res, next) => {
   next();
 });
 
+memoryRouter.post("/:id/edit", requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    const { editMemory } = await import("./edit");
+    res.json(await editMemory(req.auth!, req.params.id, req.body));
+  } catch (err) { next(err); }
+});
+
 // Human decisions only. Never register as an agent tool.
 memoryRouter.post("/:id/consent", requirePermission("approval:decide"), async (req, res, next) => {
   try {

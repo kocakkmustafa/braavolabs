@@ -5,13 +5,14 @@ import { tenantTx } from "../../lib/db";
 import { currentTenantId } from "../../lib/tenant-context";
 import { AppError } from "../../middleware/error";
 
-const version = "memory-consent.v1";
+const normalVersion = "memory-consent.v1";
+const editVersion = "memory-replacement.v1";
 const companyId = z.string().trim().min(1).max(200);
 const input = z.union([
   z.strictObject({ companyId, action: z.literal("PREVIEW") }),
   z.strictObject({
     companyId, action: z.enum(["APPROVE", "REJECT"]), confirmed: z.literal(true),
-    version: z.literal(version), expiresAtMs: z.number().int().positive().safe(),
+    version: z.enum([normalVersion, editVersion]), expiresAtMs: z.number().int().positive().safe(),
     review: z.string().regex(/^[a-f0-9]{64}$/),
   }),
 ]);
@@ -40,10 +41,20 @@ export async function memoryConsent(actor: { userId: string; tenantId: string },
       )
       SELECT clock_timestamp() AS stamp FROM candidate`;
     if (!locked) throw new AppError(404, "Candidate unavailable");
-    const item = await tx.memoryItem.findFirstOrThrow({
+    const { editParentId, editParentAt, editProposerId, ...item } = await tx.memoryItem.findFirstOrThrow({
       where: { ...scope, status: "CANDIDATE" },
-      select: { id: true, companyId: true, type: true, content: true, confidence: true, updatedAt: true },
+      select: { id: true, companyId: true, type: true, content: true, confidence: true, updatedAt: true,
+        editParentId: true, editParentAt: true, editProposerId: true },
     });
+    const version = editParentId === null ? normalVersion : editVersion;
+    if (request.action !== "PREVIEW" && request.version !== version) throw new AppError(409, "Review changed");
+    if (editParentId !== null) {
+      if (process.env.MEMORY_SAVED_EDIT !== "true" || !editParentAt || editProposerId !== userId ||
+          !await tx.companyMember.findFirst({
+            where: { tenantId, companyId: item.companyId, userId, role: "OWNER" }, select: { id: true },
+          })) throw new AppError(404, "Candidate unavailable");
+    }
+    const replacement = editParentId === null ? undefined : { id: editParentId, updatedAt: editParentAt };
     const now = locked.stamp.getTime();
     const expiresAtMs = request.action === "PREVIEW" ? now + windowMs : request.expiresAtMs;
     if (!Number.isSafeInteger(now) || expiresAtMs <= now || expiresAtMs > now + windowMs) {
@@ -53,10 +64,10 @@ export async function memoryConsent(actor: { userId: string; tenantId: string },
     // used in the passive context plus its version and authenticated reviewer.
     const mac = createHmac("sha256", env.JWT_SECRET).update(JSON.stringify([
       version, tenantId, userId, item.companyId, item.id, item.type, item.content,
-      item.confidence, item.updatedAt.getTime(), expiresAtMs,
+      item.confidence, item.updatedAt.getTime(), expiresAtMs, ...(replacement ? [replacement] : []),
     ])).digest();
     if (request.action === "PREVIEW") {
-      return { version, expiresAtMs, review: mac.toString("hex"), item };
+      return { version, expiresAtMs, review: mac.toString("hex"), item, ...(replacement && { replaces: replacement }) };
     }
     if (!timingSafeEqual(mac, Buffer.from(request.review, "hex"))) throw new AppError(409, "Review changed");
     const approved = request.action === "APPROVE";
@@ -86,6 +97,13 @@ export async function memoryConsent(actor: { userId: string; tenantId: string },
         if (!proof) throw new AppError(409, "Successful use required");
       }
     }
+    if (approved && editParentId !== null && editParentAt) {
+      const retired = await tx.memoryItem.updateMany({
+        where: { id: editParentId, companyId: item.companyId, status: "APPROVED", updatedAt: editParentAt, type: item.type },
+        data: { status: "DEPRECATED" },
+      });
+      if (retired.count !== 1) throw new AppError(409, "Saved version changed");
+    }
     const [clock] = await tx.$queryRaw<Array<{ stamp: Date }>>`SELECT clock_timestamp() AS stamp`;
     if (!(clock?.stamp.getTime() < expiresAtMs)) throw new AppError(409, "Review expired");
     const status = approved ? "APPROVED" as const : "DEPRECATED" as const;
@@ -97,7 +115,7 @@ export async function memoryConsent(actor: { userId: string; tenantId: string },
     await tx.activityLog.create({ data: {
       tenantId, actor: userId, resource: "memory", resourceId: id,
       action: approved ? "memory.approved" : "memory.rejected",
-      details: { companyId: item.companyId, type: item.type, version },
+      details: { companyId: item.companyId, type: item.type, version, ...(replacement && { replaces: replacement.id }) },
     } });
     return { version, id, status };
   });
