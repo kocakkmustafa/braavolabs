@@ -204,12 +204,17 @@ tenantRouter.post("/:slug/approve", authMiddleware, async (req, res, next) => {
     await requireModerator(req.auth!.userId);
     // Compare the reviewed revision, not just a reusable catalog slug.
     const reviewed = z.object({ id: z.string().min(1), updatedAt: z.string().datetime() }).parse(req.body);
+    const where = {
+      id: reviewed.id, slug: req.params.slug, updatedAt: new Date(reviewed.updatedAt),
+      visibility: "PUBLIC" as const, isApproved: false,
+      publisherTenantId: { not: req.auth!.tenantId },
+    };
+    // A direct approval may bypass the preview. Validate the same revision we write.
+    const pending = await prisma.companyTemplate.findUnique({ where, select: { snapshot: true } });
+    if (!pending) throw new AppError(409, "Template is not eligible for this review");
+    portableSnapshot(pending.snapshot);
     const result = await prisma.companyTemplate.updateMany({
-      where: {
-        id: reviewed.id, slug: req.params.slug, updatedAt: new Date(reviewed.updatedAt),
-        visibility: "PUBLIC", isApproved: false,
-        publisherTenantId: { not: req.auth!.tenantId },
-      },
+      where,
       data: { isApproved: true },
     });
     if (!result.count) throw new AppError(409, "Template is not eligible for this review");
