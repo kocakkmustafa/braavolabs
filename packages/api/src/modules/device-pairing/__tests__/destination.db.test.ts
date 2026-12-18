@@ -25,7 +25,7 @@ it.skipIf(!hasTestDb || !!process.env.TEST_RUNTIME_DATABASE_URL)(
   });
 
 it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME_DATABASE_URL)
-.each(["phone revoke", "rotation", "key revoke", "receipt expiry", "challenge failure", "late proof"] as const)(
+.each(["phone revoke", "rotation", "key revoke", "receipt expiry", "challenge failure", "late proof", "private revoke", "private switch"] as const)(
   "restricts delivery to one proven original destination until %s", async mode => {
   vi.resetModules();
   const { runWithTenant } = await import("../../../lib/tenant-context");
@@ -87,13 +87,33 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
     }
     const destination = await import("../destination");
     const challenges: Array<{ challengeId: string; nonce: string }> = [];
-    destination.configureDestinationChallenge(async (device, data) => {
+    const http = fetch;
+    const messages: Array<{ to: string; data: unknown }> = [];
+    let timeout = false;
+    let aborted = false;
+    const privatePush = mode.startsWith("private");
+    const { configurePairedSender } = await import("../../../lib/paired-sender");
+    if (privatePush) {
+      vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+        const batch = JSON.parse(String(init.body));
+        messages.push(...batch);
+        if (batch[0].data.kind === "pairing-challenge") challenges.push(batch[0].data);
+        if (timeout) {
+          await once(init.signal!, "abort");
+          aborted = init.signal!.aborted;
+          throw new Error("unknown outcome");
+        }
+        return Response.json({ data: [{ status: "ok", id: "fixture" }] });
+      });
+      vi.stubEnv("PAIRED_PRIVATE_PUSH", "true");
+      configurePairedApprovals(configurePairedSender(executor.transaction));
+    } else destination.configureDestinationChallenge(async (device, data) => {
       expect(device.pushSessionId).toBe(pushSessionId);
       challenges.push(data);
       return mode !== "challenge failure";
     });
     const request = (path: string, handle: string, body?: unknown, login = pushSessionId) =>
-      fetch(base + path, { method: body ? "POST" : "GET", body: JSON.stringify(body),
+      http(base + path, { method: body ? "POST" : "GET", body: JSON.stringify(body),
         headers: { "X-Forwarded-For": clientIp, "Content-Type": "application/json", ...(handle ? { "X-Braavo-Pairing-Handle": handle } : {}), "X-Forwarded-Proto": "https",
           Authorization: "Bearer " + jwt.sign({ tenantId, userId, pushSessionId: login, role: "ADMIN" }, process.env.JWT_SECRET!) } });
 
@@ -174,8 +194,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
     })();
     if (!pair) return;
     const { transaction } = executor;
-    const source = pairedOutbox(transaction);
-    configurePairedApprovals(source);
+    if (!privatePush) configurePairedApprovals(pairedOutbox(transaction));
     const runId = randomUUID();
     await db.run.create({ data: { id: runId, tenantId, pipelineId, workspaceId: companyId, ownerUserId: userId,
       status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
@@ -192,12 +211,59 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
       const localActionId = randomUUID();
       const id = (await issue({ ...original, localActionId }))!;
       expect(id).toMatch(/^p16_/);
-      expect((await request("/relay/sessions/" + relaySessionId + "/events",
+      const postEvent = () => request("/relay/sessions/" + relaySessionId + "/events",
         pair.owner.secret, { type: "approval-request", actionId: localActionId,
-          kind: "test", dialogText: "untrusted", approvalId: id })).status).toBe(202);
+          kind: "test", dialogText: "untrusted", approvalId: id });
+      expect((await postEvent()).status).toBe(202);
+      if (privatePush) {
+        expect((await postEvent()).status).toBe(202);
+        expect(await db.pairedOutbox.count({ where: { approvalId: id } })).toBe(1);
+      }
       expect(await runWithTenant(tenantId, () => readPairedDestination(transaction, id))).toBeTruthy();
       return id;
     };
+    if (privatePush) {
+      const to = "fixture-" + pushSessionId;
+      expect(messages).toEqual([{ to, priority: "high", ttl: 0, _contentAvailable: true,
+        data: { kind: "pairing-challenge", challengeId: expect.any(String), nonce: expect.any(String) } }]);
+      const id = await enqueue();
+      expect(messages[1]).toEqual({ to, priority: "high", ttl: 0, sound: "default", channelId: "approvals",
+        title: expect.any(String), data: { v: 1, kind: "approval", id } });
+      await db.notificationPref.create({ data: { userId, approvals: false } });
+      await enqueue();
+      expect(messages).toHaveLength(2);
+      await db.notificationPref.update({ where: { userId }, data: { approvals: true } });
+      if (mode === "private revoke") {
+        timeout = true;
+        await enqueue();
+        expect(aborted).toBe(true);
+        timeout = false;
+        expect(messages).toHaveLength(3);
+        expect((await pair.revoke(true)).status).toBe(200);
+      } else {
+        // A late preference lookup cannot start a send after the deadline.
+        const read = vi.spyOn(prisma.notificationPref, "findUnique");
+        let finish!: () => void;
+        const slow = new Promise<null>(resolve => { finish = () => resolve(null); });
+        read.mockReturnValueOnce(slow as ReturnType<typeof prisma.notificationPref.findUnique>);
+        await enqueue();
+        expect(read).toHaveBeenCalledOnce();
+        finish();
+        read.mockRestore();
+        await new Promise(resolve => setImmediate(resolve));
+        expect(messages).toHaveLength(2);
+        const next = { tenantId, userId: randomUUID(), pushSessionId: randomUUID() };
+        await db.user.create({ data: { id: next.userId, tenantId, passwordHash,
+          email: next.userId + "@example.invalid" } });
+        await runWithTenant(tenantId, async () => {
+          await createPushSession(next, next.pushSessionId, new Date(Date.now() + 300_000));
+          await registerPushDevice(next, { token: to, revision: 1, platform: "ios", locale: "en" });
+        });
+      }
+      await enqueue();
+      expect(messages).toHaveLength(mode === "private revoke" ? 3 : 2);
+      return;
+    }
     const sent: unknown[] = [];
     const duringDispatch: number[] = [];
     const dispatch = (id: string, fail = false, tenant = tenantId) => runWithTenant(tenant, () =>
@@ -235,6 +301,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
     expect(sent).toHaveLength(2);
     expect(duringDispatch).toEqual([409, 409]);
   } finally {
+    vi.unstubAllGlobals();
     server.close();
     await shutdownPasswordPool();
     redis.disconnect();
