@@ -36,7 +36,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
   const executor = (await bootstrapPairing())!;
   await expect(executor.transaction(async () => true)).rejects.toThrow("tenant scope");
   const db = makeClient();
-  const { tenantId, companyId } = await seedTenant(db, "g16");
+  const { tenantId, companyId, pipelineId } = await seedTenant(db, "g16");
   const { redis } = await import("../../lib/redis");
   const { prisma } = await import("../../lib/db");
   const { errorHandler } = await import("../../middleware/error");
@@ -53,6 +53,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
   app.use(express.json());
   app.use("/auth", authRouter);
   app.use("/device-pairing/v1", pairingRouter(protocol, executor.transaction));
+  const { relayRouter } = await import("../../modules/relay/router");
+  const { approvalRouter } = await import("../../modules/approval/router");
+  const { configurePairedApprovals } = await import("../../modules/approval/paired-approval");
+  const { pairedOutbox, issuePairedGrant, readPairedDestination } = await import("../../lib/paired-outbox");
+  const { computeActionHash } = await import("../../modules/approval/exact-action");
+  app.use("/relay", relayRouter);
+  app.use("/approvals", approvalRouter);
   app.use(errorHandler);
   const clientIp = `2001:db8::${tenantId.slice(0, 8).replace(/(.{4})/, "$1:")}`;
   const server = app.listen(0, "127.0.0.1");
@@ -123,9 +130,98 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
         ...binding, intentId, fingerprint: decision.fingerprint, expiresAtMs: expect.any(Number),
       });
       expect(await (await post("list", owner.secret, {})).json()).toEqual({ devices: [binding] });
-      return { owner, phone, publicKey, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
+      return { owner, phone, publicKey, binding, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
     })();
 
+    const { transaction } = executor;
+    const source = pairedOutbox(transaction);
+    configurePairedApprovals(source);
+    const runId = randomUUID();
+    await db.run.create({ data: { id: runId, tenantId, pipelineId, workspaceId: companyId, ownerUserId: userId,
+      status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
+    const action = { tenantId, runId, type: "SPEND", toolName: "test", input: {}, amountUsd: null };
+    const surface = "desktop" as const;
+    const registered = await request("/relay/sessions", "", { surface });
+    const { sessionId: relaySessionId } = await registered.json() as { sessionId: string };
+    const original = { surface, tenantId, companyId, pipelineId, runId, relaySessionId, recipientUserId: userId,
+      publicKey: pair.publicKey, ownerSessionId: pair.owner.scope.sessionId, phoneSessionId: pair.phone.scope.sessionId,
+      actionHash: computeActionHash(action), localTaskId: randomUUID(), localActionId: randomUUID() };
+    const issue = (binding = original) => runWithTenant(tenantId, () =>
+      issuePairedGrant(transaction, async () => ({ original: binding, action, description: "fixture" })));
+    expect(await issue()).toBeNull();
+    vi.stubEnv("PAIRED_APPROVAL_OUTBOX", "true");
+    expect(await issue({ ...original, actionHash: "v1:" + "0".repeat(64) })).toBeNull();
+    await expect(issue({ ...original, companyId: randomUUID() })).rejects.toThrow();
+    await expect(issue({ ...original, phoneSessionId: pair.owner.scope.sessionId })).rejects.toThrow();
+    const id = (await issue())!;
+    expect(id).toMatch(/^p16_/);
+    const grant = await db.approval.findUniqueOrThrow({ where: { id } });
+    expect(grant.expiresAt?.getTime()).toBeLessThanOrEqual(Date.now() + 300_000);
+    await expect(issue()).rejects.toThrow();
+    expect(await db.approval.count({ where: { runId } })).toBe(1);
+    const { PrismaClient } = await import("@prisma/client");
+    const raw = new PrismaClient({ datasources: { db: { url: process.env.TEST_PAIRING_DATABASE_URL } } });
+    try {
+      expect(await raw.approval.findFirst({ where: { id }, select: { id: true } })).toBeNull();
+      expect(await raw.company.findFirst({ where: { id: companyId }, select: { id: true } })).toBeNull();
+      expect(await raw.companyMember.findFirst({ where: { companyId }, select: { id: true } })).toBeNull();
+      expect(await raw.run.findFirst({ where: { id: runId }, select: { id: true } })).toBeNull();
+      expect(await raw.pipeline.findFirst({ where: { id: pipelineId }, select: { id: true } })).toBeNull();
+    } finally { await raw.$disconnect(); }
+    await expect(db.approval.update({ where: { id }, data: {
+      status: "APPROVED", decidedAt: new Date(), decidedBy: userId,
+    } })).rejects.toThrow("Paired decision unavailable");
+    const { notifyTenantUsers } = await import("../../services/push");
+    const lookup = vi.spyOn(prisma.user, "findMany");
+    await runWithTenant(tenantId, () => notifyTenantUsers(tenantId, "approval", {
+      title: "expired", body: "", data: { kind: "approval", id },
+    }));
+    expect(lookup).not.toHaveBeenCalled();
+    lookup.mockRestore();
+    const read = (handle = pair.phone.secret) => request("/approvals/" + id + "/recipient", handle);
+    const send = (actionId = original.localActionId) => request("/relay/sessions/" + relaySessionId + "/events",
+      pair.owner.secret, { type: "approval-request", actionId, kind: "test", dialogText: "untrusted", approvalId: id });
+    const dest = () => runWithTenant(tenantId, () => readPairedDestination(transaction, id));
+    expect((await read()).status).toBe(404);
+    await send(randomUUID());
+    expect(await dest()).toBeNull();
+    await expect(runWithTenant(tenantId, () => transaction(async tx => {
+      const locked = await source.lock(tx, pair.owner.scope, { side: "owner", relaySessionId,
+        localActionId: original.localActionId });
+      expect(locked).toBeTruthy();
+      expect(await source.claimAndEnqueue(tx, locked!, { kind: "approval", id })).toBe(true);
+      throw new Error("rollback delivery");
+    }))).rejects.toThrow("rollback delivery");
+    expect(await dest()).toBeNull();
+    expect((await Promise.all([send(), send()])).map(r => r.status)).toEqual([202, 202]);
+    expect(await db.pairedOutbox.count({ where: { approvalId: id } })).toBe(1);
+    expect((await read()).status).toBe(200);
+    expect((await read(pair.owner.secret)).status).toBe(404);
+    expect(await dest()).toEqual({ ...pair.binding, userId, publicKey: pair.publicKey, data: { kind: "approval", id } });
+    expect(await runWithTenant(tenantId, async () => prisma.pairedOutbox.count({ where: { approvalId: id } }))).toBe(0);
+    await db.run.update({ where: { id: runId }, data: { ownerUserId: peer } });
+    await db.run.update({ where: { id: runId }, data: { ownerUserId: userId } });
+    expect(await dest()).toBeNull();
+    expect((await read()).status).toBe(404);
+
+    const next = { ...original, localActionId: randomUUID() };
+    const second = (await issue(next))!;
+    expect((await send(next.localActionId)).status).toBe(202);
+    const reread = () => runWithTenant(tenantId, () => readPairedDestination(transaction, second));
+    expect((await reread())?.deviceId).toBe(pair.binding.deviceId);
+    const { relayHostEnd } = await import("../../modules/relay/bus");
+    const marker = relayHostEnd(tenantId, relaySessionId);
+    await redis.set(marker, "1", "EX", 30);
+    expect(await reread()).toBeNull();
+    await redis.del(marker);
+    expect(await reread()).toBeNull();
+    await expect(runWithTenant(tenantId, () => transaction(tx =>
+      tx.pairedApproval.updateMany({ where: { approvalId: second }, data: { revokedAt: null } })))).rejects.toThrow();
+    const third = { ...original, localActionId: randomUUID() };
+    const pending = (await issue(third))!;
+    await send(third.localActionId);
+    const authorized = () => runWithTenant(tenantId, () => readPairedDestination(transaction, pending));
+    expect((await authorized())?.keyId).toBe(pair.binding.keyId);
     expect(await runWithTenant(randomUUID(), () => executor.transaction(tx =>
       tx.pairingSession.count({ where: { userId } })))).toBe(0);
     await expect(runWithTenant(tenantId, () => executor.transaction(tx =>
@@ -133,8 +229,17 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
     expect((await pair.revoke()).status).toBe(403);
     await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
+    expect(await authorized()).toBeNull();
+    const last = { ...original, localActionId: randomUUID() };
+    const finalId = (await issue(last))!;
+    await send(last.localActionId);
+    const check = () => runWithTenant(tenantId, () => readPairedDestination(transaction, finalId));
+    expect((await check())?.keyId).toBe(pair.binding.keyId);
     expect((await pair.revoke()).status).toBe(200);
+    expect(await check()).toBeNull();
+    await db.approval.update({ where: { id }, data: { status: "REJECTED", decidedAt: new Date() } });
     expect((await pair.status()).status).toBe(403);
+    expect(await authorized()).toBeNull();
     vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "false");
     await runWithoutTenant("route:auth", () => auth.retirePairingSessions(userId));
     expect(await db.pairingSession.count({ where: { userId, revokedAt: null } })).toBe(0);

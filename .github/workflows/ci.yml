@@ -405,6 +405,7 @@ jobs:
           PAIR_PW="$(openssl rand -hex 20)"
           echo "::add-mask::$PAIR_PW"
           psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/pairing-role-setup.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/paired-delivery-grants.sql
           echo "ALTER ROLE aicos_pairing LOGIN PASSWORD '$PAIR_PW'" | psql "$OWNER_URL" -X -v ON_ERROR_STOP=1
           echo "TEST_PAIRING_DATABASE_URL=postgresql://aicos_pairing:$PAIR_PW@localhost:5432/aicos_ci?schema=public" >> "$GITHUB_ENV"
       - name: DB-backed tests (CAS race, consumeGrant race, RLS, A/B write-skew)
