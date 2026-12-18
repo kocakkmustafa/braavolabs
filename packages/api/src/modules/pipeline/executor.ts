@@ -1,6 +1,6 @@
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { auditToolInput } from "../memory/capture-log";
 import { publishRunEvent } from "../../lib/runEvents";
@@ -590,11 +590,36 @@ export async function executeStep(
     id: runStep.id, status: "RUNNING" as const, startedAt: claimStartedAt,
     run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } },
   };
+  // Role matching runs again after approval. A replacement must not inherit
+  // the checkpoint or any unused grant, even through a later fresh attempt.
+  if (resumed && (!runStep.agentId || runStep.agentId !== agent.id)) {
+    const error = "Cannot resume step without its original agent";
+    const approvalIds = resumed.approvalIds;
+    const closed = await tenantTx(async tx => {
+      const now = new Date();
+      const result = await tx.runStep.updateMany({
+        where: { ...owned, runId, agentId: runStep.agentId },
+        data: { status: "FAILED", reasoning: error, error, completedAt: now },
+      });
+      if (result.count !== 1) return false;
+      await tx.approval.updateMany({
+        where: { tenantId: run.pipeline.company.tenantId, runId, id: { in: approvalIds }, status: "APPROVED", consumedAt: null },
+        data: { consumedAt: now },
+      });
+      return true;
+    });
+    if (!closed) return lostClaim();
+    await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error });
+    return {
+      stepId: runStep.id, status: "FAILED", reasoning: error, output: null,
+      costUsd: carriedCostUsd, priorPortionUsd: carriedCostUsd, toolCallIds: [],
+    };
+  }
   // BRA-316: the original delivery may still be alive after losing its queue lock.
   // Only approval resumes reuse a running row. Check the original CAS key before
   // new work. This cannot revoke a request already sent or lock across network I/O.
   const assertResumeClaim = resumed ? createResumeGuard(async () =>
-    !!(await prisma.runStep.findFirst({ where: { ...owned, runId }, select: { id: true } })),
+    !!(await prisma.runStep.findFirst({ where: { ...owned, runId, agentId: agent.id }, select: { id: true } })),
   ) : undefined;
   const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
     try {
