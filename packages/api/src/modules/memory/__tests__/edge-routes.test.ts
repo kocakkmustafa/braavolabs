@@ -45,17 +45,24 @@ afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
 const own = { tenantId: "tenant-A", userId: "user-A", role: "MEMBER" };
 const headers = { Authorization: `Bearer ${jwt.sign(own, key)}`, "Content-Type": "application/json" };
-const tx = { scopedTo: undefined as string | undefined };
+const tx = {
+  $queryRaw: vi.fn(),
+  memoryItem: { findMany: db.memoryItem.findMany, count: vi.fn() },
+  scopedTo: undefined as string | undefined };
 const edge = { fromId: "first", toId: "second", relation: "supports" };
 const post = (data: object) => fetch(`${base}/edges`, { method: "POST", headers, body: JSON.stringify(data) });
 
 beforeEach(() => {
   vi.resetAllMocks();
+  tx.$queryRaw.mockResolvedValue([{ role: "MEMBER" }]);
+  tx.memoryItem.count.mockResolvedValue(2);
   db.user.findFirst.mockResolvedValue({ id: own.userId, tenantId: own.tenantId, role: own.role });
-  db.memoryItem.findUnique.mockImplementation(async ({ where: { id }, include }) => {
-    if (!["first", "second", "foreign"].includes(id)) return null;
-    if (!include?.company?.select?.tenantId) return { id };
-    return { id, company: { tenantId: id === "foreign" ? "tenant-B" : own.tenantId } };
+  db.memoryItem.findUnique.mockImplementation(async ({ where }) => {
+    expect(where).toMatchObject({
+      status: "APPROVED",
+      company: { tenantId: own.tenantId, members: { some: { userId: own.userId, tenantId: own.tenantId } } },
+    });
+    return ["first", "second"].includes(where.id) ? { companyId: "co" } : null;
   });
   transaction.mockImplementation(async (fn) => {
     tx.scopedTo = currentTenantId();
@@ -84,8 +91,8 @@ describe("memory graph routes", () => {
     expect(await res.json()).toEqual([{ id: "second" }]);
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(memory.getRelatedMemories).toHaveBeenCalledTimes(1);
-    expect(memory.getRelatedMemories.mock.calls[0].at(-1)).toBe(tx);
-    expect(memory.getRelatedMemories).toHaveBeenCalledWith(own.tenantId, "first", "supports", "both", { scopedTo: own.tenantId });
+    expect(memory.getRelatedMemories.mock.calls[0].at(-2)).toBe(tx);
+    expect(memory.getRelatedMemories).toHaveBeenCalledWith(own.tenantId, "first", "supports", "both", tx, "co");
   });
 
   it("creates a weighted edge in the session tenant, ignoring a supplied tenant", async () => {
@@ -96,7 +103,7 @@ describe("memory graph routes", () => {
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(memory.addEdge).toHaveBeenCalledTimes(1);
     expect(memory.addEdge.mock.calls[0].at(-1)).toBe(tx);
-    expect(memory.addEdge).toHaveBeenCalledWith({ ...edge, weight: 0.5, tenantId: own.tenantId }, { scopedTo: own.tenantId });
+    expect(memory.addEdge).toHaveBeenCalledWith({ ...edge, weight: 0.5, tenantId: own.tenantId }, tx);
   });
 
   it.each(["missing", "foreign"])("treats a %s related source as not found", async (id) => {
@@ -147,7 +154,7 @@ describe("memory query validation", () => {
     const res = await fetch(`${base}/?companyId=alpha&type=SEMANTIC&status=APPROVED&tenantId=other`, { headers });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([{ id: "first" }]);
-    expect(db.company.findFirst).toHaveBeenCalledWith({ where: { id: "alpha", tenantId: own.tenantId } });
+    expect(tx.$queryRaw).toHaveBeenCalledWith(expect.anything(), own.tenantId, "alpha", own.userId);
     expect(db.memoryItem.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { companyId: "alpha", type: "SEMANTIC", status: "APPROVED" },
@@ -160,11 +167,11 @@ describe("memory query validation", () => {
     db.memoryItem.findMany.mockResolvedValue([]);
     const res = await fetch(`${base}/?companyId=alpha&type=&status=`, { headers });
     expect(res.status).toBe(200);
-    expect(db.memoryItem.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: "alpha" } }));
+    expect(db.memoryItem.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: "alpha", status: "APPROVED" } }));
   });
 
   it("preserves not found for a well-formed but unavailable company", async () => {
-    db.company.findFirst.mockResolvedValue(null);
+    tx.$queryRaw.mockResolvedValue([]);
     const res = await fetch(`${base}/?companyId=unavailable`, { headers });
     expect(res.status).toBe(404);
     expect(db.memoryItem.findMany).not.toHaveBeenCalled();
@@ -229,7 +236,11 @@ describe("memory request bodies", () => {
 
   it("normalizes identifiers and applies the default edge weight", async () => {
     expect((await send("/search", { ...search, companyId: " co " })).status).toBe(200);
-    expect(db.company.findFirst).toHaveBeenCalledWith({ where: { id: "co", tenantId: own.tenantId } });
+    expect(db.company.findFirst).toHaveBeenCalledWith({
+      where: { id: "co", tenantId: own.tenantId, members: { some: {
+        tenantId: own.tenantId, userId: own.userId, role: { in: ["MEMBER", "OWNER"] },
+      } } }, select: { id: true },
+    });
     expect((await post({ ...edge, fromId: " first ", toId: " second " })).status).toBe(201);
     expect(memory.addEdge).toHaveBeenCalledWith(expect.objectContaining({ ...edge, weight: 1 }), tx);
   });

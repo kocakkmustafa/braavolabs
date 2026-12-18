@@ -45,7 +45,7 @@ function getPost(router: Router, path: string) {
 beforeEach(() => {
   runConsolidation.mockReset().mockResolvedValue({ promoted: 0, deprecated: 0, edgesCreated: 0, holdingBrainCandidates: 0, embeddingsGenerated: 0 });
   activityCreate.mockReset().mockResolvedValue({});
-  tenantTxMock.mockReset().mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn({ tag: "tx" }));
+  tenantTxMock.mockReset().mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn({ tag: "tx", $queryRaw: async () => [{ role: "OWNER" }] }));
 });
 
 describe("POST /memory/consolidate (BRA-221)", () => {
@@ -66,7 +66,7 @@ describe("POST /memory/consolidate (BRA-221)", () => {
 
     // nothing ran on the unbound client yet; each runner call is its own tenantTx
     expect(tenantTxMock).not.toHaveBeenCalled();
-    expect(await runInTx(async (tx: unknown) => tx)).toEqual({ tag: "tx" });
+    expect(await runInTx(async (tx: unknown) => tx)).toMatchObject({ tag: "tx" });
     await runInTx(async () => "second");
     expect(tenantTxMock).toHaveBeenCalledTimes(2);
 
