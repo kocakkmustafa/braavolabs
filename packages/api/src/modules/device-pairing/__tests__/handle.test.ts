@@ -57,7 +57,7 @@ it.each(["GET", "POST"])("accepts a native %s handle once and scrubs all downstr
 
 const invalid: Array<[string, Record<string, string | string[]>, string?, string?]> = [
   ["duplicate", { [pairingHeader]: [secret, secret] }],
-  ["joined", { [pairingHeader]: secret + "," + secret }],
+  ["joined", { [pairingHeader]: `${secret},${secret}` }],
   ["noncanonical", { [pairingHeader]: secret.toUpperCase() }],
   ["truncated", { [pairingHeader]: secret.slice(1) }],
   ["cookie", { Authorization: "", Cookie: "accessToken=synthetic" }],
@@ -75,6 +75,6 @@ it.each(invalid)("denies %s without retaining the credential", async (_name, hea
 
 it("forgets a handle when auth ends the request early", async () => {
   await send({}, "/abort");
-  expect(finished).toBeDefined();
-  expect(takePairingHandle(finished!)).toBeUndefined();
+  if (!finished) throw new Error("Request did not reach auth");
+  expect(takePairingHandle(finished)).toBeUndefined();
 });
