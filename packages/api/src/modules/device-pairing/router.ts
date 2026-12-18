@@ -1,3 +1,4 @@
+import { enrollmentStatus } from "./enrollment-status";
 import { capturePairingHandle, takePairingHandle } from "./handle";
 import { Request, Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
@@ -33,10 +34,10 @@ export function pairingRouter(
     }
     next();
   });
-  for (const operation of ["issue", "enroll", "list", "revoke", "begin", "prove", "review", "decide"] as const) {
+  for (const operation of ["issue", "enroll", "list", "revoke", "begin", "prove", "review", "decide", "status"] as const) {
     const delegated = operation === "begin" || operation === "prove" || operation === "review" || operation === "decide";
     const side = operation === "begin" || operation === "prove" || operation === "enroll" ? "phone" : "owner";
-    router.post("/" + (delegated ? "delegation/" : "") + operation, authMiddleware, async (req, res) => {
+    router.post("/" + (delegated || operation === "status" ? "delegation/" : "") + operation, authMiddleware, async (req, res) => {
       res.set("Cache-Control", "no-store");
       try {
         const handle = takePairingHandle(req);
@@ -67,6 +68,11 @@ export function pairingRouter(
             return;
           }
           req.body = parsed.data;
+        }
+        if (operation === "status") {
+          const result = await enrollmentStatus(actor, req.body, transaction);
+          res.status(result.status).json(result.body);
+          return;
         }
         const { authority, store, enrollment } = pairingAuthority(actor, transaction);
         // The adapter checks the side, revocation and session lifetime on

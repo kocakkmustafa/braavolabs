@@ -99,6 +99,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
       expect((await post("delegation/decide", owner.secret, decision)).status).toBe(403);
       const decide = (body: unknown, handle = owner.secret) => post("delegation/decide", handle, body);
       const confirmed = { ...decision, password };
+      const status = (handle = owner.secret) => post("delegation/status", handle, { intentId, challengeHash });
       expect((await decide(confirmed, phone.secret)).status).toBe(403);
       expect((await decide({ ...confirmed, receiptId: "client" })).status).toBe(400);
       expect((await decide({ ...confirmed, password: "ü".repeat(37) })).status).toBe(400);
@@ -113,9 +114,20 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
       expect(await accepted.json()).toEqual({ decision: "APPROVE", validUntil: expect.any(Number) });
       expect((await decide(confirmed)).status).toBe(403);
       expect(await db.pairingReceipt.count({ where: { ...account, consumedAt: { not: null } } })).toBe(1);
+      expect((await status()).status).toBe(403);
       expect((await post("enroll", phone.secret, {
         ...binding, confirmed: true, qrText, signature: await sign(enrollmentInput(owner.scope, challengeHash, binding)),
       })).status).toBe(200);
+      expect((await status(phone.secret)).status).toBe(403);
+      const replacement = await request("/auth/pairing-session", "", { side: "owner", password });
+      expect(replacement.status).toBe(201);
+      expect((await status((await replacement.json() as { handle: string }).handle)).status).toBe(403);
+      expect((await post("delegation/status", owner.secret, { intentId, challengeHash: "0".repeat(64) })).status).toBe(403);
+      const expires = await db.pairingSession.findMany({
+        where: { ...account, id: { in: [owner.scope.sessionId, phone.scope.sessionId] } },
+      });
+      expect(await (await status()).json()).toEqual({ ...binding, intentId, fingerprint: decision.fingerprint,
+        expiresAtMs: Math.min(...expires.map(s => s.expiresAt.getTime())) });
       // An explicitly denied second phone key cannot borrow the first
       // approval, even under the same two live sessions.
       const second = await post("issue", owner.secret, {});
@@ -141,7 +153,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
       })).status).toBe(403);
       const devices = await post("list", owner.secret, {});
       expect(await devices.json()).toEqual({ devices: [binding] });
-      return { owner, phone, publicKey, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
+      return { owner, phone, publicKey, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
     })();
 
     const runId = randomUUID();
@@ -231,6 +243,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
         expect((await read()).status).toBe(404);
       } else {
         expect((await pair.revoke()).status).toBe(200);
+        expect((await pair.status()).status).toBe(403);
         expect((await read()).status).toBe(404);
       }
     }
