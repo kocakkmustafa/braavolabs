@@ -5,6 +5,7 @@
  * and optionally reports to Stripe.
  */
 
+import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { PLAN_LIMITS } from "@ai-company-os/core";
@@ -83,6 +84,7 @@ export async function incrementMeter(
 export async function claimQuota(
   tenantId: string,
   metric: string,
+  transaction?: Prisma.TransactionClient,
 ): Promise<{ claimed: boolean; value: number; limit: number }> {
   if (env.BYPASS_BILLING) {
     return { claimed: true, value: -1, limit: -1 };
@@ -90,15 +92,16 @@ export async function claimQuota(
 
   // Resolve the plan limit first — cheap read, lets us short-circuit
   // unlimited metrics without touching usage_meters.
-  const tenant = await prisma.tenant.findUnique({
+  const db = transaction ?? prisma;
+  const tenant = await db.tenant.findUnique({
     where: { id: tenantId },
     select: { plan: true },
   });
-  const plan = await getEffectivePlan(tenantId, tenant?.plan);
+  const plan = await getEffectivePlan(tenantId, tenant?.plan, transaction ? { client: transaction } : undefined);
   const limits = PLAN_LIMITS[plan];
   const limit = metric === "runs" ? limits.maxRunsPerMonth : -1;
 
-  if (limit < 0) {
+  if (limit < 0 && !transaction) {
     // Unlimited — still bump the counter for analytics, but don't gate.
     await incrementMeter(tenantId, metric, 1);
     return { claimed: true, value: -1, limit: -1 };
@@ -123,19 +126,20 @@ export async function claimQuota(
   // window — two concurrent claims at value=9 with limit=10 will see
   // the second hit `WHERE value < limit` after the first commits, so
   // exactly one returns 1 row and the other returns 0.
-  const rows = await tenantTx((tx) => tx.$queryRaw<Array<{ value: number }>>`
+  const claim = (tx: Prisma.TransactionClient) => tx.$queryRaw<Array<{ value: number }>>`
     INSERT INTO usage_meters (id, tenant_id, metric, value, period_start, period_end, created_at, updated_at)
     VALUES (gen_random_uuid()::text, ${tenantId}, ${metric}, 1, ${periodStart}, ${periodEnd}, NOW(), NOW())
     ON CONFLICT (tenant_id, metric, period_start) DO UPDATE
       SET value = usage_meters.value + 1, updated_at = NOW()
-      WHERE usage_meters.value < ${limit}
+      WHERE ${limit} < 0 OR usage_meters.value < ${limit}
     RETURNING value
-  `);
+  `;
+  const rows = transaction ? await claim(transaction) : await tenantTx(claim);
 
   if (rows.length === 0) {
     // Conflict happened but the WHERE on UPDATE failed → over limit.
     // Read the current value so the caller can build a useful message.
-    const current = await prisma.usageMeter.findUnique({
+    const current = await db.usageMeter.findUnique({
       where: {
         tenantId_metric_periodStart: { tenantId, metric, periodStart },
       },

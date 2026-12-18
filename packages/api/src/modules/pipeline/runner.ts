@@ -1,3 +1,4 @@
+import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
@@ -44,52 +45,65 @@ type ScheduledScope = Readonly<{ tenantId: string; companyId: string; pipelineId
 // a schedule failure setting. No resolver means no configured auto-pause.
 export type ScheduledFailurePolicy = (
   tx: Prisma.TransactionClient, scope: ScheduledScope,
-) => Promise<{ threshold: number; activeSince: Date } | null>;
+) => Promise<{ threshold: number; activeSince: Date; revision?: string } | null>;
 
 /** True means the tick must stop. The run table, not delivery events, is
  * the source of truth. On replay the same run contributes at most once.
  * Keeping the scheduler registered avoids removing a concurrently resumed
  * schedule. Disabled pipelines are already rejected at fire time. */
 export async function stopForScheduledFailures(scope: ScheduledScope, policy: ScheduledFailurePolicy): Promise<boolean> {
-  const { tenantId, companyId, pipelineId } = scope;
-  return tenantTx(async tx => {
-    const active = {
-      id: pipelineId, companyId, company: { tenantId, status: "ACTIVE" },
-      enabled: true, trigger: "SCHEDULED", schedule: { not: null },
-    } as const;
-    const pipeline = await tx.pipeline.findFirst({ where: active, select: { updatedAt: true } });
-    if (!pipeline) return true;
-    const rule = await policy(tx, scope);
-    if (rule === null) return false;
-    const { threshold, activeSince } = rule;
-    if (!Number.isSafeInteger(threshold) || threshold <= 0 || !(activeSince instanceof Date) ||
-        !Number.isFinite(activeSince.getTime()) || activeSince.getTime() > Date.now()) {
-      throw new Error("Invalid scheduled failure policy");
-    }
-    const scheduled = { tenantId, workspaceId: companyId, pipelineId, trigger: "scheduled" };
-    // Only an uninterrupted tail of failed scheduled runs is evidence.
-    // Never infer a failure across a success, cancellation or unresolved
-    // run. An ambiguous tie with a non-failure does not count.
-    const boundary = await tx.run.findFirst({
-      where: { ...scheduled, createdAt: { gte: activeSince }, status: { not: "FAILED" } },
-      orderBy: { createdAt: "desc" }, select: { createdAt: true },
-    });
-    const consecutiveFailures = await tx.run.count({
-      where: { ...scheduled, status: "FAILED", createdAt: boundary ? { gt: boundary.createdAt } : { gte: activeSince } },
-    });
-    if (consecutiveFailures < threshold) return false;
+  if (policy === currentSchedulePolicy) {
+    return tenantTx(async tx => {
+      await lockSchedule(tx, scope);
+      return reconcileSchedule(tx, scope, policy);
+    }, { isolationLevel: "ReadCommitted" });
+  }
+  return tenantTx(tx => reconcileSchedule(tx, scope, policy), { isolationLevel: "Serializable" });
+}
 
-    const paused = await tx.pipeline.updateMany({
-      where: { ...active, updatedAt: pipeline.updatedAt }, data: { enabled: false },
-    });
-    if (paused.count === 1) {
-      await tx.activityLog.create({ data: {
-        tenantId, actor: "system", action: "pipeline.schedule.pause", resource: "pipeline",
-        resourceId: pipelineId, details: { reason: "consecutive_failures", threshold, consecutiveFailures },
-      } });
-    }
-    return true;
-  }, { isolationLevel: "Serializable" });
+async function reconcileSchedule(tx: Prisma.TransactionClient, scope: ScheduledScope, policy: ScheduledFailurePolicy) {
+  const { tenantId, companyId, pipelineId } = scope;
+  const active = {
+    id: pipelineId, companyId, company: { tenantId, status: "ACTIVE" },
+    enabled: true, trigger: "SCHEDULED", schedule: { not: null },
+  } as const;
+  const pipeline = await tx.pipeline.findFirst({ where: active, select: { updatedAt: true } });
+  if (!pipeline) return true;
+  const rule = await policy(tx, scope);
+  if (rule === null) return false;
+  const { threshold, activeSince } = rule;
+  if (!Number.isSafeInteger(threshold) || threshold <= 0 || !(activeSince instanceof Date) ||
+      !Number.isFinite(activeSince.getTime()) || activeSince.getTime() > Date.now()) {
+    throw new Error("Invalid scheduled failure policy");
+  }
+  const scheduled = { tenantId, workspaceId: companyId, pipelineId, trigger: "scheduled",
+    ...(rule.revision ? { scheduleAttempt: { revision: rule.revision, tenantId } } : {}),
+  };
+  // Only an uninterrupted tail of failed scheduled runs is evidence.
+  // Never infer a failure across a success, cancellation or unresolved
+  // run. An ambiguous tie with a non-failure does not count.
+  const boundary = await tx.run.findFirst({
+    where: { ...scheduled, createdAt: { gte: activeSince }, status: { not: "FAILED" } },
+    orderBy: { createdAt: "desc" }, select: { createdAt: true },
+  });
+  const consecutiveFailures = await tx.run.count({
+    where: { ...scheduled, status: "FAILED", createdAt: boundary ? { gt: boundary.createdAt } : { gte: activeSince } },
+  });
+  if (consecutiveFailures < threshold) return false;
+
+  const paused = await tx.pipeline.updateMany({
+    where: { ...active, updatedAt: pipeline.updatedAt,
+      ...(rule.revision ? { schedulePolicy: { ...scope, revision: rule.revision } } : {}),
+    }, data: { enabled: false },
+  });
+  if (paused.count === 1) {
+    const binding = rule.revision ? await recordFailurePause(tx, scope, rule.revision) : {};
+    await tx.activityLog.create({ data: {
+      tenantId, actor: "system", action: "pipeline.schedule.pause", resource: "pipeline",
+      resourceId: pipelineId, details: { reason: "consecutive_failures", threshold, consecutiveFailures, ...binding },
+    } });
+  }
+  return true;
 }
 
 interface RunJobData {
@@ -1254,6 +1268,7 @@ export async function processScheduledTick(job: Job<ScheduledTickData>, policy?:
     where: { id: pipelineId },
     select: {
       id: true,
+      ...(policy === currentSchedulePolicy ? { schedulePolicy: { select: { revision: true } } } : {}),
       enabled: true,
       trigger: true,
       schedule: true,
@@ -1370,34 +1385,47 @@ export async function processScheduledTick(job: Job<ScheduledTickData>, policy?:
     return;
   }
 
-  if (policy && await stopForScheduledFailures({
-    tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId,
-  }, policy)) return;
-
-  // Atomic quota claim before enqueue (ISS-010). Skip the tick if the tenant
-  // is over limit — scheduled runs shouldn't quietly burn the entire monthly
-  // quota because the cron keeps firing after the quota is exhausted.
-  const claim = await claimQuota(pipeline.company.tenantId, "runs");
-  if (!claim.claimed) {
+  const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
+  const data = {
+    pipelineId, trigger: "scheduled", status: "PENDING" as const, input: {},
+    tenantId: scope.tenantId, workspaceId: scope.companyId,
+  };
+  // Configured workers lock and recheck before admission. The quota claim
+  // and run insert roll back together. Redis is never called under this lock.
+  const admitted = policy === currentSchedulePolicy ? await tenantTx(async tx => {
+    await lockSchedule(tx, scope);
+    const current = await tx.pipeline.findFirst({
+      where: { id: pipelineId, companyId: scope.companyId, company: { tenantId: scope.tenantId, status: "ACTIVE" },
+        enabled: true, trigger: "SCHEDULED", schedule: pipeline.schedule },
+      select: { schedulePolicy: { select: { revision: true } } },
+    });
+    if (!current || current.schedulePolicy?.revision !== pipeline.schedulePolicy?.revision) return null;
+    // Another slot may have admitted a run while this tick waited for the lock.
+    const overlap = await tx.run.findFirst({
+      where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())] },
+      select: { id: true },
+    });
+    if (overlap || await reconcileSchedule(tx, scope, policy)) return null;
+    const claim = await claimQuota(scope.tenantId, "runs", tx);
+    return { claim, run: claim.claimed ? await tx.run.create({ data }) : null };
+  // Read the latest policy after acquiring the lock. Distinct pipelines can
+  // safely serialize on the meter UPSERT without losing a claimed tick.
+  }, { isolationLevel: "ReadCommitted" }) : await (async () => {
+    if (policy && await stopForScheduledFailures(scope, policy)) return null;
+    const claim = await claimQuota(scope.tenantId, "runs");
+    return { claim, run: claim.claimed ? await prisma.run.create({ data }) : null };
+  })();
+  if (!admitted) return;
+  const { claim, run } = admitted;
+  if (!run) {
     logger.warn(
-      { pipelineId, tenantId: pipeline.company.tenantId, value: claim.value, limit: claim.limit },
+      { pipelineId, tenantId: scope.tenantId, value: claim.value, limit: claim.limit },
       "Scheduled run skipped — quota exhausted",
     );
-    await logTickSkip(pipeline.company.tenantId, pipelineId, "quota_exhausted", { slotMs });
+    await logTickSkip(scope.tenantId, pipelineId, "quota_exhausted", { slotMs });
     return;
   }
 
-  const run = await prisma.run.create({
-    data: {
-      pipelineId: pipeline.id,
-      trigger: "scheduled",
-      status: "PENDING",
-      input: {},
-      // Owner from the already-loaded Pipeline → Company (no extra query).
-      tenantId: pipeline.company.tenantId,
-      workspaceId: pipeline.companyId,
-    },
-  });
   await enqueueRun(run.id);
 
   // Persist last fire time for the dashboard (T5). Best-effort: a failure to
