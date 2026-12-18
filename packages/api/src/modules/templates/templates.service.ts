@@ -21,6 +21,7 @@
  */
 
 import { portableSnapshot, portablePrimitives, primitiveEnum } from "./portable-snapshot";
+import type { Prisma } from "@prisma/client";
 import crypto from "node:crypto";
 import { prisma, tenantTx } from "../../lib/db";
 import { assertCompanyCapacity } from "../company/company-capacity";
@@ -209,7 +210,7 @@ export async function materialiseTemplate(
   const name = opts.companyNameOverride ?? snapshot.name;
   const slug =
     `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}` +
-    "-" + Date.now().toString(36);
+    "-" + crypto.randomBytes(10).toString("hex");
 
   // Single transaction so a half-installed template can't leave the
   // tenant with orphan agents or pipelines.
@@ -263,19 +264,30 @@ export async function materialiseTemplate(
       });
     }
 
+    // assertCompanyCapacity holds the tenant row lock until commit. A concurrent
+    // copy therefore sees the first receipt, even under tenant-scoped RLS.
+    const available = {
+      id: templateId, pricing: "FREE",
+      OR: [
+        { visibility: "PRIVATE", publisherTenantId: tenantId },
+        { visibility: "UNLISTED" },
+        { visibility: "PUBLIC", isApproved: true },
+      ],
+    } satisfies Prisma.CompanyTemplateWhereUniqueInput;
     try {
-      await tx.companyTemplate.update({
-        // Re-check access at the write. A concurrent withdrawal rolls back the company too.
-        where: {
-          id: templateId, pricing: "FREE",
-          OR: [
-            { visibility: "PRIVATE", publisherTenantId: tenantId },
-            { visibility: "UNLISTED" },
-            { visibility: "PUBLIC", isApproved: true },
-          ],
-        },
-        data: { installCount: { increment: 1 } },
+      // Lock the available catalog row even on repeat installs so withdrawal
+      // cannot race the commit. Only read a single tenant-local receipt ID.
+      const locked = await tx.companyTemplate.update({
+        where: available,
+        data: { installCount: { increment: 0 } },
+        select: { installs: { where: { tenantId }, select: { id: true }, take: 1 } },
       });
+      if (!locked?.installs.length) {
+        await tx.companyTemplate.update({
+          where: { id: templateId, installs: { none: { tenantId } } },
+          data: { installCount: { increment: 1 } },
+        });
+      }
     } catch (err) {
       if ((err as { code?: string }).code === "P2025") throw new AppError(409, "Template no longer available");
       throw err;
