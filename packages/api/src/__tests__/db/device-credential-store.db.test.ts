@@ -270,6 +270,149 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
     }
   }), 15000);
 
+  it("KOD-07 only commits the cleared reviewed revision once, with its enrolled phone", () => runWithTenant(tenantId, async () => {
+    const { artifactReview } = await import("../../lib/artifact-review");
+    const signed = await import("../../../../braavo-core/src/signed-approval");
+    const { seedTenant, seedRun } = await import("./db-harness");
+    const f = await delegation();
+    await f.receipt("APPROVE");
+    expect((await f.decide("APPROVE")).status).toBe(200);
+    expect((await f.enroll()).status).toBe(200);
+    const seed = await seedTenant(db, "review");
+    const runId = await seedRun(db, seed, "WAITING_APPROVAL");
+    const sessionId = randomUUID();
+    const draft = (kind: string, text: string) => ({ sessionId, kind, text, revision: randomUUID(),
+      digest: createHash("sha256").update(text).digest("hex") });
+    let current = draft("PLAN", "First complete plan.");
+    const context = { origin: f.scope, phone: f.phone, binding: f.binding, runId, currentClearedDraft: async () => current };
+    const service = artifactReview(fn => db.$transaction(fn), signed, context);
+    const sign = async (preview: NonNullable<Awaited<ReturnType<typeof service.preview>>>, decision: "APPROVED" | "REJECTED") => {
+      const payload = { ...preview.signing, decision };
+      const bytes = new TextEncoder().encode(signed.signingInput(payload)!);
+      return { protocol: "braavo.signed-approval", algorithm: "ES256", version: 1, payload,
+        signature: Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, f.pair.privateKey, bytes)).toString("base64url") };
+    };
+    try {
+      vi.stubEnv("ARTIFACT_REVIEW", "true");
+      expect(await service.publish(null)).toBeNull(); // foreign run
+      const local = await db.pipeline.findFirstOrThrow({ where: { company: { tenantId } } });
+      const ownRun = await db.run.create({ data: { tenantId, pipelineId: local.id, status: "WAITING_APPROVAL", ownerUserId: userId } });
+      const options = { ...context, runId: ownRun.id };
+      const api = artifactReview(fn => db.$transaction(fn), signed, options);
+      expect(await api.publish(null)).toBeNull();
+      await db.user.update({ where: { id: userId }, data: { role: "ADMIN", emailVerifiedAt: new Date() } });
+      vi.stubEnv("ARTIFACT_REVIEW", "false");
+      expect(await api.publish(null)).toBeNull();
+      vi.stubEnv("ARTIFACT_REVIEW", "true");
+      const first = (await api.publish(null))!;
+      const secondDevice = await delegation();
+      await secondDevice.receipt("APPROVE");
+      expect((await secondDevice.decide("APPROVE")).status).toBe(200);
+      expect((await secondDevice.enroll()).status).toBe(200);
+      const foreign = artifactReview(fn => db.$transaction(fn), signed, {
+        ...options, origin: secondDevice.scope, phone: secondDevice.phone, binding: secondDevice.binding,
+      });
+      expect(await foreign.cancel(first)).toBeNull();
+      expect(await foreign.publish(first)).toBeNull();
+      expect(await foreign.preview(first)).toBeNull();
+      const plan = (await api.preview(first))!;
+      expect(plan).toMatchObject({ version: "artifact-review.v1", text: current.text, digest: current.digest, kind: "PLAN" });
+      const acknowledge = (p: typeof plan) => ({ complete: true as const, revision: p.revision, digest: p.digest });
+      const old = await sign(plan, "APPROVED");
+      current = draft("SPEC", "Complete specification.");
+      expect(await api.decide(first, "APPROVED", old, acknowledge(plan))).toBeNull();
+      expect(await api.publish(null)).toBeNull();
+      const second = (await api.publish(first))!;
+      expect(await api.preview(first)).toBeNull();
+      expect(await api.decide(second, "APPROVED", old, acknowledge(plan))).toBeNull();
+      const spec = (await api.preview(second))!;
+      const valid = await sign(spec, "APPROVED");
+      await expect(api.decide(second, "APPROVED", old, acknowledge(spec))).rejects.toThrow("denied");
+      await expect(api.decide(second, "REJECTED", valid, acknowledge(spec))).rejects.toThrow("denied");
+      const broken = artifactReview(fn => db.$transaction(tx => fn(new Proxy(tx, {
+        get(target, property) {
+          if (property === "activityLog") return { create: async () => { throw new Error("audit"); } };
+          return Reflect.get(target, property);
+        },
+      }))), signed, options);
+      await expect(broken.decide(second, "APPROVED", valid, acknowledge(spec))).rejects.toThrow("denied");
+      expect(await api.decide(second, "APPROVED", valid, acknowledge(plan))).toBeNull();
+      const { artifactReviewRouter } = await import("../../modules/approval/artifact-review-router");
+      const verified = new WeakMap<Request, typeof options>();
+      const router = artifactReviewRouter(fn => db.$transaction(fn), signed, verified);
+      const invoke = async (op: string, body: unknown, trusted = true) => {
+        const handler = router.stack.find((l: any) => l.route?.path === "/" + op)!.route!.stack.at(-1)!.handle;
+        const req = { auth: { userId, tenantId }, body } as Request;
+        if (trusted) verified.set(req, options);
+        const res = { set: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn() };
+        await (handler as any)(req, res);
+        expect(res.set).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+        expect(verified.has(req)).toBe(false);
+        return res.json.mock.calls[0][0];
+      };
+      expect(await invoke("preview", { approvalId: second }, false)).toEqual({ error: "denied" });
+      expect(await invoke("preview", { approvalId: second })).toEqual(spec);
+      const request = { approvalId: second, confirmation: { ...acknowledge(spec), version: spec.version,
+        decision: "APPROVED", envelope: valid } };
+      expect(await invoke("decide", { ...request, confirmation: { ...request.confirmation, complete: false } })).toEqual({ error: "denied" });
+      const submit = async () => {
+        const response = await invoke("decide", request);
+        return response.error ? null : response;
+      };
+      const receipts = await Promise.all([submit(), submit()]);
+      expect(receipts.filter(Boolean)).toHaveLength(1);
+      const committed = await db.artifactReview.findUniqueOrThrow({ where: { id: second } });
+      expect(receipts.find(Boolean)).toMatchObject({ decision: "APPROVED", receiptRef: committed.receiptRef });
+      const refs = committed.refs as Record<string, string>;
+      expect(receipts.find(Boolean)).toMatchObject({ ...refs, decidedAtMs: committed.closedAt!.getTime() });
+      expect((await db.artifactReview.findUniqueOrThrow({ where: { id: first } })).refs).toMatchObject({
+        actorRef: refs.actorRef, deviceRef: refs.deviceRef, phoneSessionRef: refs.phoneSessionRef,
+      });
+      expect(await db.reviewSubject.findUniqueOrThrow({ where: { ref: refs.deviceRef } })).toMatchObject({
+        tenantId, userId, domain: "device", subject: JSON.stringify([userId, f.binding.deviceId, f.binding.keyId]),
+      });
+      expect(JSON.stringify(committed)).not.toContain(current.text);
+      expect(await submit()).toBeNull();
+      expect((await db.run.findUniqueOrThrow({ where: { id: ownRun.id } })).status).toBe("WAITING_APPROVAL");
+      current = draft("PLAN", "Replacement");
+      const third = (await api.publish(null))!;
+      expect(await api.cancel(third)).toBe(true);
+      expect(await api.preview(third)).toBeNull();
+      await expect(api.publish(null)).rejects.toThrow();
+      current = draft("OTHER", "Unknown");
+      await expect(api.publish(null)).rejects.toThrow();
+      current = { ...draft("PLAN", "Full"), text: "Truncated" };
+      await expect(api.publish(null)).rejects.toThrow();
+      current = draft("SPEC", "Refuse this");
+      const rejection = (await api.publish(null))!;
+      const reviewed = (await api.preview(rejection))!;
+      expect(await api.decide(rejection, "REJECTED", await sign(reviewed, "REJECTED"), acknowledge(reviewed)))
+        .toMatchObject({ decision: "REJECTED" });
+      const expired = await db.artifactReview.create({ data: {
+        ...committed, refs, id: randomUUID(), revision: randomUUID(), nonce: randomUUID(), receiptRef: null,
+        closedAt: null, decision: null, reviewedAt: new Date(1), expiresAt: new Date(2),
+      } });
+      expect(await api.preview(expired.id)).toBeNull();
+      await expect(db.artifactReview.update({ where: { id: expired.id }, data: { reviewedAt: expired.reviewedAt } }))
+        .rejects.toThrow(/expired review/);
+      current = draft("SPEC", "Replacement from another active pairing");
+      const replacement = (await foreign.publish(null))!;
+      expect((await db.artifactReview.findUniqueOrThrow({ where: { id: expired.id } })).decision).toBe("INVALIDATED");
+      expect(await db.activityLog.count({ where: { tenantId, actor: userId, action: "artifact.expired" } })).toBe(1);
+      expect(await foreign.cancel(replacement)).toBe(true);
+      current = draft("SPEC", "Revocation");
+      const last = (await api.publish(null))!;
+      const revocable = (await api.preview(last))!;
+      const deny = await sign(revocable, "REJECTED");
+      await f.adapter.revoke(f.scope, f.binding);
+      expect(await api.decide(last, "REJECTED", deny, acknowledge(revocable))).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+      await db.user.update({ where: { id: userId }, data: { role: "MEMBER", emailVerifiedAt: null } });
+      await dropTenants(db, [seed.tenantId]);
+    }
+  }), 15000);
+
   it("requires separate purpose-bound reauthentication and claims exactly once", () => runWithTenant(tenantId, async () => {
     const f = await delegation();
     expect((await f.decide("APPROVE")).status).toBe(403);
