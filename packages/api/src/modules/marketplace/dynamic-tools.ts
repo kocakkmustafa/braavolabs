@@ -114,13 +114,23 @@ export async function executeMcpTool(
   connectorSlug: string,
   remoteToolName: string,
   args: unknown,
+  permit?: object,
 ): Promise<unknown> {
+  const pin = permit ? (await import("../agent/tool-executor")).takeMcpDispatch(permit, args) : undefined;
+  if (process.env.MCP_RUN_AUTHORITY === "true" && !pin) throw new Error("MCP authority required");
   const install = await prisma.tenantConnector.findFirst({
     where: { tenantId, connector: { slug: connectorSlug }, isEnabled: true },
     include: { connector: true },
   });
   if (!install) {
     return { error: `Connector "${connectorSlug}" is not installed or is disabled for this tenant.` };
+  }
+  if (pin) {
+    if (pin.tenantId !== tenantId || pin.installationId !== install.id ||
+        pin.toolName !== makeConnectorToolName(connectorSlug, remoteToolName) ||
+        !install.audience || install.connector.authMethod === "OAUTH2") throw new Error("MCP authority changed");
+    const { recheckRunTool } = await import("./tool-authority");
+    await recheckRunTool(pin);
   }
   // SEC-BRA-03: revoked / audience-mismatch / out-of-scope → refuse before
   // any credential is decrypted or sent.
@@ -147,6 +157,10 @@ export async function executeMcpTool(
     const msg = err instanceof OAuthRefreshError ? err.message : "OAuth token yenilenemedi";
     logger.info({ slug: connectorSlug }, "Connector OAuth refresh failed");
     return { error: msg };
+  }
+  if (pin) {
+    const { recheckRunTool } = await import("./tool-authority");
+    await recheckRunTool(pin);
   }
   const secrets = credentialSecrets(install.connector.authMethod, creds);
   try {

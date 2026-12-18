@@ -4,8 +4,9 @@ import { connectorManifestToolSchema } from "@ai-company-os/connector-sdk";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import type { ToolDefinition } from "../agent/registry";
 import { filterRunnableAgentTools, resolveToolPlan } from "../agent/tool-policy";
-import { CONNECTOR_TOOL_NAME_PATTERN, MAX_TOOLS_PER_AGENT, mcpRestriction } from "../agent/tool-policy-config";
+import { type McpRestrictions, CONNECTOR_TOOL_NAME_PATTERN, MAX_TOOLS_PER_AGENT, mcpRestriction } from "../agent/tool-policy-config";
 import { deriveConnectorToolMeta } from "./connector-tool-risk";
 import { checkConnectorCallAllowed } from "./connector-lifecycle";
 import { parseConnectorToolName } from "./dynamic-tools";
@@ -82,23 +83,122 @@ export async function readToolAuthority(actor: { tenantId: string; userId: strin
   if (process.env.MCP_AUTHORITY_READ !== "true") throw unavailable();
   const { tenantId, userId: accountId } = actor;
   const target = { ...query.parse(params), tenantId, accountId };
-  const { agentId, installationId, toolName } = target;
+  return tenantTx(tx => restrictionSnapshot(tx, target), { isolationLevel: "RepeatableRead" });
+}
+
+async function restrictionSnapshot(tx: Tx, target: Target) {
+  const { tenantId, accountId, agentId, installationId, toolName } = target;
+  const source = await observeMcpTarget(tx, target);
+  const [binding] = await tx.$queryRaw<Array<{
+    id: string; stamp: string; baseline: "deny" | "require-approval"; restriction: string; ref: string;
+  }>>`
+    SELECT id, xmin::text AS stamp, baseline, restriction, provider_account_ref AS ref
+    FROM mcp_bindings WHERE tenant_id = ${tenantId} AND account_id = ${accountId}
+      AND agent_id = ${agentId} AND installation_id = ${installationId} AND tool_name = ${toolName}
+      AND source_revision = ${source} AND expires_at > clock_timestamp()`;
+  if (!binding) throw unavailable();
+  const { baseline, restriction } = binding;
+  const authorizationRevision = digest([version, source, binding.id, binding.stamp, binding.ref, baseline, restriction]);
+  const config: McpRestrictions = {
+    agentId, installationId, authorizationRevision, baseline, runnable: [toolName],
+    policy: { version: 1, tenantId, agentId, rules: [{ toolName, restriction }] },
+  };
+  const effective = mcpRestriction(config, tenantId, toolName, new Map([[toolName, { name: toolName }]]));
+  return { version, ...target, authorizationRevision, baseline, effective };
+}
+
+type RunScope = { claimMs: number; runId: string; runStepId: string; companyId: string; tenantId: string };
+export type RunToolPin = RunScope & {
+  toolName: string;
+  installationId: string;
+  agentId: string;
+  authorizationRevision: string;
+};
+
+// Resolve the actor from the manual start, not the reassignable delivery owner
+// or model arguments. The persisted step is the authority for the acting agent.
+async function pinRunTool(scope: RunScope, toolName: string): Promise<{ pin: RunToolPin; tool: ToolDefinition }> {
+  const parsed = parseConnectorToolName(toolName);
+  if (process.env.MCP_RUN_AUTHORITY !== "true" || !Number.isSafeInteger(scope.claimMs) || !parsed ||
+      ![scope.runId, scope.runStepId, scope.tenantId, scope.companyId].every(v => id.safeParse(v).success)) {
+    throw unavailable();
+  }
+  const { runId, runStepId, tenantId, companyId } = scope;
   return tenantTx(async tx => {
-    const source = await observeMcpTarget(tx, target);
-    const [binding] = await tx.$queryRaw<Array<{
-      id: string; stamp: string; baseline: "deny" | "require-approval"; restriction: string; ref: string;
-    }>>`
-      SELECT id, xmin::text AS stamp, baseline, restriction, provider_account_ref AS ref
-      FROM mcp_bindings WHERE tenant_id = ${tenantId} AND account_id = ${accountId}
-        AND agent_id = ${agentId} AND installation_id = ${installationId} AND tool_name = ${toolName}
-        AND source_revision = ${source} AND expires_at > clock_timestamp()`;
-    if (!binding) throw unavailable();
-    const { baseline, restriction } = binding;
-    const authorizationRevision = digest([version, source, binding.id, binding.stamp, binding.ref, baseline, restriction]);
-    const effective = mcpRestriction({
-      agentId, installationId, authorizationRevision, baseline, runnable: [toolName],
-      policy: { version: 1, tenantId, agentId, rules: [{ toolName, restriction }] },
-    }, tenantId, toolName, new Map([[toolName, { name: toolName }]]));
-    return { version, ...target, authorizationRevision, baseline, effective };
+    const step = await tx.runStep.findFirst({
+      where: {
+        id: runStepId, runId, status: "RUNNING", startedAt: new Date(scope.claimMs),
+        run: {
+          tenantId, workspaceId: companyId, status: "RUNNING", trigger: "manual",
+          pipeline: { companyId, pipelineType: "SEQUENTIAL", company: { tenantId } },
+        },
+      },
+      select: { agentId: true, run: { select: { mcpActor: { select: { userId: true, tenantId: true } }, ownerUserId: true } } },
+    });
+    const accountId = step?.run.mcpActor?.userId;
+    if (!step?.agentId || step.run.mcpActor?.tenantId !== tenantId || !accountId || accountId !== step.run.ownerUserId) throw unavailable();
+    const install = await tx.tenantConnector.findFirst({
+      where: { tenantId, connector: { slug: parsed.slug }, isEnabled: true, revokedAt: null },
+      select: { id: true, cachedToolsManifest: true, connector: { select: { name: true, authMethod: true } } },
+    });
+    // OAuth refresh can rotate credentials during dispatch. No implicit rebind.
+    if (!install || install.connector.authMethod === "OAUTH2") throw unavailable();
+    const request = query.parse({ companyId, toolName, agentId: step.agentId, installationId: install.id });
+    const snapshot = await restrictionSnapshot(tx, { ...request, tenantId, accountId });
+    if (snapshot.effective !== "require-approval") throw unavailable();
+    // Build the exact descriptor from the same snapshot that authorized it.
+    const remote = z.array(connectorManifestToolSchema).parse(install.cachedToolsManifest)
+      .find(tool => tool.name === parsed.remoteName);
+    if (!remote) throw unavailable();
+    const meta = deriveConnectorToolMeta(remote.name, remote.description, remote.inputSchema, remote.riskHint);
+    return {
+      pin: { claimMs: scope.claimMs, runId, runStepId, tenantId, ...request, authorizationRevision: snapshot.authorizationRevision },
+      tool: {
+        name: toolName, description: ("[" + install.connector.name + "] " + remote.description).slice(0, 1000),
+        inputSchema: remote.inputSchema, meta: Object.freeze(meta),
+        remote: Object.freeze({
+          name: remote.name, description: remote.description, declaredCapability: remote.capability,
+          connectorSlug: parsed.slug, connectorName: install.connector.name,
+        }),
+        handler: async () => { throw unavailable(); },
+      },
+    };
   }, { isolationLevel: "RepeatableRead" });
+}
+
+export async function recheckRunTool(pin: RunToolPin): Promise<void> {
+  if (!issued.has(pin)) throw unavailable();
+  const { pin: current } = await pinRunTool(pin, pin.toolName);
+  if (current.installationId !== pin.installationId || current.agentId !== pin.agentId ||
+      current.authorizationRevision !== pin.authorizationRevision) throw unavailable();
+}
+
+// Keep pins off the model-facing definition and out of serialized checkpoints.
+const issued = new WeakSet<RunToolPin>();
+const pins = new WeakMap<object, RunToolPin>();
+
+export async function bindRunTools(
+  scope: RunScope, actingAgentId: string, tools: ToolDefinition[],
+): Promise<ToolDefinition[]> {
+  const available: ToolDefinition[] = [];
+  for (const tool of tools) {
+    try {
+      const parsed = parseConnectorToolName(tool.name);
+      if (!parsed || tool.remote?.connectorSlug !== parsed.slug || tool.remote.name !== parsed.remoteName) continue;
+      const { pin, tool: bound } = await pinRunTool(scope, tool.name);
+      if (pin.agentId !== actingAgentId) continue;
+      Object.freeze(pin);
+      issued.add(pin);
+      Object.freeze(bound);
+      pins.set(bound, pin);
+      available.push(bound);
+    } catch {
+      // Unavailable, malformed, expired or revoked: never fall back to the unbound tool.
+    }
+  }
+  return available;
+}
+
+export function boundRunTool(tool: object): RunToolPin | undefined {
+  return pins.get(tool);
 }

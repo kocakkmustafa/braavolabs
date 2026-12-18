@@ -103,6 +103,10 @@ export async function createPlannedRun(input: StartRunInput): Promise<StartedRun
       },
       select: { id: true },
     });
+    if (process.env.MCP_RUN_AUTHORITY === "true" && input.ownerUserId) {
+      const { markManualMcpStart } = await import("../marketplace/run-actor");
+      await markManualMcpStart(tx, input.ownerUserId);
+    }
     const run = await tx.run.create({
       data: {
         pipelineId: pipeline.id,

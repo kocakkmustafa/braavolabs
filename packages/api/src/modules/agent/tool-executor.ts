@@ -445,6 +445,17 @@ export async function toolRateLimitError(toolName: string, rateLimit: number | u
   return recentCalls >= rateLimit ? `Rate limit exceeded: ${recentCalls}/${rateLimit} calls/min for "${toolName}"` : null;
 }
 
+// The pin describes authority, never permission to invoke. Only the grant
+// consumption path below creates a one-shot, process-local dispatch permit.
+type Pin = import("../marketplace/tool-authority").RunToolPin;
+const dispatch = new WeakMap<object, { pin: Pin; args: unknown }>();
+export function takeMcpDispatch(permit: object, args: unknown): Pin {
+  const entry = dispatch.get(permit);
+  dispatch.delete(permit);
+  if (!entry || entry.args !== args) throw new Error("MCP dispatch unavailable");
+  return entry.pin;
+}
+
 export async function executeTool(
   toolName: string,
   input: unknown,
@@ -517,6 +528,31 @@ export async function executeTool(
   // Only restrictive decisions. A supplied but unreadable policy must never
   // fall back to the legacy path. Re-evaluate even on an approved replay.
   let askScope: string | undefined;
+  let runPin: Pin | undefined;
+  let mcpGrantSpent = false;
+  if (process.env.MCP_RUN_AUTHORITY === "true" && (dynamicTool || toolName.startsWith("mcp_"))) {
+    try {
+      const { boundRunTool, recheckRunTool } = await import("../marketplace/tool-authority");
+      runPin = dynamicTool && boundRunTool(dynamicTool);
+      if (!runPin || runPin.toolName !== toolName || runPin.tenantId !== context.tenantId ||
+          runPin.companyId !== context.companyId || runPin.runId !== context.runId ||
+          runPin.runStepId !== context.runStepId || "mcpRestrictions" in context) {
+        throw new Error("Missing matching run authority");
+      }
+      await recheckRunTool(runPin);
+      input = structuredClone(input);
+      context = { ...context, mcpRestrictions: {
+        agentId: runPin.agentId, installationId: runPin.installationId,
+        authorizationRevision: runPin.authorizationRevision, baseline: "require-approval", runnable: [toolName],
+        policy: { version: 1, tenantId: context.tenantId, agentId: runPin.agentId, rules: [] },
+      } };
+    } catch {
+      return {
+        output: null, status: "FAILED", durationMs: Date.now() - start, error: "MCP authority unavailable",
+        ...(context.replayApproved ? { replayRefused: true as const } : {}),
+      };
+    }
+  }
   if ("mcpRestrictions" in context && (dynamicTool || toolName.startsWith("mcp_"))) {
     const decision = mcpRestriction(context.mcpRestrictions, context.tenantId, toolName, context.extraTools);
     const replay = context.replayApproved === true;
@@ -1120,6 +1156,7 @@ export async function executeTool(
           const grant = await consumeGrant(prisma, expectedGrant, grantClock, { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) });
           if (grant.ok) {
             grantConsumed = true;
+            mcpGrantSpent = !!runPin && context.replayApproved === true;
             await prisma.activityLog.create({
               data: {
                 tenantId: context.tenantId,
@@ -1281,7 +1318,16 @@ export async function executeTool(
   try {
     const output = await runWithToolCallContext(
       { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId },
-      () => tool.handler(scopedInput),
+      async () => {
+        if (!runPin) return tool.handler(scopedInput);
+        const { executeMcpTool, parseConnectorToolName } = await import("../marketplace/dynamic-tools");
+        const parsed = parseConnectorToolName(toolName);
+        if (!parsed) throw new Error("MCP authority unavailable");
+        if (!mcpGrantSpent) throw new Error("MCP grant unavailable");
+        const permit = {};
+        dispatch.set(permit, { pin: runPin, args: scopedInput });
+        return executeMcpTool(context.tenantId, parsed.slug, parsed.remoteName, scopedInput, permit);
+      },
     );
     // BRA-227 PR-3: the outcome row goes in before anything else can throw (the tool_calls write below)
     // PR-4a (A8): a paid handler reports failure / uncertainty by RETURNING {status:"FAILED"|"UNKNOWN"}: the record says so and the

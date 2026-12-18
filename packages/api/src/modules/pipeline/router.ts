@@ -469,20 +469,26 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
       );
     }
 
-    const run = await prisma.run.create({
-      data: {
-        pipelineId: pipeline.id,
-        status: "PENDING",
-        trigger: "manual",
-        input: req.body.input ?? {},
-        // Owner is the already-resolved Pipeline → Company (no extra query).
-        tenantId: pipeline.company.tenantId,
-        workspaceId: pipeline.companyId,
-        // BRA-P1-06-N2: varsayılan owner = koşuyu başlatan kullanıcı.
-        ownerUserId: req.auth!.userId,
-        ...(parsedBudget.budget ? { jobBudget: parsedBudget.budget as Prisma.InputJsonValue } : {}),
-      },
-    });
+    const data: Prisma.RunUncheckedCreateInput = {
+      pipelineId: pipeline.id,
+      status: "PENDING",
+      trigger: "manual",
+      input: req.body.input ?? {},
+      // Owner is the already-resolved Pipeline → Company (no extra query).
+      tenantId: pipeline.company.tenantId,
+      workspaceId: pipeline.companyId,
+      // BRA-P1-06-N2: varsayılan owner = koşuyu başlatan kullanıcı.
+      ownerUserId: req.auth!.userId,
+      ...(parsedBudget.budget ? { jobBudget: parsedBudget.budget as Prisma.InputJsonValue } : {}),
+    };
+
+    const run = process.env.MCP_RUN_AUTHORITY === "true"
+      ? await tenantTx(async tx => {
+          const { markManualMcpStart } = await import("../marketplace/run-actor");
+          await markManualMcpStart(tx, req.auth!.userId);
+          return tx.run.create({ data });
+        })
+      : await prisma.run.create({ data });
 
     await prisma.activityLog.create({
       data: {

@@ -6,6 +6,10 @@ import jwt from "jsonwebtoken";
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedTenant } from "./db-harness";
 
+const invoke = vi.hoisted(() => vi.fn(async () => ({ result: "synthetic" })));
+vi.mock("../../lib/mcp", async original => ({ ...await original<typeof import("../../lib/mcp")>(), callTool: invoke }));
+vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn(async () => undefined) }));
+
 bindEnvToTestDb();
 
 describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snapshot", () => {
@@ -31,7 +35,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
     try {
       await once(server, "listening");
       const url = "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/marketplace/tool-authority?";
-      const { tenantId, companyId } = await seedTenant(db, "authority");
+      const { tenantId, companyId, pipelineId } = await seedTenant(db, "authority");
       tenants.push(tenantId);
       const foreign = await seedTenant(db, "other");
       tenants.push(foreign.tenantId);
@@ -47,8 +51,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         slug, vendor: "test", description: "Test", name: "Demo", visibility: "PUBLIC", isApproved: true,
         authMethod: "API_KEY", mcpServerUrl: "https://demo.invalid/tools",
       } });
+      const { encrypt } = await import("../../lib/encryption");
       const install = await db.tenantConnector.create({ data: {
-        tenantId, connectorId: connector.id, encryptedCredentials: "opaque-test-only", audience: "https://demo.invalid",
+        tenantId, connectorId: connector.id, encryptedCredentials: encrypt(JSON.stringify({ apiKey: "synthetic-only" }), tenantId + "|tenant_connector|" + connector.id), audience: "https://demo.invalid",
         scopes: ["read"], cachedToolsManifest: [{ name: "read", description: "Read data" }],
       } });
       const params = { companyId, agentId: agent.id, installationId: install.id, toolName };
@@ -85,12 +90,85 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         authorizationRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
       });
       expect(await snapshot()).toEqual(first);
+      const { bindRunTools, boundRunTool, recheckRunTool } = await import("../../modules/marketplace/tool-authority");
+      const { executeMcpTool, listConnectorToolsForTenant } = await import("../../modules/marketplace/dynamic-tools");
+      const { executeTool } = await import("../../modules/agent/tool-executor");
+      const { markManualMcpStart } = await import("../../modules/marketplace/run-actor");
+      const manual = { tenantId, pipelineId, workspaceId: companyId, ownerUserId: accountId, status: "PENDING" as const };
+      const run = await inScopeStart();
+      async function inScopeStart() {
+        return runWithTenant(tenantId, () => tenantTx(async tx => {
+          await markManualMcpStart(tx, accountId);
+          return tx.run.create({ data: manual });
+        }));
+      }
+      const legacy = await db.run.create({ data: manual });
+      await expect(db.$transaction(async tx => {
+        await tx.run.update({ where: { id: legacy.id }, data: { ownerUserId: peer } });
+        await tx.mcpRunActor.create({ data: { runId: legacy.id, tenantId, userId: peer } });
+      })).rejects.toThrow();
+      await expect(db.mcpRunActor.delete({ where: { runId: run.id } })).rejects.toThrow();
+      await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+      const startedAt = new Date();
+      const step = await db.runStep.create({ data: {
+        startedAt, runId: run.id, agentId: agent.id, status: "RUNNING", name: "Read", stepIndex: 0, reasoning: "synthetic",
+      } });
+      const scope = { tenantId, companyId, claimMs: startedAt.getTime(), runId: run.id, runStepId: step.id };
+      const inTenant = <T>(fn: () => Promise<T>) => runWithTenant(tenantId, fn);
+      const tools = await inTenant(() => listConnectorToolsForTenant(tenantId));
+      const resolve = (actor: string = agent.id) => inTenant(() => bindRunTools(scope, actor, tools));
+      vi.stubEnv("MCP_RUN_AUTHORITY", "false");
+      expect(await resolve()).toEqual([]);
+      vi.stubEnv("MCP_RUN_AUTHORITY", "true");
+      expect(await resolve(peer)).toEqual([]);
+      const [bound] = await resolve();
+      const pin = boundRunTool(bound)!;
+      expect(pin).toMatchObject({ ...scope, agentId: agent.id, installationId: install.id, authorizationRevision: first.authorizationRevision });
+      expect(boundRunTool({ ...bound })).toBeUndefined();
+      await expect(bound.handler({})).rejects.toThrow();
+      await expect(inTenant(() => executeMcpTool(tenantId, slug, "read", {}))).rejects.toThrow();
+      await expect(inTenant(() => executeMcpTool(tenantId, slug, "read", {}, { ...pin }))).rejects.toThrow();
+      await expect(inTenant(() => recheckRunTool(pin))).resolves.toBeUndefined();
+      const scopedCall = (tool: typeof bound) => inTenant(() => executeTool(toolName, {}, {
+        ...scope, extraTools: new Map([[toolName, tool]]), sequential: true, replayApproved: true, replayApprovalId: "not-a-grant",
+      }));
+      expect(await scopedCall(tools[0])).toMatchObject({ status: "FAILED", replayRefused: true });
+      await expect(db.mcpRunActor.update({ where: { runId: run.id }, data: { userId: peer } })).rejects.toThrow();
+      await expect(inTenant(() => executeMcpTool(tenantId, slug, "read", {}, pin))).rejects.toThrow();
+      await db.runStep.update({ where: { id: step.id }, data: { startedAt: new Date(scope.claimMs + 1000) } });
+      await expect(inTenant(() => recheckRunTool(pin))).rejects.toThrow();
+      expect(await resolve()).toEqual([]);
+      await db.runStep.update({ where: { id: step.id }, data: { startedAt } });
+      await db.run.update({ where: { id: run.id }, data: { ownerUserId: peer } });
+      expect(await resolve()).toEqual([]);
+      expect(await scopedCall(bound)).toMatchObject({ status: "FAILED", replayRefused: true });
+      await db.run.update({ where: { id: run.id }, data: { ownerUserId: accountId } });
+      await db.runStep.update({ where: { id: step.id }, data: { status: "COMPLETED" } });
+      expect(await resolve()).toEqual([]);
+      await db.runStep.update({ where: { id: step.id }, data: { status: "RUNNING" } });
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+      const governed = { ...scope, extraTools: new Map([[toolName, bound]]), sequential: true as const };
+      const ask = await inTenant(() => executeTool(toolName, { q: "one" }, governed));
+      expect(ask).toMatchObject({ status: "PENDING_APPROVAL" });
+      expect(invoke).not.toHaveBeenCalled();
+      await db.approval.update({ where: { id: ask.approvalId! }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+      const replay = (q: string) => inTenant(() => executeTool(toolName, { q }, {
+        ...governed, replayApproved: true, replayApprovalId: ask.approvalId,
+      }));
+      expect(await replay("changed")).toMatchObject({ status: "FAILED", replayRefused: true });
+      const attempts = await Promise.all([replay("one"), replay("one")]);
+      expect(attempts.map(a => a.status).sort()).toEqual(["COMPLETED", "FAILED"]);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledWith(connector.mcpServerUrl, "API_KEY", expect.anything(), "read", { q: "one" });
       expect((await get({}, peer)).status).toBe(404);
       for (const change of [{ companyId: foreign.companyId }, { agentId: peer }, { installationId: peer }, { toolName: toolName + "2" }]) {
         expect((await get(change)).status).toBe(404);
       }
       await db.mcpBinding.update({ where, data: { baseline: "deny" } });
       expect((await snapshot()).effective).toBe("deny");
+      expect(await resolve()).toEqual([]);
+      await expect(inTenant(() => recheckRunTool(pin))).rejects.toThrow();
       await db.mcpBinding.update({ where, data: { baseline: "require-approval", restriction: "deny" } });
       expect((await snapshot()).effective).toBe("deny");
       await db.mcpBinding.update({ where, data: { restriction: "require-approval", providerAccountRef: "b".repeat(64) } });
@@ -133,7 +211,15 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       expect((await get()).status).toBe(404);
       await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
       await snapshot();
+      const [prior] = await resolve();
+      const stale = boundRunTool(prior)!;
+      await update({ cachedToolsManifest: [{ name: "read", riskHint: "money" }] });
+      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      const [risk] = await resolve();
+      expect(risk.meta).toMatchObject({ moneyTouching: true, riskLevel: "high" });
       await update({ encryptedCredentials: "rotated" });
+      await expect(inTenant(() => executeMcpTool(tenantId, slug, "read", {}, stale))).rejects.toThrow();
+      expect(await scopedCall(prior)).toMatchObject({ status: "FAILED", replayRefused: true });
       expect((await get()).status).toBe(404);
       await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
       await db.connector.update({ where: { slug }, data: { mcpServerUrl: "https://demo.invalid/new" } });
@@ -144,6 +230,25 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
       await db.companyMember.deleteMany({ where: { tenantId, companyId, userId: accountId } });
       expect((await get()).status).toBe(404);
+      await db.user.delete({ where: { id: accountId } });
+      expect(await db.mcpRunActor.findUnique({ where: { runId: run.id } })).toMatchObject({ userId: null });
+      expect(await resolve()).toEqual([]);
+      await db.pipeline.delete({ where: { id: pipelineId } });
+      expect(await db.mcpRunActor.count({ where: { runId: run.id } })).toBe(0);
+      const otherOwner = randomUUID();
+      await db.user.create({ data: {
+        id: otherOwner, tenantId: foreign.tenantId, email: otherOwner + "@example.invalid",
+      } });
+      const foreignRun = await runWithTenant(foreign.tenantId, () => tenantTx(async tx => {
+        await markManualMcpStart(tx, otherOwner);
+        return tx.run.create({ data: {
+          tenantId: foreign.tenantId, workspaceId: foreign.companyId, pipelineId: foreign.pipelineId,
+          ownerUserId: otherOwner,
+        } });
+      }));
+      expect(await db.mcpRunActor.count({ where: { runId: foreignRun.id } })).toBe(1);
+      await db.tenant.delete({ where: { id: foreign.tenantId } });
+      expect(await db.mcpRunActor.count({ where: { runId: foreignRun.id } })).toBe(0);
       expect(outbound).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
