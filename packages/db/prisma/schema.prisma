@@ -10,6 +10,7 @@ datasource db {
 // ─── TENANT & AUTH ──────────────────────────────────────
 
 model Tenant {
+  mcpBindings McpBinding[]
   reviewSubjects ReviewSubject[]
   spendFence SpendFence?
   spendHolds SpendHold[]
@@ -144,6 +145,7 @@ model MediaAsset {
 }
 
 model User {
+  mcpBindings McpBinding[]
   jobMessages JobMessage[]
   id           String   @id @default(cuid())
   tenantId     String   @map("tenant_id")
@@ -464,6 +466,7 @@ model Company {
 }
 
 model Agent {
+  mcpBindings McpBinding[]
   id          String   @id @default(cuid())
   companyId   String   @map("company_id")
   name        String
@@ -1312,6 +1315,7 @@ model Connector {
 }
 
 model TenantConnector {
+  mcpBindings McpBinding[]
   id           String   @id @default(cuid())
   tenantId     String   @map("tenant_id")
   connectorId  String   @map("connector_id")
@@ -2616,4 +2620,26 @@ model ArtifactReview {
 
   @@index([tenantId, runId])
   @@map("artifact_reviews")
+}
+
+// Independent issuer only. No raw provider account or credential storage.
+model McpBinding {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()::text"))
+  tenantId            String   @map("tenant_id")
+  accountId           String   @map("account_id")
+  agentId             String   @map("agent_id")
+  installationId      String   @map("installation_id")
+  toolName            String   @map("tool_name")
+  providerAccountRef  String   @map("provider_account_ref")
+  sourceRevision      String   @map("source_revision")
+  baseline            String
+  restriction         String
+  expiresAt           DateTime @map("expires_at") @db.Timestamptz(3)
+  tenant              Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  account             User @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  agent               Agent @relation(fields: [agentId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  installation        TenantConnector @relation(fields: [installationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tenantId, accountId, agentId, installationId, toolName], map: "mcp_binding_target")
+  @@map("mcp_bindings")
 }
