@@ -5,12 +5,14 @@ import type { AddressInfo } from "node:net";
 
 /**
  * BRA-301 r2 (K3, K4): the body bound of the Apple notify endpoint, proven on the REAL app, the one index.ts
- * builds (only app.listen is stubbed so nothing binds a port or starts workers). No source-text order check:
+ * builds (stub the listener and the unrelated database startup check). No source-text order check:
  * a request is sent and the answer is read.
  *
  * Every spelling that reaches the notify handler must meet the route's own small parser (128 kb), not the global
  * 1 MB one: the canonical path, a doubled slash (Express still routes it), a trailing slash, other letter case.
  */
+// No database in this parser suite. The real role check runs in pairing-executor.db.test.
+vi.mock("../../../../lib/pairing-bootstrap", () => ({ bootstrapPairing: async () => null }));
 vi.hoisted(() => {
   process.env.DATABASE_URL = "postgresql://u:p@127.0.0.1:1/x";
   process.env.JWT_SECRET = "j".repeat(40);
@@ -33,7 +35,8 @@ beforeAll(async () => {
   });
   const telemetry = await import("../../../../lib/telemetry");
   rejected = vi.spyOn(telemetry.appleNotifyRejectedCounter, "add").mockImplementation(() => undefined) as unknown as ReturnType<typeof vi.fn>;
-  await import("../../../../index");
+  const { startup } = await import("../../../../index");
+  await startup;
   server = http.createServer(captured!);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -83,4 +86,12 @@ describe("Apple notify body bound on the real app (BRA-301 K3/K4)", () => {
     expect(appleRejections()).toEqual([]);
     expect(JSON.parse(text)).toEqual({ error: "missing signedPayload" }); // the handler's own answer (flag off: the old route)
   });
+});
+
+it("rejects cleartext pairing credentials before routing or JSON parsing", async () => {
+  for (const path of ["/api/v1/auth/pairing-session", "/api/v1/device-pairing/v1/issue"]) {
+    const response = await send(path, big);
+    expect(response.status).toBe(400);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+  }
 });

@@ -455,7 +455,7 @@ process.on("SIGINT", async () => {
 
 }
 
-void startServer().catch(() => {
+export const startup = startServer().catch(() => {
   logger.fatal("API startup failed");
   process.exit(1);
 });
