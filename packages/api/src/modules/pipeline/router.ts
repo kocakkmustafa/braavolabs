@@ -1,3 +1,4 @@
+import { checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -291,12 +292,25 @@ const updatePipelineSchema = z.object({
 pipelineRouter.get("/", async (req, res, next) => {
   try {
     const { companyId } = req.query;
+    if (companyId !== undefined && (typeof companyId !== "string" || !companyId)) throw new AppError(400, "Invalid company");
     // Verify company belongs to tenant
     const company = await prisma.company.findFirst({
       where: { id: companyId as string, tenantId: req.auth!.tenantId },
     });
     if (!company) throw new AppError(404, "Company not found");
 
+    if (policyEnabled()) {
+      const tenantId = req.auth!.tenantId;
+      const rows = await tenantTx(tx => tx.pipeline.findMany({
+        where: { companyId: company.id, company: { tenantId } },
+        include: { schedulePolicy: true }, orderBy: { createdAt: "desc" }, take: LIST_TAKE,
+      }), { isolationLevel: "RepeatableRead" });
+      res.set("Cache-Control", "private, no-store");
+      res.json(capRows(res, rows).map(({ schedulePolicy, ...row }) => ({
+        ...row, ...scheduleFields({ ...row, schedulePolicy }, tenantId),
+      })));
+      return;
+    }
     const pipelines = await prisma.pipeline.findMany({
       where: { companyId: company.id },
       orderBy: { createdAt: "desc" },
@@ -319,6 +333,7 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
     // Tenant-scope: only this tenant's SCHEDULED pipelines. Optional companyId
     // query narrows further (and is ownership-checked when present).
     const companyId = req.query.companyId as string | undefined;
+    if (companyId !== undefined && (typeof companyId !== "string" || !companyId)) throw new AppError(400, "Invalid company");
     if (companyId) {
       const company = await prisma.company.findFirst({
         where: { id: companyId, tenantId: req.auth!.tenantId },
@@ -327,7 +342,8 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
       if (!company) throw new AppError(404, "Company not found");
     }
 
-    const pipelines = await prisma.pipeline.findMany({
+    const withPolicy = policyEnabled();
+    const scheduledQuery = {
       where: {
         trigger: "SCHEDULED",
         ...(companyId ? { companyId } : {}),
@@ -339,10 +355,15 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
         schedule: true,
         enabled: true,
         lastRunAt: true,
+        schedulePolicy: withPolicy,
         companyId: true,
       },
       orderBy: { createdAt: "desc" },
-    });
+    } satisfies Prisma.PipelineFindManyArgs;
+    const pipelines = withPolicy
+      ? await tenantTx(tx => tx.pipeline.findMany(scheduledQuery), { isolationLevel: "RepeatableRead" })
+      : await prisma.pipeline.findMany(scheduledQuery);
+    if (withPolicy) res.set("Cache-Control", "private, no-store");
 
     // Build a pipelineId → nextRun(epoch ms) map from the live schedulers.
     // Schedulers live on the dedicated pipeline-schedules queue (E4), not
@@ -362,7 +383,8 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
         companyId: p.companyId,
         schedule: p.schedule,
         enabled: p.enabled,
-        nextRunAt: next != null ? new Date(next).toISOString() : null,
+        ...(withPolicy ? scheduleFields(p, req.auth!.tenantId) : {}),
+        nextRunAt: p.enabled && next != null ? new Date(next).toISOString() : null,
         lastRunAt: p.lastRunAt ? p.lastRunAt.toISOString() : null,
       };
     });
@@ -603,10 +625,11 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       patchData.steps !== undefined &&
       JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []);
 
-    const updated = await prisma.pipeline.update({
-      where: { id: pipeline.id },
-      data: { ...patchData, steps: patchData.steps as any },
-    });
+    const update = { where: { id: pipeline.id }, data: { ...patchData, steps: patchData.steps as any } };
+    const updated = policyEnabled() ? await tenantTx(async tx => {
+      await checkScheduleEdit(tx, req.auth!, pipeline);
+      return tx.pipeline.update(update);
+    }) : await prisma.pipeline.update(update);
 
     // E4 — reconcile the BullMQ schedule against the RESULTING state (G1/G3).
     // registerSchedule is idempotent (jobSchedulerId=pipeline.id), so a PATCH
@@ -751,6 +774,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
     // Snapshot the CURRENT steps as a new revision so the restore is reversible,
     // then apply the chosen snapshot — both in one transaction.
     const restored = await tenantTx(async (tx) => {
+      await checkScheduleEdit(tx, req.auth!, pipeline);
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId,
@@ -788,6 +812,14 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+pipelineRouter.put("/:id/schedule/failure-policy", async (req, res, next) => {
+  try {
+    const result = await configureSchedule(req.auth!, req.params.id, req.body);
+    res.set("Cache-Control", "private, no-store");
+    res.json(result);
+  } catch (err) { next(err); }
+});
+
 // POST /api/v1/pipelines/:id/schedule/pause|resume — BRA-P1-04b.
 // Pause = enabled:false + tear the BullMQ scheduler down; resume = enabled:true
 // + re-register it. Both are idempotent (repeat → 200, same state). Only a
@@ -817,14 +849,19 @@ async function setScheduleEnabled(
     //  - pause: DB false FIRST, then removeSchedule. If removeSchedule throws the
     //    response is 500 but enabled=false already holds (safe direction: the
     //    tick re-checks enabled and no-ops) and an idempotent retry completes it.
+    if (policyEnabled() && enable) await tenantTx(tx => checkScheduleEdit(tx, req.auth!, pipeline));
     if (enable) {
       await registerSchedule({ id: pipeline.id, schedule: pipeline.schedule });
     }
     // Tenant-scoped write: id alone is never enough.
-    const { count } = await prisma.pipeline.updateMany({
+    const update = {
       where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId } },
       data: { enabled: enable },
-    });
+    };
+    const { count } = policyEnabled() ? await tenantTx(async tx => {
+      await checkScheduleEdit(tx, req.auth!, pipeline);
+      return tx.pipeline.updateMany({ ...update, where: { ...update.where, trigger: "SCHEDULED", schedule: pipeline.schedule } });
+    }) : await prisma.pipeline.updateMany(update);
     if (count === 0) {
       throw new AppError(404, "Pipeline not found");
     }
@@ -866,6 +903,7 @@ pipelineRouter.delete("/:id", async (req, res, next) => {
     // The pipeline's approval rows are locked FIRST (id order), then the delete cascades; result and data are unchanged.
     await tenantTx(async (tx) => {
       await tx.$queryRaw`SELECT a.id FROM approvals a JOIN runs r ON r.id = a.run_id WHERE r.pipeline_id = ${pipeline.id} ORDER BY a.id FOR UPDATE OF a`;
+      await checkScheduleEdit(tx, req.auth!, pipeline);
       await tx.pipeline.delete({ where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId } } });
     });
 

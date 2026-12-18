@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma, tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { logger } from "../../lib/logger";
+import { checkScheduleEdit, policyEnabled } from "../pipeline/schedule-policy";
 import { enqueueRun } from "../pipeline/runner";
 import { claimQuota, releaseQuota } from "../billing/metering";
 import { sameUtcMonth } from "../billing/period";
@@ -368,10 +369,10 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     const webhookSecret = crypto.randomBytes(32).toString("hex");
 
     // Update pipeline to be webhook-triggered with template config
-    await prisma.pipeline.update({
+    const change = {
       where: { id: pipeline.id },
       data: {
-        trigger: "WEBHOOK",
+        trigger: "WEBHOOK" as const,
         enabled: true,
         config: {
           ...(pipeline.config as Record<string, any> ?? {}),
@@ -384,7 +385,13 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
           },
         },
       },
-    });
+    };
+    if (policyEnabled()) {
+      await tenantTx(async tx => {
+        await checkScheduleEdit(tx, req.auth!, pipeline);
+        await tx.pipeline.update(change);
+      });
+    } else await prisma.pipeline.update(change);
 
     // Store webhook secret in company config (merge with existing)
     const existingConfig = (company.config as Record<string, any>) ?? {};

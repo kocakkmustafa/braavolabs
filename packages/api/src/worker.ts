@@ -20,6 +20,7 @@ initTelemetry();
 import { logger } from "./lib/logger";
 // Registers agent tools, exactly like the API entry does.
 import "./modules/agent/registry";
+import { startupSchedulePolicy } from "./modules/pipeline/schedule-policy";
 import { runStandaloneWorker } from "./modules/pipeline/runner";
 
 process.on("unhandledRejection", (reason: unknown) => {
@@ -33,5 +34,5 @@ process.on("uncaughtException", (err: Error) => {
   setTimeout(() => process.exit(1), 1000).unref();
 });
 
-runStandaloneWorker(shutdownTelemetry);
+runStandaloneWorker(shutdownTelemetry, startupSchedulePolicy());
 logger.info("Run worker process started");

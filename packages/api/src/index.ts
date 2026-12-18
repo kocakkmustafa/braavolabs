@@ -74,6 +74,7 @@ import { tenantRepoRouter } from "./modules/repo-allowlist/router";
 import { collaborationRouter } from "./modules/collaboration/router";
 import { abTestRouter } from "./modules/ab-test/router";
 import { mediaRouter } from "./modules/media/media.router";
+import { startupSchedulePolicy } from "./modules/pipeline/schedule-policy";
 import { initPipelineRunner, initScheduledPipelines, initScheduledTickWorker, stopScheduledPipelines } from "./modules/pipeline/runner";
 import { closeWorkers } from "./lib/queue";
 import { initOutreachWorker } from "./modules/outreach/sequence-runner";
@@ -302,7 +303,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   logger.info(`Braavolabs API running on ${env.API_HOST}:${env.API_PORT}`);
 
   // Initialize pipeline runner (BullMQ worker)
-  initPipelineRunner();
+  initPipelineRunner(startupSchedulePolicy());
 
   // Initialize the scheduled-tick worker — consumes JobScheduler-produced
   // scheduled-run jobs. Deliberately NOT switched off by RUN_WORKER_ENABLED=false: a tick only
@@ -310,7 +311,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   // worker when there is one, executes it). The dedicated worker also starts this consumer, so the
   // pipeline-schedules queue then has two; BullMQ hands each job to one of them and claimTickSlot
   // de-duplicates the tick slot. Coupled to this process alongside initPipelineRunner.
-  initScheduledTickWorker();
+  initScheduledTickWorker(startupSchedulePolicy());
 
   // Reconcile scheduled pipelines against Redis (register desired, drop
   // orphans). app.listen's callback can't await, so run it as a tracked

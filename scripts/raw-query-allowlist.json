@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/pipeline/schedule-policy.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Parameterized tenant, company and pipeline lock in tenantTx for schedule edits and quota admission. Returns only the scoped pipeline ID."
+  },
+  {
     "file": "packages/api/src/modules/marketplace/run-actor.ts",
     "kind": "queryRaw",
     "count": 1,

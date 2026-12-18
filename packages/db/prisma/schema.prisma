@@ -524,7 +524,30 @@ model AgentVersion {
 
 // ─── PIPELINES & RUNS ───────────────────────────────────
 
+model SchedulePolicy {
+  pipelineId     String    @id @map("pipeline_id")
+  tenantId       String    @map("tenant_id")
+  companyId      String    @map("company_id")
+  revision       String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  activeSince    DateTime  @default(dbgenerated("clock_timestamp()")) @map("active_since") @db.Timestamptz(3)
+  threshold      BigInt?
+  pausedRevision String?   @map("paused_revision") @db.Uuid
+  pipeline       Pipeline  @relation(fields: [pipelineId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("schedule_policies")
+}
+
+model ScheduleAttempt {
+  runId    String @id @map("run_id")
+  tenantId String @map("tenant_id")
+  revision String @db.Uuid
+  run      Run    @relation(fields: [runId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("schedule_attempts")
+}
+
 model Pipeline {
+  schedulePolicy SchedulePolicy?
   id          String   @id @default(cuid())
   companyId   String   @map("company_id")
   name        String
@@ -640,6 +663,7 @@ model Run {
   // başlatan kullanıcı varsa o, zamanlanmış/webhook/sistem koşusunda NULL.
   // Teslim onayı: yalnız başarılı terminal koşu için bir kez; makbuz/kanıt
   // paketi (JobReceipt) değişmez. Kullanıcı faaliyeti İZLENMEZ.
+  scheduleAttempt      ScheduleAttempt?
   mcpActor             McpRunActor?
   ownerUserId          String?   @map("owner_user_id")
   deliveryApprovedById String?   @map("delivery_approved_by_id")
