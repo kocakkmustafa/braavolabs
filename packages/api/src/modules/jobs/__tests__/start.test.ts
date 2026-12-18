@@ -31,7 +31,7 @@ vi.mock("../../../lib/db", () => ({
     activityLog: { create: (...a: unknown[]) => m.activityCreate(...a) },
   },
   tenantTx: (fn: (tx: unknown) => unknown) =>
-    fn({ pipeline: { create: (...a: unknown[]) => m.pipelineCreate(...a) }, run: { create: (...a: unknown[]) => m.runCreate(...a) } }),
+    fn({ workSessionRun: { findUnique: async () => null }, pipeline: { create: (...a: unknown[]) => m.pipelineCreate(...a) }, run: { create: (...a: unknown[]) => m.runCreate(...a) } }),
 }));
 vi.mock("../../../middleware/rateLimit", () => ({
   rateLimit: (opts: unknown) => {

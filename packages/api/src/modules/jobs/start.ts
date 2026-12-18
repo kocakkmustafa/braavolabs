@@ -1,3 +1,4 @@
+import { joinWorkSession } from "../../lib/work-session";
 /**
  * BRA-P0-03b — plan kartı onayıyla iş başlatma: minimal koşu yaratıcısı.
  *
@@ -62,6 +63,7 @@ export interface StartRunInput {
   workspaceId: string;
   /** Koşuyu başlatan kullanıcı; yoksa owner null. */
   ownerUserId?: string | null;
+  workSessionId?: string;
   agentRole: string;
   card: PlanCard;
   planHash: string;
@@ -106,6 +108,10 @@ export async function createPlannedRun(input: StartRunInput): Promise<StartedRun
     if (process.env.MCP_RUN_AUTHORITY === "true" && input.ownerUserId) {
       const { markManualMcpStart } = await import("../marketplace/run-actor");
       await markManualMcpStart(tx, input.ownerUserId);
+    }
+    if (input.workSessionId) {
+      if (!input.ownerUserId) throw new Error("Missing work session owner");
+      await joinWorkSession(tx, { tenantId: input.tenantId, userId: input.ownerUserId }, input.workspaceId, input.workSessionId);
     }
     const run = await tx.run.create({
       data: {
