@@ -1,5 +1,5 @@
 import { capturePairingHandle } from "../device-pairing/handle";
-import { pairedApproval } from "./paired-approval";
+import { pairedApproval, phoneDecision } from "./paired-approval";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
@@ -37,6 +37,16 @@ approvalRouter.get("/:id/recipient", async (req, res) => {
   if (!scope) return void res.status(404).json({ error: "Not found" });
   res.json(scope);
 });
+
+// Never send signed decisions through the legacy parser or resume a run here.
+for (const operation of ["review", "decide"] as const) {
+  approvalRouter.post("/:id/paired/" + operation, requirePermission("approval:decide"), async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const result = await phoneDecision(req, operation).catch(() => null);
+    if (!result) return void res.status(404).json({ error: "Not found" });
+    res.json(result);
+  });
+}
 
 /**
  * Feature D5: attach the reviewable draft/content artifact to each approval so
@@ -307,6 +317,10 @@ const decideSchema = z.object({
 // leave an APPROVED approval pointing at a still-CANCELLED run.
 approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (req, res, next) => {
   try {
+    if (req.params.id.startsWith("p16_") || (req.body && typeof req.body === "object" &&
+        ("envelope" in req.body || "signature" in req.body || "protocol" in req.body || "confirmed" in req.body || "payload" in req.body))) {
+      throw new AppError(400, "Use the paired decision protocol");
+    }
     const { decision, note, reason } = decideSchema.parse(req.body);
     const auditReason = reason?.trim();
 
