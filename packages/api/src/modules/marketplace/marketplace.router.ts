@@ -105,6 +105,14 @@ marketplaceRouter.get("/connectors/:slug", systemScope("route:marketplace-public
 const tenantRouter = Router();
 tenantRouter.use(authMiddleware);
 
+tenantRouter.get("/tool-authority", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    const { readToolAuthority } = await import("./tool-authority");
+    res.json(await readToolAuthority(req.auth!, req.query));
+  } catch (error) { next(error); }
+});
+
 const installSchema = z.object({
   credentials: z.record(z.string(), z.string()).default({}),
   spendCapUsd: z.number().min(0.01).max(10_000).nullable().optional(),
