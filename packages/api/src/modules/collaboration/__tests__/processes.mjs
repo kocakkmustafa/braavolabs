@@ -28,7 +28,7 @@ try {
     return async (user, op = "", body = {}, tenant = "one") => {
       const response = await fetch("http://127.0.0.1:" + address + "/api/v1/collaboration" + (op.startsWith("/rooms/") || op.startsWith("/presence/") ? op : "/rooms/settings:global" + op), {
         headers: { user, tenant, "Content-Type": "application/json" }, signal: abort.signal,
-        ...(op && op !== "/events" ? { method: "POST", body: JSON.stringify(body) } : {}),
+        ...(op && op !== "/events" && op !== "/rooms/company%3Aco" ? { method: "POST", body: JSON.stringify(body) } : {}),
       });
       if (op === "/events") return response.body.getReader();
       if (response.status === 409) return 409;
