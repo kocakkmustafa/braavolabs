@@ -89,7 +89,8 @@ describe("Apple notify body bound on the real app (BRA-301 K3/K4)", () => {
 });
 
 it("rejects cleartext pairing credentials before routing or JSON parsing", async () => {
-  for (const path of ["/api/v1/auth/pairing-session", "/api/v1/device-pairing/v1/issue"]) {
+  for (const path of ["/api/v1/auth/pairing-session", "/api/v1//auth/pairing-session",
+    "/api/v1/auth//pairing-session", "/api/v1/device-pairing/v1/issue"]) {
     const response = await send(path, big);
     expect(response.status).toBe(400);
     expect(response.headers.get("Cache-Control")).toContain("no-store");

@@ -115,9 +115,9 @@ app.set("trust proxy", trustProxyHops);
 // Reject insecure or URL-bearing pairing traffic before request logging.
 app.use((req, res, next) => {
   if (req.headers["x-braavo-pairing-handle"] !== undefined ||
-      /^\/api\/v1\/(auth\/pairing-session|device-pairing)(?:[/?]|$)/i.test(req.originalUrl)) {
+      /^\/api\/v1\/(auth\/pairing-session|device-pairing)(?:\/|$)/i.test(req.path.replace(/\/+/g, "/"))) {
     res.set("Cache-Control", "private, no-store");
-    if (!req.secure || req.originalUrl.includes("?")) {
+    if (!req.secure || req.originalUrl !== req.path || req.path.includes("//")) {
       res.status(400).end();
       return;
     }
