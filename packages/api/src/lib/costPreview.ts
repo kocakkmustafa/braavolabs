@@ -1,51 +1,59 @@
 /**
- * Cost preview (Forge — honesty mandate). Estimate the USD cost of a single
- * call, an ask-all fan-out, or a media generation BEFORE running it, so the
- * user always sees "this will cost ~$X" up front. Per the feasibility recon a
- * hard cost preview before any fan-out / media generation is non-negotiable
- * (image/video bill real money from the first call; Veo has no free tier).
- *
- * Pure functions over modelPricing.ts (the single price source). The pricer is
- * injectable (defaults to priceForModel) so this stays deterministic and
- * unit-testable with zero network / secrets.
+ * Token estimates only. Never authorize dispatch from a preview. Missing prices
+ * or invalid usage suppress the total, including a missing synthesis price.
+ * Consumers need separate server bounds and consent before a paid action.
  */
 
-import { priceForModel } from "./modelPricing";
+import { MODEL_PRICES, priceForModel } from "./modelPricing";
 
-/** USD per 1M input / output tokens, or null/undefined for a free/local model. */
+/** USD per 1M input / output tokens, or null/undefined when pricing is unknown. */
 export type Pricer = (modelId: string) => { inputPerM: number; outputPerM: number } | null | undefined;
 
 export interface CostEstimate {
   modelId: string;
   inputTokens: number;
   outputTokens: number;
-  usd: number;
-  /** true when the model has no price entry (local / free tier). */
+  usd: number | null;
+  status: "estimated" | "free" | "unknown";
+  /** A list-price estimate never establishes an enforceable provider ceiling. */
+  upperBoundUsd: null;
+  /** Only explicit zero input AND output token rates qualify. */
   free: boolean;
 }
 
-const round = (n: number): number => Math.round(n * 1e6) / 1e6;
+const validTokens = (n: number) => Number.isSafeInteger(n) && n >= 0;
+const displayable = (micros: number) => validTokens(micros) && Math.round((micros / 1e6) * 1e6) === micros;
+const validRate = (n: number) => Number.isFinite(n) && n >= 0;
 
-export function estimateCall(
-  modelId: string,
-  inputTokens: number,
-  outputTokens: number,
-  pricer: Pricer = priceForModel,
-): CostEstimate {
-  const p = pricer(modelId);
-  const usd = p
-    ? round((inputTokens / 1e6) * p.inputPerM + (outputTokens / 1e6) * p.outputPerM)
-    : 0;
-  return { modelId, inputTokens, outputTokens, usd, free: !p };
+export function estimateCall(modelId: string, inputTokens: number, outputTokens: number, pricer: Pricer = priceForModel): CostEstimate {
+  const base = { modelId, inputTokens, outputTokens, upperBoundUsd: null };
+  const unknown = { ...base, status: "unknown", free: false, usd: null } as const;
+  if (typeof modelId !== "string" || !modelId.trim() || !validTokens(inputTokens) || !validTokens(outputTokens)) return unknown;
+  try {
+    const price = pricer(modelId);
+    if (!price || !validRate(price.inputPerM) || !validRate(price.outputPerM)) return unknown;
+    const free = price.inputPerM === 0 && price.outputPerM === 0;
+    // A family-prefix match alone cannot establish zero pricing for a new variant.
+    if (free && pricer === priceForModel && !Object.hasOwn(MODEL_PRICES, modelId.trim().toLowerCase())) return unknown;
+    const raw = inputTokens * price.inputPerM + outputTokens * price.outputPerM;
+    // Keep the existing micro-USD display precision, never display a positive estimate as zero.
+    const micros = raw > 0 ? Math.max(1, Math.round(raw)) : 0;
+    if (!displayable(micros)) return unknown;
+    return { ...base, usd: micros / 1e6, free, status: free ? "free" : "estimated" };
+  } catch {
+    return unknown;
+  }
 }
 
 export interface FanoutEstimate {
   perModel: CostEstimate[];
   /** Optional single synthesis pass over the combined answers (ask-all merge). */
   synthesizer?: CostEstimate;
-  totalUsd: number;
+  totalUsd: number | null;
+  status: CostEstimate["status"];
+  upperBoundUsd: null;
   modelCount: number;
-  /** true if any leg (or the synthesizer) is a paid model — drives the "this costs money" warning. */
+  /** true if any leg may cost money, including unknown pricing — drives the "this costs money" warning. */
   anyPaid: boolean;
 }
 
@@ -65,20 +73,26 @@ export function estimateFanout(
   } = {},
   pricer: Pricer = priceForModel,
 ): FanoutEstimate {
-  const perModel = modelIds.map((id) => estimateCall(id, inputTokens, outputTokens, pricer));
+  const perModel = Array.from(modelIds, (id) => estimateCall(id, inputTokens, outputTokens, pricer));
 
   let synthesizer: CostEstimate | undefined;
-  if (opts.synthesizerId) {
+  if (opts.synthesizerId !== undefined) {
     // Synthesis reads every answer (≈ prompt + each model's output) and emits a merged answer.
-    const synthIn = opts.synthesisInputTokens ?? inputTokens + outputTokens * modelIds.length;
-    const synthOut = opts.synthesisOutputTokens ?? outputTokens;
+    const synthIn = opts.synthesisInputTokens === undefined ? inputTokens + outputTokens * modelIds.length : opts.synthesisInputTokens;
+    const synthOut = opts.synthesisOutputTokens === undefined ? outputTokens : opts.synthesisOutputTokens;
     synthesizer = estimateCall(opts.synthesizerId, synthIn, synthOut, pricer);
   }
 
-  const totalUsd = round(
-    perModel.reduce((s, e) => s + e.usd, 0) + (synthesizer?.usd ?? 0),
-  );
-  const anyPaid = perModel.some((e) => !e.free) || !!(synthesizer && !synthesizer.free);
-
-  return { perModel, synthesizer, totalUsd, modelCount: modelIds.length, anyPaid };
+  const legs = synthesizer ? [...perModel, synthesizer] : perModel;
+  const base = { perModel, synthesizer, modelCount: modelIds.length, upperBoundUsd: null };
+  const unknown = { ...base, totalUsd: null, status: "unknown", anyPaid: true } as const;
+  if (!perModel.length || !validTokens(inputTokens) || !validTokens(outputTokens)) return unknown;
+  let micros = 0;
+  for (const leg of legs) {
+    if (leg.usd === null) return unknown;
+    micros += Math.round(leg.usd * 1e6);
+    if (!displayable(micros)) return unknown;
+  }
+  const anyPaid = legs.some((leg) => !leg.free);
+  return { ...base, totalUsd: micros / 1e6, status: anyPaid ? "estimated" : "free", anyPaid };
 }
