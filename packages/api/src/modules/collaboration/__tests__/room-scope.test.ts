@@ -40,7 +40,19 @@ vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 
-import { collaborationRouter } from "../router";
+vi.mock("../storage", () => {
+  const store = new Map<string, string>();
+  return {
+    load: async (key: string) => [store.get(key) ?? "", Date.now()],
+    save: async (key: string, before: string, after: string) => {
+      if ((store.get(key) ?? "") !== before) return false;
+      store.set(key, after);
+      return true;
+    },
+  };
+});
+
+import { collaborationRouter, pollRooms } from "../router";
 
 type Auth = { userId: string; tenantId: string; role: string };
 const A1: Auth = { userId: "user-a1", tenantId: "tenant-A", role: "MEMBER" };
@@ -83,6 +95,7 @@ async function call(
   });
   let error: any;
   await handler(method, path)(req, res, (e) => { error = e; });
+  await pollRooms(auth.tenantId);
   return { req, res, error };
 }
 
@@ -335,6 +348,19 @@ describe("EKP-02 room control", () => {
   afterEach(async () => {
     vi.useRealTimers();
     for (const member of [a, b, c, other]) await leave(member, id);
+  });
+
+  it("binds a client to its viewer and rejects a delayed leave after rejoining", async () => {
+    const owner = await claim();
+    await leave(a, id);
+    await join(a, id);
+    const stale = await call("post", "/rooms/:roomId/leave", a, id, { expectedRevision: owner.revision });
+    expect(stale.error?.statusCode).toBe(409);
+    const view = await read();
+    expect(view).toMatchObject({ viewerUserId: a.userId, control: { scope: "shared" } });
+    expect((await call("post", "/rooms/:roomId/leave", a, id,
+      { expectedRevision: view.control.revision })).error).toBeUndefined();
+    expect((await command(a, "claim", (await read()).control.revision)).error?.statusCode).toBe(409);
   });
 
   it("has a single winner for simultaneous claims and simultaneous transfers", async () => {
