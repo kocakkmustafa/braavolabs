@@ -112,7 +112,13 @@ describe.skipIf(!hasTestDb)("authorized work-session usage", () => {
       const anchor = await create();
       req.params.id = anchor.id;
       await route("/:id");
-      const initial = res.json.mock.calls[0][0].workSessionUsage;
+      expect(res.json.mock.calls[0][0]).not.toHaveProperty("workSessionUsage");
+      await route("/:id/stream");
+      req.emit("close");
+      expect(res.write).not.toHaveBeenCalled();
+      vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+      await route("/:id");
+      const initial = res.json.mock.calls.at(-1)![0].workSessionUsage;
       expect(initial).toMatchObject({ sessionId, complete: false, totalMicroUsd: null, jobs: [{ runId: anchor.id, settled: null }] });
       expect(await readWorkSessionUsage({ tenantId, userId: randomUUID() }, anchor.id)).toBeNull();
       expect(await readWorkSessionUsage({ tenantId: randomUUID(), userId }, anchor.id)).toBeNull();
@@ -150,8 +156,11 @@ describe.skipIf(!hasTestDb)("authorized work-session usage", () => {
       expect(frames()[3].revision).toBeGreaterThan(frames()[2].revision);
       expect(frames()[3].jobs.find((j: { runId: string }) => j.runId === other.id).settled.totalMicroUsd).toBe("37");
       expect(frames()[3].totalMicroUsd).toBeNull();
-      await db.companyMember.delete({ where: { id: member.id } });
+      res.write.mockReturnValueOnce(false);
       tick(4);
+      await db.companyMember.delete({ where: { id: member.id } });
+      tick(5);
+      res.emit("drain");
       await vi.waitFor(() => expect(frames()[4]).toBeNull());
       await route("/:id");
       expect(res.json.mock.calls.at(-1)![0].workSessionUsage).toBeNull();
