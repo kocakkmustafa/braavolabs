@@ -66,8 +66,8 @@ function bindDraft(resourceId: string, data: Draft) {
 async function authority(tx: Tx, actor: Actor, s: Scope, writing = false) {
   const { tenantId, userId } = actor;
   if (!tenantId || currentTenantId() !== tenantId || !userId) deny();
-  const mode = !writing ? "decision" : s.origin === "handoff" ? "handoff" : "tool";
-  const member = await lockMembership(tx, actor, s.companyId, s.runId, mode);
+  const mode = !writing || s.origin === "manual" ? "decision" : s.origin === "handoff" ? "handoff" : "tool";
+  const member = await lockMembership(tx, actor, s.companyId, s.runId, mode, s.origin);
   if (member.role !== "OWNER" || !["OWNER", "ADMIN"].includes(member.tenantRole)) deny();
   if (s.origin === "manual") {
     if (s.runId !== undefined) deny();

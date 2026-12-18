@@ -36,8 +36,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("binds one capture to the a
   const foreign = await seedTenant(db, "foreign");
   const { tenantId, companyId } = own;
   tenants.push(tenantId, foreign.tenantId);
-  const runId = await seedRun(db, own, "RUNNING");
-  const otherRun = await seedRun(db, own, "RUNNING");
+  const unmarked = await seedRun(db, own, "RUNNING");
+
   const userId = randomUUID();
   const peer = randomUUID();
   const outsider = randomUUID();
@@ -101,16 +101,32 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("binds one capture to the a
   expect(zero.status).toBe(201);
   expect(await db.memoryItem.count({ where: { companyId, confidence: 0 } })).toBe(1);
 
+  const { markManualMcpStart } = await import("../../marketplace/run-actor");
+  const manualRun = (status: "RUNNING" | "FAILED") => db.$transaction(async tx => {
+    await markManualMcpStart(tx, userId);
+    const run = await tx.run.create({ data: {
+      tenantId, pipelineId: own.pipelineId, workspaceId: companyId, ownerUserId: userId, status: "PENDING",
+    } });
+    await tx.run.update({ where: { id: run.id, tenantId }, data: { status } });
+    return run.id;
+  });
+  const runId = await manualRun("RUNNING");
+  const otherRun = await manualRun("RUNNING");
+  const tools = ["store_memory", "generate_brand_voice", "generate_icp", "recall_memory", "knowledge_base_search", "consolidate_memories"];
+  const agent = await db.agent.create({ data: { companyId, name: "test", role: "test", systemPrompt: "test", tools } });
   const automatic = { ...scope, origin: "store_memory", runId, action: "ACCEPT", revision: null, confirmed: true };
-  const step = await db.runStep.create({ data: { runId, stepIndex: 0, name: "capture", reasoning: "test" } });
+  const step = await db.runStep.create({ data: { runId, agentId: agent.id, status: "RUNNING", stepIndex: 0, name: "capture", reasoning: "test" } });
+  const otherStep = await db.runStep.create({ data: {
+    runId: otherRun, agentId: agent.id, status: "RUNNING", stepIndex: 0, name: "other", reasoning: "test",
+  } });
   const invoke = (tool: string, input: object, run = runId) => runWithTenant(tenantId, () =>
-    executeTool(tool, input, { tenantId, companyId, runId: run, runStepId: run === runId ? step.id : undefined, autonomy: "AUTONOMOUS" }));
+    executeTool(tool, input, { tenantId, companyId, runId: run, runStepId: run === runId ? step.id : otherStep.id, autonomy: "AUTONOMOUS" }));
   const args = { companyId, type: "SEMANTIC", content: candidate.content };
   const denied = { status: "FAILED" };
   expect(await invoke("store_memory", { ...args, confirmed: true, userId })).toMatchObject(denied);
   expect((await decide({ ...automatic, runId: await seedRun(db, foreign, "RUNNING") })).status).toBe(404);
-  expect((await decide(automatic)).status).toBe(404);
-  await db.run.updateMany({ where: { tenantId, id: { in: [runId, otherRun] } }, data: { ownerUserId: userId } });
+  await db.run.update({ where: { id: unmarked, tenantId }, data: { ownerUserId: userId } });
+  expect((await decide({ ...automatic, runId: unmarked })).status).toBe(404);
   const grant = await decide(automatic);
   expect(grant.body.state).toBe("ACCEPT");
   expect(await invoke("store_memory", args, otherRun)).toMatchObject(denied);
@@ -136,8 +152,43 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("binds one capture to the a
   await db.run.update({ where: { tenantId, id: otherRun }, data: { ownerUserId: peer } });
   expect(await invoke("store_memory", args, otherRun)).toMatchObject(denied);
   await db.run.update({ where: { tenantId, id: otherRun }, data: { ownerUserId: userId } });
+  const approved = await db.memoryItem.create({ data: {
+    companyId, type: "SEMANTIC", status: "APPROVED", content: "private approved", lastUsedAt: new Date(0),
+  } });
+  const search = { companyId, query: "private" };
+  const recall = () => invoke("recall_memory", search);
+  const consolidate = () => invoke("consolidate_memories", { companyId });
+  expect(await invoke("recall_memory", { ...search, query: "private memory", limit: 1 }))
+    .toMatchObject({ output: { results: [{ status: "CANDIDATE" }] } });
+  const member = { tenantId, companyId, userId };
+  await db.companyMember.updateMany({ where: member, data: { role: "MEMBER" } });
+  expect(await consolidate()).toMatchObject(denied);
+  expect(await runWithoutTenant("worker:pipeline-runs", () =>
+    executeTool("knowledge_base_search", search, { tenantId, companyId, runId, runStepId: step.id, autonomy: "AUTONOMOUS" })))
+    .toMatchObject({ output: { memories: [{ id: approved.id }] } });
+  expect(await runWithTenant(tenantId, () =>
+    executeTool("recall_memory", search, { tenantId, companyId, runId, runStepId: otherStep.id, autonomy: "AUTONOMOUS" })))
+    .toMatchObject(denied);
+  expect(await invoke("knowledge_base_search", search)).toMatchObject({ output: { memories: [{ id: approved.id }] } });
+  expect(await recall()).toMatchObject({ output: { results: [{ id: approved.id }] } });
+  await db.agent.update({ where: { id: agent.id, companyId }, data: { tools: [] } });
+  expect(await recall()).toMatchObject(denied);
+  await db.agent.update({ where: { id: agent.id, companyId }, data: { tools } });
+  await db.run.update({ where: { id: runId, tenantId }, data: { ownerUserId: peer } });
+  expect(await recall()).toMatchObject(denied);
+  await db.run.update({ where: { id: runId, tenantId }, data: { ownerUserId: userId } });
+  await db.runStep.update({ where: { id: step.id }, data: { status: "COMPLETED" } });
+  expect(await recall()).toMatchObject(denied);
+  await db.runStep.update({ where: { id: step.id }, data: { status: "RUNNING" } });
+  await db.companyMember.updateMany({ where: member, data: { role: "OWNER" } });
+  await db.memoryItem.update({ where: { id: approved.id }, data: { lastUsedAt: new Date(0) } });
+  expect(await consolidate()).toMatchObject({ output: { promoted: 0, deprecated: 1 } });
   await db.companyMember.deleteMany({ where: { companyId, tenantId, userId } });
   expect(await invoke("store_memory", args, otherRun)).toMatchObject(denied);
+  expect(await recall()).toMatchObject(denied);
+  expect(await invoke("knowledge_base_search", search)).toMatchObject(denied);
+  expect(await consolidate()).toMatchObject(denied);
+  expect((await db.memoryItem.findUniqueOrThrow({ where: { id: approved.id } })).useCount).toBe(1);
   await db.companyMember.create({ data: { companyId, tenantId, userId, role: "OWNER" } });
   expect(await invoke("store_memory", args, otherRun)).toMatchObject(denied);
   const readback = await decide({ ...scope, origin: "store_memory", runId: otherRun, action: "STATUS" });
@@ -147,10 +198,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("binds one capture to the a
   for (const call of calls) expect(call.input).toEqual({ redacted: true });
   expect(JSON.stringify(calls)).not.toContain("private");
 
+  await db.memoryItem.delete({ where: { id: approved.id, companyId } });
   const { createHandoff } = await import("../../run/handoff.service");
   for (const granted of [false, true]) {
-    const failed = await seedRun(db, own, "FAILED");
-    await db.run.update({ where: { id: failed }, data: { ownerUserId: userId } });
+    const failed = await manualRun("FAILED");
     if (granted) expect((await decide({ ...automatic, origin: "handoff", type: "EPISODIC", runId: failed })).status).toBe(200);
     const handoff = () => runWithTenant(tenantId, () =>
       createHandoff({ runId: failed, reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "test" }));

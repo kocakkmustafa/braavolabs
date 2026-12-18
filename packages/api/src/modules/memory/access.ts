@@ -1,6 +1,10 @@
 import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 
+import { getToolCallContext } from "../../lib/tool-call-context";
+import { currentTenantContext, currentTenantId, runWithTenant } from "../../lib/tenant-context";
+import { tenantTx } from "../../lib/db";
+
 type Actor = { tenantId: string; userId: string };
 
 // A tenant role alone never proves membership. Serialize against removal and
@@ -14,7 +18,13 @@ export async function lockMember(tx: Prisma.TransactionClient, actor: Actor, com
 export async function lockMembership(
   tx: Prisma.TransactionClient, actor: Actor, companyId: string,
   runId?: string, mode: "decision" | "tool" | "handoff" = "decision",
+  tool?: string,
 ) {
+  const ctx = getToolCallContext();
+  if (mode === "tool" && (!tool || !runId || !ctx?.runStepId || ctx.runId !== runId ||
+      ctx.companyId !== companyId || ctx.tenantId !== actor.tenantId)) {
+    throw new AppError(404, "Memory item not found");
+  }
   const [member] = await tx.$queryRaw<Array<{
     role: "MEMBER" | "OWNER"; membershipId: string; tenantRole: string; now: Date;
   }>>`
@@ -27,10 +37,18 @@ export async function lockMembership(
         AND m.user_id = ${actor.userId} AND m.role IN ('MEMBER', 'OWNER')
         AND (${runId ?? null}::text IS NULL OR EXISTS (
           SELECT 1 FROM runs r JOIN pipelines p ON p.id = r.pipeline_id
-          WHERE r.id = ${runId ?? null}::text AND r.tenant_id = m.tenant_id
+          JOIN mcp_run_actors i ON i.run_id = r.id AND i.tenant_id = r.tenant_id
+          WHERE i.user_id = m.user_id AND r.trigger = 'manual'
+            AND r.id = ${runId ?? null}::text AND r.tenant_id = m.tenant_id
             AND r.workspace_id = m.company_id AND p.company_id = m.company_id
             AND r.owner_user_id = m.user_id AND r.status NOT IN ('COMPLETED', 'CANCELLED')
-            AND (${mode}::text <> 'tool' OR r.status = 'RUNNING')
+            AND (${mode}::text <> 'tool' OR (r.status = 'RUNNING' AND EXISTS (
+              SELECT 1 FROM run_steps s JOIN agents a ON a.id = s.agent_id
+              WHERE s.id = ${ctx?.runStepId ?? null}::text AND s.run_id = r.id
+                AND s.status = 'RUNNING' AND a.company_id = m.company_id
+                AND jsonb_typeof(a.tools) = 'array' AND a.tools @> jsonb_build_array(${tool ?? null}::text)
+              FOR SHARE OF s, a
+            )))
           FOR SHARE OF r, p
         ))
       FOR SHARE OF c, m, u
@@ -52,4 +70,28 @@ export async function lockConsolidation(tx: Prisma.TransactionClient, actor: Act
         )
       ) FOR SHARE OF u`;
   if (!allowed) throw new AppError(403, "Consolidation unavailable");
+}
+
+// Never accept an account or agent from tool arguments. #654 records the
+// initiator at INSERT. Recheck that same identity under the membership lock.
+export function withMemoryTool<T>(
+  companyId: string, tool: "recall_memory" | "knowledge_base_search" | "consolidate_memories",
+  work: (tx: Prisma.TransactionClient, tenantId: string, canReview: boolean) => Promise<T>,
+): Promise<T> {
+  const ctx = getToolCallContext();
+  const denied = new AppError(404, "Memory item not found");
+  if (!ctx?.runId || !ctx.runStepId || !ctx.tenantId || companyId !== ctx.companyId) throw denied;
+  const { tenantId, runId } = ctx;
+  const execute = () => tenantTx(async tx => {
+    if (currentTenantId() !== tenantId) throw denied;
+    const actor = await tx.mcpRunActor.findFirst({ where: { tenantId, runId }, select: { userId: true } });
+    if (!actor?.userId) throw denied;
+    const member = await lockMembership(tx, { tenantId, userId: actor.userId }, companyId, runId, "tool", tool);
+    const canReview = member.role === "OWNER" && ["ADMIN", "OWNER"].includes(member.tenantRole);
+    if (tool === "consolidate_memories" && !canReview) throw denied;
+    return work(tx, tenantId, canReview);
+  });
+  const context = currentTenantContext();
+  return context?.kind === "system" && context.reason === "worker:pipeline-runs"
+    ? runWithTenant(tenantId, execute) : execute();
 }
