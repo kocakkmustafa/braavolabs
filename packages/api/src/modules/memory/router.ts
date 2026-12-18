@@ -27,6 +27,20 @@ memoryRouter.use((_req, res, next) => {
   next();
 });
 
+memoryRouter.get("/edits/pending", requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    const { pendingEdits } = await import("./edit");
+    res.json(await pendingEdits(req.auth!, req.query));
+  } catch (err) { next(err); }
+});
+
+memoryRouter.get("/:id/edit", requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    const { previousEdit } = await import("./edit");
+    res.json(await previousEdit(req.auth!, req.params.id, req.query));
+  } catch (err) { next(err); }
+});
+
 memoryRouter.post("/:id/edit", requirePermission("approval:decide"), async (req, res, next) => {
   try {
     const { editMemory } = await import("./edit");
