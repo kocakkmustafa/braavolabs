@@ -3,6 +3,7 @@
  * into the calling tenant in a single round-trip.
  *
  *   GET  /api/v1/starters             — list (no auth, public catalog)
+ *   GET  /api/v1/starters/:id/demo    — public, read-only sample results
  *   POST /api/v1/starters/:id/clone   — clone (auth required)
  *
  * The list endpoint is intentionally public so the marketing site can
@@ -15,6 +16,7 @@
  * template costs ZERO trial Groq runs — those are saved for the actual
  * pipeline executions that show value.
  */
+import { starterDemo } from "./starter-demo";
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
@@ -52,12 +54,22 @@ starterRouter.get("/", (_req, res) => {
     description: t.description,
     outcome: t.outcome,
     trialCost: t.trialCost,
+    demoAvailable: starterDemo(t.id) !== null,
     primitives: t.primitives,
     agentCount: t.agents.length,
     pipelineCount: t.pipelines.length,
     pipelineSteps: t.pipelines.reduce((s, p) => s + p.steps.length, 0),
   }));
   res.json({ templates: list });
+});
+
+// Like the public catalog, this projects only fixed in-memory content.
+// It never enters the authenticated clone, execution or persistence paths.
+starterRouter.get("/:id/demo", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const demo = starterDemo(req.params.id);
+  if (!demo) return res.status(404).json({ error: "Demo unavailable" });
+  return res.json(demo);
 });
 
 // ────────────────────────────────────────────────────────────────
@@ -88,6 +100,13 @@ starterRouter.post("/:id/clone", authMiddleware, async (req, res, next) => {
       );
     }
 
+    // Never silently strip a demo marker and create a real company.
+    const markers = ["demo", "mode", "simulated", "readOnly", "sampleRun", "demoAvailable"];
+    if ([req.body, req.query].some((source) => source && (
+      source.version === "starter-demo.v1" || markers.some((key) => Object.hasOwn(source, key))
+    ))) {
+      throw new AppError(400, "Use the read-only starter demo.");
+    }
     const body = cloneBodySchema.parse(req.body ?? {});
     const tenantId = req.auth!.tenantId;
     const userId = req.auth!.userId;
