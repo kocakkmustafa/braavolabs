@@ -28,7 +28,7 @@
  * `updateMany({ where: { status: PENDING } })`.
  */
 
-import type { Prisma } from "@prisma/client";
+import type { ApprovalType, Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
@@ -58,87 +58,98 @@ async function runApprovalExpiryImpl(): Promise<void> {
   const cutoff = new Date(now.getTime() - APPROVAL_TTL_MS);
   const due = { OR: [{ createdAt: { lte: cutoff } }, { expiresAt: { lte: now } }] };
 
-  // Pull stale approvals — keep the include shallow so we have what we
-  // need to update the linked run + write the activity log without a
-  // second round trip per row.
-  const stale = await prisma.approval.findMany({
-    where: {
-      status: "PENDING",
-      ...due,
-    },
-    select: {
-      id: true,
-      runId: true,
-      type: true,
-      metadata: true,
-      run: {
-        select: {
-          pipeline: { select: { company: { select: { tenantId: true } } } },
-        },
-      },
-    },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    take: 200, // bound the per-tick blast radius
-  });
-
-  if (stale.length === 0) {
-    return;
-  }
-
-  const notices: Array<{ tenantId: string; id: string }> = [];
+  // Freeze time for the sweep. Seek by values, never by offset or by a
+  // cursor row that may disappear on deletion. A failed row stays eligible
+  // next tick but cannot pin this page or starve later tenants.
+  const pageSize = 200;
+  let after: { createdAt: Date; id: string } | undefined;
+  let scanned = 0;
   let rejected = 0;
   let failed = 0;
-  for (const approval of stale) {
-    const tenantId = approval.run.pipeline.company.tenantId;
-    // BRA-ADAY-7: the sweep above is system-scoped (it spans tenants), but every
-    // per-approval write is tenant-scoped work — run it under the approval's own
-    // tenant so each unit is RLS-bound and multi-statement units are atomic
-    // (tenantTx), instead of autocommit statements with no tenant binding.
-    try {
-      const done = await runWithTenant(tenantId, () => expireOne(approval, tenantId, due, now));
-      if (done) {
-        rejected += 1;
-        if (expiryNotificationsEnabled()) notices.push({ tenantId, id: approval.id });
-        // Escape denial commits before resume and has a separate audit transaction.
-        // Preserve its failure signal without dropping the already committed notice.
-        if (approval.type === "SANDBOX_ESCAPE") {
-          await runWithTenant(tenantId, () => tenantTx((tx) => logExpired(tx, approval, tenantId, false)));
+  for (;;) {
+    const stale = await prisma.approval.findMany({
+      where: {
+        status: "PENDING",
+        ...due,
+        ...(after && { AND: [{ OR: [
+          { createdAt: { gt: after.createdAt } },
+          { createdAt: after.createdAt, id: { gt: after.id } },
+        ] }] }),
+      },
+      select: {
+        id: true, createdAt: true, runId: true, type: true, tenantId: true, metadata: true,
+        run: { select: {
+          tenantId: true, workspaceId: true,
+          pipeline: { select: { company: { select: { id: true, tenantId: true } } } },
+        } },
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: pageSize,
+    });
+    if (!stale.length) break;
+    scanned += stale.length;
+    const notices: Array<{ tenantId: string; id: string }> = [];
+    for (const approval of stale) {
+      // BRA-ADAY-7: the sweep above is system-scoped (it spans tenants), but every
+      // per-approval write is tenant-scoped work — run it under the approval's own
+      // tenant so each unit is RLS-bound and multi-statement units are atomic
+      // (tenantTx), instead of autocommit statements with no tenant binding.
+      try {
+        const { id: companyId, tenantId } = approval.run.pipeline.company;
+        if ((approval.tenantId != null && approval.tenantId !== tenantId) ||
+            (approval.run.tenantId != null && approval.run.tenantId !== tenantId) ||
+            (approval.run.workspaceId != null && approval.run.workspaceId !== companyId)) {
+          throw new Error("Inconsistent approval scope");
         }
+        const done = await runWithTenant(tenantId, () => expireOne(approval, tenantId, due, now));
+        if (done) {
+          rejected += 1;
+          if (expiryNotificationsEnabled()) notices.push({ tenantId, id: approval.id });
+          // Escape denial commits before resume and has a separate audit transaction.
+          // Preserve its failure signal without dropping the already committed notice.
+          if (approval.type === "SANDBOX_ESCAPE") {
+            await runWithTenant(tenantId, () => tenantTx((tx) => logExpired(tx, approval, tenantId, false)));
+          }
+        }
+      } catch (err) {
+        // One approval failing must not kill the tick or the summary log.
+        failed += 1;
+        logger.error({ approvalId: approval.id, runId: approval.runId, err }, "Approval expiry: expiring approval failed");
       }
-    } catch (err) {
-      // One approval failing must not kill the tick or the summary log.
-      failed += 1;
-      logger.error({ approvalId: approval.id, runId: approval.runId, err }, "Approval expiry: expiring approval failed");
     }
+
+    // Bound notification memory to one page. Only committed winners notify.
+    for (const { tenantId, id } of notices) {
+      try {
+        await runWithTenant(tenantId, () => notifyTenantUsers(tenantId, "approval", {
+          title: "Approval expired",
+          body: "The time to respond has passed.",
+          localized: { title: "push.expiryTitle", body: "push.expiryBody" },
+          data: { kind: "approval", id },
+        }));
+      } catch {
+        logger.warn({ approvalId: id }, "Approval expiry notification failed");
+      }
+    }
+
+    if (stale.length < pageSize) break;
+    const last = stale[stale.length - 1];
+    after = { createdAt: last.createdAt, id: last.id };
   }
 
-  // A failing approval used to be visible only as a per-row error while the tick said "rejected 0" at info level
-  // (BRA-250: the FK failure hid for months). One greppable summary line carries the failure count.
-  // Claim all rows before doing any network I/O. A failed delivery must never
-  // roll back a decision, retry a claim or prevent the next tenant's notice.
-  for (const { tenantId, id } of notices) {
-    try {
-      await runWithTenant(tenantId, () => notifyTenantUsers(tenantId, "approval", {
-        title: "Approval expired",
-        body: "The time to respond has passed.",
-        localized: { title: "push.expiryTitle", body: "push.expiryBody" },
-        data: { kind: "approval", id },
-      }));
-    } catch {
-      logger.warn({ approvalId: id }, "Approval expiry notification failed");
-    }
-  }
-
+  if (!scanned) return;
   if (failed > 0) {
-    logger.error({ scanned: stale.length, rejected, failed }, `approval.expiry.failed count=${failed}`);
+    logger.error({ scanned, rejected, failed }, `approval.expiry.failed count=${failed}`);
   }
-  logger.info({ scanned: stale.length, rejected, failed }, "Approval expiry cron tick");
+  logger.info({ scanned, rejected, failed }, "Approval expiry cron tick");
 }
 
 type StaleApproval = {
   id: string;
   runId: string;
-  type: string;
+  type: ApprovalType;
+  tenantId: string | null;
+  run: { pipeline: { company: { id: string } } };
   metadata: unknown;
 };
 
@@ -180,7 +191,17 @@ async function expireOne(approval: StaleApproval, tenantId: string, due: Prisma.
     // If a human admin decided in the last few seconds, we lose this
     // race cleanly and skip the run.update. The tenant filter is defense in depth.
     tx.approval.updateMany({
-      where: { ...due, id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId } } } },
+      where: {
+        ...due, id: approval.id, runId: approval.runId, type: approval.type,
+        status: "PENDING", tenantId: approval.tenantId,
+        run: {
+          pipeline: { company: { id: approval.run.pipeline.company.id, tenantId } },
+          AND: [
+            { OR: [{ tenantId }, { tenantId: null }] },
+            { OR: [{ workspaceId: approval.run.pipeline.company.id }, { workspaceId: null }] },
+          ],
+        },
+      },
       // decidedBy stays NULL: approvals.decided_by is a FOREIGN KEY to users(id), so a "system:*" marker made this
       // write fail on a real database and an expired approval stayed PENDING forever (BRA-250). The system closure is
       // recorded in metadata.closedBy (markClosedBy) and in the approval.expired activity row.

@@ -347,10 +347,9 @@ runRouter.post("/:id/stop", async (req, res, next) => {
     }
     // ADR-0001 table: with JOB_STATE_DUAL_WRITE on, a not-yet-started (PENDING)
     // run can be cancelled too; off, PENDING is still a 400 as before.
-    const stoppable =
-      run.status === "RUNNING" || run.status === "PAUSED" || run.status === "WAITING_APPROVAL" ||
-      (run.status === "PENDING" && isJobStateDualWriteEnabled());
-    if (!stoppable) {
+    const stoppable: Array<typeof run.status> = ["RUNNING", "PAUSED", "WAITING_APPROVAL"];
+    if (isJobStateDualWriteEnabled()) stoppable.push("PENDING");
+    if (!stoppable.includes(run.status)) {
       throw new AppError(400, "Run is not in a stoppable state");
     }
 
@@ -395,9 +394,22 @@ runRouter.post("/:id/stop", async (req, res, next) => {
       const o = await transitionRun(tx, run.id, "CANCELLED", {
         tenantId: req.auth!.tenantId,
         extra: { completedAt: new Date() },
+        // A concurrent expiry may already have cancelled this run while
+        // stop waited on its approval. Do not stamp a second completion.
+        onlyIfStatus: stoppable,
         legacyUnchecked: true,
       });
-      assertTransitioned(o, { status: 400, message: "Run is not in a stoppable state" });
+      // If expiry won, keep any sibling closures made by this in-flight
+      // stop. A different terminal state must still roll the closures back.
+      if (!o.ok) {
+        const current = closedIds.length ? await tx.run.findFirst({
+          where: { id: run.id, ...tenantScope },
+          select: { status: true },
+        }) : null;
+        if (current?.status !== "CANCELLED") {
+          assertTransitioned(o, { status: 400, message: "Run is not in a stoppable state" });
+        }
+      }
       for (const id of closedIds) {
         await tx.activityLog.create({
           data: {
@@ -410,7 +422,7 @@ runRouter.post("/:id/stop", async (req, res, next) => {
           },
         });
       }
-      if (o.ok && o.noop) return;
+      if (!o.ok || o.noop) return;
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId,

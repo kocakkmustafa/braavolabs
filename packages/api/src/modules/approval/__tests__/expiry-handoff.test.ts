@@ -96,8 +96,8 @@ describe("expiry cron — HANDOFF branch (B6.1)", () => {
 
   it("#365 (PR-1b(b)): the claim and the closedBy note of each approval carry THAT approval's own tenant scope (defence in depth, both branches)", async () => {
     approvalFindMany.mockResolvedValue([
-      { ...staleApproval("a7", "SPEND"), run: { pipeline: { company: { tenantId: "tenant-A" } } } },
-      { ...staleApproval("a8", "HANDOFF"), run: { pipeline: { company: { tenantId: "tenant-B" } } } },
+      { ...staleApproval("a7", "SPEND"), tenantId: null, run: { pipeline: { company: { id: "co-A", tenantId: "tenant-A" } } } },
+      { ...staleApproval("a8", "HANDOFF"), tenantId: null, run: { pipeline: { company: { id: "co-B", tenantId: "tenant-B" } } } },
     ]);
 
     await runApprovalExpiry();
@@ -105,14 +105,51 @@ describe("expiry cron — HANDOFF branch (B6.1)", () => {
     const scope = (t: string) => ({ pipeline: { company: { tenantId: t } } });
     const due = approvalFindMany.mock.calls[0][0].where.OR;
     expect(due).toEqual([{ createdAt: { lte: expect.any(Date) } }, { expiresAt: { lte: expect.any(Date) } }]);
+    const claim = (id: string, type: string, tenantId: string, workspaceId: string) => ({
+      id, type, runId: "run-" + id, tenantId: null, status: "PENDING", OR: due,
+      run: {
+        pipeline: { company: { id: workspaceId, tenantId } },
+        AND: [
+          { OR: [{ tenantId }, { tenantId: null }] },
+          { OR: [{ workspaceId }, { workspaceId: null }] },
+        ],
+      },
+    });
     expect(approvalUpdateMany.mock.calls.map((c) => c[0].where)).toEqual([
-      { id: "a7", status: "PENDING", OR: due, run: scope("tenant-A") },
-      { id: "a8", status: "PENDING", OR: due, run: scope("tenant-B") },
+      claim("a7", "SPEND", "tenant-A", "co-A"),
+      claim("a8", "HANDOFF", "tenant-B", "co-B"),
     ]);
     expect(approvalUpdate.mock.calls.map((c) => c[0].where)).toEqual([
       { id: "a7", run: scope("tenant-A") },
       { id: "a8", run: scope("tenant-B") },
     ]);
+  });
+
+  it("seeks past a full page even when its final transaction fails, then retries on the next tick", async () => {
+    const createdAt = new Date(0);
+    const first = Array.from({ length: 200 }, (_, i) => ({
+      ...staleApproval(String(i).padStart(3, "0"), "SPEND"), createdAt,
+    }));
+    const tail = { ...staleApproval("200", "SPEND"), createdAt };
+    approvalFindMany.mockResolvedValueOnce(first).mockResolvedValueOnce([tail]).mockResolvedValueOnce([first[199]]);
+    failRunId = "run-199";
+    try {
+      await runApprovalExpiry();
+    } finally {
+      failRunId = null;
+    }
+    expect(approvalFindMany).toHaveBeenCalledTimes(2);
+    const [a, b] = approvalFindMany.mock.calls.map(([query]) => query);
+    expect(a.take).toBe(200);
+    expect(b).toMatchObject({ take: 200, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      where: { OR: a.where.OR, AND: [{ OR: [
+        { createdAt: { gt: createdAt } }, { createdAt, id: { gt: "199" } },
+      ] }] },
+    });
+    expect(runUpdate.mock.calls.at(-1)?.[0].where.id).toBe("run-200");
+    await runApprovalExpiry();
+    expect(approvalFindMany.mock.calls[2][0].where.AND).toBeUndefined();
+    expect(runUpdate.mock.calls.at(-1)?.[0].where.id).toBe("run-199");
   });
 
   it("ORTA1: a failing approval (3rd, cancel tx throws) is logged and the 4th+ are still processed", async () => {
