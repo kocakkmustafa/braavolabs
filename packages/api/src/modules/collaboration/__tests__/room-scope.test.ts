@@ -26,8 +26,10 @@ function fakeModel(table: Map<string, string>) {
   };
 }
 
+const lookup = vi.hoisted(() => vi.fn<() => Promise<{ id: string } | null>>());
 vi.mock("../../../lib/db", () => ({
   prisma: {
+    user: { findFirst: lookup },
     company: fakeModel(owners.company),
     pipeline: fakeModel(owners.pipeline),
     agent: fakeModel(owners.agent),
@@ -308,5 +310,147 @@ describe("client-supplied values are bounded", () => {
     opened[0]!.req.emit("close");
     expect((await stream(A2, "settings:global")).error).toBeUndefined();
     for (const o of opened.slice(1)) o.req.emit("close");
+  });
+});
+
+describe("EKP-02 room control", () => {
+  const a = { ...A1, userId: "controller" };
+  const b = { ...A2, userId: "second" };
+  const c = { ...A1, userId: "third" };
+  const other = { ...B1, userId: a.userId };
+  const id = "settings:global";
+  type View = { control: { revision: string; controllerUserId: string | null } };
+  const read = async (auth = a, roomId = id) => (await room(auth, roomId)).res.body as View;
+  const command = (auth: Auth, action: string, expectedRevision: string, targetUserId?: string, roomId = id) =>
+    call("post", "/rooms/:roomId/control", auth, roomId, { action, expectedRevision, ...(targetUserId ? { targetUserId } : {}) });
+  const claim = async (auth = a) => {
+    const result = await command(auth, "claim", (await read(auth)).control.revision);
+    expect(result.error).toBeUndefined();
+    return (result.res.body as View).control;
+  };
+  beforeEach(async () => {
+    lookup.mockReset().mockResolvedValue({ id: b.userId });
+    for (const member of [a, b, c, other]) await join(member, id);
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    for (const member of [a, b, c, other]) await leave(member, id);
+  });
+
+  it("has a single winner for simultaneous claims and simultaneous transfers", async () => {
+    const revision = (await read()).control.revision;
+    const claims = await Promise.all([command(a, "claim", revision), command(b, "claim", revision)]);
+    expect(claims.filter((r) => !r.error)).toHaveLength(1);
+    expect(claims.filter((r) => r.error?.statusCode === 409)).toHaveLength(1);
+    const owner = claims[0].error ? b : a;
+    const next = owner === a ? b : a;
+    const current = (await read()).control;
+    expect(current.controllerUserId).toBe(owner.userId);
+    const mate = await stream(c, id);
+    const outside = await stream(other, id);
+    const moves = await Promise.all([
+      command(owner, "transfer", current.revision, next.userId),
+      command(owner, "transfer", current.revision, c.userId),
+    ]);
+    expect(moves.filter((r) => !r.error)).toHaveLength(1);
+    expect(moves.filter((r) => r.error?.statusCode === 409)).toHaveLength(1);
+    const winner = (await read()).control;
+    expect(winner.controllerUserId).toBe(moves[0].error ? c.userId : next.userId);
+    expect(
+      events(mate.res)
+        .filter((e) => e.type === "user_action")
+        .map((e) => e.data.control),
+    ).toEqual([winner]);
+    expect(events(outside.res).filter((e) => e.type === "user_action")).toHaveLength(0);
+    expect((await command(owner, "release", winner.revision)).error?.statusCode).toBe(409);
+  });
+
+  it("rejects stale revisions even when the same controller regains control", async () => {
+    const original = await claim();
+    expect((await command(a, "release", original.revision)).error).toBeUndefined();
+    const fresh = await claim();
+    expect(fresh.revision).not.toBe(original.revision);
+    expect((await command(a, "transfer", original.revision, b.userId)).error?.statusCode).toBe(409);
+    expect((await read()).control).toEqual(fresh);
+  });
+
+  it("rechecks membership after async lookup if the target leaves and rejoins", async () => {
+    const owner = await claim();
+    let finish!: (value: { id: string }) => void;
+    let entered!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    lookup.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+          entered();
+        }),
+    );
+    const move = command(a, "transfer", owner.revision, b.userId);
+    await pending;
+    await leave(b, id);
+    await join(b, id);
+    finish({ id: b.userId });
+    expect((await move).error?.statusCode).toBe(409);
+    expect((await read()).control.controllerUserId).toBe(a.userId);
+  });
+
+  it("does not restore control on leave, rejoin, or recreation of an empty room", async () => {
+    owners.company.set("isolated", a.tenantId);
+    const isolated = "company:isolated";
+    await join(a, isolated);
+    const current = (await read(a, isolated)).control;
+    const claimed = await command(a, "claim", current.revision, undefined, isolated);
+    expect(claimed.error).toBeUndefined();
+    await leave(a, isolated);
+    expect((await read(a, isolated)).control).toBeNull();
+    await join(a, isolated);
+    expect((await read(a, isolated)).control.controllerUserId).toBeNull();
+    expect((await command(a, "claim", current.revision, undefined, isolated)).error?.statusCode).toBe(409);
+    await leave(a, isolated);
+  });
+
+  it("does not transfer to absent or revoked members or grant foreign authority", async () => {
+    const owner = await claim();
+    expect((await command(a, "transfer", owner.revision, "unknown")).error?.statusCode).toBe(409);
+    expect((await command(other, "transfer", owner.revision, b.userId)).error?.statusCode).toBe(409);
+    expect((await command(other, "claim", owner.revision, undefined, "company:co-A")).error?.statusCode).toBe(404);
+    expect((await command(a, "claim", "bad")).error?.statusCode).toBe(400);
+    lookup.mockResolvedValueOnce(null);
+    expect((await command(a, "transfer", owner.revision, b.userId)).error?.statusCode).toBe(409);
+    expect(lookup).toHaveBeenCalledWith({ where: { id: b.userId, tenantId: a.tenantId }, select: { id: true } });
+    expect((await read()).control).toEqual(owner);
+  });
+
+  it("allows a fresh claim after leaving and rejoining past expiry before cleanup", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const stale = await claim();
+    await leave(a, id);
+    vi.setSystemTime(Date.now() + 91_000);
+    const joined = await join(a, id);
+    const current = (joined.res.body as View).control;
+    expect(current.controllerUserId).toBeNull();
+    expect((await command(a, "claim", stale.revision)).error?.statusCode).toBe(409);
+    expect((await command(a, "claim", current.revision)).error).toBeUndefined();
+    expect((await read()).control.controllerUserId).toBe(a.userId);
+  });
+
+  it("expires a controller before a late heartbeat without evicting another tenant", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const now = Date.now();
+    await claim();
+    const foreign = await claim(other);
+    vi.setSystemTime(now + 60_000);
+    await heartbeat(other, {});
+    await heartbeat(b, {});
+    vi.setSystemTime(now + 91_000);
+    await heartbeat(a, {});
+    expect((await read(b)).control.controllerUserId).toBeNull();
+    expect((await read(other)).control.controllerUserId).toBe(foreign.controllerUserId);
+    expect((await command(a, "claim", (await read(b)).control.revision)).error?.statusCode).toBe(409);
+    await join(a, id);
+    expect((await read()).control.controllerUserId).toBeNull();
   });
 });

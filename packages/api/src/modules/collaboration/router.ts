@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { Router, Request, Response, NextFunction } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
@@ -26,10 +28,23 @@ const presenceStore = new Map<string, Map<string, UserPresence>>();
 /** roomKey -> Set<userId> */
 const roomMembers = new Map<string, Set<string>>();
 
-/** roomKey -> { resourceType, resourceId } */
+// Advisory room coordination only. No permission to edit or execute a
+// resource is granted. A fresh revision also fences room deletion/recreation.
+function controlState(controllerUserId: string | null) {
+  return { version: "room-control.v1", scope: "process", controllerUserId, revision: randomUUID() } as const;
+}
+type Control = ReturnType<typeof controlState>;
+
+const revision = z.string().uuid();
+const controlCommand = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("claim"), expectedRevision: revision }).strict(),
+  z.object({ action: z.literal("transfer"), expectedRevision: revision, targetUserId: z.string().min(1) }).strict(),
+  z.object({ action: z.literal("release"), expectedRevision: revision }).strict(),
+]);
+
 const roomMeta = new Map<
   string,
-  { resourceType: CollaborationRoom["resourceType"]; resourceId: string }
+  { resourceType: CollaborationRoom["resourceType"]; resourceId: string; control: Control }
 >();
 
 /** roomKey -> SSE response objects */
@@ -177,36 +192,50 @@ async function authorizeRoom(
 // Cleanup interval — mark idle/offline users every 15s
 // ---------------------------------------------------------------------------
 
+function removeMember(key: string, userId: string) {
+  const members = roomMembers.get(key);
+  const meta = roomMeta.get(key);
+  if (!members?.delete(userId) || !meta) return;
+  const previous = meta.control.controllerUserId;
+  meta.control = controlState(previous === userId ? null : previous);
+  if (!members.size) {
+    roomMembers.delete(key);
+    roomMeta.delete(key);
+  }
+  return meta.control;
+}
+
+// Also check expiry on access: a heartbeat between sweeps cannot revive control.
+function expirePresence(tenantId: string, userId: string, now: number) {
+  const users = presenceStore.get(tenantId);
+  const presence = users?.get(userId);
+  if (!users || !presence) return;
+  const elapsed = now - Date.parse(presence.lastSeen);
+  if (elapsed > 90_000) {
+    users.delete(userId);
+    colorAssignments.delete(userId);
+    for (const [key, members] of roomMembers) {
+      if (!members.has(userId) || !key.startsWith(tenantId + KEY_SEP)) continue;
+      const control = removeMember(key, userId);
+      broadcastToRoom(key, {
+        type: "user_left", userId, roomId: publicRoomId(key),
+        data: { reason: "timeout", control }, timestamp: new Date(now).toISOString(),
+      });
+    }
+  } else if (elapsed > 60_000 && presence.status === "online") {
+    presence.status = "idle";
+  }
+}
+
+function expireRoom(tenantId: string, key: string) {
+  const now = Date.now();
+  for (const userId of roomMembers.get(key) ?? []) expirePresence(tenantId, userId, now);
+}
+
 setInterval(() => {
   const now = Date.now();
-  for (const [_tenantId, users] of presenceStore) {
-    for (const [userId, presence] of users) {
-      const elapsed = now - new Date(presence.lastSeen).getTime();
-      if (elapsed > 90_000) {
-        // Offline — remove from all rooms and delete presence
-        for (const [roomId, members] of roomMembers) {
-          if (members.has(userId)) {
-            members.delete(userId);
-            const event: CollaborationEvent = {
-              type: "user_left",
-              userId,
-              roomId: publicRoomId(roomId),
-              data: { reason: "timeout" },
-              timestamp: new Date().toISOString(),
-            };
-            broadcastToRoom(roomId, event);
-            if (members.size === 0) {
-              roomMembers.delete(roomId);
-              roomMeta.delete(roomId);
-            }
-          }
-        }
-        users.delete(userId);
-        colorAssignments.delete(userId);
-      } else if (elapsed > 60_000 && presence.status === "online") {
-        presence.status = "idle";
-      }
-    }
+  for (const [tenantId, users] of presenceStore) {
+    for (const userId of users.keys()) expirePresence(tenantId, userId, now);
   }
 }, 15_000).unref();
 
@@ -240,6 +269,7 @@ collaborationRouter.post(
       const userName = boundedText(body.userName, MAX_USER_NAME, "userName");
 
       const users = getTenantPresence(tenantId);
+      expirePresence(tenantId, userId, Date.now());
       const existing = users.get(userId);
 
       const presence: UserPresence = {
@@ -294,6 +324,7 @@ collaborationRouter.get(
       const roomId = req.params.roomId as string;
       const authorized = await authorizeRoom(tenantId, roomId);
       const key = roomKey(tenantId, roomId);
+      expireRoom(tenantId, key);
 
       const members = roomMembers.get(key);
       const users = getTenantPresence(tenantId);
@@ -314,7 +345,7 @@ collaborationRouter.get(
         resourceId: meta?.resourceId ?? roomId,
       };
 
-      res.json(room);
+      res.json({ ...room, control: roomMeta.get(key)?.control ?? null });
     } catch (err) {
       next(err);
     }
@@ -330,6 +361,7 @@ collaborationRouter.get(
       const roomId = req.params.roomId as string;
       await authorizeRoom(tenantId, roomId);
       const key = roomKey(tenantId, roomId);
+      expireRoom(tenantId, key);
 
       const open = sseCountByUser.get(userId) ?? 0;
       if (open >= MAX_SSE_STREAMS_PER_USER) {
@@ -380,7 +412,7 @@ collaborationRouter.get(
             if (p) participants.push(p);
           }
         }
-        res.write(`data: ${JSON.stringify({ type: "snapshot", participants })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: "snapshot", participants, control: roomMeta.get(key)?.control ?? null })}\n\n`);
 
         // Heartbeat to keep connection alive
         keepAlive = setInterval(() => {
@@ -412,10 +444,16 @@ collaborationRouter.post(
       // The room must be a resource of the caller's own workspace.
       const parsed = await authorizeRoom(tenantId, roomId);
       const key = roomKey(tenantId, roomId);
+      expireRoom(tenantId, key);
 
-      // Ensure user has a presence entry
+      // A returning user may have left the room before presence expired.
+      expirePresence(tenantId, userId, Date.now());
       const users = getTenantPresence(tenantId);
-      if (!users.has(userId)) {
+      const existing = users.get(userId);
+      if (existing) {
+        existing.lastSeen = new Date().toISOString();
+        existing.status = "online";
+      } else {
         users.set(userId, {
           userId,
           userName: userName ?? "User",
@@ -432,9 +470,12 @@ collaborationRouter.post(
         members = new Set();
         roomMembers.set(key, members);
       }
+      const previous = roomMeta.get(key)?.control;
+      const control = previous && members.has(userId) ? previous : controlState(previous?.controllerUserId ?? null);
       members.add(userId);
 
       roomMeta.set(key, {
+        control,
         resourceType: parsed.resourceType,
         resourceId: parsed.resourceId,
       });
@@ -443,13 +484,13 @@ collaborationRouter.post(
         type: "user_joined",
         userId,
         roomId,
-        data: { userName: users.get(userId)!.userName },
+        data: { userName: users.get(userId)!.userName, control },
         timestamp: new Date().toISOString(),
       };
       broadcastToRoom(key, event);
       pushActivity(tenantId, event);
 
-      res.json({ joined: true, roomId, members: members.size });
+      res.json({ joined: true, roomId, members: members.size, control });
     } catch (err) {
       next(err);
     }
@@ -469,20 +510,15 @@ collaborationRouter.post(
       }
       // Keyed by the caller's workspace: only their own membership can change.
       const key = roomKey(tenantId, roomId);
-      const members = roomMembers.get(key);
-      if (members) {
-        members.delete(userId);
-        if (members.size === 0) {
-          roomMembers.delete(key);
-          roomMeta.delete(key);
-        }
-      }
+      expireRoom(tenantId, key);
+      const control = removeMember(key, userId);
+      if (!control) return res.json({ left: true, roomId });
 
       const event: CollaborationEvent = {
         type: "user_left",
         userId,
         roomId,
-        data: {},
+        data: { control },
         timestamp: new Date().toISOString(),
       };
       broadcastToRoom(key, event);
@@ -493,6 +529,53 @@ collaborationRouter.post(
       next(err);
     }
   }
+);
+
+// POST /collaboration/rooms/:roomId/control — single-process compare-and-swap.
+collaborationRouter.post(
+  "/rooms/:roomId/control",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { userId, tenantId } = req.auth!;
+      const roomId = req.params.roomId as string;
+      await authorizeRoom(tenantId, roomId);
+      const parsed = controlCommand.safeParse(req.body);
+      if (!parsed.success) throw new AppError(400, "Invalid control request");
+      const command = parsed.data;
+      const key = roomKey(tenantId, roomId);
+      const target = command.action === "transfer" ? command.targetUserId : null;
+      if (target !== null) {
+        if (target === userId || !roomMembers.get(key)?.has(target) ||
+            roomMeta.get(key)?.control.controllerUserId !== userId) {
+          throw new AppError(409, "Control unavailable");
+        }
+        const active = await prisma.user.findFirst({ where: { id: target, tenantId }, select: { id: true } });
+        if (!active) throw new AppError(409, "Control unavailable");
+      }
+
+      // Re-read all mutable state after the final await. No yields between
+      // checking the revision and publishing the next controller.
+      expireRoom(tenantId, key);
+      const members = roomMembers.get(key);
+      const meta = roomMeta.get(key);
+      if (!members?.has(userId) || !meta) throw new AppError(409, "Control unavailable");
+      const current = meta.control;
+      const expectedOwner = command.action === "claim" ? null : userId;
+      if (command.expectedRevision !== current.revision || current.controllerUserId !== expectedOwner ||
+          (target !== null && !members.has(target))) throw new AppError(409, "Control unavailable");
+
+      const control = controlState(command.action === "claim" ? userId : target);
+      meta.control = control;
+      const event: CollaborationEvent = {
+        type: "user_action", userId, roomId, data: { action: command.action, control }, timestamp: new Date().toISOString(),
+      };
+      broadcastToRoom(key, event);
+      pushActivity(tenantId, event);
+      res.json({ roomId, control });
+    } catch (err) {
+      next(err);
+    }
+  },
 );
 
 // GET /collaboration/activity — recent collaboration activity feed
