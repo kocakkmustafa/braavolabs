@@ -16,6 +16,7 @@ const httpSpecificPaths: string[] = [
       // The validated ID is already logged as req.id.
       "req.headers['x-request-id']",
       "req.headers.authorization",
+      "req.headers['x-braavo-pairing-handle']",
       "req.headers.cookie",
       "req.headers['x-api-key']",
       "req.headers['x-health-probe-key']",

@@ -1,0 +1,88 @@
+import { randomInt } from "node:crypto";
+import { tenantTx } from "./db";
+import { runWithoutTenant } from "./tenant-context";
+import { PrismaClient } from "@prisma/client";
+import { configureCredentialExecutor, type AuthorityTransaction } from "./device-credential-store";
+import { currentTenantId } from "./tenant-context";
+import { configurePairingSessions } from "../modules/auth/pairing-sessions";
+
+// No fallback to the app pool. Do not log errors containing a DSN.
+export async function bootstrapPairing() {
+  const url = process.env.PAIRING_DATABASE_URL;
+  if (!url && process.env.PAIRING_PASSWORD_SESSIONS !== "true") {
+    // A disabled process must still support logout while another replica
+    // can issue handles. Provision the executor on every API before login.
+    const [role] = await runWithoutTenant("startup:pairing", () => tenantTx(tx =>
+      tx.$queryRaw<{ configured: boolean }[]>`SELECT EXISTS (SELECT FROM pg_roles r
+        WHERE rolname = 'aicos_pairing' AND has_table_privilege(r.oid, 'public.pairing_sessions', 'INSERT')) AS configured`));
+    if (role?.configured) throw new Error("Pairing retirement executor required");
+    return null;
+  }
+  if (!url) throw new Error("Pairing executor required");
+  const db = new PrismaClient({ datasources: { db: { url } }, log: [] });
+  const disconnect = () => db.$disconnect();
+  try {
+    const [identity] = await db.$queryRaw<{ ok: boolean }[]>`
+      SELECT current_user = 'aicos_pairing' AND current_user = session_user
+        AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolinherit)
+        AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid OR roleid = r.oid)
+        AND NOT has_schema_privilege('public','CREATE')
+        AND NOT has_database_privilege(current_database(),'CREATE')
+        AND current_schema = 'public'
+        AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+          AND c.relkind IN ('r','p') AND (c.relowner = r.oid
+            OR has_table_privilege(c.oid,'DELETE,TRUNCATE,TRIGGER,REFERENCES')
+            OR (has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE') AND c.relname NOT IN
+              ('users','activity_log','pairing_sessions','pairing_receipts','pairing_intents',
+               'device_credentials','pairing_challenges'))))
+        AND NOT has_any_column_privilege('users','INSERT')
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'users'::regclass AND attnum > 0
+          AND NOT attisdropped AND attname <> 'updated_at' AND has_column_privilege(attrelid,attnum,'UPDATE'))
+        AND has_column_privilege('users','password_hash','SELECT')
+        AND has_column_privilege('users','updated_at','UPDATE')
+        AND has_table_privilege('pairing_sessions','INSERT')
+        AND has_table_privilege('pairing_intents','INSERT')
+        AND has_table_privilege('pairing_receipts','INSERT')
+        AND has_table_privilege('device_credentials','INSERT')
+        AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'users'::regclass
+          AND tgname = 'retire_password_sessions' AND tgenabled IN ('O','A'))
+        AS ok FROM pg_roles r WHERE rolname = current_user`;
+    if (!identity?.ok) throw new Error();
+    // Prove a shared database even when URLs point at different hosts,
+    // proxies or cloned databases. Locks are random, nonblocking and
+    // transaction-local. The normal service must itself be an RLS login.
+    await runWithoutTenant("startup:pairing", () => tenantTx(async tx => {
+      const a = randomInt(2147483647);
+      const b = randomInt(2147483647);
+      const [runtime] = await tx.$queryRaw<{ ok: boolean }[]>`
+        SELECT current_user = 'aicos_app' AND current_user = session_user
+          AND row_security_active('public.pairing_sessions')
+          AND row_security_active('public.device_credentials')
+          AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid)
+          AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolinherit)
+          AND pg_try_advisory_xact_lock(${a}::int, ${b}::int) AS ok
+        FROM pg_roles r WHERE rolname = current_user`;
+      if (!runtime?.ok) throw new Error();
+      const [probe] = await db.$queryRaw<{ same: boolean }[]>`
+        SELECT NOT pg_try_advisory_xact_lock(${a}::int, ${b}::int) AS same`;
+      if (!probe?.same) throw new Error();
+    }));
+    const transaction: AuthorityTransaction = async action => {
+      const tenantId = currentTenantId();
+      if (!tenantId) throw new Error("Pairing requires tenant scope");
+      return db.$transaction(async tx => {
+        const [bound] = await tx.$queryRaw<{ ok: boolean }[]>`
+          SELECT current_user = 'aicos_pairing' AND session_user = current_user
+            AND set_config('app.tenant_id', ${tenantId}, true) = ${tenantId} AS ok`;
+        if (!bound?.ok) throw new Error("Pairing scope unavailable");
+        return action(tx);
+      });
+    };
+    configurePairingSessions(transaction, true);
+    configureCredentialExecutor(transaction);
+    return { transaction, disconnect };
+  } catch {
+    await disconnect();
+    throw new Error("Pairing executor unavailable");
+  }
+}

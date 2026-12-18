@@ -1,5 +1,23 @@
 [
   {
+    "file": "packages/api/src/lib/device-credential-store.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Lock the exact active owner and session inside the dedicated tenant transaction before challenge issuance, credential list and revocation."
+  },
+  {
+    "file": "packages/api/src/lib/pairing-bootstrap.ts",
+    "kind": "transaction",
+    "count": 1,
+    "reason": "Dedicated isolated executor, no application client fallback, binds current authenticated tenant before invoking authority operations."
+  },
+  {
+    "file": "packages/api/src/lib/pairing-bootstrap.ts",
+    "kind": "queryRaw",
+    "count": 5,
+    "reason": "Dedicated pairing role validates its catalog privileges before serving, then asserts identity and binds the authenticated tenant locally on every transaction."
+  },
+  {
     "file": "packages/api/src/lib/work-session.ts",
     "kind": "queryRaw",
     "count": 3,
