@@ -88,7 +88,7 @@ import "./modules/agent/registry";
 
 import { capturePairingHandle } from "./modules/device-pairing/handle";
 import { configurePairedApprovals } from "./modules/approval/paired-approval";
-import { pairedOutbox } from "./lib/paired-outbox";
+import { configurePairedSender } from "./lib/paired-sender";
 import { bootstrapPairing } from "./lib/pairing-bootstrap";
 import { pairingRouter } from "./modules/device-pairing/router";
 import { devicePairing } from "@braavo/core";
@@ -327,7 +327,7 @@ app.use(errorHandler);
 async function startServer() {
 const authority = await bootstrapPairing();
 if (authority && process.env.PAIRING_PASSWORD_SESSIONS === "true") {
-  if (process.env.PAIRED_APPROVAL_OUTBOX === "true") configurePairedApprovals(pairedOutbox(authority.transaction));
+  if (process.env.PAIRED_APPROVAL_OUTBOX === "true") configurePairedApprovals(configurePairedSender(authority.transaction));
   pairing.use(pairingRateLimit({ keyPrefix: "rl:pairing", windowMs: 60_000, maxRequests: 60, identify: req => req.ip }));
   pairing.use(pairingRouter(devicePairing, authority.transaction));
 }
