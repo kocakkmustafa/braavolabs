@@ -172,14 +172,33 @@ tenantRouter.post("/publish", authMiddleware, manageLibrary, async (req, res, ne
 
 // Admin approval gate, env-listed admin emails (same approach as the
 // connector marketplace).
+async function requireModerator(userId: string) {
+  const adminEmails = (process.env.MARKETPLACE_ADMIN_EMAILS ?? "")
+    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+  const me = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, emailVerifiedAt: true } });
+  if (!me?.emailVerifiedAt || !adminEmails.includes(me.email.toLowerCase())) {
+    throw new AppError(403, "Template moderation is restricted to platform admins");
+  }
+}
+
+tenantRouter.get("/:slug/review", authMiddleware, async (req, res, next) => {
+  try {
+    await requireModerator(req.auth!.userId);
+    const pending = await prisma.companyTemplate.findUnique({
+      where: {
+        slug: req.params.slug, visibility: "PUBLIC", isApproved: false,
+        publisherTenantId: { not: req.auth!.tenantId },
+      },
+    });
+    if (!pending) throw new AppError(404, "Template not found");
+    res.setHeader("Cache-Control", "no-store");
+    res.json(publicDetail(pending));
+  } catch (err) { next(err); }
+});
+
 tenantRouter.post("/:slug/approve", authMiddleware, async (req, res, next) => {
   try {
-    const adminEmails = (process.env.MARKETPLACE_ADMIN_EMAILS ?? "")
-      .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-    const me = await prisma.user.findUnique({ where: { id: req.auth!.userId }, select: { email: true, emailVerifiedAt: true } });
-    if (!me?.emailVerifiedAt || !adminEmails.includes(me.email.toLowerCase())) {
-      throw new AppError(403, "Template moderation is restricted to platform admins");
-    }
+    await requireModerator(req.auth!.userId);
     // Compare the reviewed revision, not just a reusable catalog slug.
     const reviewed = z.object({ id: z.string().min(1), updatedAt: z.string().datetime() }).parse(req.body);
     const result = await prisma.companyTemplate.updateMany({
@@ -216,7 +235,11 @@ templatesRouter.get("/:slug", systemScope("route:templates-public"), async (req,
       take: 10,
       select: { rating: true, review: true, createdAt: true },
     });
-    const { publisherTenantId: _publisher, ...detail } = t;
-    res.json({ ...detail, primitives: portablePrimitives(t.primitives), snapshot: portableSnapshot(t.snapshot), recentRatings: ratings });
+    res.json({ ...publicDetail(t), recentRatings: ratings });
   } catch (err) { next(err); }
 });
+
+function publicDetail(t: NonNullable<Awaited<ReturnType<typeof prisma.companyTemplate.findUnique>>>) {
+  const { publisherTenantId: _publisher, ...detail } = t;
+  return { ...detail, primitives: portablePrimitives(t.primitives), snapshot: portableSnapshot(t.snapshot) };
+}

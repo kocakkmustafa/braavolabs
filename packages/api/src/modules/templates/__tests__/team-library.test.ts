@@ -91,7 +91,18 @@ describe("team library", () => {
     m.user.mockResolvedValueOnce({ email: "mod@example.invalid" })
       .mockResolvedValue({ email: "mod@example.invalid", emailVerifiedAt: new Date() });
     m.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValue({ count: 1 });
-    for (const status of [403, 409, 200]) expect((await post("/abc/approve", row)).status).toBe(status);
+    expect((await fetch(base + "/abc/review")).status).toBe(403);
+    expect(m.findUnique).not.toHaveBeenCalled();
+    m.findUnique.mockResolvedValue({ ...row, isApproved: false, publisherTenantId: "other",
+      snapshot: { name: "N", description: null, primitives: [], agents: [], pipelines: [] } });
+    const response = await fetch(base + "/abc/review");
+    const pending = await response.json();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(pending).toMatchObject({ id: "tpl", updatedAt: row.updatedAt.toISOString(), snapshot: { name: "N" } });
+    expect(pending).not.toHaveProperty("publisherTenantId");
+    expect(m.findUnique.mock.calls[0][0].where).toEqual({ slug: "abc", visibility: "PUBLIC",
+      isApproved: false, publisherTenantId: { not: "team" } });
+    for (const status of [409, 200]) expect((await post("/abc/approve", pending)).status).toBe(status);
     expect(m.updateMany).toHaveBeenCalledTimes(2);
     expect(m.updateMany.mock.calls[0][0].where).toEqual({ id: "tpl", slug: "abc", updatedAt: row.updatedAt,
       visibility: "PUBLIC", isApproved: false, publisherTenantId: { not: "team" } });
