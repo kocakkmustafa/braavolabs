@@ -4,6 +4,7 @@
  */
 
 import { prisma, tenantTx } from "../../lib/db";
+import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
 import { openBoundedQuestion } from "./question-limit";
 import { transitionRun } from "../run/transition";
 import { logger } from "../../lib/logger";
@@ -468,6 +469,8 @@ export async function executeTool(
      * exactly like a static tool's.
      */
     extraTools?: Map<string, ToolDefinition>;
+    /** Only omit on legacy paths without a configured MCP policy. */
+    mcpRestrictions?: McpRestrictions;
     /**
      * BRA-111: the call comes from a hierarchical-runner loop (see AgentGovContext.hierarchical).
      * Such a call requires a RUNNING run and, with EXACT_ACTION_APPROVAL
@@ -509,6 +512,37 @@ export async function executeTool(
       durationMs: Date.now() - start,
       error: `Tool "${toolName}" not found in registry`,
     };
+  }
+
+  // Only restrictive decisions. A supplied but unreadable policy must never
+  // fall back to the legacy path. Re-evaluate even on an approved replay.
+  let askScope: string | undefined;
+  if ("mcpRestrictions" in context && (dynamicTool || toolName.startsWith("mcp_"))) {
+    const decision = mcpRestriction(context.mcpRestrictions, context.tenantId, toolName, context.extraTools);
+    const replay = context.replayApproved === true;
+    const invalidReplay = (context.replayApproved !== undefined && typeof context.replayApproved !== "boolean") ||
+      (replay && (typeof context.replayApprovalId !== "string" || !context.replayApprovalId.trim()));
+    const cannotAsk = decision === "require-approval" && (
+      !isExactActionApprovalEnabled() || !context.runId || !context.runStepId || !context.companyId ||
+      context.sequential !== true || context.hierarchical || meta?.interrupt || meta?.externalControl ||
+      meta?.paidExternalCall || meta?.estimateCostUsd
+    );
+    if (decision === "deny" || invalidReplay || cannotAsk) {
+      return {
+        output: null, status: "FAILED", durationMs: Date.now() - start,
+        error: "MCP policy denied this call or single-use approval is unavailable",
+        ...(replay ? { replayRefused: true as const } : {}),
+      };
+    }
+    if (decision === "require-approval") {
+      // Separate hash domain from legacy grants, including other agents in
+      // the same run. Keep the actual handler input and card type unchanged.
+      const { agentId, installationId, authorizationRevision } = context.mcpRestrictions!;
+      askScope = JSON.stringify([
+        "mcp-ask.v1", agentId, context.companyId, context.runStepId, installationId,
+        authorizationRevision, dynamicTool?.remote?.connectorSlug, dynamicTool?.remote?.name,
+      ]);
+    }
   }
 
   // BRA-111 / BRA-214(a): a paid outside call (meta.paidExternalCall) is refused in EVERY loop, whatever the flags:
@@ -885,7 +919,7 @@ export async function executeTool(
   let paidReserved: { spendId: string; estimateMicros: number } | null = null;
   // PR-4b (B6): who pays, from the tool's meta (set inside the paid branch before the reservation)
   let paidByValue: PaidBy = "platform";
-  if (requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved || paidTool) {
+  if (askScope || requiresApprovalForAutonomy(meta, autonomy) || context.replayApproved || paidTool) {
     const refusedGate = refuseApprovalInHierarchical(context, toolName, start);
     if (refusedGate) return refusedGate;
     if (paidTool && context.hierarchical) {
@@ -1037,7 +1071,7 @@ export async function executeTool(
         const action: ExactAction = {
           tenantId: context.tenantId,
           runId: context.runId,
-          type: "SPEND",
+          type: askScope ?? "SPEND",
           toolName,
           input: scopedInput,
           amountUsd,
@@ -1045,7 +1079,10 @@ export async function executeTool(
         const actionHash = computeActionHash(action);
         inputBound = true;
         const expectedGrant = { tenantId: context.tenantId, runId: context.runId, actionHash };
-        if (paidTool && context.spend && paidEstimateMicros !== null) {
+        if (askScope && !context.replayApproved) {
+          // Never pick up a prior approval on a new request.
+          exactStamp = buildApprovalStamp(action);
+        } else if (paidTool && context.spend && paidEstimateMicros !== null) {
           // PR-4a (A1-A4): a paid call spends its grant INSIDE the reservation transaction (locks, record, minute counter, grant
           // CAS on the database clock, spend row). Without a candidate grant there is nothing to open a transaction for.
           const candidate = await hasGrantCandidate(prisma, expectedGrant, context.replayApprovalId);
@@ -1165,6 +1202,7 @@ export async function executeTool(
             input: scopedInput,
             costField,
             moneyTouching: money,
+            ...(askScope ? { mcpAskScope: askScope } : {}),
             autonomy,
             // BRA-111 P2: lets the hierarchical runner find the decisions of ITS delegation on resume.
             ...(context.hierarchical && context.runStepId ? { runStepId: context.runStepId } : {}),
