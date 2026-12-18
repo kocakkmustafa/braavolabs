@@ -13,6 +13,7 @@
  *   GET    /generations/:id     tek kayıt (cross-tenant 404)
  */
 
+import { requireMediaAccess } from "./media-access";
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
@@ -31,7 +32,7 @@ const MEDIA_PROVIDERS = ["FAL", "ELEVENLABS", "GOOGLE_TTS"] as const;
 const IMAGE_MODEL_KEYS = Object.keys(IMAGE_PRICES) as [string, ...string[]];
 
 const VIDEO_NOT_AVAILABLE_MESSAGE =
-  "VIDEO_PREMIUM_NOT_AVAILABLE: video üretimi premium — henüz canlı değil; image + voice canlı";
+  "VIDEO_PREMIUM_NOT_AVAILABLE: video üretimi premium — henüz canlı değil";
 
 // ─── GET /catalog ─────────────────────────────────────────────────────────
 
@@ -120,7 +121,7 @@ const ttsBodySchema = z.object({
   kind: z.literal("tts"),
   provider: z.enum(["GOOGLE_TTS", "ELEVENLABS"]),
   text: z.string().min(1).max(5000),
-  voice: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional(),
+  voice: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).refine(v => v !== "." && v !== "..").optional(),
   model: z.string().regex(/^[a-z0-9_]{1,48}$/).optional(),
 });
 
@@ -190,10 +191,17 @@ mediaRouter.post("/generate", async (req, res, next) => {
       return;
     }
 
+    if (body.kind === "tts" && (!body.voice || (body.provider === "GOOGLE_TTS" && body.model !== undefined))) {
+      throw new AppError(400, "An explicit TTS voice and unambiguous model are required");
+    }
+    const effectiveModel = body.kind === "image" ? body.model : resolveTtsModelLabel(body);
+    await requireMediaAccess(req, {
+      provider: mediaProvider, model: effectiveModel, voice: body.kind === "tts" ? body.voice : undefined,
+    }, body.kind === "image" ? body.prompt : body.text);
+
     if (body.kind === "image") {
-      const promptPreview = body.prompt;
       const model = body.model;
-      const paramsJson = { model: body.model, prompt: body.prompt, n: body.n, width: body.width, height: body.height, pricingCapturedAt: PRICING_CAPTURED_AT };
+      const paramsJson = { model: body.model, n: body.n, width: body.width, height: body.height, pricingCapturedAt: PRICING_CAPTURED_AT };
 
       let result: Awaited<ReturnType<typeof generateImage>>;
       try {
@@ -205,20 +213,18 @@ mediaRouter.post("/generate", async (req, res, next) => {
           height: body.height,
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Unknown error";
+        const status = err instanceof AppError ? err.statusCode : 502;
         const generationId = await recordGeneration({
           tenantId: req.auth!.tenantId,
           kind: "IMAGE",
           provider: mediaProvider,
           model,
-          promptPreview,
           paramsJson,
           estimatedCostUsd: estimate.usd,
           status: "FAILED",
-          errorMessage: message,
         });
         logger.warn({ tenantId: req.auth!.tenantId, kind: "image", provider: mediaProvider, generationId }, "media generation failed");
-        throw err instanceof AppError ? err : new AppError(502, message);
+        throw new AppError(status, "Media generation failed");
       }
 
       const generationId = await recordGeneration({
@@ -226,12 +232,9 @@ mediaRouter.post("/generate", async (req, res, next) => {
         kind: "IMAGE",
         provider: mediaProvider,
         model,
-        promptPreview,
         paramsJson,
         estimatedCostUsd: estimate.usd,
         status: "SUCCEEDED",
-        resultUrl: result.images[0]?.url,
-        resultMeta: { images: result.images, urlNote: result.urlNote },
       });
 
       res.json({
@@ -248,9 +251,8 @@ mediaRouter.post("/generate", async (req, res, next) => {
     }
 
     // body.kind === "tts"
-    const promptPreview = body.text;
     const model = resolveTtsModelLabel(body);
-    const paramsJson = { provider: body.provider, textLength: body.text.length, voice: body.voice ?? null, model: body.model ?? null, pricingCapturedAt: PRICING_CAPTURED_AT };
+    const paramsJson = { provider: body.provider, textLength: body.text.length, pricingCapturedAt: PRICING_CAPTURED_AT };
 
     let result: Awaited<ReturnType<typeof synthesizeTts>>;
     try {
@@ -261,20 +263,18 @@ mediaRouter.post("/generate", async (req, res, next) => {
         model: body.model,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Unknown error";
+      const status = err instanceof AppError ? err.statusCode : 502;
       const generationId = await recordGeneration({
         tenantId: req.auth!.tenantId,
         kind: "TTS",
         provider: mediaProvider,
         model,
-        promptPreview,
         paramsJson,
         estimatedCostUsd: estimate.usd,
         status: "FAILED",
-        errorMessage: message,
       });
       logger.warn({ tenantId: req.auth!.tenantId, kind: "tts", provider: mediaProvider, generationId }, "media generation failed");
-      throw err instanceof AppError ? err : new AppError(502, message);
+      throw new AppError(status, "Media generation failed");
     }
 
     const generationId = await recordGeneration({
@@ -282,11 +282,9 @@ mediaRouter.post("/generate", async (req, res, next) => {
       kind: "TTS",
       provider: mediaProvider,
       model,
-      promptPreview,
       paramsJson,
       estimatedCostUsd: estimate.usd,
       status: "SUCCEEDED",
-      resultMeta: { mime: result.mime, chars: result.chars },
     });
 
     res.json({
@@ -301,12 +299,20 @@ mediaRouter.post("/generate", async (req, res, next) => {
 
 // ─── GET /generations ───────────────────────────────────────────────────────
 
+// Historical rows can contain raw prompts, provider errors and signed URLs.
+// Expose operational fields only, including for records predating redaction.
+const historyFields = {
+  id: true, tenantId: true, kind: true, provider: true,
+  estimatedCostUsd: true, status: true, createdAt: true,
+} as const;
+
 mediaRouter.get("/generations", async (req, res, next) => {
   try {
     // Math.max(1, …) negatif/0 take'in Prisma'da ters-take'e dönmesini engeller.
     const take = Math.max(1, Math.min(Number(req.query.take) || 20, 50));
     const generations = await prisma.mediaGeneration.findMany({
       where: { tenantId: req.auth!.tenantId },
+      select: historyFields,
       orderBy: { createdAt: "desc" },
       take,
     });
@@ -320,6 +326,7 @@ mediaRouter.get("/generations/:id", async (req, res, next) => {
   try {
     const generation = await prisma.mediaGeneration.findFirst({
       where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      select: historyFields,
     });
     if (!generation) throw new AppError(404, "Generation not found");
     res.json(generation);

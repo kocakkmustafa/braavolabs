@@ -57,9 +57,11 @@ vi.mock("../media.service", () => ({
   recordGeneration: (...a: unknown[]) => recordGenerationMock(...a),
 }));
 
+import { bindMediaAuthority, type MediaAuthority } from "../media-access";
 import { mediaRouter } from "../media.router";
 import { estimateImage, estimateTts } from "../../../lib/mediaPricing";
 
+const historyFields = { id: true, tenantId: true, kind: true, provider: true, estimatedCostUsd: true, status: true, createdAt: true };
 const TENANT = "tenant-1";
 const OTHER_TENANT = "tenant-2";
 
@@ -84,15 +86,13 @@ function mockRes() {
   return res;
 }
 
-async function invoke(handler: (req: any, res: any, next: any) => Promise<void> | void, req: any) {
+async function invoke(handler: (req: any, res: any, next: any) => Promise<void> | void, req: any, authority?: MediaAuthority) {
   const res = mockRes();
   let nextErr: any;
   const next = (err?: any) => { nextErr = err; };
-  await handler(
-    { auth: { tenantId: TENANT, userId: "user-1", role: "admin" }, params: {}, body: {}, query: {}, ...req },
-    res,
-    next,
-  );
+  const request = { auth: { tenantId: TENANT, userId: "user-1", role: "admin" }, params: {}, body: {}, query: {}, ...req };
+  if (authority) bindMediaAuthority(request, authority);
+  await handler(request, res, next);
   return { res, nextErr };
 }
 
@@ -336,17 +336,91 @@ describe("POST /media/generate", () => {
     expect(recordGenerationMock).not.toHaveBeenCalled();
   });
 
+  const allowed: MediaAuthority = {
+    tenantId: TENANT, userId: "user-1", applicationId: "demo",
+    allowsModel: async (app, target) => app === "demo" && (
+      (target.provider === "FAL" && target.model === "fal-ai/flux/schnell") ||
+      (target.provider === "ELEVENLABS" && target.model === "eleven_multilingual_v2" && target.voice === "v1")
+    ),
+    allowsInput: async () => true,
+  };
+  const image = { kind: "image", model: "fal-ai/flux/schnell", prompt: "a cat", acknowledgedCostUsd: 2 };
+
+  it("invalidates both conflicting bindings even if the caller catches the conflict", async () => {
+    const req: any = { auth: { tenantId: TENANT, userId: "user-1" }, body: image };
+    bindMediaAuthority(req, allowed);
+    expect(() => bindMediaAuthority(req, { ...allowed, applicationId: "conflict" })).toThrow();
+    const next = vi.fn();
+    await handler(req, mockRes(), next);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+    expect(generateImageMock).not.toHaveBeenCalled();
+  });
+  it("denies a conflict while private input clearance is pending", async () => {
+    const req: any = { auth: { tenantId: TENANT, userId: "user-1" }, body: image };
+    const conflict = vi.fn();
+    bindMediaAuthority(req, { ...allowed, allowsInput: async () => {
+      try { bindMediaAuthority(req, allowed); } catch { conflict(); }
+      return true;
+    } });
+    const next = vi.fn();
+    await handler(req, mockRes(), next);
+    expect(conflict).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+    expect(generateImageMock).not.toHaveBeenCalled();
+  });
+  it.each([".", ".."])("rejects an ambiguous voice segment %s before policy or dispatch", async voice => {
+    const allowsModel = vi.fn().mockResolvedValue(true);
+    const { nextErr } = await invoke(handler, { body: {
+      kind: "tts", provider: "ELEVENLABS", voice, text: "hi", acknowledgedCostUsd: 2,
+    } }, { ...allowed, allowsModel });
+    expect(nextErr.name).toBe("ZodError");
+    expect(allowsModel).not.toHaveBeenCalled();
+    expect(synthesizeTtsMock).not.toHaveBeenCalled();
+  });
+
+  it("denies client assertions without independently bound application authority", async () => {
+    const { nextErr } = await invoke(handler, { body: { ...image, ...allowed, approved: true }, headers: { "x-app-id": "demo" } });
+    expect(nextErr?.code).toBe("MEDIA_ACCESS_DENIED");
+    expect(generateImageMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { applicationId: "" }, { applicationId: "another" }, { tenantId: OTHER_TENANT }, { userId: "other" },
+    { allowsModel: async () => false }, { allowsInput: async () => false },
+    { allowsInput: async () => { throw new Error("private text"); } },
+  ])("rejects mismatched or unavailable access before provider and ledger %#", async override => {
+    const { nextErr } = await invoke(handler, { body: image }, { ...allowed, ...override });
+    expect(nextErr?.statusCode).toBe(403);
+    expect(nextErr.message).not.toContain("private text");
+    expect(generateImageMock).not.toHaveBeenCalled();
+    expect(recordGenerationMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ...image, prompt: "user@example.invalid" },
+    { kind: "tts", provider: "ELEVENLABS", voice: "v1", text: "token=private" },
+    { kind: "tts", provider: "ELEVENLABS", voice: "v2", text: "hi" },
+    { kind: "tts", provider: "ELEVENLABS", voice: "v1", text: "hi", model: "other" },
+    { kind: "tts", provider: "GOOGLE_TTS", voice: "v1", text: "hi" },
+  ])("rejects private input and provider, model or voice substitution %#", async input => {
+    const { nextErr } = await invoke(handler, { body: { ...input, acknowledgedCostUsd: 2 } }, allowed);
+    expect(nextErr?.statusCode).toBe(403);
+    expect(generateImageMock).not.toHaveBeenCalled();
+    expect(synthesizeTtsMock).not.toHaveBeenCalled();
+  });
+
   it("(l) acknowledgedCostUsd meets/exceeds the server estimate → generateImage IS called, ledger recorded SUCCEEDED, response includes generationId+estimate+result", async () => {
     const real = estimateImage("fal-ai/flux/schnell", 1, 1024, 1024);
     const { res, nextErr } = await invoke(handler, {
       body: { kind: "image", model: "fal-ai/flux/schnell", prompt: "a cat", n: 1, width: 1024, height: 1024, acknowledgedCostUsd: real.usd },
-    });
+    }, allowed);
 
     expect(nextErr).toBeUndefined();
     expect(generateImageMock).toHaveBeenCalledWith(TENANT, { model: "fal-ai/flux/schnell", prompt: "a cat", n: 1, width: 1024, height: 1024 });
     expect(recordGenerationMock).toHaveBeenCalledWith(expect.objectContaining({
       tenantId: TENANT, kind: "IMAGE", provider: "FAL", status: "SUCCEEDED", estimatedCostUsd: real.usd,
     }));
+    expect(JSON.stringify(recordGenerationMock.mock.calls)).not.toContain("a cat");
     expect(res.body.generationId).toBe("gen-1");
     expect(res.body.ledgerRecorded).toBe(true);
     expect(res.body.estimate).toEqual(real);
@@ -360,7 +434,7 @@ describe("POST /media/generate", () => {
     const real = estimateImage("fal-ai/flux/schnell", 1, 1024, 1024);
     const { res } = await invoke(handler, {
       body: { kind: "image", model: "fal-ai/flux/schnell", prompt: "a cat", n: 1, width: 1024, height: 1024, acknowledgedCostUsd: real.usd },
-    });
+    }, allowed);
     expect(res.body.generationId).toBeNull();
     expect(res.body.ledgerRecorded).toBe(false);
     // The generated result is still returned — the user's provider charge happened.
@@ -371,7 +445,7 @@ describe("POST /media/generate", () => {
     const real = estimateTts("ELEVENLABS", "hello".length, undefined);
     const { res, nextErr } = await invoke(handler, {
       body: { kind: "tts", provider: "ELEVENLABS", text: "hello", voice: "v1", acknowledgedCostUsd: real.usd },
-    });
+    }, allowed);
     expect(nextErr).toBeUndefined();
     expect(synthesizeTtsMock).toHaveBeenCalledWith(TENANT, { provider: "ELEVENLABS", text: "hello", voice: "v1", model: undefined });
     expect(recordGenerationMock).toHaveBeenCalledWith(expect.objectContaining({ kind: "TTS", provider: "ELEVENLABS", status: "SUCCEEDED" }));
@@ -385,11 +459,13 @@ describe("POST /media/generate", () => {
 
     const { nextErr } = await invoke(handler, {
       body: { kind: "image", model: "fal-ai/flux/schnell", prompt: "a cat", n: 1, width: 1024, height: 1024, acknowledgedCostUsd: real.usd },
-    });
+    }, allowed);
 
     expect(nextErr?.statusCode).toBe(502);
+    expect(nextErr.message).not.toContain("upstream unavailable");
+    expect(JSON.stringify(recordGenerationMock.mock.calls)).not.toContain("upstream unavailable");
     expect(recordGenerationMock).toHaveBeenCalledWith(expect.objectContaining({
-      tenantId: TENANT, kind: "IMAGE", status: "FAILED", errorMessage: providerErr.message,
+      tenantId: TENANT, kind: "IMAGE", status: "FAILED",
     }));
     expect(JSON.stringify(recordGenerationMock.mock.calls[0][0])).not.toMatch(/sk-[a-z0-9-]+key/i);
   });
@@ -420,6 +496,7 @@ describe("GET /media/generations", () => {
     await invoke(handler, { query: {} });
     expect(mediaGenerationFindMany).toHaveBeenCalledWith({
       where: { tenantId: TENANT },
+      select: historyFields,
       orderBy: { createdAt: "desc" },
       take: 20,
     });
@@ -461,7 +538,7 @@ describe("GET /media/generations/:id", () => {
   it("(s) query is scoped by BOTH id and the caller's tenantId (cross-tenant lookup shape)", async () => {
     mediaGenerationFindFirst.mockResolvedValue({ id: "gen-1" });
     await invoke(handler, { params: { id: "gen-1" } });
-    expect(mediaGenerationFindFirst).toHaveBeenCalledWith({ where: { id: "gen-1", tenantId: TENANT } });
+    expect(mediaGenerationFindFirst).toHaveBeenCalledWith({ where: { id: "gen-1", tenantId: TENANT }, select: historyFields });
   });
 
   it("(s) another tenant's generation id → findFirst (tenant-scoped) returns null → AppError 404, never leaks existence", async () => {
