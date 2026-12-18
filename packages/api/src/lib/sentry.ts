@@ -38,6 +38,8 @@ const MIN_PROPAGATED_SECRET_LENGTH = 8;
  * operational context survives the scrub.
  */
 const SENSITIVE_KEY_NAMES = new Set([
+  "xbraavopairinghandle",
+  "qrtext",
   "authorization",
   "cookie",
   "setcookie",
@@ -86,7 +88,7 @@ const INLINE_CREDENTIAL_KEY =
   "(?:receipt(?:[_-]?data)?|purchase[_-]?token|original[_-]?transaction[_-]?id|private[_-]?key|" +
   "service[_-]?account(?:[_-]?json)?|google[_-]?play[_-]?service[_-]?account[_-]?json|" +
   "access[_-]?token|refresh[_-]?token|api[_-]?key|shared[_-]?secret|client[_-]?secret|" +
-  "authorization|password)";
+  "x[_-]?braavo[_-]?pairing[_-]?handle|qr[_-]?text|authorization|password)";
 
 const DOUBLE_QUOTED_INLINE_CREDENTIAL = new RegExp(
   `(["']?${INLINE_CREDENTIAL_KEY}["']?\\s*[:=]\\s*)"([^"]*)"`,

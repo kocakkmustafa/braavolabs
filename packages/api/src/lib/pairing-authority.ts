@@ -4,7 +4,7 @@ import { ownerPurpose, type DelegationAuthority, type DelegationStore, type Inte
 import { fingerprint } from "../modules/device-pairing/delegation-contract";
 import type { EnrollmentAuthority } from "../modules/device-pairing/delegated-enrollment";
 import type { Challenge } from "../modules/device-pairing/service";
-import { auditPairing, deviceCredentialStore, type AuthorityTransaction } from "./device-credential-store";
+import { requirePairingActor, auditPairing, deviceCredentialStore, type AuthorityTransaction } from "./device-credential-store";
 import { currentTenantId } from "./tenant-context";
 
 function challenge(row: PairingChallenge | null): Challenge | null {
@@ -35,6 +35,7 @@ export function pairingAuthority(verified: Scope, transaction: AuthorityTransact
         !await tx.user.findFirst({ where: { id: actor.userId, tenantId: actor.tenantId }, select: { id: true } })) {
       throw new Error("Invalid authority scope");
     }
+    await requirePairingActor(tx, actor);
     return action(tx);
   });
 

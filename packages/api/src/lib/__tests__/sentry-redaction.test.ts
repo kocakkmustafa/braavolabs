@@ -475,3 +475,12 @@ describe("Sentry exception values: validation and database errors (BRA-205)", ()
     expect(out.message).toBe("plain message");
   });
 });
+
+it("removes pairing handles and QR text before error reporting", () => {
+  const secret = "pairing-sensitive-sentinel";
+  const event = sentryOptions.beforeSend({
+    request: { headers: { "X-Braavo-Pairing-Handle": secret }, data: { qrText: secret } },
+    message: "X-Braavo-Pairing-Handle: " + secret + " qrText=" + secret,
+  });
+  expect(JSON.stringify(event)).not.toContain(secret);
+});

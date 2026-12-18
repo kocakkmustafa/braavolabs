@@ -41,6 +41,7 @@ FROM base AS deps
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY packages/db/package.json ./packages/db/
 COPY packages/core/package.json ./packages/core/
+COPY packages/braavo-core/package.json ./packages/braavo-core/
 COPY packages/api/package.json ./packages/api/
 COPY packages/memory/package.json ./packages/memory/
 COPY packages/integrations/package.json ./packages/integrations/
@@ -69,6 +70,7 @@ COPY --from=deps /app/node_modules ./node_modules
 # (mirrors the pattern Dockerfile.ui already uses).
 COPY --from=deps /app/packages/db/node_modules ./packages/db/node_modules
 COPY --from=deps /app/packages/core/node_modules ./packages/core/node_modules
+COPY --from=deps /app/packages/braavo-core/node_modules ./packages/braavo-core/node_modules
 COPY --from=deps /app/packages/api/node_modules ./packages/api/node_modules
 COPY --from=deps /app/packages/memory/node_modules ./packages/memory/node_modules
 COPY --from=deps /app/packages/integrations/node_modules ./packages/integrations/node_modules
@@ -76,6 +78,7 @@ COPY --from=deps /app/packages/connector-sdk/node_modules ./packages/connector-s
 COPY . .
 RUN --mount=type=cache,id=braavo-prisma-6.19.2-linux-musl-arm64,target=/root/.cache/prisma,sharing=locked \
     pnpm --filter @ai-company-os/db exec prisma generate
+RUN pnpm --filter @braavo/core build
 RUN pnpm --filter @ai-company-os/core build
 RUN pnpm --filter @ai-company-os/memory build
 RUN pnpm --filter @ai-company-os/integrations build
@@ -96,6 +99,7 @@ FROM base AS runner
 ENV NODE_ENV=production
 COPY --from=build /app/packages/api/dist ./packages/api/dist
 COPY --from=build /app/packages/core/dist ./packages/core/dist
+COPY --from=build /app/packages/braavo-core/dist ./packages/braavo-core/dist
 COPY --from=build /app/packages/memory/dist ./packages/memory/dist
 COPY --from=build /app/packages/integrations/dist ./packages/integrations/dist
 COPY --from=build /app/packages/connector-sdk/dist ./packages/connector-sdk/dist
@@ -106,6 +110,7 @@ COPY --from=build /app/node_modules ./node_modules
 # literally named `*` in the runner image.
 COPY --from=build /app/packages/db/node_modules ./packages/db/node_modules
 COPY --from=build /app/packages/core/node_modules ./packages/core/node_modules
+COPY --from=build /app/packages/braavo-core/node_modules ./packages/braavo-core/node_modules
 COPY --from=build /app/packages/api/node_modules ./packages/api/node_modules
 COPY --from=build /app/packages/memory/node_modules ./packages/memory/node_modules
 COPY --from=build /app/packages/integrations/node_modules ./packages/integrations/node_modules
@@ -113,6 +118,7 @@ COPY --from=build /app/packages/connector-sdk/node_modules ./packages/connector-
 COPY --from=build /app/package.json ./
 COPY --from=build /app/packages/db/package.json ./packages/db/
 COPY --from=build /app/packages/core/package.json ./packages/core/
+COPY --from=build /app/packages/braavo-core/package.json ./packages/braavo-core/
 COPY --from=build /app/packages/api/package.json ./packages/api/
 COPY --from=build /app/packages/memory/package.json ./packages/memory/
 COPY --from=build /app/packages/integrations/package.json ./packages/integrations/
