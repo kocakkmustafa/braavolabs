@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/lib/work-session.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Parameterized member and session locks within tenantTx plus a transaction-local validated UUID consumed by the run insert trigger."
+  },
+  {
     "file": "packages/api/src/modules/pipeline/schedule-policy.ts",
     "kind": "queryRaw",
     "count": 1,
