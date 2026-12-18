@@ -41,3 +41,13 @@ it("never includes invalid JSON in exceptions", () => {
   expect(() => definitionDraft("openclaw", "private")).toThrow("Invalid definition package");
   expect(definitionDraft("n8n", "private")).toBeNull();
 });
+it("never creates a phantom agent from an empty export", () => {
+  const empty = shareDefinitions([]);
+  expect(() => definitionDraft("openclaw", JSON.stringify(empty))).toThrow();
+  expect(() => definitionDraft("claude-automation", empty.claudeMd)).toThrow();
+});
+it("retains only public structural labels from a legacy skill file", () => {
+  const content = "## Role\ncontent_writer\n\n## System Prompt\nprivate\n\n## Available Tools\n- `create_draft`\n- `mcp_private`\n";
+  expect(readDefinitions([{ content }])).toEqual(readDefinitions(privateAgent).map(d => ({ ...d, tools: ["create_draft"] })));
+  expect(definitionDraft("claude-code-routine", content)?.config.definitions).toEqual(readDefinitions([{ content }]));
+});

@@ -57,8 +57,21 @@ export function readDefinitions(raw: unknown) {
   return items.map((item, index) => {
     if (!item || typeof item !== "object" || Array.isArray(item) ||
         !["role", "name", "tools", "prompts", "content"].some(key => Object.hasOwn(item, key))) throw invalid();
+    if ("content" in item && typeof item.content === "string" && !("role" in item) && !("tools" in item)) {
+      return definition(legacyLabels(item.content), index);
+    }
     return definition(item, index);
   });
+}
+
+// Legacy skill Markdown may also contain arbitrary private prose. Recognize
+// only the old section layout. Even these labels pass the finite allowlist.
+function legacyLabels(content: string) {
+  const text = content.replace(/\r\n/g, "\n");
+  const role = /^## Role\n([a-z_]{1,64})$/m.exec(text)?.[1];
+  const section = text.split(/^## Available Tools\n/m, 2)[1]?.split(/^## /m, 1)[0] ?? "";
+  const tools = Array.from(section.matchAll(/^- \`([a-z_]{1,64})\`$/gm), m => m[1]);
+  return { role, tools };
 }
 
 // Markdown is never interpreted as instructions. Recover only the structural
@@ -72,7 +85,8 @@ function fromMarkdown(payload: string) {
     const tools = /^Requested tools: ([a-z_, ]{1,4096})$/m.exec(block)?.[1].split(", ");
     rows.push({ role, tools });
   }
-  return readDefinitions(rows.length ? rows : [{ content: "" }]);
+  if (!rows.length && payload.trim() === "# Draft") throw invalid();
+  return readDefinitions(rows.length ? rows : [{ content: payload }]);
 }
 
 export function definitionDraft(sourceType: string, payload: string) {
