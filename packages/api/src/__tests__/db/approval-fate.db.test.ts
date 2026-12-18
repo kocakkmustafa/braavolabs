@@ -105,7 +105,8 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
 
     it("dual write OFF (live) — defence in depth: an approval that is still PENDING on an already CANCELLED run (opened after the stop) cannot revive the run", async () => {
       delete process.env.JOB_STATE_DUAL_WRITE;
-      const runId = await seedRun(db, seed, "CANCELLED");
+      const runId = await seedRun(db, seed, "FAILED");
+      await db.run.update({ where: { id: runId }, data: { status: "CANCELLED" } });
       const a = await pendingSpend(runId);
       const dres = await invoke(decide, { params: { id: a.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId);
       expect(dres.nextErr).toBeUndefined();
@@ -219,6 +220,55 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
         const a = await pendingSpend(runId);
         await expect(db.approval.update({ where: { id: a.id }, data: { status: "REJECTED", decidedBy: marker } })).rejects.toMatchObject({ code: "P2003" });
       }
+    });
+
+    it("G17 stamps new pending inputs, preserves shorter deadlines and rejects while unattended", async () => {
+      const runId = await seedRun(db, seed, "WAITING_APPROVAL");
+      const input = await pendingSpend(runId, { type: "INPUT" });
+      expect(input.expiresAt?.getTime()).toBe(input.createdAt.getTime() + 86_400_000);
+      const earlier = new Date(Date.now() - 5000);
+      const timed = await pendingSpend(runId, { expiresAt: earlier });
+      expect(timed.expiresAt).toEqual(earlier);
+      await Promise.all([runApprovalExpiry(), runApprovalExpiry()]);
+      expect(await db.approval.findUniqueOrThrow({ where: { id: timed.id } })).toMatchObject({
+        status: "REJECTED", decidedBy: null, metadata: { closedBy: "system:expiry" },
+      });
+      expect(await db.activityLog.count({ where: { resourceId: timed.id, action: "approval.expired" } })).toBe(1);
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("CANCELLED");
+      expect(enqueueRunMock).not.toHaveBeenCalled();
+    });
+
+    it.each(["APPROVED", "REJECTED"])("G17 legacy NULL refuses a late %s before the sweep", async decision => {
+      const runId = await seedRun(db, seed, "WAITING_APPROVAL");
+      const a = await pendingSpend(runId, { createdAt: new Date(Date.now() - 86_400_000) });
+      // Simulate a row predating the insert trigger without backfilling other approvals.
+      await db.approval.update({ where: { id: a.id }, data: { expiresAt: null } });
+      const r = await invoke(decide, { params: { id: a.id }, body: { decision }, auth: auth() }, seed.tenantId);
+      expect(r.nextErr).toMatchObject({ statusCode: 409, message: "Approval expired" });
+      expect(await db.approval.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "PENDING", decidedBy: null });
+      expect(enqueueRunMock).not.toHaveBeenCalled();
+      await runApprovalExpiry();
+      expect((await db.approval.findUniqueOrThrow({ where: { id: a.id } })).status).toBe("REJECTED");
+    });
+
+    it("G17 an API clock ahead of PostgreSQL cannot reject a fresh decision", async () => {
+      const runId = await seedRun(db, seed, "WAITING_APPROVAL");
+      const a = await pendingSpend(runId);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(a.createdAt.getTime() + 172_800_000);
+      try {
+        const r = await invoke(decide, { params: { id: a.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId);
+        expect(r.nextErr).toBeUndefined();
+        expect(enqueueRunMock).toHaveBeenCalledOnce();
+      } finally { clock.mockRestore(); }
+    });
+
+    it("G17 fresh legacy NULL permits only one winning decision", async () => {
+      const runId = await seedRun(db, seed, "WAITING_APPROVAL");
+      const a = await pendingSpend(runId);
+      await db.approval.update({ where: { id: a.id }, data: { expiresAt: null } });
+      const submit = () => invoke(decide, { params: { id: a.id }, body: { decision: "APPROVED" }, auth: auth() }, seed.tenantId);
+      expect((await Promise.all([submit(), submit()])).map(r => r.nextErr?.statusCode ?? 200).sort()).toEqual([200, 409]);
+      expect(enqueueRunMock).toHaveBeenCalledOnce();
     });
 
     it("expiry cron on a 25 h old PENDING approval (BRA-250 FIXED): approval REJECTED, run CANCELLED, decided_by NULL, closer in metadata.closedBy", async () => {

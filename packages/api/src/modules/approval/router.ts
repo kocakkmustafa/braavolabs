@@ -309,12 +309,6 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (approval.status !== "PENDING") {
       throw new AppError(409, "Approval already decided");
     }
-    // Keep the application-clock precheck for legacy rows. Exact grants are
-    // checked under lock below so a fast API clock cannot reject them early.
-    if (approval.actionHash == null && approval.expiresAt && approval.expiresAt.getTime() <= Date.now()) {
-      throw new AppError(409, "Approval expired");
-    }
-
     const prevMeta =
       approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
         ? (approval.metadata as Record<string, unknown>)
@@ -328,29 +322,30 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // BRA-343: paid reservation measures the use window against PostgreSQL.
       // Take the same clock after acquiring the row, even if the rollout flag
       // changes between decision and consumption. Keep the tenant-scoped CAS.
-      let decidedAt: Date;
-      if (approval.actionHash != null) {
-        const [locked] = await tx.$queryRaw<Array<{ now: Date; expiresAt: Date | null }>>`
-          WITH pending AS MATERIALIZED (
-            SELECT expires_at FROM approvals
-            WHERE id = ${approval.id} AND run_id = ${approval.runId}
-              AND tenant_id = ${req.auth!.tenantId} AND action_hash = ${approval.actionHash}
-              AND status = 'PENDING'
-            FOR UPDATE
-          )
-          SELECT clock_timestamp() AS now, expires_at AS "expiresAt" FROM pending
-        `;
-        if (!locked) return { won: false as const, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
-        const { now, expiresAt } = locked;
-        if (!(now instanceof Date) || !Number.isFinite(now.getTime()) ||
-            !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
-          throw new AppError(503, "Approval timing unavailable");
-        }
-        if (expiresAt <= now) throw new AppError(409, "Approval expired");
-        decidedAt = now;
-      } else {
-        decidedAt = new Date();
+      const [locked] = await tx.$queryRaw<Array<{ now: Date; expiresAt: Date | null }>>`
+        WITH pending AS MATERIALIZED (
+          SELECT CASE
+            WHEN a.expires_at IS NULL AND (a.action_hash IS NOT NULL OR a.nonce IS NOT NULL) THEN NULL
+            ELSE LEAST(a.expires_at, a.created_at + interval '24 hours')
+          END AS deadline
+          FROM approvals a JOIN runs r ON r.id = a.run_id
+          JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
+          WHERE a.id = ${approval.id} AND a.run_id = ${approval.runId}
+            AND c.tenant_id = ${req.auth!.tenantId}
+            AND a.action_hash IS NOT DISTINCT FROM ${approval.actionHash ?? null}::text
+            AND (a.tenant_id = c.tenant_id OR (a.tenant_id IS NULL AND a.action_hash IS NULL))
+            AND a.status = 'PENDING'
+          FOR UPDATE OF a
+        )
+        SELECT clock_timestamp() AS now, deadline AS "expiresAt" FROM pending
+      `;
+      if (!locked) return { won: false as const, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
+      const { now: decidedAt, expiresAt } = locked;
+      if (!(decidedAt instanceof Date) || !Number.isFinite(decidedAt.getTime()) ||
+          !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
+        throw new AppError(503, "Approval timing unavailable");
       }
+      if (expiresAt <= decidedAt) throw new AppError(409, "Approval expired");
 
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
@@ -458,13 +453,17 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // Lost the claim. A human admin who decided leaves decided_by set; /stop and the expiry cron close an approval with
       // decided_by NULL (it is a FK to users), so those must not be reported as "another admin" (BRA-227 PR-1b(b), -5).
       let closedBySystem = false;
+      let expired = false;
       try {
         const now = await prisma.approval.findFirst({
           where: { id: approval.id, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
-          select: { decidedBy: true },
+          select: { decidedBy: true, status: true },
         });
+        // The database suppresses late claims even between hourly sweeps.
+        expired = now?.status === "PENDING";
         closedBySystem = !!now && now.decidedBy === null;
       } catch { /* the text is cosmetic: keep the status code and the old wording */ }
+      if (expired) throw new AppError(409, "Approval expired");
       throw new AppError(409, closedBySystem
         ? "Approval was closed by the system (the run was stopped or the approval expired)"
         : "Approval was just decided by another admin");

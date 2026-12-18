@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Router } from "express";
 
+vi.mock("../../approval/grant-clock", () => ({ grantClock: async () => new Date() }));
 vi.mock("../../../lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -80,6 +81,7 @@ vi.mock("../../../lib/db", () => {
     findMany: (...a: unknown[]) => approvalFindMany(...a),
   };
   const tx = {
+    $queryRaw: async () => [{ now: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
     run,
     approval,
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },

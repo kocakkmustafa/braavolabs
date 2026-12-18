@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+vi.mock("../../approval/grant-clock", () => ({ grantClock: async () => new Date() }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const txTenants = vi.hoisted(() => [] as Array<string | undefined>);
