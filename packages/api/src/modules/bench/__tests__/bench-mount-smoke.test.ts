@@ -64,12 +64,12 @@ describe("mount order: compare router does not shadow the public bench router", 
   it("GET /bench stays public (no auth)", async () => {
     const res = await fetch(base + "/");
     expect(res.status).toBe(200);
-    expect((await res.json())[0]).toMatchObject({ slug: "pub", leaderboard: [] });
+    expect((await res.json() as unknown[])[0]).toMatchObject({ slug: "pub", leaderboard: [] });
   });
   it("GET /bench/:slug stays public", async () => {
     const res = await fetch(base + "/pub");
     expect(res.status).toBe(200);
-    expect((await res.json()).suite.slug).toBe("pub");
+    expect((await res.json() as { suite: { slug: string } }).suite.slug).toBe("pub");
   });
   it("POST /bench/run without identity keeps the existing 401", async () => {
     const res = await fetch(base + "/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(runBody) });
@@ -109,13 +109,35 @@ describe("public reads exclude non-COMPLETED BenchRun rows", () => {
     m.runs.mockImplementation(async ({ where }: any) => rows.filter((r) => !where.status || r.status === where.status));
   });
   it("GET /bench leaderboard drops FAILED/SKIPPED and the query pins status COMPLETED", async () => {
-    const body = await (await fetch(base + "/")).json();
+    const body = await (await fetch(base + "/")).json() as { leaderboard: { id: string }[] }[];
     expect(body[0].leaderboard.map((r: any) => r.id)).toEqual(["ok"]);
     expect(m.runs).toHaveBeenCalledWith(expect.objectContaining({ where: { suiteId: "s1", status: "COMPLETED" } }));
   });
   it("GET /bench/:slug runs list drops FAILED/SKIPPED", async () => {
-    const body = await (await fetch(base + "/pub")).json();
+    const body = await (await fetch(base + "/pub")).json() as { runs: { id: string }[] };
     expect(body.runs.map((r: any) => r.id)).toEqual(["ok"]);
     expect(m.runs).toHaveBeenCalledWith(expect.objectContaining({ where: { suiteId: "s1", status: "COMPLETED" } }));
   });
+});
+
+it("keeps latest public measurements per recorded profile without exposing task data", async () => {
+  const row = { provider: "OPENAI", model: "same", scoreNormalised: 1 };
+  const a = { role: "worker", reasoningEffort: "low", reason: "private" };
+  m.runs.mockResolvedValueOnce([
+    { ...row, id: "a", scoresByTask: [a, a] },
+    { ...row, id: "older", scoresByTask: [a] },
+    { ...row, id: "b", scoresByTask: [{ ...a, role: "manager" }] },
+    { ...row, id: "c", scoresByTask: [{ ...a, reasoningEffort: "high" }] },
+    { ...row, id: "mixed", scoresByTask: [a, { ...a, role: "manager" }] },
+    { ...row, id: "legacy", scoresByTask: [{ score: 2 }] },
+  ]);
+  const [suite] = (await (await fetch(base + "/")).json()) as { leaderboard: unknown[] }[];
+  expect(suite.leaderboard).toMatchObject([
+    { id: "a", role: "worker", reasoningEffort: "low" },
+    { id: "b", role: "manager" },
+    { id: "c", reasoningEffort: "high" },
+    { id: "mixed", role: null, reasoningEffort: "low" },
+    { id: "legacy", role: null, reasoningEffort: null },
+  ]);
+  expect(JSON.stringify(suite)).not.toContain("private");
 });

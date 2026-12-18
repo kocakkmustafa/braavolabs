@@ -15,6 +15,7 @@ import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { runBenchSuite } from "./bench.service";
+import { profileKey, recordedProfile } from "./bench-profile";
 import { BENCH_RUN_STATUS } from "./bench-run-status";
 import crypto from "node:crypto";
 
@@ -33,7 +34,7 @@ benchRouter.get("/", systemScope("route:bench-public"), async (_req, res, next) 
         maxScorePerTask: true,
       },
     });
-    // For each suite, return the latest one run per (provider, model)
+    // For each suite, return the latest one run per (provider, model, role, effort)
     // so the leaderboard reflects only the most recent comparable
     // result. Computed in JS to keep the SQL portable.
     const out = [];
@@ -47,16 +48,18 @@ benchRouter.get("/", systemScope("route:bench-public"), async (_req, res, next) 
           id: true,
           provider: true,
           model: true,
+          scoresByTask: true,
           scoreNormalised: true,
           costUsd: true,
           durationMs: true,
           ranAt: true,
         },
       });
-      const latestByKey = new Map<string, typeof runs[number]>();
-      for (const r of runs) {
-        const k = `${r.provider}:${r.model}`;
-        if (!latestByKey.has(k)) latestByKey.set(k, r);
+      const rows = runs.map(({ scoresByTask, ...row }) => ({ ...row, ...recordedProfile(scoresByTask) }));
+      const latestByKey = new Map<string, typeof rows[number]>();
+      for (const row of rows) {
+        const key = profileKey(row);
+        if (!latestByKey.has(key)) latestByKey.set(key, row);
       }
       const leaderboard = Array.from(latestByKey.values()).sort(
         (a, b) => b.scoreNormalised - a.scoreNormalised,
