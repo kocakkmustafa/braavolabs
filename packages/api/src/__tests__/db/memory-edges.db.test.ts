@@ -43,12 +43,13 @@ describe.skipIf(!hasTestDb || !redisUrl)("BRA-220: memory edges on PostgreSQL", 
       const b = await seedTenant(db, "memory-b");
       tenants.push(b.tenantId);
       await db.user.create({ data: { id: userId, tenantId, role: "MEMBER", email: `${userId}@example.invalid` } });
+      await db.companyMember.create({ data: { tenantId, companyId: a.companyId, userId } });
       await db.memoryItem.createMany({
         data: [root, incoming, outgoing, foreign].map((id) => ({
           id,
           companyId: id === foreign ? b.companyId : a.companyId,
           type: "SEMANTIC" as const,
-          content: id,
+          status: "APPROVED" as const, content: id,
         })),
       });
       // Include inconsistent rows in both directions via the owner client. Only same-tenant links should be returned.

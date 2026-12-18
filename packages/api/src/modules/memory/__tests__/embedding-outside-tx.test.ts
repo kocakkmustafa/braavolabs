@@ -67,7 +67,7 @@ beforeEach(() => {
   embedMemoryItemOutsideTx.mockReset().mockResolvedValue(undefined);
   tenantTxMock.mockReset().mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => {
     events.push("tx:open");
-    try { return await fn({ tag: "tx" }); } finally { events.push("tx:close"); }
+    try { return await fn({ tag: "tx", $queryRaw: async () => [{ role: "OWNER" }] }); } finally { events.push("tx:close"); }
   });
 });
 
@@ -80,7 +80,7 @@ describe("POST /memory/search (BRA-202)", () => {
     expect(generateEmbedding).toHaveBeenCalledWith("hello");
     expect(searchMemory).toHaveBeenCalledWith(
       expect.objectContaining({ tenantId: "tenant-1", companyId: "co-1", queryEmbedding: [0.1, 0.2] }),
-      { tag: "tx" },
+      expect.objectContaining({ tag: "tx" }),
     );
   });
 

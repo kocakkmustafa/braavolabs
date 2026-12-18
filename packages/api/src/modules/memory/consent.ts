@@ -31,10 +31,12 @@ export async function memoryConsent(actor: { userId: string; tenantId: string },
       WITH candidate AS MATERIALIZED (
         SELECT m.id FROM memory_items m JOIN companies c ON c.id = m.company_id
           JOIN users u ON u.tenant_id = c.tenant_id
+          JOIN company_members cm ON cm.company_id = c.id AND cm.tenant_id = c.tenant_id
+            AND cm.user_id = u.id AND cm.role IN ('MEMBER','OWNER')
         WHERE m.id = ${id} AND m.company_id = ${request.companyId} AND c.tenant_id = ${tenantId}
           AND u.id = ${userId} AND u.role IN ('ADMIN','OWNER')
           AND m.status = 'CANDIDATE'
-        FOR UPDATE OF m FOR SHARE OF c, u
+        FOR UPDATE OF m FOR SHARE OF c, u, cm
       )
       SELECT clock_timestamp() AS stamp FROM candidate`;
     if (!locked) throw new AppError(404, "Candidate unavailable");
