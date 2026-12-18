@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
-import { devicePairing as protocol } from "@braavo/core";
+import { signedApproval, devicePairing as protocol } from "@braavo/core";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../__tests__/db/db-harness";
 import { runWithTenant } from "../../lib/tenant-context";
 import { enrollmentInput } from "../../modules/device-pairing/contract";
@@ -130,7 +130,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
         ...binding, intentId, fingerprint: decision.fingerprint, expiresAtMs: expect.any(Number),
       });
       expect(await (await post("list", owner.secret, {})).json()).toEqual({ devices: [binding] });
-      return { owner, phone, publicKey, binding, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
+      return { sign, owner, phone, publicKey, binding, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
     })();
 
     const { transaction } = executor;
@@ -139,7 +139,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     const runId = randomUUID();
     await db.run.create({ data: { id: runId, tenantId, pipelineId, workspaceId: companyId, ownerUserId: userId,
       status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
-    const action = { tenantId, runId, type: "SPEND", toolName: "test", input: {}, amountUsd: null };
+    const action = { tenantId, runId, type: "SPEND", toolName: "test", input: { patch: "original" }, amountUsd: null };
     const surface = "desktop" as const;
     const registered = await request("/relay/sessions", "", { surface });
     const { sessionId: relaySessionId } = await registered.json() as { sessionId: string };
@@ -199,6 +199,49 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect((await read(pair.owner.secret)).status).toBe(404);
     expect(await dest()).toEqual({ ...pair.binding, userId, publicKey: pair.publicKey, data: { kind: "approval", id } });
     expect(await runWithTenant(tenantId, async () => prisma.pairedOutbox.count({ where: { approvalId: id } }))).toBe(0);
+    const { readPairedReview, commitPairedDecision } = await import("../../lib/paired-outbox");
+    const review = (approvalId: string, actor = pair.phone.scope) => runWithTenant(tenantId, () =>
+      transaction(tx => readPairedReview(tx, actor, approvalId)));
+    const decide = (approvalId: string, envelope: unknown) => runWithTenant(tenantId, () =>
+      transaction(tx => commitPairedDecision(tx, pair.phone.scope, approvalId, "APPROVED", envelope)));
+    const signed = async (approvalId: string, override: Partial<signedApproval.Decision> = {}) => {
+      const snapshot = (await review(approvalId))!;
+      const payload = { ...pair.phone.scope, ...pair.binding, runId, approvalId, actionId: snapshot.binding.localActionId,
+        actionHash: snapshot.binding.actionHash, nonce: snapshot.nonce, expiresAtMs: snapshot.binding.expiresAt.getTime(),
+        decision: "APPROVED" as const, ...override };
+      return { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
+        signature: await pair.sign(signedApproval.signingInput(payload)!) };
+    };
+    expect(await review(id, pair.owner.scope)).toBeNull();
+    expect((await review(id))?.action).toEqual(action);
+    const candidate = { ...original, localActionId: randomUUID() };
+    const reviewed = (await issue(candidate))!;
+    expect(await review(reviewed)).toBeNull();
+    await send(candidate.localActionId);
+    action.input.patch = "changed";
+    expect((await review(reviewed))?.action.input).toEqual({ patch: "original" });
+    expect(await decide(reviewed, await signed(reviewed, { actionHash: computeActionHash(action) }))).toBe(false);
+    action.input.patch = "original";
+    expect(await decide(reviewed, await signed(reviewed, { decision: "REJECTED" }))).toBe(false);
+    const proof = await signed(reviewed);
+    expect(await decide(reviewed, { ...proof, signature: "A".repeat(86) })).toBe(false);
+    expect((await Promise.all([decide(reviewed, proof), decide(reviewed, proof)])).sort()).toEqual([false, true]);
+    expect(await db.approval.findUnique({ where: { id: reviewed } })).toMatchObject({
+      status: "APPROVED", decidedBy: userId, consumedAt: null,
+    });
+    const { consumeGrant, hasGrantCandidate } = await import("../../modules/approval/exact-action");
+    const expected = { tenantId, runId, actionHash: original.actionHash };
+    expect(await hasGrantCandidate(db, expected)).toBe(false);
+    expect(await hasGrantCandidate(db, expected, reviewed)).toBe(false);
+    expect(await consumeGrant(db, expected, new Date(), { approvalId: reviewed, useWindow: true }))
+      .toEqual({ ok: false, reason: "no_grant" });
+    const ordinary = await db.approval.create({ data: { ...expected, id: "p16X" + randomUUID(),
+      description: "ordinary", status: "APPROVED", decidedAt: new Date(), decidedBy: userId,
+      nonce: randomUUID(), expiresAt: grant.expiresAt } });
+    expect(await consumeGrant(db, expected, new Date(), { useWindow: true }))
+      .toEqual({ ok: true, approvalId: ordinary.id });
+    await expect(db.approval.update({ where: { id: reviewed }, data: { consumedAt: new Date() } }))
+      .rejects.toThrow("Paired decision unavailable");
     await db.run.update({ where: { id: runId }, data: { ownerUserId: peer } });
     await db.run.update({ where: { id: runId }, data: { ownerUserId: userId } });
     expect(await dest()).toBeNull();
@@ -235,7 +278,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     await send(last.localActionId);
     const check = () => runWithTenant(tenantId, () => readPairedDestination(transaction, finalId));
     expect((await check())?.keyId).toBe(pair.binding.keyId);
+    const stale = await signed(finalId);
     expect((await pair.revoke()).status).toBe(200);
+    expect(await decide(finalId, stale)).toBe(false);
     expect(await check()).toBeNull();
     await db.approval.update({ where: { id }, data: { status: "REJECTED", decidedAt: new Date() } });
     expect((await pair.status()).status).toBe(403);

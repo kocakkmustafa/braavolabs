@@ -10,4 +10,5 @@ GRANT INSERT (id,tenant_id,run_id,action_hash,expires_at,nonce,description,amoun
 GRANT SELECT, UPDATE (claimed_at,revoked_at) ON paired_approvals TO aicos_pairing;
 GRANT SELECT ON paired_outbox TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION lock_paired_grant(text,text,text) TO aicos_pairing;
+GRANT EXECUTE ON FUNCTION commit_paired_decision(text,text,text,text,text,text,text,text,bigint,text) TO aicos_pairing;
 COMMIT;

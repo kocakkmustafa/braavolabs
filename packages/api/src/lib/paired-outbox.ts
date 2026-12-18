@@ -1,8 +1,10 @@
+import { signedApproval } from "@braavo/core";
+import type { Scope } from "../modules/device-pairing/contract";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { AuthorityTransaction } from "./device-credential-store";
 import { currentTenantId } from "./tenant-context";
-import { buildApprovalStamp, isExactActionApprovalEnabled, type ExactAction } from "../modules/approval/exact-action";
+import { buildApprovalStamp, canonicalAction, computeActionHash, isExactActionApprovalEnabled, type ExactAction } from "../modules/approval/exact-action";
 import type { PairedApprovalBinding, PairedApprovalSource } from "../modules/approval/paired-approval";
 import { grantClockIn } from "../modules/approval/grant-clock";
 import { createRedisRegistryStore, type RegistryRedis } from "../modules/relay/registry-store";
@@ -41,14 +43,19 @@ export async function issuePairedGrant(transaction: AuthorityTransaction, attest
   return transaction(async tx => {
     const verified = await attest(tx);
     if (!verified) return null;
-    const { original, action, description } = verified;
+    const original = { ...verified.original };
+    const { description } = verified;
+    const review = canonicalAction(verified.action);
+    if (Buffer.byteLength(review) > 65536) return null;
+    const action = parseReview(review);
+    if (!action) return null;
     if (!description || action.type !== "SPEND" || currentTenantId() !== original.tenantId ||
         action.tenantId !== original.tenantId || action.runId !== original.runId) return null;
     const stamp = buildApprovalStamp(action, await grantClockIn(tx));
     if (original.actionHash !== stamp.actionHash || !await hostActive(original)) return null;
     const approvalId = "p16_" + randomUUID();
     const proof = JSON.stringify({ ...original, approvalId });
-    await tx.$queryRaw`SELECT set_config('app.paired_grant', ${proof}, true)`;
+    await tx.$queryRaw`SELECT set_config('app.paired_grant', ${proof}, true), set_config('app.paired_review', ${review}, true)`;
     // Database defaults force PENDING. No general notification or broadcast.
     await tx.$executeRaw`INSERT INTO approvals
       (id, tenant_id, run_id, description, amount_usd, action_hash, expires_at, nonce, created_at)
@@ -64,6 +71,12 @@ export async function issuePairedGrant(transaction: AuthorityTransaction, attest
 }
 
 async function lockGrant(tx: Tx, approvalId: string, tenantId: string, userId: string) {
+  // Serialize before taking a shared approval lock. Two concurrent decisions
+  // must not both hold SHARE and then try to upgrade it to UPDATE.
+  const locked = await tx.$queryRaw<{ approval_id: string }[]>`
+    SELECT approval_id FROM paired_approvals WHERE approval_id = ${approvalId}
+      AND tenant_id = ${tenantId} AND recipient_user_id = ${userId} FOR UPDATE`;
+  if (!locked.length) return null;
   const [result] = await tx.$queryRaw<{ live: boolean }[]>`
     SELECT public.lock_paired_grant(${approvalId},${tenantId},${userId}) AS live`;
   if (!result?.live) return null;
@@ -122,4 +135,53 @@ export async function readPairedDestination(transaction: AuthorityTransaction, a
     return { userId: live.recipientUserId, deviceId: queued.deviceId, keyId: queued.keyId,
       publicKey: live.publicKey, data: { kind: "approval", id: approvalId } as const };
   });
+}
+
+// Snapshot the exact bytes used for the grant, never an editable draft.
+// This material belongs only in authenticated review, never push or logs.
+function parseReview(json: string): ExactAction | null {
+  const { tenantId, runId, type, toolName, input, amountUsd } = JSON.parse(json);
+  const action = { tenantId, runId, type, toolName, input, amountUsd };
+  if (type !== "SPEND" || typeof toolName !== "string" || !toolName.trim() ||
+      (amountUsd !== null && (typeof amountUsd !== "number" || amountUsd < 0 ||
+        Number(amountUsd.toFixed(2)) !== amountUsd)) || canonicalAction(action) !== json) return null;
+  return action;
+}
+
+export async function readPairedReview(tx: Tx, actor: Scope, approvalId: string) {
+  if (!enabled() || actor.tenantId !== currentTenantId()) return null;
+  const binding = await lockGrant(tx, approvalId, actor.tenantId, actor.userId);
+  if (!binding?.claimedAt || binding.phoneSessionId !== actor.sessionId) return null;
+  const [row] = await tx.$queryRaw<{ review: string | null; nonce: string; deviceId: string; keyId: string }[]>`
+    SELECT b.review_json AS review, a.nonce, q.device_id AS "deviceId", q.key_id AS "keyId"
+    FROM paired_approvals b JOIN approvals a ON a.id = b.approval_id
+    JOIN paired_outbox q ON q.approval_id = b.approval_id AND q.tenant_id = b.tenant_id
+    JOIN device_credentials d ON d.public_key = b.public_key AND d.device_id = q.device_id AND d.key_id = q.key_id
+    WHERE b.approval_id = ${approvalId} AND b.tenant_id = ${actor.tenantId}
+      AND b.expires_at = a.expires_at AT TIME ZONE 'UTC'`;
+  if (!row?.review) return null;
+  const action = parseReview(row.review);
+  if (!action || action.tenantId !== binding.tenantId || action.runId !== binding.runId ||
+      computeActionHash(action) !== binding.actionHash) return null;
+  return { binding, action, nonce: row.nonce, deviceId: row.deviceId, keyId: row.keyId };
+}
+
+// Caller supplies only authenticated phone scope and a choice to compare.
+// Rebuild every signed field from the locked original even after preflight.
+export async function commitPairedDecision(tx: Tx, actor: Scope, approvalId: string,
+  decision: "APPROVED" | "REJECTED", envelope: unknown) {
+  const review = await readPairedReview(tx, actor, approvalId);
+  if (!review) return false;
+  const { binding: b, nonce, deviceId, keyId } = review;
+  const key = await crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(b.publicKey, "hex")),
+    { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const expected = { tenantId: b.tenantId, userId: b.recipientUserId, sessionId: b.phoneSessionId,
+    deviceId, keyId, runId: b.runId, approvalId, actionId: b.localActionId, actionHash: b.actionHash,
+    nonce, expiresAtMs: b.expiresAt.getTime(), decision };
+  const verified = await signedApproval.verifySignature(envelope, expected, key, (await grantClockIn(tx)).getTime());
+  if (!verified || !await hostActive(b)) return false;
+  const [result] = await tx.$queryRaw<{ committed: boolean }[]>`
+    SELECT public.commit_paired_decision(${approvalId},${b.tenantId},${b.recipientUserId},${b.phoneSessionId},
+      ${b.publicKey},${b.localActionId},${b.actionHash},${nonce},${BigInt(verified.expiresAtMs)},${verified.decision}) AS committed`;
+  return result?.committed === true;
 }
