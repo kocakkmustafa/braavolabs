@@ -19,6 +19,7 @@ import { useAuthGuard } from "../../lib/useAuthGuard";
 import { settingsTabFromSearch } from "../../lib/settingsTab";
 import { openBillingPortal } from "../../lib/billing-portal";
 import { useToast } from "../../components/Toast";
+import MfaSettings from "../../components/security/MfaSettings";
 
 interface BillingUsage {
   plan: string;
@@ -64,6 +65,7 @@ const NAV_ITEMS = [
   { id: "ai_provider",   labelKey: "navAi",            icon: "smart_toy" },
   { id: "integrations",  labelKey: "navIntegrations",  icon: "hub" },
   { id: "governance",    labelKey: "navGovernance",    icon: "security" },
+  { id: "security",      labelKey: "navSecurity",      icon: "lock" },
   { id: "api",           labelKey: "navApi",           icon: "terminal" },
   { id: "webhooks",      labelKey: "navWebhooks",      icon: "webhook" },
   { id: "referral",      labelKey: "navReferral",      icon: "redeem" },
@@ -977,6 +979,13 @@ function SettingsContent() {
                     })}
                   </div>
                 )}
+              </ForgeSection>
+            )}
+
+            {/* ── Security (second factor) ── */}
+            {active === "security" && (
+              <ForgeSection title={t("mfa.settings.sectionTitle")} subtitle={t("mfa.settings.sectionSubtitle")} icon="lock">
+                <MfaSettings />
               </ForgeSection>
             )}
 

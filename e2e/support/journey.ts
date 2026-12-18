@@ -25,6 +25,12 @@ function tenantIdFromJwt(token: string): string {
   return payload.tenantId;
 }
 
+/** TEST-STATE shortcut: mark a throwaway account's email as verified (second-factor set-up requires it). */
+export function verifyEmailDirect(email: string): void {
+  if (!/^[\w.+-]+@probe\.test$/.test(email)) throw new Error("unsafe e2e email");
+  execFileSync("psql", [DB, "-v", "ON_ERROR_STOP=1", "-q", "-c", `UPDATE users SET email_verified_at = now() WHERE email = '${email}'`], { stdio: "pipe" });
+}
+
 /**
  * A fresh tenant is MANUAL_REVIEW: 0 companies and no self-hosted LLM provider
  * (billing gate). The product path to a paid plan is Stripe/IAP, which has no

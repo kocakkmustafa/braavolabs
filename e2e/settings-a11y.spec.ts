@@ -14,7 +14,7 @@ const messages = (file: string) => JSON.parse(readFileSync(join(process.cwd(), "
 
 const LOCALES = [{ tag: "en-US", file: "en" }, { tag: "de-DE", file: "de" }];
 // order = the order of the menu on the page; "danger" lives in the uiCopy namespace
-const NAV_KEYS = ["navProfile", "navNotifications", "navBilling", "navAi", "navIntegrations", "navGovernance", "navApi", "navWebhooks", "navReferral"];
+const NAV_KEYS = ["navProfile", "navNotifications", "navBilling", "navAi", "navIntegrations", "navGovernance", "navSecurity", "navApi", "navWebhooks", "navReferral"];
 const SECTION_COUNT = NAV_KEYS.length + 1;
 
 async function stub(page: Page, plan = "INDIVIDUAL", onExport?: () => Promise<{ status: number; data: unknown }>) {

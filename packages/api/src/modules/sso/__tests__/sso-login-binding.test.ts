@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => ({ tenant: vi.fn(), tenantOrThrow: vi.fn(), events: vi.fn(), findUser: vi.fn(), createUser: vi.fn(), updateMany: vi.fn(), activity: vi.fn() }));
-const sso = vi.hoisted(() => ({ build: vi.fn(), consume: vi.fn(), tokens: vi.fn(), exchange: vi.fn() }));
+const sso = vi.hoisted(() => ({ build: vi.fn(), consume: vi.fn(), tokens: vi.fn(), exchange: vi.fn(), refuseLink: vi.fn() }));
 vi.mock("../../../lib/db", () => ({ prisma: {
   tenant: { findUnique: db.tenant, findUniqueOrThrow: db.tenantOrThrow }, entitlementEvent: { findMany: db.events },
   user: { findFirst: db.findUser, create: db.createUser, updateMany: db.updateMany }, activityLog: { create: db.activity },
@@ -12,7 +12,7 @@ vi.mock("../../../config/env", () => ({ env: { APP_URL: "https://app.braavolabs.
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_r: unknown, _s: unknown, next: () => void) => next() }));
 vi.mock("../../../middleware/system-scope", () => ({ systemScope: () => (_r: unknown, _s: unknown, next: () => void) => next() }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_r: unknown, _s: unknown, next: () => void) => next() }));
-vi.mock("../../auth/auth.service", () => ({ issueTokenPair: sso.tokens, stashOAuthExchange: sso.exchange }));
+vi.mock("../../auth/auth.service", () => ({ issueSessionOrChallenge: sso.tokens, stashOAuthExchange: sso.exchange, refuseNewProviderLinkWhenMfaEnabled: sso.refuseLink }));
 vi.mock("../sso.service", async (importOriginal) => ({
   ...await importOriginal<typeof import("../sso.service")>(), buildAuthUrl: sso.build, consumeCallback: sso.consume,
 }));
@@ -35,7 +35,7 @@ beforeEach(() => {
   db.tenant.mockResolvedValue(tenant); db.tenantOrThrow.mockResolvedValue(tenant); db.events.mockResolvedValue([]);
   db.activity.mockResolvedValue({}); db.updateMany.mockResolvedValue({ count: 1 });
   sso.consume.mockResolvedValue({ tenantId: "t1", sub: "sub-victim", email: "victim@example.invalid" });
-  sso.tokens.mockResolvedValue({ token: "a", refreshToken: "r" }); sso.exchange.mockResolvedValue("xcode");
+  sso.tokens.mockResolvedValue({ token: "a", refreshToken: "r" }); sso.refuseLink.mockResolvedValue(undefined); sso.exchange.mockResolvedValue("xcode");
   sso.build.mockResolvedValue({ url: "https://idp.example.invalid/authorize", state: "state-A" });
 });
 
@@ -110,7 +110,16 @@ describe("SSO account mapping is by IdP subject", () => {
     const { error } = await call("/:tenantSlug/callback", ok);
     expect(error).toBeUndefined();
     expect(db.updateMany).toHaveBeenCalledWith({ where: { id: "u1", tenantId: "t1", oidcSubject: null }, data: expect.objectContaining({ oidcSubject: "sub-new" }) });
-    expect(sso.tokens).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1" }));
+    expect(sso.tokens).toHaveBeenCalledWith(expect.objectContaining({ id: "u1" }));
+  });
+  it("refuses first binding of an unlinked account that has TOTP enabled (BRA-181): no write, no session", async () => {
+    sso.consume.mockResolvedValue({ tenantId: "t1", sub: "sub-new", email: "victim@example.invalid" });
+    db.findUser.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...bound, oidcSubject: null });
+    sso.refuseLink.mockRejectedValue({ statusCode: 403 });
+    const { error } = await call("/:tenantSlug/callback", ok);
+    expect(error).toMatchObject({ statusCode: 403 });
+    expect(sso.refuseLink).toHaveBeenCalledWith("u1");
+    expect(db.updateMany).not.toHaveBeenCalled(); expect(sso.tokens).not.toHaveBeenCalled();
   });
   it("rejects when the first-binding write loses a race", async () => {
     db.findUser.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...bound, oidcSubject: null });
