@@ -2,6 +2,7 @@ import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { auditToolInput } from "../memory/capture-log";
 import { publishRunEvent } from "../../lib/runEvents";
 import {
   runAgentLoop,
@@ -1198,7 +1199,7 @@ async function logToolCalls(
       rows.push({
         runStepId,
         toolName: tc.name,
-        input: tc.input,
+        input: auditToolInput(tc.name, tc.input),
         output: tc.output,
         status: tc.error ? "FAILED" : "COMPLETED",
         durationMs: tc.durationMs ?? null,
