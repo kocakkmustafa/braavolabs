@@ -13,10 +13,11 @@ bindEnvToTestDb();
 
 it.skipIf(!hasTestDb || !!process.env.TEST_RUNTIME_DATABASE_URL)(
   "rejects unrestricted database access for destination proof", async () => {
-    vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
-    vi.stubEnv("PAIRING_DATABASE_URL", process.env.TEST_DATABASE_URL);
+    vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL);
     try {
       const { bootstrapPairing } = await import("../../../lib/pairing-bootstrap");
+      vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
+      vi.stubEnv("PAIRING_DATABASE_URL", process.env.TEST_DATABASE_URL);
       await expect(bootstrapPairing()).rejects.toThrow("unavailable");
     } finally {
       vi.unstubAllEnvs();
