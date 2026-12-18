@@ -754,6 +754,7 @@ model ToolCall {
 // ─── APPROVALS ──────────────────────────────────────────
 
 model Approval {
+  pairedDelivery PairedApproval?
   id          String         @id @default(cuid())
   runId       String         @map("run_id")
   type        ApprovalType   @default(SPEND)
@@ -2491,6 +2492,7 @@ model PairingChallenge {
 // Inserted ONLY by a separate trusted provisioning authority. No application
 // insert/delete policy. Revocation retains the canonical key until user erasure.
 model DeviceCredential {
+  deliveries PairedApproval[]
   delegationId String? @map("delegation_id")
   publicKey     String    @id @map("public_key")
   tenantId      String    @map("tenant_id")
@@ -2511,6 +2513,8 @@ model DeviceCredential {
 }
 
 model PairingSession {
+  ownedDeliveries PairedApproval[] @relation("DeliveryOwner")
+  receivedDeliveries PairedApproval[] @relation("DeliveryPhone")
   id               String      @id
   tenantId         String      @map("tenant_id")
   userId           String      @map("user_id")
@@ -2706,4 +2710,46 @@ model WorkSessionRun {
 
   @@index([sessionId])
   @@map("work_session_runs")
+}
+
+model PairedApproval {
+  approvalId      String    @id @map("approval_id")
+  tenantId        String    @map("tenant_id")
+  companyId       String    @map("company_id")
+  pipelineId      String    @map("pipeline_id")
+  runId           String    @map("run_id")
+  recipientUserId String    @map("recipient_user_id")
+  ownerSessionId  String    @map("owner_session_id")
+  phoneSessionId  String    @map("phone_session_id")
+  publicKey       String    @map("public_key")
+  surface         String
+  relaySessionId  String    @map("relay_session_id")
+  localActionId   String    @map("local_action_id")
+  localTaskId     String    @map("local_task_id")
+  actionHash      String    @map("action_hash")
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(3)
+  claimedAt       DateTime? @map("claimed_at") @db.Timestamptz(3)
+  approval        Approval @relation(fields: [approvalId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  credential      DeviceCredential @relation(fields: [publicKey], references: [publicKey], onDelete: Cascade, onUpdate: NoAction)
+  owner           PairingSession @relation("DeliveryOwner", fields: [ownerSessionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  phone           PairingSession @relation("DeliveryPhone", fields: [phoneSessionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  delivery        PairedOutbox?
+
+  @@unique([relaySessionId, localActionId])
+  @@index([runId])
+  @@index([pipelineId])
+  @@index([companyId, recipientUserId])
+  @@map("paired_approvals")
+}
+
+model PairedOutbox {
+  approvalId String   @id @map("approval_id")
+  tenantId   String   @map("tenant_id")
+  deviceId   String   @map("device_id")
+  keyId      String   @map("key_id")
+  queuedAt   DateTime @default(dbgenerated("clock_timestamp()")) @map("queued_at") @db.Timestamptz(3)
+  binding    PairedApproval @relation(fields: [approvalId], references: [approvalId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("paired_outbox")
 }
