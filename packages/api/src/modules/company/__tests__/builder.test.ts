@@ -12,9 +12,9 @@
  * trial-eligible tenant sees the build proceed, and a trial-served build
  * commits the run-based counter.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const envMock = vi.hoisted(() => ({ LLM_PROVIDER: "api" as "api" | "local" }));
+const envMock = vi.hoisted(() => ({ SCHEDULER_TZ: "UTC", LLM_PROVIDER: "api" as "api" | "local" }));
 vi.mock("../../../config/env", () => ({ env: envMock }));
 
 vi.mock("../../../lib/logger", () => ({
@@ -313,5 +313,107 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     agentCreate.mockResolvedValue({});
     await confirmBuild(session.sessionId, "tenant-1", "user-1", { role: "MEMBER" });
     expect(agentCreate.mock.calls[0][0].data.tools).toEqual(["recall_memory"]);
+  });
+});
+
+describe("OTO-10 builder schedule preview", () => {
+  const actor = { role: "OWNER" };
+  function answer(schedule: unknown, trigger = "SCHEDULED") {
+    chatCompletionMock.mockResolvedValueOnce({ content: JSON.stringify({
+      ready: true, company: { name: "Demo", pipelines: [{
+        name: "Report", trigger, schedule, schedulePreview: { timeZone: "forged" },
+      }] },
+    }) });
+  }
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-08T06:59:00Z"));
+    envMock.SCHEDULER_TZ = "America/New_York";
+    tenantFindUnique.mockResolvedValue({ plan: "INDIVIDUAL", companies: [] });
+    entitlementFindMany.mockResolvedValue([]);
+    queryRaw.mockResolvedValue([{ plan: "INDIVIDUAL" }]);
+    companyCount.mockResolvedValue(0);
+    companyCreate.mockResolvedValue({ id: "demo", name: "Demo" });
+    resolveTenantCompletionLinkMock.mockResolvedValue({
+      provider: "GROQ", source: "byok-default", config: { provider: "GROQ", model: "test-model", apiKey: "synthetic" },
+    });
+  });
+  afterEach(() => {
+    envMock.SCHEDULER_TZ = "UTC";
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ["2026-03-08T06:59:00Z", "30 2 * * *", "2026-03-08T07:30:00.000Z", "2026-03-08 03:30:00"],
+    ["2026-11-01T04:59:00Z", "30 1 * * *", "2026-11-01T05:30:00.000Z", "2026-11-01 01:30:00"],
+    ["2026-11-01T05:31:00Z", "30 1 * * *", "2026-11-02T06:30:00.000Z", "2026-11-02 01:30:00"],
+  ])("uses the scheduler DST occurrence at %s and persists only the reviewed pattern", async (now, pattern, nextFireAt, nextFireLocal) => {
+    vi.setSystemTime(new Date(now));
+    answer("  " + pattern + "  ");
+    const tenant = "dst-" + now;
+    const session = await startBuildSession(tenant, "daily report");
+    expect(session.companySpec?.pipelines[0].schedulePreview).toEqual({
+      pattern, timeZone: "America/New_York", nextFireAt, nextFireLocal,
+    });
+    expect(pipelineCreate).not.toHaveBeenCalled();
+    await confirmBuild(session.sessionId, tenant, undefined, actor);
+    expect(pipelineCreate.mock.calls[0][0].data).toMatchObject({ trigger: "SCHEDULED", schedule: pattern });
+    expect(pipelineCreate.mock.calls[0][0].data).not.toHaveProperty("schedulePreview");
+  });
+
+  it.each(["0 25 * * *", "0 0 31 2 *", "*/0 * * * *", "0 9 * * * extra extra", "", null, 1])(
+    "rejects invalid scheduled time %j before showing a ready spec", async value => {
+      answer(value);
+      await expect(startBuildSession("invalid", "report")).rejects.toMatchObject({ code: "INVALID_BUILD_SCHEDULE" });
+      expect(companyCreate).not.toHaveBeenCalled();
+    });
+  it("rejects an invalid scheduler zone instead of using the process zone", async () => {
+    envMock.SCHEDULER_TZ = "Not/AZone";
+    answer("0 9 * * *");
+    await expect(startBuildSession("bad-zone", "report")).rejects.toMatchObject({ statusCode: 400 });
+  });
+  it("does not preview a stray schedule on a manual trigger", async () => {
+    answer("0 9 * * *", "MANUAL");
+    const session = await startBuildSession("manual", "report");
+    expect(session.companySpec?.pipelines[0].schedulePreview).toBeUndefined();
+    expect(session.companySpec?.pipelines[0].schedule).toBeUndefined();
+  });
+  it("reserves the ready session before a competing confirmation can start", async () => {
+    answer("0 9 * * *");
+    const { sessionId } = await startBuildSession("race", "report");
+    const first = confirmBuild(sessionId, "race", undefined, actor);
+    await expect(confirmBuild(sessionId, "race", undefined, actor)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(first).resolves.toMatchObject({ status: "created" });
+    expect(companyCreate).toHaveBeenCalledOnce();
+  });
+
+  it("refuses an expired session after waiting even when its next tick is still ahead", async () => {
+    answer("0 9 * * *");
+    const { sessionId } = await startBuildSession("timeout", "report");
+    queryRaw.mockImplementationOnce(async () => {
+      vi.setSystemTime(new Date("2026-03-08T08:00:00Z"));
+      return [{ plan: "INDIVIDUAL" }];
+    });
+    await expect(confirmBuild(sessionId, "timeout", undefined, actor)).rejects.toMatchObject({ statusCode: 404 });
+    expect(companyCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(["zone", "pattern", "expired", "during write"])("requires fresh review after %s", async change => {
+    const tenant = "stale-" + change;
+    chatCompletionMock.mockResolvedValueOnce({ content: JSON.stringify({ ready: false, questions: ["When?"] }) });
+    const start = await startBuildSession(tenant, "report");
+    answer("0 3 * * *");
+    const session = await continueBuildSession(start.sessionId, tenant, "3 am");
+    expect(session.companySpec?.pipelines[0].schedulePreview?.nextFireAt).toBe("2026-03-08T07:00:00.000Z");
+    const expire = () => vi.setSystemTime(new Date("2026-03-08T07:00:00Z"));
+    if (change === "zone") envMock.SCHEDULER_TZ = "UTC";
+    if (change === "pattern") session.companySpec!.pipelines[0].schedule = "0 3 * * SUN";
+    if (change === "expired") expire();
+    if (change === "during write") pipelineCreate.mockImplementationOnce(() => { expire(); });
+    await expect(confirmBuild(session.sessionId, tenant, undefined, actor))
+      .rejects.toMatchObject({ statusCode: 409, code: "STALE_BUILD_SCHEDULE" });
+    expect(session.status).toBe("ready");
+    if (change !== "during write") expect(companyCreate).not.toHaveBeenCalled();
   });
 });

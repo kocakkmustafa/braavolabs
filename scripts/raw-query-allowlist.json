@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/memory/access.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Lock current company membership against removal inside tenantTx. Manual tenant consolidation requires every company owner grant. Actor and company identifiers are bound."
+  },
+  {
     "file": "packages/api/src/modules/memory/consent.ts",
     "kind": "queryRaw",
     "count": 3,

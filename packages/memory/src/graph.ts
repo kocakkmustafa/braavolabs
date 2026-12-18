@@ -82,6 +82,7 @@ export async function getRelatedMemories(
   relation: string | undefined,
   direction: "outgoing" | "incoming" | "both" = "both",
   db: MemoryDb,
+  approvedCompanyId?: string,
 ): Promise<
   Array<{
     id: string;
@@ -102,7 +103,11 @@ export async function getRelatedMemories(
   }> = [];
 
   assertTenantId("getRelatedMemories", tenantId);
-  const sameTenant = { from: { company: { tenantId } }, to: { company: { tenantId } } };
+  const endpoint = {
+    company: { tenantId },
+    ...(approvedCompanyId !== undefined && { companyId: approvedCompanyId, status: "APPROVED" as const }),
+  };
+  const sameTenant = { from: endpoint, to: endpoint };
 
   if (direction === "outgoing" || direction === "both") {
     const outgoing = await db.memoryEdge.findMany({
