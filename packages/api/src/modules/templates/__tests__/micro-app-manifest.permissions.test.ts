@@ -51,6 +51,16 @@ describe("EK3-06 declaration-only packages", () => {
   ])("rejects missing, ambiguous or unsafe declarations %#", patch => {
     expect(versionedMicroAppSchema.safeParse({ ...bundle, ...patch }).success).toBe(false);
   });
+  it("rejects credential assignments across v2 display fields on both entry paths", () => {
+    const secret = "token=private";
+    for (const patch of [
+      { name: secret }, { description: secret },
+      ...["name", "role", "model"].map(key => ({ agents: [{ ...bundle.agents[0], [key]: secret }] })),
+      { pipelines: [{ name: "P", trigger: "MANUAL", pipelineType: "SEQUENTIAL",
+        maxDelegationDepth: 1, stepNames: [secret] }] },
+    ]) expect(versionedMicroAppSchema.safeParse({ ...bundle, ...patch }).success).toBe(false);
+    expect(() => toMicroAppBundle({ ...snapshot, description: secret }, opts, requests)).toThrow();
+  });
   it("keeps hierarchical manager validation", () => {
     const pipeline = { name: "P", trigger: "MANUAL", pipelineType: "HIERARCHICAL",
       maxDelegationDepth: 1, stepNames: [], managerAgentHandle: "missing" };

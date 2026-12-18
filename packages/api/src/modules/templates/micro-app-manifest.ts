@@ -317,6 +317,8 @@ export function unsafeTemplateText(value: string): boolean {
 // Legacy v1 has unknown skill/plugin scope and is never upgraded implicitly.
 export const MICRO_APP_BUNDLE_SCHEMA_VERSION = "2" as const;
 
+const displayText = (max: number) => z.string().min(1).max(max)
+  .refine(v => !unsafeTemplateText(v) && !looksCredential(v), "unsafe display text");
 const requestId = slug.refine(v => safeSlug(v) !== null && !unsafeTemplateText(v), "unsafe request identifier");
 const requestVersion = semver.refine(v => !looksCredential(v) && !unsafeTemplateText(v), "unsafe version");
 function distinct(values: string[]): boolean {
@@ -334,8 +336,21 @@ const declarations = z.object({ skillRequests: components, pluginRequests: compo
 export const microAppBundleSchema = manifestFields.extend({
   schemaVersion: z.literal(MICRO_APP_BUNDLE_SCHEMA_VERSION),
   version: requestVersion,
+  name: displayText(200),
+  description: displayText(2000).nullable(),
+  syntheticDataRef: requestId.nullable(),
+  pipelines: z.array(microAppPipelineSchema.extend({
+    name: displayText(200),
+    description: displayText(2000).optional(),
+    schedule: displayText(200).optional(),
+    managerAgentHandle: requestId.optional(),
+    stepNames: z.array(displayText(200)).max(MAX_STEPS),
+  })).max(MAX_ITEMS),
   agents: z.array(microAppAgentSchema.extend({
     handle: requestId,
+    name: displayText(200),
+    role: displayText(200),
+    model: displayText(200),
     toolNames: z.array(requestId).max(100).refine(distinct, "duplicate tool"),
   })).max(MAX_ITEMS).refine(rows => distinct(rows.map(r => r.handle)), "duplicate handle"),
   connectorRequests: z.array(z.object({ provider: requestId, scopes }).strict())
