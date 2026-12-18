@@ -10,15 +10,16 @@ SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_ten
 
 -- Tables deliberately WITHOUT a tenant policy: global catalogs, system-only
 -- ledgers, referrals (looked up across tenants by
--- design) and email_suppressions (policy still to come).
+-- design), email_suppressions (policy still to come) and the two user-owned MFA
+-- tables (user_mfa, mfa_recovery_codes): keyed by user_id with no tenant_id column.
 SELECT is(
   (SELECT array_agg(c.relname::text ORDER BY c.relname) FROM pg_class c
     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
       AND c.relname <> '_prisma_migrations' AND NOT c.relrowsecurity),
   ARRAY['bench_runs', 'bench_suites', 'company_templates', 'connectors', 'email_suppressions',
-        'erasure_tombstones', 'iap_webhook_deliveries', 'push_token_fences', 'referrals',
+        'erasure_tombstones', 'iap_webhook_deliveries', 'mfa_recovery_codes', 'push_token_fences', 'referrals',
         'skill_packages', 'skill_publishers', 'skill_reports', 'skill_revocations',
-        'skill_versions', 'stripe_webhook_events'],
+        'skill_versions', 'stripe_webhook_events', 'user_mfa'],
   'the set of tables without RLS is exactly the documented list');
 
 -- Anything that carries a tenant or company reference is under RLS, except the

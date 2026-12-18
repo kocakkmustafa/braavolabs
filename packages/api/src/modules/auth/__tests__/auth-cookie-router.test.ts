@@ -23,6 +23,7 @@ const revokeAllMock = vi.hoisted(() => vi.fn());
 const userIdFromRefreshMock = vi.hoisted(() => vi.fn());
 const passwordResetMock = vi.hoisted(() => vi.fn());
 const resendVerifyMock = vi.hoisted(() => vi.fn());
+const completeMfaLoginMock = vi.hoisted(() => vi.fn());
 const redeemExchangeMock = vi.hoisted(() => vi.fn());
 
 // Mock the whole service module — only the functions the tested handlers
@@ -30,6 +31,7 @@ const redeemExchangeMock = vi.hoisted(() => vi.fn());
 // handlers, so `undefined` is harmless.
 vi.mock("../auth.service", () => ({
   login: (...a: unknown[]) => loginMock(...a),
+  completeMfaLogin: (...a: unknown[]) => completeMfaLoginMock(...a),
   register: (...a: unknown[]) => registerMock(...a),
   refreshTokens: (...a: unknown[]) => refreshTokensMock(...a),
   revokeAllRefreshTokens: (...a: unknown[]) => revokeAllMock(...a),
@@ -132,6 +134,98 @@ describe("POST /login", () => {
     expect(loginMock).toHaveBeenCalledWith({ email: "a@b.com", password: "x" }, "1.2.3.4");
     expect(setAuthCookiesMock).toHaveBeenCalledWith(res, BUNDLE);
     expect(res.body).toBe(BUNDLE); // body identical → mobile/existing clients safe
+  });
+});
+
+describe("BRA-118 second factor at the router", () => {
+  const CHALLENGE = { mfaRequired: true, mfaToken: "opaque-challenge-value-123", methods: ["totp", "recovery_code"] };
+
+  it("POST /login with a challenge result sets NO cookies and returns the challenge body only", async () => {
+    const handler = getHandler(authRouter, "post", "/login");
+    loginMock.mockResolvedValue(CHALLENGE);
+    const { res, nextErr } = await invoke(handler, { body: { email: "a@b.com", password: "x" } });
+    expect(nextErr).toBeUndefined();
+    expect(setAuthCookiesMock).not.toHaveBeenCalled();
+    expect(res.body).toBe(CHALLENGE);
+    expect(res.body).not.toHaveProperty("token");
+  });
+
+  it("POST /mfa/verify passes the body to the service, sets the cookies and returns the bundle", async () => {
+    const handler = getHandler(authRouter, "post", "/mfa/verify");
+    completeMfaLoginMock.mockResolvedValue(BUNDLE);
+    const body = { mfaToken: "opaque-challenge-value-123", code: "123456" };
+    const { res, nextErr } = await invoke(handler, { body });
+    expect(nextErr).toBeUndefined();
+    expect(completeMfaLoginMock).toHaveBeenCalledWith(body);
+    expect(setAuthCookiesMock).toHaveBeenCalledWith(res, BUNDLE);
+    expect(res.body).toBe(BUNDLE);
+  });
+
+  it("POST /mfa/verify (cookie mode, web request): cookies get the full bundle, body is filtered", async () => {
+    const SAFE = { user: BUNDLE.user, tenant: BUNDLE.tenant };
+    completeMfaLoginMock.mockResolvedValue(BUNDLE);
+    bodyMock.mockReturnValue(SAFE);
+    const { res, nextErr } = await invoke(getHandler(authRouter, "post", "/mfa/verify"), {
+      headers: { "x-requested-with": "XMLHttpRequest" },
+      body: { mfaToken: "opaque-challenge-value-123", code: "123456" },
+    });
+    expect(nextErr).toBeUndefined();
+    expect(setAuthCookiesMock).toHaveBeenCalledWith(res, BUNDLE);
+    expect(bodyMock).toHaveBeenCalledWith(expect.anything(), BUNDLE);
+    expect(res.body).toBe(SAFE);
+    expect(res.body).not.toHaveProperty("token");
+    expect(res.body).not.toHaveProperty("refreshToken");
+  });
+
+  it("POST /mfa/verify (mobile, no web header): body keeps the bundle", async () => {
+    completeMfaLoginMock.mockResolvedValue(BUNDLE);
+    const { res } = await invoke(getHandler(authRouter, "post", "/mfa/verify"), {
+      body: { mfaToken: "opaque-challenge-value-123", code: "123456" },
+    });
+    expect(bodyMock).toHaveBeenCalledWith(expect.objectContaining({ headers: {} }), BUNDLE);
+    expect(res.body).toBe(BUNDLE);
+  });
+
+  it("POST /oauth/exchange with a second-factor challenge sets NO cookies and returns the challenge", async () => {
+    redeemExchangeMock.mockResolvedValue(CHALLENGE);
+    const { res, nextErr } = await invoke(getHandler(authRouter, "post", "/oauth/exchange"), { body: { code: "c" } });
+    expect(nextErr).toBeUndefined();
+    expect(setAuthCookiesMock).not.toHaveBeenCalled();
+    expect(res.body).toBe(CHALLENGE);
+  });
+
+  it("POST /mfa/verify forwards a service refusal and sets no cookie", async () => {
+    const handler = getHandler(authRouter, "post", "/mfa/verify");
+    const err = Object.assign(new Error("Invalid verification code"), { statusCode: 401 });
+    completeMfaLoginMock.mockRejectedValue(err);
+    const { nextErr } = await invoke(handler, { body: { mfaToken: "opaque-challenge-value-123", code: "000000" } });
+    expect(nextErr).toBe(err);
+    expect(setAuthCookiesMock).not.toHaveBeenCalled();
+  });
+
+  it("request schemas: challenge 16-128 chars; code 6-8; recovery 10-14", async () => {
+    const { mfaVerifySchema, mfaCodeSchema, mfaDisableSchema } = await import("../auth.router");
+    expect(mfaVerifySchema.safeParse({ mfaToken: "short", code: "123456" }).success).toBe(false);
+    expect(mfaVerifySchema.safeParse({ mfaToken: "x".repeat(32), code: "123456" }).success).toBe(true);
+    expect(mfaVerifySchema.safeParse({ mfaToken: "x".repeat(32), recoveryCode: "ABCDE-FGHJK" }).success).toBe(true);
+    expect(mfaVerifySchema.safeParse({ mfaToken: "x".repeat(200), code: "123456" }).success).toBe(false);
+    expect(mfaCodeSchema.safeParse({ code: "12345" }).success).toBe(false);
+    expect(mfaCodeSchema.safeParse({ code: "123 456" }).success).toBe(true);
+    expect(mfaDisableSchema.safeParse({ recoveryCode: "AB" }).success).toBe(false);
+    // "exactly one factor" is enforced by the service (401), not by the schema
+    expect(mfaDisableSchema.safeParse({}).success).toBe(true);
+  });
+
+  it("every /mfa route exists with scope + limiter + handler layers", () => {
+    const routes: Array<[string, string]> = [
+      ["post", "/mfa/verify"], ["get", "/mfa"], ["post", "/mfa/enroll"],
+      ["post", "/mfa/enroll/confirm"], ["post", "/mfa/disable"], ["post", "/mfa/recovery-codes"],
+    ];
+    for (const [method, path] of routes) {
+      const layer = (authRouter as any).stack.find((l: any) => l.route && l.route.path === path && l.route.methods[method]);
+      expect(layer, `${method} ${path}`).toBeTruthy();
+      expect(layer.route.stack.length).toBeGreaterThanOrEqual(3);
+    }
   });
 });
 

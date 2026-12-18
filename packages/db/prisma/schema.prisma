@@ -204,6 +204,43 @@ model User {
   artifactReviews ArtifactReview[]
   pairingIntents PairingIntent[]
   companyMemberships CompanyMember[]
+  // BRA-118: TOTP second factor + one-time recovery codes (both optional per user).
+  mfa              UserMfa?
+  mfaRecoveryCodes MfaRecoveryCode[]
+}
+
+// ─── SECOND FACTOR (BRA-118 / M-22) ─────────────────────
+// One row per user that has started or finished TOTP enrolment. User-owned: no
+// tenant_id column (the tenant is reached through users); the secret is bound to
+// (tenant,user) through AAD. `enabledAt`
+// is null while enrolment is pending (secret issued, first code not yet
+// confirmed): a pending row never gates login. `secretEnc` is the base32
+// secret encrypted with AES-GCM and bound to (tenant,user) through AAD.
+// `lastStep` is the last accepted 30-second time step (replay protection).
+model UserMfa {
+  userId    String    @id @map("user_id")
+  secretEnc String    @map("secret_enc")
+  enabledAt DateTime? @db.Timestamptz(3) @map("enabled_at")
+  lastStep  BigInt?   @map("last_step")
+  createdAt DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3) @map("updated_at")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("user_mfa")
+}
+
+// Single-use recovery codes. Only a keyed hash is stored; `usedAt` is set
+// atomically (UPDATE ... WHERE used_at IS NULL) when a code is redeemed.
+model MfaRecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  codeHash  String    @map("code_hash")
+  usedAt    DateTime? @db.Timestamptz(3) @map("used_at")
+  createdAt DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([userId, codeHash])
+  @@map("mfa_recovery_codes")
 }
 
 // ─── PUSH NOTIFICATIONS ─────────────────────────────────
