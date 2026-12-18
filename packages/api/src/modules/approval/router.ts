@@ -1,3 +1,4 @@
+import { pairedApproval } from "./paired-approval";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
@@ -26,6 +27,14 @@ import {
 
 export const approvalRouter = Router();
 approvalRouter.use(authMiddleware);
+
+// Separate from tenant-wide list access. Binding proof is request-local.
+approvalRouter.get("/:id/recipient", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  const scope = await pairedApproval(req, { side: "phone", approvalId: req.params.id }).catch(() => null);
+  if (!scope) return void res.status(404).json({ error: "Not found" });
+  res.json(scope);
+});
 
 /**
  * Feature D5: attach the reviewable draft/content artifact to each approval so
