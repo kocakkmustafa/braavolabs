@@ -76,7 +76,7 @@ function fixture() {
     expect(layer?.route?.stack[0].handle).toBe(authMiddleware);
     const handler = layer?.route?.stack[1].handle as unknown as (req: Request, res: unknown) => Promise<void>;
     const req: Request = Object.create(request);
-    req.auth = { tenantId: auth.tenantId, userId: auth.userId, role: "owner", pushSessionId: owner.sessionId };
+    req.auth = { tenantId: auth.tenantId, userId: auth.userId, role: "OWNER", pushSessionId: owner.sessionId };
     req.body = body;
     const secret = actor ? secrets.get(actor.sessionId) ?? "invalid" : "";
     const authorization = "Bearer synthetic";

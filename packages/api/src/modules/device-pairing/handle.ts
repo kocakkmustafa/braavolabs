@@ -2,18 +2,24 @@ import type { Request, RequestHandler } from "express";
 
 export const pairingHeader = "x-braavo-pairing-handle";
 const handles = new WeakMap<Request, string>();
+const captured = new WeakSet<Request>();
 
 // Native clients only. The trusted TLS edge must replace forwarded proto,
 // reject duplicate headers and suppress this credential from upstream logs.
 // Scrub Node's header views before auth and any downstream error handlers.
 export const capturePairingHandle: RequestHandler = (req, res, next) => {
-  handles.delete(req);
   const raw = req.rawHeaders;
   const normalized = req.headers[pairingHeader];
-  if (normalized === undefined && !raw.some((key, i) => i % 2 === 0 && key.toLowerCase() === pairingHeader)) {
+  if (normalized === undefined && !raw.some((key, i) => i % 2 === 0 && key.toLowerCase() === pairingHeader &&
+      raw[i + 1] !== "[redacted]")) {
     next();
     return;
   }
+  // A root capture can precede router-level capture. Leave the first
+  // scrubbed value alone on re-entry, but never accept a replacement.
+  const repeated = captured.has(req);
+  captured.add(req);
+  handles.delete(req);
   const distinct = req.headersDistinct;
   const values = distinct[pairingHeader];
   let count = 0;
@@ -32,7 +38,7 @@ export const capturePairingHandle: RequestHandler = (req, res, next) => {
   // ordinary relay mirrors working without acknowledging whether a grant exists.
   const auth = distinct.authorization;
   const forwarded = distinct["x-forwarded-proto"];
-  if (count === 1 && handle && handle === normalized && values?.length === 1 && values[0] === handle &&
+  if (!repeated && count === 1 && handle && handle === normalized && values?.length === 1 && values[0] === handle &&
       /^[a-f0-9]{64}$/.test(handle) && req.secure &&
       (!forwarded || (forwarded.length === 1 && forwarded[0] === "https")) &&
       auth?.length === 1 && auth[0] === req.headers.authorization && /^Bearer [^\s,]+$/.test(auth[0]) &&

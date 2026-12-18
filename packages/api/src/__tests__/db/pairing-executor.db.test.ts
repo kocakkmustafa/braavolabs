@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import express, { type Request } from "express";
+import express from "express";
 import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
 import { devicePairing as protocol } from "@braavo/core";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../__tests__/db/db-harness";
 import { runWithTenant } from "../../lib/tenant-context";
-import { enrollmentInput, type Scope } from "../../modules/device-pairing/contract";
+import { enrollmentInput } from "../../modules/device-pairing/contract";
 import { fingerprint, possessionInput } from "../../modules/device-pairing/delegation-contract";
 
 bindEnvToTestDb();
@@ -48,6 +48,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
   // Synthetic TLS terminator on loopback only. Exercise the actual native
   // header path, including Express proxy trust, with no client-scope injection.
   app.set("trust proxy", "loopback");
+  const { capturePairingHandle } = await import("../../modules/device-pairing/handle");
+  app.use(capturePairingHandle);
   app.use(express.json());
   app.use("/auth", authRouter);
   app.use("/device-pairing/v1", pairingRouter(protocol, executor.transaction));
@@ -72,15 +74,15 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
           Authorization: "Bearer " + jwt.sign({ tenantId, userId: actor, role: "ADMIN" }, process.env.JWT_SECRET!) } });
 
 
-    const pair = await runWithTenant(tenantId, async () => {
+    const pair = await (async () => {
       async function session(side: "phone" | "owner") {
         const response = await request("/auth/pairing-session", "", { side, password });
         expect(response.status).toBe(201);
         const { handle: secret } = await response.json() as { handle: string };
-        const map = new WeakMap<Request, Scope>();
-        const req = { auth: account } as Request;
-        expect(await auth.bindPairingRequest(map, req, side, secret)).toBe(true);
-        return { secret, scope: map.get(req)! };
+        const { id: sessionId } = await db.pairingSession.findFirstOrThrow({
+          where: { ...account, side }, select: { id: true },
+        });
+        return { secret, scope: { ...account, sessionId } };
       }
       const owner = await session("owner");
       const phone = await session("phone");
@@ -105,13 +107,24 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       const decision = { intentId, decision: "APPROVE", fingerprint: fingerprint(publicKey) };
       // Fresh purpose-bound reauthentication belongs to the auth authority.
       expect((await post("delegation/decide", owner.secret, decision)).status).toBe(403);
-      expect(await auth.confirmPairingDecision(account, owner.secret, decision, password)).toBe(true);
-      expect((await post("delegation/decide", owner.secret, decision)).status).toBe(200);
+      const decide = (value: string) => post("delegation/decide", owner.secret, { ...decision, password: value });
+      expect((await decide("wrong")).status).toBe(403);
+      expect(await db.pairingReceipt.count({ where: account })).toBe(0);
+      const approved = await decide(password);
+      expect(approved.status).toBe(200);
+      expect(await approved.json()).toEqual({ decision: "APPROVE", validUntil: expect.any(Number) });
+      expect((await decide(password)).status).toBe(403);
+      const status = () => post("delegation/status", owner.secret, { intentId, challengeHash });
+      expect((await status()).status).toBe(403);
       expect((await post("enroll", phone.secret, {
         ...binding, confirmed: true, qrText, signature: await sign(enrollmentInput(owner.scope, challengeHash, binding)),
       })).status).toBe(200);
-      return { owner, phone, publicKey, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
-    });
+      expect(await (await status()).json()).toEqual({
+        ...binding, intentId, fingerprint: decision.fingerprint, expiresAtMs: expect.any(Number),
+      });
+      expect(await (await post("list", owner.secret, {})).json()).toEqual({ devices: [binding] });
+      return { owner, phone, publicKey, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
+    })();
 
     expect(await runWithTenant(randomUUID(), () => executor.transaction(tx =>
       tx.pairingSession.count({ where: { userId } })))).toBe(0);
@@ -121,6 +134,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect((await pair.revoke()).status).toBe(403);
     await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
     expect((await pair.revoke()).status).toBe(200);
+    expect((await pair.status()).status).toBe(403);
     vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "false");
     await runWithoutTenant("route:auth", () => auth.retirePairingSessions(userId));
     expect(await db.pairingSession.count({ where: { userId, revokedAt: null } })).toBe(0);

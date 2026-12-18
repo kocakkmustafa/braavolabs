@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import express, { type Request } from "express";
+import express from "express";
 import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
 import * as protocol from "../../../../../braavo-core/src/device-pairing";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
-import { runWithTenant } from "../../../lib/tenant-context";
-import { enrollmentInput, type Scope } from "../../device-pairing/contract";
+import { enrollmentInput } from "../../device-pairing/contract";
 import { fingerprint, possessionInput } from "../../device-pairing/delegation-contract";
 import { buildApprovalStamp } from "../exact-action";
 import type { PairedApprovalBinding } from "../paired-approval";
@@ -35,6 +34,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
   // Synthetic TLS terminator on loopback only. Exercise the actual native
   // header path, including Express proxy trust, with no client-scope injection.
   app.set("trust proxy", "loopback");
+  const { capturePairingHandle } = await import("../../device-pairing/handle");
+  app.use(capturePairingHandle);
   app.use(express.json());
   app.use("/auth", authRouter);
   app.use("/device-pairing/v1", pairingRouter(protocol, action => db.$transaction(action)));
@@ -61,15 +62,17 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
           Authorization: "Bearer " + jwt.sign({ tenantId, userId: actor, role: "ADMIN" }, process.env.JWT_SECRET!) } });
 
     auth.configurePairingSessions(action => db.$transaction(action));
-    const pair = await runWithTenant(tenantId, async () => {
+    const pair = await (async () => {
       async function session(side: "phone" | "owner") {
         const response = await request("/auth/pairing-session", "", { side, password });
         expect(response.status).toBe(201);
         const { handle: secret } = await response.json() as { handle: string };
-        const map = new WeakMap<Request, Scope>();
-        const req = { auth: account } as Request;
-        expect(await auth.bindPairingRequest(map, req, side, secret)).toBe(true);
-        return { secret, scope: map.get(req)! };
+        // Read the committed identity for the synthetic producer only.
+        // No request is assigned a user or pairing scope by the harness.
+        const { id: sessionId } = await db.pairingSession.findFirstOrThrow({
+          where: { ...account, side }, select: { id: true },
+        });
+        return { secret, scope: { ...account, sessionId } };
       }
       const owner = await session("owner");
       const phone = await session("phone");
@@ -94,13 +97,64 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
       const decision = { intentId, decision: "APPROVE", fingerprint: fingerprint(publicKey) };
       // Fresh purpose-bound reauthentication belongs to the auth authority.
       expect((await post("delegation/decide", owner.secret, decision)).status).toBe(403);
-      expect(await auth.confirmPairingDecision(account, owner.secret, decision, password)).toBe(true);
-      expect((await post("delegation/decide", owner.secret, decision)).status).toBe(200);
+      const decide = (body: unknown, handle = owner.secret) => post("delegation/decide", handle, body);
+      const confirmed = { ...decision, password };
+      const status = (handle = owner.secret) => post("delegation/status", handle, { intentId, challengeHash });
+      expect((await decide(confirmed, phone.secret)).status).toBe(403);
+      expect((await decide({ ...confirmed, receiptId: "client" })).status).toBe(400);
+      expect((await decide({ ...confirmed, password: "ü".repeat(37) })).status).toBe(400);
+      expect((await decide({ ...confirmed, fingerprint: "0".repeat(64) })).status).toBe(403);
+      expect((await decide({ ...confirmed, password: "wrong" })).status).toBe(403);
+      expect(await db.pairingReceipt.count({ where: account })).toBe(0);
+      await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
+      expect((await decide(confirmed)).status).toBe(403);
+      await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
+      const accepted = await decide(confirmed);
+      expect(accepted.status).toBe(200);
+      expect(await accepted.json()).toEqual({ decision: "APPROVE", validUntil: expect.any(Number) });
+      expect((await decide(confirmed)).status).toBe(403);
+      expect(await db.pairingReceipt.count({ where: { ...account, consumedAt: { not: null } } })).toBe(1);
+      expect((await status()).status).toBe(403);
       expect((await post("enroll", phone.secret, {
         ...binding, confirmed: true, qrText, signature: await sign(enrollmentInput(owner.scope, challengeHash, binding)),
       })).status).toBe(200);
-      return { owner, phone, publicKey, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
-    });
+      expect((await status(phone.secret)).status).toBe(403);
+      const replacement = await request("/auth/pairing-session", "", { side: "owner", password });
+      expect(replacement.status).toBe(201);
+      expect((await status((await replacement.json() as { handle: string }).handle)).status).toBe(403);
+      expect((await post("delegation/status", owner.secret, { intentId, challengeHash: "0".repeat(64) })).status).toBe(403);
+      const expires = await db.pairingSession.findMany({
+        where: { ...account, id: { in: [owner.scope.sessionId, phone.scope.sessionId] } },
+      });
+      expect(await (await status()).json()).toEqual({ ...binding, intentId, fingerprint: decision.fingerprint,
+        expiresAtMs: Math.min(...expires.map(s => s.expiresAt.getTime())) });
+      // An explicitly denied second phone key cannot borrow the first
+      // approval, even under the same two live sessions.
+      const second = await post("issue", owner.secret, {});
+      const { qrText: otherQr } = await second.json() as { qrText: string };
+      const { challengeHash: otherHash } = (await protocol.parsePairingQr(otherQr))!;
+      const otherKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      const otherPublic = Buffer.from(await crypto.subtle.exportKey("raw", otherKey.publicKey)).toString("hex");
+      const otherBinding = { deviceId: randomUUID(), keyId: randomUUID() };
+      const other = await post("delegation/begin", phone.secret, { ...otherBinding, publicKey: otherPublic, qrText: otherQr });
+      const { intentId: otherId } = await other.json() as { intentId: string };
+      const otherSign = async (message: string) => Buffer.from(await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" }, otherKey.privateKey, new TextEncoder().encode(message))).toString("base64url");
+      expect((await post("delegation/prove", phone.secret, { intentId: otherId,
+        signature: await otherSign(possessionInput(otherId, otherHash, { ...otherBinding, publicKey: otherPublic })) })).status).toBe(200);
+      const denial = { intentId: otherId, fingerprint: fingerprint(otherPublic), decision: "DENY", password };
+      expect((await decide(denial)).status).toBe(403);
+      expect((await post("delegation/review", owner.secret, { challengeHash: otherHash })).status).toBe(200);
+      expect(await (await decide(denial)).json()).toEqual({ decision: "DENY" });
+      expect((await decide({ ...denial, decision: "APPROVE" })).status).toBe(403);
+      expect((await post("enroll", phone.secret, {
+        ...otherBinding, confirmed: true, qrText: otherQr,
+        signature: await otherSign(enrollmentInput(owner.scope, otherHash, otherBinding)),
+      })).status).toBe(403);
+      const devices = await post("list", owner.secret, {});
+      expect(await devices.json()).toEqual({ devices: [binding] });
+      return { owner, phone, publicKey, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
+    })();
 
     const runId = randomUUID();
     await db.run.create({ data: { id: runId, pipelineId, tenantId, workspaceId: companyId, ownerUserId: userId,
@@ -189,6 +243,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
         expect((await read()).status).toBe(404);
       } else {
         expect((await pair.revoke()).status).toBe(200);
+        expect((await pair.status()).status).toBe(403);
         expect((await read()).status).toBe(404);
       }
     }
