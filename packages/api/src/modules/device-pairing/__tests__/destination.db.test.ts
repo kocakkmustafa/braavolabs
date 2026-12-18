@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import express from "express";
@@ -6,14 +6,29 @@ import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
 import { devicePairing as protocol } from "@braavo/core";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
-import { runWithTenant } from "../../../lib/tenant-context";
 import { enrollmentInput } from "../contract";
 import { fingerprint, possessionInput } from "../delegation-contract";
 
 bindEnvToTestDb();
 
-it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME_DATABASE_URL)(
-  "requires both private challenge delivery and the enrolled phone's signature for one approval destination", async () => {
+it.skipIf(!hasTestDb || !!process.env.TEST_RUNTIME_DATABASE_URL)(
+  "rejects unrestricted database access for destination proof", async () => {
+    vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
+    vi.stubEnv("PAIRING_DATABASE_URL", process.env.TEST_DATABASE_URL);
+    try {
+      const { bootstrapPairing } = await import("../../../lib/pairing-bootstrap");
+      await expect(bootstrapPairing()).rejects.toThrow("unavailable");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME_DATABASE_URL)
+.each(["phone revoke", "rotation", "key revoke", "receipt expiry", "challenge failure", "late proof"] as const)(
+  "restricts delivery to one proven original destination until %s", async mode => {
+  vi.resetModules();
+  const { runWithTenant } = await import("../../../lib/tenant-context");
+  vi.stubEnv("PAIRED_APPROVAL_OUTBOX", "false");
   vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
   vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
   vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
@@ -41,6 +56,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
   app.use(express.json());
   app.use("/auth", authRouter);
   app.use("/device-pairing/v1", pairingRouter(protocol, executor.transaction));
+  const { relayRouter } = await import("../../relay/router");
+  const { configurePairedApprovals } = await import("../../approval/paired-approval");
+  const { pairedOutbox, issuePairedGrant, readPairedDestination } = await import("../../../lib/paired-outbox");
+  const { computeActionHash } = await import("../../approval/exact-action");
+  app.use("/relay", relayRouter);
   app.use(errorHandler);
   const clientIp = `2001:db8::${tenantId.slice(0, 8).replace(/(.{4})/, "$1:")}`;
   const server = app.listen(0, "127.0.0.1");
@@ -69,7 +89,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
     destination.configureDestinationChallenge(async (device, data) => {
       expect(device.pushSessionId).toBe(pushSessionId);
       challenges.push(data);
-      return true;
+      return mode !== "challenge failure";
     });
     const request = (path: string, handle: string, body?: unknown, login = pushSessionId) =>
       fetch(base + path, { method: body ? "POST" : "GET", body: JSON.stringify(body),
@@ -112,11 +132,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
       expect((await post("destination/begin", owner.secret, { intentId })).status).toBe(403);
       expect((await post("destination/begin", phone.secret, { intentId, pushSessionId })).status).toBe(400);
       const response = await start();
-      expect(response.status).toBe(202);
+      expect(response.status).toBe(mode === "challenge failure" ? 403 : 202);
       expect((await start()).status).toBe(403);
       expect(challenges).toHaveLength(1);
       const { challengeId, nonce } = challenges[0];
-      expect(await response.json()).toEqual({ challengeId, expiresAtMs: expect.any(Number) });
+
       const transcript = JSON.stringify(["braavo.push-destination", 1, "ES256", intentId,
         binding.deviceId, binding.keyId, challengeId, nonce]);
       const proof = { challengeId, nonce, signature: await sign(transcript) };
@@ -124,9 +144,17 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
       expect((await prove({ ...proof, nonce: "0".repeat(64) })).status).toBe(403);
       expect((await prove({ ...proof, signature: await sign(transcript + " ") })).status).toBe(403);
       expect((await request("/device-pairing/v1/destination/prove", phone.secret, proof, other)).status).toBe(403);
-      const results = await Promise.all([prove(proof), prove(proof)]);
-      expect(results.map(r => r.status).sort()).toEqual([200, 403]);
-      expect(await results.find(r => r.ok)!.json()).toEqual(binding);
+      if (mode === "challenge failure") {
+        expect(await response.json()).toEqual({ error: "denied" });
+        expect((await prove(proof)).status).toBe(403);
+        return null;
+      }
+      expect(await response.json()).toEqual({ challengeId, expiresAtMs: expect.any(Number) });
+      if (mode !== "late proof") {
+        const results = await Promise.all([prove(proof), prove(proof)]);
+        expect(results.map(r => r.status).sort()).toEqual([200, 403]);
+        expect(await results.find(r => r.ok)!.json()).toEqual(binding);
+      }
       expect((await post("delegation/review", owner.secret, { challengeHash })).status).toBe(200);
       const decision = { intentId, decision: "APPROVE", fingerprint: fingerprint(publicKey) };
       const decide = (value: string) => post("delegation/decide", owner.secret, { ...decision, password: value });
@@ -135,12 +163,76 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
       expect((await post("enroll", phone.secret, {
         ...binding, confirmed: true, qrText, signature: await sign(enrollmentInput(owner.scope, challengeHash, binding)),
       })).status).toBe(200);
+      if (mode === "late proof") {
+        expect((await prove(proof)).status).toBe(403);
+        return null;
+      }
       const revoke = (confirmed: boolean) => post("destination/revoke", phone.secret, { intentId, confirmed });
-      return { owner, phone, publicKey, revoke };
+      return { owner, phone, publicKey, revoke, retire: () =>
+        post("revoke", owner.secret, { ...binding, confirmed: true }) };
     })();
-    expect((await pair.revoke(false)).status).toBe(400);
-    expect((await pair.revoke(true)).status).toBe(200);
-    expect((await pair.revoke(true)).status).toBe(403);
+    if (!pair) return;
+    const { transaction } = executor;
+    const source = pairedOutbox(transaction);
+    configurePairedApprovals(source);
+    const runId = randomUUID();
+    await db.run.create({ data: { id: runId, tenantId, pipelineId, workspaceId: companyId, ownerUserId: userId,
+      status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
+    const action = { tenantId, runId, type: "SPEND", toolName: "test", input: {}, amountUsd: null };
+    const surface = "desktop" as const;
+    const registered = await request("/relay/sessions", "", { surface });
+    const { sessionId: relaySessionId } = await registered.json() as { sessionId: string };
+    const original = { surface, tenantId, companyId, pipelineId, runId, relaySessionId, recipientUserId: userId,
+      publicKey: pair.publicKey, ownerSessionId: pair.owner.scope.sessionId, phoneSessionId: pair.phone.scope.sessionId,
+      actionHash: computeActionHash(action), localTaskId: randomUUID(), localActionId: randomUUID() };
+    const issue = (binding = original) => runWithTenant(tenantId, () =>
+      issuePairedGrant(transaction, async () => ({ original: binding, action, description: "fixture" })));
+    const enqueue = async () => {
+      const localActionId = randomUUID();
+      const id = (await issue({ ...original, localActionId }))!;
+      expect(id).toMatch(/^p16_/);
+      expect((await request("/relay/sessions/" + relaySessionId + "/events",
+        pair.owner.secret, { type: "approval-request", actionId: localActionId,
+          kind: "test", dialogText: "untrusted", approvalId: id })).status).toBe(202);
+      expect(await runWithTenant(tenantId, () => readPairedDestination(transaction, id))).toBeTruthy();
+      return id;
+    };
+    const sent: unknown[] = [];
+    const duringDispatch: number[] = [];
+    const dispatch = (id: string, fail = false, tenant = tenantId) => runWithTenant(tenant, () =>
+      destination.withPairedPushTarget(transaction, id, async (device, data) => {
+        sent.push([device.pushSessionId, data]);
+        duringDispatch.push((await pair.revoke(true)).status);
+        if (fail) throw new Error("uncertain");
+        return true;
+      }));
+    const id = await enqueue();
+    expect(await dispatch(id, false, randomUUID())).toBe(false);
+    expect((await Promise.all([dispatch(id), dispatch(id)])).sort()).toEqual([false, true]);
+    expect(sent).toEqual([[pushSessionId, { kind: "approval", id }]]);
+    const failed = await enqueue();
+    expect(await dispatch(failed, true)).toBe(false);
+    expect(await dispatch(failed)).toBe(false);
+    const final = await enqueue();
+    if (mode === "rotation") {
+      await register(pushSessionId, 2);
+    } else if (mode === "receipt expiry") {
+      const digest = createHash("sha256").update(JSON.stringify([tenantId, userId, pair.phone.scope.sessionId])).digest("hex");
+      const slot = "paired:destination:v1:{" + digest + "}";
+      const ttl = await redis.pttl(slot);
+      expect(ttl).toBeGreaterThan(0);
+      expect(ttl).toBeLessThanOrEqual(300_000);
+      expect(await redis.pexpire(slot, 0)).toBe(1);
+    } else if (mode === "key revoke") {
+      expect((await pair.retire()).status).toBe(200);
+    } else {
+      expect((await pair.revoke(false)).status).toBe(400);
+      expect((await pair.revoke(true)).status).toBe(200);
+      expect((await pair.revoke(true)).status).toBe(403);
+    }
+    expect(await dispatch(final)).toBe(false);
+    expect(sent).toHaveLength(2);
+    expect(duringDispatch).toEqual([409, 409]);
   } finally {
     server.close();
     await shutdownPasswordPool();

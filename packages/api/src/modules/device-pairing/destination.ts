@@ -34,7 +34,7 @@ export function destinationInput(intentId: string, binding: Binding, challengeId
 
 const digest = (...values: string[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const destinationSlot = (phone: Scope) =>
-  "paired:destination:v1:" + digest(phone.tenantId, phone.userId, phone.sessionId);
+  "paired:destination:v1:{" + digest(phone.tenantId, phone.userId, phone.sessionId) + "}";
 
 // Bind the exact login lineage, token, revision and database device, not the
 // client-supplied device name or the account's other mobile registrations.
@@ -106,9 +106,17 @@ export async function destinationRequest(transaction: AuthorityTransaction, phon
       where: { id: input.data.intentId, tenantId: phone.tenantId, userId: phone.userId, phoneSession: phone.sessionId },
       select: { id: true },
     }));
-    const state = await redis.get(slot);
-    if (!intent || !state || !state.startsWith(intent.id + ":") ||
-        !await replace(slot, state, "revoked")) return denied;
+    if (!intent) return denied;
+    // Revocation wins against any pending proof. If the worker already
+    // reserved dispatch, do not acknowledge revocation until it returns.
+    const result = await redis.eval(
+      "local state=redis.call('GET',KEYS[1]) " +
+      "if not state or string.sub(state,1,65) ~= ARGV[1] then return 0 end " +
+      "if redis.call('EXISTS',KEYS[2]) == 1 then return -1 end " +
+      "redis.call('SET',KEYS[1],'revoked','KEEPTTL') return 1",
+      2, slot, slot + ":busy", intent.id + ":");
+    if (result === -1) return { status: 409, body: { error: "in_flight" } };
+    if (result !== 1) return denied;
     return { status: 200, body: { revoked: true } };
   }
 
@@ -159,8 +167,82 @@ export async function destinationRequest(transaction: AuthorityTransaction, phon
     new TextEncoder().encode(destinationInput(intentId, row, challengeId, input.data.nonce)))) return denied;
   let verified = false;
   await withCurrentPushDelivery([target], async () => {
-    if (await beforeEnrollment(transaction, phone, intentId)) verified = await replace(slot, raw, receipt);
+    // Consume the signed challenge before the final DB check. If enrollment
+    // has already claimed the intent at this point the reservation stays
+    // inert. A concurrent revoke prevents publication by the final CAS.
+    const reserved = intentId + ":proving:" + commitment;
+    if (!await replace(slot, raw, reserved)) return [];
+    if (await beforeEnrollment(transaction, phone, intentId)) verified = await replace(slot, reserved, receipt);
     return [];
   });
   return verified ? { status: 200, body: { deviceId: row.deviceId, keyId: row.keyId } } : denied;
+}
+
+// The worker must already own the durable, single-attempt outbox claim.
+// The transient guard prevents duplicate callbacks for the same live proof,
+// including on provider failure. A missing receipt always requires re-pairing.
+async function reserveAttempt(slot: string, receipt: string, approvalId: string) {
+  const { redis } = await import("../../lib/redis");
+  const attempt = slot + ":attempt:" + digest(approvalId);
+  return await redis.eval(
+    "if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end " +
+    "local ttl=redis.call('PTTL',KEYS[1]) " +
+    "if ttl <= 0 or redis.call('EXISTS',KEYS[3]) == 1 then return 0 end " +
+    "if not redis.call('SET',KEYS[2],'1','NX','PX',ttl) then return 0 end " +
+    "redis.call('SET',KEYS[3],ARGV[2],'PX',ttl) return 1",
+    3, slot, attempt, slot + ":busy", receipt, attempt) === 1;
+}
+
+type ApprovalSender = (device: PushDevice, data: { kind: "approval"; id: string }) => Promise<boolean>;
+
+export async function withPairedPushTarget(
+  transaction: AuthorityTransaction, approvalId: string, send: ApprovalSender,
+): Promise<boolean> {
+  const tenantId = currentTenantId();
+  if (!tenantId) return false;
+  try {
+    const { readPairedDestination } = await import("../../lib/paired-outbox");
+    const original = await readPairedDestination(transaction, approvalId);
+    if (!original) return false;
+    const { userId, publicKey, deviceId, keyId } = original;
+    const credential = await transaction(tx => tx.deviceCredential.findFirst({
+      where: { tenantId, userId, publicKey, deviceId, keyId, enrolledAt: { not: null }, revokedAt: null },
+      select: { phoneSession: true, delegationId: true },
+    }));
+    if (!credential?.delegationId) return false;
+    const intentId = credential.delegationId;
+    const phone = { tenantId, userId, sessionId: credential.phoneSession };
+    const slot = destinationSlot(phone);
+    const { redis } = await import("../../lib/redis");
+    const receipt = await redis.get(slot);
+    if (!receipt) return false;
+    const matches = (await currentPushDevices(userId)).filter(d =>
+      currentToken(d) && destinationReceipt(phone, intentId, publicKey, d) === receipt);
+    if (matches.length !== 1 || !await nativeTarget(matches[0])) return false;
+
+    let sent = false;
+    await withCurrentPushDelivery(matches, async ([target]) => {
+      // Keep the original grant/credential locks through the one bounded
+      // handoff, together with the login and token ownership fences.
+      sent = await transaction(async tx => {
+        const live = await readPairedDestination(action => action(tx), approvalId);
+        if (!live || live.publicKey !== publicKey || live.userId !== userId ||
+            live.deviceId !== deviceId || live.keyId !== keyId ||
+            !await reserveAttempt(slot, receipt, approvalId)) return false;
+        try {
+          return await send(target, live.data) === true;
+        } finally {
+          await redis.eval(
+            "if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",
+            1, slot + ":busy", slot + ":attempt:" + digest(approvalId));
+        }
+      });
+      return [];
+    });
+    return sent;
+  } catch {
+    // Uncertain provider outcomes are terminal. Never disclose a destination
+    // through an exception, retry it, or fall back to an account-wide sender.
+    return false;
+  }
 }

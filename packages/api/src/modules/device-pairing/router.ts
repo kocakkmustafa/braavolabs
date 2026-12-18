@@ -34,20 +34,19 @@ export function pairingRouter(
     }
     next();
   });
+  const privateBody = new WeakMap<Request, unknown>();
+  router.use("/destination", (req, _res, next) => {
+    privateBody.set(req, req.body);
+    req.body = undefined;
+    next();
+  });
   for (const operation of ["issue", "enroll", "list", "revoke", "begin", "prove", "review", "decide", "status",
     "destination/begin", "destination/prove", "destination/revoke"] as const) {
     const delegated = operation === "begin" || operation === "prove" || operation === "review" || operation === "decide";
     const destination = operation === "destination/begin" || operation === "destination/prove" || operation === "destination/revoke";
     const side = destination || operation === "begin" || operation === "prove" || operation === "enroll" ? "phone" : "owner";
     const path = delegated || operation === "status" ? `/delegation/${operation}` : `/${operation}`;
-    const privateBody = new WeakMap<Request, unknown>();
-    router.post(path, (req, _res, next) => {
-      if (destination) {
-        privateBody.set(req, req.body);
-        req.body = undefined;
-      }
-      next();
-    }, authMiddleware, async (req, res) => {
+    router.post(path, authMiddleware, async (req, res) => {
       res.set("Cache-Control", "no-store");
       try {
         const handle = takePairingHandle(req);
