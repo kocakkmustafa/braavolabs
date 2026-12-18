@@ -154,7 +154,7 @@ describe("memory query validation", () => {
     const res = await fetch(`${base}/?companyId=alpha&type=SEMANTIC&status=APPROVED&tenantId=other`, { headers });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([{ id: "first" }]);
-    expect(tx.$queryRaw).toHaveBeenCalledWith(expect.anything(), own.tenantId, "alpha", own.userId);
+    expect(tx.$queryRaw).toHaveBeenCalledWith(expect.anything(), own.tenantId, "alpha", own.userId, null, null, "decision");
     expect(db.memoryItem.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { companyId: "alpha", type: "SEMANTIC", status: "APPROVED" },
@@ -251,10 +251,13 @@ describe("memory request bodies", () => {
     const query = "  hello ";
     expect((await send("/search", { ...search, mode: "text", query, limit: "50", minConfidence: "1" })).status).toBe(200);
     expect(memory.searchMemoryText).toHaveBeenCalledWith(expect.objectContaining({ query, limit: 50, minConfidence: 1 }), tx);
-    expect((await send("/", create)).status).toBe(201);
-    expect(memory.storeSemanticMemory).toHaveBeenCalledWith(expect.objectContaining({ ...create, confidence: 0.5 }), tx);
-    expect((await send("/", { ...create, confidence: "0" })).status).toBe(201);
-    expect(memory.storeSemanticMemory).toHaveBeenLastCalledWith(expect.objectContaining({ ...create, confidence: 0 }), tx);
+    tx.$queryRaw.mockResolvedValue([{ role: "OWNER", tenantRole: "ADMIN", now: new Date() }]);
+    // Legacy requests cannot imply human consent. The DB capture suite
+    // exercises successful writes with unchanged text, defaults and numeric strings.
+    expect((await send("/", create)).status).toBe(400);
+    expect((await send("/", { ...create, confidence: "0" })).status).toBe(400);
+    expect(memory.storeSemanticMemory).not.toHaveBeenCalled();
+    expect(embed).not.toHaveBeenCalled();
     expect((await post({ ...edge, weight: "0.25" })).status).toBe(201);
     expect(memory.addEdge).toHaveBeenCalledWith(expect.objectContaining({ ...edge, weight: 0.25 }), tx);
   });

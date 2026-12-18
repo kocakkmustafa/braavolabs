@@ -11,11 +11,12 @@
  *   • createHandoff throwing is swallowed by the executor — step stays FAILED,
  *     never re-thrown (B6.2),
  *   • gitState is null when the company has no GITHUB integration,
- *   • storeEpisodicMemory is called EXACTLY once with source=runId,
+ *   • with prior consent storeEpisodicMemory is called EXACTLY once with source=runId,
  *   • expiry cron's HANDOFF branch REJECTS the approval but does NOT cancel the
  *     run and does NOT touch the ledger (B6.1).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { runWithTenant } from "../../../lib/tenant-context";
 
 // ── Module mocks (declared before importing the SUTs) ──
 
@@ -41,7 +42,10 @@ const activityLogCreate = vi.hoisted(() => vi.fn());
 
 // BRA-198: the memory write runs inside tenantTx; the mock hands the callback a
 // sentinel tx so tests can assert the tx reaches the memory package.
-const TX = vi.hoisted(() => ({ __tx: true }));
+const TX = vi.hoisted(() => ({
+  $queryRaw: vi.fn(),
+  activityLog: { findFirst: vi.fn(), createMany: vi.fn(), create: vi.fn() },
+}));
 vi.mock("../../../lib/db", () => ({
   tenantTx: (fn: (tx: unknown) => Promise<unknown>) => fn(TX),
   prisma: {
@@ -79,6 +83,7 @@ vi.mock("../../../lib/runEvents", () => ({
 const storeEpisodicMemoryMock = vi.hoisted(() => vi.fn());
 const embedMemoryItemOutsideTxMock = vi.hoisted(() => vi.fn());
 vi.mock("@ai-company-os/memory", () => ({
+  storeSemanticMemory: vi.fn(), storeProceduralMemory: vi.fn(),
   storeEpisodicMemory: (...a: unknown[]) => storeEpisodicMemoryMock(...a),
   embedMemoryItemOutsideTx: (...a: unknown[]) => embedMemoryItemOutsideTxMock(...a),
 }));
@@ -155,6 +160,9 @@ beforeEach(() => {
   handoffFindUnique.mockResolvedValue(null);
   approvalCreate.mockResolvedValue({ id: "ap-1" });
   activityLogCreate.mockResolvedValue({});
+  TX.activityLog.findFirst.mockResolvedValue(null);
+  TX.activityLog.createMany.mockResolvedValue({ count: 1 });
+  TX.$queryRaw.mockResolvedValue([{ role: "OWNER", tenantRole: "ADMIN", membershipId: "member-1", now: new Date() }]);
   storeEpisodicMemoryMock.mockResolvedValue("mem-1");
   embedMemoryItemOutsideTxMock.mockResolvedValue(undefined);
   getActiveIntegrationMock.mockResolvedValue(null); // no GITHUB integration
@@ -269,28 +277,37 @@ describe("automatic trigger guard — only marked, trustworthy chain-exhaustion"
 // ── createHandoff behaviour ──
 
 describe("createHandoff", () => {
-  it("stores episodic memory EXACTLY once with source=runId", async () => {
-    await createHandoff({
-      runId: "run-1",
-      reason: "MANUAL",
-      fromProvider: "ANTHROPIC",
-      fromModel: "claude-sonnet-4-5",
+  const capture = () => runWithTenant("tenant-1", () => createHandoff({
+    runId: "run-1", reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m",
+  }));
+  function grant() {
+    TX.activityLog.findFirst.mockResolvedValueOnce({
+      actor: "admin", createdAt: new Date(),
+      details: {
+        revision: "f327b258-37af-42ab-98a6-13d1856a4ad4", membership: "member-1",
+        state: "ACCEPT", expiresAtMs: Date.now() + 60_000, commitment: null,
+      },
     });
+  }
+
+  it("keeps the handoff without capturing or embedding memory by default", async () => {
+    expect((await capture()).id).toBe("hl-1");
+    expect(storeEpisodicMemoryMock).not.toHaveBeenCalled();
+    expect(embedMemoryItemOutsideTxMock).not.toHaveBeenCalled();
+  });
+
+  it("stores episodic memory exactly once with source=runId after a grant", async () => {
+    grant();
+    await capture();
     expect(storeEpisodicMemoryMock).toHaveBeenCalledTimes(1);
     expect(storeEpisodicMemoryMock.mock.calls[0][0]).toMatchObject({
-      companyId: "co-1",
-      type: "EPISODIC",
-      source: "run-1",
+      companyId: "co-1", type: "EPISODIC", source: "run-1",
     });
   });
 
   it("BRA-198: tenantId derives from the run's company and the tenantTx client is passed through", async () => {
-    await createHandoff({
-      runId: "run-1",
-      reason: "MANUAL",
-      fromProvider: "ANTHROPIC",
-      fromModel: "m",
-    });
+    grant();
+    await capture();
     const [memInput, memDb] = storeEpisodicMemoryMock.mock.calls[0];
     expect(memInput.tenantId).toBe(RUN_CTX.pipeline.company.tenantId);
     expect(memDb).toBe(TX);

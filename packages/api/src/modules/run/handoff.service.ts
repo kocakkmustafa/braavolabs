@@ -22,7 +22,7 @@
  *     the existing row instead of stacking duplicates — critical because the
  *     auto trigger fires inside the executor catch that may retry.
  *
- *   • error-swallowing writes (B6.2): storeEpisodicMemory / captureGitState /
+ *   • error-swallowing writes (B6.2): automatedCapture / captureGitState /
  *     activity-log / run-event failures are logged and swallowed. On the auto
  *     path the CALLER (executor) additionally swallows a createHandoff throw so
  *     the step's FAILED marking is never blocked (a throw would let BullMQ
@@ -30,11 +30,9 @@
  */
 
 import type { AIProvider, HandoffReason, HandoffLedger } from "@prisma/client";
-import { prisma, tenantTx } from "../../lib/db";
+import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { publishRunEvent } from "../../lib/runEvents";
-import { storeEpisodicMemory } from "@ai-company-os/memory";
-import { embedInBackground } from "../memory/embed-background";
 import { listTenantProviderLinks, isProviderTripped } from "../../services/provider-chain";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import type { TranscriptCheckpoint } from "../agent/claude";
@@ -235,27 +233,19 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
     },
   });
 
-  // Episodic memory — the ONE memory write E3 makes (§2.5, F-005). source=runId
-  // ties the record to the run. Fire-and-forget: a memory miss never blocks a
-  // handoff (B6.2).
+  // The operational ledger is independent of optional episodic memory.
+  // Only a prior one-use human grant can authorize the second write.
   try {
-    // BRA-198: tenantId comes from the run's own company (loadRunContext), never
-    // from caller input; the package re-verifies company->tenant on the tenantTx
-    // connection, then the embedding runs after commit.
-    const memoryId = await tenantTx((tx) => storeEpisodicMemory({
-      tenantId: ctx.tenantId,
-      companyId: ctx.companyId,
-      type: "EPISODIC",
+    const { automatedCapture } = await import("../memory/capture");
+    await automatedCapture(ctx.tenantId, {
+      companyId: ctx.companyId, origin: "handoff", runId: input.runId, type: "EPISODIC",
+    }, {
       content: `Run handed off from ${input.fromProvider}/${input.fromModel} (${input.reason}). ${contextSummary}`,
       source: input.runId,
       metadata: { handoffId: ledger.id, reason: input.reason },
-    }, tx));
-    embedInBackground(ctx.tenantId, memoryId);
-  } catch (err) {
-    logger.warn(
-      { runId: input.runId, handoffId: ledger.id, err },
-      "storeEpisodicMemory failed after handoff create (non-fatal)",
-    );
+    });
+  } catch {
+    logger.info({ runId: input.runId, handoffId: ledger.id }, "Handoff memory not captured");
   }
 
   // Durable audit copy (run events are Redis-only — plan A5).
