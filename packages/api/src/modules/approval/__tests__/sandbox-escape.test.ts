@@ -21,6 +21,7 @@ const runState = vi.hoisted(() => ({ status: "WAITING_APPROVAL", otherGate: fals
 
 vi.mock("../../../lib/db", () => {
   const tx = {
+    $queryRaw: async () => [{ now: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
     approval: { updateMany: (...a: unknown[]) => approvalUpdateMany(...a), update: vi.fn(), findFirst: async () => (runState.otherGate ? { id: "other" } : null) },
     run: {
       findFirst: async () => ({ status: runState.status }),

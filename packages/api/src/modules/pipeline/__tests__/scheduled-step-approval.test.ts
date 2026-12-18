@@ -22,12 +22,15 @@ const h = vi.hoisted(() => ({
 
 function match(row: Row, where: Row): boolean {
   return Object.entries(where).every(([k, v]) => {
+    if (k === "OR") return (v as Row[]).some(filter => match(row, filter));
+    if (v && typeof v === "object" && "lte" in (v as Row)) return row[k] != null && row[k] <= (v as Row).lte;
     if (k === "run") return true; // tenant-scope relation filter (defense in depth) — fixture is single-tenant
     if (v && typeof v === "object" && "lt" in (v as Row)) return row[k] < (v as Row).lt;
     return row[k] === v;
   });
 }
 
+vi.mock("../../approval/grant-clock", () => ({ grantClock: async () => new Date() }));
 vi.mock("../../../lib/db", () => {
   const prisma = {
     run: {

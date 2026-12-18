@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+vi.mock("../../approval/grant-clock", () => ({ grantClock: async () => new Date() }));
 vi.mock("../../../lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -102,9 +103,11 @@ describe("expiry cron — HANDOFF branch (B6.1)", () => {
     await runApprovalExpiry();
 
     const scope = (t: string) => ({ pipeline: { company: { tenantId: t } } });
+    const due = approvalFindMany.mock.calls[0][0].where.OR;
+    expect(due).toEqual([{ createdAt: { lte: expect.any(Date) } }, { expiresAt: { lte: expect.any(Date) } }]);
     expect(approvalUpdateMany.mock.calls.map((c) => c[0].where)).toEqual([
-      { id: "a7", status: "PENDING", run: scope("tenant-A") },
-      { id: "a8", status: "PENDING", run: scope("tenant-B") },
+      { id: "a7", status: "PENDING", OR: due, run: scope("tenant-A") },
+      { id: "a8", status: "PENDING", OR: due, run: scope("tenant-B") },
     ]);
     expect(approvalUpdate.mock.calls.map((c) => c[0].where)).toEqual([
       { id: "a7", run: scope("tenant-A") },

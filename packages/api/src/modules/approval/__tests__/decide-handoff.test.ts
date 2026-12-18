@@ -32,6 +32,7 @@ const txRun = vi.hoisted(() => vi.fn());
 // and runs the callback. Records run.update calls made INSIDE the tx via txRun.
 vi.mock("../../../lib/db", () => {
   const tx = {
+    $queryRaw: async () => [{ now: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
     approval: {
       updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
       update: (...a: unknown[]) => approvalUpdate(...a),
