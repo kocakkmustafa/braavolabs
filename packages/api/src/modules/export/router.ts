@@ -9,7 +9,9 @@ import { shareDefinitions } from "../templates/definition-transfer";
 import { portablePrimitives } from "../templates/portable-snapshot";
 import { AppError } from "../../middleware/error";
 import { exportCompanyToTemplate } from "../templates/templates.service";
-import { toMicroAppManifest } from "../templates/micro-app-manifest";
+import { z, ZodError } from "zod";
+import { previewBundleTool } from "./bundle-policy";
+import { microAppBundleSchema, toMicroAppBundle, toMicroAppManifest } from "../templates/micro-app-manifest";
 import {
   generateSyntheticData,
   SYNTHETIC_MAX_COUNT,
@@ -148,4 +150,50 @@ exportRouter.get("/:companyId/micro-app", async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// Dynamic MCP bindings are private and deliberately stripped by portableSnapshot.
+// Require explicit portable requests (even empty), never infer from local IDs.
+const bundleRequests = z.strictObject({
+  skillRequests: microAppBundleSchema.shape.skillRequests,
+  pluginRequests: microAppBundleSchema.shape.pluginRequests,
+  connectorRequests: microAppBundleSchema.shape.connectorRequests,
+});
+
+exportRouter.post("/:companyId/micro-app", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    const { companyId } = req.params;
+    const { tenantId, userId } = req.auth!;
+    const snapshot = await exportCompanyToTemplate(companyId, tenantId);
+    let manifest;
+    try {
+      const { connectorRequests, ...components } = bundleRequests.parse(req.body);
+      const projected = toMicroAppBundle(snapshot, { version: MICRO_APP_VERSION }, components);
+      // Reject ambiguous duplicate providers instead of overwriting template scopes.
+      manifest = microAppBundleSchema.parse({
+        ...projected, connectorRequests: [...projected.connectorRequests, ...connectorRequests],
+      });
+    } catch (error) {
+      if (error instanceof ZodError) throw new AppError(400, "Invalid micro-app requests");
+      throw error;
+    }
+    const download = JSON.stringify(manifest);
+    if (Buffer.byteLength(download) > 256 * 1024) throw new AppError(413, "Manifest exceeds CLI size limit");
+    await prisma.activityLog.create({
+      data: {
+        tenantId, actor: userId, action: "company.export", resource: "company",
+        resourceId: companyId, details: { format: "micro-app", schemaVersion: "2" },
+      },
+    });
+    res.attachment("manifest.json").send(download);
+  } catch (error) { next(error); }
+});
+
+// Keep destination-specific permissions out of the portable download.
+exportRouter.post("/:companyId/micro-app/policy", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    res.json(await previewBundleTool(req.auth!, req.params.companyId, req.body));
+  } catch (error) { next(error); }
 });
