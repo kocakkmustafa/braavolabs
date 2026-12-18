@@ -53,6 +53,17 @@ beforeEach(() => {
 });
 
 describe("team library", () => {
+  it("rejects unsupported or stale direct approvals without writing", async () => {
+    m.user.mockResolvedValue({ email: "mod@example.invalid", emailVerifiedAt: new Date() });
+    m.findUnique.mockResolvedValueOnce({ snapshot: {
+      schemaVersion: 2, name: "N", description: null, primitives: [], agents: [], pipelines: [],
+    } }).mockResolvedValueOnce(null);
+    for (const status of [400, 409]) {
+      expect((await post("/abc/approve", { id: row.id, updatedAt: row.updatedAt })).status).toBe(status);
+    }
+    expect(m.updateMany).not.toHaveBeenCalled();
+  });
+
   it.each(["MEMBER", "constructor", ""])("denies %s before accessing tenant resources", async role => {
     m.role = role;
     for (const path of ["/publish", "/abc/rate", "/abc/install"]) {
@@ -99,6 +110,8 @@ describe("team library", () => {
     const pending = await response.json();
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(pending).toMatchObject({ id: "tpl", updatedAt: row.updatedAt.toISOString(), snapshot: { name: "N" } });
+    expect(pending.snapshotSchemaVersion).toBe(1);
+    expect(pending.snapshot).not.toHaveProperty("schemaVersion");
     expect(pending).not.toHaveProperty("publisherTenantId");
     expect(m.findUnique.mock.calls[0][0].where).toEqual({ slug: "abc", visibility: "PUBLIC",
       isApproved: false, publisherTenantId: { not: "team" } });
