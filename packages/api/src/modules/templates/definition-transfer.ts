@@ -52,9 +52,17 @@ export function shareDefinitions(agents: readonly unknown[]) {
 // OpenClaw / NemoClaw manifests. Never carry a file, prompt, or source name
 // into the destination, including any preview or a legacy originalPayload.
 export function readDefinitions(raw: unknown) {
-  const items = Array.isArray(raw) ? raw : raw && typeof raw === "object" && "skills" in raw ? raw.skills : [raw];
-  if (!Array.isArray(items) || !items.length || items.length > limit) throw invalid();
-  return items.map((item, index) => {
+  let items: unknown = Array.isArray(raw) ? raw : [raw];
+  if (raw && typeof raw === "object") {
+    if ("skills" in raw) items = raw.skills;
+    else if ("agents" in raw) items = raw.agents;
+  }
+  if (!Array.isArray(items) || items.length > limit + 1) throw invalid();
+  // Older bundles appended this aggregate after the actual skills.
+  const entries = items.filter(item => item?.fileName !== "orchestrator.md" ||
+    typeof item.description !== "string" || !item.description.startsWith("Master orchestrator for "));
+  if (!entries.length || entries.length > limit) throw invalid();
+  return entries.map((item, index) => {
     if (!item || typeof item !== "object" || Array.isArray(item) ||
         !["role", "name", "tools", "prompts", "content"].some(key => Object.hasOwn(item, key))) throw invalid();
     if ("content" in item && typeof item.content === "string" && !("role" in item) && !("tools" in item)) {
@@ -70,7 +78,7 @@ function legacyLabels(content: string) {
   const text = content.replace(/\r\n/g, "\n");
   const role = /^## Role\n([a-z_]{1,64})$/m.exec(text)?.[1];
   const section = text.split(/^## Available Tools\n/m, 2)[1]?.split(/^## /m, 1)[0] ?? "";
-  const tools = Array.from(section.matchAll(/^- \`([a-z_]{1,64})\`$/gm), m => m[1]);
+  const tools = Array.from(section.matchAll(/^- `([a-z_]{1,64})`$/gm), m => m[1]);
   return { role, tools };
 }
 
@@ -93,12 +101,24 @@ export function definitionDraft(sourceType: string, payload: string) {
   let definitions: ReturnType<typeof readDefinitions>;
   if (sourceType === "claude-code-routine" || sourceType === "claude-automation") {
     definitions = fromMarkdown(payload);
-  } else if (sourceType === "openclaw" || sourceType === "nemoclaw") {
-    let parsed: unknown;
-    try { parsed = JSON.parse(payload); } catch { throw invalid(); }
-    definitions = readDefinitions(parsed);
   } else {
-    return null;
+    const manifest = sourceType === "openclaw" || sourceType === "nemoclaw";
+    let parsed: unknown;
+    try { parsed = JSON.parse(payload); } catch {
+      if (manifest) throw invalid();
+      return null;
+    }
+    // The format selector is untrusted. Even a package labelled n8n
+    // can be a Braavo bundle. Its extra nodes must never reach an adapter.
+    if (!manifest) {
+      const isFile = (v: unknown) => !!v && typeof v === "object" && (
+        ("fileName" in v && "content" in v) || "systemPrompt" in v || "prompts" in v || ("role" in v && "tools" in v)
+      );
+      const isPackage = parsed && typeof parsed === "object" &&
+        ("skills" in parsed || "agents" in parsed || "claudeMd" in parsed || isFile(parsed) || (Array.isArray(parsed) && parsed.some(isFile)));
+      if (!isPackage) return null;
+    }
+    definitions = readDefinitions(parsed);
   }
 
   // enabled=false only disables scheduled triggers. The manual run guard

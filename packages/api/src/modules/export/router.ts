@@ -1,15 +1,7 @@
 /**
- * Export Module — Company-to-Claude-Code Export
- *
- * Allows users to export their AI companies as:
- * 1. Claude Code compatible CLAUDE.md project file
- * 2. Skills (slash commands) for each agent
- * 3. Hooks for pipeline triggers
- * 4. Full configuration bundle (ZIP-ready JSON)
- *
- * Export formats support: Claude Code, OpenClaw, NemoClaw
+ * Company definition downloads keep the existing Markdown and JSON
+ * envelopes. Rebind private instructions and credentials locally.
  */
-
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma } from "../../lib/db";

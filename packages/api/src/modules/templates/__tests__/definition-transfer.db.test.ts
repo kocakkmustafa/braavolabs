@@ -78,6 +78,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("exports inert files and re
     expect(legacy.skills[0].role).toBe("content_writer");
     legacy.skills[0].content = marker;
     legacy.skills[0].tools.push({ name: "mcp_personal_send", password: marker });
+    legacy.nodes = [{ type: "http", name: marker, parameters: { url: marker } }];
     legacy.settings = { command: marker };
     const payload = JSON.stringify(legacy);
     const request = { source: "openclaw", payload, name: marker, companyId: b.companyId };
@@ -91,7 +92,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("exports inert files and re
     const invalid = await b.request("/automation-imports", { ...request, payload: marker });
     expect(invalid.status).toBe(400);
     clean(await invalid.text());
-    for (const source of ["openclaw", "nemoclaw", "claude-code-routine", "claude-automation"]) {
+    for (const source of ["openclaw", "nemoclaw", "n8n", "generic", "mcp", "claude-code-routine", "claude-automation"]) {
       const result = await b.request("/automation-imports", {
         ...request, source, payload: source.startsWith("claude") ? legacy.claudeMd + "\n" + marker : payload,
       });

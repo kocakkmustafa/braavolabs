@@ -51,3 +51,26 @@ it("retains only public structural labels from a legacy skill file", () => {
   expect(readDefinitions([{ content }])).toEqual(readDefinitions(privateAgent).map(d => ({ ...d, tools: ["create_draft"] })));
   expect(definitionDraft("claude-code-routine", content)?.config.definitions).toEqual(readDefinitions([{ content }]));
 });
+
+it("drops the legacy bundle orchestrator without creating a phantom agent", () => {
+  const master = { fileName: "orchestrator.md", description: "Master orchestrator for private", content: "private" };
+  const legacy = { skills: [{ fileName: "writer.md", name: "private", content: "## Role\ncontent_writer" }, master] };
+  expect(readDefinitions(legacy)).toHaveLength(1);
+  expect(readDefinitions(legacy)[0].role).toBe("content_writer");
+  expect(() => readDefinitions({ skills: [master] })).toThrow("Invalid definition package");
+});
+it.each(["generic", "n8n", "mcp"])("keeps skill files inert under the %s adapter", source => {
+  const bundle = { skills: [privateAgent], settings: { command: "private" }, nodes: [{ type: "http" }] };
+  const draft = definitionDraft(source, JSON.stringify(bundle));
+  expect(draft).toMatchObject({ enabled: false, steps: [], config: { definitions: [{ role: "content_writer" }] } });
+  expect(JSON.stringify(draft)).not.toContain("private");
+  expect(definitionDraft(source, JSON.stringify({ nodes: bundle.nodes }))).toBeNull();
+});
+
+it("does not pass raw agent definitions or prompt manifests on to graph conversion", () => {
+  for (const data of [privateAgent, [privateAgent], { agents: [privateAgent] }, { prompts: { system: "private" } }]) {
+    const result = definitionDraft("generic", JSON.stringify(data));
+    expect(result).toMatchObject({ enabled: false, steps: [] });
+    expect(JSON.stringify(result)).not.toContain("private");
+  }
+});
