@@ -1,6 +1,6 @@
 import { enrollmentStatus } from "./enrollment-status";
 import { capturePairingHandle, takePairingHandle } from "./handle";
-import { Request, Router } from "express";
+import { type Request, Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { pairingAuthority } from "../../lib/pairing-authority";
 import { deviceCredentialStore, type AuthorityTransaction } from "../../lib/device-credential-store";
