@@ -1,7 +1,14 @@
+import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "../../../__tests__/db/db-harness";
 
+vi.mock("../../../lib/redis", () => ({ redis: { duplicate: () => Object.assign(new EventEmitter(), {
+  subscribe: async () => 1, unsubscribe: async () => 1, quit: async () => "OK",
+}) } }));
+vi.mock("../../../lib/runEvents", () => ({ runEventChannel: () => "fixture", getBufferedRunEvents: async () => [] }));
+vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
+vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => vi.fn() }));
 bindEnvToTestDb();
 
 describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
@@ -44,9 +51,27 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       expect(await read()).toMatchObject({ revision: 6, status: "partial", session: null, pending: 0,
         settled: { calls: 2, totalMicroUsd: "73", agents: [{ agentId: agent.id, microUsd: "73" }] } });
       expect(await readReceiptUsage(randomUUID(), runId)).toMatchObject({ status: "unknown", settled: null });
+      vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+      const { runRouter } = await import("../router");
+      const { runWithTenant } = await import("../../../lib/tenant-context");
+      const route = (path: string) => (runRouter as any).stack.find((l: any) => l.route?.path === path).route.stack[0].handle;
+      const req = Object.assign(new EventEmitter(), { auth: { tenantId }, params: { id: runId }, query: {}, headers: {} });
+      const res = Object.assign(new EventEmitter(), {
+        set: vi.fn(), json: vi.fn(), writeHead: vi.fn(), write: vi.fn().mockReturnValue(true), end: vi.fn(),
+      });
+      await runWithTenant(tenantId, () => route("/:id")(req, res, (err: Error) => { throw err; }));
+      const detail = res.json.mock.calls[0][0].receiptUsage;
+      expect(detail).toMatchObject({ revision: 6, settled: { totalMicroUsd: "73" } });
+      expect(JSON.stringify(detail)).not.toContain(first.callId);
+      await runWithTenant(tenantId, () => route("/:id/stream")(req, res));
+      await vi.waitFor(() => expect(res.end).toHaveBeenCalledOnce());
+      expect(res.write.mock.calls).toEqual([
+        [`event: run-receipts\ndata: ${JSON.stringify(detail)}\n\n`], ["event: done\ndata: {}\n\n"],
+      ]);
       await db.run.update({ where: { id: runId }, data: { workspaceId: randomUUID() } });
       expect(await read()).toMatchObject({ status: "unknown", settled: null });
     } finally {
+      vi.unstubAllEnvs();
       await dropTenants(db, [tenantId]);
       await db.$disconnect();
     }

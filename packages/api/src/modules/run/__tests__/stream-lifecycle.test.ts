@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+const usage = vi.hoisted(() => vi.fn());
+vi.mock("../receipt-usage", () => ({ readReceiptUsage: usage }));
 const m = vi.hoisted(() => ({ find: vi.fn(), duplicate: vi.fn(), buffered: vi.fn() }));
 vi.mock("../../../lib/db", () => ({ prisma: { run: { findFirst: m.find } } }));
 vi.mock("../../../lib/logger", () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }));
@@ -26,7 +28,7 @@ function fixture(writeResult = true) {
   return { req, res, sub };
 }
 beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); m.find.mockResolvedValue({ id: "run-fixture", status: "RUNNING" }); m.buffered.mockResolvedValue([]); });
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 it("waits for drain and disconnects only after the finite backpressure deadline", async () => {
   m.buffered.mockResolvedValue([event(1), event(2)]);
@@ -139,4 +141,39 @@ it("preserves ordered replay, live deduplication and terminal completion for a r
     `id: 3\ndata: ${JSON.stringify({ ...event(3), type: "RUN_COMPLETED" })}\n\n`, "event: done\ndata: {}\n\n",
   ]);
   expect(h.res.end).toHaveBeenCalledOnce(); expect(h.res.destroy).not.toHaveBeenCalled();
+});
+
+it("replaces receipt totals on fresh revisions without advancing the replay cursor", async () => {
+  vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+  const h = fixture();
+  const snap = (revision: number, total: string) => ({ revision, operation: "replace", settled: { totalMicroUsd: total } });
+  usage.mockResolvedValueOnce(snap(2, "30")).mockResolvedValueOnce(snap(1, "5"))
+    .mockResolvedValueOnce(snap(4, "45")).mockResolvedValueOnce(snap(4, "45"));
+  await handler(h.req, h.res);
+  expect(usage).toHaveBeenCalledWith("tenant-fixture", "run-fixture");
+  for (const seq of [1, 2, 3]) {
+    h.sub.emit("message", "", JSON.stringify({ ...event(seq), type: seq === 3 ? "RUN_COMPLETED" : "COST_UPDATE" }));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  const frames = h.res.write.mock.calls.map(([frame]) => frame as string);
+  expect(frames.filter(f => f.startsWith("event: run-receipts"))).toEqual(
+    [snap(2, "30"), snap(4, "45")].map(s => `event: run-receipts\ndata: ${JSON.stringify(s)}\n\n`));
+  expect(frames.filter(f => f.startsWith("id:"))).toHaveLength(3);
+  expect(frames.at(-1)).toBe("event: done\ndata: {}\n\n");
+});
+
+it("refreshes after a concurrent terminal event and never emits the obsolete read", async () => {
+  vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+  const h = fixture();
+  let release!: (row: unknown) => void;
+  usage.mockReturnValueOnce(new Promise(resolve => { release = resolve; })).mockResolvedValueOnce({ revision: 4 });
+  await handler(h.req, h.res);
+  h.sub.emit("message", "", JSON.stringify({ ...event(1), type: "RUN_FAILED" }));
+  expect(h.res.end).not.toHaveBeenCalled();
+  release({ revision: 2 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.res.write.mock.calls.slice(-2)).toEqual([
+    ['event: run-receipts\ndata: {"revision":4}\n\n'], ["event: done\ndata: {}\n\n"],
+  ]);
+  expect(h.res.end).toHaveBeenCalledOnce();
 });

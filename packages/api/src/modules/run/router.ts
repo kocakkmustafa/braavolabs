@@ -1,3 +1,4 @@
+import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
 import { executionHost } from "./execution-host";
 import { Router } from "express";
@@ -206,8 +207,10 @@ runRouter.get("/:id", async (req, res, next) => {
     const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id) }));
     const host = executionHost(req.auth!.tenantId, run);
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
-    if (host.executionHost || labels) res.set("Cache-Control", "private, no-store");
-    res.json({ ...run, ...host, ...labels?.(run.id), steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
+    const receipts = process.env.RUN_RECEIPT_USAGE === "true"
+      ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
+    if (host.executionHost || labels || receipts) res.set("Cache-Control", "private, no-store");
+    res.json({ ...run, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...labels?.(run.id), steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }
 });
 
@@ -1106,13 +1109,51 @@ runRouter.get("/:id/stream", async (req, res) => {
     }
     return sendFrame(frame);
   };
+  // Named replacement frames never advance the Redis replay cursor.
+  // Coalesce reads and take a final snapshot after any in-flight read.
+  const receiptsEnabled = process.env.RUN_RECEIPT_USAGE === "true";
+  const tenantId = req.auth!.tenantId;
+  let dirty = false;
+  let reading = false;
+  let finishing = false;
+  let revision: number | null | undefined;
+  function done() {
+    writeFrame("event: done\ndata: {}\n\n");
+    requestEnd();
+  }
+  async function refreshReceipts(final = false) {
+    if (closed || endRequested || finishing) return;
+    finishing = final;
+    if (!receiptsEnabled) {
+      if (final) done();
+      return;
+    }
+    if (reading) { dirty = true; return; }
+    dirty = false;
+    reading = true;
+    const snapshot = await readReceiptUsage(tenantId, runId);
+    reading = false;
+    if (closed || endRequested) return;
+    if (!final && finishing) {
+      finishing = false;
+      return refreshReceipts(true);
+    }
+    if (revision === undefined || (snapshot.revision === null ? revision !== null :
+        revision === null || snapshot.revision > revision)) {
+      revision = snapshot.revision;
+      writeFrame(`event: run-receipts\ndata: ${JSON.stringify(snapshot)}\n\n`);
+    }
+    if (final && !closed) done();
+    else if (dirty && !backpressured) void refreshReceipts();
+  }
   const write = (ev: RunEvent) => {
-    if (closed || endRequested || ev.seq <= maxSeqAccepted) return;
+    if (closed || endRequested || finishing || ev.seq <= maxSeqAccepted) return;
     if (!writeFrame(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`)) return;
     maxSeqAccepted = ev.seq;
     if (ev.type === "RUN_COMPLETED" || ev.type === "RUN_FAILED") {
-      writeFrame("event: done\ndata: {}\n\n");
-      requestEnd();
+      void refreshReceipts(true);
+    } else if (backlogFlushed && !backpressured && (ev.type === "COST_UPDATE" || ev.type === "RUN_STATUS")) {
+      void refreshReceipts();
     }
   };
 
@@ -1142,6 +1183,7 @@ runRouter.get("/:id/stream", async (req, res) => {
   // keeps the socket alive (": " prefix = ignored per the EventSource spec).
   const heartbeat = setInterval(() => {
     if (closed || endRequested || backpressured) return;
+    void refreshReceipts();
     writeFrame(`: keepalive ${Date.now()}\n\n`);
   }, 25_000);
 
@@ -1158,8 +1200,9 @@ runRouter.get("/:id/stream", async (req, res) => {
 
     // Already-terminal run with nothing more coming → close after replay.
     if (!closed && !endRequested && (run.status === "COMPLETED" || run.status === "FAILED" || run.status === "CANCELLED")) {
-      writeFrame("event: done\ndata: {}\n\n");
-      requestEnd();
+      void refreshReceipts(true);
+    } else if (!finishing) {
+      void refreshReceipts();
     }
   } catch (err) {
     logger.warn({ runId, err }, "run stream subscribe failed");
