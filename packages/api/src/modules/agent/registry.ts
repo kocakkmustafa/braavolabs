@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
+import { withMemoryTool } from "../memory/access";
 import { getToolCallContext } from "../../lib/tool-call-context";
 import {
   IMAGE_DEFAULT_SIZE, IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, VIDEO_TIMEOUT_MS,
@@ -551,38 +552,40 @@ registerZodTool({
   },
   zodSchema: RecallMemoryInput,
   handler: async ({ companyId, query, type, limit }) => {
-
-    // Text-based search until pgvector semantic search is implemented (Faz 2)
-    const memories = await prisma.memoryItem.findMany({
-      where: {
-        companyId,
-        status: { in: ["CANDIDATE", "APPROVED"] },
-        ...(type && { type: type as any }),
-        content: { contains: query, mode: "insensitive" },
-      },
-      orderBy: [{ status: "desc" }, { confidence: "desc" }],
-      take: limit ?? 5,
-    });
-
-    // Update use counts
-    if (memories.length > 0) {
-      await prisma.memoryItem.updateMany({
-        where: { id: { in: memories.map((m) => m.id) } },
-        data: { useCount: { increment: 1 }, lastUsedAt: new Date() },
+    return withMemoryTool(companyId, "recall_memory", async (tx, tenantId, canReview) => {
+      // Promotion requires successful explicit candidate recall (memory/consent.ts).
+      // Keep it restricted to reviewers. Passive and knowledge search stay approved-only.
+      const status = canReview ? { in: ["APPROVED" as const, "CANDIDATE" as const] } : "APPROVED" as const;
+      const memories = await tx.memoryItem.findMany({
+        where: {
+          companyId, company: { tenantId }, status,
+          ...(type && { type }),
+          content: { contains: query, mode: "insensitive" },
+        },
+        orderBy: [{ status: "desc" }, { confidence: "desc" }],
+        take: limit ?? 5,
       });
-    }
 
-    return {
-      query,
-      results: memories.map((m) => ({
-        id: m.id,
-        type: m.type,
-        status: m.status,
-        content: m.content,
-        confidence: m.confidence,
-        useCount: m.useCount,
-      })),
-    };
+      // Update use counts
+      if (memories.length > 0) {
+        await tx.memoryItem.updateMany({
+          where: { companyId, company: { tenantId }, status, id: { in: memories.map((m) => m.id) } },
+          data: { useCount: { increment: 1 }, lastUsedAt: new Date() },
+        });
+      }
+
+      return {
+        query,
+        results: memories.map((m) => ({
+          id: m.id,
+          type: m.type,
+          status: m.status,
+          content: m.content,
+          confidence: m.confidence,
+          useCount: m.useCount,
+        })),
+      };
+    });
   },
 });
 
@@ -600,24 +603,26 @@ registerTool({
   handler: async (input) => {
     const { companyId } = input as { companyId: string };
 
-    // SOH-06: automated maintenance cannot approve memory candidates.
-    // Deprecate stale approved memories (not used in 90 days)
-    const staleDate = new Date();
-    staleDate.setDate(staleDate.getDate() - 90);
-    const deprecated = await prisma.memoryItem.updateMany({
-      where: {
-        companyId,
-        status: "APPROVED",
-        lastUsedAt: { lt: staleDate },
-      },
-      data: { status: "DEPRECATED" },
-    });
+    return withMemoryTool(companyId, "consolidate_memories", async (tx, tenantId) => {
+      // SOH-06: automated maintenance cannot approve memory candidates.
+      // Deprecate stale approved memories (not used in 90 days)
+      const staleDate = new Date();
+      staleDate.setDate(staleDate.getDate() - 90);
+      const deprecated = await tx.memoryItem.updateMany({
+        where: {
+          companyId, company: { tenantId },
+          status: "APPROVED",
+          lastUsedAt: { lt: staleDate },
+        },
+        data: { status: "DEPRECATED" },
+      });
 
-    return {
-      companyId,
-      promoted: 0,
-      deprecated: deprecated.count,
-    };
+      return {
+        companyId,
+        promoted: 0,
+        deprecated: deprecated.count,
+      };
+    });
   },
 });
 
@@ -1057,35 +1062,36 @@ registerTool({
   },
   meta: { requiresApproval: false, riskLevel: "low" },
   handler: async (input) => {
-    const { companyId, query, types, limit } = input as any;
-    const where: any = {
-      companyId,
-      status: { in: ["CANDIDATE", "APPROVED"] },
-      content: { contains: query, mode: "insensitive" },
-    };
-    if (types?.length) where.type = { in: types };
+    const { companyId, query, types, limit } = RecallMemoryInput.omit({ type: true }).extend({
+      types: z.array(RecallMemoryInput.shape.type.unwrap()).max(3).optional(),
+    }).parse(input);
+    return withMemoryTool(companyId, "knowledge_base_search", async (tx, tenantId) => {
+      const memories = await tx.memoryItem.findMany({
+        where: {
+          companyId, company: { tenantId }, status: "APPROVED",
+          content: { contains: query, mode: "insensitive" },
+          ...(types?.length && { type: { in: types } }),
+        },
+        orderBy: [{ status: "desc" }, { confidence: "desc" }],
+        take: limit ?? 10,
+      });
 
-    const memories = await prisma.memoryItem.findMany({
-      where,
-      orderBy: [{ status: "desc" }, { confidence: "desc" }],
-      take: limit ?? 10,
+      // Also search drafts
+      const drafts = await tx.draft.findMany({
+        where: {
+          companyId, company: { tenantId },
+          title: { contains: query, mode: "insensitive" },
+        },
+        take: 5,
+        orderBy: { createdAt: "desc" },
+      });
+
+      return {
+        query,
+        memories: memories.map(m => ({ id: m.id, type: m.type, content: m.content, confidence: m.confidence })),
+        drafts: drafts.map(d => ({ id: d.id, type: d.type, title: d.title })),
+      };
     });
-
-    // Also search drafts
-    const drafts = await prisma.draft.findMany({
-      where: {
-        companyId,
-        title: { contains: query, mode: "insensitive" },
-      },
-      take: 5,
-      orderBy: { createdAt: "desc" },
-    });
-
-    return {
-      query,
-      memories: memories.map((m: any) => ({ id: m.id, type: m.type, content: m.content, confidence: m.confidence })),
-      drafts: drafts.map((d: any) => ({ id: d.id, type: d.type, title: d.title })),
-    };
   },
 });
 

@@ -154,7 +154,7 @@ describe("memory query validation", () => {
     const res = await fetch(`${base}/?companyId=alpha&type=SEMANTIC&status=APPROVED&tenantId=other`, { headers });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([{ id: "first" }]);
-    expect(tx.$queryRaw).toHaveBeenCalledWith(expect.anything(), own.tenantId, "alpha", own.userId, null, null, "decision");
+    expect(tx.$queryRaw).toHaveBeenCalledWith(expect.anything(), own.tenantId, "alpha", own.userId, null, null, "decision", null, null);
     expect(db.memoryItem.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { companyId: "alpha", type: "SEMANTIC", status: "APPROVED" },
