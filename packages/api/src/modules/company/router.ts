@@ -42,17 +42,19 @@ import {
 export const companyRouter = Router();
 companyRouter.use(authMiddleware);
 
-// Company membership can end without invalidating the user's tenant session.
-// Check both parameter names before any nested handler, including member writes.
+async function requireCompanyMember(companyId: string, { tenantId, userId }: { tenantId: string; userId: string }) {
+  const membership = await prisma.companyMember.findFirst({
+    where: { companyId, tenantId, userId, company: { tenantId } },
+    select: { id: true },
+  });
+  if (!membership) throw new AppError(404, "Company not found");
+}
+
+// A tenant session can outlive company membership. Cover both route parameter names.
 for (const name of ["id", "companyId"]) {
   companyRouter.param(name, async (req, _res, next, companyId: string) => {
     try {
-      const { tenantId, userId } = req.auth!;
-      const membership = await prisma.companyMember.findFirst({
-        where: { companyId, tenantId, userId, company: { tenantId } },
-        select: { id: true },
-      });
-      if (!membership) throw new AppError(404, "Company not found");
+      await requireCompanyMember(companyId, req.auth!);
       next();
     } catch (err) { next(err); }
   });
@@ -418,6 +420,7 @@ companyRouter.get("/build/:sessionId", async (req, res, next) => {
   try {
     const session = getSession(req.params.sessionId, req.auth!.tenantId);
     if (!session) throw new AppError(404, "Build session not found");
+    if (session.companyId) await requireCompanyMember(session.companyId, req.auth!);
 
     res.json({
       sessionId: session.sessionId,

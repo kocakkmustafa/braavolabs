@@ -39,9 +39,12 @@ function toPublic(m: any): PublicMember {
   return { userId: m.userId, name: m.user?.name ?? null, email: m.user?.email, role: m.role, createdAt: m.createdAt };
 }
 
-async function lockCompany(tx: any, companyId: string, tenantId: string): Promise<void> {
+async function lockCompany(tx: any, companyId: string, tenantId: string, userId: string): Promise<void> {
   const rows = (await tx.$queryRaw`SELECT id FROM companies WHERE id = ${companyId} AND tenant_id = ${tenantId} FOR UPDATE`) as unknown[];
   if (!rows || rows.length === 0) throw new AppError(404, "Company not found");
+  // A removal may have committed while this writer waited on the company lock.
+  const actor = await tx.companyMember.findFirst({ where: { companyId, tenantId, userId }, select: { id: true } });
+  if (!actor) throw new AppError(404, "Company not found");
 }
 
 async function assertNotLastOwner(tx: any, companyId: string, tenantId: string): Promise<void> {
@@ -74,7 +77,7 @@ companyMembersRouter.post("/", requirePermission("billing:budget"), async (req, 
     const tenantId = req.auth!.tenantId;
     const companyId = (req.params as any).id as string;
     const created = await tenantTx(async (tx: any) => {
-      await lockCompany(tx, companyId, tenantId);
+      await lockCompany(tx, companyId, tenantId, req.auth!.userId);
       const user = await tx.user.findFirst({ where: { id: body.userId, tenantId }, select: { id: true, name: true, email: true } });
       if (!user) throw new AppError(404, "User not found");
       const dup = await tx.companyMember.findFirst({ where: { companyId, userId: user.id, tenantId }, select: { id: true } });
@@ -102,7 +105,7 @@ companyMembersRouter.patch("/:userId", requirePermission("billing:budget"), asyn
     const companyId = (req.params as any).id as string;
     const userId = req.params.userId;
     const out = await tenantTx(async (tx: any) => {
-      await lockCompany(tx, companyId, tenantId);
+      await lockCompany(tx, companyId, tenantId, req.auth!.userId);
       const m = await tx.companyMember.findFirst({
         where: { companyId, userId, tenantId },
         select: { id: true, role: true, createdAt: true, user: { select: { name: true, email: true } } },
@@ -127,7 +130,7 @@ companyMembersRouter.delete("/:userId", requirePermission("billing:budget"), asy
     const companyId = (req.params as any).id as string;
     const userId = req.params.userId;
     await tenantTx(async (tx: any) => {
-      await lockCompany(tx, companyId, tenantId);
+      await lockCompany(tx, companyId, tenantId, req.auth!.userId);
       const m = await tx.companyMember.findFirst({ where: { companyId, userId, tenantId }, select: { id: true, role: true } });
       if (!m) throw new AppError(404, "Member not found");
       if (m.role === "OWNER") await assertNotLastOwner(tx, companyId, tenantId);

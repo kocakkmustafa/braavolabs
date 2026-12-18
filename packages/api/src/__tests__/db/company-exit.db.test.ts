@@ -48,7 +48,9 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-10: removal follows the company, even ac
       { tenantId, userId, role: userId === owner ? "OWNER" : "MEMBER" }, { pushSessionId: null },
     );
     const admin = await login(owner);
-    const old = await login(member);
+    // JWT timestamps have second precision. Issue the original pair in an earlier second.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 5000);
+    const old = await login(member).finally(() => clock.mockRestore());
     const remaining = await login(peer);
     const request = async (token: string, path: string, status = 200, method = "GET", body?: object) => {
       const response = await fetch(base + path, {
@@ -69,17 +71,19 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-10: removal follows the company, even ac
     const rotate = (refreshToken: string, status = 200) =>
       request(old.token, "/auth/refresh", status, "POST", { refreshToken });
     const fresh = await rotate(old.refreshToken);
+    expect(fresh.token).not.toBe(old.token);
     for (const token of [old.token, fresh.token]) {
       await request(token, company, 404);
       await request(token, roster, 404);
       await request(token, company + "/agents", 404);
       expect(await request(token, "/companies")).toMatchObject([{ id: other.id }]);
       await request(token, "/companies/" + other.id);
-      expect((await request(token, personal)).companyMemberships).toHaveLength(1);
+      expect((await request(token, personal)).companyMemberships).toMatchObject([{ companyId: other.id }]);
     }
     expect((await request(remaining.token, roster)).members).toHaveLength(2);
     await request(remaining.token, company);
     await request(fresh.token, "/users/me", 200, "DELETE", { confirm: "DELETE" });
+    await request(old.token, personal, 401);
     await request(fresh.token, personal, 401);
     await rotate(fresh.refreshToken, 401);
     await request(admin.token, company);

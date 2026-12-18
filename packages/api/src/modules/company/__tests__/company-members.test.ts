@@ -64,7 +64,7 @@ const H = { list: chain("get", "/"), add: chain("post", "/"), patch: chain("patc
 async function call(h: any, o: { id?: string; userId?: string; body?: unknown; tenantId?: string; role?: string } = {}) {
   const res: any = { statusCode: 200, body: undefined, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
   let err: any;
-  await h({ params: { id: o.id ?? "co-1", userId: o.userId }, body: o.body, auth: { tenantId: o.tenantId ?? "t-1", userId: "admin-1", role: o.role ?? "ADMIN" } }, res, (e?: any) => { err = e; });
+  await h({ params: { id: o.id ?? "co-1", userId: o.userId }, body: o.body, auth: { tenantId: o.tenantId ?? "t-1", userId: "u-1", role: o.role ?? "ADMIN" } }, res, (e?: any) => { err = e; });
   return { res, err };
 }
 const status = (e: any) => e?.statusCode ?? e?.status;
@@ -83,13 +83,19 @@ beforeEach(() => {
 });
 
 describe("POST /", () => {
+  it("rejects a tenant admin removed before the locked membership check", async () => {
+    db.members[0].userId = "u-2";
+    expect(status((await call(H.add, { body: { userId: "u-1" } })).err)).toBe(404);
+    expect(db.members.map(m => m.userId)).toEqual(["u-2"]);
+    expect(db.logs).toEqual([]);
+  });
   it("ekler, 201, varsayılan MEMBER, createdById ve log", async () => {
     const { res, err } = await call(H.add, { body: { userId: "u-2" } });
     expect(err).toBeUndefined();
     expect(res.statusCode).toBe(201);
     expect(res.body).toMatchObject({ userId: "u-2", role: "MEMBER", name: "Bo" });
-    expect(db.members.find((m) => m.userId === "u-2")).toMatchObject({ tenantId: "t-1", companyId: "co-1", createdById: "admin-1" });
-    expect(db.logs).toEqual([expect.objectContaining({ tenantId: "t-1", actor: "admin-1", action: "company.member.add", resource: "company", resourceId: "co-1" })]);
+    expect(db.members.find((m) => m.userId === "u-2")).toMatchObject({ tenantId: "t-1", companyId: "co-1", createdById: "u-1" });
+    expect(db.logs).toEqual([expect.objectContaining({ tenantId: "t-1", actor: "u-1", action: "company.member.add", resource: "company", resourceId: "co-1" })]);
   });
   it("OWNER rolüyle eklenebilir", async () => {
     const { res } = await call(H.add, { body: { userId: "u-2", role: "OWNER" } });
