@@ -6,6 +6,7 @@
  * runs together. Credentials are AES-256-GCM encrypted at rest with a
  * row-bound AAD; the plaintext key is never returned (PUBLIC_SELECT omits it).
  */
+import { bindWebhook, usesWebhook, webhookAad, webhookId } from "./webhook";
 import { Router } from "express";
 import { z } from "zod";
 import { PLAN_LIMITS } from "@ai-company-os/core";
@@ -233,9 +234,45 @@ externalRouter.get("/:id/runs", async (req, res, next) => {
 
 // ── Control plane ──────────────────────────────────────────────
 
+// Configure, replace or revoke one trigger per connection. Never test-fire it.
+externalRouter.put("/:id/webhook", async (req, res, next) => {
+  try {
+    const { tenantId, role, userId } = req.auth!;
+    if (role !== "OWNER" && role !== "ADMIN") throw new AppError(403, "Administrator required");
+    const conn = await prisma.externalConnection.findFirst({ where: { tenantId, id: req.params.id } });
+    if (!conn || !usesWebhook(conn.platform)) throw new AppError(404, "Webhook connection not found");
+    const { webhookUrl } = z.object({ webhookUrl: z.string().min(1).max(2000).nullable() }).parse(req.body);
+    let ciphertext = null;
+    if (webhookUrl !== null) {
+      try {
+        const url = await assertPublicUrl(webhookUrl);
+        if (url.protocol !== "https:" || url.username || url.password || url.hash ||
+            url.href === new URL(conn.baseUrl).href) throw new Error();
+      } catch {
+        throw new AppError(400, "Expected a separate public HTTPS webhook");
+      }
+      ciphertext = encrypt(webhookUrl, webhookAad(conn));
+    }
+    const encryptedCredentials = bindWebhook(conn.encryptedCredentials, ciphertext);
+    const targetId = webhookId({ ...conn, encryptedCredentials });
+    await prisma.$transaction(async (tx) => {
+      const changed = await tx.externalConnection.updateMany({
+        where: { tenantId, id: conn.id, encryptedCredentials: conn.encryptedCredentials },
+        data: { encryptedCredentials },
+      });
+      if (!changed.count) throw new AppError(409, "Connection changed");
+      await tx.activityLog.create({ data: {
+        tenantId, actor: userId, action: ciphertext ? "external.webhook.bind" : "external.webhook.revoke",
+        resource: "external_connection", resourceId: conn.id, details: { targetId },
+      } });
+    });
+    res.json({ connectionId: conn.id, targetId });
+  } catch (err) { next(err); }
+});
+
 const controlSchema = z.object({
   type: z.enum(["TRIGGER", "PAUSE", "RESUME", "STOP"]),
-  // workflow/scenario id, execution id, or (GENERIC trigger) a full https URL.
+  // workflow/scenario id, execution id, or (GENERIC trigger) an opaque webhook id.
   targetId: z.string().min(1).max(2000),
 });
 
