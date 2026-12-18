@@ -41,7 +41,24 @@ import {
 
 export const companyRouter = Router();
 companyRouter.use(authMiddleware);
-// BRA-P1-06-N1: şirket üyeleri (bilgilendirici model; erişim kontrolünü değiştirmez).
+
+async function requireCompanyMember(companyId: string, { tenantId, userId }: { tenantId: string; userId: string }) {
+  const membership = await prisma.companyMember.findFirst({
+    where: { companyId, tenantId, userId, company: { tenantId } },
+    select: { id: true },
+  });
+  if (!membership) throw new AppError(404, "Company not found");
+}
+
+// A tenant session can outlive company membership. Cover both route parameter names.
+for (const name of ["id", "companyId"]) {
+  companyRouter.param(name, async (req, _res, next, companyId: string) => {
+    try {
+      await requireCompanyMember(companyId, req.auth!);
+      next();
+    } catch (err) { next(err); }
+  });
+}
 companyRouter.use("/:id/members", companyMembersRouter);
 
 // Expensive: freeform builder triggers Claude clarification loop (expensive tokens).
@@ -74,7 +91,7 @@ const updateSchema = z.object({
 companyRouter.get("/", async (req, res, next) => {
   try {
     const companies = await prisma.company.findMany({
-      where: { tenantId: req.auth!.tenantId },
+      where: { tenantId: req.auth!.tenantId, members: { some: { tenantId: req.auth!.tenantId, userId: req.auth!.userId } } },
       orderBy: { createdAt: "desc" },
       include: {
         _count: {
@@ -403,6 +420,7 @@ companyRouter.get("/build/:sessionId", async (req, res, next) => {
   try {
     const session = getSession(req.params.sessionId, req.auth!.tenantId);
     if (!session) throw new AppError(404, "Build session not found");
+    if (session.companyId) await requireCompanyMember(session.companyId, req.auth!);
 
     res.json({
       sessionId: session.sessionId,
