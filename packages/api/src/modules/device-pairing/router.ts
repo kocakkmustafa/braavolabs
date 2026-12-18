@@ -37,7 +37,8 @@ export function pairingRouter(
   for (const operation of ["issue", "enroll", "list", "revoke", "begin", "prove", "review", "decide", "status"] as const) {
     const delegated = operation === "begin" || operation === "prove" || operation === "review" || operation === "decide";
     const side = operation === "begin" || operation === "prove" || operation === "enroll" ? "phone" : "owner";
-    router.post("/" + (delegated || operation === "status" ? "delegation/" : "") + operation, authMiddleware, async (req, res) => {
+    const path = delegated || operation === "status" ? `/delegation/${operation}` : `/${operation}`;
+    router.post(path, authMiddleware, async (req, res) => {
       res.set("Cache-Control", "no-store");
       try {
         const handle = takePairingHandle(req);
@@ -81,7 +82,7 @@ export function pairingRouter(
           ? await delegationService(protocol, authority, store)(operation, undefined, req.body)
           : operation === "enroll"
             ? await delegatedEnrollment(protocol, enrollment)(undefined, req.body)
-            : await pairingService(protocol, deviceCredentialStore(actor))(
+            : await pairingService(protocol, deviceCredentialStore(actor, undefined, undefined, transaction))(
               operation, await authority.session(undefined, operation), req.body);
         res.status(result.status).json(result.body);
       } catch {

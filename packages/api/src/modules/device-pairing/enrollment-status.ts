@@ -1,4 +1,4 @@
-import type { AuthorityTransaction } from "../../lib/device-credential-store";
+import { requirePairingActor, type AuthorityTransaction } from "../../lib/device-credential-store";
 import { currentTenantId } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
 import type { Scope } from "./contract";
@@ -17,6 +17,7 @@ export async function enrollmentStatus(owner: Scope, body: unknown, transaction:
   const { tenantId, userId, sessionId } = owner;
   const { intentId, challengeHash } = parsed.data;
   return transaction(async tx => {
+    await requirePairingActor(tx, owner);
     const intent = await tx.pairingIntent.findFirst({
       where: { ...owner, id: intentId, challengeHash, decision: "APPROVE", claimedAt: { not: null } },
       select: { phoneSession: true, publicKey: true, deviceId: true, keyId: true },
