@@ -294,6 +294,9 @@ externalRouter.post("/:id/control", async (req, res, next) => {
       where: { id: req.params.id, tenantId: req.auth!.tenantId },
     });
     if (!conn) throw new AppError(404, "Connection not found");
+    if (usesWebhook(conn.platform) && !["OWNER", "ADMIN"].includes(req.auth!.role)) {
+      throw new AppError(403, "Administrator required");
+    }
     const { type, targetId } = controlSchema.parse(req.body);
     const result = await runControlAction({ conn, actor: req.auth!.userId, type, targetId });
     res.json(result);

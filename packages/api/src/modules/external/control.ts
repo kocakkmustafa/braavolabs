@@ -37,6 +37,7 @@ const NO_CAPS: ExternalCapabilities = {
 
 /** What can be controlled on a platform — drives the UI buttons + the gate. */
 export function capabilitiesFor(platform: string): ExternalCapabilities {
+  if (usesWebhook(platform)) return { ...NO_CAPS, discover: true, trigger: true };
   return ADAPTERS[platform]?.capabilities ?? NO_CAPS;
 }
 
