@@ -1028,6 +1028,7 @@ runRouter.get("/:id/stream", async (req, res) => {
   let closed = false;
   let maxSeqAccepted = lastEventId;
   let backpressured = false;
+  let pressureEpoch = 0;
   let endRequested = false;
   let drainDeadline: ReturnType<typeof setTimeout> | undefined;
   const sub = redis.duplicate();
@@ -1072,6 +1073,7 @@ runRouter.get("/:id/stream", async (req, res) => {
       // false means this frame was accepted, but later writes must await drain.
       // It is normal for a healthy frame larger than the writable high-water mark.
       if (res.write(frame) === false) {
+        pressureEpoch++;
         backpressured = true;
         res.once("drain", onDrain);
         drainDeadline = setTimeout(() => cleanup(true), DRAIN_TIMEOUT_MS);
@@ -1147,6 +1149,7 @@ runRouter.get("/:id/stream", async (req, res) => {
     if (reading) { dirty = true; return; }
     dirty = false;
     reading = true;
+    const readEpoch = pressureEpoch;
     const snapshot = await readReceiptUsage(tenantId, runId);
     const session = includeSession ? await readWorkSessionUsage(actor, runId) : null;
     reading = false;
@@ -1158,6 +1161,10 @@ runRouter.get("/:id/stream", async (req, res) => {
     if (includeSession) {
       // Never enqueue a private snapshot. Reauthorize after the socket drains.
       if (backpressured) { refreshOnDrain = true; return; }
+      if (readEpoch !== pressureEpoch) {
+        finishing = false;
+        return refreshReceipts(final);
+      }
       const replacement = nextSession(session);
       if (replacement !== undefined) {
         writeFrame(`event: work-session-usage\ndata: ${JSON.stringify(replacement)}\n\n`);

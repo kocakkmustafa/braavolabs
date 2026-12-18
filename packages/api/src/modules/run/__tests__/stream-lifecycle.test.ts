@@ -193,7 +193,7 @@ it("retains the last valid revision through a failed read and restores it on rec
     .toEqual([4, null, 4].map(revision => `event: run-receipts\ndata: ${JSON.stringify({ revision })}\n\n`));
 });
 
-it("does not queue a private session read that finished while blocked", async () => {
+it.each([true, false])("rechecks private reads across pressure, drain before result: %s", async (early) => {
   vi.stubEnv("RUN_RECEIPT_USAGE", "true");
   vi.stubEnv("WORK_SESSIONS", "true");
   usage.mockResolvedValue({ revision: 1 });
@@ -205,9 +205,10 @@ it("does not queue a private session read that finished while blocked", async ()
   expect(sessionUsage).toHaveBeenCalledOnce();
   h.res.write.mockReturnValueOnce(false);
   h.sub.emit("message", "", JSON.stringify({ ...event(1), type: "COST_UPDATE" }));
+  if (early) h.res.emit("drain");
   release({ revision: 2, sessionId: "private" });
   await vi.advanceTimersByTimeAsync(0);
-  h.res.emit("drain");
+  if (!early) h.res.emit("drain");
   await vi.advanceTimersByTimeAsync(0);
   expect(sessionUsage).toHaveBeenCalledTimes(2);
   expect(h.res.write.mock.calls.flat().join("")).not.toContain("private");
