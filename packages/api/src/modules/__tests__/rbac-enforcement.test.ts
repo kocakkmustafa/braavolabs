@@ -23,7 +23,12 @@ vi.mock("../../lib/logger", () => ({
 vi.mock("../../lib/db", () => ({
   prisma: new Proxy({}, { get: (_target, model) => new Proxy({}, {
     get: (_model, method) => model === "user" && method === "findFirst"
-      ? findMember : (...args: unknown[]) => businessQuery(model, method, args),
+      ? findMember
+      : model === "companyMember" && method === "findFirst"
+        ? async ({ where }: { where: { companyId: string; tenantId: string; userId: string } }) =>
+          where.companyId === "c1" && where.tenantId === "t1" && ["u-OWNER", "u-ADMIN", "u-MEMBER"].includes(where.userId)
+            ? { id: where.userId } : null
+        : (...args: unknown[]) => businessQuery(model, method, args),
   }) }),
   tenantTx: (fn: any) => { businessQuery("transaction", "begin", []); return fn({}); },
 }));
