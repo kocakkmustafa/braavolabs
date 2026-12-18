@@ -4,11 +4,12 @@
  * Mirrors the connector marketplace shape (Feature 8) so the UI can
  * lean on shared list / detail / install patterns. The big
  * difference: templates carry executable structure (pipelines +
- * agents + memory seeds) rather than tool bindings, so the install
+ * agents) rather than tool bindings, so the install
  * endpoint runs a transactional materialise rather than a creds
  * write.
  */
 
+import { portableSnapshot, portablePrimitives } from "./portable-snapshot";
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
@@ -217,6 +218,6 @@ templatesRouter.get("/:slug", systemScope("route:templates-public"), async (req,
       take: 10,
       select: { rating: true, review: true, createdAt: true },
     });
-    res.json({ ...t, recentRatings: ratings });
+    res.json({ ...t, primitives: portablePrimitives(t.primitives), snapshot: portableSnapshot(t.snapshot), recentRatings: ratings });
   } catch (err) { next(err); }
 });
