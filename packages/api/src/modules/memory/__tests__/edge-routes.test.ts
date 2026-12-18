@@ -251,6 +251,7 @@ describe("memory request bodies", () => {
     const query = "  hello ";
     expect((await send("/search", { ...search, mode: "text", query, limit: "50", minConfidence: "1" })).status).toBe(200);
     expect(memory.searchMemoryText).toHaveBeenCalledWith(expect.objectContaining({ query, limit: 50, minConfidence: 1 }), tx);
+    tx.$queryRaw.mockResolvedValue([{ role: "OWNER", tenantRole: "ADMIN", now: new Date() }]);
     // Legacy requests cannot imply human consent. The DB capture suite
     // exercises successful writes with unchanged text, defaults and numeric strings.
     expect((await send("/", create)).status).toBe(400);

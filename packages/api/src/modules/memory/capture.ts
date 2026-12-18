@@ -30,7 +30,7 @@ const request = z.discriminatedUnion("action", [
   change.extend({ action: z.literal("ACCEPT"), candidate: draft.optional() }),
   change.extend({ action: z.enum(["REJECT", "REVOKE"]) }),
 ]);
-const manual = draft.extend({ companyId: identifier, type: kind, captureRevision: z.string().uuid() });
+const manual = draft.extend({ companyId: identifier, type: kind, captureRevision: z.string().uuid().optional() });
 type Actor = { tenantId: string; userId: string };
 type Tx = Prisma.TransactionClient;
 type Scope = z.infer<typeof scope>;
@@ -129,14 +129,20 @@ export async function decideCapture(actor: Actor, body: unknown) {
   });
 }
 
-async function capture(tenantId: string, s: Scope, data: Draft, manualRequest?: { userId: string; revision: string }) {
+async function capture(tenantId: string, s: Scope, data: Draft, manualRequest?: { userId: string; revision: string | undefined }) {
   if (!tenantId || currentTenantId() !== tenantId) deny();
   const resourceId = key(tenantId, s, manualRequest?.userId);
   const memoryId = await tenantTx(async tx => {
+    // Preserve the opaque 404 for absent or revoked members, including
+    // legacy clients. Never look up a grant for an unauthorized company.
+    const manualAuthority = manualRequest
+      ? await authority(tx, { tenantId, userId: manualRequest.userId }, s, true)
+      : undefined;
+    if (manualRequest && !manualRequest.revision) throw new AppError(400, "Capture revision required");
     const prior = await latest(tx, tenantId, resourceId);
     if (prior?.details.state !== "ACCEPT") deny();
     const actor = { tenantId, userId: prior.actor };
-    const { membership, now } = await authority(tx, actor, s, true);
+    const { membership, now } = manualAuthority ?? await authority(tx, actor, s, true);
     if (membership !== prior.details.membership || prior.details.expiresAtMs <= now) deny();
     if (manualRequest && (prior.actor !== manualRequest.userId || prior.details.revision !== manualRequest.revision ||
       prior.details.commitment !== bindDraft(resourceId, data))) deny();

@@ -75,8 +75,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("binds one capture to the a
   const write = { ...body, captureRevision: first.body.revision };
   for (const change of [
     { content: "other" }, { confidence: 1 }, { type: "EPISODIC" }, { metadata: {} },
-    { source: "other" }, { companyId: foreign.companyId }, { captureRevision: randomUUID() },
+    { source: "other" }, { captureRevision: randomUUID() },
   ]) expect((await send("/", { ...write, ...change })).status).toBe(403);
+  expect((await send("/", { ...write, companyId: foreign.companyId })).status).toBe(404);
+  expect((await send("/", body, outsider)).status).toBe(404);
   expect((await send("/", write, peer)).status).toBe(403);
   const cancelled = await decide({ ...scope, revision: first.body.revision, action: "REVOKE", confirmed: true });
   expect(cancelled.body.state).toBe("REVOKE");
