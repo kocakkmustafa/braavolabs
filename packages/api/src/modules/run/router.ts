@@ -1,3 +1,6 @@
+import { sessionsEnabled } from "../../lib/work-session";
+import { sessionChanges } from "../spend-cap/work-session";
+import { readWorkSessionUsage } from "./work-session-usage";
 import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
 import { executionHost } from "./execution-host";
@@ -209,8 +212,9 @@ runRouter.get("/:id", async (req, res, next) => {
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
       ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
-    if (host.executionHost || labels || receipts) res.set("Cache-Control", "private, no-store");
-    res.json({ ...run, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...labels?.(run.id), steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
+    const session = sessionsEnabled() ? { workSessionUsage: await readWorkSessionUsage(req.auth!, run.id) } : {};
+    if (host.executionHost || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
+    res.json({ ...run, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...labels?.(run.id), steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }
 });
 
@@ -1111,6 +1115,9 @@ runRouter.get("/:id/stream", async (req, res) => {
   };
   // Named replacement frames never advance the Redis replay cursor.
   // Coalesce reads and take a final snapshot after any in-flight read.
+  const includeSession = sessionsEnabled();
+  const nextSession = sessionChanges();
+  const actor = { tenantId: req.auth!.tenantId, userId: req.auth!.userId };
   const receiptsEnabled = process.env.RUN_RECEIPT_USAGE === "true";
   const tenantId = req.auth!.tenantId;
   let dirty = false;
@@ -1125,27 +1132,36 @@ runRouter.get("/:id/stream", async (req, res) => {
   async function refreshReceipts(final = false) {
     if (closed || endRequested || finishing) return;
     finishing = final;
-    if (!receiptsEnabled) {
+    if (!receiptsEnabled && !includeSession) {
       if (final) done();
       return;
     }
     if (reading) { dirty = true; return; }
     dirty = false;
     reading = true;
-    const snapshot = await readReceiptUsage(tenantId, runId);
+    const snapshot = receiptsEnabled ? await readReceiptUsage(tenantId, runId) : undefined;
+    const session = includeSession ? await readWorkSessionUsage(actor, runId) : null;
     reading = false;
     if (closed || endRequested) return;
     if (!final && finishing) {
       finishing = false;
       return refreshReceipts(true);
     }
-    // A failed read clears the display, never the high-water mark.
-    const { revision } = snapshot;
-    if (revision === null ? !showingUnknown :
-        revision > highestRevision || (showingUnknown && revision === highestRevision)) {
-      showingUnknown = revision === null;
-      if (revision !== null) highestRevision = revision;
-      writeFrame(`event: run-receipts\ndata: ${JSON.stringify(snapshot)}\n\n`);
+    if (includeSession) {
+      const replacement = nextSession(session);
+      if (replacement !== undefined) {
+        writeFrame(`event: work-session-usage\ndata: ${JSON.stringify(replacement)}\n\n`);
+      }
+    }
+    if (snapshot) {
+      // A failed read clears the display, never the high-water mark.
+      const { revision } = snapshot;
+      if (revision === null ? !showingUnknown :
+          revision > highestRevision || (showingUnknown && revision === highestRevision)) {
+        showingUnknown = revision === null;
+        if (revision !== null) highestRevision = revision;
+        writeFrame(`event: run-receipts\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      }
     }
     if (final && !closed) done();
     else if (dirty && !backpressured) void refreshReceipts();
