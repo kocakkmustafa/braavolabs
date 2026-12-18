@@ -41,7 +41,22 @@ import {
 
 export const companyRouter = Router();
 companyRouter.use(authMiddleware);
-// BRA-P1-06-N1: şirket üyeleri (bilgilendirici model; erişim kontrolünü değiştirmez).
+
+// Company membership can end without invalidating the user's tenant session.
+// Check both parameter names before any nested handler, including member writes.
+for (const name of ["id", "companyId"]) {
+  companyRouter.param(name, async (req, _res, next, companyId: string) => {
+    try {
+      const { tenantId, userId } = req.auth!;
+      const membership = await prisma.companyMember.findFirst({
+        where: { companyId, tenantId, userId, company: { tenantId } },
+        select: { id: true },
+      });
+      if (!membership) throw new AppError(404, "Company not found");
+      next();
+    } catch (err) { next(err); }
+  });
+}
 companyRouter.use("/:id/members", companyMembersRouter);
 
 // Expensive: freeform builder triggers Claude clarification loop (expensive tokens).
@@ -74,7 +89,7 @@ const updateSchema = z.object({
 companyRouter.get("/", async (req, res, next) => {
   try {
     const companies = await prisma.company.findMany({
-      where: { tenantId: req.auth!.tenantId },
+      where: { tenantId: req.auth!.tenantId, members: { some: { tenantId: req.auth!.tenantId, userId: req.auth!.userId } } },
       orderBy: { createdAt: "desc" },
       include: {
         _count: {

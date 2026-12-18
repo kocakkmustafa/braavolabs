@@ -1,12 +1,11 @@
 /**
  * BRA-P1-06-N1 — şirket üyeleri (CompanyMember: OWNER | MEMBER).
  *
- * SINIR: üyelik bu dilimde BİLGİLENDİRİCİ/TEMEL bir modeldir. Mevcut hiçbir erişim
- * kontrolü (şirket/ajan/pipeline uçları) üyeliğe bakmaz; zorunlu kılma sonraki dilimdir.
+ * Üst companyRouter güncel şirket üyeliğini doğrular.
  * Gözetim yok: liste yalnız kimlik/ad/e-posta/rol/oluşturma tarihi döner; faaliyet,
  * son görülme ya da kullanım alanı yoktur.
  *
- * Yetki: okuma = kimliği doğrulanmış kiracı üyesi; yazma = requirePermission("billing:budget")
+ * Yetki: okuma = kimliği doğrulanmış şirket üyesi; yazma ayrıca requirePermission("billing:budget")
  * (ADMIN+). Kurucu kararı (2026-11-15) gereği rbac.ts'e yeni eylem EKLENMEDİ; üye yönetimi için
  * ayrı bir eylem yok, bu yüzden mevcut şirket-kapsamlı ADMIN kapısı (şirket bütçe ucu) yeniden
  * kullanılır. Kapı değişirse bu uçlar da değişir — ayrık eylem gerekirse ayrı karar ister.
