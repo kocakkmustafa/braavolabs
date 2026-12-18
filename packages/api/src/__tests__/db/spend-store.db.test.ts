@@ -304,7 +304,40 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
     } finally { await f.dispose(); }
   });
 
-  it.each(["late", "cut", "wrong-provider", "missing-final"])("guards a %s result against replay and skipped turns", async mode => {
+  it("does not burn the next loop receipt before the previous settlement arrives", async () => {
+    const f = await setup();
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    vi.stubEnv("RUN_LOOP_BUDGET", "true");
+    vi.stubEnv("RUN_MAX_TURNS", "2");
+    vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "1");
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const { reservedProviderCall } = await import("../../lib/provider-reservation");
+      const { tenantId } = f;
+      const a = f.admissions[0];
+      const send = vi.fn(async () => {
+        await wait;
+        return { content: "", provider: "DEEPSEEK" as const, model: a.model, inputTokens: 1, outputTokens: 1 };
+      });
+      const invoke = (turn: number) => runWithTenant(tenantId, () => reservedProviderCall({
+        tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
+        providerAuthority: { forAttempt: () => ({ admit: async () => a, reconcile: async () => true }),
+          finalMicros: async () => 1n },
+      }, { provider: "DEEPSEEK", model: a.model, turn, remaining: 1, payload: [] }, send));
+      const first = invoke(0);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      await expect(invoke(1)).rejects.toThrow("unverified turn");
+      expect(await f.db.runLoopReceipt.count({ where: { tenantId } })).toBe(1);
+      release();
+      await first;
+      await invoke(1);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(await f.read()).toMatchObject({ postings: 2, spent: 2n, open: 0n });
+    } finally { release(); vi.unstubAllEnvs(); await f.dispose(); }
+  });
+
+  it.each(["late", "cut", "wrong-provider", "wrong-model", "wrong-reported", "missing-final"])("guards a %s result against replay and skipped turns", async mode => {
     const f = await setup();
     try {
       const { reservedProviderCall } = await import("../../lib/provider-reservation");
@@ -316,7 +349,7 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
         if (mode === "cut") throw new Error("interrupted");
         if (mode === "late") await f.stop(f.calls[0]);
         return { content: "", provider: mode === "wrong-provider" ? "GOOGLE" as const : "DEEPSEEK" as const,
-          model: a.model, inputTokens: 0, outputTokens: 0, usageIncomplete: true as const };
+          model: mode === "wrong-model" ? "other" : a.model, reportedModel: mode === "wrong-reported" ? "other" : undefined, inputTokens: 0, outputTokens: 0, usageIncomplete: true as const };
       });
       const invoke = (turn: number) => runWithTenant(tenantId, () => reservedProviderCall({
         tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,

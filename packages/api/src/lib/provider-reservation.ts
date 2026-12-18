@@ -118,6 +118,18 @@ export async function reservedProviderCall(
   }
   if (context.kind === "tenant" && context.tenantId !== tenantId) throw new SpendBlocked("tenant mismatch");
   if (process.env.RUN_LOOP_BUDGET === "true") {
+    // Do not burn a durable loop receipt on an out-of-order delivery.
+    // Admission still rechecks under the spend fence after this preflight.
+    const ready = await runWithTenant(tenantId, () => tenantTx(async tx => {
+      const step = await tx.runStep.findFirst({
+        where: { id: stepId, runId, status: "RUNNING", startedAt: claimStartedAt,
+          run: { status: "RUNNING", pipeline: { companyId, company: { tenantId } } } },
+        select: { agentId: true, run: { select: { pipelineId: true } } },
+      });
+      return !!step?.agentId && settledPrefix(tx, { tenantId, runId, stepId, companyId,
+        agentId: step.agentId, projectId: step.run.pipelineId }, turn);
+    }));
+    if (!ready) throw new SpendBlocked("unverified turn");
     const { runLoopStore } = await import("./run-loop-store");
     const { claimLoopEvent } = await import("../modules/pipeline/loop-budget");
     const loop = runLoopStore({ tenantId, runId, companyId, runStepId: stepId, claimStartedAt });
@@ -151,6 +163,9 @@ export async function reservedProviderCall(
   if (!live) throw new SpendBlocked("stopped");
   const result = await dispatch();
   if (result.provider !== provider) throw new SpendBlocked("provider mismatch");
+  if (result.model !== model || (result.reportedModel !== undefined && result.reportedModel !== model)) {
+    throw new SpendBlocked("model mismatch");
+  }
   const actual = await providerAuthority.finalMicros(attempt, result);
   if (actual === null) throw new SpendBlocked("pending receipt");
   const state = await runWithTenant(tenantId, () => resolveHold(store, attempt, { kind: "final", actual }));
