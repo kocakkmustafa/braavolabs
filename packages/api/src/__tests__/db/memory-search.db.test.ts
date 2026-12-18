@@ -55,6 +55,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
       foreign = await seedTenant(db, "search-foreign");
       tenants.push(foreign.tenantId);
       await db.user.create({ data: { id: userId, email: `${userId}@example.invalid`, tenantId: own.tenantId, role: "MEMBER" } });
+      await db.companyMember.create({ data: { tenantId: own.tenantId, companyId: own.companyId, userId } });
       const sibling = await db.company.create({
         data: { tenantId: own.tenantId, name: "Sibling", slug: randomUUID() },
       });
@@ -64,16 +65,16 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
         { id: randomUUID(), companyId: sibling.id, confidence: 1, content: query },
         { id: randomUUID(), companyId: foreign.companyId, confidence: 1, content: query },
       ];
-      await db.memoryItem.createMany({ data: rows.map(row => ({ ...row, type: "SEMANTIC" as const })) });
+      await db.memoryItem.createMany({ data: rows.map(row => ({ ...row, type: "SEMANTIC" as const, status: "APPROVED" as const })) });
       // This high-confidence row belongs to the right company but neither
       // contains the search text nor has an embedding.
       await db.memoryItem.create({
-        data: { companyId: own.companyId, type: "SEMANTIC", confidence: 1, content: "unrelated" },
+        data: { companyId: own.companyId, type: "SEMANTIC", status: "APPROVED", confidence: 1, content: "unrelated" },
       });
       await db.memoryItem.createMany({
         data: [
-          { id: literal, companyId: own.companyId, type: "SEMANTIC", confidence: 0.7, content: "Build_80% C:\\Work" },
-          { id: randomUUID(), companyId: own.companyId, type: "SEMANTIC", confidence: 1, content: "BuildX800 C:Work" },
+          { id: literal, companyId: own.companyId, type: "SEMANTIC", status: "APPROVED", confidence: 0.7, content: "Build_80% C:\\Work" },
+          { id: randomUUID(), companyId: own.companyId, type: "SEMANTIC", status: "APPROVED", confidence: 1, content: "BuildX800 C:Work" },
         ],
       });
       // The deterministic test embedding exercises the real pgvector comparison.
@@ -122,6 +123,8 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
     try {
       expect((await post(candidate.id, preview, userId)).status).toBe(403);
       expect((await post(foreignItem.id, { ...preview, companyId: foreign.companyId })).status).toBe(404);
+      expect((await post(candidate.id, preview)).status).toBe(404);
+      await db.companyMember.createMany({ data: [admin, peer].map(userId => ({ tenantId, companyId, userId })) });
       const old = await review(candidate.id);
       expect((await post(candidate.id, old, peer)).status).toBe(409);
       expect((await post(candidate.id, { ...old, confirmed: false })).status).toBe(400);
@@ -174,6 +177,69 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
       expect(JSON.stringify(logs)).not.toMatch(/candidate|hidden/);
       expect(provider).not.toHaveBeenCalled();
     } finally { vi.stubEnv("MEMORY_CONSENT", "false"); }
+  });
+
+  it("SOH-08 scopes saved reads and writes to live members, including same-tenant revocation", async () => {
+    const { tenantId } = own;
+    const company = await db.company.create({ data: { tenantId, name: "Saved", slug: randomUUID() } });
+    const companyId = company.id;
+    const base = url.replace("/search", "");
+    const headers = {
+      Authorization: "Bearer " + jwt.sign({ tenantId, userId, role: "MEMBER" }, key),
+      "Content-Type": "application/json",
+    };
+    const get = (path = "", scope = companyId, suffix = "") =>
+      http(base + path + "?companyId=" + scope + suffix, { headers });
+    const post = (path: string, data: object) =>
+      http(base + path, { method: "POST", headers, body: JSON.stringify(data) });
+    const items = Array.from({ length: 53 }, (_, i) => ({
+      id: companyId + "-" + String(i).padStart(2, "0"), companyId, type: "SEMANTIC" as const,
+      content: "Synthetic note", status: "APPROVED" as const, metadata: { hidden: true },
+      updatedAt: new Date("2026-12-18T00:00:00Z"),
+    }));
+    await db.memoryItem.createMany({ data: items });
+    const pending = await db.memoryItem.create({ data: { companyId, type: "SEMANTIC", content: "hidden" } });
+    const retired = await db.memoryItem.create({ data: { companyId, type: "SEMANTIC", content: "hidden", status: "DEPRECATED" } });
+    const id = items[52].id;
+    const denied = async () => {
+      expect((await get()).status).toBe(404);
+      expect((await get("/" + id)).status).toBe(404);
+      const related = await get("/" + id + "/related");
+      expect(related.status).toBe(404);
+      expect(await related.json()).toEqual(await (await get("/missing/related")).json());
+      expect((await search({ companyId })).status).toBe(404);
+      expect((await post("", { companyId, type: "SEMANTIC", content: "forbidden" })).status).toBe(404);
+      const edge = (fromId: string) => post("/edges", { fromId, toId: items[0].id, relation: "supports" });
+      const hidden = await edge(id);
+      expect(hidden.status).toBe(404);
+      expect(await hidden.json()).toEqual(await (await edge("missing")).json());
+      expect(await db.memoryItem.count({ where: { companyId } })).toBe(55);
+      expect(await db.memoryEdge.count({ where: { fromId: id } })).toBe(0);
+    };
+    vi.stubEnv("MEMORY_SAVED_READ", "true");
+    try {
+      await denied();
+      const membership = await db.companyMember.create({ data: { companyId, tenantId, userId } });
+      const response = await get();
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      const fields = (id: string) => ({ id, type: "SEMANTIC", content: "Synthetic note", updatedAt: "2026-12-18T00:00:00.000Z" });
+      expect(await response.json()).toEqual(items.slice(3).reverse().map(item => fields(item.id)));
+      expect(await (await get("/" + id)).json()).toEqual(fields(id));
+      for (const other of [pending.id, retired.id, match]) expect((await get("/" + other)).status).toBe(404);
+      expect((await get("", foreign.companyId)).status).toBe(404);
+      expect((await get("", companyId, "&status=CANDIDATE")).status).toBe(400);
+      expect(await (await search({ companyId, query: "hidden" })).json()).toEqual([]);
+      expect((await post("/edges", { fromId: id, toId: match, relation: "supports" })).status).toBe(404);
+      expect((await post("/consolidate", {})).status).toBe(403);
+      await db.companyMember.update({ where: { id: membership.id }, data: { role: "OWNER" } });
+      expect((await get("/" + id)).status).toBe(200);
+      vi.stubEnv("MEMORY_SAVED_READ", "false");
+      expect((await get("/" + id)).status).toBe(404);
+      vi.stubEnv("MEMORY_SAVED_READ", "true");
+      await db.companyMember.delete({ where: { id: membership.id } });
+      await denied();
+      expect(provider).not.toHaveBeenCalled();
+    } finally { vi.stubEnv("MEMORY_SAVED_READ", "false"); }
   });
 
   function search(overrides: object) {

@@ -1,3 +1,4 @@
+import { lockMember, lockConsolidation } from "./access";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
@@ -21,11 +22,14 @@ import {
 
 export const memoryRouter = Router();
 memoryRouter.use(authMiddleware);
+memoryRouter.use((_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
 
 // Human decisions only. Never register as an agent tool.
 memoryRouter.post("/:id/consent", requirePermission("approval:decide"), async (req, res, next) => {
   try {
-    res.set("Cache-Control", "private, no-store");
     const { memoryConsent } = await import("./consent");
     res.json(await memoryConsent(req.auth!, req.params.id, req.body));
   } catch (err) { next(err); }
@@ -48,7 +52,7 @@ const searchSchema = z.object({
   companyId: identifier,
   query: nonBlank,
   type: z.enum(["EPISODIC", "SEMANTIC", "PROCEDURAL"]).optional(),
-  status: z.enum(["CANDIDATE", "APPROVED", "DEPRECATED"]).optional(),
+  status: z.literal("APPROVED").optional(),
   limit: numeric.pipe(z.number().int().min(1).max(50)).default(10),
   minConfidence: score.default(0),
   mode: z.enum(["vector", "text"]).default("vector"),
@@ -60,7 +64,11 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
     const params = searchSchema.parse(req.body);
 
     const company = await prisma.company.findFirst({
-      where: { id: params.companyId, tenantId: req.auth!.tenantId },
+      where: {
+        id: params.companyId, tenantId: req.auth!.tenantId,
+        members: { some: { tenantId: req.auth!.tenantId, userId: req.auth!.userId, role: { in: ["MEMBER", "OWNER"] } } },
+      },
+      select: { id: true },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -96,11 +104,13 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
         throw err;
       }
     }
-    const results = await tenantTx((tx) =>
-      params.mode === "vector"
-        ? searchMemory({ ...params, tenantId, queryEmbedding }, tx)
-        : searchMemoryText({ ...params, tenantId }, tx),
-    );
+    const results = await tenantTx(async tx => {
+      await lockMember(tx, req.auth!, params.companyId);
+      const input = { ...params, tenantId, status: "APPROVED" as const };
+      return params.mode === "vector"
+        ? searchMemory({ ...input, queryEmbedding }, tx)
+        : searchMemoryText(input, tx);
+    });
 
     await prisma.activityLog.create({
       data: {
@@ -112,7 +122,9 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
       },
     });
 
-    res.json(results);
+    res.json(results.map(({ id, type, content, confidence, similarity }) => ({
+      id, type, content, confidence, similarity,
+    })));
   } catch (err) { next(err); }
 });
 
@@ -124,25 +136,37 @@ const listQuery = z.object({
   status: searchSchema.shape.status.or(z.literal("")),
 });
 
-// GET /api/v1/memory?companyId=xxx — list memories
+const savedFields = { id: true, type: true, content: true, updatedAt: true } as const;
+
 memoryRouter.get("/", async (req, res, next) => {
   try {
-    const { companyId, type, status } = listQuery.parse(req.query);
-    const company = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
-    });
-    if (!company) throw new AppError(404, "Company not found");
-
-    const memories = await prisma.memoryItem.findMany({
-      where: {
-        companyId: company.id,
-        ...(type && { type }),
-        ...(status && { status }),
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
+    const { companyId, type } = listQuery.parse(req.query);
+    const memories = await tenantTx(async tx => {
+      await lockMember(tx, req.auth!, companyId);
+      return tx.memoryItem.findMany({
+        where: { companyId, status: "APPROVED", ...(type && { type }) },
+        select: savedFields,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        take: 50,
+      });
     });
     res.json(memories);
+  } catch (err) { next(err); }
+});
+
+memoryRouter.get("/:id", async (req, res, next) => {
+  try {
+    if (process.env.MEMORY_SAVED_READ !== "true") throw new AppError(404, "Memory unavailable");
+    const { companyId } = z.strictObject({ companyId: identifier }).parse(req.query);
+    const item = await tenantTx(async tx => {
+      await lockMember(tx, req.auth!, companyId);
+      return tx.memoryItem.findFirst({
+        where: { id: req.params.id, companyId, status: "APPROVED" },
+        select: savedFields,
+      });
+    });
+    if (!item) throw new AppError(404, "Memory unavailable");
+    res.json(item);
   } catch (err) { next(err); }
 });
 
@@ -160,11 +184,6 @@ memoryRouter.post("/", async (req, res, next) => {
   try {
     const data = createSchema.parse(req.body);
 
-    const company = await prisma.company.findFirst({
-      where: { id: data.companyId, tenantId: req.auth!.tenantId },
-    });
-    if (!company) throw new AppError(404, "Company not found");
-
     const storeFn = {
       EPISODIC: storeEpisodicMemory,
       SEMANTIC: storeSemanticMemory,
@@ -174,7 +193,10 @@ memoryRouter.post("/", async (req, res, next) => {
     // Package re-verifies company->tenant and runs on the tenantTx connection.
     // Embedding runs after commit (the package does not embed on a caller tx).
     const tenantId = req.auth!.tenantId;
-    const memoryId = await tenantTx((tx) => storeFn({ ...data, tenantId }, tx));
+    const memoryId = await tenantTx(async tx => {
+      await lockMember(tx, req.auth!, data.companyId);
+      return storeFn({ ...data, tenantId }, tx);
+    });
     embedInBackground(tenantId, memoryId);
 
     await prisma.activityLog.create({
@@ -192,25 +214,30 @@ memoryRouter.post("/", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+function graphItem(id: string, { tenantId, userId }: { tenantId: string; userId: string }) {
+  return prisma.memoryItem.findUnique({
+    where: {
+      id, status: "APPROVED",
+      company: { tenantId, members: { some: { userId, tenantId, role: { in: ["MEMBER", "OWNER"] } } } },
+    },
+    select: { companyId: true },
+  });
+}
+
 const relatedQuery = z.object({ relation: z.string().optional() });
 
 // GET /api/v1/memory/:id/related — get related memories via graph
 memoryRouter.get("/:id/related", async (req, res, next) => {
   try {
     const { relation } = relatedQuery.parse(req.query);
-    // Verify the memory item belongs to this tenant
-    const memory = await prisma.memoryItem.findUnique({
-      where: { id: req.params.id },
-      include: { company: { select: { tenantId: true } } },
-    });
-    if (!memory || memory.company.tenantId !== req.auth!.tenantId) {
-      throw new AppError(404, "Memory item not found");
-    }
+    const memory = await graphItem(req.params.id, req.auth!);
+    if (!memory) throw new AppError(404, "Memory item not found");
 
     const tenantId = req.auth!.tenantId;
-    const related = await tenantTx((tx) =>
-      getRelatedMemories(tenantId, req.params.id, relation, "both", tx),
-    );
+    const related = await tenantTx(async tx => {
+      await lockMember(tx, req.auth!, memory.companyId);
+      return getRelatedMemories(tenantId, req.params.id, relation, "both", tx, memory.companyId);
+    });
     res.json(related);
   } catch (err) { next(err); }
 });
@@ -227,20 +254,23 @@ memoryRouter.post("/edges", async (req, res, next) => {
   try {
     const data = edgeSchema.parse(req.body);
 
-    // Verify both memory items belong to this tenant
     const [fromMem, toMem] = await Promise.all([
-      prisma.memoryItem.findUnique({ where: { id: data.fromId }, include: { company: { select: { tenantId: true } } } }),
-      prisma.memoryItem.findUnique({ where: { id: data.toId }, include: { company: { select: { tenantId: true } } } }),
+      graphItem(data.fromId, req.auth!), graphItem(data.toId, req.auth!),
     ]);
-    if (!fromMem || fromMem.company.tenantId !== req.auth!.tenantId) {
-      throw new AppError(404, "Source memory item not found");
-    }
-    if (!toMem || toMem.company.tenantId !== req.auth!.tenantId) {
-      throw new AppError(404, "Target memory item not found");
+    if (!fromMem || !toMem || toMem.companyId !== fromMem.companyId) {
+      throw new AppError(404, "Memory item not found");
     }
 
     const tenantId = req.auth!.tenantId;
-    const edgeId = await tenantTx((tx) => addEdge({ ...data, tenantId }, tx));
+    const edgeId = await tenantTx(async tx => {
+      await lockMember(tx, req.auth!, fromMem.companyId);
+      const endpoints = [...new Set([data.fromId, data.toId])];
+      const count = await tx.memoryItem.count({
+        where: { id: { in: endpoints }, companyId: fromMem.companyId, status: "APPROVED" },
+      });
+      if (count !== endpoints.length) throw new AppError(404, "Memory item not found");
+      return addEdge({ ...data, tenantId }, tx);
+    }, { isolationLevel: "RepeatableRead" });
     res.status(201).json({ edgeId });
   } catch (err) { next(err); }
 });
@@ -250,7 +280,10 @@ memoryRouter.post("/consolidate", memoryConsolidateLimiter, async (req, res, nex
   try {
     // BRA-221: every database step of the consolidation runs through tenantTx (app.tenant_id
     // bound, short transactions; the embedding provider is called outside any of them).
-    const result = await runConsolidation(req.auth!.tenantId, (fn) => tenantTx(fn));
+    const result = await runConsolidation(req.auth!.tenantId, fn => tenantTx(async tx => {
+      await lockConsolidation(tx, req.auth!);
+      return fn(tx);
+    }, { isolationLevel: "RepeatableRead" }));
 
     await prisma.activityLog.create({
       data: {
