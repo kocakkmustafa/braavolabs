@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/lib/artifact-review.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Restricted authority transaction locks the bound tenant run, account, both live sessions and enrolled credential before checking the DB clock. Tenant and all IDs bound in SQL."
+  },
+  {
     "file": "packages/api/src/index.ts",
     "kind": "queryRaw",
     "count": 1,
