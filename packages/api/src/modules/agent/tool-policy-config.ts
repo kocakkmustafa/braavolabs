@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /**
  * BRA-217: which plan may put which TIER of tool on an agent. Deliberately NOT part of
  * `@ai-company-os/core` `plans.ts` / `PLAN_LIMITS` (Orchestration decision 2026-12-02): the tool tiers are a
@@ -58,3 +60,55 @@ export const CONNECTOR_TOOL_NAME_PATTERN = /^mcp_[A-Za-z0-9_.-]{1,143}$/;
 
 /** A request with more distinct names than this is malformed (the registry holds well under 100 tools). */
 export const MAX_TOOLS_PER_AGENT = 200;
+
+// ENT-01: MCP-only subset of braavo-core/tool-restrictions v1. The API is
+// compiled under its own rootDir. A parity test pins the shared wire format.
+const scopeId = z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/);
+const connectorName = z.string().regex(CONNECTOR_TOOL_NAME_PATTERN);
+const bounded = z.custom<unknown[]>((v) => Array.isArray(v) && v.length <= MAX_TOOLS_PER_AGENT);
+export const mcpPolicySchema = z.strictObject({
+  version: z.literal(1),
+  tenantId: scopeId,
+  agentId: scopeId,
+  rules: bounded.pipe(z.array(z.strictObject({
+    toolName: connectorName,
+    restriction: z.enum(["deny", "require-approval"]),
+  }))),
+});
+
+/** Server context only. Rebuild from the acting agent and current authorization
+ * on every call including replay. Never use model input or stored names as scope. */
+export interface McpRestrictions {
+  agentId: string;
+  runnable: readonly string[];
+  policy: unknown;
+  baseline: "inherit" | "deny" | "require-approval";
+}
+
+export function mcpRestriction(
+  config: McpRestrictions | undefined,
+  tenantId: string,
+  toolName: string,
+  installed: ReadonlyMap<string, { name: string }> | undefined,
+): McpRestrictions["baseline"] {
+  try {
+    if (config?.baseline !== "inherit" && config?.baseline !== "require-approval") return "deny";
+    const parsed = mcpPolicySchema.safeParse(config.policy);
+    const scope = bounded.pipe(z.array(connectorName)).safeParse(config.runnable);
+    if (!parsed.success || !scope.success || parsed.data.tenantId !== tenantId ||
+        parsed.data.agentId !== config.agentId) return "deny";
+    const names = new Set(scope.data);
+    if (!names.has(toolName)) return "deny";
+    for (const name of names) if (installed?.get(name)?.name !== name) return "deny";
+    const seen = new Set<string>();
+    let result: McpRestrictions["baseline"] = config.baseline;
+    for (const rule of parsed.data.rules) {
+      if (!names.has(rule.toolName) || seen.has(rule.toolName)) return "deny";
+      seen.add(rule.toolName);
+      if (rule.toolName === toolName) result = rule.restriction;
+    }
+    return result;
+  } catch {
+    return "deny";
+  }
+}
