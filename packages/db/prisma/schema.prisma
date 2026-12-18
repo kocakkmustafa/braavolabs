@@ -380,6 +380,7 @@ model IapWebhookDelivery {
 // mobile app's CHANNELS list — approvals + risks ON, runs + drafts OFF
 // (signal vs. noise).
 model NotificationPref {
+  suppressWhenDesktopActive Boolean @default(false) @map("suppress_when_desktop_active")
   id        String   @id @default(cuid())
   userId    String   @unique @map("user_id")
   approvals Boolean  @default(true)
