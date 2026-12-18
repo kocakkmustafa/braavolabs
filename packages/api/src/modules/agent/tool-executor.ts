@@ -1440,9 +1440,11 @@ export async function executeTool(
   } finally {
     if (event && guard) {
       const {finishTool,toolScope} = await import("../../lib/run-loop-store");
-      const action = await toolScope(tenantId,()=>finishTool(event,ran?.paidBase === "completed" ? "success" : "failure"))
-        .catch(() => { throw new ResumeClaimError(false); });
-      if (action !== "continue") guard.paused = true;
+      // Retry only the same completion, never the handler. A lost reply
+      // after commit returns the original disposition under the run lock.
+      const record = () => toolScope(tenantId, () => finishTool(event, ran?.paidBase === "completed" ? "success" : "failure"));
+      const action = await record().catch(record).catch(() => { throw new ResumeClaimError(false); });
+      if (action === "pause" || action === "drain") guard.paused = true;
       if (action === "pause") {
         const {deliverToolNotice} = await import("../governance/tool-notice");
         await deliverToolNotice(event.tenantId,event.runId).catch(() => logger.warn({runId},"Pending tool notice"));

@@ -141,7 +141,11 @@ export function finishTool(d: Dispatch, outcome: "success" | "failure", transact
     const { tenantId, runId, tool } = d;
     const scope = { tenantId, runId };
     const receipt = await tx.runToolCompletion.findFirstOrThrow({ where: binding(d) });
-    if (receipt.sequence !== null) return "duplicate" as const;
+    if (receipt.sequence !== null) {
+      if (receipt.outcome !== outcome) throw new Error("Conflicting tool outcome");
+      if (receipt.reason && !receipt.resumed) return "pause" as const;
+      return status === "RUNNING" ? "duplicate" as const : "drain" as const;
+    }
     const owner = await currentOwner(tx, tenantId, d.companyId);
 
     const last = await tx.runToolCompletion.findFirst({ where: { ...scope, sequence: { not: null } }, orderBy: { sequence: "desc" } });

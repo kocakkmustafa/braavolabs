@@ -739,7 +739,7 @@ async function checkTurnBoundaryInterrupt(
   if (!govContext) return;
   let runStatus: string | undefined;
   let openLedger: { id: string; runStepId?: string | null; checkpoint: unknown } | null = null;
-  if (govContext.hierarchical) {
+  if (govContext.hierarchical || govContext.toolGuard) {
     const run = await readHierarchicalRun(govContext);
     runStatus = run.status;
     openLedger = run.handoff;
@@ -762,12 +762,11 @@ async function checkTurnBoundaryInterrupt(
         { runId: govContext.runId, err },
         "turn-boundary interrupt check failed (non-fatal — continuing the turn)",
       );
-      if (govContext.toolGuard) throw new ResumeClaimError(false);
       return;
     }
   }
 
-  const interrupted = openLedger !== null || (govContext.hierarchical
+  const interrupted = openLedger !== null || (govContext.hierarchical || govContext.toolGuard
     ? runStatus !== "RUNNING"
     : runStatus === "PAUSED" || runStatus === "CANCELLED");
   if (!interrupted) return;
@@ -1282,7 +1281,7 @@ async function runProviderAgentLoopInner(
 
   // A stop may land during steering, backoff, capability negotiation or
   // provider failover. Check at each dispatch as well as before the drain.
-  const beforeModel = govContext?.hierarchical ? async () => {
+  const beforeModel = govContext?.hierarchical || govContext?.toolGuard ? async () => {
     await checkTurnBoundaryInterrupt(govContext, buildCheckpoint);
     await govContext.assertResumeClaim?.();
   } : govContext?.assertResumeClaim;
@@ -1532,7 +1531,7 @@ async function runProviderAgentLoopInner(
         serializeCheckpoint(checkpointMessages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash),
         // Tool turns can also end the loop. An approval interrupt takes
         // precedence even on the very last turn (the runner checks its latch).
-        !continuing || turn + 1 >= effectiveMaxTurns ? result.content ?? "" : undefined,
+        !govContext.toolGuard?.paused && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
       );
       if (!saved && govContext.toolGuard) throw new ResumeClaimError(false);
     }
@@ -1661,6 +1660,7 @@ export async function runAgentLoop(config: {
   if (env.LLM_PROVIDER === "local") {
     const gov = config.govContext;
     if (gov && (process.env.PROVIDER_SPEND_CAP === "true" || process.env.RUN_LOOP_BUDGET === "true")) throw new SpendBlocked("unbounded");
+    if (gov?.toolGuard) throw new Error("Local CLI cannot attest individual tool completions");
     let admitted = false;
     const checkLocal = gov?.hierarchical ? async () => {
       const run = await readHierarchicalRun(gov);
