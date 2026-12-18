@@ -59,6 +59,8 @@ export interface AccuracyBenchOptions {
   now?: () => number;
 }
 
+class InvalidSimulationCost extends Error {}
+
 const DEFAULT_MAX_COST_USD = 1.0;
 
 const KNOWN_PROVIDERS: readonly RunBenchOptions["provider"][] = [
@@ -135,7 +137,7 @@ export async function runAccuracyBench(opts: AccuracyBenchOptions): Promise<Accu
       } else {
         const costKnown = Number.isFinite(r.cost) && r.cost >= 0;
         if (opts.simulation) {
-          if (quote === undefined || r.cost !== quote / 1e6) throw new Error("Invalid simulation quote");
+          if (quote === undefined || r.cost !== quote / 1e6) throw new InvalidSimulationCost("Invalid simulation quote");
           simulatedMicros += quote;
           total = simulatedMicros / 1e6;
         } else total += costKnown ? r.cost : estimate;
@@ -146,6 +148,7 @@ export async function runAccuracyBench(opts: AccuracyBenchOptions): Promise<Accu
         });
       }
     } catch (e) {
+      if (e instanceof InvalidSimulationCost) throw e;
       // A fake timeout/error never generated tokens. Do not invent a price.
       if (!opts.simulation) total += estimate;
       records.push({

@@ -55,7 +55,7 @@ benchRouter.get("/", systemScope("route:bench-public"), async (_req, res, next) 
           ranAt: true,
         },
       });
-      const rows = runs.map(({ scoresByTask, ...row }) => ({ ...row, ...recordedProfile(scoresByTask) }));
+      const rows = runs.map(({ scoresByTask, ...row }) => ({ ...row, ...recordedProfile(scoresByTask, s.maxScorePerTask) }));
       const latestByKey = new Map<string, typeof rows[number]>();
       for (const row of rows) {
         const key = profileKey(row);

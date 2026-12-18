@@ -183,3 +183,11 @@ it("refuses unavailable or unaffordable simulation quotes before running", async
   }
   expect(run).not.toHaveBeenCalled();
 });
+
+it.each([NaN, 0.002])("aborts the comparison if returned cost %s cannot reconcile", async (cost) => {
+  const run = vi.fn(okRun(1, cost));
+  await expect(runAccuracyBench({
+    suiteSlug: "s", candidates: CANDS, simulation: { micros: () => 1000, run },
+  })).rejects.toThrow("Invalid simulation quote");
+  expect(run).toHaveBeenCalledTimes(1);
+});

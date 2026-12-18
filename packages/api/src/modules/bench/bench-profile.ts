@@ -13,7 +13,11 @@ export const profileFields = {
     .optional(),
   reasoningEffort: z.enum(["low", "medium", "high"]).optional(),
 };
-const profile = z.object(profileFields);
+const scoredTask = z.object({
+  ...profileFields,
+  taskId: z.string().trim().min(1),
+  score: z.number().int().nonnegative(),
+});
 export type BenchSelection = ModelSelection & { role?: string };
 
 export function profileKey(c: { provider: string; model: string; role?: string | null; reasoningEffort?: string | null }) {
@@ -22,10 +26,13 @@ export function profileKey(c: { provider: string; model: string; role?: string |
 
 // Public history: never infer dimensions from notes, prompts or model names.
 // A dimension is attributable only when every task records the same value.
-export function recordedProfile(scores: unknown) {
+export function recordedProfile(scores: unknown, maxScore: number) {
   const missing = { role: null, reasoningEffort: null };
   if (!Array.isArray(scores) || !scores.length) return missing;
-  const tasks = scores.map((row) => profile.safeParse(row).data);
+  const parsed = z.array(scoredTask).safeParse(scores);
+  if (!parsed.success || !Number.isFinite(maxScore)) return missing;
+  const tasks = parsed.data;
+  if (tasks.some((row) => row.score > maxScore) || new Set(tasks.map((row) => row.taskId)).size !== tasks.length) return missing;
   const first = tasks[0];
   return {
     role: first?.role && tasks.every((t) => t?.role === first.role) ? first.role : null,

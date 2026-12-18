@@ -122,14 +122,16 @@ describe("public reads exclude non-COMPLETED BenchRun rows", () => {
 
 it("keeps latest public measurements per recorded profile without exposing task data", async () => {
   const row = { provider: "OPENAI", model: "same", scoreNormalised: 1 };
-  const a = { role: "worker", reasoningEffort: "low", reason: "private" };
+  const a = { taskId: "first", score: 1, role: "worker", reasoningEffort: "low", judgeNotes: "private" };
   m.runs.mockResolvedValueOnce([
-    { ...row, id: "a", scoresByTask: [a, a] },
+    { ...row, id: "a", scoresByTask: [a, { ...a, taskId: "second" }] },
     { ...row, id: "older", scoresByTask: [a] },
     { ...row, id: "b", scoresByTask: [{ ...a, role: "manager" }] },
     { ...row, id: "c", scoresByTask: [{ ...a, reasoningEffort: "high" }] },
-    { ...row, id: "mixed", scoresByTask: [a, { ...a, role: "manager" }] },
-    { ...row, id: "legacy", scoresByTask: [{ score: 2 }] },
+    { ...row, id: "mixed", scoresByTask: [a, { ...a, taskId: "second", role: "manager" }] },
+    { ...row, id: "legacy", scoresByTask: [{ taskId: "old", score: 1 }] },
+    { ...row, id: "invalid", scoresByTask: [{ role: "reviewer", reasoningEffort: "medium" }] },
+    { ...row, id: "duplicate", scoresByTask: [a, a] },
   ]);
   const [suite] = (await (await fetch(base + "/")).json()) as { leaderboard: unknown[] }[];
   expect(suite.leaderboard).toMatchObject([
