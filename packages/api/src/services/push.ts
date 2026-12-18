@@ -1,3 +1,4 @@
+import { bounded } from "../modules/device/bounded";
 /**
  * Expo Push API client — sends push notifications to the mobile
  * companion app (Apps/Braavo). We talk to https://exp.host/--/api/v2/push/send
@@ -43,7 +44,7 @@ export interface NotifyPayload {
   localized?: NotificationDescriptor;
 }
 
-type NotificationDevice = PushDevice;
+type NotificationDevice = PushDevice & { checkActivity?: boolean };
 
 interface ExpoPushTicket {
   status: "ok" | "error";
@@ -87,9 +88,9 @@ async function devicesForUserKind(
   })();
 
   if (!allowed) return [];
-
-  // Legacy rows and superseded accounts cannot receive new server pushes.
-  return currentPushDevices(userId);
+  const devices = await currentPushDevices(userId);
+  return prefs?.suppressWhenDesktopActive && kind !== "approval" && kind !== "risk"
+    ? devices.map(d => ({ ...d, checkActivity: true })) : devices;
 }
 
 /**
@@ -163,7 +164,15 @@ async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
   const { data: linkData, dropped } = deepLinkDataFor(payload.data);
   if (dropped.length) logger.warn({ kind: payload.data.kind, dropped }, "Push deep-link fields dropped by contract");
   for (let i = 0; i < devices.length; i += MAX_BATCH) {
-    await withCurrentPushDelivery(devices.slice(i, i + MAX_BATCH), async live => {
+    let batch = devices.slice(i, i + MAX_BATCH);
+    const owners = new Set(batch.filter(d => d.checkActivity).map(d => d.userId));
+    if (owners.size) {
+      const { desktopActive } = await import("../modules/device/activity");
+      const quiet = new Set(await Promise.all([...owners].map(async id => await desktopActive(id) ? id : null)));
+      batch = batch.filter(d => !quiet.has(d.userId));
+    }
+    if (!batch.length) continue;
+    await withCurrentPushDelivery(batch, async live => {
       const messages = live.map(d => ({
         to: d.pushToken, sound: "default" as const,
         title: payload.localized ? notificationText(d.locale, payload.localized.title, payload.localized.parameters) : payload.title,
@@ -188,5 +197,34 @@ async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
       // delivery/ownership locks remain held; opaque high-water fences survive.
       return dead;
     });
+  }
+}
+
+// No caller-supplied address, text or deep link. A ticket confirms acceptance only.
+export async function diagnosticPush({ userId, pushSessionId }: { userId: string; pushSessionId?: string }) {
+  if (process.env.NOTIFICATION_TEST_SEND !== "true" || !pushSessionId) return "unavailable";
+  try {
+    const { redis } = await import("../lib/redis");
+    const lease = await bounded(redis.set("notifications:test:" + userId, "1", "EX", 60, "NX"), null);
+    if (lease !== "OK") return "limited";
+    const targets = (await currentPushDevices(userId)).filter(d => d.userId === userId && d.pushSessionId === pushSessionId);
+    if (targets.length !== 1) return "unavailable";
+    let accepted = false;
+    await withCurrentPushDelivery(targets, async live => {
+      if (live.length !== 1 || live[0].id !== targets[0].id) return [];
+      const response = await fetch(EXPO_ENDPOINT, {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(5000),
+        body: JSON.stringify([{ to: live[0].pushToken, title: "Braavolabs", body: "Test notification", sound: "default", channelId: "default" }]),
+      });
+      if (!response.ok) return [];
+      const json = await response.json() as ExpoPushResponse;
+      if (json.errors?.length || json.data?.length !== 1) return [];
+      const ticket = json.data[0];
+      accepted = ticket.status === "ok" && !!ticket.id;
+      return ticket.status === "error" && ticket.details?.error === "DeviceNotRegistered" ? live : [];
+    });
+    return accepted ? "accepted" : "unconfirmed";
+  } catch {
+    return "unconfirmed";
   }
 }

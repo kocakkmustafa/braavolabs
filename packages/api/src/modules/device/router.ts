@@ -65,11 +65,12 @@ deviceRouter.get("/notification-prefs", async (req, res, next) => {
         risks: existing.risks,
         runs: existing.runs,
         drafts: existing.drafts,
+        suppressWhenDesktopActive: existing.suppressWhenDesktopActive,
       });
       return;
     }
     // Defaults match schema column defaults — see prisma/schema.prisma.
-    res.json({ approvals: true, risks: true, runs: false, drafts: false });
+    res.json({ approvals: true, risks: true, runs: false, drafts: false, suppressWhenDesktopActive: false });
   } catch (err) {
     next(err);
   }
@@ -81,6 +82,7 @@ const prefsUpdateSchema = z
     risks: z.boolean(),
     runs: z.boolean(),
     drafts: z.boolean(),
+    suppressWhenDesktopActive: z.boolean(),
   })
   .partial();
 
@@ -101,8 +103,24 @@ deviceRouter.patch("/notification-prefs", async (req, res, next) => {
       risks: updated.risks,
       runs: updated.runs,
       drafts: updated.drafts,
+      suppressWhenDesktopActive: updated.suppressWhenDesktopActive,
     });
   } catch (err) {
     next(err);
   }
+});
+
+deviceRouter.post("/desktop-interaction", async (req, res, next) => {
+  try {
+    const { interaction, recordInteraction } = await import("./activity");
+    res.json({ recorded: await recordInteraction(req.auth!, interaction.parse(req.body)) });
+  } catch (err) { next(err); }
+});
+
+deviceRouter.post("/notification-test", async (req, res, next) => {
+  try {
+    z.object({}).strict().parse(req.body);
+    const { diagnosticPush } = await import("../../services/push");
+    res.json({ result: await diagnosticPush(req.auth!) });
+  } catch (err) { next(err); }
 });

@@ -41,7 +41,7 @@ describe("versioned per-device language routes", () => {
     expect(authIndex).toBe(1);
     expect(layers[0]).toBe(route("delete", "/push-session"));
     expect(layers.slice(authIndex + 1).filter((item: any) => item.route).map((item: any) => item.route.path)).toEqual([
-      "/push-token", "/push-token/locale", "/push-token", "/notification-prefs", "/notification-prefs",
+      "/push-token", "/push-token/locale", "/push-token", "/notification-prefs", "/notification-prefs", "/desktop-interaction", "/notification-test",
     ]);
 
     // Proof validation lives in cleanupPushSession; this route must not
@@ -167,19 +167,33 @@ describe("legacy-compatible notification preferences", () => {
     const { json, next } = await invoke("get", "/notification-prefs", undefined, legacyActor);
     expect(next).not.toHaveBeenCalled();
     expect(db.notificationPref.findUnique).toHaveBeenCalledExactlyOnceWith({ where: { userId: "legacy-owner" } });
-    expect(json).toHaveBeenCalledWith({ approvals: true, risks: true, runs: false, drafts: false });
+    expect(json).toHaveBeenCalledWith({ approvals: true, risks: true, runs: false, drafts: false, suppressWhenDesktopActive: false });
   });
 
   it("returns existing preferences and saves only supported flags under authenticated user ownership", async () => {
-    const prefs = { approvals: false, risks: true, runs: true, drafts: false };
+    const prefs = { approvals: false, risks: true, runs: true, drafts: false, suppressWhenDesktopActive: false };
     db.notificationPref.findUnique.mockResolvedValue(prefs);
     const read = await invoke("get", "/notification-prefs", undefined, legacyActor);
     expect(read.json).toHaveBeenCalledWith(prefs);
-    db.notificationPref.upsert.mockResolvedValue({ ...prefs, drafts: true });
-    const patch = await invoke("patch", "/notification-prefs", { drafts: true, userId: "foreign-owner", pushSessionId: "forged-session" }, legacyActor);
+    db.notificationPref.upsert.mockResolvedValue({ ...prefs, suppressWhenDesktopActive: true });
+    const patch = await invoke("patch", "/notification-prefs", { suppressWhenDesktopActive: true, userId: "foreign-owner", pushSessionId: "forged-session" }, legacyActor);
     expect(patch.next).not.toHaveBeenCalled();
-    expect(db.notificationPref.upsert).toHaveBeenCalledExactlyOnceWith({ where: { userId: "legacy-owner" }, create: { userId: "legacy-owner", drafts: true }, update: { drafts: true } });
-    expect(patch.json).toHaveBeenCalledWith({ success: true, ...prefs, drafts: true });
+    expect(db.notificationPref.upsert).toHaveBeenCalledExactlyOnceWith({ where: { userId: "legacy-owner" }, create: { userId: "legacy-owner", suppressWhenDesktopActive: true }, update: { suppressWhenDesktopActive: true } });
+    expect(patch.json).toHaveBeenCalledWith({ success: true, ...prefs, suppressWhenDesktopActive: true });
     expect(ownership.register).not.toHaveBeenCalled();
   });
+});
+
+it("rejects forged targets, timestamps and malformed preferences before dispatch", async () => {
+  for (const [path, body] of [
+    ["/notification-test", { userId: "another" }],
+    ["/notification-test", { token: "foreign" }],
+    ["/desktop-interaction", { sessionId: "unverified", foreground: true, interactedAt: "now" }],
+  ] as const) {
+    const result = await invoke("post", path, body);
+    expect(result.next).toHaveBeenCalledWith(expect.objectContaining({ name: "ZodError" }));
+  }
+  const patch = await invoke("patch", "/notification-prefs", { suppressWhenDesktopActive: "false" });
+  expect(patch.next).toHaveBeenCalledOnce();
+  expect(db.notificationPref.upsert).not.toHaveBeenCalled();
 });
