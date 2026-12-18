@@ -149,6 +149,7 @@ describe("consumeGrant", () => {
     const res = await consumeGrant(client, expected, NOW, { useWindow: true });
     expect(res).toEqual({ ok: true, approvalId: "ap-1" });
     expect(findMany.mock.calls[0][0].where).toEqual({
+      NOT: { id: { startsWith: "p16\\_" } },
       runId: "run-1",
       tenantId: "tenant-1",
       actionHash: expected.actionHash,
