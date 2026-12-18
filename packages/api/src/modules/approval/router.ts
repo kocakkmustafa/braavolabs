@@ -1,3 +1,4 @@
+import { capturePairingHandle } from "../device-pairing/handle";
 import { pairedApproval } from "./paired-approval";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
@@ -26,6 +27,7 @@ import {
 } from "./artifact";
 
 export const approvalRouter = Router();
+approvalRouter.use(capturePairingHandle);
 approvalRouter.use(authMiddleware);
 
 // Separate from tenant-wide list access. Binding proof is request-local.
