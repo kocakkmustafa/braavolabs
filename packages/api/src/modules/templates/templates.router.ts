@@ -12,6 +12,7 @@
 import { portableSnapshot, portablePrimitives } from "./portable-snapshot";
 import { Router } from "express";
 import { z } from "zod";
+import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
@@ -50,7 +51,11 @@ const tenantRouter = Router();
 // router-level guard would 401 every public template lookup on its way past.
 // Same reasoning as the per-route systemScope markers (BR-P0-004).
 
-tenantRouter.get("/my-installs", authMiddleware, async (req, res, next) => {
+// Tenant-wide library and reviews use the same ADMIN+ gate as marketplace
+// connectors. CompanyMember does not grant tenant-wide publishing authority.
+const manageLibrary = requirePermission("marketplace:connector-manage");
+
+tenantRouter.get("/my-installs", authMiddleware, manageLibrary, async (req, res, next) => {
   try {
     const installs = await prisma.templateInstall.findMany({
       where: { tenantId: req.auth!.tenantId },
@@ -63,17 +68,11 @@ tenantRouter.get("/my-installs", authMiddleware, async (req, res, next) => {
 
 const installSchema = z.object({ companyNameOverride: z.string().min(1).max(120).optional() });
 
-tenantRouter.post("/:slug/install", authMiddleware, async (req, res, next) => {
+tenantRouter.post("/:slug/install", authMiddleware, manageLibrary, async (req, res, next) => {
   try {
     const body = installSchema.parse(req.body);
     const t = await prisma.companyTemplate.findUnique({ where: { slug: req.params.slug } });
     if (!t) throw new AppError(404, "Template not found");
-    if (t.pricing === "PAID") {
-      throw new AppError(
-        503,
-        "Paid template installation is unavailable until verified checkout is implemented.",
-      );
-    }
     const result = await installTemplate(t.id, req.auth!.tenantId, body, req.auth!.userId, { role: req.auth!.role });
     res.status(201).json(result);
   } catch (err) { next(err); }
@@ -90,11 +89,13 @@ const rateSchema = z.object({
   review: z.string().max(2000).optional(),
 });
 
-tenantRouter.post("/:slug/rate", authMiddleware, async (req, res, next) => {
+tenantRouter.post("/:slug/rate", authMiddleware, manageLibrary, async (req, res, next) => {
   try {
     const body = rateSchema.parse(req.body);
     const t = await prisma.companyTemplate.findUnique({ where: { slug: req.params.slug } });
     if (!t) throw new AppError(404, "Template not found");
+    if ((t.visibility === "PRIVATE" && t.publisherTenantId !== req.auth!.tenantId) ||
+        (t.visibility === "PUBLIC" && !t.isApproved)) throw new AppError(404, "Template not found");
     await rateTemplate(t.id, req.auth!.tenantId, body.rating, body.review);
     res.json({ success: true });
   } catch (err) { next(err); }
@@ -118,7 +119,7 @@ const publishSchema = z.object({
   visibility: z.enum(["PUBLIC", "UNLISTED", "PRIVATE"]).default("PRIVATE"),
 });
 
-tenantRouter.post("/publish", authMiddleware, async (req, res, next) => {
+tenantRouter.post("/publish", authMiddleware, manageLibrary, async (req, res, next) => {
   try {
     const body = publishSchema.parse(req.body);
     if (body.pricing === "PAID" && !body.priceUsd) {
@@ -137,40 +138,27 @@ tenantRouter.post("/publish", authMiddleware, async (req, res, next) => {
     if (existing && existing.publisherTenantId !== req.auth!.tenantId) {
       throw new AppError(409, "Template slug already taken by another publisher");
     }
-    const t = await prisma.companyTemplate.upsert({
-      where: { slug: body.slug },
-      create: {
-        slug: body.slug,
-        name: body.name,
-        version: body.version,
-        vendor: body.vendor,
-        description: body.description,
-        iconUrl: body.iconUrl,
-        screenshotUrls: body.screenshotUrls as any,
-        snapshot: snapshot as any,
-        primitives: snapshot.primitives as any,
-        pricing: body.pricing,
-        priceUsd: body.priceUsd,
-        visibility: body.visibility,
-        publisherTenantId: req.auth!.tenantId,
-        isApproved: body.visibility !== "PUBLIC",
-      },
-      update: {
-        name: body.name,
-        version: body.version,
-        vendor: body.vendor,
-        description: body.description,
-        iconUrl: body.iconUrl,
-        screenshotUrls: body.screenshotUrls as any,
-        snapshot: snapshot as any,
-        primitives: snapshot.primitives as any,
-        pricing: body.pricing,
-        priceUsd: body.priceUsd,
-        visibility: body.visibility,
-        // PUBLIC version bump → require re-approval to defend
-        // against a published-then-swapped malicious snapshot.
-        isApproved: body.visibility !== "PUBLIC" ? true : !!(existing?.isApproved && existing.version === body.version),
-      },
+    const { sourceCompanyId: _source, ...metadata } = body;
+    const data = {
+      ...metadata,
+      snapshot: snapshot as any,
+      primitives: snapshot.primitives as any,
+      // Even an unchanged version can replace the entire snapshot.
+      isApproved: body.visibility !== "PUBLIC",
+    };
+    const publisherTenantId = req.auth!.tenantId;
+    const t = await (existing
+      ? prisma.companyTemplate.update({
+          where: { id: existing.id, slug: body.slug, publisherTenantId, updatedAt: existing.updatedAt },
+          data: { ...data, updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) },
+        })
+      : prisma.companyTemplate.create({ data: { ...data, publisherTenantId } })
+    ).catch((err) => {
+      // A concurrent create must never become another publisher's update.
+      if (err.code === "P2002" || err.code === "P2025") {
+        throw new AppError(409, "Template changed, refresh before publishing");
+      }
+      throw err;
     });
     res.json({
       id: t.id,
@@ -184,15 +172,44 @@ tenantRouter.post("/publish", authMiddleware, async (req, res, next) => {
 
 // Admin approval gate, env-listed admin emails (same approach as the
 // connector marketplace).
+async function requireModerator(userId: string) {
+  const adminEmails = (process.env.MARKETPLACE_ADMIN_EMAILS ?? "")
+    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+  const me = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, emailVerifiedAt: true } });
+  if (!me?.emailVerifiedAt || !adminEmails.includes(me.email.toLowerCase())) {
+    throw new AppError(403, "Template moderation is restricted to platform admins");
+  }
+}
+
+tenantRouter.get("/:slug/review", authMiddleware, async (req, res, next) => {
+  try {
+    await requireModerator(req.auth!.userId);
+    const pending = await prisma.companyTemplate.findUnique({
+      where: {
+        slug: req.params.slug, visibility: "PUBLIC", isApproved: false,
+        publisherTenantId: { not: req.auth!.tenantId },
+      },
+    });
+    if (!pending) throw new AppError(404, "Template not found");
+    res.setHeader("Cache-Control", "no-store");
+    res.json(publicDetail(pending));
+  } catch (err) { next(err); }
+});
+
 tenantRouter.post("/:slug/approve", authMiddleware, async (req, res, next) => {
   try {
-    const adminEmails = (process.env.MARKETPLACE_ADMIN_EMAILS ?? "")
-      .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-    const me = await prisma.user.findUnique({ where: { id: req.auth!.userId }, select: { email: true } });
-    if (!me || !adminEmails.includes(me.email.toLowerCase())) {
-      throw new AppError(403, "Template moderation is restricted to platform admins");
-    }
-    await prisma.companyTemplate.update({ where: { slug: req.params.slug }, data: { isApproved: true } });
+    await requireModerator(req.auth!.userId);
+    // Compare the reviewed revision, not just a reusable catalog slug.
+    const reviewed = z.object({ id: z.string().min(1), updatedAt: z.string().datetime() }).parse(req.body);
+    const result = await prisma.companyTemplate.updateMany({
+      where: {
+        id: reviewed.id, slug: req.params.slug, updatedAt: new Date(reviewed.updatedAt),
+        visibility: "PUBLIC", isApproved: false,
+        publisherTenantId: { not: req.auth!.tenantId },
+      },
+      data: { isApproved: true },
+    });
+    if (!result.count) throw new AppError(409, "Template is not eligible for this review");
     res.json({ success: true });
   } catch (err) { next(err); }
 });
@@ -218,6 +235,11 @@ templatesRouter.get("/:slug", systemScope("route:templates-public"), async (req,
       take: 10,
       select: { rating: true, review: true, createdAt: true },
     });
-    res.json({ ...t, primitives: portablePrimitives(t.primitives), snapshot: portableSnapshot(t.snapshot), recentRatings: ratings });
+    res.json({ ...publicDetail(t), recentRatings: ratings });
   } catch (err) { next(err); }
 });
+
+function publicDetail(t: NonNullable<Awaited<ReturnType<typeof prisma.companyTemplate.findUnique>>>) {
+  const { publisherTenantId: _publisher, ...detail } = t;
+  return { ...detail, primitives: portablePrimitives(t.primitives), snapshot: portableSnapshot(t.snapshot) };
+}
