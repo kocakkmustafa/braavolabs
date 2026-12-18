@@ -161,6 +161,29 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       expect(attempts.map(a => a.status).sort()).toEqual(["COMPLETED", "FAILED"]);
       expect(invoke).toHaveBeenCalledTimes(1);
       expect(invoke).toHaveBeenCalledWith(connector.mcpServerUrl, "API_KEY", expect.anything(), "read", { q: "one" });
+
+      // ENT-08: exercise the actual run permit, grant consumption and checkpoint reader.
+      const { runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls");
+      const { approvalPauseText } = await import("../../modules/agent/approval-pause");
+      const { missingSession } = await import("../../lib/mcp-recovery");
+      const { AppError } = await import("../../middleware/error");
+      const next = await inTenant(() => executeTool(toolName, { q: "two" }, governed));
+      expect(next.status).toBe("PENDING_APPROVAL");
+      const approvalId = next.approvalId!;
+      await db.approval.update({ where: { id: approvalId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+      invoke.mockRejectedValueOnce(new AppError(502, missingSession));
+      const resume = () => inTenant(() => runApprovedPausedCalls({
+        ...governed, claimStartedAt: startedAt, approvalIds: [approvalId], allowedToolNames: [toolName],
+        messages: [{ role: "tool", toolCallId: "second", content: JSON.stringify({ error: approvalPauseText(approvalId) }) }],
+      }));
+      for (const result of [await resume(), await resume()]) {
+        expect(result.outcomes[0]).toMatchObject({ state: "UNKNOWN", mayHaveRun: true, error: missingSession });
+        expect(JSON.parse(String(result.messages[0].content))).toEqual({ error: missingSession });
+      }
+      expect(invoke).toHaveBeenCalledTimes(2); // first successful grant + one uncertain call
+      expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId } })).consumedAt).not.toBeNull();
+
       expect((await get({}, peer)).status).toBe(404);
       for (const change of [{ companyId: foreign.companyId }, { agentId: peer }, { installationId: peer }, { toolName: toolName + "2" }]) {
         expect((await get(change)).status).toBe(404);

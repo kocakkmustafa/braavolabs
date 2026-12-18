@@ -23,6 +23,7 @@ import type { ChatMessage } from "../../services/ai-client";
 import { executeTool, toolRateLimitError } from "../agent/tool-executor";
 import { getTool, type ToolDefinition } from "../agent/registry";
 import { approvalIdFromPauseError } from "../agent/approval-pause";
+import { isMcpRecovery } from "../../lib/mcp-recovery";
 import type { PaidSpend } from "../approval/paid-spend";
 
 export type ReplayState = "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN" | "UNKNOWN";
@@ -80,6 +81,7 @@ function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHa
     case "DEFERRED":
       return JSON.stringify({ error: `The approved action was postponed (${outcome.error ?? "limit reached"}); it was NOT run. Call it again with exactly the same input to run it once.` });
     case "UNKNOWN":
+      if (isMcpRecovery(outcome.error)) return JSON.stringify({ error: outcome.error });
       // r2 (R1): a paid call that was sent, outcome not known: the SAME text the model always got for this case
       return JSON.stringify({ error: `The approved action may have run (its approval was already used), but its result was not recorded; the outcome is unknown. ${NOT_RUN_SUFFIX}` });
     default:
@@ -201,6 +203,15 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       // the spend says nothing about the attempt that did (that one may have run and died before writing).
       const recordedAt = typeof execution.at === "string" ? Date.parse(execution.at) : NaN;
       const recordIsOfTheSpend = Number.isFinite(recordedAt) && recordedAt >= row.consumedAt.getTime();
+      if (recordIsOfTheSpend && execution.state === "UNKNOWN" && toolName.startsWith("mcp_") && isMcpRecovery(execution.error)) {
+        const outcome: ReplayOutcome = { approvalId, toolName, state: "UNKNOWN", mayHaveRun: true, error: execution.error };
+        if (idx >= 0) {
+          messages[idx] = { ...messages[idx], content: toolMessageContent(outcome, undefined) };
+          await persist();
+        }
+        outcomes.push(outcome);
+        continue;
+      }
       if ((execution.state === "RAN" || execution.state === "FAILED") && recordIsOfTheSpend) {
         const error = typeof execution.error === "string" ? execution.error : undefined;
         const resultNotKept = idx >= 0; // the pause text is still there: the result never reached the checkpoint
@@ -274,7 +285,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         });
         // PR-4b (D-5): a paid call that was SENT but whose outcome is unknown (timeout, dropped connection): the approval was spent and the estimate
         // counts; reported "result unknown, do not repeat" (never "ran and failed", never "not run"); this approval never runs again
-        if (res.outcomeUnknown) await finish("UNKNOWN", res.error ?? "the outcome of the paid call is unknown", undefined, idx, res.toolCallId, false, true);
+        if (res.outcomeUnknown || (res.status === "FAILED" && toolName.startsWith("mcp_") && isMcpRecovery(res.error))) await finish("UNKNOWN", res.error ?? "the outcome of the paid call is unknown", undefined, idx, res.toolCallId, false, true);
         else if (res.grantClockUnavailable) await finish("NOT_RUN", res.error, undefined, idx, undefined, true);
         else if (res.replayUnavailable) await finish("NOT_RUN", res.error ?? "tool unavailable", undefined, idx);
         else if (res.replayRefused) await finish("NOT_RUN", "the approval can no longer be used (expired, already used or changed)", undefined, idx);

@@ -4,7 +4,8 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express, { type Request, type Response } from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, metrics } from "../../lib/otel-imports";
+import { initTelemetry, shutdownTelemetry } from "../../lib/telemetry";
+import { metrics } from "../../lib/otel-imports";
 import { createReadLatencyMetrics } from "../readLatency";
 
 let server: Server | undefined;
@@ -52,8 +53,13 @@ describe("read latency", () => {
       exporter: new metrics.InMemoryMetricExporter(metrics.AggregationTemporality.CUMULATIVE),
     });
     const provider = new metrics.MeterProvider({ readers: [reader] });
-    expect(api.metrics.setGlobalMeterProvider(provider)).toBe(true);
+    const meter = provider.getMeter("test");
+    const getMeter = vi.spyOn(metrics.MeterProvider.prototype, "getMeter").mockReturnValue(meter);
+    vi.stubEnv("OTEL_SDK_DISABLED", "false");
+    vi.stubEnv("TELEMETRY_OPT_IN", "true");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1");
     try {
+      initTelemetry();
       const times = [1, 500, 501, 1001, 1002, 1503];
       const base = await start(createReadLatencyMetrics(undefined, () => times.shift()!));
       for (const path of ["/runs/a?token=private", "/runs/b", "/files/c"]) {
@@ -73,7 +79,9 @@ describe("read latency", () => {
       expect(limit).toBeGreaterThanOrEqual(0);
       expect(counts.slice(0, limit + 1).reduce((a, b) => a + b, 0)).toBe(2);
     } finally {
-      api.metrics.disable();
+      getMeter.mockRestore();
+      vi.unstubAllEnvs();
+      await shutdownTelemetry();
       await provider.shutdown();
     }
   });
