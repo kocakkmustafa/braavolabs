@@ -77,7 +77,9 @@ const tool = z.union([z.string().regex(CONNECTOR_TOOL_NAME_PATTERN), identifier,
   name: identifier.refine(v => !CONNECTOR_TOOL_NAME_PATTERN.test(v)).optional(), connector: identifier.optional(), scopes: z.array(scope).optional(),
 })]);
 
+// Unmarked snapshots predate versioning. Upgrade without mutating storage.
 const definition = z.object({
+  schemaVersion: z.literal(1).default(1),
   name,
   description: z.string().nullable().transform(v => v === starter.description ? v : null),
   primitives: z.unknown().transform(portablePrimitives),
@@ -100,7 +102,7 @@ const definition = z.object({
   })),
 });
 
-export function portableSnapshot(raw: unknown): CompanyTemplateSnapshot {
+export function portableSnapshot(raw: unknown): CompanyTemplateSnapshot & { schemaVersion: 1 } {
   const parsed = definition.safeParse(raw);
   if (!parsed.success) throw new AppError(400, "Invalid template definition");
   const { agents, pipelines, ...company } = parsed.data;

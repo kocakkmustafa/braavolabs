@@ -67,6 +67,7 @@ interface MemorySeed {
 }
 
 export interface CompanyTemplateSnapshot {
+  schemaVersion?: 1;
   name: string;
   description: string | null;
   primitives: unknown;
@@ -187,14 +188,13 @@ export async function installTemplate(
     throw new AppError(503, "Paid template installation is unavailable until verified checkout is implemented.");
   }
 
-  const snapshot = template.snapshot as unknown as CompanyTemplateSnapshot;
-  return materialiseTemplate(template.id, tenantId, snapshot, opts, userId, toolActor);
+  return materialiseTemplate(template.id, tenantId, template.snapshot, opts, userId, toolActor);
 }
 
 export async function materialiseTemplate(
   templateId: string,
   tenantId: string,
-  snapshot: CompanyTemplateSnapshot,
+  rawSnapshot: unknown,
   opts: { companyNameOverride?: string },
   userId: string | undefined, // oluşturan; yoksa (sistem yolu) OWNER eklenmez
   /**
@@ -204,7 +204,7 @@ export async function materialiseTemplate(
    */
   toolActor: { role: string },
 ): Promise<InstalledTemplate> {
-  snapshot = portableSnapshot(snapshot);
+  const snapshot = portableSnapshot(rawSnapshot);
   const checkedTools: string[][] = [];
   for (const a of snapshot.agents) {
     checkedTools.push(await guardAgentTools({

@@ -192,7 +192,10 @@ tenantRouter.get("/:slug/review", authMiddleware, async (req, res, next) => {
     });
     if (!pending) throw new AppError(404, "Template not found");
     res.setHeader("Cache-Control", "no-store");
-    res.json(publicDetail(pending));
+    // Older moderators parse the nested snapshot strictly but allow envelope metadata.
+    const detail = publicDetail(pending);
+    const { schemaVersion: snapshotSchemaVersion, ...snapshot } = detail.snapshot;
+    res.json({ ...detail, snapshotSchemaVersion, snapshot });
   } catch (err) { next(err); }
 });
 
