@@ -19,6 +19,7 @@
  * malicious connector manifest can't aim us at internal hostnames.
  */
 
+import { interrupted, missingSession } from "./mcp-recovery";
 import { logger } from "./logger";
 import { AppError } from "../middleware/error";
 import { authHeaders, credentialSecrets, scrubSecrets } from "./mcp-auth";
@@ -99,14 +100,16 @@ async function callMcp<T>(
     if (err instanceof SsrfError) {
       throw new AppError(400, `Connector URL rejected: ${err.message}`);
     }
-    throw err;
+    throw new AppError(502, body.method === "tools/call" ? interrupted : "MCP connection interrupted. Check the server and reconnect.");
   }
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    logger.warn(
-      { status: res.status, body: (scrubSecrets(text, credentialSecrets(authMethod, creds)) as string).slice(0, 300) },
-      "MCP HTTP error",
-    );
+    logger.warn({ status: res.status }, "MCP HTTP error");
+    if (res.status === 404) {
+      throw new AppError(502, body.method === "tools/call" ? missingSession : "MCP returned 404. Check the connector URL and reconnect.");
+    }
+    if (body.method === "tools/call" && (res.status === 408 || res.status >= 500)) {
+      throw new AppError(502, interrupted);
+    }
     throw new AppError(502, `MCP server returned ${res.status}`);
   }
   let json: JsonRpcResponse;
