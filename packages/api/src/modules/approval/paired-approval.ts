@@ -1,3 +1,4 @@
+import { takePairingHandle } from "../device-pairing/handle";
 import type { Prisma } from "@prisma/client";
 import type { Request } from "express";
 import { z } from "zod";
@@ -29,7 +30,6 @@ type Lookup = { side: "owner"; relaySessionId: string; localActionId: string }
 // registration. The trusted producer must commit a unique immutable mapping
 // from its verified task and canonical action to the exact platform grant.
 export interface PairedApprovalSource {
-  handles: WeakMap<Request, string>;
   transaction: AuthorityTransaction;
   // Lock the single committed binding and its authorization dependencies in
   // this transaction. Ambiguous/missing mappings and retired relays return null.
@@ -89,8 +89,7 @@ async function active(tx: Tx, b: PairedApprovalBinding, now: Date) {
 export async function pairedApproval(req: Request, lookup: Lookup) {
   const adapter = source;
   if (!adapter) return null;
-  const secret = adapter.handles.get(req);
-  adapter.handles.delete(req);
+  const secret = takePairingHandle(req);
   if (!secret || !req.auth || !isExactActionApprovalEnabled() || req.auth.tenantId !== currentTenantId()) return null;
   const verified = new WeakMap<Request, Scope>();
   if (!await bindPairingRequest(verified, req, lookup.side, secret)) return null;

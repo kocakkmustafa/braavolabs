@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import { capturePairingHandle, pairingHeader, takePairingHandle } from "../handle";
 import { request, type Request } from "express";
 import type { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -50,7 +52,6 @@ const paths = ["issue", "list", "revoke", "enroll", "delegation/begin", "delegat
 
 function fixture() {
   // Exercise the real authority queries against synthetic rows, no privileged connection.
-  const handles = new WeakMap<Request, string>();
   const lookup = vi.fn(async (_query: { where: {
     side: string; revokedAt: null; authenticatedAt: { lte: Date }; expiresAt: { gt: Date };
   } }) => null as { id: string } | null);
@@ -67,7 +68,7 @@ function fixture() {
     deviceCredential: { findMany: list },
   };
   tenantTx.mockReset().mockImplementation(work => work(tx));
-  const router = pairingRouter(protocol, handles, work => work(tx as unknown as Prisma.TransactionClient));
+  const router = pairingRouter(protocol, work => work(tx as unknown as Prisma.TransactionClient));
 
   async function post(path: string, actor?: Scope, body: unknown = {}, auth = actor ?? owner) {
     const layer = router.stack.find(l => l.route?.path === "/" + path);
@@ -77,10 +78,18 @@ function fixture() {
     const req: Request = Object.create(request);
     req.auth = { tenantId: auth.tenantId, userId: auth.userId, role: "owner", pushSessionId: owner.sessionId };
     req.body = body;
-    if (actor) handles.set(req, secrets.get(actor.sessionId) ?? "invalid");
+    const secret = actor ? secrets.get(actor.sessionId) ?? "invalid" : "";
+    const authorization = "Bearer synthetic";
+    Object.defineProperties(req, {
+      method: { value: "POST" }, secure: { value: true }, originalUrl: { value: "/" + path },
+      rawHeaders: { value: [pairingHeader, secret, "Authorization", authorization] },
+      headers: { value: { [pairingHeader]: secret, authorization } },
+      headersDistinct: { value: { [pairingHeader]: [secret], authorization: [authorization] } },
+    });
     const res = { set: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn() };
+    capturePairingHandle(req, Object.assign(new EventEmitter(), res) as unknown as import("express").Response, vi.fn());
     await runWithTenant(auth.tenantId, () => handler(req, res));
-    expect(handles.has(req)).toBe(false);
+    expect(takePairingHandle(req)).toBeUndefined();
     expect(res.set).toHaveBeenCalledWith("Cache-Control", "no-store");
     return { status: res.status.mock.calls[0][0], body: res.json.mock.calls[0][0] };
   }
