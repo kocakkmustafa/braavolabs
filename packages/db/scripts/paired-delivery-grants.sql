@@ -1,0 +1,13 @@
+-- Optional restricted extension after pairing-role-setup and migration.
+-- No rights to decide, edit a grant or insert a recipient or queue item.
+BEGIN;
+GRANT SELECT (id,tenant_id,status) ON companies TO aicos_pairing;
+GRANT SELECT (id,tenant_id,company_id,user_id) ON company_members TO aicos_pairing;
+GRANT SELECT (id,company_id) ON pipelines TO aicos_pairing;
+GRANT SELECT (id,tenant_id,owner_user_id,workspace_id,pipeline_id,status,state,completed_at,deadline) ON runs TO aicos_pairing;
+GRANT SELECT (id,tenant_id,run_id,action_hash,status,consumed_at,decided_at,decided_by,expires_at,created_at,nonce) ON approvals TO aicos_pairing;
+GRANT INSERT (id,tenant_id,run_id,action_hash,expires_at,nonce,description,amount_usd,created_at) ON approvals TO aicos_pairing;
+GRANT SELECT, UPDATE (claimed_at,revoked_at) ON paired_approvals TO aicos_pairing;
+GRANT SELECT ON paired_outbox TO aicos_pairing;
+GRANT EXECUTE ON FUNCTION lock_paired_grant(text,text,text) TO aicos_pairing;
+COMMIT;

@@ -107,6 +107,8 @@ export async function notifyTenantUsers(
   kind: NotifyKind,
   payload: NotifyPayload,
 ): Promise<void> {
+  // Includes expiry notices. Paired grants never use account fan-out.
+  if (payload.data.kind === "approval" && payload.data.id?.startsWith("p16_")) return;
   try {
     const users = await prisma.user.findMany({
       where: { tenantId },
@@ -141,6 +143,8 @@ export async function notifyUser(
   kind: NotifyKind,
   payload: NotifyPayload,
 ): Promise<void> {
+  // Includes expiry notices. Paired grants never use account fan-out.
+  if (payload.data.kind === "approval" && payload.data.id?.startsWith("p16_")) return;
   try {
     const devices = await devicesForUserKind(userId, kind);
     if (devices.length === 0) return;

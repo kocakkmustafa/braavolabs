@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import type { ChatCompletionResult } from "../services/ai-client";
 import type { ProviderChainSource } from "../services/provider-chain";
@@ -26,6 +27,32 @@ function attemptId(tenant: string, run: string, step: string, turn: number) {
   return digest(["provider.v1", tenant, run, step, turn]);
 }
 
+// This proves continuity only within the governed step. It cannot certify
+// untracked transport attempts or seal a whole session. The equality check
+// bounds hashing by actual persisted rows, never by a transcript alone.
+async function settledPrefix(
+  tx: Prisma.TransactionClient,
+  scope: { tenantId: string; runId: string; stepId: string; agentId: string; companyId: string; projectId: string },
+  turns: number,
+  resumeAt?: Date,
+) {
+  const { tenantId, runId, stepId, companyId, projectId, agentId } = scope;
+  const rows = await tx.spendHold.findMany({
+    where: { tenantId, runId, stepId },
+    select: { callId: true, agentId: true, companyId: true, projectId: true, claimAt: true, state: true, actual: true },
+  });
+  if (rows.length !== turns) return false;
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (row.state !== "settled" || row.actual === null || row.companyId !== companyId ||
+        row.projectId !== projectId || row.agentId !== agentId ||
+        (resumeAt && row.claimAt.getTime() >= resumeAt.getTime())) return false;
+    ids.add(row.callId);
+  }
+  for (let i = 0; i < turns; i++) if (!ids.has(attemptId(tenantId, runId, stepId, i))) return false;
+  return true;
+}
+
 // Only a persisted, settled checkpoint of a previous claim can advance
 // the attempt sequence. An old, truncated or modified prompt is not a counter.
 export async function resumedTurnBase(scope: {
@@ -39,14 +66,16 @@ export async function resumedTurnBase(scope: {
     const step = await tx.runStep.findFirst({
       where: { id: stepId, runId, startedAt: claimStartedAt, status: "RUNNING",
         run: { status: "RUNNING", pipeline: { company: { tenantId } } } },
-      select: { transcript: true },
+      select: { transcript: true, agentId: true, run: { select: {
+        pipelineId: true, pipeline: { select: { companyId: true } },
+      } } },
     });
     const turn = (step?.transcript as { turn?: unknown } | null)?.turn;
-    if (typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 1 ||
-        !await tx.spendHold.findFirst({
-          where: { tenantId, runId, stepId, callId: attemptId(tenantId, runId, stepId, turn - 1),
-            state: "settled", claimAt: { not: claimStartedAt } }, select: { callId: true },
-        })) throw new SpendBlocked("unverified checkpoint");
+    if (!step?.agentId || typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 1 ||
+        !await settledPrefix(tx, { tenantId, runId, stepId, agentId: step.agentId,
+          projectId: step.run.pipelineId, companyId: step.run.pipeline.companyId }, turn, claimStartedAt)) {
+      throw new SpendBlocked("unverified checkpoint");
+    }
     return turn;
   }));
 }
@@ -60,6 +89,7 @@ export async function reservedProviderCall(
   const { tenantId, runId, runStepId: stepId, companyId, claimStartedAt, providerAuthority } = scope;
   if (!providerAuthority || !claimStartedAt) throw new SpendBlocked("unbounded");
   const { provider, model, source, turn } = request;
+  if (!Number.isSafeInteger(turn) || turn < 0) throw new SpendBlocked("invalid turn");
   if (source === "trial") throw new SpendBlocked("trial unsupported");
   // Same logical attempt on redelivery cannot spend again. The separate
   // binding also detects changed model, credential route or request.
@@ -75,6 +105,9 @@ export async function reservedProviderCall(
           a.claimAt.getTime() !== claimStartedAt.getTime() || a.model !== model) return null;
       if (!Number.isFinite(request.remaining) || request.remaining < 0 ||
           (a.maximum !== null && a.maximum > BigInt(Math.floor(request.remaining * 1e6)))) return null;
+      // Recheck under the spend fence, including between checkpoint read
+      // and dispatch. A timeout cannot be bypassed by advancing the turn.
+      if (!await settledPrefix(tx, { ...a, tenantId }, turn)) return null;
       return a;
     },
     reconcile: (tx, call, row, change) => authority.reconcile(tx, call, row, change),
@@ -85,6 +118,18 @@ export async function reservedProviderCall(
   }
   if (context.kind === "tenant" && context.tenantId !== tenantId) throw new SpendBlocked("tenant mismatch");
   if (process.env.RUN_LOOP_BUDGET === "true") {
+    // Do not burn a durable loop receipt on an out-of-order delivery.
+    // Admission still rechecks under the spend fence after this preflight.
+    const ready = await runWithTenant(tenantId, () => tenantTx(async tx => {
+      const step = await tx.runStep.findFirst({
+        where: { id: stepId, runId, status: "RUNNING", startedAt: claimStartedAt,
+          run: { status: "RUNNING", pipeline: { companyId, company: { tenantId } } } },
+        select: { agentId: true, run: { select: { pipelineId: true } } },
+      });
+      return !!step?.agentId && settledPrefix(tx, { tenantId, runId, stepId, companyId,
+        agentId: step.agentId, projectId: step.run.pipelineId }, turn);
+    }));
+    if (!ready) throw new SpendBlocked("unverified turn");
     const { runLoopStore } = await import("./run-loop-store");
     const { claimLoopEvent } = await import("../modules/pipeline/loop-budget");
     const loop = runLoopStore({ tenantId, runId, companyId, runStepId: stepId, claimStartedAt });
@@ -117,6 +162,10 @@ export async function reservedProviderCall(
   }));
   if (!live) throw new SpendBlocked("stopped");
   const result = await dispatch();
+  if (result.provider !== provider) throw new SpendBlocked("provider mismatch");
+  if (result.model !== model || (result.reportedModel !== undefined && result.reportedModel !== model)) {
+    throw new SpendBlocked("model mismatch");
+  }
   const actual = await providerAuthority.finalMicros(attempt, result);
   if (actual === null) throw new SpendBlocked("pending receipt");
   const state = await runWithTenant(tenantId, () => resolveHold(store, attempt, { kind: "final", actual }));
