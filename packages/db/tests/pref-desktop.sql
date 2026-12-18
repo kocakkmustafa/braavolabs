@@ -10,6 +10,7 @@ CREATE TEMP TABLE notification_prefs (
 INSERT INTO notification_prefs VALUES ('old',false,true,true,false);
 \ir ../prisma/migrations/20261218163000_pref_desktop/migration.sql
 INSERT INTO notification_prefs (id) VALUES ('new');
+\ir ../prisma/migrations/20261218163000_pref_desktop/migration.sql
 DO $$
 BEGIN
   IF (SELECT count(*) FROM notification_prefs WHERE suppress_when_desktop_active IS FALSE) <> 2
