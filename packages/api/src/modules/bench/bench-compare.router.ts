@@ -9,6 +9,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { requirePermission } from "../../middleware/require-permission";
 import { rateLimit } from "../../middleware/rateLimit";
 import { isSafeModelName } from "../company/model-mode-settings";
+import { profileFields, profileKey } from "./bench-profile";
 import { BENCH_COMPARE_SUITE_SLUGS, runBenchCompare } from "./bench-compare";
 
 export const benchCompareRouter = Router();
@@ -27,11 +28,12 @@ const bodySchema = z.object({
   suite: z.string().refine((s) => BENCH_COMPARE_SUITE_SLUGS.includes(s), "Unknown bench suite"),
   selections: z.array(z.object({
     provider: z.enum(PROVIDERS),
+    ...profileFields,
     model: z.string().refine(isSafeModelName, "Invalid model name"),
   }).strict()).min(2).max(3),
   maxCostUsd: z.number().min(0.001).max(1).optional(),
 }).strict().refine(
-  (b) => new Set(b.selections.map((s) => `${s.provider}\u0000${s.model}`)).size === b.selections.length,
+  (b) => new Set(b.selections.map(profileKey)).size === b.selections.length,
   "Duplicate selections",
 );
 

@@ -164,3 +164,30 @@ describe("runAccuracyBench", () => {
     expect(e.startsWith("run failed:")).toBe(true);
   });
 });
+
+it("never sends a profiled request to the legacy real runner", async () => {
+  await expect(runAccuracyBench({ suiteSlug: "s", candidates: [{ ...CANDS[0], role: "researcher" }] })).rejects.toThrow("simulated");
+  expect(runBenchSuite).not.toHaveBeenCalled();
+});
+it("refuses unavailable or unaffordable simulation quotes before running", async () => {
+  const run = vi.fn(okRun(1));
+  for (const quote of [NaN, -1, Infinity, 1001]) {
+    const result = await runAccuracyBench({
+      suiteSlug: "s",
+      candidates: [CANDS[0]],
+      maxCostUsd: 0.001,
+      simulation: { micros: () => quote, run },
+    });
+    expect(result.records[0].status).toBe("budget_skipped");
+    expect(result.totalCostUsd).toBe(0);
+  }
+  expect(run).not.toHaveBeenCalled();
+});
+
+it.each([NaN, 0.002])("aborts the comparison if returned cost %s cannot reconcile", async (cost) => {
+  const run = vi.fn(okRun(1, cost));
+  await expect(runAccuracyBench({
+    suiteSlug: "s", candidates: CANDS, simulation: { micros: () => 1000, run },
+  })).rejects.toThrow("Invalid simulation quote");
+  expect(run).toHaveBeenCalledTimes(1);
+});
