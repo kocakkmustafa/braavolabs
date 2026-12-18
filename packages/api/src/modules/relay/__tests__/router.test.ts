@@ -320,6 +320,20 @@ describe("relay router — transport smoke (mocked Redis)", () => {
     return { req, res };
   }
 
+  it("delivers only the owner command warning to the CLI companion poll", async () => {
+    const sessionId = await httpRegisterSession("tenant-a", "u", "cli");
+    const params = { id: sessionId };
+    const card = { type: "approval-request", actionId: "review_ap_12345678", kind: "command-review.v1",
+      dialogText: "Review on computer only: ap_12345678", commandRisks: ["secret", "destructive"] };
+    const body = { ...card, command: "toy" };
+    const denied = await invoke(postEventHandler, mockReq({ auth: auth("tenant-a", "other"), params, body }));
+    expect(denied.nextErr?.statusCode).toBe(404);
+    await invoke(postEventHandler, mockReq({ auth: auth("tenant-a", "u"), params, body }));
+    const { res } = await invoke(getEventsPoll, mockReq({ auth: auth("tenant-a", "u"), params, query: {} }));
+    expect(res.body.events).toMatchObject([{ ...card, sessionId }]);
+    expect(JSON.stringify(res.body.events)).not.toContain("toy");
+  });
+
   it("events/poll returns buffered events after `after` + the ended flag (RN no-SSE path)", async () => {
     const sessionId = await httpRegisterSession("tenant-a", "u");
     // Publish two events as the owner.
