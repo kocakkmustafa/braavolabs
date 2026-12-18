@@ -18,7 +18,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { decryptForTenant } from "../../lib/encryption";
 import type { MediaProvider, MediaGenerationKind, MediaGenerationStatus, Prisma } from "@prisma/client";
-import type { TtsProvider } from "../../lib/mediaPricing";
+import { IMAGE_PRICES, PRICING_CAPTURED_AT, type TtsProvider } from "../../lib/mediaPricing";
 
 const FAL_HOST = "https://fal.run";
 const GOOGLE_TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize";
@@ -51,29 +51,11 @@ export async function getTenantMediaKey(tenantId: string, provider: MediaProvide
   return decryptForTenant(row.encryptedApiKey, tenantId);
 }
 
-// ─── Hata gövdesi sanitizasyonu ─────────────────────────────────────────
-
-/**
- * Sağlayıcı hata gövdesini kısaltır. Bu bir uzunluk-sınırıdır, içerik-filtresi
- * DEĞİL: amaç yanıt gövdesini makul boyutta tutmak. API anahtarı istekte
- * (Authorization / xi-api-key / X-Goog-Api-Key HEADER'ında) taşınır ve bu üç
- * sağlayıcı da onu hata GÖVDESİNDE yansıtmaz — dolayısıyla anahtar buradan
- * geçmez. Ek savunma olarak, anahtar-benzeri uzun token dizilerini yine de
- * redakte ederiz (sağlayıcı davranışı değişirse diye).
- */
-function truncateProviderError(text: string): string {
-  const redacted = text.replace(/\b[A-Za-z0-9_-]{32,}\b/g, "[redacted]");
-  const clean = redacted.replace(/\s+/g, " ").trim();
-  if (!clean) return "(empty response body)";
-  return clean.length > 200 ? `${clean.slice(0, 200)}…` : clean;
-}
-
-async function safeReadText(res: Response): Promise<string> {
-  try {
-    return await res.text();
-  } catch {
-    return "";
-  }
+// Provider failures may echo private prompts and credentials. Do not read
+// their bodies or forward network diagnostics into errors.
+async function providerFailure(res: Response, label: string): Promise<never> {
+  try { await res.body?.cancel(); } catch { /* discard transport diagnostics */ }
+  throw new AppError(502, `${label} request failed (${res.status})`);
 }
 
 /**
@@ -126,9 +108,7 @@ function rethrowAbortAs504(err: unknown, label: string): never {
   if (err instanceof Error && err.name === "AbortError") {
     throw new AppError(504, `${label} timed out`);
   }
-  throw err instanceof Error
-    ? new AppError(502, `${label} failed: ${truncateProviderError(err.message)}`)
-    : new AppError(502, `${label} failed`);
+  throw new AppError(502, `${label} failed`);
 }
 
 // ─── Görsel üretimi (fal.ai) ─────────────────────────────────────────────
@@ -154,8 +134,8 @@ export async function generateImage(
   // allowlist'liyor, ama bu servis fonksiyonu host'u ${FAL_HOST}/${model} ile
   // kuruyor — enum'u atlayan gelecekteki bir çağıran host'u kaçırmasın diye
   // burada da yol-güvenli bir model şekli dayat.
-  if (!/^[a-z0-9]+(?:[-/][a-z0-9]+)*$/i.test(params.model) || params.model.includes("..")) {
-    throw new AppError(400, `Invalid image model: ${params.model}`);
+  if (!Object.hasOwn(IMAGE_PRICES, params.model) || !/^[a-z0-9]+(?:[-/][a-z0-9]+)*$/i.test(params.model) || params.model.includes("..")) {
+    throw new AppError(400, "Invalid image model");
   }
   const apiKey = await getTenantMediaKey(tenantId, "FAL");
 
@@ -181,15 +161,11 @@ export async function generateImage(
       if (err instanceof Error && err.name === "AbortError") {
         throw new AppError(504, "fal.ai request timed out after 60s");
       }
-      throw new AppError(
-        502,
-        `fal.ai request failed: ${truncateProviderError(err instanceof Error ? err.message : String(err))}`,
-      );
+      throw new AppError(502, "fal.ai request failed");
     }
 
     if (!res.ok) {
-      const bodyText = await safeReadText(res);
-      throw new AppError(502, `fal.ai request failed (${res.status}): ${truncateProviderError(bodyText)}`);
+      return providerFailure(res, "fal.ai");
     }
 
     let data: { images?: Array<{ url?: unknown; width?: unknown; height?: unknown }> };
@@ -267,15 +243,11 @@ async function synthesizeGoogleTts(apiKey: string, params: SynthesizeTtsParams, 
     if (err instanceof Error && err.name === "AbortError") {
       throw new AppError(504, "Google TTS request timed out after 30s");
     }
-    throw new AppError(
-      502,
-      `Google TTS request failed: ${truncateProviderError(err instanceof Error ? err.message : String(err))}`,
-    );
+    throw new AppError(502, "Google TTS request failed");
   }
 
   if (!res.ok) {
-    const bodyText = await safeReadText(res);
-    throw new AppError(502, `Google TTS request failed (${res.status}): ${truncateProviderError(bodyText)}`);
+    return providerFailure(res, "Google TTS");
   }
 
   // Google yanıtı base64 audioContent taşıyan JSON. Girdi ≤5000 char olduğundan
@@ -321,15 +293,11 @@ async function synthesizeElevenLabsTts(apiKey: string, params: SynthesizeTtsPara
     if (err instanceof Error && err.name === "AbortError") {
       throw new AppError(504, "ElevenLabs request timed out after 30s");
     }
-    throw new AppError(
-      502,
-      `ElevenLabs request failed: ${truncateProviderError(err instanceof Error ? err.message : String(err))}`,
-    );
+    throw new AppError(502, "ElevenLabs request failed");
   }
 
   if (!res.ok) {
-    const bodyText = await safeReadText(res);
-    throw new AppError(502, `ElevenLabs request failed (${res.status}): ${truncateProviderError(bodyText)}`);
+    return providerFailure(res, "ElevenLabs");
   }
 
   // Content-Length ön-kontrolü (header dürüstse erken reddeder) + streaming
@@ -370,13 +338,9 @@ export interface RecordGenerationParams {
   kind: MediaGenerationKind;
   provider: MediaProvider;
   model: string;
-  promptPreview: string;
   paramsJson: Prisma.InputJsonValue;
   estimatedCostUsd: number;
   status: MediaGenerationStatus;
-  errorMessage?: string;
-  resultUrl?: string;
-  resultMeta?: Prisma.InputJsonValue;
 }
 
 /**
@@ -386,26 +350,31 @@ export interface RecordGenerationParams {
  */
 export async function recordGeneration(params: RecordGenerationParams): Promise<string | null> {
   try {
+    const audit: Record<string, number | string> = { pricingCapturedAt: PRICING_CAPTURED_AT };
+    const input = params.paramsJson;
+    if (input && typeof input === "object" && !Array.isArray(input)) {
+      for (const key of ["n", "width", "height", "textLength"]) {
+        const value = (input as Record<string, unknown>)[key];
+        if (typeof value === "number" && Number.isSafeInteger(value)) audit[key] = value;
+      }
+    }
     const row = await prisma.mediaGeneration.create({
       data: {
         tenantId: params.tenantId,
         kind: params.kind,
         provider: params.provider,
-        model: params.model,
-        promptPreview: params.promptPreview.slice(0, 300),
-        paramsJson: params.paramsJson,
+        model: params.provider === "GOOGLE_TTS" ? "[voice withheld]" : params.model,
+        promptPreview: "[redacted]",
+        paramsJson: audit,
         estimatedCostUsd: params.estimatedCostUsd,
         status: params.status,
-        errorMessage: params.errorMessage ? params.errorMessage.slice(0, 500) : null,
-        resultUrl: params.resultUrl ?? null,
-        resultMeta: params.resultMeta ?? undefined,
+        errorMessage: params.status === "FAILED" ? "Media generation failed" : null,
       },
     });
     return row.id;
   } catch (err) {
     logger.warn(
       {
-        err: err instanceof Error ? err.message : String(err),
         tenantId: params.tenantId,
         kind: params.kind,
         provider: params.provider,

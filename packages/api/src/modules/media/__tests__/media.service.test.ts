@@ -185,9 +185,7 @@ describe("generateImage", () => {
     expect(f).not.toHaveBeenCalled();
   });
 
-  it("provider error body over 200 chars is truncated with an ellipsis", async () => {
-    // Realistic long error (short words + spaces) — no 32+ char token, so it
-    // survives redaction and exercises the length-based truncation path.
+  it("discards upstream diagnostics even for short private strings", async () => {
     const longBody = "upstream failure occurred ".repeat(30);
     stubFetch(async () => errRes(502, longBody));
     try {
@@ -195,7 +193,7 @@ describe("generateImage", () => {
       throw new Error("should have thrown");
     } catch (err) {
       const msg = (err as Error).message;
-      expect(msg).toContain("…");
+      expect(msg).not.toContain("upstream failure");
       expect(msg.length).toBeLessThan(500);
     }
   });
@@ -208,7 +206,7 @@ describe("generateImage", () => {
       throw new Error("should have thrown");
     } catch (err) {
       const msg = (err as Error).message;
-      expect(msg).toContain("[redacted]");
+      expect(msg).not.toContain("sk_live_");
       expect(msg).not.toContain("A1b2C3d4A1b2C3d4");
     }
   });
@@ -279,7 +277,7 @@ describe("synthesizeTts — GOOGLE_TTS", () => {
     await expect(synthesizeTts(TENANT, { provider: "GOOGLE_TTS", text: "hi" })).rejects.toMatchObject({ statusCode: 502 });
   });
 
-  it("non-ok response → AppError 502 with truncated provider body", async () => {
+  it("non-ok response → AppError 502 without provider body", async () => {
     const f = stubFetch(async () => errRes(403, "PERMISSION_DENIED: API key invalid"));
     await expect(synthesizeTts(TENANT, { provider: "GOOGLE_TTS", text: "hi" })).rejects.toMatchObject({ statusCode: 502 });
     expect(f).toHaveBeenCalledTimes(1);
@@ -431,26 +429,28 @@ describe("recordGeneration", () => {
     expect(mediaGenerationCreate).toHaveBeenCalledTimes(1);
   });
 
-  it("(f) paramsJson is written through verbatim — no apiKey/authorization field is ever added by the ledger writer", async () => {
+  it("(f) only numeric generation metadata and the server pricing date survive", async () => {
     await recordGeneration(baseParams);
     const data = mediaGenerationCreate.mock.calls[0][0].data;
-    expect(data.paramsJson).toEqual(baseParams.paramsJson);
+    expect(data.paramsJson).toEqual({ n: 1, width: 1024, height: 1024, pricingCapturedAt: "2026-07" });
+    expect(JSON.stringify(data)).not.toContain("a cat");
     const serialized = JSON.stringify(data);
     expect(serialized.toLowerCase()).not.toContain("apikey");
     expect(serialized.toLowerCase()).not.toContain("authorization");
     expect(serialized).not.toContain(API_KEY);
   });
 
-  it("promptPreview longer than 300 chars is truncated before it reaches prisma", async () => {
-    await recordGeneration({ ...baseParams, promptPreview: "p".repeat(400) });
+  it("never retains prompt previews or opaque metadata", async () => {
+    await recordGeneration({ ...baseParams, paramsJson: { nested: { private: "never" }, n: "never" } });
     const data = mediaGenerationCreate.mock.calls[0][0].data;
-    expect(data.promptPreview).toHaveLength(300);
+    expect(data.promptPreview).toBe("[redacted]");
+    expect(JSON.stringify(data)).not.toContain("never");
   });
 
-  it("errorMessage longer than 500 chars is truncated before it reaches prisma", async () => {
-    await recordGeneration({ ...baseParams, status: "FAILED", errorMessage: "e".repeat(600) });
+  it("stores only a generic error marker", async () => {
+    await recordGeneration({ ...baseParams, status: "FAILED" });
     const data = mediaGenerationCreate.mock.calls[0][0].data;
-    expect(data.errorMessage).toHaveLength(500);
+    expect(data.errorMessage).toBe("Media generation failed");
   });
 
   it("(g) prisma.create throws → recordGeneration swallows it, returns null, logs a warning — caller never sees the exception", async () => {
