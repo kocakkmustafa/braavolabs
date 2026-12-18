@@ -27,6 +27,13 @@ memoryRouter.use((_req, res, next) => {
   next();
 });
 
+memoryRouter.get("/candidates/pending", requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    const { pendingCandidates } = await import("./consent");
+    res.json(await pendingCandidates(req.auth!, req.query));
+  } catch (err) { next(err); }
+});
+
 memoryRouter.get("/edits/pending", requirePermission("approval:decide"), async (req, res, next) => {
   try {
     const { pendingEdits } = await import("./edit");
