@@ -9,7 +9,9 @@ import { shareDefinitions } from "../templates/definition-transfer";
 import { portablePrimitives } from "../templates/portable-snapshot";
 import { AppError } from "../../middleware/error";
 import { exportCompanyToTemplate } from "../templates/templates.service";
-import { toMicroAppManifest } from "../templates/micro-app-manifest";
+import { ZodError } from "zod";
+import { previewBundleTool } from "./bundle-policy";
+import { toMicroAppBundle, toMicroAppManifest } from "../templates/micro-app-manifest";
 import {
   generateSyntheticData,
   SYNTHETIC_MAX_COUNT,
@@ -148,4 +150,37 @@ exportRouter.get("/:companyId/micro-app", async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// Opt in to v2 with explicit skillRequests and pluginRequests, including
+// empty lists. Connector requests come only from the portable template.
+exportRouter.post("/:companyId/micro-app", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    const { companyId } = req.params;
+    const { tenantId, userId } = req.auth!;
+    const snapshot = await exportCompanyToTemplate(companyId, tenantId);
+    let manifest;
+    try {
+      manifest = toMicroAppBundle(snapshot, { version: MICRO_APP_VERSION }, req.body);
+    } catch (error) {
+      if (error instanceof ZodError) throw new AppError(400, "Invalid micro-app requests");
+      throw error;
+    }
+    await prisma.activityLog.create({
+      data: {
+        tenantId, actor: userId, action: "company.export", resource: "company",
+        resourceId: companyId, details: { format: "micro-app", schemaVersion: "2" },
+      },
+    });
+    res.attachment("manifest.json").json(manifest);
+  } catch (error) { next(error); }
+});
+
+// Keep destination-specific permissions out of the portable download.
+exportRouter.post("/:companyId/micro-app/policy", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    res.json(await previewBundleTool(req.auth!, req.params.companyId, req.body));
+  } catch (error) { next(error); }
 });
