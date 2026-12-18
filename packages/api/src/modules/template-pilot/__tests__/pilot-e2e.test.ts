@@ -32,8 +32,20 @@ function fakeTx() {
     user: { findFirst: async () => null },
     companyMember: { upsert: async () => ({}) },
     companyTemplate: {
-      update: async ({ data }: any) => {
-        store.template!.installCount += data.installCount.increment;
+      update: async ({ where, data, select }: any) => {
+        const template = store.template!;
+        const receipts = (tenantId: string) => (t.templateInstall ?? [])
+          .filter(row => row.templateId === template.id && row.tenantId === tenantId);
+        if (where.id !== template.id || (where.pricing && template.pricing !== where.pricing) ||
+            (where.OR && !where.OR.some((clause: Row) =>
+              Object.entries(clause).every(([key, value]) => template[key] === value))) ||
+            (where.installs && receipts(where.installs.none.tenantId).length)) {
+          throw Object.assign(new Error("No matching template"), { code: "P2025" });
+        }
+        template.installCount += data.installCount.increment;
+        const relation = select?.installs;
+        if (!relation) return template;
+        return { installs: receipts(relation.where.tenantId).slice(0, relation.take).map(({ id }) => ({ id })) };
       },
     },
     templateInstall: { create: insert("templateInstall") },
@@ -179,13 +191,23 @@ describe("pilot e2e: install → materialise → run taslağı", () => {
     }
   });
 
-  it("idempotent değil (mevcut davranış): ikinci install ikinci şirket yaratır, installCount 2, slug farklı olabilir", async () => {
+  it("ignores another template and rejects a repeated tenant increment", async () => {
+    store.tables.templateInstall = [{ id: "prior", templateId: "other", tenantId: TENANT }];
+    await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" });
+    await expect(fakeTx().companyTemplate.update({
+      where: { id: "tpl-pilot", installs: { none: { tenantId: TENANT } } },
+      data: { installCount: { increment: 1 } },
+    })).rejects.toMatchObject({ code: "P2025" });
+    expect(store.template!.installCount).toBe(1);
+  });
+
+  it("ikinci kurulum ayrı şirket yaratır, kiracı tek sayılır", async () => {
     const a = await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" });
     const b = await installTemplate("tpl-pilot", TENANT, {}, undefined, { role: "OWNER" });
     expect(b.companyId).not.toBe(a.companyId);
     expect(store.tables.company).toHaveLength(2);
     expect(store.tables.templateInstall).toHaveLength(2);
-    expect(store.template!.installCount).toBe(2);
+    expect(store.template!.installCount).toBe(1);
     const snap = pilotScenarioSnapshot();
     expect(store.tables.agent).toHaveLength(2 * snap.agents.length);
     // ajan kimlikleri iki şirkette ayrı
@@ -198,6 +220,7 @@ describe("pilot e2e: install → materialise → run taslağı", () => {
     expect(store.tables.company.find((c) => c.id === a.companyId)!.tenantId).toBe(TENANT);
     expect(store.tables.company.find((c) => c.id === b.companyId)!.tenantId).toBe(OTHER);
     expect(runDraft(OTHER, b.companyId).log.every((l) => l.tenantId === OTHER)).toBe(true);
+    expect(store.template!.installCount).toBe(2);
     expect(store.tables.templateInstall.map((i) => i.tenantId).sort()).toEqual([OTHER, TENANT].sort());
   });
 
