@@ -1,93 +1,72 @@
-/**
- * OpenTelemetry Setup — Faz 7
- *
- * Configures tracing, metrics, and context propagation.
- * Must be imported BEFORE other modules (at top of entry point).
- *
- * Exports helpers for creating spans and recording metrics in business logic.
- */
+import { api, metrics, resources, tracing } from "./otel-imports";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 
-import {
-  NodeSDK,
-  NodeTracerProvider,
-  api,
-  resources,
-  tracing,
-  metrics as metricsModule,
-} from "./otel-imports";
+// Operator opt-in at process startup. An endpoint alone never grants consent.
+// Private providers avoid environment resource detectors, log exporters and
+// unrelated global instrumentation (including ambient request trace context).
+function createProviders(endpoint: string) {
+  const resource = resources.resourceFromAttributes({ "service.name": process.env.OTEL_SERVICE_NAME === "ai-company-os-worker"
+      ? "ai-company-os-worker" : "ai-company-os-api" });
+  const traces = new tracing.BasicTracerProvider({
+    resource,
+    spanProcessors: [
+      new tracing.BatchSpanProcessor(new OTLPTraceExporter({ url: endpoint + "/v1/traces" })),
+    ],
+  });
+  const measurements = new metrics.MeterProvider({
+    resource,
+    readers: [
+      new metrics.PeriodicExportingMetricReader({
+        exporter: new OTLPMetricExporter({ url: endpoint + "/v1/metrics" }),
+        exportIntervalMillis: 30_000,
+      }),
+    ],
+  });
+  return {
+    traces,
+    measurements,
+    tracer: traces.getTracer("ai-company-os"),
+    meter: measurements.getMeter("ai-company-os"),
+  };
+}
 
-// ─── SDK INITIALIZATION ─────────────────────────────────
-
-let sdk: any = null;
+let providers: ReturnType<typeof createProviders> | undefined;
 
 export function initTelemetry(): void {
-  // Only initialize if OTEL exporter is configured
-  const otlpEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
-
-  const resource = resources.resourceFromAttributes({
-    "service.name": "ai-company-os-api",
-    "service.version": process.env.npm_package_version ?? "0.1.0",
-    "deployment.environment": process.env.NODE_ENV ?? "development",
-  });
-
-  if (otlpEndpoint) {
-    // Production: export to OTLP collector (Jaeger, Grafana Tempo, etc.)
-    const { OTLPTraceExporter } = require("@opentelemetry/exporter-trace-otlp-http");
-    const { OTLPMetricExporter } = require("@opentelemetry/exporter-metrics-otlp-http");
-
-    sdk = new NodeSDK({
-      resource,
-      traceExporter: new OTLPTraceExporter({ url: `${otlpEndpoint}/v1/traces` }),
-      metricReaders: [
-        new metricsModule.PeriodicExportingMetricReader({
-          exporter: new OTLPMetricExporter({ url: `${otlpEndpoint}/v1/metrics` }),
-          exportIntervalMillis: 30_000,
-        }),
-      ],
-    });
-    sdk.start();
-  } else {
-    // Development: console-only span processor for debugging
-    const consoleExporter = new tracing.ConsoleSpanExporter();
-    const spanProcessor = new tracing.SimpleSpanProcessor(consoleExporter);
-
-    // SDK 2.x: addSpanProcessor/register removed from BasicTracerProvider —
-    // pass spanProcessors via constructor and use NodeTracerProvider to
-    // register the provider globally.
-    const tracerProvider = new NodeTracerProvider({
-      resource,
-      spanProcessors: [spanProcessor],
-    });
-    tracerProvider.register();
-  }
+  const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
+  if (providers || process.env.TELEMETRY_OPT_IN !== "true" || !endpoint ||
+      process.env.OTEL_SDK_DISABLED?.trim().toLowerCase() === "true") return;
+  providers = createProviders(endpoint.replace(/\/+$/, ""));
 }
 
-// ─── TRACING HELPERS ────────────────────────────────────
-
-const tracer = api.trace.getTracer("ai-company-os", "0.1.0");
-
-/**
- * Create a span for a business operation.
- */
-export function startSpan(
-  name: string,
-  attributes?: Record<string, string | number | boolean>,
-): api.Span {
-  const span = tracer.startSpan(name);
-  if (attributes) {
-    for (const [key, value] of Object.entries(attributes)) {
-      span.setAttribute(key, value);
-    }
-  }
-  return span;
+export async function shutdownTelemetry(): Promise<void> {
+  const current = providers;
+  providers = undefined;
+  if (current) await Promise.all([current.traces.shutdown(), current.measurements.shutdown()]);
 }
 
-/**
- * Run a function inside a traced span.
- */
+// Never expose the recording span. Even callback-added names, exceptions,
+// events, links, status messages and attributes can contain arbitrary text.
+export function startSpan(_name: string, _attributes?: api.Attributes): api.Span {
+  const span = providers?.tracer.startSpan("operation", {}, api.ROOT_CONTEXT);
+  const safe = api.trace.wrapSpanContext(api.INVALID_SPAN_CONTEXT);
+  if (span) {
+    safe.end = () => span.end();
+    safe.isRecording = () => span.isRecording();
+    safe.setStatus = ({ code }) => {
+      if (code === api.SpanStatusCode.ERROR || code === api.SpanStatusCode.OK) {
+        span.setStatus({ code });
+      }
+      return safe;
+    };
+  }
+  return safe;
+}
+
 export async function withSpan<T>(
   name: string,
-  attributes: Record<string, string | number | boolean>,
+  attributes: api.Attributes,
   fn: (span: api.Span) => Promise<T>,
 ): Promise<T> {
   const span = startSpan(name, attributes);
@@ -96,92 +75,82 @@ export async function withSpan<T>(
     span.setStatus({ code: api.SpanStatusCode.OK });
     return result;
   } catch (error) {
-    span.setStatus({
-      code: api.SpanStatusCode.ERROR,
-      message: error instanceof Error ? error.message : String(error),
-    });
-    span.recordException(error as Error);
+    span.setStatus({ code: api.SpanStatusCode.ERROR });
     throw error;
   } finally {
     span.end();
   }
 }
 
-// ─── METRICS HELPERS ────────────────────────────────────
+// Imports precede init in both API and worker. Bind lazily and cache per
+// provider. Only fixed dimensions may leave the process, never route text,
+// run IDs, step names or free-form governance reasons.
+type Labels = Record<string, string>;
+function counter(name: string, filter?: (labels: Labels) => Labels) {
+  const instruments = new WeakMap<api.Meter, api.Counter>();
+  return {
+    add(value: number, labels: Labels = {}) {
+      const meter = providers?.meter;
+      if (!meter) return;
+      let instrument = instruments.get(meter);
+      if (!instrument) {
+        instrument = meter.createCounter(name);
+        instruments.set(meter, instrument);
+      }
+      instrument.add(value, filter?.(labels), api.ROOT_CONTEXT);
+    },
+  };
+}
 
-const meter = api.metrics.getMeter("ai-company-os", "0.1.0");
+function histogram(name: string, options: api.MetricOptions, filter?: (labels: Labels) => Labels) {
+  const instruments = new WeakMap<api.Meter, api.Histogram>();
+  return {
+    record(value: number, labels: Labels = {}) {
+      const meter = providers?.meter;
+      if (!meter) return;
+      let instrument = instruments.get(meter);
+      if (!instrument) {
+        instrument = meter.createHistogram(name, options);
+        instruments.set(meter, instrument);
+      }
+      instrument.record(value, filter?.(labels), api.ROOT_CONTEXT);
+    },
+  };
+}
 
-// Counters
-export const runCounter = meter.createCounter("aicos.runs.total", {
-  description: "Total number of pipeline runs started",
-});
+export const runCounter = counter("aicos.runs.total");
+export const runCompletedCounter = counter("aicos.runs.completed");
+export const runFailedCounter = counter("aicos.runs.failed");
+export const toolCallCounter = counter("aicos.tool_calls.total");
+export const governanceStopCounter = counter("aicos.governance.stops");
+export const clientErrorCounter = counter("aicos.http.client_errors", ({ status }) => ({
+  status: typeof status === "string" && /^4[0-9]{2}$/.test(status) ? status : "unknown",
+}));
 
-export const runCompletedCounter = meter.createCounter("aicos.runs.completed", {
-  description: "Number of completed pipeline runs",
-});
+const scopeCodes = [
+  "APPLE_BUNDLE_MISMATCH", "APPLE_ENVIRONMENT_NOT_ACCEPTED", "APPLE_BUNDLE_NOT_CONFIGURED",
+  "APPLE_APP_ID_MISMATCH", "APPLE_APP_ID_MISSING", "APPLE_NOTIFICATION_STALE", "APPLE_NOTIFICATION_FROM_FUTURE",
+];
+const rejectionReasons = [
+  "payload_too_large", "body_too_large", "internal", "stale_certificate", "source_ip_outside_range", "source_ip_logged",
+];
+export const appleScopeRefusedCounter = counter("aicos.iap.apple_scope_refused", ({ code, mode }) => ({
+  code: code && scopeCodes.includes(code) ? code : "unknown",
+  mode: mode === "legacy" || mode === "reliable" ? mode : "unknown",
+}));
+export const appleNotifyRejectedCounter = counter("aicos.iap.apple_notify_rejected", ({ reason }) => ({
+  reason: reason && rejectionReasons.includes(reason) ? reason : "unknown",
+}));
 
-export const runFailedCounter = meter.createCounter("aicos.runs.failed", {
-  description: "Number of failed pipeline runs",
-});
-
-export const clientErrorCounter = meter.createCounter("aicos.http.client_errors", {
-  description: "Client-caused 4xx responses by status and route template (no values)",
-});
-
-export const toolCallCounter = meter.createCounter("aicos.tool_calls.total", {
-  description: "Total number of tool calls executed",
-});
-
-export const governanceStopCounter = meter.createCounter("aicos.governance.stops", {
-  description: "Number of governance stops triggered",
-});
-
-/** BRA-300: Apple notifications refused for scope (labelled by fixed code and route mode; never a value). */
-export const appleScopeRefusedCounter = meter.createCounter("aicos.iap.apple_scope_refused", {
-  description: "Apple notifications refused because of bundle id or environment",
-});
-
-/** BRA-301: Apple notify requests refused by the size bounds, or failed by OUR fault (503); labelled by fixed reason only. */
-export const appleNotifyRejectedCounter = meter.createCounter("aicos.iap.apple_notify_rejected", {
-  description: "Apple notifications refused for size (413) or failed for an internal reason (503)",
-});
-
-// Histograms
-// Obtain this meter after initTelemetry(). A meter captured at module load
-// before the SDK registers its provider stays a no-op.
 export function createReadDurationHistogram() {
-  return api.metrics.getMeter("ai-company-os", "0.1.0").createHistogram("aicos.http.read.duration_ms", {
-    description: "Completed API data GETs from router entry to response finish",
+  return histogram("aicos.http.read.duration_ms", {
     unit: "ms",
     advice: { explicitBucketBoundaries: [5, 10, 25, 50, 100, 200, 300, 400, 500, 600, 750, 1000, 2500, 5000, 10000] },
   });
 }
 
-export const runDurationHistogram = meter.createHistogram("aicos.runs.duration_ms", {
-  description: "Pipeline run duration in milliseconds",
-  unit: "ms",
-});
-
-export const runCostHistogram = meter.createHistogram("aicos.runs.cost_usd", {
-  description: "Pipeline run cost in USD",
-  unit: "usd",
-});
-
-export const stepDurationHistogram = meter.createHistogram("aicos.steps.duration_ms", {
-  description: "Step execution duration in milliseconds",
-  unit: "ms",
-});
-
-// Gauges (via observable)
-export const activeRunsGauge = meter.createObservableGauge("aicos.runs.active", {
-  description: "Number of currently running pipelines",
-});
-
-/**
- * Shutdown telemetry gracefully.
- */
-export async function shutdownTelemetry(): Promise<void> {
-  if (sdk) {
-    await sdk.shutdown();
-  }
-}
+export const runDurationHistogram = histogram("aicos.runs.duration_ms", { unit: "ms" }, ({ status }) => ({
+  status: status === "FAILED" || status === "COMPLETED" ? status : "unknown",
+}));
+export const runCostHistogram = histogram("aicos.runs.cost_usd", { unit: "usd" });
+export const stepDurationHistogram = histogram("aicos.steps.duration_ms", { unit: "ms" });
