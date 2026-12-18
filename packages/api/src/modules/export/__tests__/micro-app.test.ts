@@ -177,7 +177,7 @@ vi.mock("../../marketplace/tool-authority", () => ({ readToolAuthority: readAuth
 
 describe("v2 portable download and destination preview", () => {
   const component = { name: "summary", version: "1.0.0", permissions: ["items:read"] };
-  const requests = { skillRequests: [component], pluginRequests: [{ ...component, name: "formatter" }] };
+  const requests = { connectorRequests: [], skillRequests: [component], pluginRequests: [{ ...component, name: "formatter" }] };
   const target = { agentId: "local", installationId: "install", toolName: "mcp_demo_list.items" };
   const post = async (body: unknown, suffix = "", tok = token()) => {
     const res = await fetch(baseUrl + "/api/v1/export/" + COMPANY + "/micro-app" + suffix, {
@@ -202,6 +202,23 @@ describe("v2 portable download and destination preview", () => {
     expect(JSON.stringify([result.data, activityCreate.mock.calls[0][0].data.details]))
       .not.toMatch(/private-trap|sk-live|ENC-TRAP|effective|installationId/);
     expect(readAuthority).not.toHaveBeenCalled();
+  });
+
+  it("keeps explicit requests when stripping dynamic source bindings", async () => {
+    state.agents[0].tools = ["mcp_source_read"];
+    const connectorRequests = [{ provider: "demo", scopes: ["list.items"] }];
+    const result = await post({ ...requests, connectorRequests });
+    expect(result.data.connectorRequests).toEqual(connectorRequests);
+    expect(result.data.agents[0].toolNames).toEqual([]);
+    expect(JSON.stringify(result.data)).not.toContain("source");
+  });
+
+  it("rejects conflicting providers and oversized CLI downloads before logging success", async () => {
+    expect((await post({ ...requests, connectorRequests: [{ provider: "Demo", scopes: ["send"] }] })).status).toBe(400);
+    const permissions = Array.from({ length: 50 }, (_, i) => "list.items.".repeat(5) + i);
+    const rows = Array.from({ length: 50 }, (_, i) => ({ ...component, name: "item" + i, permissions }));
+    expect((await post({ ...requests, skillRequests: rows, pluginRequests: rows })).status).toBe(413);
+    expect(activityCreate).not.toHaveBeenCalled();
   });
 
   it("rejects missing lists, injected grants, malformed scopes and foreign companies", async () => {
