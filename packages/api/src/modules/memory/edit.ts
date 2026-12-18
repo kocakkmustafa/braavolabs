@@ -31,6 +31,8 @@ export async function editMemory(actor: { tenantId: string; userId: string }, id
 
     let candidateId: string;
     if (request.action === "PROPOSE") {
+      // Serialize every proposal on its approved parent. The pending read must
+      // be a separate statement after this lock to observe the previous winner.
       const [parent] = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM memory_items WHERE id = ${id} AND company_id = ${companyId}
           AND status = 'APPROVED' FOR UPDATE`;
@@ -89,5 +91,5 @@ export async function editMemory(actor: { tenantId: string; userId: string }, id
       details: { version, companyId, candidateId },
     } });
     return { version, id, candidateId, status: request.action === "PROPOSE" ? "CANDIDATE" : "DEPRECATED" };
-  });
+  }, { isolationLevel: "ReadCommitted" });
 }

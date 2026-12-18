@@ -877,9 +877,8 @@ model HandoffLedger {
 // ─── MEMORY ─────────────────────────────────────────────
 
 model MemoryItem {
-  // Partial unique index memory_pending_replacement is migration-owned.
   editParentId   String?   @map("edit_parent_id")
-  editParentAt   DateTime? @map("edit_parent_at")
+  editParentAt   DateTime? @map("edit_parent_at") @db.Timestamptz(3)
   editProposerId String?   @map("edit_proposer_id")
   id          String       @id @default(cuid())
   companyId   String       @map("company_id")
