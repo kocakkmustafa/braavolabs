@@ -122,7 +122,7 @@ describe("portable company definitions", () => {
       schedule: "0 9 * * *", config: { headers: [{ Authorization: "private-header" }] } }]);
     const exported = await exportCompanyToTemplate("co-1", "tenant-1");
     expect(m.memoryFindMany).toHaveBeenCalledWith({
-      where: { companyId: "co-1", id: { in: [] } }, select: { id: true },
+      where: { companyId: "co-1", id: { in: expect.arrayContaining(["lead"]) } }, select: { id: true }, take: 1,
     });
     expect(JSON.stringify(exported)).not.toMatch(/private-|source-manager/);
     expect(exported.memorySeeds).toEqual([]);
@@ -179,9 +179,37 @@ it("strips embedded memory references and nested tool settings while preserving 
     systemPrompt: "ctx" + id + "x", model: "small", maxTokens: 500,
     tools: [{ name: "draft", connector: "mail", scopes: ["drafts.create"], settings: { token: "private" } }] }]);
   const snapshot = await exportCompanyToTemplate("co-1", "tenant-1");
-  expect(m.memoryFindMany).toHaveBeenCalledWith({
-    where: { companyId: "co-1", id: { in: expect.arrayContaining([id]) } }, select: { id: true },
-  });
+  expect(m.memoryFindMany.mock.calls[0][0].where.id.in).not.toContain(id);
   expect(snapshot.agents[0].systemPrompt).toBe("[redacted]");
   expect(snapshot.agents[0].tools).toEqual([{ name: "draft", connector: "mail", scopes: ["drafts.create"] }]);
+});
+
+it("rejects structural labels matching a private memory id", async () => {
+  m.memoryFindMany.mockResolvedValue([{ id: "short-reference" }]);
+  m.pipelineFindMany.mockResolvedValue([pipelineRow(stepsOf("short-reference"))]);
+  await expect(exportCompanyToTemplate("co-1", "tenant-1")).rejects.toMatchObject({ statusCode: 400 });
+});
+
+it("keeps colon scopes on current and legacy declarations without settings", async () => {
+  const request = { name: "draft", connector: "mail", scopes: ["items:read"] };
+  m.agentFindMany.mockResolvedValue([{ id: "old", name: "Agent", role: "writer", model: "small",
+    maxTokens: 500, tools: [{ ...request, settings: { binding: "opaque" } }] }]);
+  const current = await exportCompanyToTemplate("co-1", "tenant-1");
+  expect(current.agents[0].tools).toEqual([request]);
+  const { portableSnapshot } = await import("../portable-snapshot");
+  current.agents[0].tools = [{ ...request, settings: { binding: "opaque" } }];
+  expect(portableSnapshot(current).agents[0].tools).toEqual([request]);
+});
+
+it("does not treat prose as a structural role or step identifier", async () => {
+  const prose = "The orchid shipment arrives next Thursday";
+  const { portableSnapshot } = await import("../portable-snapshot");
+  for (const steps of [stepsOf(prose), [{ name: "Draft", order: 1, agentRole: prose }]]) {
+    m.pipelineFindMany.mockResolvedValue([pipelineRow(steps)]);
+    await expect(exportCompanyToTemplate("co-1", "tenant-1")).rejects.toMatchObject({ statusCode: 400 });
+    expect(() => portableSnapshot(snapshot(steps))).toThrow("Invalid template definition");
+  }
+  const raw = snapshot(stepsOf("Draft"));
+  raw.name = raw.pipelines[0].name = prose;
+  expect(JSON.stringify(portableSnapshot(raw))).not.toContain(prose);
 });

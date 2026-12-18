@@ -82,48 +82,31 @@ export async function exportCompanyToTemplate(
   tenantId: string,
 ): Promise<CompanyTemplateSnapshot> {
   const company = await prisma.company.findFirst({
-    where: { id: companyId, tenantId },
+    where: { id: companyId, tenantId }, select: { id: true, name: true, description: true, primitives: true },
   });
   if (!company) throw new AppError(404, "Company not found");
   const [companyAgents, companyPipelines] = await Promise.all([
-    prisma.agent.findMany({ where: { companyId: company.id } }),
-    prisma.pipeline.findMany({ where: { companyId: company.id } }),
+    prisma.agent.findMany({ where: { companyId: company.id },
+      select: { id: true, name: true, role: true, model: true, maxTokens: true, tools: true },
+    }),
+    prisma.pipeline.findMany({ where: { companyId: company.id },
+      select: { name: true, description: true, trigger: true, schedule: true, pipelineType: true,
+        managerAgentId: true, maxDelegationDepth: true, steps: true },
+    }),
   ]);
 
-  // Older agent prompts can refer directly to a private memory row. Resolve
-  // only referenced IDs, never memory contents, metadata or embeddings.
-  const references = new Set<string>();
-  for (const agent of companyAgents) {
-    if (agent.systemPrompt.length > 65536) continue; // fully redacted by portableSnapshot
-    for (const [, id] of agent.systemPrompt.matchAll(/(?=(c[a-z0-9]{24}))/g)) {
-      references.add(id);
-      if (references.size > 4096) throw new AppError(400, "Too many template references");
-    }
-  }
-  const privateIds = await prisma.memoryItem.findMany({
-    where: { companyId: company.id, id: { in: [...references] } },
-    select: { id: true },
-  });
-  const privateMemory = new Set(privateIds.map(row => row.id));
-  function portablePrompt(prompt: string) {
-    if (prompt.length > 65536) return "[redacted]";
-    for (const [, id] of prompt.matchAll(/(?=(c[a-z0-9]{24}))/g)) {
-      if (privateMemory.has(id)) return "[redacted]";
-    }
-    return prompt;
-  }
-
+  // Private prose is never portable. Do not resolve or copy memory references.
   // Stable handles so the installer can map manager refs even after
   // ids are reissued.
   const handleByOldId = new Map<string, string>();
-  const agents: AgentSnapshot[] = companyAgents.map((a) => {
-    const handle = `agent-${crypto.randomBytes(3).toString("hex")}`;
+  const agents: AgentSnapshot[] = companyAgents.map((a, index) => {
+    const handle = `agent-${index + 1}`;
     handleByOldId.set(a.id, handle);
     return {
       handle,
       name: a.name,
       role: a.role,
-      systemPrompt: portablePrompt(a.systemPrompt),
+      systemPrompt: "[redacted]",
       model: a.model,
       maxTokens: a.maxTokens,
       tools: a.tools,
@@ -139,16 +122,31 @@ export async function exportCompanyToTemplate(
     managerAgentHandle: p.managerAgentId ? handleByOldId.get(p.managerAgentId) : undefined,
     maxDelegationDepth: p.maxDelegationDepth,
     steps: p.steps,
-    config: p.config,
+    config: {},
   }));
 
-  return portableSnapshot({
+  const snapshot = portableSnapshot({
     name: company.name,
     description: company.description ?? null,
     primitives: company.primitives,
     agents,
     pipelines,
   });
+
+  // Legacy imports can have arbitrary memory IDs, including short identifiers.
+  // Reject exact references in the retained labels without reading any content.
+  const labels = new Set<string>();
+  function collect(value: unknown) {
+    if (typeof value === "string") labels.add(value);
+    else if (value && typeof value === "object") Object.values(value).forEach(collect);
+  }
+  collect(snapshot);
+  if (labels.size > 4096) throw new AppError(400, "Too many template references");
+  const references = await prisma.memoryItem.findMany({
+    where: { companyId: company.id, id: { in: [...labels] } }, select: { id: true }, take: 1,
+  });
+  if (references.some(row => labels.has(row.id))) throw new AppError(400, "Private template reference");
+  return snapshot;
 }
 
 /**
@@ -162,6 +160,12 @@ export function assertSnapshotPublishable(snapshot: Pick<CompanyTemplateSnapshot
 
 // ── Install ─────────────────────────────────────────────────
 
+interface InstalledTemplate {
+  companyId: string;
+  slug: string;
+  setupRequired: { prompts: boolean; reviewBindings: boolean };
+}
+
 export async function installTemplate(
   templateId: string,
   tenantId: string,
@@ -169,7 +173,7 @@ export async function installTemplate(
   userId: string | undefined,
   /** BRA-217: REQUIRED. The installing user's role: a template is foreign state, see materialiseTemplate. */
   toolActor: { role: string },
-): Promise<{ companyId: string; slug: string }> {
+): Promise<InstalledTemplate> {
   const template = await prisma.companyTemplate.findUnique({ where: { id: templateId } });
   if (!template) throw new AppError(404, "Template not found");
   if (template.visibility === "PRIVATE" && template.publisherTenantId !== tenantId) {
@@ -199,7 +203,7 @@ export async function materialiseTemplate(
    * with the INSTALLER's role and plan, before anything is written. Refusal = no company, agent or pipeline.
    */
   toolActor: { role: string },
-): Promise<{ companyId: string; slug: string }> {
+): Promise<InstalledTemplate> {
   snapshot = portableSnapshot(snapshot);
   const checkedTools: string[][] = [];
   for (const a of snapshot.agents) {
@@ -312,7 +316,11 @@ export async function materialiseTemplate(
       },
     });
 
-    return { companyId: company.id, slug: company.slug };
+    return {
+      companyId: company.id, slug: company.slug,
+      // Always review locally. Older snapshots cannot prove whether bindings existed.
+      setupRequired: { prompts: snapshot.agents.length > 0, reviewBindings: true },
+    };
   });
   return result;
 }
