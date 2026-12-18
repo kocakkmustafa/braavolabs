@@ -1,3 +1,4 @@
+import { pairedApproval } from "../approval/paired-approval";
 /**
  * Relay control-plane transport — mounted at /api/v1/relay (index.ts).
  *
@@ -178,6 +179,13 @@ relayRouter.post("/sessions/:id/events", async (req, res, next) => {
 
     const record = getSession(relayState, sessionId)!;
     await publishSessionEvent(record, parsed);
+
+    // Keep the mirror response independent of grant existence and delivery.
+    // Never turn a trimmed client alias into an exact action selector.
+    if (parsed.type === "approval-request" && record.status === "active" && req.body.actionId === parsed.actionId) {
+      await pairedApproval(req, { side: "owner", relaySessionId: sessionId, localActionId: parsed.actionId })
+        .catch(() => null);
+    }
 
     // The host's own graceful end is authoritative, including for daemon chat.
     if (parsed.type === "status" && parsed.state === "ended") {
