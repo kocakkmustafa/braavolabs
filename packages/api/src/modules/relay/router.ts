@@ -1,3 +1,4 @@
+import { capturePairingHandle } from "../device-pairing/handle";
 import { pairedApproval } from "../approval/paired-approval";
 /**
  * Relay control-plane transport — mounted at /api/v1/relay (index.ts).
@@ -73,6 +74,7 @@ import {
 } from "./registry-store";
 
 export const relayRouter = Router();
+relayRouter.use(capturePairingHandle);
 relayRouter.use(authMiddleware);
 
 // Process-wide session registry for this first slice — exported so tests

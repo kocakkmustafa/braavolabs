@@ -34,13 +34,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
   const { relayHostEnd } = await import("../../relay/bus");
   const { approvalRouter } = await import("../router");
   const { configurePairedApprovals } = await import("../paired-approval");
-  const handles = new WeakMap<Request, string>();
   const app = express();
-  // Test transport only. No production header or issuer.
-  app.use(express.json(), (req, _res, next) => {
-    if (req.headers["x-test-handle"]) handles.set(req, String(req.headers["x-test-handle"]));
-    next();
-  });
+  // Synthetic TLS terminator on loopback only. Exercise the actual native
+  // header path, including Express proxy trust, with no client-scope injection.
+  app.set("trust proxy", "loopback");
+  app.use(express.json());
   app.use("/relay", relayRouter);
   app.use("/approvals", approvalRouter);
   app.use(errorHandler);
@@ -59,7 +57,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
     await db.companyMember.createMany({ data: [userId, peer].map(id => ({ tenantId, companyId, userId: id })) });
     const request = (path: string, handle: string, body?: unknown, actor = userId) =>
       fetch(base + path, { method: body ? "POST" : "GET", body: JSON.stringify(body),
-        headers: { "Content-Type": "application/json", "x-test-handle": handle,
+        headers: { "Content-Type": "application/json", "X-Braavo-Pairing-Handle": handle, "X-Forwarded-Proto": "https",
           Authorization: "Bearer " + jwt.sign({ tenantId, userId: actor, role: "ADMIN" }, process.env.JWT_SECRET!) } });
 
     auth.configurePairingSessions(action => db.$transaction(action));
@@ -111,7 +109,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("requires a committed origi
     // Synthetic producer + transaction-local outbox stand-in. A unique test
     // log id exercises the actual DB commit/rollback and simultaneous claims.
     const configure = () => configurePairedApprovals({
-      handles, transaction: action => db.$transaction(action),
+      transaction: action => db.$transaction(action),
       async lock(tx) {
         if (!row) return null;
         const claim = await tx.activityLog.findUnique({ where: { id: row.approvalId } });

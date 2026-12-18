@@ -1,3 +1,4 @@
+import { capturePairingHandle, takePairingHandle } from "./handle";
 import { Request, Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { pairingAuthority } from "../../lib/pairing-authority";
@@ -8,23 +9,22 @@ import { delegatedEnrollment } from "./delegated-enrollment";
 import { delegationService } from "./delegation";
 import { pairingService, unavailable, type PairingProtocol } from "./service";
 
-// Unmounted. Backend transport deposits an opaque handle for this request.
+// Unmounted. The native transport captures a request-local handle.
 // Only the auth module can turn that handle into a verified pairing scope.
 // Mount under basePath only after redaction, rate limits and body limits.
 export function pairingRouter(
   protocol: PairingProtocol,
-  handles: WeakMap<Request, string>,
   transaction: AuthorityTransaction,
 ) {
   const router = Router();
+  router.use(capturePairingHandle);
   for (const operation of ["issue", "enroll", "list", "revoke", "begin", "prove", "review", "decide"] as const) {
     const delegated = operation === "begin" || operation === "prove" || operation === "review" || operation === "decide";
     const side = operation === "begin" || operation === "prove" || operation === "enroll" ? "phone" : "owner";
     router.post("/" + (delegated ? "delegation/" : "") + operation, authMiddleware, async (req, res) => {
       res.set("Cache-Control", "no-store");
       try {
-        const handle = handles.get(req);
-        handles.delete(req);
+        const handle = takePairingHandle(req);
         const verified = new WeakMap<Request, Scope>();
         const actor = handle && await bindPairingRequest(verified, req, side, handle)
           ? verified.get(req) : undefined;
