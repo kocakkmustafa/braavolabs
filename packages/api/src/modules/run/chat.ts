@@ -138,7 +138,7 @@ const editSchema = chatBodySchema.extend({ revision: z.number().int().positive()
 // Transcript only. Keep the original for steering/reply correlation (chat-reply.ts).
 // An edit neither replays instructions nor changes what the agent received.
 export async function editChat(
-  db: typeof import("../../lib/tenant-tx-db").tenantTxDb,
+  tenantTx: typeof import("../../lib/db").tenantTx,
   input: { tenantId: string; userId: string; runId: string; messageId: string; body: unknown },
 ) {
   const parsed = editSchema.safeParse(input.body);
@@ -151,7 +151,7 @@ export async function editChat(
     tenantId, runId, id: messageId, role: "USER" as const, authorUserId: userId,
     author: { tenantId }, run: { pipeline: { company: { tenantId } } },
   };
-  return db.$transaction(async (tx: import("@prisma/client").Prisma.TransactionClient) => {
+  return tenantTx(async (tx) => {
     const result = await tx.jobMessage.updateMany({
       where: { ...scope, revision: BigInt(revision) },
       data: { editedContent: content, revision: { increment: 1 } },

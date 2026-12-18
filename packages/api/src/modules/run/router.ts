@@ -961,7 +961,7 @@ runRouter.get("/:id/chat", async (req, res, next) => {
 runRouter.patch("/:id/chat/:messageId", chatLimiter, async (req, res, next) => {
   try {
     const { tenantId, userId } = req.auth!;
-    res.json(await editChat(tenantTxDb, {
+    res.json(await editChat(tenantTx, {
       tenantId, userId, runId: req.params.id as string, messageId: req.params.messageId as string, body: req.body,
     }));
   } catch (err) { next(err); }
