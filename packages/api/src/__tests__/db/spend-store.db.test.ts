@@ -1,5 +1,5 @@
 import { registerSpendStoreContract } from "../../modules/spend-cap/__tests__/store-contract";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
@@ -273,6 +273,101 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
       f.denyReceipt();
       expect(await resolveHold(f.store, call, { kind: "proven-no-charge" })).toBe("unknown");
       expect((await f.read()).open).toBe(6000n);
+    } finally { await f.dispose(); }
+  });
+});
+
+describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
+  it.each(["missing", "open", "wrong-id", "cancelled"])("rejects a settled last checkpoint with a %s predecessor", async mode => {
+    const f = await setup();
+    try {
+      const { resumedTurnBase } = await import("../../lib/provider-reservation");
+      const { tenantId } = f;
+      const a = f.admissions[0];
+      const { runId, stepId, claimAt, projectId, companyId, agentId, model, keySource, payer } = a;
+      for (const turn of [0, 1]) {
+        if (!turn && mode === "missing") continue;
+        const callId = !turn && mode === "wrong-id" ? randomUUID() :
+          createHash("sha256").update(JSON.stringify(["provider.v1", tenantId, runId, stepId, turn])).digest("hex");
+        await f.db.spendHold.create({ data: { tenantId, callId, binding: randomUUID(), runId, stepId,
+          companyId, agentId, projectId, claimAt, model, keySource, payer, maximum: 100n, state: "open" } });
+        if (!turn && mode === "open") continue;
+        const cancelled = !turn && mode === "cancelled";
+        await f.db.spendHold.update({ where: { tenantId_callId: { tenantId, callId } },
+          data: { state: cancelled ? "cancelled" : "settled", actual: cancelled ? null : 0n, closedAt: new Date() } });
+      }
+      const claimStartedAt = new Date(claimAt.getTime() + 10);
+      await f.db.runStep.update({ where: { id: stepId }, data: { startedAt: claimStartedAt, transcript: { turn: 2 } } });
+      await expect(runWithTenant(tenantId, () => resumedTurnBase({
+        tenantId, runId, runStepId: stepId, claimStartedAt,
+      }))).rejects.toThrow("unverified checkpoint");
+    } finally { await f.dispose(); }
+  });
+
+  it("does not burn the next loop receipt before the previous settlement arrives", async () => {
+    const f = await setup();
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    vi.stubEnv("RUN_LOOP_BUDGET", "true");
+    vi.stubEnv("RUN_MAX_TURNS", "2");
+    vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "1");
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const { reservedProviderCall } = await import("../../lib/provider-reservation");
+      const { tenantId } = f;
+      const a = f.admissions[0];
+      const send = vi.fn(async () => {
+        await wait;
+        return { content: "", provider: "DEEPSEEK" as const, model: a.model, inputTokens: 1, outputTokens: 1 };
+      });
+      const invoke = (turn: number) => runWithTenant(tenantId, () => reservedProviderCall({
+        tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
+        providerAuthority: { forAttempt: () => ({ admit: async () => a, reconcile: async () => true }),
+          finalMicros: async () => 1n },
+      }, { provider: "DEEPSEEK", model: a.model, turn, remaining: 1, payload: [] }, send));
+      const first = invoke(0);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      await expect(invoke(1)).rejects.toThrow("unverified turn");
+      expect(await f.db.runLoopReceipt.count({ where: { tenantId } })).toBe(1);
+      release();
+      await first;
+      await invoke(1);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(await f.read()).toMatchObject({ postings: 2, spent: 2n, open: 0n });
+    } finally { release(); vi.unstubAllEnvs(); await f.dispose(); }
+  });
+
+  it.each(["late", "cut", "wrong-provider", "wrong-model", "wrong-reported", "missing-final"])("guards a %s result against replay and skipped turns", async mode => {
+    const f = await setup();
+    try {
+      const { reservedProviderCall } = await import("../../lib/provider-reservation");
+      const { readReceiptUsage } = await import("../../modules/run/receipt-usage");
+      const a = f.admissions[0];
+      const { tenantId } = f;
+      const finalMicros = vi.fn(async () => mode === "missing-final" ? null : 37n);
+      const send = vi.fn(async () => {
+        if (mode === "cut") throw new Error("interrupted");
+        if (mode === "late") await f.stop(f.calls[0]);
+        return { content: "", provider: mode === "wrong-provider" ? "GOOGLE" as const : "DEEPSEEK" as const,
+          model: mode === "wrong-model" ? "other" : a.model, reportedModel: mode === "wrong-reported" ? "other" : undefined, inputTokens: 0, outputTokens: 0, usageIncomplete: true as const };
+      });
+      const invoke = (turn: number) => runWithTenant(tenantId, () => reservedProviderCall({
+        tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
+        providerAuthority: { forAttempt: () => ({ admit: async () => a, reconcile: async () => true }), finalMicros },
+      }, { provider: "DEEPSEEK", model: a.model, turn, remaining: 1, payload: [] }, send));
+      await expect(invoke(1)).rejects.toThrow();
+      if (mode === "late") {
+        expect(await invoke(0)).toMatchObject({ actual: 37n, result: { usageIncomplete: true } });
+      } else await expect(invoke(0)).rejects.toThrow();
+      await expect(invoke(0)).rejects.toThrow();
+      await expect(invoke(1)).rejects.toThrow();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(finalMicros).toHaveBeenCalledTimes(mode === "late" || mode === "missing-final" ? 1 : 0);
+      expect(await f.read()).toMatchObject(mode === "late"
+        ? { open: 0n, postings: 1, spent: 37n } : { open: 6000n, postings: 0 });
+      expect(await readReceiptUsage(tenantId, a.runId)).toMatchObject({
+        status: "partial", session: null, settled: mode === "late" ? { calls: 1, totalMicroUsd: "37" } : null,
+      });
     } finally { await f.dispose(); }
   });
 });
