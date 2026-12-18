@@ -16,7 +16,7 @@ vi.mock("../../../services/multi-model", () => ({ MAX_CANDIDATES: 3 }));
 
 import { benchCompareRouter } from "../bench-compare.router";
 import { errorHandler } from "../../../middleware/error";
-import { BENCH_COMPARE_SUITE_SLUGS, runBenchCompare } from "../bench-compare";
+import { type BenchCompareResponse, BENCH_COMPARE_SUITE_SLUGS, runBenchCompare } from "../bench-compare";
 
 const SUITE = BENCH_COMPARE_SUITE_SLUGS[0];
 const sel = (...models: string[]) => models.map((model) => ({ provider: "OPENAI", model }));
@@ -49,7 +49,7 @@ async function post(body: unknown, bearer: string | null = tok("ADMIN")) {
     headers: { "Content-Type": "application/json", ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
     body: JSON.stringify(body),
   });
-  return { status: res.status, text: await res.clone().text(), body: await res.json() };
+  return { status: res.status, text: await res.clone().text(), body: await res.json() as BenchCompareResponse };
 }
 
 describe("POST /bench/compare authorisation", () => {
@@ -165,7 +165,8 @@ describe("failure, budget, leakage, determinism", () => {
   it("cost ceiling skips remaining candidates", async () => {
     const r = await post({ suite: SUITE, selections: sel("a-1", "b-1", "c-1"), maxCostUsd: 0.001 });
     expect(r.status).toBe(200);
-    expect(r.body.candidates.map((c: any) => c.status)).toEqual(["ok", "budget_skipped", "budget_skipped"]);
+    expect(r.body.candidates.map((c: any) => c.status)).toEqual(["budget_skipped", "budget_skipped", "budget_skipped"]);
+    expect(r.body.totalCostUsd).toBe(0);
     expect(r.body.budgetExceeded).toBe(true);
     expect(r.body.metrics.budget).toMatchObject({ maxCostUsd: 0.001, exceeded: true });
   });
@@ -181,5 +182,51 @@ describe("failure, budget, leakage, determinism", () => {
     const b = await post({ suite: SUITE, selections: sel("a-1", "b-1") }, tok("ADMIN", "t-b"));
     expect(b.body).toEqual(a.body);
     expect(m.user).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "u-ADMIN", tenantId: "t-b" } }));
+  });
+});
+
+describe("GOZ-10 simulated profiles", () => {
+  const baseSelection = { provider: "OPENAI", model: "same", role: "researcher", reasoningEffort: "low" };
+  const selections = [baseSelection, { ...baseSelection, role: "reviewer" }, { ...baseSelection, reasoningEffort: "high" }];
+  it("keeps distinct role and effort runs through token, score, cost and metrics", async () => {
+    const r = await post({ suite: SUITE, selections });
+    expect(r.status).toBe(200);
+    expect(r.body.candidates).toMatchObject(selections);
+    expect(r.body.metrics.candidates).toMatchObject(selections);
+    expect(new Set(r.body.candidates.map((c) => c.scoreNormalised)).size).toBe(3);
+    for (const [i, c] of r.body.candidates.entries()) {
+      if (c.inputTokens === null || c.outputTokens === null) throw Error("missing simulated usage");
+      expect(c.costUsd).toBeCloseTo((c.inputTokens + c.outputTokens) * 0.00002, 6);
+      expect(r.body.metrics.candidates[i]).toMatchObject({ costUsd: c.costUsd, inputTokens: c.inputTokens, outputTokens: c.outputTokens });
+    }
+    expect(m.run).not.toHaveBeenCalled();
+  });
+  it("rejects exact duplicates and invalid dimensions", async () => {
+    for (const patch of [
+      {},
+      { role: " " },
+      { role: "sk_private" },
+      { role: "https://invalid" },
+      { reasoningEffort: "max" },
+      { reasoningEffort: null },
+    ]) {
+      expect((await post({ suite: SUITE, selections: [baseSelection, { ...baseSelection, ...patch }] })).status).toBe(400);
+    }
+  });
+  it("leaves absent dimensions unknown and keeps failed profiles aligned", async () => {
+    const r = await post({ suite: SUITE, selections: [{ ...baseSelection, model: "fake-error" }, ...sel("same")] });
+    expect(r.body.candidates[1]).toMatchObject({ role: null, reasoningEffort: null });
+    expect(r.body.metrics.candidates).toMatchObject([
+      { ok: true, role: null, reasoningEffort: null },
+      { ok: false, role: "researcher", reasoningEffort: "low" },
+    ]);
+  });
+  it("allows the exact first quote and blocks all work over the remaining cap", async () => {
+    const full = await post({ suite: SUITE, selections });
+    const maxCostUsd = full.body.candidates[0].costUsd;
+    const capped = await post({ suite: SUITE, selections, maxCostUsd });
+    expect(capped.body.candidates.map((c) => c.status)).toEqual(["ok", "budget_skipped", "budget_skipped"]);
+    expect(capped.body.totalCostUsd).toBe(maxCostUsd);
+    expect(capped.body.metrics.budget.exceeded).toBe(true);
   });
 });

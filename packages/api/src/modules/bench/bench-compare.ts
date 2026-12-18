@@ -3,7 +3,7 @@
  * per-model accuracy / cost / latency + `summarizeCompareMetrics` summary.
  *
  * Provider is a DETERMINISTIC FAKE (no network, no keys, no DB, no clock):
- * scores, costs and latencies derive from a hash of provider/model/suite and
+ * scores, costs and latencies derive from a hash of provider/model/suite and explicit role/effort and
  * the latency is read from a virtual clock the fake advances. Nothing is
  * persisted (BenchRun has no tenant column), so there is no tenant data to
  * leak; the response carries only measurements, never prompts, keys or URLs.
@@ -14,7 +14,7 @@
 import { runAccuracyBench, type AccuracyRecord } from "./bench-accuracy";
 import type { RunBenchOptions, RunBenchResult } from "./bench.service";
 import { summarizeCompareMetrics, type CompareMetrics } from "../../services/compare-metrics";
-import type { ModelSelection } from "../../services/multi-model";
+import { profileKey, type BenchSelection } from "./bench-profile";
 import { BUILTIN_SUITES } from "./suites";
 
 export const BENCH_COMPARE_SUITE_SLUGS = BUILTIN_SUITES.map((s) => s.slug);
@@ -33,25 +33,30 @@ function hash(s: string): number {
   return h >>> 0;
 }
 
+type Dimensions = { role: string | null; reasoningEffort: BenchSelection["reasoningEffort"] | null };
+const dimensions = (c: BenchSelection): Dimensions => ({ role: c.role ?? null, reasoningEffort: c.reasoningEffort ?? null });
+
 export interface BenchCompareResponse {
   suite: string;
   provider: "fake";
   /** Always true while the provider is the deterministic fake; becomes false
    * only when a real provider is wired in (separate work item). */
   simulated: boolean;
-  candidates: Array<{
-    /** Same flag per row: scores/costs/latencies are NOT real measurements. */
-    simulated: boolean;
-    provider: string;
-    model: string;
-    status: AccuracyRecord["status"];
-    scoreNormalised: number | null;
-    durationMs: number | null;
-    costUsd: number | null;
-    inputTokens: number | null;
-    outputTokens: number | null;
-  }>;
-  metrics: CompareMetrics;
+  candidates: Array<
+    Dimensions & {
+      /** Same flag per row: scores/costs/latencies are NOT real measurements. */
+      simulated: boolean;
+      provider: string;
+      model: string;
+      status: AccuracyRecord["status"];
+      scoreNormalised: number | null;
+      durationMs: number | null;
+      costUsd: number | null;
+      inputTokens: number | null;
+      outputTokens: number | null;
+    }
+  >;
+  metrics: CompareMetrics & { candidates: Array<CompareMetrics["candidates"][number] & Dimensions> };
   totalCostUsd: number;
   budgetExceeded: boolean;
 }
@@ -64,7 +69,7 @@ const STATUS_REASON: Record<Exclude<AccuracyRecord["status"], "ok">, string> = {
 
 export async function runBenchCompare(opts: {
   suiteSlug: string;
-  candidates: ModelSelection[];
+  candidates: BenchSelection[];
   maxCostUsd?: number;
   timeoutMs?: number;
 }): Promise<BenchCompareResponse> {
@@ -72,26 +77,35 @@ export async function runBenchCompare(opts: {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_COMPARE_TIMEOUT_MS;
   let virtualNow = 0;
   const tokensByModel = new Map<string, { input: number; output: number }>();
-  const key = (p: string, m: string) => `${p}\u0000${m}`;
+  if (!Number.isFinite(maxCostUsd) || maxCostUsd < 0 || maxCostUsd > 1) throw new Error("Invalid simulated bench cap");
+  const sample = (c: BenchSelection) => {
+    // Preserve the original fixture for dimensionless requests.
+    const h = hash(
+      c.role === undefined && c.reasoningEffort === undefined
+        ? `${opts.suiteSlug}|${c.provider}|${c.model}`
+        : JSON.stringify([opts.suiteSlug, profileKey(c)]),
+    );
+    const input = 200 + (h % 400);
+    const output = 100 + ((h >>> 8) % 300);
+    return { h, input, output, micros: (input + output) * 20 }; // existing fake rate, never a provider price
+  };
 
-  const fake = async (o: RunBenchOptions): Promise<RunBenchResult> => {
+  const fake = async (o: RunBenchOptions & BenchSelection): Promise<RunBenchResult> => {
     if (o.model.startsWith("fake-skip")) return { skipped: true, provider: o.provider, model: o.model, reason: "skipped" };
     if (o.model.startsWith("fake-error")) throw new Error("fake provider error");
     if (o.model.startsWith("fake-timeout")) return new Promise<RunBenchResult>(() => undefined);
-    const h = hash(`${o.suiteSlug}|${o.provider}|${o.model}`);
-    const input = 200 + (h % 400);
-    const output = 100 + ((h >>> 8) % 300);
-    tokensByModel.set(key(o.provider, o.model), { input, output });
+    const { h, input, output, micros } = sample(o);
+    tokensByModel.set(profileKey(o), { input, output });
     virtualNow += 120 + ((h >>> 4) % 900);
     return {
       skipped: false,
       runId: `fake-${h.toString(16)}`,
       score: ((h >>> 12) % 1001) / 1000,
-      cost: Number(((input + output) * 0.00002).toFixed(6)),
+      cost: micros / 1e6,
     };
   };
 
-  const guarded = async (o: RunBenchOptions): Promise<RunBenchResult> => {
+  const guarded = async (o: RunBenchOptions & BenchSelection): Promise<RunBenchResult> => {
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
@@ -112,19 +126,25 @@ export async function runBenchCompare(opts: {
     suiteSlug: opts.suiteSlug,
     candidates: opts.candidates,
     maxCostUsd,
-    runner: guarded,
+    simulation: { run: guarded, micros: (c) => sample(c).micros },
     now: () => virtualNow,
   });
 
-  const perModel = result.records.filter((r) => r.status === "ok").map((r) => ({
-    provider: r.provider as never,
-    model: r.model,
-    answer: "",
-    tokens: tokensByModel.get(key(r.provider, r.model)) ?? { input: 0, output: 0 },
-    costUsd: r.costUsd ?? 0,
-    durationMs: r.durationMs,
-  }));
-  const failed = result.records.filter((r) => r.status !== "ok").map((r) => ({
+  const successes = result.records.filter((r) => r.status === "ok");
+  const failures = result.records.filter((r) => r.status !== "ok");
+  const perModel = successes.map((r) => {
+    const tokens = tokensByModel.get(profileKey(r));
+    if (!tokens || r.costUsd === null) throw new Error("Incomplete simulated measurement");
+    return {
+      provider: r.provider as never,
+      model: r.model,
+      answer: "",
+      tokens,
+      costUsd: r.costUsd,
+      durationMs: r.durationMs,
+    };
+  });
+  const failed = failures.map((r) => ({
     provider: r.provider as never,
     model: r.model,
     error: STATUS_REASON[r.status as Exclude<AccuracyRecord["status"], "ok">],
@@ -139,10 +159,11 @@ export async function runBenchCompare(opts: {
     provider: "fake",
     simulated: SIMULATED,
     candidates: result.records.map((r) => {
-      const t = tokensByModel.get(key(r.provider, r.model));
+      const t = tokensByModel.get(profileKey(r));
       const ok = r.status === "ok";
       return {
         simulated: SIMULATED,
+        ...dimensions(r),
         provider: r.provider,
         model: r.model,
         status: r.status,
@@ -153,7 +174,14 @@ export async function runBenchCompare(opts: {
         outputTokens: ok ? (t?.output ?? null) : null,
       };
     }),
-    metrics,
+    metrics: {
+      ...metrics,
+      // The shared summary emits successes first, then failures.
+      candidates: metrics.candidates.map((metric, i) => ({
+        ...metric,
+        ...dimensions(i < successes.length ? successes[i] : failures[i - successes.length]),
+      })),
+    },
     totalCostUsd: result.totalCostUsd,
     budgetExceeded: result.budgetExceeded,
   };

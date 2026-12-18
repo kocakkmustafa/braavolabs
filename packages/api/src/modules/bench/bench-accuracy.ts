@@ -8,15 +8,16 @@
  * itself on success only (runId links to it; failed/skipped candidates
  * have no row). The runner is injectable (tests use a fake).
  *
- * Known limit: the ceiling is checked BETWEEN candidates; runBenchSuite has
+ * Known limit for the legacy real runner: the ceiling is checked BETWEEN candidates; runBenchSuite has
  * no per-task limit, so the first candidate can exceed it on its own.
  */
 import { runBenchSuite, type RunBenchOptions, type RunBenchResult } from "./bench.service";
-import { MAX_CANDIDATES, type ModelSelection } from "../../services/multi-model";
+import { profileKey, type BenchSelection } from "./bench-profile";
+import { MAX_CANDIDATES } from "../../services/multi-model";
 
 export type AccuracyStatus = "ok" | "error" | "skipped" | "budget_skipped";
 
-export interface AccuracyRecord {
+export interface AccuracyRecord extends BenchSelection {
   provider: string;
   model: string;
   status: AccuracyStatus;
@@ -44,7 +45,12 @@ export interface AccuracyBenchResult {
 
 export interface AccuracyBenchOptions {
   suiteSlug: string;
-  candidates: ModelSelection[];
+  candidates: BenchSelection[];
+  /** Only the deterministic simulator can quote exact costs before a run. */
+  simulation?: {
+    micros: (candidate: BenchSelection) => number;
+    run: (opts: RunBenchOptions & BenchSelection) => Promise<RunBenchResult>;
+  };
   /** Total cost ceiling; once reached, remaining candidates do not run. */
   maxCostUsd?: number;
   notes?: string;
@@ -52,6 +58,8 @@ export interface AccuracyBenchOptions {
   runner?: (opts: RunBenchOptions) => Promise<RunBenchResult>;
   now?: () => number;
 }
+
+class InvalidSimulationCost extends Error {}
 
 const DEFAULT_MAX_COST_USD = 1.0;
 
@@ -79,7 +87,10 @@ export async function runAccuracyBench(opts: AccuracyBenchOptions): Promise<Accu
   const seen = new Set<string>();
   for (const c of opts.candidates) {
     if (!nonEmpty(c?.provider) || !nonEmpty(c?.model)) throw new Error("Candidate provider and model are required");
-    const key = `${c.provider}\u0000${c.model}`;
+    if (!opts.simulation && (c.role !== undefined || c.reasoningEffort !== undefined)) {
+      throw new Error("Profile dimensions require the simulated bench");
+    }
+    const key = profileKey(c);
     if (seen.has(key)) throw new Error(`Duplicate candidate ${c.provider}/${c.model}`);
     seen.add(key);
   }
@@ -94,14 +105,19 @@ export async function runAccuracyBench(opts: AccuracyBenchOptions): Promise<Accu
 
   const records: AccuracyRecord[] = [];
   let total = 0;
+  let simulatedMicros = 0;
   let exceeded = false;
 
   for (const c of opts.candidates) {
+    const dimensions = { role: c.role, reasoningEffort: c.reasoningEffort };
     const base = {
+      ...dimensions,
       provider: c.provider, model: c.model, scoreNormalised: null, durationMs: 0,
       costUsd: 0, costEstimated: false, runId: null, error: null,
     };
-    if (total >= cap) {
+    const quote = opts.simulation?.micros(c);
+    if (total >= cap || (opts.simulation && (quote === undefined || !Number.isSafeInteger(quote) || quote < 0 ||
+        (simulatedMicros + quote) / 1e6 > cap))) {
       exceeded = true;
       records.push({ ...base, status: "budget_skipped" });
       continue;
@@ -113,13 +129,18 @@ export async function runAccuracyBench(opts: AccuracyBenchOptions): Promise<Accu
     }
     const started = now();
     try {
-      const r = await runner({ suiteSlug: opts.suiteSlug, provider, model: c.model, notes: opts.notes });
+      const request = { suiteSlug: opts.suiteSlug, provider, model: c.model, notes: opts.notes };
+      const r = opts.simulation ? await opts.simulation.run({ ...request, ...dimensions }) : await runner(request);
       const durationMs = Math.max(0, now() - started);
       if (r.skipped) {
         records.push({ ...base, status: "skipped", durationMs, error: "provider not configured" });
       } else {
         const costKnown = Number.isFinite(r.cost) && r.cost >= 0;
-        total += costKnown ? r.cost : estimate;
+        if (opts.simulation) {
+          if (quote === undefined || r.cost !== quote / 1e6) throw new InvalidSimulationCost("Invalid simulation quote");
+          simulatedMicros += quote;
+          total = simulatedMicros / 1e6;
+        } else total += costKnown ? r.cost : estimate;
         const score = Number.isFinite(r.score) ? Math.min(1, Math.max(0, r.score)) : 0;
         records.push({
           ...base, status: "ok", scoreNormalised: score, durationMs,
@@ -127,10 +148,12 @@ export async function runAccuracyBench(opts: AccuracyBenchOptions): Promise<Accu
         });
       }
     } catch (e) {
-      total += estimate;
+      if (e instanceof InvalidSimulationCost) throw e;
+      // A fake timeout/error never generated tokens. Do not invent a price.
+      if (!opts.simulation) total += estimate;
       records.push({
         ...base, status: "error", durationMs: Math.max(0, now() - started),
-        costUsd: null, costEstimated: true, error: safeError(e),
+        costUsd: null, costEstimated: !opts.simulation, error: safeError(e),
       });
     }
   }

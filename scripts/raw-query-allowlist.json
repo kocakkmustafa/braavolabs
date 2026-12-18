@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/memory/consent.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Inside tenantTx, lock the candidate and revalidate tenant, company and reviewer under membership lock before observing DB time. Lock matching successful recall evidence within the tenant and recheck DB time after proof. All inputs are bound."
+  },
+  {
     "file": "packages/api/src/lib/artifact-review.ts",
     "kind": "queryRaw",
     "count": 1,
