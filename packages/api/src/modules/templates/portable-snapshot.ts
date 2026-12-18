@@ -109,8 +109,19 @@ export function portableSnapshot(raw: unknown): CompanyTemplateSnapshot {
     (p.pipelineType === "HIERARCHICAL" || p.managerAgentHandle) && !handles.has(p.managerAgentHandle ?? ""))) {
     throw new AppError(400, "Invalid template agent reference");
   }
+  // Match the executor's role prefix and name fallback against the installed labels.
+  const portableAgents = agents.map((a, i) => ({ ...a, name: a.name ?? `Agent-${i + 1}`, handle: handles.get(a.handle)! }));
+  const labels = portableAgents.map(a => ({ role: a.role.toLowerCase(), name: a.name.toLowerCase() }));
+  for (const pipeline of pipelines) {
+    for (const { agentRole } of pipeline.steps) {
+      const target = agentRole.toLowerCase();
+      if (!labels.some(a => a.role.startsWith(target) || target.includes(a.name))) {
+        throw new AppError(400, "Invalid template agent reference");
+      }
+    }
+  }
   return { ...company, name: company.name ?? "Company",
-    agents: agents.map((a, i) => ({ ...a, name: a.name ?? `Agent-${i + 1}`, handle: handles.get(a.handle)! })),
+    agents: portableAgents,
     pipelines: pipelines.map((p, i) => ({
       ...p, name: p.name ?? `Pipeline-${i + 1}`,
       managerAgentHandle: p.managerAgentHandle ? handles.get(p.managerAgentHandle) : undefined,

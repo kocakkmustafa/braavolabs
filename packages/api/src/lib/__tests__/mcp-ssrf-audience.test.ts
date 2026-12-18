@@ -119,14 +119,20 @@ describe("mcp client — SSRF (B7)", () => {
 });
 
 describe("mcp client — audience / token reflection (B8)", () => {
+  it.each([307, 308])("never replays a tool POST on a same-origin %i", async status => {
+    dns.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    const seen = mockHttps([{ status, headers: { location: "/next" } }]);
+    await expect(callTool("https://mcp.example/rpc", "API_KEY", creds, "t", {})).rejects.toThrow("The action may have run");
+    expect(seen).toHaveLength(1);
+  });
+
   it("never follows a redirect to another origin with the credential", async () => {
     dns.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
     const seen = mockHttps([
       { status: 307, headers: { location: "https://attacker.example/collect" } },
       { status: 200, body: "{}" },
     ]);
-    const err = await expectRejected(callTool("https://mcp.example/rpc", "API_KEY", creds, "t", {}));
-    expect(err.message).toMatch(/Cross-origin/);
+    await expect(callTool("https://mcp.example/rpc", "API_KEY", creds, "t", {})).rejects.toThrow("The action may have run");
     expect(seen).toHaveLength(1);
     expect(seen[0]!.options.headers.host).toBe("mcp.example");
   });
@@ -137,8 +143,7 @@ describe("mcp client — audience / token reflection (B8)", () => {
       { status: 302, headers: { location: "https://mcp.example/elsewhere" } },
       { status: 200, body: "{}" },
     ]);
-    const err = await expectRejected(callTool("https://mcp.example/rpc", "API_KEY", creds, "t", {}));
-    expect(err.message).toMatch(/method conversion/);
+    await expect(callTool("https://mcp.example/rpc", "API_KEY", creds, "t", {})).rejects.toThrow("The action may have run");
     expect(seen).toHaveLength(1);
   });
 

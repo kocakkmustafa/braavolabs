@@ -42,11 +42,14 @@ const pipelineRow = (steps: unknown) => ({
   managerAgentId: null, maxDelegationDepth: 3, steps, config: {},
 });
 
+const worker = { handle: "worker-id", name: "Editor", role: "worker", systemPrompt: "[redacted]",
+  model: "small", maxTokens: 500, tools: [] };
+
 const snapshot = (steps: unknown): CompanyTemplateSnapshot => ({
   name: "T",
   description: null,
   primitives: [],
-  agents: [],
+  agents: [worker],
   pipelines: [
     {
       name: "P", trigger: "MANUAL", pipelineType: "SEQUENTIAL", maxDelegationDepth: 3, steps, config: {},
@@ -58,12 +61,13 @@ const snapshot = (steps: unknown): CompanyTemplateSnapshot => ({
 beforeEach(() => {
   vi.clearAllMocks();
   m.companyFindFirst.mockResolvedValue({ id: "co-1", name: "C", description: null, primitives: [] });
-  m.agentFindMany.mockResolvedValue([]);
+  m.agentFindMany.mockResolvedValue([{ ...worker, id: worker.handle }]);
+  m.pipelineFindMany.mockResolvedValue([]);
   m.memoryFindMany.mockResolvedValue([]);
   m.tenantTx.mockImplementation((fn: (tx: unknown) => unknown) =>
     fn({
       company: { create: vi.fn().mockResolvedValue({ id: "co-new", slug: "s" }) },
-      agent: { create: vi.fn() },
+      agent: { create: vi.fn().mockResolvedValue({ id: "new-worker" }) },
       pipeline: { create: m.pipelineCreate },
       memoryItem: { create: vi.fn() },
       companyTemplate: { update: vi.fn() },
@@ -212,4 +216,33 @@ it("does not treat prose as a structural role or step identifier", async () => {
   const raw = snapshot(stepsOf("Draft"));
   raw.name = raw.pipelines[0].name = prose;
   expect(JSON.stringify(portableSnapshot(raw))).not.toContain(prose);
+});
+
+describe.each(["SEQUENTIAL", "HIERARCHICAL"] as const)("%s step references", pipelineType => {
+  const managerAgentId = pipelineType === "HIERARCHICAL" ? worker.handle : null;
+  const steps = stepsOf("Collect", "Review");
+
+  it("rejects an unmatched later step on export and before any install write", async () => {
+    const invalid = [steps[0], { ...steps[1], agentRole: "absent" }];
+    m.pipelineFindMany.mockResolvedValue([{ ...pipelineRow(invalid), pipelineType, managerAgentId }]);
+    await expect(exportCompanyToTemplate("co-1", "tenant-1")).rejects.toMatchObject({ statusCode: 400 });
+    const raw = snapshot(invalid);
+    Object.assign(raw.pipelines[0], { pipelineType, managerAgentHandle: managerAgentId ?? undefined });
+    await expect(materialiseTemplate("tpl", "tenant-2", raw, {}, "user", { role: "OWNER" }))
+      .rejects.toMatchObject({ statusCode: 400 });
+    expect(m.tenantTx).not.toHaveBeenCalled();
+  });
+
+  it("round trips role and name references, manager and schedule", async () => {
+    const valid = [steps[0], { ...steps[1], agentRole: "EDITOR" }];
+    const schedule = "10 8 * * TUE";
+    m.pipelineFindMany.mockResolvedValue([{ ...pipelineRow(valid), pipelineType, managerAgentId,
+      trigger: "SCHEDULED", schedule }]);
+    const exported = await exportCompanyToTemplate("co-1", "tenant-1");
+    await materialiseTemplate("tpl", "tenant-2", JSON.parse(JSON.stringify(exported)), {}, "user", { role: "OWNER" });
+    expect(m.pipelineCreate.mock.calls[0][0].data).toMatchObject({
+      pipelineType, schedule, enabled: false, steps: valid,
+      managerAgentId: managerAgentId ? "new-worker" : null,
+    });
+  });
 });

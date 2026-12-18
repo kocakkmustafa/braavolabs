@@ -24,6 +24,7 @@
 
 import { prisma } from "../../lib/db";
 import { decrypt } from "../../lib/encryption";
+import { isMcpRecovery } from "../../lib/mcp-recovery";
 import { callTool, type McpTool } from "../../lib/mcp";
 import { credentialSecrets, scrubSecrets } from "../../lib/mcp-auth";
 import type { ToolDefinition } from "../agent/registry";
@@ -186,6 +187,8 @@ export async function executeMcpTool(
     }
     return scrubSecrets(result, secrets) as typeof result;
   } catch (err) {
+    // Returning an error object here would record a completed action.
+    if (err instanceof AppError && isMcpRecovery(err.message)) throw err;
     if (err instanceof AppError) {
       const safeMsg = scrubSecrets(err.message, secrets) as string;
       logger.info({ err: safeMsg, slug: connectorSlug }, "Connector tool failed");
