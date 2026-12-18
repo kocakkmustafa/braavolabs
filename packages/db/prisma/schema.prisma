@@ -146,6 +146,7 @@ model MediaAsset {
 }
 
 model User {
+  workSessions WorkSession[]
   mcpRunActors McpRunActor[]
   mcpBindings McpBinding[]
   jobMessages JobMessage[]
@@ -436,6 +437,7 @@ model PipelineLicense {
 // ─── COMPANY & AGENTS ───────────────────────────────────
 
 model Company {
+  workSessions WorkSession[]
   id          String        @id @default(cuid())
   tenantId    String        @map("tenant_id")
   name        String
@@ -2680,4 +2682,28 @@ model McpRunActor {
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@map("mcp_run_actors")
+}
+
+model WorkSession {
+  id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String  @map("tenant_id")
+  companyId String  @map("company_id")
+  ownerId   String?  @map("owner_id")
+  closed    Boolean @default(false)
+  revision  BigInt  @default(1)
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  owner     User?   @relation(fields: [ownerId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  members   WorkSessionRun[]
+
+  @@map("work_sessions")
+}
+
+model WorkSessionRun {
+  runId     String @id @map("run_id")
+  tenantId  String @map("tenant_id")
+  sessionId String @map("session_id") @db.Uuid
+  session   WorkSession @relation(fields: [sessionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([sessionId])
+  @@map("work_session_runs")
 }

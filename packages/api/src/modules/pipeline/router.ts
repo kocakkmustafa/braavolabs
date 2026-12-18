@@ -1,4 +1,5 @@
-import { checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
+import { joinWorkSession, sessionRequest } from "../../lib/work-session";
+import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -483,14 +484,14 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
     // Single SQL statement claims one run from the meter or refuses if over
     // limit. Closes the read-then-write TOCTOU window that previously let
     // two concurrent POSTs at value=9, limit=10 both succeed.
-    const claim = await claimQuota(req.auth!.tenantId, "runs");
-    if (!claim.claimed) {
-      throw new AppError(
-        429,
-        `Monthly run limit reached (${claim.value}/${claim.limit}).${planLimitHint(claim.limit)}`,
-      );
-    }
-
+    const sessionId = sessionRequest(req.body.workSessionId);
+    const admit = async (tx?: Prisma.TransactionClient) => {
+      const claim = tx ? await claimQuota(req.auth!.tenantId, "runs", tx) : await claimQuota(req.auth!.tenantId, "runs");
+      if (!claim.claimed) {
+        throw new AppError(429, `Monthly run limit reached (${claim.value}/${claim.limit}).${planLimitHint(claim.limit)}`);
+      }
+      return claim;
+    };
     const data: Prisma.RunUncheckedCreateInput = {
       pipelineId: pipeline.id,
       status: "PENDING",
@@ -504,13 +505,22 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
       ...(parsedBudget.budget ? { jobBudget: parsedBudget.budget as Prisma.InputJsonValue } : {}),
     };
 
-    const run = process.env.MCP_RUN_AUTHORITY === "true"
-      ? await tenantTx(async tx => {
-          const { markManualMcpStart } = await import("../marketplace/run-actor");
-          await markManualMcpStart(tx, req.auth!.userId);
-          return tx.run.create({ data });
-        })
-      : await prisma.run.create({ data });
+    const priorClaim = sessionId ? undefined : await admit();
+    const create = async (tx?: Prisma.TransactionClient) => {
+      if (tx && sessionId) {
+        await lockSchedule(tx, { tenantId: req.auth!.tenantId, pipelineId, companyId: pipeline.companyId });
+        await joinWorkSession(tx, req.auth!, pipeline.companyId, sessionId);
+      }
+      const claim = priorClaim ?? await admit(tx);
+      if (tx && process.env.MCP_RUN_AUTHORITY === "true") {
+        const { markManualMcpStart } = await import("../marketplace/run-actor");
+        await markManualMcpStart(tx, req.auth!.userId);
+      }
+      return { run: await (tx ?? prisma).run.create({ data }), claim };
+    };
+    const { run, claim } = sessionId || process.env.MCP_RUN_AUTHORITY === "true"
+      ? await tenantTx(create)
+      : await create();
 
     await prisma.activityLog.create({
       data: {
