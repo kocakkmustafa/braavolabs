@@ -2624,7 +2624,7 @@ model ArtifactReview {
 
 // Independent issuer only. No raw provider account or credential storage.
 model McpBinding {
-  id                  String   @id @default(dbgenerated("gen_random_uuid()::text"))
+  id                  String   @id @default(dbgenerated("(gen_random_uuid())::text"))
   tenantId            String   @map("tenant_id")
   accountId           String   @map("account_id")
   agentId             String   @map("agent_id")
