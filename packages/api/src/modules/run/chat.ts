@@ -71,8 +71,8 @@ export interface ChatMessageDto { id: string; role: "USER" | "ASSISTANT" | "SYST
 export interface ChatPage { messages: ChatMessageDto[]; nextCursor: string | null }
 
 /** authorUserId yanıta GİRMEZ (kimlik sızıntısı yok); yalnız `mine`. */
-export function toChatDto(m: { id: string; role: "USER" | "ASSISTANT" | "SYSTEM"; content: string; createdAt: Date; authorUserId: string | null; revision: number; editedContent: string | null }, userId: string): ChatMessageDto {
-  return { id: m.id, role: m.role, content: m.editedContent ?? m.content, revision: m.revision, createdAt: m.createdAt.toISOString(), mine: m.role === "USER" && m.authorUserId === userId };
+export function toChatDto(m: { id: string; role: "USER" | "ASSISTANT" | "SYSTEM"; content: string; createdAt: Date; authorUserId: string | null; revision: bigint; editedContent: string | null }, userId: string): ChatMessageDto {
+  return { id: m.id, role: m.role, content: m.editedContent ?? m.content, revision: Number(m.revision), createdAt: m.createdAt.toISOString(), mine: m.role === "USER" && m.authorUserId === userId };
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -133,7 +133,7 @@ export async function postChat(db: any, input: { tenantId: string; userId: strin
   });
 }
 
-const editSchema = chatBodySchema.extend({ revision: z.number().int().positive().max(2147483646) });
+const editSchema = chatBodySchema.extend({ revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER - 1) });
 
 // Transcript only. Keep the original for steering/reply correlation (chat-reply.ts).
 // An edit neither replays instructions nor changes what the agent received.
@@ -153,7 +153,7 @@ export async function editChat(
   };
   return db.$transaction(async (tx: import("@prisma/client").Prisma.TransactionClient) => {
     const result = await tx.jobMessage.updateMany({
-      where: { ...scope, revision },
+      where: { ...scope, revision: BigInt(revision) },
       data: { editedContent: content, revision: { increment: 1 } },
     });
     if (!result.count) {

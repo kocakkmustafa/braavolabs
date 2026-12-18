@@ -57,7 +57,7 @@ async function call(layer: any, o: { query?: Record<string, unknown>; body?: unk
   return { res, err };
 }
 const row = (id: string, sec: number, over: Record<string, unknown> = {}) => ({
-  revision: 1,
+  revision: 1n,
   id, role: "USER", content: "hi", authorUserId: "u1", createdAt: new Date(Date.UTC(2026, 10, 17, 10, 0, sec)), ...over,
 });
 beforeEach(() => {
