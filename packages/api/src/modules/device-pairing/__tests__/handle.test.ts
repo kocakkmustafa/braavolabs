@@ -17,6 +17,15 @@ beforeAll(async () => {
     next();
   });
   app.use(capturePairingHandle);
+  app.use((req, _res, next) => {
+    if (req.path === "/replace") {
+      req.headers[pairingHeader] = secret;
+      req.headersDistinct[pairingHeader] = [secret];
+      req.rawHeaders.push(pairingHeader, secret);
+    }
+    next();
+  });
+  app.use(capturePairingHandle);
   app.use((req, res) => {
     if (req.path === "/abort") {
       finished = req;
@@ -56,6 +65,7 @@ it.each(["GET", "POST"])("accepts a native %s handle once and scrubs all downstr
 });
 
 const invalid: Array<[string, Record<string, string | string[]>, string?, string?]> = [
+  ["replacement after first scrub", {}, "/replace"],
   ["duplicate", { [pairingHeader]: [secret, secret] }],
   ["joined", { [pairingHeader]: `${secret},${secret}` }],
   ["noncanonical", { [pairingHeader]: secret.toUpperCase() }],

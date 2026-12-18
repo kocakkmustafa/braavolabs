@@ -3,7 +3,7 @@ import type { Request } from "express";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import type { Prisma } from "@prisma/client";
 import { redis } from "../../lib/redis";
-import { currentTenantId } from "../../lib/tenant-context";
+import { currentTenantId, runWithTenant, currentTenantContext } from "../../lib/tenant-context";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { decisionSchema, fingerprint } from "../device-pairing/delegation-contract";
 import { ownerPurpose } from "../device-pairing/delegation";
@@ -13,11 +13,11 @@ type Side = "owner" | "phone";
 type Account = Pick<Scope, "tenantId" | "userId">;
 let executor: AuthorityTransaction | undefined;
 
-// No runtime executor or HTTP mount yet. Every auth process must have a
-// restricted executor before enabling this, including logout-only processes.
-export function configurePairingSessions(transaction: AuthorityTransaction) {
+let databaseRetirement = false;
+export function configurePairingSessions(transaction: AuthorityTransaction, retireOnPasswordChange = false) {
   if (executor) throw new Error("Pairing authority already configured");
   executor = transaction;
+  databaseRetirement = retireOnPasswordChange;
 }
 
 function authority() {
@@ -32,7 +32,7 @@ async function lock(tx: Tx, { tenantId, userId }: Account) {
 }
 
 async function audit(tx: Tx, account: Account, event: "authenticated" | "retired" | "reauthenticated") {
-  await tx.activityLog.create({ data: {
+  await tx.activityLog.create({ select: { id: true }, data: {
     tenantId: account.tenantId, actor: account.userId, action: "pairing." + event, resource: "device_pairing",
   } });
 }
@@ -49,8 +49,19 @@ function revocationExecutor() {
   return executor;
 }
 
-export async function retirePairingSessions(userId: string) {
-  await revocationExecutor()?.(async tx => {
+export async function retirePairingSessions(userId: string): Promise<void> {
+  const transaction = revocationExecutor();
+  if (!transaction) return;
+  if (databaseRetirement && !currentTenantId()) {
+    // Pre-auth logout supplies only a verified subject. Resolve its tenant
+    // on the existing auth connection before entering the isolated executor.
+    if (currentTenantContext()?.kind !== "system") throw new Error("Missing logout context");
+    const { prisma } = await import("../../lib/db");
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { tenantId: true } });
+    if (!user) return;
+    return runWithTenant(user.tenantId, () => retirePairingSessions(userId));
+  }
+  await transaction(async tx => {
     const user = await tx.user.findUnique({ where: { id: userId }, select: { tenantId: true } });
     if (!user) return;
     const account = { userId, tenantId: user.tenantId };
@@ -63,7 +74,9 @@ export async function retirePairingSessions(userId: string) {
 // Reset and retirement must commit together even if Redis revocation fails.
 export async function resetWithRetirement(account: Account, update: (tx?: Tx) => Promise<number>) {
   const transaction = revocationExecutor();
-  if (!transaction) return update();
+  // The restricted login may never change a password. The DB trigger
+  // commits retirement in the ordinary reset transaction.
+  if (!transaction || databaseRetirement) return update();
   return transaction(async tx => {
     await lock(tx, account);
     const count = await update(tx);
@@ -94,7 +107,8 @@ async function allowed(account: Account, password: string) {
 async function authenticate(tx: Tx, account: Account, password: string) {
   await lock(tx, account);
   const row = await tx.user.findFirst({
-    where: { id: account.userId, tenantId: account.tenantId, emailVerifiedAt: { not: null } },
+    where: { id: account.userId, tenantId: account.tenantId, emailVerifiedAt: { not: null },
+      ...(databaseRetirement ? { role: { in: ["OWNER" as const, "ADMIN" as const] } } : {}) },
     select: { passwordHash: true },
   });
   return row?.passwordHash && await comparePassword(password, row.passwordHash) ? row.passwordHash : null;
@@ -128,7 +142,8 @@ async function resolve(account: Account, side: Side, secret: string) {
   if (typeof secret !== "string" || !/^[a-f0-9]{64}$/.test(secret)) return null;
   return authority()(async tx => {
     const row = await tx.user.findFirst({ where: { id: account.userId, tenantId: account.tenantId,
-      emailVerifiedAt: { not: null } }, select: { passwordHash: true } });
+      emailVerifiedAt: { not: null },
+      ...(databaseRetirement ? { role: { in: ["OWNER" as const, "ADMIN" as const] } } : {}) }, select: { passwordHash: true } });
     if (!row?.passwordHash) return null;
     const actor = session(account, side, secret, row.passwordHash);
     const now = new Date();

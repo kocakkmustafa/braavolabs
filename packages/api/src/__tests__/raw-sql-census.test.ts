@@ -48,6 +48,10 @@ interface Allowed { count: number; reason: string }
 
 /** key: `<path relative to src>:<receiver>.<operation>`; `count` is exact. */
 const ALLOWED: Record<string, Allowed> = {
+  "lib/pairing-bootstrap.ts:db.$transaction": {
+    count: 1,
+    reason: "Isolated pairing role binds the authenticated tenant locally before authority operations. Rejects missing context and owner connections.",
+  },
   "index.ts:prisma.$queryRaw": {
     count: 1,
     reason: "/health liveness probe `SELECT 1`: touches no tenant row; must answer even when tenant context is unhappy (same exclusion as route-marker-census).",

@@ -83,6 +83,9 @@ importers:
       '@anthropic-ai/sdk':
         specifier: ^0.39.0
         version: 0.39.0
+      '@braavo/core':
+        specifier: workspace:*
+        version: link:../braavo-core
       '@opentelemetry/api':
         specifier: ^1.9.1
         version: 1.9.1
