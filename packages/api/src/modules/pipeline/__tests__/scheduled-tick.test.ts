@@ -54,7 +54,8 @@ vi.mock("../../../lib/redis", () => ({ redis: redisMock }));
 vi.mock("../../../config/env", () => ({ env: { SCHEDULER_TZ: "UTC" } }));
 
 import { logger } from "../../../lib/logger";
-import { processScheduledTick, getTickDedupErrorCount } from "../runner";
+import { createWorker } from "../../../lib/queue";
+import { initPipelineRunner, processScheduledTick, getTickDedupErrorCount } from "../runner";
 
 // Slot-claim SETs only (excludes the tick-skip log dedup keys).
 const slotKeyCalls = () =>
@@ -754,6 +755,26 @@ describe("OTO-05 scheduled failure guard before quota", () => {
       .rejects.toThrow("Invalid scheduled failure policy");
     expect(prismaMock.pipeline.updateMany).not.toHaveBeenCalled();
     expect(claimQuotaMock).not.toHaveBeenCalled();
+  });
+
+  it("reconciles a redelivered terminal failure without re-running it", async () => {
+    const policy = vi.fn().mockResolvedValue({ threshold: 2, activeSince: new Date(0) });
+    prismaMock.run.findUnique.mockResolvedValueOnce({ id: "failed", status: "FAILED", pipeline: activePipeline });
+    prismaMock.run.findFirst.mockResolvedValueOnce({ pipelineId: "pipe-1", workspaceId: "co-1" });
+    vi.stubEnv("RUN_WORKER_ENABLED", "true");
+    try {
+      initPipelineRunner(policy);
+      const processor = vi.mocked(createWorker).mock.calls[0][1];
+      await processor({ data: { runId: "failed", tenantId: "tenant-1" } } as any);
+      expect(prismaMock.run.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: "failed", tenantId: "tenant-1", status: "FAILED", trigger: "scheduled" }),
+      }));
+      expect(prismaMock.pipeline.updateMany).toHaveBeenCalledOnce();
+      expect(prismaMock.activityLog.create).toHaveBeenCalledOnce();
+      expect(runQueueMock.add).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("a concurrent schedule edit produces neither false reason nor charge", async () => {

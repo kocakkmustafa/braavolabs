@@ -154,29 +154,31 @@ const MAX_STEPS_PER_RUN = 50;
  * 5. Update run status throughout
  */
 /** BRA-P0-04d: her çıkışta (pause/cancel/interrupt/crash dahil) kalp atışı throttle girdisini bırak. */
-async function processRunTracked(job: Job<RunJobData>, token?: string, policy?: ScheduledFailurePolicy): Promise<void> {
-  try {
-    await processRun(job, token);
-    if (policy && job.data.tenantId) {
-      const tenantId = job.data.tenantId;
-      // A terminal redelivery can repair a missed pause. Reconciliation
-      // failure never retries execution: the tick checks again before quota.
-      try {
-        const failed = await prisma.run.findFirst({
-          where: { id: job.data.runId, tenantId, trigger: "scheduled", status: "FAILED",
-            pipeline: { company: { tenantId } } },
-          select: { pipelineId: true, workspaceId: true },
-        });
-        if (failed?.workspaceId) {
-          await stopForScheduledFailures({ tenantId, companyId: failed.workspaceId, pipelineId: failed.pipelineId }, policy);
+function processRunTracked(policy?: ScheduledFailurePolicy) {
+  return async (job: Job<RunJobData>, token?: string): Promise<void> => {
+    try {
+      await processRun(job, token);
+      if (policy && job.data.tenantId) {
+        const tenantId = job.data.tenantId;
+        // A terminal redelivery can repair a missed pause. Reconciliation
+        // failure never retries execution: the tick checks again before quota.
+        try {
+          const failed = await prisma.run.findFirst({
+            where: { id: job.data.runId, tenantId, trigger: "scheduled", status: "FAILED",
+              pipeline: { company: { tenantId } } },
+            select: { pipelineId: true, workspaceId: true },
+          });
+          if (failed?.workspaceId) {
+            await stopForScheduledFailures({ tenantId, companyId: failed.workspaceId, pipelineId: failed.pipelineId }, policy);
+          }
+        } catch {
+          logger.warn({ runId: job.data.runId }, "Scheduled failure check deferred to next tick");
         }
-      } catch {
-        logger.warn({ runId: job.data.runId }, "Scheduled failure check deferred to next tick");
       }
+    } finally {
+      forgetBeat(job.data.runId);
     }
-  } finally {
-    forgetBeat(job.data.runId);
-  }
+  };
 }
 
 async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
@@ -927,7 +929,7 @@ export function initPipelineRunner(policy?: ScheduledFailurePolicy): void {
     return;
   }
   const concurrency = resolveRunWorkerConcurrency();
-  createWorker<RunJobData>("pipeline-runs", (job: Job<RunJobData>, token?: string) => processRunTracked(job, token, policy), { concurrency });
+  createWorker<RunJobData>("pipeline-runs", processRunTracked(policy), { concurrency });
   logger.info({ concurrency }, "Pipeline runner worker initialized");
 }
 
@@ -939,7 +941,7 @@ export function initPipelineRunner(policy?: ScheduledFailurePolicy): void {
  * drain timed out. Returns the shutdown function for callers/tests.
  */
 export function runStandaloneWorker(afterDrain?: () => Promise<void>, policy?: ScheduledFailurePolicy): () => Promise<void> {
-  createWorker<RunJobData>("pipeline-runs", (job: Job<RunJobData>, token?: string) => processRunTracked(job, token, policy), {
+  createWorker<RunJobData>("pipeline-runs", processRunTracked(policy), {
     concurrency: resolveRunWorkerConcurrency(),
   });
   initScheduledTickWorker(policy);
