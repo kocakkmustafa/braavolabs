@@ -86,7 +86,14 @@ import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billin
 // Import tool registry to trigger tool registration on startup
 import "./modules/agent/registry";
 
+import { bootstrapPairing } from "./lib/pairing-bootstrap";
+import { pairingRouter } from "./modules/device-pairing/router";
+import { devicePairing } from "@braavo/core";
+import { rateLimit as pairingRateLimit } from "./middleware/rateLimit";
+
 const app = express();
+const pairing = express.Router();
+
 
 // Trust N reverse proxies so that req.ip resolves to the true client IP
 // rather than the proxy's IP — critical for rate limiting (otherwise
@@ -105,6 +112,18 @@ const trustProxyHops = env.NODE_ENV === "production" ? env.TRUST_PROXY_HOPS : 0;
 app.set("trust proxy", trustProxyHops);
 
 // Global middleware
+// Reject insecure or URL-bearing pairing traffic before request logging.
+app.use((req, res, next) => {
+  if (req.headers["x-braavo-pairing-handle"] !== undefined ||
+      /^\/api\/v1\/(auth\/pairing-session|device-pairing)(?:[/?]|$)/i.test(req.originalUrl)) {
+    res.set("Cache-Control", "private, no-store");
+    if (!req.secure || req.originalUrl.includes("?")) {
+      res.status(400).end();
+      return;
+    }
+  }
+  next();
+});
 app.use(requestId);
 app.use(clientErrorMetrics);
 // Sentry request scope — sets requestId/path tags so captured exceptions
@@ -175,6 +194,7 @@ app.use(appleNotifyBodyParser());
 
 // JSON body limit tightened to 1mb — typical API payloads are <100KB.
 // Larger-than-necessary limit is a DoS vector (memory exhaustion via oversized POSTs).
+app.use("/api/v1/device-pairing", express.json({ limit: "8kb" }));
 app.use(express.json({ limit: "1mb" }));
 
 // Health check — exposed at BOTH /health (Docker healthcheck, k8s liveness)
@@ -211,6 +231,7 @@ api.use("/public/unsubscribe", unsubscribeRouter);
 // BEFORE /auth per the mount-order rule above.
 api.use("/auth/sso", ssoAuthRouter);
 api.use("/auth", authRouter);
+api.use("/device-pairing/v1", pairing);
 // SSO config CRUD is a tenant-admin surface — mounted under /sso/* so
 // it's clearly separate from auth flows.
 api.use("/sso", ssoConfigRouter);
@@ -299,6 +320,12 @@ app.use("/api/v1", api);
 app.use(sentryErrorHandler);
 app.use(errorHandler);
 
+async function startServer() {
+const authority = await bootstrapPairing();
+if (authority && process.env.PAIRING_PASSWORD_SESSIONS === "true") {
+  pairing.use(pairingRateLimit({ keyPrefix: "rl:pairing", windowMs: 60_000, maxRequests: 60, identify: req => req.ip }));
+  pairing.use(pairingRouter(devicePairing, authority.transaction));
+}
 const server = app.listen(env.API_PORT, env.API_HOST, () => {
   logger.info(`Braavolabs API running on ${env.API_HOST}:${env.API_PORT}`);
 
@@ -414,6 +441,7 @@ process.on("SIGTERM", async () => {
   try { await redis.quit(); } catch (e) { logger.warn({ err: e }, "Redis close failed during shutdown"); }
 
   // Disconnect Prisma
+  await authority?.disconnect();
   try { await prisma.$disconnect(); } catch (e) { logger.warn({ err: e }, "Prisma disconnect failed during shutdown"); }
 
   await shutdownTelemetry();
@@ -425,4 +453,10 @@ process.on("SIGINT", async () => {
   process.emit("SIGTERM" as any);
 });
 
+}
+
+void startServer().catch(() => {
+  logger.fatal("API startup failed");
+  process.exit(1);
+});
 export default app;
