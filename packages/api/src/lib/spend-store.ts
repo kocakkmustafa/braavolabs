@@ -4,7 +4,8 @@ import { currentTenantId } from "./tenant-context";
 import { validateBudgetInput } from "../modules/company/budget";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
 import { parseJobBudget } from "../modules/run/job-budget";
-import { scopes, type Balances, type Call, type Hold, type Scope, type SpendStore } from "../modules/spend-cap/reservation";
+import { thresholdCrossing } from "../modules/spend-cap/report";
+import { money, scopes, type Balances, type Call, type Hold, type Scope, type SpendStore } from "../modules/spend-cap/reservation";
 
 type Tx = Prisma.TransactionClient;
 type Transaction = <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>;
@@ -14,7 +15,12 @@ export type Admission = {
   maximum: bigint | null;
   // Non-overlapping upstream ledger, including tool exposure. Missing scope
   // or unverifiable coverage must return null, never implicit zero spend.
-  outside: Balances | null;
+  outside: (Balances & {
+    // Identity travels with each server balance, including explicit uncapped rows.
+    [K in "company" | "project" | "agent"]: Balances[K] & {
+      tenantId: string; scope: K; scopeId: string; periodStartMs: number;
+    };
+  }) | null;
 };
 export interface SpendAuthority {
   target(call: Call): string | null;
@@ -22,7 +28,9 @@ export interface SpendAuthority {
   // principal, applicable approvals, enforceable maximum and legacy balances.
   admit(tx: Tx, call: Call, periodStart: Date): Promise<Admission | null>;
   // Independent of run state. Only authenticated terminal evidence may settle.
-  reconcile(tx: Tx, call: Call, row: Readonly<SpendHold>, change: Hold): Promise<boolean>;
+  reconcile(tx: Tx, call: Call, row: Readonly<SpendHold>, change: Hold): Promise<false | {
+    verified: true; outside: Admission["outside"];
+  }>;
 }
 
 function prior(row: SpendHold | null): Hold | null {
@@ -42,6 +50,61 @@ function micros(value: unknown) {
   return BigInt(Math.round(amount * 1e6));
 }
 
+const monthly = ["company", "project", "agent"] as const;
+type Identity = Pick<Admission, "companyId" | "projectId" | "agentId">;
+
+function bound(outside: NonNullable<Admission["outside"]>, tenantId: string, a: Identity, start: Date) {
+  return monthly.every(scope => {
+    const source = outside[scope];
+    return source?.tenantId === tenantId && source.scope === scope &&
+      source.scopeId === a[`${scope}Id`] && source.periodStartMs === start.getTime() &&
+      money(source.spent) && money(source.open) && (source.limit === null || money(source.limit));
+  });
+}
+
+async function publish(tx: Tx, row: SpendHold, start: Date, scope: typeof monthly[number],
+    before: Balances[Scope], after: Balances[Scope]) {
+  const alert = thresholdCrossing(scope, before, after);
+  if (!alert) return;
+  await tx.activityLog.create({ data: {
+    tenantId: row.tenantId, actor: "system", resource: "run", resourceId: row.runId,
+    action: `budget.${scope}.${alert.status}`,
+    details: { callId: row.callId, scopeId: row[`${scope}Id`], periodStart: start.toISOString() },
+  } });
+}
+
+// A late bill can arrive after Stop. Reconstruct exposure under the fence
+// without dispatch authority. Missing current coverage must not suppress
+// the verified posting, tenant halt or unconditional overrun warning.
+async function overrunAlerts(tx: Tx, row: SpendHold, outside: Admission["outside"]) {
+  if (!row.closedAt || row.actual === null || !outside) return;
+  const { tenantId, companyId, closedAt } = row;
+  const start = new Date(Date.UTC(closedAt.getUTCFullYear(), closedAt.getUTCMonth(), 1));
+  if (!bound(outside, tenantId, row, start)) return;
+  const company = await tx.company.findFirst({ where: { tenantId, id: companyId }, select: { config: true } });
+  const raw = (company?.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
+  const cap = raw == null ? null : validateBudgetInput(raw);
+  for (const scope of monthly) {
+    const base = outside[scope];
+    let limit = base.limit;
+    if (scope === "company") {
+      if (!company || (cap && !cap.ok)) continue;
+      const configured = micros(cap?.value);
+      if (configured !== null && (limit === null || configured < limit)) limit = configured;
+    }
+    if (limit === null) continue;
+    const where = { tenantId, [`${scope}Id`]: row[`${scope}Id`] };
+    const holds = await tx.spendHold.aggregate({ where: { ...where, state: "open" }, _sum: { maximum: true } });
+    const posted = await tx.spendHold.aggregate({
+      where: { ...where, state: "settled", closedAt: { gte: start } }, _sum: { actual: true },
+    });
+    const open = base.open + (holds._sum.maximum ?? 0n);
+    const spent = base.spent + (posted._sum.actual ?? 0n);
+    await publish(tx, row, start, scope, { limit, open: open + row.maximum, spent: spent - row.actual },
+      { limit, open, spent });
+  }
+}
+
 async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
   const { runId, stepId, claimAt, agentId, companyId, projectId } = a;
   const run = await tx.run.findFirst({
@@ -56,6 +119,7 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
   const company = config?.monthlyBudgetUsd == null ? null : validateBudgetInput(config.monthlyBudgetUsd);
   const job = parseJobBudget(run.jobBudget);
   if (!job.ok || (company && !company.ok) || !a.outside) return { balances: null };
+  if (!bound(a.outside, tenantId, a, start)) return { balances: null };
   const tools = await tx.activityLog.findMany({
     where: { tenantId, resourceId: runId, resource: "run", action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
     select: { id: true, action: true, details: true }, take: SPEND_READ_CAP,
@@ -64,7 +128,7 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
   if (tools.length === SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) return { balances: null };
   const limits: Record<Scope, bigint | null> = {
     tenant: micros(tenant.monthlyBudgetUsd), company: micros(company?.value),
-    project: null, agent: null, run: micros(run.budgetUsd), job: micros(job.budget?.maxUsd),
+    project: a.outside.project.limit, agent: a.outside.agent.limit, run: micros(run.budgetUsd), job: micros(job.budget?.maxUsd),
   };
   const filters = { tenant: {}, company: { companyId }, project: { projectId }, agent: { agentId }, run: { runId }, job: { runId } };
   // Existing Run and RunStep amounts may overlap posted provider calls.
@@ -123,7 +187,7 @@ export function spendStore(authority: SpendAuthority, transaction: Transaction =
         const previous = prior(row);
         const at = fence.observedAt;
         const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
-        const admission = action === "reserve" && !fence.halted ? await authority.admit(tx, call, start) : null;
+        const admission = action === "reserve" && !fence.halted ? await authority.admit(tx, call, new Date(start)) : null;
         const view = admission && targetRun && admission.runId === targetRun ? await snapshot(tx, tenantId, admission, start) : null;
         const authorized = action === "resolve" ? !!row && row.binding === binding : !!view;
         const { write, result } = transition({ authorized, prior: previous, balances: view?.balances ?? null,
@@ -138,15 +202,31 @@ export function spendStore(authority: SpendAuthority, transaction: Transaction =
           const { companyId, projectId, agentId, runId, stepId, claimAt, model, keySource, payer } = admission;
           posted = await tx.spendHold.create({ data: { ...key, binding, companyId, projectId, agentId, runId, stepId,
             claimAt, model, keySource, payer, maximum: write.maximum, state: "open" } });
+          if (posted.createdAt.getUTCFullYear() !== start.getUTCFullYear() ||
+              posted.createdAt.getUTCMonth() !== start.getUTCMonth()) throw new Error("Spend period changed");
+          // Only the winning insert can publish. The run activity feed reads
+          // committed rows, so rollback and duplicate deliveries are silent.
+          for (const scope of monthly) {
+            const before = view.balances[scope];
+            await publish(tx, posted, start, scope, before, { ...before, open: before.open + posted.maximum });
+          }
         } else {
-          if (!row || row.state !== "open" || write.state === "open" || row.maximum !== write.maximum ||
-              !await authority.reconcile(tx, call, row, write)) throw new Error("Unverified settlement");
+          if (!row || row.state !== "open" || write.state === "open" || row.maximum !== write.maximum) {
+            throw new Error("Invalid settlement");
+          }
+          const proof = await authority.reconcile(tx, call, row, write);
+          if (!proof || proof.verified !== true) throw new Error("Unverified settlement");
           posted = await tx.spendHold.update({
             where: { tenantId_callId: key, state: "open", binding },
             data: { state: write.state, actual: write.actual ?? null, closedAt: at },
           });
           if (posted.actual !== null && posted.actual > posted.maximum) {
+            await overrunAlerts(tx, posted, proof.outside);
             await tx.spendFence.update({ where: { tenantId }, data: { halted: true } });
+            await tx.activityLog.create({ data: {
+              tenantId, actor: "system", resource: "run", resourceId: posted.runId,
+              action: "budget.overrun", details: { callId: posted.callId },
+            } });
           }
         }
         // Append the exact final to the activity ledger once. Run/step

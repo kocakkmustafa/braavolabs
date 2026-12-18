@@ -23,6 +23,13 @@ export const ACTIVITY_MAX_LIMIT = 100;
 export const ACTIVITY_MAX_LINKED_IDS = 500;
 
 export const ACTION_LABELS: Readonly<Record<string, string>> = {
+  "budget.company.warn": "Company monthly budget warning",
+  "budget.company.exhausted": "Company monthly budget exhausted",
+  "budget.project.warn": "Project monthly budget warning",
+  "budget.project.exhausted": "Project monthly budget exhausted",
+  "budget.agent.warn": "Agent monthly budget warning",
+  "budget.agent.exhausted": "Agent monthly budget exhausted",
+  "budget.overrun": "Charge exceeded reservation, spending halted",
   "run.owner.assign": "Owner assigned",
   "run.delivery.approve": "Delivery approved",
   "run.explain": "Failure explained",
