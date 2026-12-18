@@ -5,16 +5,14 @@
  *
  *   exportCompanyToTemplate(companyId, opts)
  *     Captures the company's current shape (pipelines, agents,
- *     memory seeds, primitives) into a JSON snapshot suitable for
+ *     primitives) into a JSON snapshot suitable for
  *     republishing into another tenant. Credentials + tenant-bound
  *     ids are stripped — only the structure travels.
  *
  *   installTemplate(templateId, tenantId, opts)
  *     Creates a fresh Company in the installing tenant by replaying
  *     the snapshot. Agents are minted with new ids; pipelines
- *     reference the new agent ids; memory seeds are inserted as
- *     `candidate` rows (manual promotion follows the same memory
- *     lifecycle rule as the rest of the platform).
+ *     reference the new agent ids and start disabled.
  *
  *   rateTemplate(templateId, tenantId, rating, review?)
  *     1..5 rating, one per (template, tenant). Average and count
@@ -22,6 +20,7 @@
  *     by rating without a scan.
  */
 
+import { portableSnapshot, portablePrimitives, primitiveEnum } from "./portable-snapshot";
 import crypto from "node:crypto";
 import { prisma, tenantTx } from "../../lib/db";
 import { assertCompanyCapacity } from "../company/company-capacity";
@@ -85,14 +84,33 @@ export async function exportCompanyToTemplate(
     where: { id: companyId, tenantId },
   });
   if (!company) throw new AppError(404, "Company not found");
-  const [companyAgents, companyPipelines, companyMemoryItems] = await Promise.all([
+  const [companyAgents, companyPipelines] = await Promise.all([
     prisma.agent.findMany({ where: { companyId: company.id } }),
     prisma.pipeline.findMany({ where: { companyId: company.id } }),
-    prisma.memoryItem.findMany({
-      where: { companyId: company.id, status: "APPROVED" },
-      take: 100,
-    }),
   ]);
+
+  // Older agent prompts can refer directly to a private memory row. Resolve
+  // only referenced IDs, never memory contents, metadata or embeddings.
+  const references = new Set<string>();
+  for (const agent of companyAgents) {
+    if (agent.systemPrompt.length > 65536) continue; // fully redacted by portableSnapshot
+    for (const [, id] of agent.systemPrompt.matchAll(/(?=(c[a-z0-9]{24}))/g)) {
+      references.add(id);
+      if (references.size > 4096) throw new AppError(400, "Too many template references");
+    }
+  }
+  const privateIds = await prisma.memoryItem.findMany({
+    where: { companyId: company.id, id: { in: [...references] } },
+    select: { id: true },
+  });
+  const privateMemory = new Set(privateIds.map(row => row.id));
+  function portablePrompt(prompt: string) {
+    if (prompt.length > 65536) return "[redacted]";
+    for (const [, id] of prompt.matchAll(/(?=(c[a-z0-9]{24}))/g)) {
+      if (privateMemory.has(id)) return "[redacted]";
+    }
+    return prompt;
+  }
 
   // Stable handles so the installer can map manager refs even after
   // ids are reissued.
@@ -104,7 +122,7 @@ export async function exportCompanyToTemplate(
       handle,
       name: a.name,
       role: a.role,
-      systemPrompt: a.systemPrompt,
+      systemPrompt: portablePrompt(a.systemPrompt),
       model: a.model,
       maxTokens: a.maxTokens,
       tools: a.tools,
@@ -123,20 +141,13 @@ export async function exportCompanyToTemplate(
     config: p.config,
   }));
 
-  const memorySeeds: MemorySeed[] = companyMemoryItems.map((m) => ({
-    type: (m.type as MemorySeed["type"]) ?? "semantic",
-    content: m.content,
-    metadata: m.metadata,
-  }));
-
-  return {
+  return portableSnapshot({
     name: company.name,
     description: company.description ?? null,
     primitives: company.primitives,
     agents,
     pipelines,
-    memorySeeds,
-  };
+  });
 }
 
 /**
@@ -188,6 +199,7 @@ export async function materialiseTemplate(
    */
   toolActor: { role: string },
 ): Promise<{ companyId: string; slug: string }> {
+  snapshot = portableSnapshot(snapshot);
   const checkedTools: string[][] = [];
   for (const a of snapshot.agents) {
     checkedTools.push(await guardAgentTools({
@@ -239,6 +251,7 @@ export async function materialiseTemplate(
           companyId: company.id,
           name: p.name,
           description: p.description ?? null,
+          enabled: false,
           trigger: p.trigger,
           schedule: p.schedule ?? null,
           pipelineType: p.pipelineType,
@@ -246,21 +259,6 @@ export async function materialiseTemplate(
           maxDelegationDepth: p.maxDelegationDepth,
           steps: p.steps as any,
           config: p.config as any,
-        },
-      });
-    }
-
-    // Memory seeds land as `candidate` so they go through the same
-    // lifecycle as user-generated memories. Tenant can manually
-    // promote to `approved` after reviewing.
-    for (const m of snapshot.memorySeeds) {
-      await tx.memoryItem.create({
-        data: {
-          companyId: company.id,
-          type: m.type as any,
-          content: m.content,
-          metadata: m.metadata as any,
-          status: "CANDIDATE",
         },
       });
     }
@@ -357,12 +355,6 @@ export async function rateTemplate(
 
 export const TEMPLATE_LIST_DEFAULT_LIMIT = 24;
 export const TEMPLATE_LIST_MAX_LIMIT = 100;
-const PRIMITIVE_VALUES = [
-  "ACQUISITION", "SALES", "DELIVERY", "CONTENT", "OPERATIONS",
-  "FINANCE", "ANALYTICS", "MEMORY", "GOVERNANCE",
-] as const;
-const primitiveEnum = z.enum(PRIMITIVE_VALUES);
-
 /**
  * Query contract. Everything is a plain string (Express gives strings or
  * arrays); repeated params / unknown keys fail `.strict()` -> 400.
@@ -441,6 +433,7 @@ export async function listPublicTemplates(rawQuery: unknown): Promise<{ items: u
       installCount: true, ratingAvg: true, ratingCount: true, createdAt: true,
     },
   });
+  for (const row of rows) row.primitives = portablePrimitives(row.primitives);
   if (!newest) {
     const truncated = q.limit === undefined && rows.length > LEGACY_LIST_HARD_MAX;
     return { items: truncated ? rows.slice(0, LEGACY_LIST_HARD_MAX) : rows, nextCursor: null, truncated };

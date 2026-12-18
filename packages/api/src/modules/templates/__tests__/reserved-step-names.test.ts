@@ -108,3 +108,80 @@ describe("materialiseTemplate (install)", () => {
     expect(m.pipelineCreate).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("portable company definitions", () => {
+  it("excludes memory and nested credentials, preserves approval and rewires the manager", async () => {
+    m.memoryFindMany.mockResolvedValue([{ type: "SEMANTIC", content: "private-memory" }]);
+    m.companyFindFirst.mockResolvedValue({ id: "co-1", name: "Draft", description: "token=private-note",
+      primitives: ["CONTENT", { nested: { password: "private-primitive" } }] });
+    m.agentFindMany.mockResolvedValue([{ id: "source-manager", name: "Manager", role: "lead",
+      systemPrompt: "Authorization: Bearer private-token", model: "small", maxTokens: 500, tools: [] }]);
+    m.pipelineFindMany.mockResolvedValue([{ ...pipelineRow([{ name: "Draft", agentRole: "lead", order: 1,
+      config: { needsApproval: true, risk: "high", nested: [{ bearer: "private-step" }] } }]),
+      pipelineType: "HIERARCHICAL", managerAgentId: "source-manager", trigger: "SCHEDULED",
+      schedule: "0 9 * * *", config: { headers: [{ Authorization: "private-header" }] } }]);
+    const exported = await exportCompanyToTemplate("co-1", "tenant-1");
+    expect(m.memoryFindMany).toHaveBeenCalledWith({
+      where: { companyId: "co-1", id: { in: [] } }, select: { id: true },
+    });
+    expect(JSON.stringify(exported)).not.toMatch(/private-|source-manager/);
+    expect(exported.memorySeeds).toEqual([]);
+    expect(exported.primitives).toEqual(["CONTENT"]);
+    expect(exported.pipelines[0].managerAgentHandle).toBe(exported.agents[0].handle);
+    const createMemory = vi.fn();
+    m.tenantTx.mockImplementationOnce(fn => fn({
+      company: { create: vi.fn().mockResolvedValue({ id: "copy", slug: "copy" }) },
+      agent: { create: vi.fn().mockResolvedValue({ id: "new-manager" }) },
+      pipeline: { create: m.pipelineCreate }, memoryItem: { create: createMemory },
+      companyTemplate: { update: vi.fn() }, templateInstall: { create: vi.fn() }, activityLog: { create: vi.fn() },
+    }));
+    exported.memorySeeds.push({ type: "SEMANTIC", content: "private-legacy" });
+    exported.pipelines[0].config = { nested: { credentials: "private-legacy" } };
+    await materialiseTemplate("tpl", "tenant-2", exported, {}, "user", { role: "OWNER" });
+    expect(createMemory).not.toHaveBeenCalled();
+    expect(m.pipelineCreate.mock.calls[0][0].data).toMatchObject({
+      enabled: false, trigger: "SCHEDULED", schedule: "0 9 * * *", managerAgentId: "new-manager",
+      config: {}, steps: [{ name: "Draft", config: { needsApproval: true, risk: "high" } }],
+    });
+    expect(JSON.stringify(m.pipelineCreate.mock.calls)).not.toContain("private-");
+  });
+
+  it.each(["EVENT", "WEBHOOK", "MANUAL"] as const)("never enables imported %s pipelines", async trigger => {
+    const legacy = snapshot(stepsOf("draft"));
+    legacy.pipelines[0].trigger = trigger;
+    await materialiseTemplate("tpl", "tenant", legacy, {}, "user", { role: "OWNER" });
+    expect(m.pipelineCreate.mock.calls[0][0].data.enabled).toBe(false);
+  });
+});
+
+it("rejects malformed approval config before any write", async () => {
+  const bad = snapshot([{ name: "x", agentRole: "lead", order: 1, config: { risk: { secret: "private" } } }]);
+  await expect(materialiseTemplate("tpl", "tenant", bad, {}, "user", { role: "OWNER" }))
+    .rejects.toMatchObject({ statusCode: 400 });
+  expect(m.tenantTx).not.toHaveBeenCalled();
+});
+
+it.each(["0 9 * * * * token=private", "0 9 * * * * https://private.invalid", "0 9 * * * * extra",
+  "0 9 * * *private", "0 1 2 3 4 5 password=private"])("rejects extra or embedded schedule text: %s", async schedule => {
+  m.pipelineFindMany.mockResolvedValue([{ ...pipelineRow(stepsOf("a")), trigger: "SCHEDULED", schedule }]);
+  await expect(exportCompanyToTemplate("co-1", "tenant-1")).rejects.toMatchObject({ statusCode: 400 });
+});
+
+it.each(["0  9 * * *", "*/15 8-18 * * MON-FRI", "0 30 8 1,15 JAN,JUN *"])("preserves an exact cron: %s", async schedule => {
+  m.pipelineFindMany.mockResolvedValue([{ ...pipelineRow(stepsOf("a")), trigger: "SCHEDULED", schedule }]);
+  expect((await exportCompanyToTemplate("co-1", "tenant-1")).pipelines[0].schedule).toBe(schedule);
+});
+
+it("strips embedded memory references and nested tool settings while preserving portable labels", async () => {
+  const id = "c" + "a".repeat(24);
+  m.memoryFindMany.mockResolvedValue([{ id }]);
+  m.agentFindMany.mockResolvedValue([{ id: "old", name: "Agent", role: "writer",
+    systemPrompt: "ctx" + id + "x", model: "small", maxTokens: 500,
+    tools: [{ name: "draft", connector: "mail", scopes: ["drafts.create"], settings: { token: "private" } }] }]);
+  const snapshot = await exportCompanyToTemplate("co-1", "tenant-1");
+  expect(m.memoryFindMany).toHaveBeenCalledWith({
+    where: { companyId: "co-1", id: { in: expect.arrayContaining([id]) } }, select: { id: true },
+  });
+  expect(snapshot.agents[0].systemPrompt).toBe("[redacted]");
+  expect(snapshot.agents[0].tools).toEqual([{ name: "draft", connector: "mail", scopes: ["drafts.create"] }]);
+});
