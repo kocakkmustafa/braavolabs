@@ -1,6 +1,6 @@
 /**
  * Auth Router — register and login.
- * No auth middleware on these endpoints.
+ * Pairing session issuance requires an authenticated native client.
  */
 
 import { Router, urlencoded } from "express";
@@ -9,6 +9,7 @@ import crypto from "crypto";
 import { z } from "zod";
 import jwt from "jsonwebtoken";
 import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllRefreshTokens, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
+import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth, authResponseBody } from "../../lib/authCookies";
@@ -19,8 +20,18 @@ import { env } from "../../config/env";
 import { AppError } from "../../middleware/error";
 import { cleanupPushSession } from "../../lib/pushCleanup";
 import { notificationLocaleFromHeader } from "../../lib/notificationLocale";
+import { pairingSessionGate, pairingSessionLimit, issuePairingSession } from "./pairing-session-route";
 
 export const authRouter = Router();
+authRouter.post(
+  "/pairing-session",
+  pairingSessionGate,
+  pairingSessionLimit,
+  authMiddleware,
+  requirePermission("approval:decide"),
+  issuePairingSession,
+);
+
 // BR-P0-004: pre-auth surface — no session exists yet. Marked per-route so a
 // route added here later has NO marker and fails loudly under the slice-3
 // fail-closed rule, rather than silently inheriting a pass.
