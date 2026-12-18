@@ -210,6 +210,7 @@ services:
       # Provision on all API replicas before enabling issuance. Retain for logout.
       PAIRING_DATABASE_URL: ${PAIRING_DATABASE_URL:-}
       PAIRING_PASSWORD_SESSIONS: ${PAIRING_PASSWORD_SESSIONS:-false}
+      PAIRED_APPROVAL_OUTBOX: ${PAIRED_APPROVAL_OUTBOX:-false}
       AUTH_COOKIE_MODE: ${AUTH_COOKIE_MODE:-false}
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
