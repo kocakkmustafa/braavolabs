@@ -355,6 +355,19 @@ describe("POST /media/generate", () => {
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
     expect(generateImageMock).not.toHaveBeenCalled();
   });
+  it("denies a conflict while private input clearance is pending", async () => {
+    const req: any = { auth: { tenantId: TENANT, userId: "user-1" }, body: image };
+    const conflict = vi.fn();
+    bindMediaAuthority(req, { ...allowed, allowsInput: async () => {
+      try { bindMediaAuthority(req, allowed); } catch { conflict(); }
+      return true;
+    } });
+    const next = vi.fn();
+    await handler(req, mockRes(), next);
+    expect(conflict).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+    expect(generateImageMock).not.toHaveBeenCalled();
+  });
   it.each([".", ".."])("rejects an ambiguous voice segment %s before policy or dispatch", async voice => {
     const allowsModel = vi.fn().mockResolvedValue(true);
     const { nextErr } = await invoke(handler, { body: {
