@@ -102,7 +102,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("transfers current and lega
     const replace = () => db.companyTemplate.update({ where: { slug }, data: { snapshot: legacy } });
     await replace();
     await install();
-    for (const role of ["token=opaque-local-value", "a\nb", "x@example.invalid"]) {
+    for (const role of [prose, "token=opaque-local-value", "a\nb", "x@example.invalid"]) {
       legacy.agents[0].role = role;
       await replace();
       for (const response of [await http(base + slug), await dst.request(slug + "/install", {})]) {

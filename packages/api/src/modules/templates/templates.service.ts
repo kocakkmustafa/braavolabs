@@ -82,7 +82,7 @@ export async function exportCompanyToTemplate(
   tenantId: string,
 ): Promise<CompanyTemplateSnapshot> {
   const company = await prisma.company.findFirst({
-    where: { id: companyId, tenantId }, select: { id: true, name: true, primitives: true },
+    where: { id: companyId, tenantId }, select: { id: true, name: true, description: true, primitives: true },
   });
   if (!company) throw new AppError(404, "Company not found");
   const [companyAgents, companyPipelines] = await Promise.all([
@@ -90,7 +90,7 @@ export async function exportCompanyToTemplate(
       select: { id: true, name: true, role: true, model: true, maxTokens: true, tools: true },
     }),
     prisma.pipeline.findMany({ where: { companyId: company.id },
-      select: { name: true, trigger: true, schedule: true, pipelineType: true,
+      select: { name: true, description: true, trigger: true, schedule: true, pipelineType: true,
         managerAgentId: true, maxDelegationDepth: true, steps: true },
     }),
   ]);
@@ -115,6 +115,7 @@ export async function exportCompanyToTemplate(
 
   const pipelines: PipelineSnapshot[] = companyPipelines.map((p) => ({
     name: p.name,
+    description: p.description ?? undefined,
     trigger: p.trigger,
     schedule: p.schedule ?? undefined,
     pipelineType: p.pipelineType,
@@ -124,13 +125,28 @@ export async function exportCompanyToTemplate(
     config: {},
   }));
 
-  return portableSnapshot({
+  const snapshot = portableSnapshot({
     name: company.name,
-    description: null,
+    description: company.description ?? null,
     primitives: company.primitives,
     agents,
     pipelines,
   });
+
+  // Legacy imports can have arbitrary memory IDs, including short identifiers.
+  // Reject exact references in the retained labels without reading any content.
+  const labels = new Set<string>();
+  function collect(value: unknown) {
+    if (typeof value === "string") labels.add(value);
+    else if (value && typeof value === "object") Object.values(value).forEach(collect);
+  }
+  collect(snapshot);
+  if (labels.size > 4096) throw new AppError(400, "Too many template references");
+  const references = await prisma.memoryItem.findMany({
+    where: { companyId: company.id, id: { in: [...labels] } }, select: { id: true }, take: 1,
+  });
+  if (references.some(row => labels.has(row.id))) throw new AppError(400, "Private template reference");
+  return snapshot;
 }
 
 /**
