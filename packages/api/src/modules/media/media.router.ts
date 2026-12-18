@@ -32,7 +32,7 @@ const MEDIA_PROVIDERS = ["FAL", "ELEVENLABS", "GOOGLE_TTS"] as const;
 const IMAGE_MODEL_KEYS = Object.keys(IMAGE_PRICES) as [string, ...string[]];
 
 const VIDEO_NOT_AVAILABLE_MESSAGE =
-  "VIDEO_PREMIUM_NOT_AVAILABLE: video üretimi premium — henüz canlı değil; image + voice canlı";
+  "VIDEO_PREMIUM_NOT_AVAILABLE: video üretimi premium — henüz canlı değil";
 
 // ─── GET /catalog ─────────────────────────────────────────────────────────
 
@@ -121,7 +121,7 @@ const ttsBodySchema = z.object({
   kind: z.literal("tts"),
   provider: z.enum(["GOOGLE_TTS", "ELEVENLABS"]),
   text: z.string().min(1).max(5000),
-  voice: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional(),
+  voice: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).refine(v => v !== "." && v !== "..").optional(),
   model: z.string().regex(/^[a-z0-9_]{1,48}$/).optional(),
 });
 

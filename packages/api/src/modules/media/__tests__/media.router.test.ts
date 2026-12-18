@@ -346,6 +346,25 @@ describe("POST /media/generate", () => {
   };
   const image = { kind: "image", model: "fal-ai/flux/schnell", prompt: "a cat", acknowledgedCostUsd: 2 };
 
+  it("invalidates both conflicting bindings even if the caller catches the conflict", async () => {
+    const req: any = { auth: { tenantId: TENANT, userId: "user-1" }, body: image };
+    bindMediaAuthority(req, allowed);
+    expect(() => bindMediaAuthority(req, { ...allowed, applicationId: "conflict" })).toThrow();
+    const next = vi.fn();
+    await handler(req, mockRes(), next);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+    expect(generateImageMock).not.toHaveBeenCalled();
+  });
+  it.each([".", ".."])("rejects an ambiguous voice segment %s before policy or dispatch", async voice => {
+    const allowsModel = vi.fn().mockResolvedValue(true);
+    const { nextErr } = await invoke(handler, { body: {
+      kind: "tts", provider: "ELEVENLABS", voice, text: "hi", acknowledgedCostUsd: 2,
+    } }, { ...allowed, allowsModel });
+    expect(nextErr.name).toBe("ZodError");
+    expect(allowsModel).not.toHaveBeenCalled();
+    expect(synthesizeTtsMock).not.toHaveBeenCalled();
+  });
+
   it("denies client assertions without independently bound application authority", async () => {
     const { nextErr } = await invoke(handler, { body: { ...image, ...allowed, approved: true }, headers: { "x-app-id": "demo" } });
     expect(nextErr?.code).toBe("MEDIA_ACCESS_DENIED");

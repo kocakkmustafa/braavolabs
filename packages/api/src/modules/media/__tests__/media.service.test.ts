@@ -324,6 +324,7 @@ describe("synthesizeTts — ELEVENLABS", () => {
     expect(String(url)).toBe("https://api.elevenlabs.io/v1/text-to-speech/voice-abc");
     expect(init.headers["xi-api-key"]).toBe(API_KEY);
     expect(init.headers.Authorization).toBeUndefined();
+    expect(init.redirect).toBe("error");
     expect(JSON.parse(init.body)).toEqual({ text: "hello", model_id: "eleven_multilingual_v2" });
     expect(result.audioBase64).toBe(raw.toString("base64"));
     expect(result.mime).toBe("audio/mpeg");

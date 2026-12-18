@@ -145,7 +145,7 @@ export async function generateImage(
     let res: Response;
     try {
       res = await fetch(`${FAL_HOST}/${params.model}`, {
-        method: "POST",
+        method: "POST", redirect: "error",
         headers: {
           Authorization: `Key ${apiKey}`,
           "Content-Type": "application/json",
@@ -226,7 +226,7 @@ async function synthesizeGoogleTts(apiKey: string, params: SynthesizeTtsParams, 
   let res: Response;
   try {
     res = await fetch(GOOGLE_TTS_URL, {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: {
         // Anahtar HEADER'da — ASLA query-param'da değil.
         "X-Goog-Api-Key": apiKey,
@@ -271,14 +271,14 @@ async function synthesizeGoogleTts(apiKey: string, params: SynthesizeTtsParams, 
 }
 
 async function synthesizeElevenLabsTts(apiKey: string, params: SynthesizeTtsParams, signal: AbortSignal): Promise<SynthesizeTtsResult> {
-  if (!params.voice) {
+  if (!params.voice || params.voice === "." || params.voice === "..") {
     throw new AppError(400, "ElevenLabs TTS requires a voice (voice ID)");
   }
 
   let res: Response;
   try {
     res = await fetch(elevenLabsTtsUrl(params.voice), {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: {
         "xi-api-key": apiKey,
         "Content-Type": "application/json",
