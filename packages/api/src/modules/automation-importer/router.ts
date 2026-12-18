@@ -18,8 +18,8 @@
  * The importer is intentionally lossy — Braavolabs primitives don't
  * map 1:1 onto every node type. Conversion is best-effort + always
  * produces a machine-readable diff so the user can see which nodes
- * dropped and why. The original payload is stored verbatim alongside
- * the pipeline so re-import after a converter improvement is cheap.
+ * dropped and why. Definition files are projected before conversion.
+ * Their original payloads never enter the pipeline or audit log.
  */
 
 import { Router } from "express";
@@ -31,6 +31,7 @@ import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { logger } from "../../lib/logger";
 import type { ConvertedPipeline } from "./adapters/types";
 import { deriveAgentsFromSteps } from "./agent-synthesis";
+import { definitionDraft } from "../templates/definition-transfer";
 import { maskSecrets } from "./mask-secrets";
 import { assertCompanyCapacity } from "../company/company-capacity";
 import { assertAgentBatchCapacity } from "../company/agent-capacity";
@@ -62,12 +63,19 @@ const importSchema = z.object({
   companyId: z.string().optional(),
 });
 
+const draftWarning = "Draft only. Add local instructions, review tool permissions and materialize steps before use.";
+
 // POST /api/v1/automation-imports/preview — dry-run, returns the would-be
 // Pipeline + Agents tree without persisting anything. Lets the UI show
 // a "what will land in Braavolabs" preview before the user commits.
 automationImporterRouter.post("/preview", async (req, res, next) => {
   try {
     const body = importSchema.parse(req.body);
+    const draft = definitionDraft(body.source, body.payload);
+    if (draft) {
+      res.json({ success: true, preview: draft, droppedNodes: [], warnings: [draftWarning] });
+      return;
+    }
     const result = await convertOne(body.source, body.payload);
     // SECURITY: mask per-step secrets before echoing the would-be pipeline back
     // over the wire — the preview response must never surface imported
@@ -95,7 +103,10 @@ automationImporterRouter.post("/", async (req, res, next) => {
     const body = importSchema.parse(req.body);
     const tenantId = req.auth!.tenantId;
 
-    const result = await convertOne(body.source, body.payload);
+    const draft = definitionDraft(body.source, body.payload);
+    const result: ConvertedPipeline = draft
+      ? { pipeline: draft, dropped: [], warnings: [draftWarning] }
+      : await convertOne(body.source, body.payload);
 
     // ── Agent synthesis (E5/T1) ──────────────────────────────────────────
     // Synthesize the fixed-2-role Agents the converted steps reference so the
@@ -119,7 +130,7 @@ automationImporterRouter.post("/", async (req, res, next) => {
     // This is SAFE for runtime: in E5 Faz-1 the executor does not dispatch on
     // step.type (agent-loop only), so masked step.config never reaches a live
     // credential path — credentials are re-supplied via the BYOK/secure route.
-    const maskedPayload = maskSecrets(safeParseMaybeJson(body.payload));
+    const maskedPayload = draft ? undefined : maskSecrets(safeParseMaybeJson(body.payload));
     const maskedSteps = result.pipeline.steps.map((s) => ({
       ...s,
       config: maskSecrets(s.config),
@@ -147,7 +158,7 @@ automationImporterRouter.post("/", async (req, res, next) => {
         `;
         if (lockedTenant.length !== 1) throw new AppError(401, "Tenant not found");
         const bucket = await tx.company.findFirst({
-          where: { tenantId, slug: "imported-automations" },
+          where: { tenantId, slug: draft ? "imported-definitions" : "imported-automations" },
         });
         if (bucket) {
           companyId = bucket.id;
@@ -156,10 +167,10 @@ automationImporterRouter.post("/", async (req, res, next) => {
           const created = await tx.company.create({
             data: {
               tenantId,
-              name: "Imported automations",
-              slug: "imported-automations",
+              name: draft ? "Imported definitions" : "Imported automations",
+              slug: draft ? "imported-definitions" : "imported-automations",
               primitives: ["OPERATIONS"] as any,
-              status: "ACTIVE" as any,
+              status: draft ? "DRAFT" : "ACTIVE",
             },
           });
           await seedCreatorAsOwner(tx, { tenantId, companyId: created.id, userId: req.auth!.userId });
@@ -183,7 +194,7 @@ automationImporterRouter.post("/", async (req, res, next) => {
       }
 
       const created = await tx.pipeline.create({
-        data: {
+        data: draft ? { companyId, ...draft } : {
           companyId,
           name: body.name ?? result.pipeline.name,
           trigger: "MANUAL",
