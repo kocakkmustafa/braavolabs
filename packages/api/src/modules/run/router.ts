@@ -1116,7 +1116,8 @@ runRouter.get("/:id/stream", async (req, res) => {
   let dirty = false;
   let reading = false;
   let finishing = false;
-  let revision: number | null | undefined;
+  let highestRevision = -1;
+  let showingUnknown = false;
   function done() {
     writeFrame("event: done\ndata: {}\n\n");
     requestEnd();
@@ -1138,9 +1139,12 @@ runRouter.get("/:id/stream", async (req, res) => {
       finishing = false;
       return refreshReceipts(true);
     }
-    if (revision === undefined || (snapshot.revision === null ? revision !== null :
-        revision === null || snapshot.revision > revision)) {
-      revision = snapshot.revision;
+    // A failed read clears the display, never the high-water mark.
+    const { revision } = snapshot;
+    if (revision === null ? !showingUnknown :
+        revision > highestRevision || (showingUnknown && revision === highestRevision)) {
+      showingUnknown = revision === null;
+      if (revision !== null) highestRevision = revision;
       writeFrame(`event: run-receipts\ndata: ${JSON.stringify(snapshot)}\n\n`);
     }
     if (final && !closed) done();

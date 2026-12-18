@@ -177,3 +177,16 @@ it("refreshes after a concurrent terminal event and never emits the obsolete rea
   ]);
   expect(h.res.end).toHaveBeenCalledOnce();
 });
+
+it("retains the last valid revision through a failed read and restores it on recovery", async () => {
+  vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+  const h = fixture();
+  for (const revision of [4, null, 2, null, 4]) usage.mockResolvedValueOnce({ revision });
+  await handler(h.req, h.res);
+  for (const seq of [1, 2, 3, 4]) {
+    h.sub.emit("message", "", JSON.stringify({ ...event(seq), type: seq === 4 ? "RUN_COMPLETED" : "COST_UPDATE" }));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(h.res.write.mock.calls.map(([f]) => f).filter(f => f.startsWith("event: run-receipts")))
+    .toEqual([4, null, 4].map(revision => `event: run-receipts\ndata: ${JSON.stringify({ revision })}\n\n`));
+});
