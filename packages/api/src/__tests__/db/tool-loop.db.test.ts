@@ -133,7 +133,7 @@ describe.skipIf(!hasTestDb)("BRA-232 ordered tool completions", () => {
           expect(await beginTool(next)).toBe(true);
           expect(await finish(next)).toBe("continue");
           expect(
-            (await db.runToolCompletion.findMany({ where, orderBy: { sequence: "asc" } })).map((r) => [r.sequence, r.consecutive]),
+            (await db.runToolCompletion.findMany({ where, orderBy: { sequence: "asc" } })).map((r) => [Number(r.sequence), Number(r.consecutive)]),
           ).toEqual([
             [1, 1],
             [2, 2],

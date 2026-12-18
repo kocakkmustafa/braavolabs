@@ -2766,11 +2766,11 @@ model RunToolCompletion {
   companyId String @map("company_id")
   stepId String @map("step_id")
   agentId String @map("agent_id")
-  attempt DateTime
+  attempt DateTime @db.Timestamptz(3)
   tool String
   outcome String?
-  sequence Int?
-  consecutive Int?
+  sequence BigInt?
+  consecutive BigInt?
   reason String?
   owner String?
   claimed Boolean @default(false)

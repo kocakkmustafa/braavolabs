@@ -149,7 +149,7 @@ export function finishTool(d: Dispatch, outcome: "success" | "failure", transact
     const owner = await currentOwner(tx, tenantId, d.companyId);
 
     const last = await tx.runToolCompletion.findFirst({ where: { ...scope, sequence: { not: null } }, orderBy: { sequence: "desc" } });
-    const sequence = (last?.sequence ?? 0) + 1;
+    const sequence = Number(last?.sequence ?? 0n) + 1;
     // A sibling already in flight can drain after the stop. It gets an ordinal
     // but cannot open a second pause or carry a streak into the next leg.
     const draining = status !== "RUNNING";
@@ -160,7 +160,7 @@ export function finishTool(d: Dispatch, outcome: "success" | "failure", transact
         sequence: sequence - 1,
         paused: false,
         tool: last?.resumed || !last?.consecutive ? null : last.tool,
-        consecutive: last?.resumed ? 0 : (last?.consecutive ?? 0),
+        consecutive: last?.resumed ? 0 : Number(last?.consecutive ?? 0n),
       },
       { ...scope, sequence, tool, outcome },
     );
