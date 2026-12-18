@@ -45,7 +45,7 @@ import { loadRunActivity } from "./activity";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
 import { deriveStepGraph } from "./step-graph";
 import { lockRunForSteering } from "./steering";
-import { loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
+import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
 
@@ -955,6 +955,14 @@ runRouter.get("/:id/chat", async (req, res, next) => {
     res.json(await loadChat(prisma, {
       tenantId: req.auth!.tenantId, userId: req.auth!.userId,
       runId: req.params.id as string, limitRaw: req.query.limit, cursorRaw: req.query.cursor,
+    }));
+  } catch (err) { next(err); }
+});
+runRouter.patch("/:id/chat/:messageId", chatLimiter, async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    res.json(await editChat(tenantTx, {
+      tenantId, userId, runId: req.params.id as string, messageId: req.params.messageId as string, body: req.body,
     }));
   } catch (err) { next(err); }
 });
