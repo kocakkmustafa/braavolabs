@@ -818,6 +818,8 @@ model SteeringMessage {
 // Bir işe (Run) bağlı sohbet geçmişi. Yalnız kullanıcının kendi gönderdiği ve
 // asistanın yazdığı metin; ekran/UI olayı KAYDEDİLMEZ. tenant_id RLS (tenant_rls).
 model JobMessage {
+  revision     Int            @default(1)
+  editedContent String?       @map("edited_content") @db.Text
   id           String         @id @default(cuid())
   tenantId     String         @map("tenant_id")
   runId        String         @map("run_id")
