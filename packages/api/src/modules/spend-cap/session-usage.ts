@@ -75,15 +75,22 @@ export function reconcileSession(snapshot: UsageSnapshot) {
     // The job projection checks repeated call IDs for actor, amount and model conflicts.
     job.charges.push(charge);
   }
-  for (const { row, posted } of steps.values()) if (row.cost !== posted) return mismatch;
+  // Conflicting evidence takes precedence over drift regardless of row order.
+  let drift = false;
   const runs = [];
   let total = 0n;
   for (const [runId, job] of jobs) {
     const result = jobCostByAgent({ tenantId, runId }, job.cost, job.charges);
-    if (result.status !== "matched") return result.status === "unknown" ? unknown : mismatch;
+    if (result.status === "unknown") return unknown;
+    if (result.status === "mismatch") {
+      drift = true;
+      continue;
+    }
     total += job.cost;
     runs.push(result);
   }
+  if (drift) return mismatch;
+  for (const { row, posted } of steps.values()) if (row.cost !== posted) return mismatch;
   return {
     version,
     status: "matched",

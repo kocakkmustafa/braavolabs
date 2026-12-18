@@ -78,3 +78,13 @@ it("withholds totals on conflict, missing attribution or foreign scope", () => {
     expect(reconcileSession({ ...snapshot, ...patch })).toEqual({ version: "session-usage.v1", status: "unknown" });
   }
 });
+
+it("classifies conflicting duplicate amounts as unknown in either order", () => {
+  const altered = { ...first, actual: 6n };
+  for (const charges of [
+    [first, altered, retry],
+    [altered, first, retry],
+  ]) {
+    expect(reconcileSession({ ...snapshot, charges })).toEqual({ version: "session-usage.v1", status: "unknown" });
+  }
+});
