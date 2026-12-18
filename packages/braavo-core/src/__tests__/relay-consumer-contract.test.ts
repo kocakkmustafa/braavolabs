@@ -152,6 +152,18 @@ describe("mesaj şekilleri (alan adı/tip/sınır)", () => {
               "minLength": 1,
               "type": "string",
             },
+            "commandRisks": {
+              "items": {
+                "enum": [
+                  "destructive",
+                  "secret",
+                  "unknown",
+                ],
+                "type": "string",
+              },
+              "maxItems": 3,
+              "type": "array",
+            },
             "dialogText": {
               "maxLength": 4000,
               "minLength": 1,

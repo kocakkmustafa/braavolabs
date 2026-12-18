@@ -224,3 +224,18 @@ describe("panel-snapshot opt-in delivery", () => {
     expect((PanelSnapshotEventSchema.parse({ ...base, agents: [{ ...agent, prompt: "secret prompt" }] }).agents[0] as Record<string, unknown>).prompt).toBeUndefined();
   });
 });
+
+describe("command review v1", () => {
+  const card = { type: "approval-request", actionId: "review_ap_12345678", kind: "command-review.v1",
+    dialogText: "Review on computer only: ap_12345678", commandRisks: ["secret", "destructive"] };
+  it("retains only fixed fields through parsing and redaction", () => {
+    expect(redactSessionEventInput(SessionEventInputSchema.parse({ ...card, command: "toy" }))).toEqual(card);
+  });
+  it.each([
+    { commandRisks: undefined }, { commandRisks: [] }, { commandRisks: ["safe"] },
+    { commandRisks: ["secret", "secret"] }, { commandRisks: ["unknown", "/private/toy"] },
+    { actionId: "ap_12345678" }, { kind: "command-review.v2" }, { dialogText: "toy" },
+  ])("rejects malformed reviews %j", patch => {
+    expect(SessionEventInputSchema.safeParse({ ...card, ...patch }).success).toBe(false);
+  });
+});
