@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { embedInBackground } from "./embed-background";
@@ -20,6 +21,15 @@ import {
 
 export const memoryRouter = Router();
 memoryRouter.use(authMiddleware);
+
+// Human decisions only. Never register as an agent tool.
+memoryRouter.post("/:id/consent", requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    const { memoryConsent } = await import("./consent");
+    res.json(await memoryConsent(req.auth!, req.params.id, req.body));
+  } catch (err) { next(err); }
+});
 
 // Expensive endpoints (generate embeddings + pgvector search) — per-tenant throttle
 const memorySearchLimiter = rateLimit({ windowMs: 60_000, maxRequests: 30, keyPrefix: "rl:memory:search" });

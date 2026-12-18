@@ -88,6 +88,94 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
     }
   }, 30_000);
 
+  it("SOH-06 requires a fresh human review of the exact company candidate and only commits once", async () => {
+    const admin = randomUUID();
+    const peer = randomUUID();
+    const { tenantId, companyId } = own;
+    await db.user.createMany({ data: [admin, peer].map(id => ({
+      id, tenantId, role: "ADMIN" as const, email: id + "@example.invalid",
+    })) });
+    const content = "synthetic consent candidate";
+    const create = (company = companyId) => db.memoryItem.create({
+      data: { companyId: company, type: "SEMANTIC", content, metadata: { private: "hidden" } },
+    });
+    const candidate = await create();
+    const foreignItem = await create(foreign.companyId);
+    const post = (id: string, body: object, actor = admin) => http(url.replace("/search", "/" + id + "/consent"), {
+      method: "POST",
+      headers: { Authorization: "Bearer " + jwt.sign({ tenantId, userId: actor, role: "OWNER" }, key), "Content-Type": "application/json" },
+      body: JSON.stringify({ companyId, ...body }),
+    });
+    const preview = { action: "PREVIEW" };
+    const review = async (id: string) => {
+      const res = await post(id, preview);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      const data = await res.json() as { item: { id: string }; version: string; expiresAtMs: number; review: string };
+      expect(data.item.id).toBe(id);
+      expect(data.item).not.toHaveProperty("metadata");
+      return { version: data.version, expiresAtMs: data.expiresAtMs, review: data.review, action: "APPROVE", confirmed: true };
+    };
+    vi.stubEnv("MEMORY_CONSENT", "false");
+    expect((await post(candidate.id, preview)).status).toBe(404);
+    vi.stubEnv("MEMORY_CONSENT", "true");
+    try {
+      expect((await post(candidate.id, preview, userId)).status).toBe(403);
+      expect((await post(foreignItem.id, { ...preview, companyId: foreign.companyId })).status).toBe(404);
+      const old = await review(candidate.id);
+      expect((await post(candidate.id, old, peer)).status).toBe(409);
+      expect((await post(candidate.id, { ...old, confirmed: false })).status).toBe(400);
+      expect((await post(candidate.id, { ...old, expiresAtMs: 1 })).status).toBe(409);
+      await db.memoryItem.update({ where: { id: candidate.id }, data: { content: "changed candidate" } });
+      expect((await post(candidate.id, old)).status).toBe(409);
+      const fresh = await review(candidate.id);
+      const record = async (memory: typeof candidate, pipelineId: string, failed = false) => {
+        const run = await db.run.create({ data: { pipelineId, status: failed ? "FAILED" : "COMPLETED" } });
+        const step = await db.runStep.create({ data: {
+          runId: run.id, name: "recall", stepIndex: 0, reasoning: "test recall", status: "COMPLETED",
+        } });
+        await db.toolCall.create({ data: {
+          runStepId: step.id, toolName: "recall_memory", input: { companyId: memory.companyId },
+          status: "COMPLETED", output: { results: [{ id: memory.id, content: memory.content, type: memory.type }] },
+        } });
+      };
+      const current = await db.memoryItem.findUniqueOrThrow({ where: { id: candidate.id } });
+      await record(current, own.pipelineId);
+      await record(current, own.pipelineId);
+      await record(await db.memoryItem.update({
+        where: { id: foreignItem.id }, data: { content: current.content },
+      }), foreign.pipelineId);
+      const sibling = await db.company.create({ data: { tenantId, name: "Other", slug: randomUUID() } });
+      const pipeline = await db.pipeline.create({ data: { companyId: sibling.id, name: "Recall", steps: [] } });
+      const copy = await create(sibling.id);
+      await record(copy, pipeline.id);
+      const changed = await db.memoryItem.update({ where: { id: copy.id }, data: { content: current.content } });
+      await record(changed, pipeline.id, true);
+      expect((await post(candidate.id, fresh)).status).toBe(409);
+      expect(await db.memoryItem.findUniqueOrThrow({ where: { id: candidate.id } })).toMatchObject({
+        status: "CANDIDATE", promotedAt: null,
+      });
+      await record(changed, pipeline.id);
+      // A sibling review already holding the opposite row must not deadlock us.
+      await db.$transaction(async tx => {
+        await tx.memoryItem.update({ where: { id: copy.id }, data: { confidence: 0.6 } });
+        expect((await post(candidate.id, fresh)).status).toBe(409);
+      });
+      const race = await Promise.all([post(candidate.id, fresh), post(candidate.id, fresh)]);
+      expect(race.map(r => r.status).sort()).toEqual([200, 404]);
+      const saved = await db.memoryItem.findUniqueOrThrow({ where: { id: candidate.id } });
+      expect(saved).toMatchObject({ status: "APPROVED", promotedAt: expect.any(Date) });
+      const other = await create();
+      expect((await post(other.id, fresh)).status).toBe(409);
+      expect((await post(other.id, { ...await review(other.id), action: "REJECT" })).status).toBe(200);
+      expect(await db.memoryItem.findUniqueOrThrow({ where: { id: other.id } })).toMatchObject({ status: "DEPRECATED", promotedAt: null });
+      const logs = await db.activityLog.findMany({ where: { tenantId, actor: admin, resource: "memory" } });
+      expect(logs.map(r => r.action).sort()).toEqual(["memory.approved", "memory.rejected"]);
+      expect(JSON.stringify(logs)).not.toMatch(/candidate|hidden/);
+      expect(provider).not.toHaveBeenCalled();
+    } finally { vi.stubEnv("MEMORY_CONSENT", "false"); }
+  });
+
   function search(overrides: object) {
     const token = jwt.sign({ tenantId: own.tenantId, userId, role: "MEMBER" }, key);
     return http(url, {
@@ -107,7 +195,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
     const response = await search({ mode, minConfidence: "0.9", limit: "10", tenantId: foreign.tenantId });
     expect(response.status).toBe(200);
     expect(response.headers.has("x-memory-search-disabled")).toBe(false);
-    const results = await response.json();
+    const results = await response.json() as Array<{ similarity: number }>;
     expect(results).toMatchObject([{ id: match, confidence: 0.9 }]);
     if (mode === "vector") expect(results[0].similarity).toBeCloseTo(1);
     const after = await audits();
