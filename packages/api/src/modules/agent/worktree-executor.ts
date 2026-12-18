@@ -22,6 +22,9 @@
  */
 import { constants as fsc, promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
+import { evaluateSandboxAccess } from "@braavo/core";
+import { buildWorktreeEscape } from "../approval/sandbox-escape";
+import { computeActionHash, consumeGrant, type GrantClient } from "../approval/exact-action";
 import { posix } from "node:path";
 import { MAX_CONTENT_BYTES, planWorktree, type PatchInput, type PatchOp, type WorktreePlan } from "./worktree-planner";
 
@@ -68,7 +71,11 @@ export type ApplyResult =
 export interface ApplyOptions {
   /** Default TRUE. Real writes need an explicit `false`. */
   dryRun?: boolean;
+  /** Trusted service inputs, never taken from the submitted plan. */
+  workspaceRoot: string;
+  /** Preview only. Real protected changes always consume one grant per file. */
   approveSensitive?: boolean;
+  grants?: { tenantId: string; runId: string; client: GrantClient; clock: () => Promise<Date> };
 }
 
 type Fail = Extract<ApplyResult, { ok: false }>;
@@ -97,11 +104,13 @@ interface Checked {
 
 /** Read-only check of one file's parent chain and target. Returns a failure or null. */
 async function checkFile(
+  verifyRoot: () => Promise<boolean>,
   realRoot: string,
   root: string,
   file: { path: string; absPath: string; op: PatchOp },
 ): Promise<Fail | null> {
   try {
+    if (!await verifyRoot()) return fail("SYMLINK_ESCAPE", "workspace changed");
     return await checkFileInner(realRoot, root, file);
   } catch (e) {
     return fail("APPLY_FAILED", `${file.path}: check failed (${errCode(e) ?? "error"})`);
@@ -227,8 +236,9 @@ async function ensureDirs(realRoot: string, dirRel: string, created: string[]): 
 export async function applyWorktreePlan(
   plan: WorktreePlan,
   patches: PatchInput[],
-  opts: ApplyOptions = {},
+  opts: ApplyOptions,
 ): Promise<ApplyResult> {
+  if (!opts) return fail("PLAN_INVALID", "workspace required");
   const dryRun = opts.dryRun !== false;
   if (!plan || plan.ok !== true || !Array.isArray(plan.files)) {
     return fail("PLAN_INVALID", "plan is not ok");
@@ -286,24 +296,47 @@ export async function applyWorktreePlan(
     }
   }
 
-  // sensitive gate (also in dry-run)
-  const sensitive = plan.files.filter((f) => f.sensitive).map((f) => f.path);
-  if (sensitive.length > 0 && opts.approveSensitive !== true) {
-    return fail("SENSITIVE_NOT_APPROVED", "sensitive files need approveSensitive: true", { paths: sensitive });
+  // Only use our private copy across awaits, including during rollback.
+  plan = fresh;
+  if (opts.workspaceRoot !== plan.root) return fail("PLAN_INVALID", "untrusted workspace");
+  const policy = { workspaceRoot: plan.root, allowWrite: true, shell: false, networkAllowlist: [] };
+  const protectedFiles: typeof fresh.files = [];
+  for (const f of plan.files) {
+    const verdict = evaluateSandboxAccess(policy, {
+      kind: f.op === "delete" ? "fs.delete" : "fs.write", path: f.absPath,
+    });
+    // checkFile below verifies the parent chain and rejects links even for approved paths.
+    if (verdict.decision !== "allow" && verdict.reason !== "SENSITIVE_PATH") {
+      return fail("PLAN_INVALID", "workspace policy denied");
+    }
+    if (f.sensitive || verdict.decision !== "allow" || (!dryRun && f.op !== "create")) protectedFiles.push(f);
   }
+  const denied = () => fail("SENSITIVE_NOT_APPROVED", "protected action needs approval", {
+    paths: protectedFiles.map(f => f.path),
+  });
+  if (dryRun && protectedFiles.length && opts.approveSensitive !== true) return denied();
 
-  // root
   let realRoot: string;
+  let rootId: Identity;
   try {
     realRoot = await fs.realpath(plan.root);
-    if (!(await fs.stat(realRoot)).isDirectory()) return fail("ROOT_MISSING", "root is not a directory");
+    if (realRoot !== plan.root) return fail("SYMLINK_ESCAPE", "workspace root must be canonical");
+    const stat = await fs.stat(realRoot);
+    rootId = stat;
+    if (!stat.isDirectory()) return fail("ROOT_MISSING", "root is not a directory");
   } catch {
     return fail("ROOT_MISSING", "root does not exist");
   }
 
+  const verifyRoot = async () => {
+    const st = await fs.lstat(realRoot);
+    return st.isDirectory() && st.dev === rootId.dev && st.ino === rootId.ino &&
+      await fs.realpath(realRoot) === realRoot;
+  };
+
   // pre-checks, read-only (checkFile never rejects)
   for (const f of plan.files) {
-    const r = await checkFile(realRoot, plan.root, f);
+    const r = await checkFile(verifyRoot, realRoot, plan.root, f);
     if (r) return r;
   }
 
@@ -318,6 +351,23 @@ export async function applyWorktreePlan(
         bytes: f.bytes,
       })),
     };
+  }
+
+  // Claim all grants before any mutation. Failed batches never refund a used grant.
+  if (protectedFiles.length) {
+    if (!opts.grants) return denied();
+    const { client, clock, tenantId, runId } = opts.grants;
+    try {
+      for (const f of protectedFiles) {
+        const { action } = buildWorktreeEscape({ tenantId, runId }, plan.root, f.absPath, f.op, contents.get(f.path));
+        const result = await consumeGrant(client, {
+          tenantId, runId, actionHash: computeActionHash(action),
+        }, clock, { useWindow: true });
+        if (!result.ok) return denied();
+      }
+    } catch {
+      return denied();
+    }
   }
 
   // real mode
@@ -336,6 +386,7 @@ export async function applyWorktreePlan(
     }
     for (const d of createdDirs.reverse()) {
       try {
+        if (!await verifyRoot()) throw new Error("workspace changed");
         await fs.rmdir(d);
       } catch {
         unrestored.push(posix.relative(realRoot, d) + "/");
@@ -345,13 +396,13 @@ export async function applyWorktreePlan(
   };
 
   const recheck = async (f: { path: string; absPath: string }, op: PatchOp) => {
-    const r = await checkFile(realRoot, plan.root, { path: f.path, absPath: f.absPath, op });
+    const r = await checkFile(verifyRoot, realRoot, plan.root, { path: f.path, absPath: f.absPath, op });
     if (r) throw Object.assign(new Error(r.message), { code: r.code });
   };
 
   try {
     for (const f of plan.files) {
-      const again = await checkFile(realRoot, plan.root, f);
+      const again = await checkFile(verifyRoot, realRoot, plan.root, f);
       if (again) throw Object.assign(new Error(again.message), { code: again.code });
       const rel = posix.relative(plan.root, f.absPath);
       const target = posix.join(realRoot, rel);

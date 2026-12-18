@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { promises as fs, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { buildWorktreeEscape } from "../../approval/sandbox-escape";
+import { buildApprovalStamp } from "../../approval/exact-action";
 import { join } from "node:path";
-import { applyWorktreePlan } from "../worktree-executor";
+import { applyWorktreePlan as execute, type ApplyOptions } from "../worktree-executor";
 import { planWorktree, type PatchInput } from "../worktree-planner";
 
 let base: string;
@@ -10,7 +11,7 @@ let root: string;
 let outside: string;
 
 beforeEach(async () => {
-  base = await fs.realpath(await fs.mkdtemp(join(tmpdir(), "wt-exec-")));
+  base = await fs.realpath(await fs.mkdtemp(join(process.cwd(), "wt-exec-")));
   root = join(base, "root");
   outside = join(base, "outside");
   await fs.mkdir(root);
@@ -21,6 +22,29 @@ afterEach(async () => {
   await fs.chmod(join(root, "ro"), 0o755).catch(() => undefined);
   await fs.rm(base, { recursive: true, force: true });
 });
+
+const applyWorktreePlan = (p: Parameters<typeof execute>[0], patches: PatchInput[], opts: Partial<ApplyOptions> = {}) =>
+  execute(p, patches, { workspaceRoot: root, ...opts });
+
+function grant(...patches: PatchInput[]) {
+  const ctx = { tenantId: "tenant", runId: "run" };
+  const now = new Date();
+  const rows = patches.map((patch, i) => {
+    const { action } = buildWorktreeEscape(ctx, root, join(root, patch.path), patch.op,
+      patch.content === undefined ? undefined : Buffer.from(patch.content));
+    return { id: String(i), ...ctx, ...buildApprovalStamp(action, now), status: "APPROVED", decidedAt: now, consumedAt: null };
+  });
+  const approval = {
+    findMany: vi.fn(async () => rows.slice()),
+    updateMany: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const index = rows.findIndex(row => row.id === where.id);
+      if (index < 0) return { count: 0 };
+      rows.splice(index, 1);
+      return { count: 1 };
+    }),
+  };
+  return { ...ctx, client: { approval }, clock: async () => now };
+}
 
 const plan = (patches: PatchInput[]) => {
   const p = planWorktree({ root, patches });
@@ -65,6 +89,62 @@ describe("applyWorktreePlan", () => {
     }
   });
 
+  it("rejects other workspaces, aliases and a changed plan during preflight", async () => {
+    const patches: PatchInput[] = [{ path: "a", op: "create", content: "ok" }];
+    const p = plan(patches);
+    expect(code(await execute(p, patches, { workspaceRoot: outside, dryRun: false }))).toBe("PLAN_INVALID");
+    const alias = join(base, "alias");
+    await fs.symlink(outside, alias);
+    expect(code(await execute(planWorktree({ root: alias, patches }), patches,
+      { workspaceRoot: alias, dryRun: false }))).toBe("SYMLINK_ESCAPE");
+    const running = applyWorktreePlan(p, patches, { dryRun: false });
+    p.files[0].absPath = join(root, "package.json");
+    expect(code(await running)).toBe("OK");
+    expect(await fs.readdir(root)).toEqual(["a"]);
+    expect(await fs.readdir(outside)).toEqual([]);
+  });
+
+  it("requires approval for truncation and rejects root replacement while claiming it", async () => {
+    const patch: PatchInput = { path: "file", op: "modify", content: "" };
+    await fs.writeFile(join(root, "file"), "original");
+    await fs.writeFile(join(outside, "file"), "safe");
+    const p = plan([patch]);
+    expect(code(await applyWorktreePlan(p, [patch], { dryRun: false }))).toBe("SENSITIVE_NOT_APPROVED");
+    const grants = grant(patch);
+    const clock = grants.clock;
+    grants.clock = async () => {
+      await fs.rename(root, join(base, "saved"));
+      await fs.symlink(outside, root);
+      return clock();
+    };
+    expect(code(await applyWorktreePlan(p, [patch], { dryRun: false, grants }))).toBe("SYMLINK_ESCAPE");
+    expect(await fs.readFile(join(outside, "file"), "utf8")).toBe("safe");
+  });
+
+  it("prevents unapproved deletion before any writes, even with blanket approval", async () => {
+    await fs.writeFile(join(root, "b"), "keep");
+    const patches: PatchInput[] = [{ path: "a", op: "create", content: "a" }, { path: "b", op: "delete" }];
+    const before = await snapshot(root);
+    for (const grants of [undefined, grant({ path: "other", op: "delete" })]) {
+      expect(code(await applyWorktreePlan(plan(patches), patches,
+        { grants, dryRun: false, approveSensitive: true }))).toBe("SENSITIVE_NOT_APPROVED");
+      expect(await snapshot(root)).toEqual(before);
+    }
+  });
+
+  it.each(["nested/.env.local", "nested/package.json", ".ssh/config"])("binds %s to exact bytes once", async path => {
+    const patch: PatchInput = { path, op: "create", content: "ok" };
+    const grants = grant(patch);
+    const apply = (content: string) => {
+      const patches = [{ ...patch, content }];
+      return applyWorktreePlan(plan(patches), patches, { grants, dryRun: false, approveSensitive: true });
+    };
+    expect(code(await apply("no"))).toBe("SENSITIVE_NOT_APPROVED");
+    expect(code(await apply("ok"))).toBe("OK");
+    await fs.unlink(join(root, path));
+    expect(code(await apply("ok"))).toBe("SENSITIVE_NOT_APPROVED");
+  });
+
   it("real mode creates, modifies and deletes", async () => {
     await fs.writeFile(join(root, "m.txt"), "old");
     await fs.writeFile(join(root, "d.txt"), "gone");
@@ -73,7 +153,7 @@ describe("applyWorktreePlan", () => {
       { path: "m.txt", op: "modify", content: "newer" },
       { path: "d.txt", op: "delete" },
     ];
-    const r = await applyWorktreePlan(plan(patches), patches, { dryRun: false });
+    const r = await applyWorktreePlan(plan(patches), patches, { grants: grant(patches[1], patches[2]), dryRun: false });
     expect(r).toMatchObject({ ok: true, dryRun: false });
     if (r.ok) {
       expect(r.files.map((f) => `${f.path}:${f.action}:${f.bytes}`).sort()).toEqual(
@@ -151,7 +231,7 @@ describe("applyWorktreePlan", () => {
     expect(code(await applyWorktreePlan(p, patches, { dryRun: false }))).toBe("SENSITIVE_NOT_APPROVED");
     expect(await snapshot(base)).toEqual(before);
     expect(code(await applyWorktreePlan(p, patches, { approveSensitive: true }))).toBe("OK");
-    expect(code(await applyWorktreePlan(p, patches, { dryRun: false, approveSensitive: true }))).toBe("OK");
+    expect(code(await applyWorktreePlan(p, patches, { grants: grant(patches[0]), dryRun: false, approveSensitive: true }))).toBe("OK");
     expect(readFileSync(join(root, ".github/workflows/x.yml"), "utf8")).toBe("on: push");
   });
 
@@ -167,7 +247,7 @@ describe("applyWorktreePlan", () => {
       { path: "ro/z.txt", op: "create", content: "fails" },
     ];
     const before = await snapshot(base);
-    const r = await applyWorktreePlan(plan(patches), patches, { dryRun: false });
+    const r = await applyWorktreePlan(plan(patches), patches, { grants: grant(patches[1], patches[2]), dryRun: false });
     expect(r).toMatchObject({ ok: false, code: "APPLY_FAILED", rolledBack: true });
     expect(await snapshot(base)).toEqual(before);
   });
@@ -301,7 +381,7 @@ describe("applyWorktreePlan", () => {
       return realOpen(...args);
     });
     const before = await snapshot(base);
-    const r = await applyWorktreePlan(p, patches, { dryRun: false });
+    const r = await applyWorktreePlan(p, patches, { dryRun: false, grants: grant(patches[0]) });
     expect(r).toMatchObject({ ok: false, code: "APPLY_FAILED", rolledBack: true });
     vi.restoreAllMocks();
     expect(await snapshot(base)).toEqual(before);
@@ -323,7 +403,7 @@ describe("applyWorktreePlan", () => {
       }
       return realOpen(...args);
     });
-    const r = await applyWorktreePlan(p, patches, { dryRun: false });
+    const r = await applyWorktreePlan(p, patches, { dryRun: false, grants: grant(patches[0]) });
     expect(swapped).toBe(true);
     expect(r).toMatchObject({ ok: false, code: "TARGET_NOT_REGULAR" });
     expect(readFileSync(join(outside, "victim.txt"), "utf8")).toBe("VICTIM");
@@ -344,7 +424,7 @@ describe("applyWorktreePlan", () => {
       }
       return realOpen(...args);
     });
-    const r = await applyWorktreePlan(p, patches, { dryRun: false });
+    const r = await applyWorktreePlan(p, patches, { dryRun: false, grants: grant(patches[0]) });
     expect(r).toMatchObject({ ok: false, code: "TARGET_NOT_REGULAR" });
     expect(readFileSync(join(root, "m.txt"), "utf8")).toBe("replacement");
   });
@@ -396,7 +476,7 @@ describe("applyWorktreePlan", () => {
       if (armed) throw Object.assign(new Error("io"), { code: "EIO" });
       return realLstat(...args);
     });
-    const r = await applyWorktreePlan(p, patches, { dryRun: false });
+    const r = await applyWorktreePlan(p, patches, { dryRun: false, grants: grant(patches[0]) });
     expect(r).toMatchObject({ ok: false, code: "APPLY_FAILED", rolledBack: false, unrestoredPaths: ["m.txt"] });
   });
 
@@ -421,7 +501,7 @@ describe("applyWorktreePlan", () => {
       if (armed) throw Object.assign(new Error("io"), { code: "EIO" });
       return realLstat(...args);
     });
-    const r = await applyWorktreePlan(p, patches, { dryRun: false });
+    const r = await applyWorktreePlan(p, patches, { grants: grant(patches[0]), dryRun: false });
     expect(r).toMatchObject({ ok: false, code: "APPLY_FAILED", rolledBack: false, unrestoredPaths: ["d.txt"] });
   });
 });

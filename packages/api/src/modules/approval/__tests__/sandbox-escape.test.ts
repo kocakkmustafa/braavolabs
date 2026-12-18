@@ -57,6 +57,7 @@ import { roleCan } from "../../../lib/rbac";
 import { consumeGrant, evaluateGrant, buildApprovalStamp, type GrantClient } from "../exact-action";
 import {
   buildSandboxEscapeAction,
+  buildWorktreeEscape,
   buildSandboxEscapeMetadata,
   computeSandboxEscapeHash,
   SandboxEscapeRequestError,
@@ -445,5 +446,23 @@ describe("migration + schema", () => {
   it("schema enum carries SANDBOX_ESCAPE", () => {
     const s = readFileSync(join(root, "schema.prisma"), "utf8");
     expect(/enum ApprovalType \{[\s\S]*?\n  SANDBOX_ESCAPE\n\}/.test(s)).toBe(true);
+  });
+});
+
+describe("worktree mutation approval", () => {
+  const ctx = { tenantId: "t", runId: "r" };
+  it.each(["/srv/project2/file", "/srv/project/../file", "/srv/project/./file", "/srv/project", "/srv/project//file"])(
+    "refuses ambiguous or out-of-scope target %s", target => {
+      expect(() => buildWorktreeEscape(ctx, "/srv/project", target, "delete")).toThrow(SandboxEscapeRequestError);
+    },
+  );
+  it("binds workspace and operation without storing contents or raw secret segments", () => {
+    const target = "/srv/project/sub/secret-a";
+    const patch = (root: string, op: "create" | "modify") =>
+      buildWorktreeEscape(ctx, root, target, op, Buffer.from("private contents"));
+    const result = patch("/srv/project", "modify");
+    expect(JSON.stringify(result)).not.toMatch(/private contents|secret-a/);
+    expect(result.action.input).not.toEqual(patch("/srv/project/sub", "modify").action.input);
+    expect(result.action.input).not.toEqual(patch("/srv/project", "create").action.input);
   });
 });

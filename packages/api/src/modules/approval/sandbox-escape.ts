@@ -4,7 +4,7 @@
  * The sandbox policy (a pure function, wired elsewhere) answers
  * `escape-approval-required`; a human must then allow ONE concrete escape.
  * This module only builds the approval's metadata and its exact-action
- * binding (ADR-0002). It is NOT wired to the policy or to any executor.
+ * binding (ADR-0002). The worktree executor uses the stricter patch binding below.
  *
  * Metadata is a closed shape: { type, kind, target, targetDigest, reasonCode }.
  *   kind          `fs.write` / `net.connect` / … (^[a-z]+\.[a-z_]+$, ≤ 32)
@@ -149,4 +149,30 @@ export function sandboxEscapeDeniedMessage(metadata: unknown, approvalId: string
       : "unknown";
   const id = /^[\w-]{1,64}$/.test(approvalId) ? approvalId : "unknown";
   return `Sandbox escape denied (${kind}) [approval ${id}]. Continue without leaving the sandbox.`;
+}
+
+/** ONY-11. A path-only escape cannot authorise a different operation or payload. */
+export function buildWorktreeEscape(
+  ctx: { tenantId: string; runId: string },
+  workspaceRoot: string,
+  target: string,
+  op: "create" | "modify" | "delete",
+  content?: Buffer,
+) {
+  if (!posix.isAbsolute(workspaceRoot) || posix.resolve(workspaceRoot) !== workspaceRoot ||
+      !target.startsWith(workspaceRoot + "/") || posix.resolve(target) !== target) {
+    throw new SandboxEscapeRequestError("invalid worktree target");
+  }
+  if (op !== "delete" && !content) throw new SandboxEscapeRequestError("missing patch");
+  const { action, metadata } = buildSandboxEscapeAction(ctx, {
+    kind: op === "delete" ? "fs.delete" : "fs.write",
+    target,
+    reasonCode: op === "delete" ? "destructive-delete" : "protected-" + op,
+  });
+  action.input = {
+    kind: metadata.kind, targetDigest: metadata.targetDigest, reasonCode: metadata.reasonCode,
+    workspaceDigest: sha256Hex(workspaceRoot), op,
+    contentDigest: content ? createHash("sha256").update(content).digest("hex") : null,
+  };
+  return { action, metadata };
 }
