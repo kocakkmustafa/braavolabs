@@ -8,6 +8,7 @@ import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
 import { openBoundedQuestion } from "./question-limit";
 import { transitionRun } from "../run/transition";
 import { logger } from "../../lib/logger";
+import { auditToolInput } from "../memory/capture-log";
 import { errorForLog } from "../../lib/error-log";
 import {
   getTool,
@@ -1350,7 +1351,7 @@ export async function executeTool(
         data: {
           runStepId: context.runStepId,
           toolName,
-          input: scopedInput as any,
+          input: auditToolInput(toolName, scopedInput) as any,
           output: output as any,
           status: paidBase === "completed" ? "COMPLETED" : "FAILED",
           durationMs,
@@ -1388,7 +1389,7 @@ export async function executeTool(
           data: {
             runStepId: context.runStepId,
             toolName,
-            input: scopedInput as any,
+            input: auditToolInput(toolName, scopedInput) as any,
             output: {} as any,
             status: "FAILED",
             durationMs,
