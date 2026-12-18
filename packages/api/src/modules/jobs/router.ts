@@ -1,3 +1,4 @@
+import { changeWorkSession, checkSessionReplay, sessionRequest, sessionsEnabled } from "../../lib/work-session";
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
@@ -27,6 +28,18 @@ const startLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "
 
 export const jobsRouter = Router();
 jobsRouter.use(authMiddleware);
+
+for (const path of ["/work-sessions", "/work-sessions/:id/close"]) {
+  jobsRouter.post(path, startLimiter, async (req, res, next) => {
+    try {
+      if (!sessionsEnabled()) throw new AppError(404, "Work session unavailable");
+      const { companyId } = z.object({ companyId: z.string().min(1).max(200) }).strict().parse(req.body);
+      const closeId = sessionRequest(req.params.id);
+      const session = await tenantTx(tx => changeWorkSession(tx, req.auth!, companyId, closeId));
+      res.set("Cache-Control", "private, no-store").status(closeId ? 200 : 201).json(session);
+    } catch (err) { next(err); }
+  });
+}
 
 const planBodySchema = z
   .object({
@@ -113,6 +126,7 @@ const startBodySchema = z
     message: z.string().trim().min(1).max(4000),
     workspaceId: z.string().min(1).max(200).optional(),
     planHash: z.string().min(1).max(200),
+    workSessionId: z.string().optional(),
     idempotencyKey: z.string().min(8).max(128),
   })
   .strict();
@@ -123,7 +137,8 @@ const startBodySchema = z
 // yürütücüde yalnız STEP_APPROVAL_GATE=true iken zorlanır (BRA-P0-03d). Burada hiçbir onay/yetki üretilmez.
 jobsRouter.post("/start", startLimiter, async (req, res, next) => {
   try {
-    const { message, workspaceId, planHash, idempotencyKey } = startBodySchema.parse(req.body);
+    const { message, workspaceId, planHash, idempotencyKey, workSessionId } = startBodySchema.parse(req.body);
+    const sessionId = sessionRequest(workSessionId);
     const tenantId = req.auth!.tenantId;
 
     // workspaceId = companyId; verilmediyse tenant'ın TEK şirketi, yoksa belirsiz → 400.
@@ -166,6 +181,8 @@ jobsRouter.post("/start", startLimiter, async (req, res, next) => {
       if (!existing) return null;
       const prior = (existing.input as { planHash?: string } | null)?.planHash;
       if (prior !== planHash) throw new AppError(409, "Idempotency key already used for a different plan");
+      await tenantTx(tx => checkSessionReplay(tx, req.auth!, company.id, existing.id, sessionId),
+        { isolationLevel: "RepeatableRead" });
       return { runId: existing.id, pipelineId: existing.pipelineId, state: existing.status };
     };
     const prior = await replay();
@@ -193,6 +210,7 @@ jobsRouter.post("/start", startLimiter, async (req, res, next) => {
         tenantId,
         workspaceId: company.id,
         ownerUserId: req.auth!.userId,
+        ...(sessionId ? { workSessionId: sessionId } : {}),
         agentRole: agent.role,
         card: result.card,
         planHash,
