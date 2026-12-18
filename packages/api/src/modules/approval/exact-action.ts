@@ -95,7 +95,12 @@ export function canonicalize(value: unknown): string {
 
 /** `v1:<sha256 hex>` over the canonical action. Throws on un-hashable input. */
 export function computeActionHash(action: ExactAction): string {
-  const body = canonicalize({
+  const body = canonicalAction(action);
+  return `v${ACTION_HASH_VERSION}:${createHash("sha256").update(body).digest("hex")}`;
+}
+
+export function canonicalAction(action: ExactAction): string {
+  return canonicalize({
     v: ACTION_HASH_VERSION,
     tenantId: action.tenantId,
     runId: action.runId,
@@ -104,7 +109,6 @@ export function computeActionHash(action: ExactAction): string {
     input: action.input === undefined ? null : action.input,
     amountUsd: action.amountUsd,
   });
-  return `v${ACTION_HASH_VERSION}:${createHash("sha256").update(body).digest("hex")}`;
 }
 
 /** 192 random bits, URL-safe. */
@@ -212,6 +216,10 @@ export interface GrantClient {
   };
 }
 
+// Paired decisions never authorize generic execution. Escape SQL LIKE's
+// underscore and filter before the candidate limit so ordinary grants survive.
+const ordinaryOnly = { NOT: { id: { startsWith: "p16\\_" } } };
+
 /** Only a failure before the claim. A failed CAS or audit write is never retryable on this signal. */
 export class GrantClockUnavailable extends Error {}
 
@@ -232,10 +240,12 @@ export async function consumeGrant(
   // A4: a replay names ITS OWN approval. Then only that row is looked at (by id, tenant and run) and `evaluateGrant` judges it
   // against the action hash: an id that belongs to a grant for another action is refused, never swapped for another grant.
   const byId = opts.approvalId !== undefined;
+  if (opts.approvalId?.startsWith("p16_")) return { ok: false, reason: "no_grant" };
   const found = await client.approval.findMany({
     where: byId
       ? { id: opts.approvalId, runId: expected.runId, tenantId: expected.tenantId }
       : {
+          ...ordinaryOnly,
           runId: expected.runId,
           tenantId: expected.tenantId,
           actionHash: expected.actionHash,
@@ -283,11 +293,12 @@ export async function consumeGrant(
  * inside the reservation transaction. It only decides whether that transaction is worth opening (no candidate → card / replay refused).
  */
 export async function hasGrantCandidate(client: GrantClient, expected: ExpectedGrant, approvalId?: string): Promise<boolean> {
+  if (approvalId?.startsWith("p16_")) return false;
   const rows = await client.approval.findMany({
     where:
       approvalId !== undefined
         ? { id: approvalId, runId: expected.runId, tenantId: expected.tenantId }
-        : { runId: expected.runId, tenantId: expected.tenantId, actionHash: expected.actionHash, status: "APPROVED", consumedAt: null },
+        : { ...ordinaryOnly, runId: expected.runId, tenantId: expected.tenantId, actionHash: expected.actionHash, status: "APPROVED", consumedAt: null },
     take: 1,
   });
   return (approvalId !== undefined ? rows.filter((r) => r.id === approvalId) : rows).length > 0;

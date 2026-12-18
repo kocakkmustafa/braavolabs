@@ -2713,6 +2713,7 @@ model WorkSessionRun {
 }
 
 model PairedApproval {
+  reviewJson String? @map("review_json") @ignore
   approvalId      String    @id @map("approval_id")
   tenantId        String    @map("tenant_id")
   companyId       String    @map("company_id")
