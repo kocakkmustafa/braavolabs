@@ -457,10 +457,17 @@ export function takeMcpDispatch(permit: object, args: unknown): Pin {
   return entry.pin;
 }
 
+import { createHash } from "node:crypto";
+import { ResumeClaimError } from "./resume-claim";
+
+export type ToolGuard = { agentId:string; paused:boolean; waiting?:boolean };
 export async function executeTool(
   toolName: string,
   input: unknown,
   context: {
+    toolGuard?: ToolGuard;
+    toolOrdinal?: string;
+    claimStartedAt?: Date;
     runId?: string;
     runStepId?: string;
     companyId: string;
@@ -511,6 +518,20 @@ export async function executeTool(
   },
 ): Promise<ToolExecResult> {
   const start = Date.now();
+  const guard = context.toolGuard;
+  const {tenantId, companyId, runId, runStepId, claimStartedAt} = context;
+  const event = guard && runId && runStepId && claimStartedAt && context.toolOrdinal ? {
+    tenantId,companyId,runId,runStepId,claimStartedAt,agentId:guard.agentId,eventId:createHash("sha256")
+      .update(JSON.stringify([runStepId,claimStartedAt,context.toolOrdinal])).digest("hex"),tool:toolName,
+  } : null;
+  if (guard) {
+    if (!event) throw new ResumeClaimError(false);
+    const {checkDispatch,toolScope} = await import("../../lib/run-loop-store");
+    if (!await toolScope(tenantId,()=>checkDispatch(event)).catch(() => { throw new ResumeClaimError(false); })) {
+      guard.paused = true;
+      return {status:"FAILED",output:null,error:"Run stopped before dispatch",durationMs:0};
+    }
+  }
   // Request-scoped connector tools take precedence over the global registry.
   // They are per-tenant and MUST NOT be resolvable by any other request.
   const dynamicTool = context.extraTools?.get(toolName);
@@ -1313,6 +1334,13 @@ export async function executeTool(
     return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rateLimited };
   }
 
+  if (guard && event) {
+    const {beginTool,toolScope} = await import("../../lib/run-loop-store");
+    if (!await toolScope(tenantId,()=>beginTool(event)).catch(() => { throw new ResumeClaimError(false); })) {
+      guard.paused = true;
+      return {status:"FAILED",output:null,error:"Run stopped before dispatch",durationMs:0};
+    }
+  }
   // --- Execute with tenant-scoped input ---
   // Set once the handler has RETURNED: from then on the action has run, whatever later fails (settle / record write).
   let ran: { output: unknown; paidBase: "completed" | "failed" | "unknown"; paidError?: string } | null = null;
@@ -1409,5 +1437,18 @@ export async function executeTool(
     logger.error({ toolName, error }, "Tool execution failed");
     const timedOutPaid = paidReservation !== null && err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     return { output: null, status: "FAILED", durationMs, error, ...(timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
+  } finally {
+    if (event && guard) {
+      const {finishTool,toolScope} = await import("../../lib/run-loop-store");
+      // Retry only the same completion, never the handler. A lost reply
+      // after commit returns the original disposition under the run lock.
+      const record = () => toolScope(tenantId, () => finishTool(event, ran?.paidBase === "completed" ? "success" : "failure"));
+      const action = await record().catch(record).catch(() => { throw new ResumeClaimError(false); });
+      if (action === "pause" || action === "drain") guard.paused = true;
+      if (action === "pause") {
+        const {deliverToolNotice} = await import("../governance/tool-notice");
+        await deliverToolNotice(event.tenantId,event.runId).catch(() => logger.warn({runId},"Pending tool notice"));
+      }
+    }
   }
 }

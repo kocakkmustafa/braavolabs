@@ -370,6 +370,7 @@ function ensureDelegateToolRegistered(): void {
             autonomy: worker.autonomy,
             hierarchical: "worker",
             claimStartedAt: startedAt,
+            ...(process.env.RUN_TOOL_LOOP === "true" ? {toolGuard:{agentId:worker.id,paused:false}} : {}),
             ...(ctx.assertManager ? { assertResumeClaim: ctx.assertManager } : {}),
             approvalStop: ctx.runStop,
             onPaid: workerSpend.onPaid,
@@ -663,6 +664,7 @@ export async function processHierarchicalRun(opts: {
           onPaid: managerSpend.onPaid,
           onUsage: managerSpend.onUsage,
           claimStartedAt: claimedAt,
+            ...(process.env.RUN_TOOL_LOOP === "true" ? {toolGuard:{agentId:manager.id,paused:false}} : {}),
           onCheckpoint: (checkpoint, finalContent) => {
             managerCheckpoint = checkpoint;
             // Preserve a terminal response across a crash before the close

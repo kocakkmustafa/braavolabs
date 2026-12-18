@@ -32,7 +32,7 @@ export async function resumeToRunning(
   tx: RunTransitionClient,
   runId: string,
   tenantId: string,
-  opts: { rejectIfAlreadyRunning: boolean },
+  opts: { rejectIfAlreadyRunning: boolean; explicit?: boolean },
 ): Promise<{ from: JobState }> {
   const illegal = { status: 409, message: "Run cannot be resumed from its current state" };
   const first = await transitionRun(tx, runId, "RESUMING", { tenantId, legacyUnchecked: true });
@@ -43,6 +43,17 @@ export async function resumeToRunning(
   // let the caller answer "already" (no second enqueue).
   if (opts.rejectIfAlreadyRunning && first.ok && (first.from === "RUNNING" || first.from === "RESUMING")) {
     throw new AlreadyRunningError();
+  }
+  if ("runToolCompletion" in tx) {
+    const db = tx as import("@prisma/client").Prisma.TransactionClient;
+    const where = {tenantId,runId,reason:"repeated_tool",resumed:false};
+    if (await db.runToolCompletion.findFirst({where})) {
+      if (process.env.RUN_TOOL_LOOP !== "true" || !opts.explicit || !first.ok || first.from !== "PAUSED" ||
+          await db.runStep.count({where:{runId,status:"RUNNING",run:{pipeline:{company:{tenantId}}}}}) ||
+          await db.runToolCompletion.count({where:{tenantId,runId,sequence:null}}))
+        throw new AppError(409,"Wait for tool checkpoints and resume explicitly");
+      await db.runToolCompletion.updateMany({where,data:{resumed:true}});
+    }
   }
   if (isJobStateDualWriteEnabled()) {
     assertTransitioned(await transitionRun(tx, runId, "RUNNING", { tenantId }), illegal);

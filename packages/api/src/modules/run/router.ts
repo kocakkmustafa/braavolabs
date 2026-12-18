@@ -499,7 +499,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     let startedFrom: JobState = "PAUSED";
     try {
       await tenantTx(async (tx) => {
-        startedFrom = (await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true })).from;
+        startedFrom = (await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true })).from;
         await tx.activityLog.create({
           data: {
             tenantId: req.auth!.tenantId,

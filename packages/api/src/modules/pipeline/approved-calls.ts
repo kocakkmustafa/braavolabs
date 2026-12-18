@@ -44,6 +44,7 @@ export interface ReplayOutcome {
 export interface RunApprovedPausedCallsArgs {
   runId: string;
   runStepId: string;
+  toolGuard?: import("../agent/tool-executor").ToolGuard;
   claimStartedAt?: Date;
   /** Only approval resumes can be taken over on the same running row. */
   assertResumeClaim?: () => Promise<void>;
@@ -159,6 +160,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
   };
 
   for (const approvalId of ordered) {
+    if (args.toolGuard?.paused) break;
     await args.assertResumeClaim?.();
     const row = byId.get(approvalId);
     if (!row) {
@@ -257,7 +259,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       try {
         const res = await executeTool(toolName, meta.input, {
           runId,
-          runStepId,
+          runStepId, ...(args.toolGuard ? {toolGuard:args.toolGuard,claimStartedAt:args.claimStartedAt,toolOrdinal:"approval:"+approvalId} : {}),
           companyId,
           tenantId,
           ...(args.autonomy ? { autonomy: args.autonomy } : {}),
@@ -282,6 +284,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
         else await finish("FAILED", res.error ?? "tool failed", undefined, idx, res.toolCallId);
       } catch (err) {
+        if (err instanceof ResumeClaimError) throw err;
         await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
       }
     } catch (err) {

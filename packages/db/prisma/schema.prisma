@@ -609,6 +609,7 @@ enum ModelMode {
 }
 
 model Run {
+  toolCompletions RunToolCompletion[]
   id          String    @id @default(cuid())
   pipelineId  String    @map("pipeline_id")
   status      RunStatus @default(PENDING)
@@ -2754,4 +2755,29 @@ model PairedOutbox {
   binding    PairedApproval @relation(fields: [approvalId], references: [approvalId], onDelete: Cascade, onUpdate: NoAction)
 
   @@map("paired_outbox")
+}
+
+// BRA-232. A pending dispatch has no ordinal. Only the threshold receipt
+// carries an owner outbox entry, keyed by the run's completion ordinal.
+model RunToolCompletion {
+  tenantId String @map("tenant_id")
+  runId String @map("run_id")
+  eventId String @map("event_id")
+  companyId String @map("company_id")
+  stepId String @map("step_id")
+  agentId String @map("agent_id")
+  attempt DateTime @db.Timestamptz(3)
+  tool String
+  outcome String?
+  sequence BigInt?
+  consecutive BigInt?
+  reason String?
+  owner String?
+  claimed Boolean @default(false)
+  resumed Boolean @default(false)
+  run Run @relation(fields: [runId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, runId, eventId])
+  @@unique([tenantId, runId, sequence])
+  @@map("run_tool_completions")
 }
