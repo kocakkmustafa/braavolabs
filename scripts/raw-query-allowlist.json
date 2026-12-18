@@ -86,8 +86,14 @@
   {
     "file": "packages/api/src/lib/run-loop-store.ts",
     "kind": "queryRaw",
+    "count": 3,
+    "reason": "Under tenantTx, lock run and step FOR UPDATE for turn admission and BRA-232 tool completion. Both bind tenant, active company, run, step and attempt. The tool path pins agent and locks pipeline/company. A third query locks company OWNER memberships joined to same-tenant users FOR SHARE to revalidate the sole recipient."
+  },
+  {
+    "file": "packages/api/src/modules/governance/tool-notice.ts",
+    "kind": "queryRaw",
     "count": 1,
-    "reason": "Serialize loop admissions under tenantTx. Bound tenant, company, run, active step and claim timestamp in SQL, locking run and step FOR UPDATE."
+    "reason": "BRA-232 tenantTx FOR SHARE holds paused run, pipeline and active company stable during owner-only dispatch. Bound run, company and tenant must match the claimed outbox entry. Prisma lacks row lock modes."
   },
   {
     "file": "packages/api/src/lib/db.ts",
