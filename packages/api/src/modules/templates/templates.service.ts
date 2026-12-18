@@ -263,10 +263,23 @@ export async function materialiseTemplate(
       });
     }
 
-    await tx.companyTemplate.update({
-      where: { id: templateId },
-      data: { installCount: { increment: 1 } },
-    });
+    try {
+      await tx.companyTemplate.update({
+        // Re-check access at the write. A concurrent withdrawal rolls back the company too.
+        where: {
+          id: templateId, pricing: "FREE",
+          OR: [
+            { visibility: "PRIVATE", publisherTenantId: tenantId },
+            { visibility: "UNLISTED" },
+            { visibility: "PUBLIC", isApproved: true },
+          ],
+        },
+        data: { installCount: { increment: 1 } },
+      });
+    } catch (err) {
+      if ((err as { code?: string }).code === "P2025") throw new AppError(409, "Template no longer available");
+      throw err;
+    }
 
     await tx.templateInstall.create({
       data: {
@@ -326,6 +339,15 @@ export async function rateTemplate(
       SELECT rating_avg AS avg, rating_count AS count FROM company_templates WHERE id = ${templateId} FOR UPDATE`;
     const row = locked[0];
     if (!row) throw new AppError(404, "Template not found");
+    // A publisher can withdraw a template while a rating is waiting on the lock.
+    // Publisherless system templates have no publisher to withdraw them.
+    const current = await tx.companyTemplate.findUnique({
+      where: { id: templateId }, select: { visibility: true, publisherTenantId: true, isApproved: true },
+    });
+    if (!current || (current.visibility === "PUBLIC" && !current.isApproved) ||
+        (current.visibility === "PRIVATE" && current.publisherTenantId !== null && current.publisherTenantId !== tenantId)) {
+      throw new AppError(404, "Template not found");
+    }
     // Read the previous rating only AFTER the lock: two raters on one template are serialized.
     const previous = await tx.templateRating.findUnique({
       where: { templateId_tenantId: { templateId, tenantId } },
