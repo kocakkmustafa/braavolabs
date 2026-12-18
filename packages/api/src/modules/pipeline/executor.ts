@@ -393,6 +393,7 @@ export async function executeStep(
   const run = await prisma.run.findUnique({
     where: { id: runId },
     include: {
+      mcpActor: { select: { runId: true } },
       pipeline: {
         include: {
           company: {
@@ -647,9 +648,15 @@ export async function executeStep(
     try {
       // BRA-243: only the connector tools THIS agent lists by name are spliced. The same map feeds the loop and the
       // approved-call replay, so an unlisted connector tool is neither offered to the model nor callable.
-      const connectorTools = toolNames?.length
+      let connectorTools = toolNames?.length
         ? selectAgentConnectorTools(await listConnectorToolsForTenant(stepTenantId), toolNames)
         : [];
+      if (connectorTools.length > 0 && (run.mcpActor || process.env.MCP_RUN_AUTHORITY === "true")) {
+        const { bindRunTools } = await import("../marketplace/tool-authority");
+        connectorTools = await bindRunTools({
+          tenantId: stepTenantId, companyId: run.pipeline.company.id, runId: run.id, runStepId: runStep.id, claimMs: claimStartedAt.getTime(),
+        }, agent.id, connectorTools);
+      }
       if (connectorTools.length > 0) {
         extraTools = new Map(connectorTools.map((t) => [t.name, t]));
       }

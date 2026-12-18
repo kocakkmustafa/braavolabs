@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/marketplace/run-actor.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Bound authenticated user immediately before manual run insertion inside tenantTx. Transaction-local marker cleared by the insert trigger."
+  },
+  {
     "file": "packages/api/src/modules/marketplace/tool-authority.ts",
     "kind": "queryRaw",
     "count": 2,
