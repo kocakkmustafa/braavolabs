@@ -28,9 +28,13 @@ async function setup() {
   } })));
   const calls: Call[] = [0, 1, 0].map(() => ({ tenantId, callId: randomUUID(), binding: randomUUID() }));
   const outside = Object.fromEntries(scopes.map(s => [s, { limit: null, spent: 0n, open: 0n }])) as Balances;
+  const periodStartMs = Date.UTC(claimAt.getUTCFullYear(), claimAt.getUTCMonth(), 1);
+  const monthly = <K extends "agent" | "project" | "company">(scope: K, scopeId: string) =>
+    ({ ...outside[scope], tenantId, periodStartMs, scope, scopeId });
   const admissions: Admission[] = [0, 1, 0].map(i => ({
     runId: steps[i].runId, stepId: steps[i].id, claimAt, agentId: agent.id, companyId, projectId: pipelineId,
-    maximum: 6000n, outside, model: "synthetic", keySource: "tenant", payer: "tenant",
+    maximum: 6000n, outside: { ...outside, agent: monthly("agent", agent.id), project: monthly("project", pipelineId),
+      company: monthly("company", companyId) }, model: "synthetic", keySource: "tenant", payer: "tenant",
   }));
   let gate: (() => Promise<void>) | undefined;
   let fail: "reserve" | "resolve" | undefined;
@@ -58,7 +62,9 @@ async function setup() {
       const index = calls.findIndex(c => c.callId === call.callId && c.binding === call.binding && c.tenantId === call.tenantId);
       return admissions[index] ?? null;
     },
-    async reconcile() { return allowReceipt; },
+    async reconcile(_tx, call) {
+      return allowReceipt && { verified: true, outside: admissions[calls.findIndex(c => c.callId === call.callId)].outside };
+    },
   }, transaction);
   const store: SpendStore = {
     transact(call, action, transition) {
@@ -105,6 +111,73 @@ async function setup() {
     async dispose() { await dropTenants(db, [tenantId]); await db.$disconnect(); },
   };
 }
+
+describe.skipIf(!hasTestDb)("AJS-03 monthly thresholds", () => {
+  it("rejects stale or mismatched scope authority before inserting a hold", async () => {
+    const f = await setup();
+    try {
+      const [a] = f.admissions;
+      const old = a.outside!;
+      for (const scope of ["company", "project", "agent"] as const) {
+        for (const invalid of [{ tenantId: randomUUID() }, { scopeId: randomUUID() }, { periodStartMs: 0 }, { scope: "run" }]) {
+          a.outside = { ...old, [scope]: { ...old[scope], ...invalid } };
+          expect((await reserve(f.store, f.calls[0])).reason).toBe("incomplete");
+        }
+      }
+      expect((await f.read()).holds).toHaveLength(0);
+    } finally { await f.dispose(); }
+  });
+
+  it("delivers late crossings after stop without exposing the receipt", async () => {
+    const f = await setup();
+    try {
+      const [a] = f.admissions;
+      const [call] = f.calls;
+      const old = a.outside!;
+      a.outside = { ...old, project: { ...old.project, limit: 11000n }, agent: { ...old.agent, limit: 10000n } };
+      expect((await reserve(f.store, call)).decision).toBe("allow");
+      await f.stop(call);
+      for (let i = 0; i < 2; i++) {
+        expect(await resolveHold(f.store, call, { kind: "final", actual: 10000n })).toBe("overrun");
+      }
+      const { loadRunActivity } = await import("../../modules/run/activity");
+      const feed = await loadRunActivity(f.db, { tenantId: f.tenantId, runId: a.runId, limitRaw: undefined, cursorRaw: undefined });
+      expect(feed.items.filter(item => item.action.startsWith("budget.")).map(item => item.summary).sort()).toEqual([
+        "Agent monthly budget exhausted", "Charge exceeded reservation, spending halted",
+        "Company monthly budget exhausted", "Project monthly budget warning",
+      ]);
+      expect(JSON.stringify(feed)).not.toContain(call.callId);
+    } finally { await f.dispose(); }
+  });
+
+  it("publishes only committed crossings once to run activity and alerts on overrun", async () => {
+    const f = await setup();
+    try {
+      const [a, b] = f.admissions;
+      const [first, second] = f.calls;
+      for (const admission of [a, b]) {
+        const old = admission.outside!;
+        admission.outside = { ...old, project: { ...old.project, limit: 10000n }, agent: { ...old.agent, limit: 10000n } };
+      }
+      const alerts = async () => (await f.db.activityLog.findMany({
+        where: { tenantId: f.tenantId, resource: "run", action: { startsWith: "budget." } },
+      })).map(r => [r.resourceId, r.action]).sort();
+      a.maximum = 8000n;
+      b.maximum = 2000n;
+      await f.failNext("reserve");
+      expect((await reserve(f.store, first)).reason).toBe("unavailable");
+      expect(await alerts()).toEqual([]);
+      expect((await reserve(f.store, first)).decision).toBe("allow");
+      expect((await reserve(f.store, first)).reason).toBe("duplicate");
+      expect((await reserve(f.store, second)).decision).toBe("allow");
+      const expected = ["agent", "project", "company"].flatMap(scope =>
+        [[a.runId, `budget.${scope}.warn`], [b.runId, `budget.${scope}.exhausted`]]);
+      expect(await alerts()).toEqual(expected.sort());
+      expect(await resolveHold(f.store, second, { kind: "final", actual: 2100n })).toBe("overrun");
+      expect(await alerts()).toEqual([...expected, [b.runId, "budget.overrun"]].sort());
+    } finally { await f.dispose(); }
+  });
+});
 
 describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
   registerSpendStoreContract(setup);
@@ -180,7 +253,7 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
           ...(mode === "loop" ? { hierarchical: "worker" as const } : {}),
           providerAuthority: mode === "missing" ? undefined : {
             forAttempt: request => ({
-              admit: async () => ({ ...a, model: request.model }), reconcile: async () => true,
+              admit: async () => ({ ...a, model: request.model }), reconcile: async () => ({ verified: true as const, outside: a.outside }),
             }),
             finalMicros: async () => mode === "noReceipt" ? null : mode === "overrun" ? 7000n : 3000n,
           },
@@ -241,7 +314,7 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
       const [a] = f.admissions;
       for (const scope of ["agent", "project", "job"] as const) {
         const old = a.outside!;
-        a.outside = { ...old, [scope]: { limit: 5000n, open: 0n, spent: 0n } };
+        a.outside = { ...old, [scope]: { ...old[scope], limit: 5000n, open: 0n, spent: 0n } };
         expect((await reserve(f.store, f.calls[0])).reason).toBe(scope);
         a.outside = old;
       }
@@ -322,7 +395,7 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
       });
       const invoke = (turn: number) => runWithTenant(tenantId, () => reservedProviderCall({
         tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
-        providerAuthority: { forAttempt: () => ({ admit: async () => a, reconcile: async () => true }),
+        providerAuthority: { forAttempt: () => ({ admit: async () => a, reconcile: async () => ({ verified: true as const, outside: a.outside }) }),
           finalMicros: async () => 1n },
       }, { provider: "DEEPSEEK", model: a.model, turn, remaining: 1, payload: [] }, send));
       const first = invoke(0);
@@ -353,7 +426,7 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
       });
       const invoke = (turn: number) => runWithTenant(tenantId, () => reservedProviderCall({
         tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
-        providerAuthority: { forAttempt: () => ({ admit: async () => a, reconcile: async () => true }), finalMicros },
+        providerAuthority: { forAttempt: () => ({ admit: async () => a, reconcile: async () => ({ verified: true as const, outside: a.outside }) }), finalMicros },
       }, { provider: "DEEPSEEK", model: a.model, turn, remaining: 1, payload: [] }, send));
       await expect(invoke(1)).rejects.toThrow();
       if (mode === "late") {
