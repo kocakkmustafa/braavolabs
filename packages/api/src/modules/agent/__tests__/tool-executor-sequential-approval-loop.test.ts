@@ -94,7 +94,7 @@ describe("ENT-01 restrictive MCP policy", () => {
   const owner = { tenantId: ctx.tenantId, agentId: "agent-1" };
   const rule = { toolName: name, restriction: "require-approval" };
   const policy = { version: 1, ...owner, rules: [rule] };
-  const restrictions: McpRestrictions = { agentId: owner.agentId, runnable: [name], policy, baseline: "inherit" };
+  const restrictions: McpRestrictions = { agentId: owner.agentId, installationId: "install-1", authorizationRevision: "rev-1", runnable: [name], policy, baseline: "inherit" };
   const configured = { ...ctx, sequential: true as const, extraTools: installed, mcpRestrictions: restrictions };
   const replay = { ...configured, replayApproved: true, replayApprovalId: "appr-1" };
   const input = { q: "example" };
@@ -131,6 +131,9 @@ describe("ENT-01 restrictive MCP policy", () => {
     approvalRead.mockImplementation(async ({ data }: { data?: unknown }) => data ? { count: 1 } : [row]);
     const agentId = "agent-2";
     for (const change of [
+      { mcpRestrictions: { ...restrictions, installationId: "install-2" } },
+      { mcpRestrictions: { ...restrictions, authorizationRevision: "rev-2" } },
+      { mcpRestrictions: { ...restrictions, policy: { ...policy, rules: [] } } },
       { runStepId: "other" }, { companyId: "other" }, { replayApprovalId: "other" },
       { mcpRestrictions: { ...restrictions, agentId, policy: { ...policy, agentId } } },
       { mcpRestrictions: { ...restrictions, policy: { ...policy, rules: [{ ...rule, restriction: "deny" }] } } },
@@ -145,8 +148,24 @@ describe("ENT-01 restrictive MCP policy", () => {
     expect(approvalCreate).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects unpinned replay even after the ask rule is removed", async () => {
+    const mcpRestrictions = { ...restrictions, policy: { ...policy, rules: [] } };
+    const result = await executeTool(name, input, { ...replay, mcpRestrictions, replayApprovalId: undefined });
+    expect(result.replayRefused).toBe(true);
+    expect(approvalRead).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("preserves a mandatory ask and never interprets an empty policy as a grant", async () => {
+    const mcpRestrictions = { ...restrictions, baseline: "require-approval" as const, policy: { ...policy, rules: [] } };
+    expect((await executeTool(name, input, { ...configured, mcpRestrictions })).status).toBe("PENDING_APPROVAL");
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("blocks invalid scope, mandatory denial and unavailable approval without side effects", async () => {
     for (const change of [
+      { mcpRestrictions: { ...restrictions, installationId: "" } },
+      { mcpRestrictions: { ...restrictions, authorizationRevision: "" } },
       { mcpRestrictions: undefined }, { mcpRestrictions: { ...restrictions, baseline: "deny" as const } },
       { mcpRestrictions: { ...restrictions, runnable: [] } }, { sequential: undefined }, { runId: undefined },
       { ...replay, replayApprovalId: undefined }, { hierarchical: "worker" as const },

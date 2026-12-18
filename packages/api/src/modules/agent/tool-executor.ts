@@ -520,12 +520,14 @@ export async function executeTool(
   if ("mcpRestrictions" in context && (dynamicTool || toolName.startsWith("mcp_"))) {
     const decision = mcpRestriction(context.mcpRestrictions, context.tenantId, toolName, context.extraTools);
     const replay = context.replayApproved === true;
-    if (decision === "deny" || (decision === "require-approval" && (
+    const invalidReplay = (context.replayApproved !== undefined && typeof context.replayApproved !== "boolean") ||
+      (replay && (typeof context.replayApprovalId !== "string" || !context.replayApprovalId.trim()));
+    const cannotAsk = decision === "require-approval" && (
       !isExactActionApprovalEnabled() || !context.runId || !context.runStepId || !context.companyId ||
-      context.sequential !== true || (context.replayApproved !== undefined && typeof context.replayApproved !== "boolean") || context.hierarchical || meta?.interrupt || meta?.externalControl ||
-      meta?.paidExternalCall || meta?.estimateCostUsd ||
-      (replay && (typeof context.replayApprovalId !== "string" || !context.replayApprovalId.trim()))
-    ))) {
+      context.sequential !== true || context.hierarchical || meta?.interrupt || meta?.externalControl ||
+      meta?.paidExternalCall || meta?.estimateCostUsd
+    );
+    if (decision === "deny" || invalidReplay || cannotAsk) {
       return {
         output: null, status: "FAILED", durationMs: Date.now() - start,
         error: "MCP policy denied this call or single-use approval is unavailable",
@@ -535,8 +537,11 @@ export async function executeTool(
     if (decision === "require-approval") {
       // Separate hash domain from legacy grants, including other agents in
       // the same run. Keep the actual handler input and card type unchanged.
-      askScope = JSON.stringify(["mcp-ask.v1", context.mcpRestrictions!.agentId, context.companyId, context.runStepId,
-        dynamicTool?.remote?.connectorSlug, dynamicTool?.remote?.name]);
+      const { agentId, installationId, authorizationRevision } = context.mcpRestrictions!;
+      askScope = JSON.stringify([
+        "mcp-ask.v1", agentId, context.companyId, context.runStepId, installationId,
+        authorizationRevision, dynamicTool?.remote?.connectorSlug, dynamicTool?.remote?.name,
+      ]);
     }
   }
 

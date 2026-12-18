@@ -81,6 +81,10 @@ export const mcpPolicySchema = z.strictObject({
 export interface McpRestrictions {
   agentId: string;
   runnable: readonly string[];
+  /** Current target, resolved server-side for this specific tool. Rotate the
+   * revision on account, credential, endpoint or authorization changes. */
+  installationId: string;
+  authorizationRevision: string;
   policy: unknown;
   baseline: "inherit" | "deny" | "require-approval";
 }
@@ -93,6 +97,8 @@ export function mcpRestriction(
 ): McpRestrictions["baseline"] {
   try {
     if (config?.baseline !== "inherit" && config?.baseline !== "require-approval") return "deny";
+    if (!scopeId.safeParse(config.installationId).success ||
+        !scopeId.safeParse(config.authorizationRevision).success) return "deny";
     const parsed = mcpPolicySchema.safeParse(config.policy);
     const scope = bounded.pipe(z.array(connectorName)).safeParse(config.runnable);
     if (!parsed.success || !scope.success || parsed.data.tenantId !== tenantId ||
