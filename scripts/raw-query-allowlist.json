@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/memory/edit.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Serialize proposals on the approved parent after locking live company ownership inside tenantTx. Bound company and item ids."
+  },
+  {
     "file": "packages/api/src/modules/memory/access.ts",
     "kind": "queryRaw",
     "count": 2,
