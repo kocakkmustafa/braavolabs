@@ -66,7 +66,7 @@ beforeEach(() => {
       agent: { create: vi.fn() },
       pipeline: { create: m.pipelineCreate },
       memoryItem: { create: vi.fn() },
-      companyTemplate: { update: vi.fn().mockResolvedValue({}) },
+      companyTemplate: { update: vi.fn() },
       templateInstall: { create: vi.fn() },
       activityLog: { create: vi.fn() },
     }),
@@ -133,7 +133,7 @@ describe("portable company definitions", () => {
       company: { create: vi.fn().mockResolvedValue({ id: "copy", slug: "copy" }) },
       agent: { create: vi.fn().mockResolvedValue({ id: "new-manager" }) },
       pipeline: { create: m.pipelineCreate }, memoryItem: { create: createMemory },
-      companyTemplate: { update: vi.fn().mockResolvedValue({}) }, templateInstall: { create: vi.fn() }, activityLog: { create: vi.fn() },
+      companyTemplate: { update: vi.fn() }, templateInstall: { create: vi.fn() }, activityLog: { create: vi.fn() },
     }));
     exported.memorySeeds.push({ type: "SEMANTIC", content: "private-legacy" });
     exported.pipelines[0].config = { nested: { credentials: "private-legacy" } };

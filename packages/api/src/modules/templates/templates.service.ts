@@ -263,21 +263,23 @@ export async function materialiseTemplate(
       });
     }
 
-    await tx.companyTemplate.update({
-      // Re-check access at the write. A concurrent withdrawal rolls back the company too.
-      where: {
-        id: templateId, pricing: "FREE",
-        OR: [
-          { visibility: "PRIVATE", publisherTenantId: tenantId },
-          { visibility: "UNLISTED" },
-          { visibility: "PUBLIC", isApproved: true },
-        ],
-      },
-      data: { installCount: { increment: 1 } },
-    }).catch((err) => {
-      if (err.code === "P2025") throw new AppError(409, "Template no longer available");
+    try {
+      await tx.companyTemplate.update({
+        // Re-check access at the write. A concurrent withdrawal rolls back the company too.
+        where: {
+          id: templateId, pricing: "FREE",
+          OR: [
+            { visibility: "PRIVATE", publisherTenantId: tenantId },
+            { visibility: "UNLISTED" },
+            { visibility: "PUBLIC", isApproved: true },
+          ],
+        },
+        data: { installCount: { increment: 1 } },
+      });
+    } catch (err) {
+      if ((err as { code?: string }).code === "P2025") throw new AppError(409, "Template no longer available");
       throw err;
-    });
+    }
 
     await tx.templateInstall.create({
       data: {
