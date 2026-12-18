@@ -379,6 +379,26 @@ describe("OTO-10 builder schedule preview", () => {
     expect(session.companySpec?.pipelines[0].schedulePreview).toBeUndefined();
     expect(session.companySpec?.pipelines[0].schedule).toBeUndefined();
   });
+  it("reserves the ready session before a competing confirmation can start", async () => {
+    answer("0 9 * * *");
+    const { sessionId } = await startBuildSession("race", "report");
+    const first = confirmBuild(sessionId, "race", undefined, actor);
+    await expect(confirmBuild(sessionId, "race", undefined, actor)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(first).resolves.toMatchObject({ status: "created" });
+    expect(companyCreate).toHaveBeenCalledOnce();
+  });
+
+  it("refuses an expired session after waiting even when its next tick is still ahead", async () => {
+    answer("0 9 * * *");
+    const { sessionId } = await startBuildSession("timeout", "report");
+    queryRaw.mockImplementationOnce(async () => {
+      vi.setSystemTime(new Date("2026-03-08T08:00:00Z"));
+      return [{ plan: "INDIVIDUAL" }];
+    });
+    await expect(confirmBuild(sessionId, "timeout", undefined, actor)).rejects.toMatchObject({ statusCode: 404 });
+    expect(companyCreate).not.toHaveBeenCalled();
+  });
+
   it.each(["zone", "pattern", "expired", "during write"])("requires fresh review after %s", async change => {
     const tenant = "stale-" + change;
     chatCompletionMock.mockResolvedValueOnce({ content: JSON.stringify({ ready: false, questions: ["When?"] }) });

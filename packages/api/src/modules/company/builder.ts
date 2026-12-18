@@ -263,6 +263,7 @@ If you need more information, output:
 \`\`\``;
 
 // In-memory session store with TTL cleanup (1 hour expiry)
+const confirming = new WeakSet<BuilderSession>();
 const sessions = new Map<string, BuilderSession & { expiresAt: number }>();
 const SESSION_TTL_MS = 60 * 60 * 1000; // 1 hour
 const MAX_SESSIONS_PER_TENANT = 5;
@@ -515,8 +516,29 @@ export async function confirmBuild(
     throw new AppError(400, "Session is not ready for confirmation");
   }
 
-  const spec = session.companySpec;
-  checkSchedulePreviews(spec);
+  if (confirming.has(session)) throw new AppError(409, "Build confirmation already in progress");
+  confirming.add(session);
+  try {
+    return await createFromPreview(session, session.companySpec, userId, toolActor);
+  } finally {
+    confirming.delete(session);
+  }
+}
+
+async function createFromPreview(
+  session: BuilderSession & { expiresAt: number },
+  spec: CompanySpec,
+  userId: string | undefined,
+  toolActor: { role: string },
+): Promise<BuilderSession> {
+  const { sessionId, tenantId } = session;
+  function assertCurrent() {
+    if (sessions.get(sessionId) !== session || Date.now() >= session.expiresAt) {
+      throw new AppError(404, "Session not found or expired");
+    }
+    checkSchedulePreviews(spec);
+  }
+  assertCurrent();
   // BRA-217: the agents' tool lists are model output. Filter them with the confirming user's role and plan BEFORE
   // the transaction (names the actor may not assign, unknown names: dropped, logged by filterAgentTools).
   const agentTools: string[][] = [];
@@ -532,6 +554,7 @@ export async function confirmBuild(
   const company = await tenantTx(async (tx) => {
     await assertCompanyCapacity(tx, session.tenantId);
     await assertAgentBatchCapacity(tx, session.tenantId, spec.agents.length);
+    assertCurrent();
     const created = await tx.company.create({
       data: {
         tenantId: session.tenantId,
@@ -587,9 +610,13 @@ export async function confirmBuild(
       },
     });
     // A lock wait or a long write may have crossed the reviewed tick. Roll back.
-    checkSchedulePreviews(spec);
+    assertCurrent();
     return created;
   });
+
+  // Once committed, a failed integration lookup must not reopen confirmation.
+  session.status = "created";
+  session.companyId = company.id;
 
   // Check for missing integrations
   let missingIntegrations: Array<{ provider: string; reason: string; setupGuide: string }> = [];
@@ -604,12 +631,9 @@ export async function confirmBuild(
     }));
   }
 
-  session.status = "created";
-  session.companyId = company.id;
   (session as any).missingIntegrations = missingIntegrations;
   // BRA-217: tell the user which model-chosen tools the policy left off (same contract as agent compose).
   (session as any).droppedTools = droppedTools;
-  sessions.set(sessionId, session);
 
   logger.info(
     { sessionId, companyId: company.id, name: spec.name, missingIntegrations: missingIntegrations.length },
