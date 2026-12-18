@@ -241,6 +241,10 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   // a duplicate for a RUNNING run (indistinguishable from a legit resume job) passes here and is decided by the step claim.
   // The sweeper's fixed jobId `run-<id>` (BullMQ dedupe) + live-job scan remain the first line.
   if (run.status !== "PENDING" && run.status !== "RUNNING") {
+    if (run.status === "PAUSED" && process.env.RUN_TOOL_LOOP === "true") {
+      const { deliverToolNotice } = await import("../governance/tool-notice");
+      await deliverToolNotice(tenantId,runId);
+    }
     logger.warn({ runId, status: run.status, jobId: job.id }, "Pipeline runner: run is not PENDING/RUNNING — refusing to execute");
     return;
   }

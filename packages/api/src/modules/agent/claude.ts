@@ -55,6 +55,7 @@ import { createPaidSpend, type PaidSpend } from "../approval/paid-spend";
  * directly against the registry — safer subset of tools should be used there.
  */
 export interface AgentGovContext {
+  toolGuard?: import("./tool-executor").ToolGuard;
   providerAuthority?: ProviderAuthority;
   tenantId: string;
   companyId: string;
@@ -377,6 +378,7 @@ function parseToolArgs(argumentsJson: string): unknown {
  */
 async function executeToolCalls(
   toolCalls: ChatToolCall[],
+  turnOrdinal: number,
   govContext?: AgentGovContext,
   extraTools?: Map<string, ToolDefinition>,
   // SEC-BRA-06c: the model may call ONLY the tools it was offered (both paths since BRA-111);
@@ -385,8 +387,8 @@ async function executeToolCalls(
 ): Promise<AgentTurnResult["toolCalls"]> {
   // BRA-111 P1: a hierarchical WORKER executes its calls one at a time, so a call queued behind
   // a gated one observes the shared approval stop even after a fast decision.
-  const parallelism = govContext?.hierarchical === "worker" ? 1 : TOOL_PARALLELISM;
-  return mapWithConcurrency(toolCalls, parallelism, async (call) => {
+  const parallelism = govContext?.toolGuard || govContext?.hierarchical === "worker" ? 1 : TOOL_PARALLELISM;
+  return mapWithConcurrency(toolCalls, parallelism, async (call,index) => {
     const input = parseToolArgs(call.argumentsJson);
 
     // SEC-BRA-06c / BRA-111: the model may call ONLY the tools it was offered — on the governed
@@ -413,6 +415,9 @@ async function executeToolCalls(
     if (govContext) {
       // D-005 (E5/T7): thread the request-scoped connector tools so the
       // executor resolves + gates them with their DERIVED meta.
+      if (govContext.toolGuard?.paused || govContext.toolGuard?.waiting) {
+        return {id:call.id,name:call.name,input,output:null,durationMs:0,error:"Deferred by tool loop pause"};
+      }
       if (govContext.assertResumeClaim) await govContext.assertResumeClaim();
       // BRA-209: the decision can restore RUNNING before this queued call starts.
       // Leave a matching tool result and let the next delivery use the grant.
@@ -424,8 +429,10 @@ async function executeToolCalls(
       }
       const result: ToolExecResult = await executeTool(call.name, input, {
         ...govContext,
+        ...(govContext.toolGuard ? {toolOrdinal:JSON.stringify(["turn",turnOrdinal,index])} : {}),
         ...(extraTools ? { extraTools } : {}),
       });
+      if (result.status === "PENDING_APPROVAL" && govContext.toolGuard) govContext.toolGuard.waiting = true;
       if (result.status === "PENDING_APPROVAL" && govContext.hierarchical && govContext.approvalStop) {
         govContext.approvalStop.status ??= "WAITING_APPROVAL";
       }
@@ -755,6 +762,7 @@ async function checkTurnBoundaryInterrupt(
         { runId: govContext.runId, err },
         "turn-boundary interrupt check failed (non-fatal — continuing the turn)",
       );
+      if (govContext.toolGuard) throw new ResumeClaimError(false);
       return;
     }
   }
@@ -766,6 +774,7 @@ async function checkTurnBoundaryInterrupt(
 
   const checkpoint = buildCheckpoint();
   const persisted = await persistTurnCheckpoint(govContext, checkpoint);
+  if (!persisted && govContext.toolGuard) throw new ResumeClaimError(false);
 
   // A handoff stops every sibling. Only the targeted step can freeze its
   // transcript, and a replaced claim must not publish an old checkpoint.
@@ -1450,7 +1459,7 @@ async function runProviderAgentLoopInner(
       throw new Error("Tool calls are not allowed for this request");
     }
     const toolCallResults = await executeToolCalls(
-      requestedCalls,
+      requestedCalls, turnBase + turn,
       toolGov,
       extraTools,
       { allowedNames: new Set(effectiveToolNames), tenantId: toolTenant },
@@ -1518,15 +1527,17 @@ async function runProviderAgentLoopInner(
             },
             ...toolMessages,
           ];
-      await persistTurnCheckpoint(
+      const saved = await persistTurnCheckpoint(
         govContext,
         serializeCheckpoint(checkpointMessages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash),
         // Tool turns can also end the loop. An approval interrupt takes
         // precedence even on the very last turn (the runner checks its latch).
         !continuing || turn + 1 >= effectiveMaxTurns ? result.content ?? "" : undefined,
       );
+      if (!saved && govContext.toolGuard) throw new ResumeClaimError(false);
     }
 
+    if (govContext?.toolGuard?.paused) throw new HandoffInterrupt(govContext.runId,"PAUSED",null,totalCost);
     // BRA-209: a manager can open a gate itself or receive an interrupted delegation
     // on the final turn. There may be no next turn to observe WAITING_APPROVAL.
     // A sibling's approval cannot invalidate a worker's final text-only answer.

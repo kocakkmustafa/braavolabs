@@ -263,6 +263,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
   const marker = takenOver ?? readApprovalPauseMarker(row.output)!;
   const messages = readCheckpointMessages(row.transcript);
   if (!messages) {
+    if (process.env.RUN_TOOL_LOOP === "true") throw new ResumeClaimError(false);
     const closed = await prisma.runStep.updateMany({
       where: { id: row.id, status: takenOver ? "RUNNING" : "PENDING", startedAt: takeoverAt ?? row.startedAt, ...tenantScope },
       data: {
@@ -482,7 +483,8 @@ export async function executeStep(
   // re-enqueued run resumes it on its own row. OFF (live): none of this exists, the step is created and completed as before.
   const exactOn = isExactActionApprovalEnabled();
   let resumed: Extract<PausedStepClaim, { kind: "resume" }> | null = null;
-  if (exactOn && !takeover) {
+  const toolGuard = process.env.RUN_TOOL_LOOP === "true" ? {agentId:agent.id,paused:false} : undefined;
+  if ((exactOn || toolGuard) && !takeover) {
     const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 });
     if (claim.kind === "lost" || claim.kind === "waiting") {
       return {
@@ -728,7 +730,7 @@ export async function executeStep(
         const replay = await runApprovedPausedCalls({
           runId: run.id,
           runStepId: runStep.id,
-          claimStartedAt,
+          claimStartedAt, ...(toolGuard ? {toolGuard} : {}),
           assertResumeClaim,
           tenantId: stepTenantId,
           companyId: run.pipeline.company.id,
@@ -752,6 +754,7 @@ export async function executeStep(
       }
     }
 
+    if (toolGuard?.paused) throw new HandoffInterrupt(run.id,"PAUSED",null,0);
     // Execute agent loop — govContext threads through to every tool call so that
     // approvals, tenant isolation, rate limits, and audit logs are enforced.
     //
@@ -791,14 +794,14 @@ export async function executeStep(
           companyId: run.pipeline.company.id,
           runId: run.id,
           runStepId: runStep.id,
-          claimStartedAt,
+          claimStartedAt, ...(toolGuard ? {toolGuard} : {}),
           ...(assertResumeClaim ? { assertResumeClaim } : {}),
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
           autonomy: agent.autonomy,
           // BRA-227 PR-1: flag ON only (absent otherwise = the historical loop)
-          ...(exactOn ? { stopOnApproval: true } : {}),
+          ...(exactOn || toolGuard ? { stopOnApproval: true } : {}),
           // BRA-227 PR-3: flag ON only. The paid-call budget share: min(run, job) budget and the seed (earlier steps + this step's paused leg).
           ...(spendBudget ? { spendBudget } : {}),
           // BRA-227 PR-4a (A5): only this sequential executor says so; a paid tool will not run without it (flag ON only)
@@ -1024,6 +1027,7 @@ export async function executeStep(
             error: null,
             startedAt: null,
             completedAt: null,
+            ...(toolGuard && err.runStatus === "PAUSED" && !err.handoffLedgerId ? {output:buildApprovalPauseMarker([]) as unknown as Prisma.InputJsonValue} : {}),
           })) return lostClaim();
         }
       } catch (updateErr) {
