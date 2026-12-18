@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { webhookId } from "../external/webhook";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
@@ -1608,6 +1609,25 @@ registerTool({
 
 // ─── EXTERNAL-AUTOMATION CONTROL (the #4 moat — gated) ──
 //
+registerTool({
+  name: "list_webhook_targets",
+  description: "List enabled webhook connectionId and targetId pairs available for external_control TRIGGER.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  meta: { requiresApproval: false, riskLevel: "low", injectTenantId: true },
+  handler: async (input) => {
+    const { tenantId } = input as { tenantId?: unknown };
+    if (typeof tenantId !== "string" || !tenantId) throw new Error("Tenant scope required");
+    const rows = await prisma.externalConnection.findMany({
+      where: { tenantId, enabled: true, platform: { in: ["GENERIC", "ZAPIER"] } },
+      select: { id: true, tenantId: true, platform: true, enabled: true, encryptedCredentials: true },
+    });
+    return rows.flatMap((row) => {
+      const targetId = webhookId(row);
+      return targetId ? [{ connectionId: row.id, targetId, platform: row.platform }] : [];
+    });
+  },
+});
+
 // external_control lets an agent act on a CONNECTED automation (n8n / Make /
 // Zapier): trigger a run, pause or resume it. Intercepted by tool-executor
 // (meta.externalControl): it opens an EXTERNAL_CONTROL Approval carrying the
@@ -1625,7 +1645,7 @@ registerTool({
     properties: {
       connectionId: { type: "string", description: "Id of the connected external automation (from the connections list)." },
       action: { type: "string", enum: ["TRIGGER", "PAUSE", "RESUME"], description: "TRIGGER a run, PAUSE the automation, or RESUME it." },
-      targetId: { type: "string", description: "The platform's workflow/scenario id — or, for a generic/Zapier trigger, the full https webhook URL." },
+      targetId: { type: "string", description: "The platform's workflow/scenario id — or, for a generic/Zapier trigger, the opaque targetId from list_webhook_targets. Never request or supply URLs." },
     },
     required: ["connectionId", "action", "targetId"],
   },
@@ -1633,9 +1653,7 @@ registerTool({
   // moneyTouching:true is a fail-safe so it's never ungated if that branch is
   // removed; requiresApproval:true keeps it gated under every autonomy level.
   meta: { requiresApproval: true, riskLevel: "high", moneyTouching: true, externalControl: true },
-  handler: async (input) => {
-    return { status: "PENDING_APPROVAL", ...(input as object) };
-  },
+  handler: async () => ({ status: "PENDING_APPROVAL" }),
 });
 
 logger.info({ toolCount: toolRegistry.size }, "Tool registry initialized");

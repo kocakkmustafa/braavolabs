@@ -125,13 +125,13 @@ export const genericAdapter: ExternalAdapter = {
     const res = await externalFetch(hook, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${cfg.apiKey}`,
-        "X-API-Key": cfg.apiKey,
+        // A hook can be hosted separately. Never forward the polling key.
+        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}`, "X-API-Key": cfg.apiKey } : {}),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ source: "braavolabs", triggeredAt: new Date().toISOString() }),
     });
     if (!res.ok) throw new Error(`Trigger webhook returned ${res.status}`);
-    return { ok: true, detail: "Webhook triggered", raw: { url: hook.origin + hook.pathname } };
+    return { ok: true, detail: "Webhook triggered" };
   },
 };
