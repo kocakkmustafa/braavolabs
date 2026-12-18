@@ -61,12 +61,15 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("allows one author edit per
     expect(read).toEqual({ id, revision: 2, content: winner, mine: false, role: "USER", createdAt: expect.any(String) });
     const hidden = { status: 404, body: { error: "Message not found" } };
     expect(await client(peer)("PATCH", edit, id)).toEqual(hidden);
-    expect(await client(outsider)("PATCH", edit, id)).toEqual(hidden);
+    const current = { revision: 2, content: "unauthorized" };
+    expect(await client(peer)("PATCH", current, id)).toEqual(hidden);
+    expect(await client(outsider)("PATCH", current, id)).toEqual(hidden);
     expect((await client(outsider)("GET")).status).toBe(404);
-    expect(await a("PATCH", edit, id, otherRun)).toEqual(hidden);
+    expect(await a("PATCH", current, id, otherRun)).toEqual(hidden);
     for (const body of [{ content: "x" }, { ...edit, revision: "2" }, { ...edit, authorUserId: peer }, { revision: 2, content: "password=syntheticvalue" }]) {
       expect((await a("PATCH", body, id)).status).toBe(400);
     }
+    expect((await a("GET")).body.messages[0]).toMatchObject({ id, revision: 2, content: winner });
     const logs = await db.activityLog.findMany({ where: { tenantId, resourceId: runId, action: "run.chat.edit" } });
     expect(logs.map(l => l.details)).toEqual([{ messageId: id, revision: 2 }]);
     expect(await b("PATCH", { revision: 2, content: "resolved" }, id)).toEqual({ status: 200, body: { messageId: id, revision: 3 } });
