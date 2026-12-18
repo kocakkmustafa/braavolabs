@@ -109,3 +109,15 @@ it("refuses accidental demo submissions to the authenticated clone path", async 
   expect(query.status).toBe(400);
   expect(auth).toHaveBeenCalledTimes(4);
 });
+
+it.each(["starter-demo.v1", "other"])("rejects repeated demo versions with %s in query or body", async (other) => {
+  const path = `${root}/content-studio/clone`;
+  const query = await localFetch(`${path}?version=starter-demo.v1&version=${other}`, { method: "POST" });
+  expect(query.status).toBe(400);
+  const body = await localFetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Sample", version: [other, "starter-demo.v1"] }),
+  });
+  expect(body.status).toBe(400);
+});

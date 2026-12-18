@@ -101,10 +101,8 @@ starterRouter.post("/:id/clone", authMiddleware, async (req, res, next) => {
     }
 
     // Never silently strip a demo marker and create a real company.
-    const markers = ["demo", "mode", "simulated", "readOnly", "sampleRun", "demoAvailable"];
-    if ([req.body, req.query].some((source) => source && (
-      source.version === "starter-demo.v1" || markers.some((key) => Object.hasOwn(source, key))
-    ))) {
+    const markers = ["version", "demo", "mode", "simulated", "readOnly", "sampleRun", "demoAvailable"];
+    if ([req.body, req.query].some((source) => source && markers.some((key) => Object.hasOwn(source, key)))) {
       throw new AppError(400, "Use the read-only starter demo.");
     }
     const body = cloneBodySchema.parse(req.body ?? {});
