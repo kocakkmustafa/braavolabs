@@ -1,3 +1,6 @@
+import { sessionsEnabled } from "../../lib/work-session";
+import { sessionChanges } from "../spend-cap/work-session";
+import { readWorkSessionUsage } from "./work-session-usage";
 import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
 import { executionHost } from "./execution-host";
@@ -209,8 +212,9 @@ runRouter.get("/:id", async (req, res, next) => {
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
       ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
-    if (host.executionHost || labels || receipts) res.set("Cache-Control", "private, no-store");
-    res.json({ ...run, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...labels?.(run.id), steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
+    const session = receipts && sessionsEnabled() ? { workSessionUsage: await readWorkSessionUsage(req.auth!, run.id) } : {};
+    if (host.executionHost || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
+    res.json({ ...run, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...labels?.(run.id), steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }
 });
 
@@ -1024,6 +1028,7 @@ runRouter.get("/:id/stream", async (req, res) => {
   let closed = false;
   let maxSeqAccepted = lastEventId;
   let backpressured = false;
+  let pressureEpoch = 0;
   let endRequested = false;
   let drainDeadline: ReturnType<typeof setTimeout> | undefined;
   const sub = redis.duplicate();
@@ -1068,6 +1073,7 @@ runRouter.get("/:id/stream", async (req, res) => {
       // false means this frame was accepted, but later writes must await drain.
       // It is normal for a healthy frame larger than the writable high-water mark.
       if (res.write(frame) === false) {
+        pressureEpoch++;
         backpressured = true;
         res.once("drain", onDrain);
         drainDeadline = setTimeout(() => cleanup(true), DRAIN_TIMEOUT_MS);
@@ -1090,6 +1096,12 @@ runRouter.get("/:id/stream", async (req, res) => {
       sendFrame(frame);
     }
     if (!closed && endRequested && !backpressured && outgoing.length === 0) cleanup();
+    if (!closed && !backpressured && refreshOnDrain) {
+      refreshOnDrain = false;
+      const final = finishing;
+      finishing = false;
+      void refreshReceipts(final);
+    }
   }
 
   // Keep only a bounded application queue while the response drains. The
@@ -1111,6 +1123,10 @@ runRouter.get("/:id/stream", async (req, res) => {
   };
   // Named replacement frames never advance the Redis replay cursor.
   // Coalesce reads and take a final snapshot after any in-flight read.
+  const includeSession = process.env.RUN_RECEIPT_USAGE === "true" && sessionsEnabled();
+  let refreshOnDrain = false;
+  const nextSession = sessionChanges();
+  const actor = { tenantId: req.auth!.tenantId, userId: req.auth!.userId };
   const receiptsEnabled = process.env.RUN_RECEIPT_USAGE === "true";
   const tenantId = req.auth!.tenantId;
   let dirty = false;
@@ -1129,15 +1145,30 @@ runRouter.get("/:id/stream", async (req, res) => {
       if (final) done();
       return;
     }
+    if (includeSession && backpressured) { refreshOnDrain = true; return; }
     if (reading) { dirty = true; return; }
     dirty = false;
     reading = true;
+    const readEpoch = pressureEpoch;
     const snapshot = await readReceiptUsage(tenantId, runId);
+    const session = includeSession ? await readWorkSessionUsage(actor, runId) : null;
     reading = false;
     if (closed || endRequested) return;
     if (!final && finishing) {
       finishing = false;
       return refreshReceipts(true);
+    }
+    if (includeSession) {
+      // Never enqueue a private snapshot. Reauthorize after the socket drains.
+      if (backpressured) { refreshOnDrain = true; return; }
+      if (readEpoch !== pressureEpoch) {
+        finishing = false;
+        return refreshReceipts(final);
+      }
+      const replacement = nextSession(session);
+      if (replacement !== undefined) {
+        writeFrame(`event: work-session-usage\ndata: ${JSON.stringify(replacement)}\n\n`);
+      }
     }
     // A failed read clears the display, never the high-water mark.
     const { revision } = snapshot;
@@ -1156,7 +1187,7 @@ runRouter.get("/:id/stream", async (req, res) => {
     maxSeqAccepted = ev.seq;
     if (ev.type === "RUN_COMPLETED" || ev.type === "RUN_FAILED") {
       void refreshReceipts(true);
-    } else if (backlogFlushed && !backpressured && (ev.type === "COST_UPDATE" || ev.type === "RUN_STATUS")) {
+    } else if (backlogFlushed && (!backpressured || includeSession) && (ev.type === "COST_UPDATE" || ev.type === "RUN_STATUS")) {
       void refreshReceipts();
     }
   };

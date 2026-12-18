@@ -1,6 +1,6 @@
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
-import { jobCostByAgent } from "../spend-cap/report";
+import { receiptSubtotal } from "../spend-cap/work-session";
 
 // An authorized run is not evidence of session membership. Report only the
 // immutable provider receipts, never a session total or an estimate.
@@ -24,25 +24,14 @@ export async function readReceiptUsage(tenantId: string, runId: string) {
         orderBy: { callId: "asc" },
       });
       if (!rows.length) return unknown;
-      const charges = [];
-      let pending = 0;
-      let cancelled = 0;
-      let posted = 0n;
-      for (const row of rows) {
-        if (row.companyId !== run.pipeline.companyId || row.projectId !== run.pipelineId ||
-            row.tenantId !== tenantId || row.runId !== runId) return unknown;
-        if (row.state === "open" && row.actual === null) pending++;
-        else if (row.state === "cancelled" && row.actual === null) cancelled++;
-        else if (row.state === "settled" && row.actual !== null) {
-          posted += row.actual;
-          charges.push({ ...row, actual: row.actual });
-        } else return unknown;
-      }
-      const settled = charges.length ? jobCostByAgent({ tenantId, runId }, posted, charges) : null;
-      if (settled && settled.status !== "matched") return unknown;
+      if (rows.some(row => row.companyId !== run.pipeline.companyId || row.projectId !== run.pipelineId ||
+          row.tenantId !== tenantId || row.runId !== runId)) return unknown;
+      const subtotal = receiptSubtotal(tenantId, runId, rows);
+      if (!subtotal) return unknown;
+      const { pending, cancelled, settled } = subtotal;
       // DB triggers prohibit deletion, reopening and edits after closure.
       // One revision per insert and one per close, including zero-cost calls.
-      const revision = rows.length + cancelled + charges.length;
+      const revision = rows.length * 2 - pending;
       return { ...base, status: "partial", revision, pending, cancelled, settled } as const;
     }, { isolationLevel: "RepeatableRead" }));
   } catch {

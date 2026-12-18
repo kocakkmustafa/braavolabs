@@ -3,9 +3,12 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "../../../__tests__/db/db-harness";
 
-vi.mock("../../../lib/redis", () => ({ redis: { duplicate: () => Object.assign(new EventEmitter(), {
+const stream = vi.hoisted(() => ({ current: null as EventEmitter | null }));
+vi.mock("../../../lib/redis", () => ({ redis: { duplicate: () => {
+  stream.current = new EventEmitter();
+  return Object.assign(stream.current, {
   subscribe: async () => 1, unsubscribe: async () => 1, quit: async () => "OK",
-}) } }));
+}); } } }));
 vi.mock("../../../lib/runEvents", () => ({ runEventChannel: () => "fixture", getBufferedRunEvents: async () => [] }));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => vi.fn() }));
@@ -71,6 +74,98 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       await db.run.update({ where: { id: runId }, data: { workspaceId: randomUUID() } });
       expect(await read()).toMatchObject({ status: "unknown", settled: null });
     } finally {
+      vi.unstubAllEnvs();
+      await dropTenants(db, [tenantId]);
+      await db.$disconnect();
+    }
+  });
+});
+
+describe.skipIf(!hasTestDb)("authorized work-session usage", () => {
+  it("refreshes for another job, keeps missing totals unknown and clears an open stream on revocation", async () => {
+    vi.stubEnv("WORK_SESSIONS", "true");
+    vi.stubEnv("RUN_RECEIPT_USAGE", "false");
+    const { changeWorkSession, joinWorkSession } = await import("../../../lib/work-session");
+    const { runWithTenant } = await import("../../../lib/tenant-context");
+    const { runRouter } = await import("../router");
+    const { readWorkSessionUsage } = await import("../work-session-usage");
+    const db = makeClient();
+    const { tenantId, companyId, pipelineId } = await seedTenant(db, "session");
+    const userId = randomUUID();
+    const actor = { tenantId, userId };
+    const req = Object.assign(new EventEmitter(), { auth: actor, params: { id: "" }, query: {}, headers: {} });
+    const res = Object.assign(new EventEmitter(), {
+      set: vi.fn(), json: vi.fn(), writeHead: vi.fn(), write: vi.fn().mockReturnValue(true), end: vi.fn(),
+    });
+    const route = (path: string) => runWithTenant(tenantId, () =>
+      (runRouter as any).stack.find((l: any) => l.route?.path === path).route.stack[0].handle(
+        req, res, (err: Error) => { throw err; }));
+    try {
+      await db.user.create({ data: { id: userId, tenantId, email: userId + "@example.test" } });
+      const member = await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
+      const { sessionId } = await db.$transaction(tx => changeWorkSession(tx, actor, companyId));
+      const create = () => db.$transaction(async tx => {
+        await joinWorkSession(tx, actor, companyId, sessionId);
+        return tx.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId,
+          pipelineId, trigger: "manual", status: "PENDING" } });
+      });
+      const anchor = await create();
+      req.params.id = anchor.id;
+      await route("/:id");
+      expect(res.json.mock.calls[0][0]).not.toHaveProperty("workSessionUsage");
+      await route("/:id/stream");
+      req.emit("close");
+      expect(res.write).not.toHaveBeenCalled();
+      vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+      await route("/:id");
+      const initial = res.json.mock.calls.at(-1)![0].workSessionUsage;
+      expect(initial).toMatchObject({ sessionId, complete: false, totalMicroUsd: null, jobs: [{ runId: anchor.id, settled: null }] });
+      expect(await readWorkSessionUsage({ tenantId, userId: randomUUID() }, anchor.id)).toBeNull();
+      expect(await readWorkSessionUsage({ tenantId: randomUUID(), userId }, anchor.id)).toBeNull();
+      await route("/:id/stream");
+      const frames = () => res.write.mock.calls.map(([frame]) => frame as string)
+        .filter(f => f.startsWith("event: work-session-usage")).map(f => JSON.parse(f.split("data: ")[1]));
+      await vi.waitFor(() => expect(frames()).toEqual([initial]));
+      const other = await create();
+      await db.run.update({ where: { id: other.id }, data: { status: "RUNNING" } });
+      const agent = await db.agent.create({ data: { companyId, name: "test", role: "test", systemPrompt: "" } });
+      const claimAt = new Date();
+      const step = await db.runStep.create({ data: {
+        runId: other.id, agentId: agent.id, name: "test", stepIndex: 0, reasoning: "", status: "RUNNING", startedAt: claimAt,
+      } });
+      const callId = randomUUID();
+      await db.spendHold.create({ data: {
+        tenantId, callId, binding: randomUUID(), companyId, projectId: pipelineId, runId: other.id,
+        stepId: step.id, agentId: agent.id, model: "synthetic", claimAt, maximum: 100n,
+        payer: "tenant", keySource: "tenant", state: "open",
+      } });
+      const tick = (seq: number) => stream.current!.emit("message", "", JSON.stringify({
+        runId: anchor.id, type: "COST_UPDATE", seq, ts: new Date().toISOString(),
+      }));
+      tick(1);
+      await vi.waitFor(() => expect(frames()).toHaveLength(2));
+      expect(frames()[1].revision).toBeGreaterThan(initial.revision);
+      expect(frames()[1].jobs).toContainEqual(expect.objectContaining({ runId: other.id, pending: 1, settled: null }));
+      await db.$transaction(tx => changeWorkSession(tx, actor, companyId, sessionId));
+      tick(2);
+      await vi.waitFor(() => expect(frames()[2]).toMatchObject({ closed: true, totalMicroUsd: null }));
+      await db.spendHold.update({ where: { tenantId_callId: { tenantId, callId } },
+        data: { state: "settled", actual: 37n, closedAt: new Date() } });
+      tick(3);
+      await vi.waitFor(() => expect(frames()).toHaveLength(4));
+      expect(frames()[3].revision).toBeGreaterThan(frames()[2].revision);
+      expect(frames()[3].jobs.find((j: { runId: string }) => j.runId === other.id).settled.totalMicroUsd).toBe("37");
+      expect(frames()[3].totalMicroUsd).toBeNull();
+      res.write.mockReturnValueOnce(false);
+      tick(4);
+      await db.companyMember.delete({ where: { id: member.id } });
+      tick(5);
+      res.emit("drain");
+      await vi.waitFor(() => expect(frames()[4]).toBeNull());
+      await route("/:id");
+      expect(res.json.mock.calls.at(-1)![0].workSessionUsage).toBeNull();
+    } finally {
+      req.emit("close");
       vi.unstubAllEnvs();
       await dropTenants(db, [tenantId]);
       await db.$disconnect();

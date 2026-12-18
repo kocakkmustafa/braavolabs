@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+const sessionUsage = vi.hoisted(() => vi.fn());
+vi.mock("../work-session-usage", () => ({ readWorkSessionUsage: sessionUsage }));
 const usage = vi.hoisted(() => vi.fn());
 vi.mock("../receipt-usage", () => ({ readReceiptUsage: usage }));
 const m = vi.hoisted(() => ({ find: vi.fn(), duplicate: vi.fn(), buffered: vi.fn() }));
@@ -189,4 +191,27 @@ it("retains the last valid revision through a failed read and restores it on rec
   }
   expect(h.res.write.mock.calls.map(([f]) => f).filter(f => f.startsWith("event: run-receipts")))
     .toEqual([4, null, 4].map(revision => `event: run-receipts\ndata: ${JSON.stringify({ revision })}\n\n`));
+});
+
+it.each([true, false])("rechecks private reads across pressure, drain before result: %s", async (early) => {
+  vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+  vi.stubEnv("WORK_SESSIONS", "true");
+  usage.mockResolvedValue({ revision: 1 });
+  let release!: (value: unknown) => void;
+  sessionUsage.mockReturnValueOnce(new Promise(resolve => { release = resolve; })).mockResolvedValueOnce(null);
+  const h = fixture();
+  await handler(h.req, h.res);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sessionUsage).toHaveBeenCalledOnce();
+  h.res.write.mockReturnValueOnce(false);
+  h.sub.emit("message", "", JSON.stringify({ ...event(1), type: "COST_UPDATE" }));
+  if (early) h.res.emit("drain");
+  release({ revision: 2, sessionId: "private" });
+  await vi.advanceTimersByTimeAsync(0);
+  if (!early) h.res.emit("drain");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sessionUsage).toHaveBeenCalledTimes(2);
+  expect(h.res.write.mock.calls.flat().join("")).not.toContain("private");
+  expect(h.res.write).toHaveBeenCalledWith("event: work-session-usage\ndata: null\n\n");
+  h.req.emit("close");
 });
