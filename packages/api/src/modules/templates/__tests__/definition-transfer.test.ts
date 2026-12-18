@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readDefinitions, shareDefinitions } from "../definition-transfer";
+import { definitionDraft, readDefinitions, shareDefinitions } from "../definition-transfer";
 
 const privateAgent = {
   id: "private-id", name: "private-name", role: "content_writer", systemPrompt: "private-prose",
@@ -27,4 +27,17 @@ describe("definition files", () => {
       expect(() => readDefinitions(raw)).toThrow("Invalid definition package");
     },
   );
+});
+
+it.each(["openclaw", "nemoclaw", "claude-code-routine", "claude-automation"])("round trips %s into a draft", source => {
+  const shared = shareDefinitions([privateAgent, { ...privateAgent, role: "private" }]);
+  const payload = source.startsWith("claude") ? shared.claudeMd + "\n\nprivate" : JSON.stringify({ ...shared, hooks: ["private"] });
+  const result = definitionDraft(source, payload);
+  expect(result).toEqual({ name: "Imported definitions", trigger: "MANUAL", steps: [], enabled: false,
+    config: { importedFrom: source, setupRequired: true, definitions: readDefinitions(shared) } });
+  expect(JSON.stringify(result)).not.toContain("private");
+});
+it("never includes invalid JSON in exceptions", () => {
+  expect(() => definitionDraft("openclaw", "private")).toThrow("Invalid definition package");
+  expect(definitionDraft("n8n", "private")).toBeNull();
 });

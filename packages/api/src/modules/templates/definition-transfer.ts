@@ -60,3 +60,40 @@ export function readDefinitions(raw: unknown) {
     return definition(item, index);
   });
 }
+
+// Markdown is never interpreted as instructions. Recover only the structural
+// labels printed by the exporter. Older files have no trusted role metadata.
+function fromMarkdown(payload: string) {
+  const rows: unknown[] = [];
+  const blocks = payload.replace(/\r\n/g, "\n").split(/^# Agent-\d+$/m);
+  if (blocks.length > limit + 1) throw invalid();
+  for (const block of blocks.slice(1)) {
+    const role = /^Role: ([a-z_]{1,64})$/m.exec(block)?.[1];
+    const tools = /^Requested tools: ([a-z_, ]{1,4096})$/m.exec(block)?.[1].split(", ");
+    rows.push({ role, tools });
+  }
+  return readDefinitions(rows.length ? rows : [{ content: "" }]);
+}
+
+export function definitionDraft(sourceType: string, payload: string) {
+  let definitions: ReturnType<typeof readDefinitions>;
+  if (sourceType === "claude-code-routine" || sourceType === "claude-automation") {
+    definitions = fromMarkdown(payload);
+  } else if (sourceType === "openclaw" || sourceType === "nemoclaw") {
+    let parsed: unknown;
+    try { parsed = JSON.parse(payload); } catch { throw invalid(); }
+    definitions = readDefinitions(parsed);
+  } else {
+    return null;
+  }
+
+  // enabled=false only disables scheduled triggers. The manual run guard
+  // also requires zero steps. No executable agent, trigger or settings.
+  return {
+    name: "Imported definitions",
+    enabled: false,
+    trigger: "MANUAL" as const,
+    steps: [],
+    config: { importedFrom: sourceType, definitions, setupRequired: true },
+  };
+}
