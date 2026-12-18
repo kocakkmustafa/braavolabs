@@ -6,6 +6,7 @@ import { ResumeClaimError } from "../../agent/resume-claim";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
+  mcp: false,
   existingExecution: undefined as unknown,
   updateMany: vi.fn(),
   checkpoint: vi.fn().mockResolvedValue({ count: 1 }),
@@ -19,7 +20,7 @@ const APPROVAL_ID = "apr-1";
 vi.mock("../../../lib/db", () => ({
   prisma: {
     approval: {
-      findMany: async () => [{ id: APPROVAL_ID, status: "APPROVED", type: "SPEND", consumedAt: null, metadata: { toolName: "generate_image", input: { companyId: "c", prompt: "p" } } }],
+      findMany: async () => [{ id: APPROVAL_ID, status: "APPROVED", type: "SPEND", consumedAt: h.mcp && h.existingExecution ? new Date(0) : null, metadata: { execution: h.existingExecution, toolName: h.mcp ? "mcp_demo_send" : "generate_image", input: { companyId: "c", prompt: "p" } } }],
       findFirst: async () => ({ metadata: { toolName: "generate_image", ...(h.existingExecution ? { execution: h.existingExecution } : {}) } }),
       updateMany: (...a: unknown[]) => h.updateMany(...a),
     },
@@ -50,6 +51,7 @@ const recordedState = () => (h.updateMany.mock.calls[0]?.[0] as { data: { metada
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.mcp = false;
   h.existingExecution = undefined;
   h.execResult = { ...UNKNOWN_RES };
 });
@@ -137,4 +139,21 @@ it("BRA-316: losing the claim during replay preflight must not run or record a t
   expect(h.dispatch).not.toHaveBeenCalled();
   expect(h.updateMany).not.toHaveBeenCalled();
   expect(h.checkpoint).not.toHaveBeenCalled();
+});
+
+describe("MCP recovery", () => {
+  it("preserves guidance on checkpoint recovery without spending a second grant", async () => {
+    const { missingSession } = await import("../../../lib/mcp-recovery");
+    h.mcp = true;
+    h.execResult = { status: "FAILED", error: missingSession };
+    const first = await run(undefined, ["mcp_demo_send"]);
+    expect(recordedState()).toBe("UNKNOWN");
+    h.existingExecution = h.updateMany.mock.calls[0][0].data.metadata.execution;
+    const resumed = await run(undefined, ["mcp_demo_send"]);
+    for (const out of [first, resumed]) {
+      expect(out.outcomes[0]).toMatchObject({ state: "UNKNOWN", mayHaveRun: true });
+      expect(JSON.parse(String(out.messages[1].content))).toEqual({ error: missingSession });
+    }
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+  });
 });

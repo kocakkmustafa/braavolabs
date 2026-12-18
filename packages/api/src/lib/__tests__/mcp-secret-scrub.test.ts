@@ -42,7 +42,8 @@ describe("mcp client secret scrubbing", () => {
   it("invalid JSON body yields a fixed AppError without upstream text", async () => {
     fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected token " + SECRET); } });
     const err: any = await callTool("https://m.example/rpc", "API_KEY", { apiKey: SECRET }, "t", {}).catch((e) => e);
-    expect(err.message).toBe("MCP yanıtı geçersiz JSON");
+    expect(err.message).toContain("The action may have run");
+    expect(err.message).not.toContain(SECRET);
   });
 
   it("listTools result (descriptions) is scrubbed", async () => {
