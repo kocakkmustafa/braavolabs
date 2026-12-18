@@ -34,11 +34,20 @@ export function pairingRouter(
     }
     next();
   });
-  for (const operation of ["issue", "enroll", "list", "revoke", "begin", "prove", "review", "decide", "status"] as const) {
+  for (const operation of ["issue", "enroll", "list", "revoke", "begin", "prove", "review", "decide", "status",
+    "destination/begin", "destination/prove", "destination/revoke"] as const) {
     const delegated = operation === "begin" || operation === "prove" || operation === "review" || operation === "decide";
-    const side = operation === "begin" || operation === "prove" || operation === "enroll" ? "phone" : "owner";
+    const destination = operation === "destination/begin" || operation === "destination/prove" || operation === "destination/revoke";
+    const side = destination || operation === "begin" || operation === "prove" || operation === "enroll" ? "phone" : "owner";
     const path = delegated || operation === "status" ? `/delegation/${operation}` : `/${operation}`;
-    router.post(path, authMiddleware, async (req, res) => {
+    const privateBody = new WeakMap<Request, unknown>();
+    router.post(path, (req, _res, next) => {
+      if (destination) {
+        privateBody.set(req, req.body);
+        req.body = undefined;
+      }
+      next();
+    }, authMiddleware, async (req, res) => {
       res.set("Cache-Control", "no-store");
       try {
         const handle = takePairingHandle(req);
@@ -69,6 +78,14 @@ export function pairingRouter(
             return;
           }
           req.body = parsed.data;
+        }
+        if (destination) {
+          const { destinationRequest } = await import("./destination");
+          const result = await destinationRequest(transaction, actor, req.auth.pushSessionId,
+            operation === "destination/begin" ? "begin" : operation === "destination/prove" ? "prove" : "revoke",
+            privateBody.get(req));
+          res.status(result.status).json(result.body);
+          return;
         }
         if (operation === "status") {
           const result = await enrollmentStatus(actor, req.body, transaction);
