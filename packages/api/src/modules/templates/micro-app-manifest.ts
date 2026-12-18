@@ -53,7 +53,7 @@ export const microAppConnectorRequestSchema = z
   })
   .strict();
 
-export const microAppManifestSchema = z
+const manifestFields = z
   .object({
     schemaVersion: z.literal(MICRO_APP_MANIFEST_SCHEMA_VERSION),
     name: z.string().min(1).max(200),
@@ -64,27 +64,29 @@ export const microAppManifestSchema = z
     connectorRequests: z.array(microAppConnectorRequestSchema).max(MAX_ITEMS),
     syntheticDataRef: slug.nullable(),
   })
-  .strict()
-  .superRefine((m, ctx) => {
-    const handles = new Set(m.agents.map((a) => a.handle));
-    m.pipelines.forEach((p, i) => {
-      if (p.pipelineType === "HIERARCHICAL" && !p.managerAgentHandle) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["pipelines", i, "managerAgentHandle"],
-          message: "HIERARCHICAL pipeline requires a manager",
-        });
-      }
-      if (p.managerAgentHandle && !handles.has(p.managerAgentHandle)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["pipelines", i, "managerAgentHandle"],
-          message: "unknown agent handle",
-        });
-      }
-    });
-  });
+  .strict();
 
+function validateManagers(m: Pick<z.infer<typeof manifestFields>, "agents" | "pipelines">, ctx: z.RefinementCtx) {
+  const handles = new Set(m.agents.map((a) => a.handle));
+  m.pipelines.forEach((p, i) => {
+    if (p.pipelineType === "HIERARCHICAL" && !p.managerAgentHandle) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["pipelines", i, "managerAgentHandle"],
+        message: "HIERARCHICAL pipeline requires a manager",
+      });
+    }
+    if (p.managerAgentHandle && !handles.has(p.managerAgentHandle)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["pipelines", i, "managerAgentHandle"],
+        message: "unknown agent handle",
+      });
+    }
+  });
+}
+
+export const microAppManifestSchema = manifestFields.superRefine(validateManagers);
 export type MicroAppManifest = z.infer<typeof microAppManifestSchema>;
 
 export interface ToMicroAppManifestOptions {
@@ -239,6 +241,10 @@ export function toMicroAppManifest(
   snapshot: CompanyTemplateSnapshot,
   opts: ToMicroAppManifestOptions,
 ): MicroAppManifest {
+  return microAppManifestSchema.parse(projectManifest(snapshot, opts, MAX_ITEMS));
+}
+
+function projectManifest(snapshot: CompanyTemplateSnapshot, opts: ToMicroAppManifestOptions, connectorLimit?: number) {
   const snap: Record<string, unknown> = isRecord(snapshot) ? snapshot : {};
   const srcAgents = recordList(snap.agents, MAX_ITEMS);
   // First occurrence wins on duplicate handles (deterministic).
@@ -284,10 +290,10 @@ export function toMicroAppManifest(
 
   const connectorRequests = [...merged.entries()]
     .sort(([a], [b]) => cmp(a, b))
-    .slice(0, MAX_ITEMS)
-    .map(([provider, scopes]) => ({ provider, scopes: [...scopes].sort(cmp).slice(0, 50) }));
+    .slice(0, connectorLimit)
+    .map(([provider, scopes]) => ({ provider, scopes: [...scopes].sort(cmp).slice(0, connectorLimit) }));
 
-  return microAppManifestSchema.parse({
+  return {
     schemaVersion: MICRO_APP_MANIFEST_SCHEMA_VERSION,
     name: clean(snap.name, 200, "micro-app"),
     version: cleanVersion(opts.version),
@@ -296,7 +302,7 @@ export function toMicroAppManifest(
     pipelines,
     connectorRequests,
     syntheticDataRef: safeSlug(opts.syntheticDataRef) ?? null,
-  });
+  };
 }
 
 // Reuse the same credential and PII screening for portable definitions.
@@ -304,4 +310,63 @@ export function toMicroAppManifest(
 export function unsafeTemplateText(value: string): boolean {
   return value.length > 65536 || REDACT_TEST.test(value) ||
     /(?:authorization|bearer\s+|basic\s+\S+={1,2}|(?:secret|token|password|passwd|api[-_ ]?key|credential|cookie|private[-_ ]?key|memory)\s*["']?\s*[:=]|[a-z]+:\/\/)/i.test(value);
+}
+
+// EK3-06: requests only. A declaration cannot authorize, sign or install a
+// package. Resolve every identifier against trusted policy before any use.
+// Legacy v1 has unknown skill/plugin scope and is never upgraded implicitly.
+export const MICRO_APP_BUNDLE_SCHEMA_VERSION = "2" as const;
+
+const requestId = slug.refine(v => safeSlug(v) !== null && !unsafeTemplateText(v), "unsafe request identifier");
+const requestVersion = semver.refine(v => !looksCredential(v) && !unsafeTemplateText(v), "unsafe version");
+function distinct(values: string[]): boolean {
+  return values.length === new Set(values.map(v => v.toLowerCase())).size;
+}
+const scopes = z.array(requestId).min(1).max(MAX_ITEMS).refine(distinct, "duplicate scope");
+const components = z.array(z.object({
+  name: requestId,
+  version: requestVersion,
+  permissions: scopes,
+}).strict()).max(MAX_ITEMS).refine(rows => distinct(rows.map(r => r.name)), "duplicate component");
+
+const declarations = z.object({ skillRequests: components, pluginRequests: components }).strict();
+
+export const microAppBundleSchema = manifestFields.extend({
+  schemaVersion: z.literal(MICRO_APP_BUNDLE_SCHEMA_VERSION),
+  version: requestVersion,
+  agents: z.array(microAppAgentSchema.extend({
+    handle: requestId,
+    toolNames: z.array(requestId).max(100).refine(distinct, "duplicate tool"),
+  })).max(MAX_ITEMS).refine(rows => distinct(rows.map(r => r.handle)), "duplicate handle"),
+  connectorRequests: z.array(z.object({ provider: requestId, scopes }).strict())
+    .max(MAX_ITEMS).refine(rows => distinct(rows.map(r => r.provider)), "duplicate provider"),
+  ...declarations.shape,
+}).superRefine(validateManagers);
+
+export const versionedMicroAppSchema = z.discriminatedUnion("schemaVersion", [
+  microAppManifestSchema, microAppBundleSchema,
+]);
+export type MicroAppBundle = z.infer<typeof microAppBundleSchema>;
+
+// v1 intentionally drops unsafe names and truncates long lists. Reject any
+// input that could lose a request in that projection before using it in v2.
+const requestedTool = z.union([
+  requestId,
+  z.object({ name: requestId }).strict(),
+  z.object({ name: requestId.optional(), connector: requestId, scopes }).strict(),
+]);
+const requestSources = z.array(z.object({ tools: z.array(requestedTool).max(100) })).max(MAX_ITEMS);
+
+export function toMicroAppBundle(
+  snapshot: CompanyTemplateSnapshot,
+  opts: ToMicroAppManifestOptions,
+  requests: z.input<typeof declarations>,
+): MicroAppBundle {
+  requestSources.parse(snapshot.agents);
+  // Leave the merged connector union untruncated for v2 validation.
+  return microAppBundleSchema.parse({
+    ...projectManifest(snapshot, opts),
+    ...declarations.parse(requests),
+    schemaVersion: MICRO_APP_BUNDLE_SCHEMA_VERSION,
+  });
 }
