@@ -11,7 +11,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { PLAN_LIMITS } from "@ai-company-os/core";
 import { authMiddleware } from "../../middleware/auth";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { encrypt } from "../../lib/encryption";
@@ -255,7 +255,7 @@ externalRouter.put("/:id/webhook", async (req, res, next) => {
     }
     const encryptedCredentials = bindWebhook(conn.encryptedCredentials, ciphertext);
     const targetId = webhookId({ ...conn, encryptedCredentials });
-    await prisma.$transaction(async (tx) => {
+    await tenantTx(async (tx) => {
       const changed = await tx.externalConnection.updateMany({
         where: { tenantId, id: conn.id, encryptedCredentials: conn.encryptedCredentials },
         data: { encryptedCredentials },

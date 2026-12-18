@@ -9,7 +9,7 @@ vi.mock("../../../lib/db", () => {
     externalConnection: m, activityLog: { create: m.audit }, approval: { create: m.create },
     run: { findFirst: async () => ({ status: "RUNNING" }), updateMany: async () => ({ count: 1 }) },
   };
-  return { prisma: { ...db, $transaction: (fn: (tx: unknown) => unknown) => fn(db) }, tenantTx: vi.fn() };
+  return { prisma: db, tenantTx: (fn: (tx: unknown) => unknown) => fn(db) };
 });
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: vi.fn() }));
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: m.notify }));
