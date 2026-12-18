@@ -3,7 +3,6 @@ import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
-import { embedInBackground } from "./embed-background";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -12,9 +11,6 @@ import {
   generateEmbedding,
   searchMemory,
   searchMemoryText,
-  storeEpisodicMemory,
-  storeSemanticMemory,
-  storeProceduralMemory,
   addEdge,
   getRelatedMemories,
   runConsolidation,
@@ -198,47 +194,19 @@ memoryRouter.get("/:id", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-const createSchema = z.object({
-  companyId: identifier,
-  type: z.enum(["EPISODIC", "SEMANTIC", "PROCEDURAL"]),
-  content: nonBlank,
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  source: z.string().optional(),
-  confidence: score.default(0.5),
+// Only the authenticated human route can grant the next capture. The older
+// /:id/consent route remains a separate decision about promotion.
+memoryRouter.post("/capture-consent", requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    const { decideCapture } = await import("./capture");
+    res.json(await decideCapture(req.auth!, req.body));
+  } catch (err) { next(err); }
 });
 
-// POST /api/v1/memory — store a new memory
 memoryRouter.post("/", async (req, res, next) => {
   try {
-    const data = createSchema.parse(req.body);
-
-    const storeFn = {
-      EPISODIC: storeEpisodicMemory,
-      SEMANTIC: storeSemanticMemory,
-      PROCEDURAL: storeProceduralMemory,
-    }[data.type];
-
-    // Package re-verifies company->tenant and runs on the tenantTx connection.
-    // Embedding runs after commit (the package does not embed on a caller tx).
-    const tenantId = req.auth!.tenantId;
-    const memoryId = await tenantTx(async tx => {
-      await lockMember(tx, req.auth!, data.companyId);
-      return storeFn({ ...data, tenantId }, tx);
-    });
-    embedInBackground(tenantId, memoryId);
-
-    await prisma.activityLog.create({
-      data: {
-        tenantId: req.auth!.tenantId,
-        actor: req.auth!.userId,
-        action: "memory.create",
-        resource: "memory",
-        resourceId: memoryId,
-        details: { type: data.type },
-      },
-    });
-
-    res.status(201).json({ memoryId, type: data.type, status: "CANDIDATE" });
+    const { manualCapture } = await import("./capture");
+    res.status(201).json(await manualCapture(req.auth!, req.body));
   } catch (err) { next(err); }
 });
 
