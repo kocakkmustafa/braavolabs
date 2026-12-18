@@ -26,7 +26,7 @@ try {
     children.push(child);
     const [address] = await Promise.race([once(child, "message"), once(child, "exit").then(() => { throw Error("API exited"); })]);
     return async (user, op = "", body = {}, tenant = "one") => {
-      const response = await fetch("http://127.0.0.1:" + address + "/api/v1/collaboration/rooms/settings:global" + op, {
+      const response = await fetch("http://127.0.0.1:" + address + "/api/v1/collaboration" + (op.startsWith("/rooms/") || op.startsWith("/presence/") ? op : "/rooms/settings:global" + op), {
         headers: { user, tenant, "Content-Type": "application/json" }, signal: abort.signal,
         ...(op && op !== "/events" ? { method: "POST", body: JSON.stringify(body) } : {}),
       });
@@ -74,7 +74,16 @@ try {
   await b(other, "/join");
   assert.equal(await run(b, owner, "transfer", next.control.revision, other), 409);
   console.log("Cross-process membership, isolation, SSE, races, release and stale revisions passed");
-  await delay(91000);
+  const room = "/rooms/company%3Aco";
+  const join = await a(owner, room + "/join", { scoped: true });
+  const command = { action: "claim", expectedRevision: join.control.revision, leaseId: join.leaseId };
+  assert.equal((await b(owner, room + "/control", command)).control.controllerUserId, owner);
+  await delay(60000);
+  await b(owner, "/presence/heartbeat", {});
+  await delay(31000);
+  assert.equal((await b(owner, room)).control, null);
+  assert.equal(await a(owner, "/presence/heartbeat", { roomId: "company:co", leaseId: join.leaseId }), 409);
+  await b(owner, "/leave");
   await event('"reason":"timeout"');
   assert.equal((await b(owner)).control, null);
   await a(owner, "/join");

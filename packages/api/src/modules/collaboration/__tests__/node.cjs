@@ -13,7 +13,7 @@ fixture("../../../middleware/auth.ts", {
     next();
   },
 });
-fixture("../../../lib/db.ts", { prisma: { user: { findFirst: async ({ where }) => ({ id: where.id }) } } });
+fixture("../../../lib/db.ts", { prisma: { company: { findFirst: async ({ where }) => where.id === "co" ? { id: "co" } : null }, user: { findFirst: async ({ where }) => ({ id: where.id }) } } });
 app.use(express.json());
 app.use("/api/v1/collaboration", require("../router.ts").collaborationRouter);
 app.use((err, _req, res, _next) => res.sendStatus(err.statusCode || 500));

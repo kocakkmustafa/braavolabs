@@ -7,7 +7,9 @@ export function controlState(controllerUserId: string | null) {
   return { version: "room-control.v1", scope: "shared", controllerUserId, revision: randomUUID() } as const;
 }
 
-type Room = { members: string[]; control: ReturnType<typeof controlState> };
+type Room = {
+  leases: Record<string, { id: string; expires: number }>;
+  members: string[]; control: ReturnType<typeof controlState> };
 type State = {
   users: UserPresence[];
   rooms: Record<string, Room>;
@@ -22,6 +24,14 @@ export class Registry {
   constructor(readonly state: State, now: number) {
     this.timestamp = new Date(now).toISOString();
     this.deadline = now + 1000;
+    // Legacy presence clients renew globally. Native clients opt into
+    // independent leases, so switching rooms cannot renew an abandoned one.
+    for (const [id, room] of Object.entries(state.rooms)) {
+      for (const [uid, lease] of Object.entries(room.leases)) {
+        if (lease.expires <= now) this.leave(id, uid, "timeout");
+        else this.deadline = Math.min(this.deadline, lease.expires);
+      }
+    }
     state.users = state.users.filter(user => {
       const age = now - Date.parse(user.lastSeen);
       if (age > 90_000) {
@@ -43,6 +53,7 @@ export class Registry {
   leave(id: string, userId: string, reason?: string) {
     const room = this.state.rooms[id];
     if (!room?.members.includes(userId)) return;
+    delete room.leases[userId];
     room.members = room.members.filter(uid => uid !== userId);
     const owner = room.control.controllerUserId;
     room.control = controlState(owner === userId ? null : owner);

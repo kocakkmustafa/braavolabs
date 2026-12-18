@@ -350,6 +350,29 @@ describe("EKP-02 room control", () => {
     for (const member of [a, b, c, other]) await leave(member, id);
   });
 
+  it("expires an abandoned room even when another room or global presence is active", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const now = Date.now();
+    const start = async (roomId: string) =>
+      (await join(a, roomId, { scoped: true })).res.body as View & { leaseId: string };
+    const old = await start(id);
+    const active = await start(id);
+    const second = await start("company:co-A");
+    const take = (leaseId: string) => call("post", "/rooms/:roomId/control", a, id, {
+      action: "claim", expectedRevision: active.control.revision, leaseId,
+    });
+    expect((await take(old.leaseId)).error?.statusCode).toBe(409);
+    expect((await take(active.leaseId)).error).toBeUndefined();
+    vi.setSystemTime(now + 60_000);
+    await heartbeat(b, {});
+    await heartbeat(a, {});
+    expect((await heartbeat(a, { roomId: "company:co-A", leaseId: second.leaseId })).error).toBeUndefined();
+    vi.setSystemTime(now + 91_000);
+    expect((await heartbeat(a, { roomId: id, leaseId: active.leaseId })).error?.statusCode).toBe(409);
+    expect((await read(b)).control.controllerUserId).toBeNull();
+    expect((await read(a, "company:co-A")).control).not.toBeNull();
+  });
+
   it("binds a client to its viewer and rejects a delayed leave after rejoining", async () => {
     const owner = await claim();
     await leave(a, id);

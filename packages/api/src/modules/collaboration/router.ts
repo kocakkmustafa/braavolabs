@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { controlState, transact, type Registry } from "./registry";
 import { z } from "zod";
 import { Router, Request, Response, NextFunction } from "express";
@@ -14,9 +15,9 @@ collaborationRouter.use(authMiddleware);
 
 const revision = z.string().uuid();
 const controlCommand = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("claim"), expectedRevision: revision }).strict(),
-  z.object({ action: z.literal("transfer"), expectedRevision: revision, targetUserId: z.string().min(1) }).strict(),
-  z.object({ action: z.literal("release"), expectedRevision: revision }).strict(),
+  z.object({ action: z.literal("claim"), leaseId: revision.optional(), expectedRevision: revision }).strict(),
+  z.object({ action: z.literal("transfer"), leaseId: revision.optional(), expectedRevision: revision, targetUserId: z.string().min(1) }).strict(),
+  z.object({ action: z.literal("release"), leaseId: revision.optional(), expectedRevision: revision }).strict(),
 ]);
 
 /** userId -> open SSE streams (bounded per user) */
@@ -121,10 +122,22 @@ function online(r: Registry, userId: string, userName?: string) {
 
 collaborationRouter.post("/presence/heartbeat", route(async (req, res) => {
   const { tenantId, userId } = req.auth!;
+  const scoped = req.body?.roomId;
+  if (scoped !== undefined) {
+    if (typeof scoped !== "string" || !revision.safeParse(req.body.leaseId).success) {
+      throw new AppError(400, "Invalid heartbeat");
+    }
+    await authorizeRoom(tenantId, scoped);
+  }
   const page = boundedText(req.body?.page, MAX_PAGE, "page");
   const action = boundedText(req.body?.action, MAX_ACTION, "action");
   const name = boundedText(req.body?.userName, MAX_USER_NAME, "userName");
   res.json(await transact(tenantId, r => {
+    if (scoped !== undefined) {
+      const lease = r.state.rooms[scoped]?.leases[userId];
+      if (!lease || lease.id !== req.body.leaseId) throw new AppError(409, "Room changed");
+      lease.expires = Date.parse(r.timestamp) + 90_001;
+    }
     const user = online(r, userId, name);
     const from = user.currentPage;
     user.userName = name ?? user.userName;
@@ -153,13 +166,21 @@ collaborationRouter.post("/rooms/:roomId/join", route(async (req, res) => {
   await authorizeRoom(tenantId, roomId);
   res.json(await transact(tenantId, r => {
     const { userName } = online(r, userId, name);
-    const room = r.state.rooms[roomId] ??= { members: [], control: controlState(null) };
+    const room = r.state.rooms[roomId] ??= { leases: {}, members: [], control: controlState(null) };
+    const leaseId = req.body?.scoped === true ? randomUUID() : undefined;
+    if (leaseId || room.leases[userId]) {
+      // A new lease supersedes the old tab without inheriting its claim.
+      const owner = room.control.controllerUserId;
+      room.control = controlState(owner === userId ? null : owner);
+      if (leaseId) room.leases[userId] = { id: leaseId, expires: Date.parse(r.timestamp) + 90_001 };
+      else delete room.leases[userId];
+    }
     if (!room.members.includes(userId)) {
       room.members.push(userId);
       room.control = controlState(room.control.controllerUserId);
     }
     r.emit(roomId, userId, "user_joined", { userName, control: room.control });
-    return { joined: true, roomId, members: room.members.length, control: room.control };
+    return { joined: true, leaseId, roomId, members: room.members.length, control: room.control };
   }));
 }));
 
@@ -169,7 +190,9 @@ collaborationRouter.post("/rooms/:roomId/leave", route(async (req, res) => {
   if (roomId !== SETTINGS_ROOM && !ROOM_ID_RE.test(roomId)) throw new AppError(404, "Room not found");
   const expected = req.body?.expectedRevision;
   await transact(tenantId, r => {
-    if (expected !== undefined && r.state.rooms[roomId]?.control.revision !== expected) {
+    const room = r.state.rooms[roomId];
+    if (room?.leases[userId]?.id !== req.body?.leaseId ||
+        (expected !== undefined && room?.control.revision !== expected)) {
       throw new AppError(409, "Room changed");
     }
     r.leave(roomId, userId);
@@ -197,7 +220,8 @@ collaborationRouter.post("/rooms/:roomId/control", route(async (req, res) => {
   }
   res.json(await transact(tenantId, r => {
     const room = r.state.rooms[roomId];
-    if (!room?.members.includes(userId) || room.control.revision !== command.expectedRevision ||
+    if (!room?.members.includes(userId) || room.leases[userId]?.id !== command.leaseId ||
+        room.control.revision !== command.expectedRevision ||
         room.control.controllerUserId !== (command.action === "claim" ? null : userId) ||
         (target !== null && !room.members.includes(target))) throw unavailable;
     const control = controlState(command.action === "claim" ? userId : target);
