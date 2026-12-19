@@ -70,6 +70,8 @@ export interface SsrfGuardOptions {
 }
 
 export interface SafeExternalFetchOptions extends SsrfGuardOptions {
+  /** Prevent pooled sockets from bypassing this request’s DNS pin. */
+  freshSocket?: boolean;
   /** Maximum same-origin redirects. Default 5. */
   maxRedirects?: number;
   /**
@@ -432,8 +434,10 @@ function requestPinned(
   init: RequestInit,
   maxResponseBytes: number,
   responseOverflow: "error" | "truncate",
+  freshSocket: boolean,
 ): Promise<Response> {
   const options = buildPinnedRequestOptions(target, address, init);
+  if (freshSocket) options.agent = false;
   const requestImpl = target.protocol === "https:" ? httpsRequest : httpRequest;
   const body = normalizeRequestBody(init.body);
 
@@ -596,6 +600,7 @@ export async function safeExternalFetch(
       requestInit,
       maxResponseBytes,
       responseOverflow,
+      options.freshSocket === true,
     );
     if (!REDIRECT_STATUSES.has(response.status)) return response;
 

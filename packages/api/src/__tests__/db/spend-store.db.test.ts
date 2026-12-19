@@ -252,13 +252,17 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
           tenantId: f.tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
           ...(mode === "loop" ? { hierarchical: "worker" as const } : {}),
           providerAuthority: mode === "missing" ? undefined : {
-            forAttempt: request => ({
-              admit: async () => ({ ...a, model: request.model }), reconcile: async () => ({ verified: true as const, outside: a.outside }),
-            }),
-            finalMicros: async () => mode === "noReceipt" ? null : mode === "overrun" ? 7000n : 3000n,
+            approved: async (_, request) => ({ ...a, ...request, approved: true, expiresAt: Date.now() + 60000 }),
+            sendBounded: async (permit, payload) => {
+              expect(permit.maximum).toBe(6000n);
+              expect(payload[0]).toBeTruthy();
+              return dispatch();
+            },
+            receipt: async call => mode === "noReceipt" ? null : { ...call, kind: "final",
+              actual: mode === "overrun" ? 7000n : 3000n, outside: a.outside },
           },
         },
-      }, { provider: "DEEPSEEK", model: "deepseek-chat", apiKey: "synthetic" }, mode === "trial" ? { source: "trial" } : undefined));
+      }, { provider: "DEEPSEEK", model: "deepseek-chat", apiKey: "synthetic" }, { source: mode === "trial" ? "trial" : "byok-default" }));
       if (mode === "loop") {
         vi.stubEnv("PROVIDER_SPEND_CAP", "false");
         await expect(attempt()).rejects.toThrow(/loop requires spend authority/);
@@ -395,9 +399,15 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
       });
       const invoke = (turn: number) => runWithTenant(tenantId, () => reservedProviderCall({
         tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
-        providerAuthority: { forAttempt: () => ({ admit: async () => a, reconcile: async () => ({ verified: true as const, outside: a.outside }) }),
-          finalMicros: async () => 1n },
-      }, { provider: "DEEPSEEK", model: a.model, turn, remaining: 1, payload: [] }, send));
+        providerAuthority: {
+          approved: async (_, request) => ({ ...a, ...request, approved: true, expiresAt: Date.now() + 60000 }),
+          sendBounded: send,
+          receipt: async call => {
+            const actual = 1n;
+            return actual === null ? null : { ...call, kind: "final", actual, outside: a.outside };
+          },
+        },
+      }, { provider: "DEEPSEEK", source: "byok-default", model: a.model, turn, remaining: 1, payload: [] }));
       const first = invoke(0);
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       await expect(invoke(1)).rejects.toThrow("unverified turn");
@@ -409,6 +419,56 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
       expect(await f.read()).toMatchObject({ postings: 2, spent: 2n, open: 0n });
     } finally { release(); vi.unstubAllEnvs(); await f.dispose(); }
   });
+
+  it.each(["lost", "cancel", "race", "wrong-binding", "expired", "wrong-payer", "denied"])(
+    "bounded transport and independent settlement: %s", async mode => {
+      const f = await setup();
+      try {
+        const { reservedProviderCall, reconcileProviderCall } = await import("../../lib/provider-reservation");
+        const a = f.admissions[0];
+        const { tenantId } = f;
+        const settle = async (wrong = false) => {
+          const [row] = (await f.read()).holds;
+          return runWithTenant(tenantId, () => reconcileProviderCall(row, {
+            receipt: async call => mode === "cancel"
+              ? { ...call, kind: "proven-no-charge", outside: a.outside }
+              : { ...call, binding: wrong ? "different" : call.binding, kind: "final", actual: 37n,
+                inputTokens: 9, outputTokens: 4, outside: a.outside },
+          }));
+        };
+        const send = vi.fn(async () => {
+          expect((await f.read()).open).toBe(6000n);
+          if (mode === "lost") throw new Error("lost response");
+          if (mode === "race") await settle();
+          return { content: "", provider: "DEEPSEEK" as const, model: a.model, inputTokens: 9, outputTokens: 4 };
+        });
+        const invoke = () => runWithTenant(tenantId, () => reservedProviderCall({
+          tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
+          providerAuthority: {
+            approved: async (_, request) => mode === "denied" ? null : ({
+              ...a, ...request, approved: true, expiresAt: mode === "expired" ? 1 : Date.now() + 60000,
+              binding: mode === "wrong-binding" ? "different" : request.binding,
+              payer: mode === "wrong-payer" ? "platform" : "tenant",
+            }),
+            sendBounded: send,
+            receipt: async call => ({ ...call, kind: "final", actual: 37n, outside: a.outside }),
+          },
+        }, { provider: "DEEPSEEK", source: "byok-fallback", model: a.model, turn: 0, remaining: 1, payload: [] },
+        mode === "cancel" ? async () => { await settle(); } : undefined));
+        const results = await Promise.allSettled([invoke(), invoke()]);
+        expect(results.filter(r => r.status === "fulfilled")).toHaveLength(mode === "race" ? 1 : 0);
+        const sent = mode === "lost" || mode === "race";
+        expect(send).toHaveBeenCalledTimes(sent ? 1 : 0);
+        if (mode === "lost") {
+          await f.stop(f.calls[0]);
+          await expect(settle(true)).rejects.toThrow("pending receipt");
+          expect((await f.read()).open).toBe(6000n);
+          expect((await Promise.all([settle(), settle()])).map(x => x.state).sort()).toEqual(["duplicate", "settled"]);
+        }
+        expect(await f.read()).toMatchObject({ open: 0n, postings: sent ? 1 : 0, spent: sent ? 37n : 0n });
+        expect(await f.db.activityLog.count({ where: { tenantId, action: "model.receipt.tokens" } })).toBe(sent ? 1 : 0);
+      } finally { await f.dispose(); }
+    });
 
   it.each(["late", "cut", "wrong-provider", "wrong-model", "wrong-reported", "missing-final"])("guards a %s result against replay and skipped turns", async mode => {
     const f = await setup();
@@ -426,8 +486,15 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
       });
       const invoke = (turn: number) => runWithTenant(tenantId, () => reservedProviderCall({
         tenantId, companyId: a.companyId, runId: a.runId, runStepId: a.stepId, claimStartedAt: a.claimAt,
-        providerAuthority: { forAttempt: () => ({ admit: async () => a, reconcile: async () => ({ verified: true as const, outside: a.outside }) }), finalMicros },
-      }, { provider: "DEEPSEEK", model: a.model, turn, remaining: 1, payload: [] }, send));
+        providerAuthority: {
+          approved: async (_, request) => ({ ...a, ...request, approved: true, expiresAt: Date.now() + 60000 }),
+          sendBounded: send,
+          receipt: async call => {
+            const actual = await finalMicros();
+            return actual === null ? null : { ...call, kind: "final", actual, outside: a.outside };
+          },
+        },
+      }, { provider: "DEEPSEEK", source: "byok-default", model: a.model, turn, remaining: 1, payload: [] }));
       await expect(invoke(1)).rejects.toThrow();
       if (mode === "late") {
         expect(await invoke(0)).toMatchObject({ actual: 37n, result: { usageIncomplete: true } });
