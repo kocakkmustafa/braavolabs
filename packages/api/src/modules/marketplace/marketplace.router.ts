@@ -122,6 +122,16 @@ tenantRouter.get("/tool-authority", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+for (const method of ["get", "put"] as const) {
+  tenantRouter[method]("/tool-preference", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
+    try {
+      res.set("Cache-Control", "private, no-store");
+      const { toolPreference } = await import("./tool-authority");
+      res.json(await toolPreference(req.auth!, method === "put" ? req.body : req.query, method === "put"));
+    } catch (error) { next(error); }
+  });
+}
+
 const profile = z.string().regex(/^[a-z][a-z0-9-]{0,23}$/).default("default");
 const selection = z.strictObject({ profile, accountRevision: z.string().min(1).optional(), installationId: z.string().min(1).optional() })
   .refine(value => value.profile === "default" || !!value.installationId);
