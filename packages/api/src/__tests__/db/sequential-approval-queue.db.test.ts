@@ -87,6 +87,7 @@ d("sequential approval fate, real Postgres + real queue (BRA-227 PR-0b, characte
     seed = await seedTenant(db, "seqq");
     userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: userId, role: "MEMBER" } });
     await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
     await db.pipeline.update({
       where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } },

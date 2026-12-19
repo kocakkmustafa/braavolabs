@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 import { joinWorkSession, sessionRequest } from "../../lib/work-session";
 import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
 import { Router } from "express";
@@ -95,7 +96,7 @@ pipelineRouter.post("/from-natural-language", naturalLanguageBuilderLimiter, asy
 
     // Verify company ownership
     const company = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
+      where: { id: companyId, ...memberCompany(req.auth!) },
       include: { agents: { select: { name: true, role: true } } },
     });
     if (!company) throw new AppError(404, "Company not found");
@@ -296,14 +297,14 @@ pipelineRouter.get("/", async (req, res, next) => {
     if (companyId !== undefined && (typeof companyId !== "string" || !companyId)) throw new AppError(400, "Invalid company");
     // Verify company belongs to tenant
     const company = await prisma.company.findFirst({
-      where: { id: companyId as string, tenantId: req.auth!.tenantId },
+      where: { id: companyId as string, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
     if (policyEnabled()) {
       const tenantId = req.auth!.tenantId;
       const rows = await tenantTx(tx => tx.pipeline.findMany({
-        where: { companyId: company.id, company: { tenantId } },
+        where: { companyId: company.id, company: memberCompany(req.auth!) },
         include: { schedulePolicy: true }, orderBy: { createdAt: "desc" }, take: LIST_TAKE,
       }), { isolationLevel: "RepeatableRead" });
       res.set("Cache-Control", "private, no-store");
@@ -337,7 +338,7 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
     if (companyId !== undefined && (typeof companyId !== "string" || !companyId)) throw new AppError(400, "Invalid company");
     if (companyId) {
       const company = await prisma.company.findFirst({
-        where: { id: companyId, tenantId: req.auth!.tenantId },
+        where: { id: companyId, ...memberCompany(req.auth!) },
         select: { id: true },
       });
       if (!company) throw new AppError(404, "Company not found");
@@ -348,7 +349,7 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
       where: {
         trigger: "SCHEDULED",
         ...(companyId ? { companyId } : {}),
-        company: { tenantId: req.auth!.tenantId },
+        company: memberCompany(req.auth!),
       },
       select: {
         id: true,
@@ -412,7 +413,7 @@ pipelineRouter.post("/", async (req, res, next) => {
     assertNoReservedStepNames(data.steps); // BRA-111b
     // Verify company belongs to tenant
     const company = await prisma.company.findFirst({
-      where: { id: data.companyId, tenantId: req.auth!.tenantId },
+      where: { id: data.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -457,7 +458,7 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
   try {
     const pipelineId = req.params.id as string;
     const pipeline = await prisma.pipeline.findUnique({
-      where: { id: pipelineId },
+      where: { id: pipelineId, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!pipeline || !pipeline.company || pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -591,7 +592,7 @@ pipelineRouter.post("/:id/paired-review", runTriggerLimiter, startPipeline(true)
 pipelineRouter.get("/:id/cost-estimate", async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -644,7 +645,7 @@ pipelineRouter.get("/:id/cost-estimate", async (req, res, next) => {
 pipelineRouter.get("/:id", async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
       include: { company: true, runs: { orderBy: { createdAt: "desc" }, take: 10 } },
     });
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -658,7 +659,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
 pipelineRouter.patch("/:id", async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -731,7 +732,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
 pipelineRouter.get("/:id/revisions", async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -786,7 +787,7 @@ const restoreRevisionSchema = z
 pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -883,7 +884,7 @@ async function setScheduleEnabled(
 ) {
   try {
     const pipeline = await prisma.pipeline.findUnique({
-      where: { id: req.params.id as string },
+      where: { id: req.params.id as string, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!pipeline || !pipeline.company || pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -905,7 +906,7 @@ async function setScheduleEnabled(
     }
     // Tenant-scoped write: id alone is never enough.
     const update = {
-      where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId } },
+      where: { id: pipeline.id, company: memberCompany(req.auth!) },
       data: { enabled: enable },
     };
     const { count } = policyEnabled() ? await tenantTx(async tx => {
@@ -941,7 +942,7 @@ pipelineRouter.post("/:id/schedule/resume", (req, res, next) => setScheduleEnabl
 pipelineRouter.delete("/:id", async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -954,7 +955,7 @@ pipelineRouter.delete("/:id", async (req, res, next) => {
     await tenantTx(async (tx) => {
       await tx.$queryRaw`SELECT a.id FROM approvals a JOIN runs r ON r.id = a.run_id WHERE r.pipeline_id = ${pipeline.id} ORDER BY a.id FOR UPDATE OF a`;
       await checkScheduleEdit(tx, req.auth!, pipeline);
-      await tx.pipeline.delete({ where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId } } });
+      await tx.pipeline.delete({ where: { id: pipeline.id, company: memberCompany(req.auth!) } });
     });
 
     // E4 — tear down the BullMQ schedule so a deleted pipeline's scheduler

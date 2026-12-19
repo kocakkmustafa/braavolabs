@@ -96,6 +96,7 @@ dRedis("A5: the replayed paid call has a budget share, and its amount is in the 
     seed = await seedTenant(db, "pcore-r");
     userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: userId, role: "MEMBER" } });
     await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: ["paid_r"], autonomy: "AUTONOMOUS" } });
     await db.pipeline.update({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: [{ name: "buy", agentRole: "buyer", order: 0 }] as never } });
     ({ ApprovalPauseInterrupt } = await import("../../modules/agent/claude"));

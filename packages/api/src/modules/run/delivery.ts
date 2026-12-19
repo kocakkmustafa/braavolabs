@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 /**
  * BRA-P1-06-N2 — job owner + insan onaylı teslim.
  *
@@ -26,7 +27,7 @@ const isAdminPlus = (role: string | undefined): boolean =>
 const canActOnRun = (actor: DeliveryActor, ownerUserId: string | null): boolean =>
   isAdminPlus(actor.role) || (ownerUserId !== null && ownerUserId === actor.userId);
 
-const tenantScope = (tenantId: string) => ({ pipeline: { company: { tenantId } } });
+const tenantScope = (actor: { tenantId: string; userId: string }) => ({ pipeline: { company: memberCompany(actor) } });
 
 export async function assignRunOwner(
   actor: DeliveryActor,
@@ -34,15 +35,16 @@ export async function assignRunOwner(
   ownerUserId: string | null,
 ): Promise<{ id: string; ownerUserId: string | null }> {
   const run = await prisma.run.findFirst({
-    where: { id: runId, ...tenantScope(actor.tenantId) },
-    select: { id: true, ownerUserId: true },
+    where: { id: runId, ...tenantScope(actor) },
+    select: { id: true, ownerUserId: true, pipeline: { select: { companyId: true } } },
   });
   if (!run) throw new AppError(404, "Run not found");
   if (!canActOnRun(actor, run.ownerUserId)) throw new AppError(403, "Insufficient permissions");
 
   if (ownerUserId !== null) {
     const user = await prisma.user.findFirst({
-      where: { id: ownerUserId, tenantId: actor.tenantId },
+      where: { id: ownerUserId, tenantId: actor.tenantId,
+        companyMemberships: { some: { tenantId: actor.tenantId, companyId: run.pipeline.companyId } } },
       select: { id: true },
     });
     if (!user) throw new AppError(404, "User not found");
@@ -50,7 +52,7 @@ export async function assignRunOwner(
 
   await tenantTx(async (tx) => {
     const r = await tx.run.updateMany({
-      where: { id: run.id, ...tenantScope(actor.tenantId), ownerUserId: run.ownerUserId },
+      where: { id: run.id, ...tenantScope(actor), ownerUserId: run.ownerUserId },
       data: { ownerUserId },
     });
     if (r.count === 0) throw new AppError(409, "Run changed concurrently");
@@ -73,7 +75,7 @@ export async function approveRunDelivery(
   runId: string,
 ): Promise<{ id: string; deliveryApprovedById: string; deliveryApprovedAt: Date }> {
   const run = await prisma.run.findFirst({
-    where: { id: runId, ...tenantScope(actor.tenantId) },
+    where: { id: runId, ...tenantScope(actor) },
     select: { id: true, status: true, state: true, ownerUserId: true, deliveryApprovedAt: true },
   });
   if (!run) throw new AppError(404, "Run not found");
@@ -87,7 +89,7 @@ export async function approveRunDelivery(
   await tenantTx(async (tx) => {
     // CAS: yarışta ikinci onay count 0 alır.
     const r = await tx.run.updateMany({
-      where: { id: run.id, ...tenantScope(actor.tenantId), ownerUserId: run.ownerUserId, status: "COMPLETED", deliveryApprovedAt: null },
+      where: { id: run.id, ...tenantScope(actor), ownerUserId: run.ownerUserId, status: "COMPLETED", deliveryApprovedAt: null },
       data: { deliveryApprovedById: actor.userId, deliveryApprovedAt: at },
     });
     if (r.count === 0) throw new AppError(409, "Delivery already approved or run not completed");

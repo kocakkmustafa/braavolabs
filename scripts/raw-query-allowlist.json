@@ -1,5 +1,23 @@
 [
   {
+    "file": "packages/api/src/scripts/mcp-issuer.ts",
+    "kind": "transaction",
+    "count": 1,
+    "reason": "Dedicated MCP issuer only. Repeatable-read snapshots bind tenant before accessing any rows. No runtime client fallback."
+  },
+  {
+    "file": "packages/api/src/scripts/mcp-issuer.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Validate dedicated non-bypass login before any tenant access and derive five-minute expiry from database time. No interpolated SQL."
+  },
+  {
+    "file": "packages/api/src/scripts/mcp-issuer.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Set transaction-local app.tenant_id from validated issuer target before any source or binding operation."
+  },
+  {
     "file": "packages/api/src/modules/approval/paired-audit.ts",
     "kind": "queryRaw",
     "count": 1,
@@ -10,6 +28,12 @@
     "kind": "queryRaw",
     "count": 5,
     "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies. Read immutable review under lock and CAS the verified ES256 decision only."
+  },
+  {
+    "file": "packages/api/src/lib/member-activity.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant transaction, parameterized membership and resource joins constrain audit page identifiers and count before pagination."
   },
   {
     "file": "packages/api/src/lib/paired-outbox.ts",

@@ -65,7 +65,9 @@ d("BRA-270: the approval decision is tenant-scoped on a real database (and under
     userId = randomUUID();
     otherUserId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: userId, role: "MEMBER" } });
     await db.user.create({ data: { id: otherUserId, tenantId: other.tenantId, email: `${otherUserId}@example.invalid`, role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId: other.tenantId, companyId: other.companyId, userId: otherUserId, role: "MEMBER" } });
     const { approvalRouter } = await import("../../modules/approval/router");
     decide = getHandler(approvalRouter as Router, "post", "/:id/decide");
   });

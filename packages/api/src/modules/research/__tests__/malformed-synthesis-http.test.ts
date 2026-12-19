@@ -5,7 +5,7 @@ import express from'express';import http from'node:http';import type{AddressInfo
 import{readFileSync}from'node:fs';import{join}from'node:path';
 const m=vi.hoisted(()=>({member:vi.fn(),company:vi.fn(),links:vi.fn(),create:vi.fn(),update:vi.fn(),find:vi.fn(),findUnique:vi.fn(),run:vi.fn(),incr:vi.fn(),expire:vi.fn(),row:{}as any}));
 vi.mock('../../../config/env',()=>({env:{JWT_SECRET:'malformed-synthesis-synthetic-secret-at-least-32',ENCRYPTION_KEY:'malformed-synthesis-synthetic-encryption-at-least-32',AUTH_COOKIE_MODE:false,OFFLINE_MODE:false,NODE_ENV:'test'}}));
-vi.mock('../../../lib/db',()=>({prisma:{user:{findFirst:m.member},company:{findFirst:m.company},webResearchSession:{create:m.create,update:m.update,findFirst:m.find,findUnique:m.findUnique}}}));
+vi.mock('../../../lib/db',()=>({prisma:{user:{findFirst:m.member},company:{findFirst:m.company,findMany:async()=>[{id:"synthetic-company"}]},webResearchSession:{create:m.create,update:m.update,findFirst:m.find,findUnique:m.findUnique}}}));
 vi.mock('../../../lib/redis',()=>({redis:{incr:m.incr,expire:m.expire}}));
 vi.mock('../../../lib/logger',()=>({logger:{debug:vi.fn(),info:vi.fn(),warn:vi.fn(),error:vi.fn()}}));
 vi.mock('../../../services/provider-chain',()=>({listTenantProviderLinks:m.links}));

@@ -101,7 +101,7 @@ describe("schedule pause", () => {
     const { res, nextErr } = await invoke(pause);
     expect(nextErr).toBeUndefined();
     expect(res.statusCode).toBe(200);
-    expect(pipelineUpdateMany).toHaveBeenCalledWith({ where: { id: "pipe-1", company: { tenantId: "tenant-1" } }, data: { enabled: false } });
+    expect(pipelineUpdateMany).toHaveBeenCalledWith({ where: { id: "pipe-1", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } }, data: { enabled: false } });
     expect(removeScheduleMock).toHaveBeenCalledWith("pipe-1");
     expect(registerScheduleMock).not.toHaveBeenCalled();
     expect(res.body).toMatchObject({ id: "pipe-1", enabled: false });
@@ -127,7 +127,7 @@ describe("schedule pause", () => {
     const { nextErr } = await invoke(pause);
     expect(nextErr.status ?? nextErr.statusCode).toBe(404);
     expect(pipelineFindUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: "pipe-1" }, include: { company: true } }),
+      expect.objectContaining({ where: { id: "pipe-1", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } }, include: { company: true } }),
     );
     expect(pipelineUpdateMany).not.toHaveBeenCalled();
     expect(removeScheduleMock).not.toHaveBeenCalled();
@@ -146,7 +146,7 @@ describe("schedule resume", () => {
     const { res, nextErr } = await invoke(resume);
     expect(nextErr).toBeUndefined();
     expect(res.statusCode).toBe(200);
-    expect(pipelineUpdateMany).toHaveBeenCalledWith({ where: { id: "pipe-1", company: { tenantId: "tenant-1" } }, data: { enabled: true } });
+    expect(pipelineUpdateMany).toHaveBeenCalledWith({ where: { id: "pipe-1", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } }, data: { enabled: true } });
     expect(registerScheduleMock).toHaveBeenCalledWith(expect.objectContaining({ id: "pipe-1", schedule: "0 9 * * *" }));
     expect(removeScheduleMock).not.toHaveBeenCalled();
     expect(res.body).toMatchObject({ enabled: true });
@@ -199,7 +199,7 @@ describe("failure ordering and tenant-scoped write", () => {
     const { nextErr } = await invoke(pause);
     expect(nextErr.message).toBe("redis down");
     expect(pipelineUpdateMany).toHaveBeenCalledWith({
-      where: { id: "pipe-1", company: { tenantId: "tenant-1" } },
+      where: { id: "pipe-1", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } },
       data: { enabled: false },
     });
   });

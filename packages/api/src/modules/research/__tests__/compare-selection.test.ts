@@ -18,7 +18,7 @@ beforeEach(() => {
 async function request(selections: unknown) {
  const route = (researchRouter as any).stack.find((l: any) => Array.isArray(l.route?.path) && l.route.path.includes("/compare/selected")).route;
  const res = {status: vi.fn().mockReturnThis(), json: vi.fn()}, next = vi.fn();
- await route.stack.at(-1).handle({path: "/compare/selected", body: {companyId: "company", query: "question", selections}, auth: {tenantId: "authenticated-tenant"}}, res, next);
+ await route.stack.at(-1).handle({path: "/compare/selected", body: {companyId: "company", query: "question", selections}, auth: {userId: "user-a", tenantId: "authenticated-tenant"}}, res, next);
  return {res, next};
 }
 describe("explicit compare router/service", () => {
@@ -31,7 +31,7 @@ describe("explicit compare router/service", () => {
  });
  it("uses authenticated tenant and exact model", async () => {
   const {res,next} = await request(selections); expect(next).not.toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(201);
-  expect(m.company).toHaveBeenCalledWith({where: {id: "company", tenantId: "authenticated-tenant"}});
+  expect(m.company).toHaveBeenCalledWith({where: {id: "company", tenantId: "authenticated-tenant", members: {some: {tenantId: "authenticated-tenant", userId: "user-a"}}}});
   expect(m.list).toHaveBeenCalledWith("authenticated-tenant");
   await vi.waitFor(() => expect(m.run).toHaveBeenCalled()); expect(m.run.mock.calls[0][0].aiConfigOverride).toMatchObject(selections[0]);
  });

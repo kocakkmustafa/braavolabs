@@ -102,7 +102,7 @@ describe("GET /approvals", () => {
     expect(arg.take).toBe(101);
     expect(headers["X-Result-Truncated"]).toBeUndefined();
     expect(arg.where).toEqual({
-      run: { pipeline: { company: { tenantId: "tenant-1" } } },
+      run: { pipeline: { company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "u" } } } } },
       status: "PENDING",
     });
   });
@@ -122,7 +122,7 @@ describe("GET /approvals", () => {
 
   it("tenant izolasyonu: where her zaman çağıran kiracıyı taşır", async () => {
     await invoke({ limit: "5" }, "tenant-X");
-    expect(approvalFindMany.mock.calls[0][0].where.run).toEqual({ pipeline: { company: { tenantId: "tenant-X" } } });
+    expect(approvalFindMany.mock.calls[0][0].where.run).toEqual({ pipeline: { company: { tenantId: "tenant-X", members: { some: { tenantId: "tenant-X", userId: "u" } } } } });
   });
 
   it("limit: gövde dizi kalır, imleç X-Next-Cursor başlığında; son sayfada başlık yok", async () => {
@@ -195,7 +195,7 @@ it("DGR-06: projects only system expirations into the authorized EXPIRED view", 
     const { res, nextErr } = await invoke({ status: "EXPIRED", groupBy: "run" });
     expect(nextErr).toBeUndefined();
     expect(approvalFindMany.mock.calls[0][0].where).toMatchObject({
-      run: { pipeline: { company: { tenantId: "tenant-1" } } },
+      run: { pipeline: { company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "u" } } } } },
       OR: [{ status: "EXPIRED" }, { status: "REJECTED", decidedBy: null, decidedAt: { not: null },
         metadata: { path: ["closedBy"], equals: "system:expiry" } }],
     });

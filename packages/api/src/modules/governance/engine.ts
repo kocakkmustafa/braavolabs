@@ -1,3 +1,4 @@
+import { memberActivity } from "../../lib/member-activity";
 /**
  * Governance Engine — Faz 6
  *
@@ -431,20 +432,12 @@ export async function getGovernanceConfig(
 /**
  * Get summary of risk events for a tenant.
  */
-export async function getRiskSummary(tenantId: string): Promise<{
+export async function getRiskSummary(actor: { tenantId: string; userId: string }): Promise<{
   total: number;
   byType: Record<string, number>;
   recent: any[];
 }> {
-  const events = await prisma.activityLog.findMany({
-    where: {
-      tenantId,
-      action: { startsWith: "governance." },
-    },
-    orderBy: { createdAt: "desc" },
-    take: 100,
-  });
-
+  const { logs: events } = await memberActivity(actor, { kind: "governance", limit: 100 });
   const byType: Record<string, number> = {};
   for (const e of events) {
     const type = e.action.replace("governance.", "");

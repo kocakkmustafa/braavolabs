@@ -28,7 +28,7 @@ vi.mock("../../../lib/db", () => {
   const run = {
     findFirst: async ({ where }: any) => {
       const r = db.runs.find((x) => matches(x, where));
-      return r ? { ...r } : null;
+      return r ? { ...r, pipeline: { companyId: "co-1" } } : null;
     },
     updateMany: async ({ where, data }: any) => {
       const rows = db.runs.filter((x) => matches(x, where));
@@ -170,7 +170,7 @@ describe("approveRunDelivery", () => {
   it("race: CAS loses (approved between read and write) → 409", async () => {
     // okuma sonrası başka istek onaylamış gibi: findFirst eski görüntü döner, updateMany 0 satır.
     const orig = db.runs[0];
-    const snapshot = { ...orig };
+    const snapshot = { ...orig, pipeline: { companyId: "co-1" } };
     db.runs[0] = { ...orig, deliveryApprovedAt: new Date() };
     const { prisma } = await import("../../../lib/db");
     const spy = vi.spyOn(prisma.run, "findFirst").mockResolvedValueOnce(snapshot as never);
@@ -181,7 +181,7 @@ describe("approveRunDelivery", () => {
 
 describe("owner changes between read and write (CAS on ownerUserId)", () => {
   it("approval → 409 and nothing written when the owner changed concurrently", async () => {
-    const snapshot = { ...db.runs[0] };
+    const snapshot = { ...db.runs[0], pipeline: { companyId: "co-1" } };
     db.runs[0].ownerUserId = "u-new";
     const { prisma } = await import("../../../lib/db");
     const spy = vi.spyOn(prisma.run, "findFirst").mockResolvedValueOnce(snapshot as never);
@@ -191,7 +191,7 @@ describe("owner changes between read and write (CAS on ownerUserId)", () => {
     spy.mockRestore();
   });
   it("assignment → 409 and no log when the owner changed concurrently", async () => {
-    const snapshot = { ...db.runs[0] };
+    const snapshot = { ...db.runs[0], pipeline: { companyId: "co-1" } };
     db.runs[0].ownerUserId = "u-admin";
     const { prisma } = await import("../../../lib/db");
     const spy = vi.spyOn(prisma.run, "findFirst").mockResolvedValueOnce(snapshot as never);

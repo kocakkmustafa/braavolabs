@@ -6,6 +6,10 @@ import jwt from "jsonwebtoken";
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedTenant } from "./db-harness";
 
+const provider = vi.hoisted(() => vi.fn(async () => "a".repeat(64)));
+vi.mock("../../modules/marketplace/github-subject", async original => ({
+  ...await original<typeof import("../../modules/marketplace/github-subject")>(), githubSubject: provider,
+}));
 const invoke = vi.hoisted(() => vi.fn(async () => ({ result: "synthetic" })));
 vi.mock("../../lib/mcp", async original => ({ ...await original<typeof import("../../lib/mcp")>(), callTool: invoke }));
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn(async () => undefined) }));
@@ -78,6 +82,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       }
       const binding = await db.mcpBinding.create({ data });
       const where = { id: binding.id };
+      if (hasRuntimeRoleDb) {
+        expect(await runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBinding.updateMany({
+          where, data: { baseline: "deny" },
+        })))).toEqual({ count: 0 });
+        expect(await runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBinding.deleteMany({ where })))).toEqual({ count: 0 });
+      }
       const snapshot = async () => {
         const response = await get();
         expect(response.status).toBe(200);
@@ -157,9 +167,13 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         ...governed, replayApproved: true, replayApprovalId: ask.approvalId,
       }));
       expect(await replay("changed")).toMatchObject({ status: "FAILED", replayRefused: true });
+      const { verifyDispatchSubject } = await import("../../modules/marketplace/tool-authority");
+      provider.mockResolvedValueOnce("b".repeat(64));
+      await expect(inTenant(() => verifyDispatchSubject(pin, { ...install, connector }, {}))).rejects.toThrow();
       const attempts = await Promise.all([replay("one"), replay("one")]);
       expect(attempts.map(a => a.status).sort()).toEqual(["COMPLETED", "FAILED"]);
       expect(invoke).toHaveBeenCalledTimes(1);
+      expect(provider).toHaveBeenLastCalledWith(expect.objectContaining({ id: install.id }), { apiKey: "synthetic-only" });
       expect(invoke).toHaveBeenCalledWith(connector.mcpServerUrl, "API_KEY", expect.anything(), "read", { q: "one" });
 
       // ENT-08: exercise the actual run permit, grant consumption and checkpoint reader.
@@ -184,6 +198,30 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       expect(invoke).toHaveBeenCalledTimes(2); // first successful grant + one uncertain call
       expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId } })).consumedAt).not.toBeNull();
 
+      // An approved action cannot be reused after replacement or even a role round trip.
+      for (const change of ["subject", "role"]) {
+        const [current] = await resolve();
+        const context = { ...governed, extraTools: new Map([[toolName, current]]) };
+        const pending = await inTenant(() => executeTool(toolName, { change }, context));
+        expect(pending.status).toBe("PENDING_APPROVAL");
+        await db.approval.update({ where: { id: pending.approvalId! }, data: { status: "APPROVED", decidedAt: new Date() } });
+        await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+        if (change === "subject") {
+          await db.mcpBinding.update({ where, data: { providerAccountRef: "c".repeat(64) } });
+        } else {
+          for (const role of ["other", "research"]) await db.agent.update({ where: { id: agent.id }, data: { role } });
+          expect((await get()).status).toBe(404);
+          await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+        }
+        const [replacement] = await resolve();
+        for (const candidate of [current, replacement]) {
+          expect(await inTenant(() => executeTool(toolName, { change }, {
+            ...context, extraTools: new Map([[toolName, candidate]]),
+            replayApproved: true, replayApprovalId: pending.approvalId,
+          }))).toMatchObject({ status: "FAILED", replayRefused: true });
+        }
+        expect(invoke).toHaveBeenCalledTimes(2);
+      }
       expect((await get({}, peer)).status).toBe(404);
       for (const change of [{ companyId: foreign.companyId }, { agentId: peer }, { installationId: peer }, { toolName: toolName + "2" }]) {
         expect((await get(change)).status).toBe(404);
