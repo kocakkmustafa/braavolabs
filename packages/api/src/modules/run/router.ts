@@ -1153,12 +1153,16 @@ runRouter.get("/:id/stream", async (req, res) => {
   async function stillMember() {
     if (closed) return false;
     try {
-      const allowed = await runWithTenant(actor.tenantId, () => prisma.run.findFirst({
+      const allowed = await runWithTenant(actor.tenantId, async () => await prisma.run.findFirst({
         where: { id: runId, pipeline: { company: memberCompany(actor) } }, select: { id: true },
       }));
       if (allowed) return !closed;
     } catch { /* revoke the stream on an unavailable membership check */ }
-    cleanup(true);
+    // Clear the client projection without flushing queued private frames.
+    if (!closed && includeSession) {
+      try { res.write("event: work-session-usage\ndata: null\n\n"); } catch { /* disconnected */ }
+    }
+    cleanup(false);
     return false;
   }
   const receiptsEnabled = process.env.RUN_RECEIPT_USAGE === "true";

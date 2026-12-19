@@ -226,7 +226,7 @@ it("closes an already-open stream before forwarding a post-removal event", async
   m.find.mockResolvedValueOnce(null);
   h.sub.emit("message", "", JSON.stringify(event(1)));
   await vi.advanceTimersByTimeAsync(0);
-  expect(h.res.destroy).toHaveBeenCalledOnce();
+  expect(h.res.end).toHaveBeenCalledOnce();
   expect(h.res.write.mock.calls).toHaveLength(before);
   expect(m.find.mock.lastCall?.[0].where.pipeline.company.members.some).toEqual({
     tenantId: "tenant-fixture", userId: "viewer",
