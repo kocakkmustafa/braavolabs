@@ -79,6 +79,7 @@ describe("local Team seats", () => {
     expect(seats.memberRemoved({ ...members[1], tenantId: "other" })).toBe(false);
     expect(seats.memberRemoved(members[1])).toBe(true);
     expect(seats.memberRemoved(members[1])).toBe(false);
+    expect(seats.apply(actor, 1, [assign("b")])).toBe("stale");
     expect(seats.apply(actor, 2, [assign("a")])).toBe("not-member");
     expect(seats.apply(actor, 2, [assign("b")])).toBe("applied");
     seats.memberRemoved(actor);
