@@ -82,6 +82,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       }
       const binding = await db.mcpBinding.create({ data });
       const where = { id: binding.id };
+      if (hasRuntimeRoleDb) {
+        expect(await runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBinding.updateMany({
+          where, data: { baseline: "deny" },
+        })))).toEqual({ count: 0 });
+        expect(await runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBinding.deleteMany({ where })))).toEqual({ count: 0 });
+      }
       const snapshot = async () => {
         const response = await get();
         expect(response.status).toBe(200);
@@ -192,6 +198,30 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       expect(invoke).toHaveBeenCalledTimes(2); // first successful grant + one uncertain call
       expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId } })).consumedAt).not.toBeNull();
 
+      // An approved action cannot be reused after replacement or even a role round trip.
+      for (const change of ["subject", "role"]) {
+        const [current] = await resolve();
+        const context = { ...governed, extraTools: new Map([[toolName, current]]) };
+        const pending = await inTenant(() => executeTool(toolName, { change }, context));
+        expect(pending.status).toBe("PENDING_APPROVAL");
+        await db.approval.update({ where: { id: pending.approvalId! }, data: { status: "APPROVED", decidedAt: new Date() } });
+        await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+        if (change === "subject") {
+          await db.mcpBinding.update({ where, data: { providerAccountRef: "c".repeat(64) } });
+        } else {
+          for (const role of ["other", "research"]) await db.agent.update({ where: { id: agent.id }, data: { role } });
+          expect((await get()).status).toBe(404);
+          await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+        }
+        const [replacement] = await resolve();
+        for (const candidate of [current, replacement]) {
+          expect(await inTenant(() => executeTool(toolName, { change }, {
+            ...context, extraTools: new Map([[toolName, candidate]]),
+            replayApproved: true, replayApprovalId: pending.approvalId,
+          }))).toMatchObject({ status: "FAILED", replayRefused: true });
+        }
+        expect(invoke).toHaveBeenCalledTimes(2);
+      }
       expect((await get({}, peer)).status).toBe(404);
       for (const change of [{ companyId: foreign.companyId }, { agentId: peer }, { installationId: peer }, { toolName: toolName + "2" }]) {
         expect((await get(change)).status).toBe(404);
