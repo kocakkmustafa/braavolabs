@@ -3,8 +3,8 @@ SET statement_timeout = '30s';
 BEGIN;
 CREATE TABLE scoped_permissions (
   decision_id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE ON UPDATE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
   scope_hash TEXT NOT NULL CHECK (scope_hash ~ '^[0-9a-f]{64}$'),
   duration TEXT NOT NULL CHECK (duration IN ('task','always')),
   surface TEXT NOT NULL CHECK (surface IN ('desktop','cli','phone')),
