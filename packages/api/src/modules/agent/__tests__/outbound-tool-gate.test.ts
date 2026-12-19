@@ -19,6 +19,7 @@ const enrollmentCreate = vi.fn();
 
 vi.mock("../../../lib/db", () => ({
   prisma: {
+    company: { findFirstOrThrow: async () => ({ teamApprovalFloor: null }) },
     approval: { create: (...a: unknown[]) => approvalCreate(...a) },
     run: {
       // 02c-3: transitionRun (findFirst + updateMany CAS), adapted onto the same spy.

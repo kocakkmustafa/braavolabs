@@ -203,7 +203,7 @@ export async function currentPushDevices(userId: string): Promise<PushDevice[]> 
  * in stable order; callback is the existing bounded (5s) provider request.
  */
 export async function withCurrentPushDelivery(
-  snapshots: PushDevice[], send: (devices: PushDevice[]) => Promise<PushDevice[]>,
+  snapshots: PushDevice[], send: (devices: PushDevice[], tx: Tx) => Promise<PushDevice[]>,
 ): Promise<void> {
   await tenantTx(async tx => {
     for (const id of [...new Set(snapshots.map(d => d.pushSessionId))].sort()) {
@@ -224,7 +224,7 @@ export async function withCurrentPushDelivery(
       if (rows[0]) live.push(d);
     }
     if (live.length === 0) return;
-    for (const d of await send(live)) {
+    for (const d of await send(live, tx)) {
       await tx.$executeRaw`DELETE FROM devices WHERE id = ${d.id} AND user_id = ${d.userId}
         AND push_session_id = ${d.pushSessionId} AND push_revision = ${d.pushRevision}`;
     }
