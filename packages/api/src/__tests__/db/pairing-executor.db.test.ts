@@ -1,3 +1,4 @@
+import { checkAuditExport } from "../../modules/approval/__tests__/audit-export-http";
 import { receiptV1 } from "../../modules/device-pairing/decision-receipt";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -280,11 +281,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       FROM paired_audit.decisions WHERE approval_id=${id}`).toEqual([
       { ref: rejected.receiptRef, stamp: new Date(rejected.decidedAtMs) },
     ]);
+    const expectExportDenied = await checkAuditExport(request, id, reviewed, peer);
     expect((await receipt(id, peer)).status).toBe(404);
     expect((await request("/approvals/paired/receipt", "", { approvalId: id, tenantId })).status).toBe(404);
     expect((await request("/approvals/paired/receipt?actor=override", "", { approvalId: id })).status).toBe(404);
     vi.stubEnv("PAIRED_PHONE_DECISIONS", "false");
     expect((await receipt(id)).status).toBe(404);
+    await expectExportDenied();
     vi.stubEnv("PAIRED_PHONE_DECISIONS", "true");
     expect(await runWithTenant(randomUUID(), () => transaction(tx => tx.$queryRaw`
       SELECT public.read_paired_receipt(${tenantId}, ${id}, ${userId}) AS result`))).toEqual([{ result: null }]);
@@ -381,6 +384,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect(await (await receipt(id)).json()).toEqual(rejected);
     await db.companyMember.deleteMany({ where: { tenantId, companyId, userId } });
     expect((await receipt(id)).status).toBe(404);
+    await expectExportDenied();
     expect((await pair.status()).status).toBe(403);
     expect(await authorized()).toBeNull();
     vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "false");
