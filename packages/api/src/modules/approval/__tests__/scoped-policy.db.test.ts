@@ -70,6 +70,9 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
           expect(await check()).toBe(false);
           await db.scopedPermission.updateMany({ where: { tenantId, decisionId: id }, data: { expiresAt: new Date(selection.expiresAt) } });
           expect(await check()).toBe(true);
+          const revised = await seedRun(db, seed, "RUNNING");
+          await db.run.updateMany({ where: { tenantId, id: revised }, data: { planVersion: 2 } });
+          expect(await check({ runId: revised, planVersion: 2 })).toBe(false);
           if (scenario === "membership") {
             for (const role of ["OWNER", "MEMBER"] as const) {
               await db.companyMember.updateMany({ where: { tenantId, companyId, userId }, data: { role } });

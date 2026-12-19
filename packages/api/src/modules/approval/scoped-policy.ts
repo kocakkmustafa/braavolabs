@@ -64,7 +64,7 @@ export function permissionAction(input: unknown, selection: unknown) {
 function scopeHash(a: Authority, duration: Choice["duration"]) {
   return createHash("sha256").update(canonicalize({
     version: 1, ...a, runId: duration === "always" ? null : a.runId,
-    planVersion: duration === "always" ? null : a.planVersion, duration,
+    duration,
   })).digest("hex");
 }
 
