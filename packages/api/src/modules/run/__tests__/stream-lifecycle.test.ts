@@ -25,7 +25,7 @@ function event(seq: number) { return { type: "RUN_STARTED", runId: "run-fixture"
 function fixture(writeResult = true) {
   const sub = Object.assign(new EventEmitter(), { subscribe: vi.fn().mockResolvedValue(1), unsubscribe: vi.fn().mockResolvedValue(1), quit: vi.fn().mockResolvedValue("OK") });
   m.duplicate.mockReturnValue(sub);
-  const req = Object.assign(new EventEmitter(), { params: { id: "run-fixture" }, auth: { tenantId: "tenant-fixture" }, headers: {}, query: {} });
+  const req = Object.assign(new EventEmitter(), { params: { id: "run-fixture" }, auth: { tenantId: "tenant-fixture", userId: "viewer" }, headers: {}, query: {} });
   const res = Object.assign(new EventEmitter(), { writeHead: vi.fn(), flushHeaders: vi.fn(), write: vi.fn().mockReturnValue(writeResult), end: vi.fn(), destroy: vi.fn() });
   return { req, res, sub };
 }
@@ -111,6 +111,7 @@ it("gives a backpressured heartbeat the same finite drain deadline", async () =>
 it.each(["count", "bytes"])("bounds outgoing %s while a response waits for drain", async (limit) => {
   const h = fixture(false); await handler(h.req, h.res);
   h.sub.emit("message", "run:run-fixture", JSON.stringify(event(1)));
+  await vi.advanceTimersByTimeAsync(0);
   if (limit === "count") {
     for (let seq = 2; seq <= 252; seq++) h.sub.emit("message", "run:run-fixture", JSON.stringify(event(seq)));
   } else {
@@ -138,6 +139,7 @@ it("preserves ordered replay, live deduplication and terminal completion for a r
   const h = fixture(); await handler(h.req, h.res);
   h.sub.emit("message", "run:run-fixture", JSON.stringify(event(2)));
   h.sub.emit("message", "run:run-fixture", JSON.stringify({ ...event(3), type: "RUN_COMPLETED" }));
+  await vi.advanceTimersByTimeAsync(0);
   expect(h.res.write.mock.calls.map((c) => c[0])).toEqual([
     `id: 1\ndata: ${JSON.stringify(event(1))}\n\n`, `id: 2\ndata: ${JSON.stringify(event(2))}\n\n`,
     `id: 3\ndata: ${JSON.stringify({ ...event(3), type: "RUN_COMPLETED" })}\n\n`, "event: done\ndata: {}\n\n",
@@ -205,6 +207,7 @@ it.each([true, false])("rechecks private reads across pressure, drain before res
   expect(sessionUsage).toHaveBeenCalledOnce();
   h.res.write.mockReturnValueOnce(false);
   h.sub.emit("message", "", JSON.stringify({ ...event(1), type: "COST_UPDATE" }));
+  await vi.advanceTimersByTimeAsync(0);
   if (early) h.res.emit("drain");
   release({ revision: 2, sessionId: "private" });
   await vi.advanceTimersByTimeAsync(0);
@@ -214,4 +217,18 @@ it.each([true, false])("rechecks private reads across pressure, drain before res
   expect(h.res.write.mock.calls.flat().join("")).not.toContain("private");
   expect(h.res.write).toHaveBeenCalledWith("event: work-session-usage\ndata: null\n\n");
   h.req.emit("close");
+});
+
+it("closes an already-open stream before forwarding a post-removal event", async () => {
+  const h = fixture();
+  await handler(h.req, h.res);
+  const before = h.res.write.mock.calls.length;
+  m.find.mockResolvedValueOnce(null);
+  h.sub.emit("message", "", JSON.stringify(event(1)));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.res.end).toHaveBeenCalledOnce();
+  expect(h.res.write.mock.calls).toHaveLength(before);
+  expect(m.find.mock.lastCall?.[0].where.pipeline.company.members.some).toEqual({
+    tenantId: "tenant-fixture", userId: "viewer",
+  });
 });

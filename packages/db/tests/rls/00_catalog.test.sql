@@ -57,10 +57,14 @@ SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND
              AND with_check IS NOT NULL AND with_check NOT LIKE '%current_tenant_id()%'),
           0, 'an explicit WITH CHECK is keyed on current_tenant_id()');
 
-SELECT is((SELECT array_agg(policyname::text || ':' || cmd || ':' || roles::text || ':' || qual)
+SELECT is((SELECT array_agg(policyname::text || ':' || cmd || ':' || roles::text || ':' ||
+    coalesce(qual, '-') || ':' || coalesce(with_check, '-') ORDER BY policyname)
   FROM pg_policies WHERE schemaname = 'public' AND tablename = 'mcp_bindings'),
-  ARRAY['binding_read:SELECT:{public}:(tenant_id = current_tenant_id())'],
-  'MCP bindings are tenant-readable with no runtime write policy');
+  ARRAY[
+    $p$binding_issue:INSERT:{public}:-:((CURRENT_USER = 'aicos_mcp_issuer'::name) AND (SESSION_USER = CURRENT_USER) AND (tenant_id = current_tenant_id()))$p$,
+    'binding_read:SELECT:{public}:(tenant_id = current_tenant_id()):-',
+    $p$binding_replace:UPDATE:{public}:((CURRENT_USER = 'aicos_mcp_issuer'::name) AND (SESSION_USER = CURRENT_USER) AND (tenant_id = current_tenant_id())):-$p$
+  ], 'MCP binding writes require an isolated issuer login and bound tenant');
 
 -- BRA-053. Only signed webhook routing needs the additional SELECT
 -- scope. Writes remain tenant-bound, including the implicit WITH CHECK.

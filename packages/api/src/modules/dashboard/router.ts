@@ -1,3 +1,5 @@
+import { memberActivity } from "../../lib/member-activity";
+import { memberCompany } from "../../lib/company-scope";
 import { downloadDecision } from "./audit-download";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
@@ -26,17 +28,17 @@ dashboardRouter.get("/health", async (req, res, next) => {
 
     // BRA-121: one transaction (one BEGIN/set_config/COMMIT) instead of three.
     const { companyCount, activeRuns, pendingApprovals } = await tenantTx(async (tx) => ({
-      companyCount: await tx.company.count({ where: { tenantId, status: "ACTIVE" } }),
+      companyCount: await tx.company.count({ where: { ...memberCompany(req.auth!), status: "ACTIVE" } }),
       activeRuns: await tx.run.count({
         where: {
           status: "RUNNING",
-          pipeline: { company: { tenantId } },
+          pipeline: { company: memberCompany(req.auth!) },
         },
       }),
       pendingApprovals: await tx.approval.count({
         where: {
           status: "PENDING",
-          run: { pipeline: { company: { tenantId } } },
+          run: { pipeline: { company: memberCompany(req.auth!) } },
         },
       }),
     }));
@@ -61,7 +63,7 @@ dashboardRouter.get("/usage", async (req, res, next) => {
 
     // BRA-121: one transaction instead of three.
     const { totalRuns, completedRuns, failedRuns } = await tenantTx(async (tx) => {
-      const base = { createdAt: { gte: periodStart }, pipeline: { company: { tenantId } } };
+      const base = { createdAt: { gte: periodStart }, pipeline: { company: memberCompany(req.auth!) } };
       return {
         totalRuns: await tx.run.count({ where: base }),
         completedRuns: await tx.run.count({ where: { ...base, status: "COMPLETED" } }),
@@ -89,7 +91,7 @@ dashboardRouter.get("/runs", async (req, res, next) => {
     // BRA-121: rows and total in one transaction (one BEGIN/COMMIT; READ COMMITTED, so the two statements are not one snapshot).
     const { runs, total } = await tenantTx(async (tx) => ({
       runs: await tx.run.findMany({
-        where: { pipeline: { company: { tenantId } } },
+        where: { pipeline: { company: memberCompany(req.auth!) } },
         include: {
           pipeline: { include: { company: { select: { id: true, name: true } } } },
           _count: { select: { steps: true } },
@@ -98,7 +100,7 @@ dashboardRouter.get("/runs", async (req, res, next) => {
         take: limit,
         skip: offset,
       }),
-      total: await tx.run.count({ where: { pipeline: { company: { tenantId } } } }),
+      total: await tx.run.count({ where: { pipeline: { company: memberCompany(req.auth!) } } }),
     }));
 
     res.json({ runs, total, limit, offset });
@@ -143,20 +145,9 @@ dashboardRouter.get("/activity", async (req, res, next) => {
     const offset = clampOffset(req.query.offset);
     const includeReads = req.query.includeReads === "1" || req.query.includeReads === "true";
 
-    const where = buildActivityWhere(tenantId, includeReads);
-
-    // Same filter as the rows: a total that counted the reads would make
-    // pagination lie about how much there is left to page through.
-    // BRA-121: rows and total share one transaction.
-    const { logs, total } = await tenantTx(async (tx) => ({
-      logs: await tx.activityLog.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        take: limit,
-        skip: offset,
-      }),
-      total: await tx.activityLog.count({ where }),
-    }));
+    const { logs, total } = await memberActivity(req.auth!, {
+      limit, offset, excludeSuffixes: includeReads ? [] : READ_ACTION_SUFFIXES,
+    });
 
     res.json({ logs, total, limit, offset });
   } catch (err) { next(err); }
@@ -168,25 +159,7 @@ dashboardRouter.get("/risk-events", async (req, res, next) => {
     const tenantId = req.auth!.tenantId;
     const limit = clampLimit(req.query.limit);
 
-    const events = await prisma.activityLog.findMany({
-      where: {
-        tenantId,
-        action: {
-          in: [
-            "governance.hard_stop",
-            "governance.loop_stop",
-            "governance.cost_anomaly_stop",
-            "governance.spam_stop",
-            "governance.brand_violation_stop",
-            "run.failed",
-            "run.stop",
-          ],
-        },
-      },
-      orderBy: { createdAt: "desc" },
-      take: limit,
-    });
-
+    const { logs: events } = await memberActivity(req.auth!, { kind: "risk", limit });
     res.json(events);
   } catch (err) { next(err); }
 });
@@ -202,7 +175,7 @@ dashboardRouter.get("/agent-performance", async (req, res, next) => {
     const { agents, stepGroups, stepDurations, toolCallsByAgent, toolCallCountsByAgent } = await tenantTx(async (tx) => {
       // Get all agents belonging to this tenant
       const agents = await tx.agent.findMany({
-        where: { company: { tenantId } },
+        where: { company: memberCompany(req.auth!) },
         select: {
           id: true,
           name: true,
@@ -338,7 +311,7 @@ dashboardRouter.get("/finance", async (req, res, next) => {
     const agg = await prisma.run.aggregate({
       where: {
         createdAt: { gte: periodStart },
-        pipeline: { company: { tenantId } },
+        pipeline: { company: memberCompany(req.auth!) },
         costUsd: { not: null },
       },
       _sum: { costUsd: true },

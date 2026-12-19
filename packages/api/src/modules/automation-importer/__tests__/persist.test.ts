@@ -114,7 +114,7 @@ const n8nPayload = JSON.stringify({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  companyFindFirst.mockResolvedValue({ id: "co-1", tenantId: "tenant-1" });
+  companyFindFirst.mockResolvedValue({ id: "co-1", tenantId: "tenant-1", members: [{ id: "membership" }] });
   companyCount.mockResolvedValue(0);
   // An empty ledger is the real pre-ledger baseline contract. The actual
   // getEffectivePlan still runs on tx; it is not mocked into a paid grant.
@@ -282,6 +282,14 @@ describe("importer persist — steps + agents", () => {
     expect(entitlementFindMany).not.toHaveBeenCalled();
     expect(memberUpsert).not.toHaveBeenCalled(); // mevcut bucket: sahiplik değişmez
     expect(pipelineCreate.mock.calls[0][0].data.companyId).toBe("co-1");
+  });
+
+  it("does not recreate an existing bucket after membership removal", async () => {
+    companyFindFirst.mockResolvedValue({ id: "private", members: [] });
+    const { nextErr } = await invoke(handler, { body: { source: "n8n", payload: n8nPayload } });
+    expect(nextErr).toMatchObject({ statusCode: 404 });
+    expect(companyCreate).not.toHaveBeenCalled();
+    expect(pipelineCreate).not.toHaveBeenCalled();
   });
 
   it("denies a new bucket when authoritative ledger history expired despite stored INDIVIDUAL", async () => {

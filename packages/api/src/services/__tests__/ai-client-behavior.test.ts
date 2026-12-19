@@ -94,6 +94,24 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("blocks unbounded SDK and hosted routes before credentials but preserves isolated offline dispatch", async () => {
+  vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+  const getApiKey = vi.fn();
+  try {
+    envMock.OFFLINE_MODE = false;
+    for (const provider of ["ANTHROPIC", "GOOGLE", "OPENAI", "CUSTOM", "OLLAMA"] as const) {
+      await expect(chatCompletion({ provider, model: "test", getApiKey }, "", [])).rejects.toThrow("spend blocked");
+    }
+    expect(getApiKey).not.toHaveBeenCalled();
+    expect(ssrf.safeExternalFetch).not.toHaveBeenCalled();
+    envMock.OFFLINE_MODE = true;
+    stubSafeExternalFetch(async () => { throw new Error("ECONNREFUSED"); });
+    await expect(chatCompletion({ provider: "OLLAMA", model: "test" }, "", [])).rejects.toThrow("unreachable");
+    expect(ssrf.safeExternalFetch).toHaveBeenCalledWith(expect.any(String), expect.anything(),
+      expect.objectContaining({ requireLocalDestination: true }));
+  } finally { vi.unstubAllEnvs(); envMock.OFFLINE_MODE = false; }
+});
+
 describe("local-provider endpoint errors", () => {
   it.each([
     {

@@ -64,6 +64,7 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
     seed = await seedTenant(db, "fate");
     userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: userId, role: "MEMBER" } });
     const { runRouter } = await import("../../modules/run/router");
     const { approvalRouter } = await import("../../modules/approval/router");
     ({ runApprovalExpiry } = await import("../../modules/approval/expiry-cron"));
