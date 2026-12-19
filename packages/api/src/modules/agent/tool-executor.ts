@@ -1,3 +1,4 @@
+import { effectiveAutonomy } from "../company/team-defaults";
 /**
  * Tool Executor — executes tool calls with approval gates,
  * rate limiting, tenant isolation, and audit logging.
@@ -975,7 +976,15 @@ export async function executeTool(
   //   BALANCED   → pause on spend + risky tools (historical default)
   //   AUTONOMOUS → never pause for routine tools (only money + risk-stops gate)
   // BALANCED is the safe default when no autonomy is threaded (bare calls).
-  const autonomy: AgentAutonomyLevel = context.autonomy ?? "BALANCED";
+  let autonomy: AgentAutonomyLevel;
+  try {
+    autonomy = context.autonomy ?? "BALANCED";
+    if (!askScope && !context.replayApproved && !requiresApprovalForAutonomy(meta, autonomy) && requiresApprovalForAutonomy(meta, "SUPERVISED")) {
+      autonomy = await effectiveAutonomy(tenantId, companyId, autonomy);
+    }
+  } catch {
+    return { output: null, status: "FAILED", durationMs: Date.now() - start, error: "Team approval policy unavailable" };
+  }
   // A replay of an APPROVED call always passes this gate: the agent's autonomy may have changed since the call paused
   // (SUPERVISED -> AUTONOMOUS), but the grant (tenant + run + hash, expiry, single use) is spent regardless (Codex #383 P2).
   // set once the limit was checked ahead of the grant spend (flag ON approval path): the check below is then not repeated

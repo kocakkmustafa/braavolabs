@@ -1,3 +1,4 @@
+import { teamDefaults } from "./team-defaults";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
@@ -60,6 +61,8 @@ for (const name of ["id", "companyId"]) {
   });
 }
 companyRouter.use("/:id/members", companyMembersRouter);
+companyRouter.get("/:id/team-defaults", teamDefaults);
+companyRouter.put("/:id/team-defaults", requirePermission("billing:budget"), teamDefaults);
 
 // Expensive: freeform builder triggers Claude clarification loop (expensive tokens).
 const buildStartLimiter = rateLimit({ windowMs: 60_000, maxRequests: 5, keyPrefix: "rl:company:build" });
