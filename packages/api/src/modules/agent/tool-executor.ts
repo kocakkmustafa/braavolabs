@@ -1352,7 +1352,19 @@ export async function executeTool(
   // --- Execute with tenant-scoped input ---
   // Set once the handler has RETURNED: from then on the action has run, whatever later fails (settle / record write).
   let ran: { output: unknown; paidBase: "completed" | "failed" | "unknown"; paidError?: string } | null = null;
+  let uncertain = false;
   try {
+    let acknowledge: (() => Promise<unknown>) | undefined;
+    if (process.env.RUN_TASK_EFFECTS === "true" && runId) {
+      if (!runStepId) throw new Error("Missing task step");
+      const { claimEffect } = await import("../../lib/task-effects");
+      const claim = await claimEffect({ tenantId, companyId, runId, runStepId, claimStartedAt }, toolName, scopedInput)
+        .catch(() => { throw new Error("Task dispatch unavailable"); });
+      if (claim === "completed") throw new Error("Action already completed. Do not repeat.");
+      uncertain = true;
+      if (claim === "unknown") throw new Error("Action outcome unknown. Verify externally before retrying.");
+      acknowledge = claim;
+    }
     const output = await runWithToolCallContext(
       { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId },
       async () => {
@@ -1369,7 +1381,7 @@ export async function executeTool(
     // BRA-227 PR-3: the outcome row goes in before anything else can throw (the tool_calls write below)
     // PR-4a (A8): a paid handler reports failure / uncertainty by RETURNING {status:"FAILED"|"UNKNOWN"}: the record says so and the
     // call is NOT "completed" (an approval's execution record then says FAILED, never RAN). The estimate stays counted either way.
-    const paidBase = paidReservation ? paidHandlerOutcome(output) : "completed";
+    const paidBase = paidReservation || acknowledge ? paidHandlerOutcome(output) : "completed";
     const paidError =
       paidBase === "completed"
         ? undefined
@@ -1377,6 +1389,9 @@ export async function executeTool(
           ? String((output as { error?: unknown }).error || "the provider reported a failure")
           : `the outcome of the paid call is unknown (${String((output as { error?: unknown }).error || "no answer in time")}); it may have run. Do not repeat it without asking the user`;
     ran = { output, paidBase, ...(paidError ? { paidError } : {}) };
+    if (acknowledge && paidBase === "completed") {
+      await acknowledge().catch(() => logger.warn({ runId }, "Task acknowledgement unavailable"));
+    }
     if (paidReservation) await settlePaidSpend(context, paidReservation, paidBase, output);
     const durationMs = Date.now() - start;
 
@@ -1444,7 +1459,7 @@ export async function executeTool(
 
     logger.error({ toolName, error }, "Tool execution failed");
     const timedOutPaid = paidReservation !== null && err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-    return { output: null, status: "FAILED", durationMs, error, ...(timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
+    return { output: null, status: "FAILED", durationMs, error, ...(uncertain || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   } finally {
     if (event && guard) {
       const {finishTool,toolScope} = await import("../../lib/run-loop-store");

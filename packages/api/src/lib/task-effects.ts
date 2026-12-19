@@ -1,0 +1,36 @@
+import { createHash } from "node:crypto";
+import { canonicalize } from "../modules/approval/exact-action";
+import { tenantTx } from "./db";
+import { toolScope } from "./run-loop-store";
+
+type Scope = { tenantId: string; companyId: string; runId: string; runStepId: string; claimStartedAt?: Date };
+
+// A retry can replace the step row, provider call id and approval. Only the
+// logical step and scoped action survive. Never persist arguments or outputs.
+export async function claimEffect(scope: Scope, tool: string, input: unknown) {
+  const { tenantId, companyId, runId, runStepId, claimStartedAt } = scope;
+  const action = canonicalize([tool, input]);
+  const where = await toolScope(tenantId, () => tenantTx(async tx => {
+    const [step] = await tx.$queryRaw<{ step_index: number }[]>`
+      SELECT s.step_index FROM run_steps s JOIN runs r ON r.id = s.run_id
+      JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
+      WHERE s.id = ${runStepId} AND r.id = ${runId} AND c.id = ${companyId}
+        AND c.tenant_id = ${tenantId} AND c.status = 'ACTIVE'
+        AND r.status = 'RUNNING' AND s.status = 'RUNNING'
+        AND (${claimStartedAt ?? null}::timestamptz IS NULL OR
+             s.started_at = (${claimStartedAt ?? null}::timestamptz AT TIME ZONE 'UTC'))
+      FOR UPDATE OF r,s FOR SHARE OF p,c`;
+    if (!step) throw new Error("Task unavailable");
+    const effectKey = createHash("sha256").update(JSON.stringify([step.step_index, action])).digest("hex");
+    const key = { tenantId, runId, effectKey };
+    const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
+    if (inserted.count === 1) return key;
+    const prior = await tx.taskEffect.findFirstOrThrow({ where: key });
+    return prior.completed ? "completed" : "unknown";
+  }));
+  if (typeof where === "string") return where;
+  // Separate commit. A lost response or failed acknowledgement leaves the
+  // original claim in place and cannot authorize another external action.
+  return () => toolScope(tenantId, () => tenantTx(tx =>
+    tx.taskEffect.updateMany({ where, data: { completed: true } })));
+}
