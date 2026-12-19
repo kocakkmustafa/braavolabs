@@ -436,5 +436,11 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Parameterized tenantTx compare-and-set by tenant, assignment and expected sequence after checking the authenticated channel and active attempt. Database clock prevents expired lease renewal."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/ordered-review.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Tenant transaction locks the waiting run and company plan, locks current tenant memberships and roles, then checks its UTC deadline against the database clock. Parameterized review evidence only."
   }
 ]
