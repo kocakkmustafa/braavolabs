@@ -1,3 +1,4 @@
+import { logger as taskLogger } from "../../lib/logger";
 import { auditHandler } from "./audit-export";
 import { capturePairingHandle } from "../device-pairing/handle";
 import { pairedApproval, pairedAudit, phoneDecision } from "./paired-approval";
@@ -523,7 +524,11 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           where: { id: connectionId, tenantId: req.auth!.tenantId },
         });
         if (!conn) throw new Error("connection not found");
+        const acknowledge = process.env.RUN_TASK_EFFECTS === "true"
+          ? await (await import("../../lib/task-effects")).claimControl(req.auth!.tenantId, approval.runId, { connectionId, action, targetId })
+          : undefined;
         const r = await runControlAction({ conn, actor: req.auth!.userId, type: action, targetId });
+        await acknowledge?.().catch(() => taskLogger.warn({ runId: approval.runId }, "Control acknowledgement unavailable"));
         resultText = `External control ${action} executed: ${r.detail ?? "ok"}`;
       } catch (err) {
         resultText = `External control ${action} failed: ${err instanceof Error ? err.message : String(err)}`;

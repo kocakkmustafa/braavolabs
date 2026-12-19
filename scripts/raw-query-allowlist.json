@@ -90,6 +90,12 @@
     "reason": "/health liveness probe `SELECT 1`: touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
   },
   {
+    "file": "packages/api/src/lib/task-effects.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "BRA-513 tenantTx binds tenant, active company, run, running step and optional attempt. FOR UPDATE locks run and step through claim insertion, FOR SHARE pins pipeline and company. Tagged parameters only."
+  },
+  {
     "file": "packages/api/src/lib/run-loop-store.ts",
     "kind": "queryRaw",
     "count": 3,
@@ -152,8 +158,8 @@
   {
     "file": "packages/api/src/modules/approval/paid-spend.ts",
     "kind": "executeRaw",
-    "count": 4,
-    "reason": "Advisory locks and lock_timeout for the paid-spend gate; the tx comes from deps.tx, which production wires to tenantTx (tool-executor.ts); bound parameters."
+    "count": 5,
+    "reason": "BRA-513 inserts the tenant and run scoped effect key atomically with grant consumption. Advisory locks and lock_timeout for the paid-spend gate; the tx comes from deps.tx, which production wires to tenantTx (tool-executor.ts); bound parameters."
   },
   {
     "file": "packages/api/src/modules/approval/paid-spend.ts",
@@ -376,5 +382,23 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "pgvector cosine-similarity search (`<=>`) the model API cannot express; tenant filter in SQL; `db` is the caller's client (the memory package has no tenant binding of its own, so a plain client runs unbound: the tenant filter in SQL is the guard); Prisma.sql with bound parameters."
+  },
+  {
+    "file": "packages/api/src/modules/slack/events.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Signed Slack lifecycle events only. Parameterized per-team transaction advisory lock inside explicit system tenantTx serializes the lookup with grant persistence. No row data read by this statement."
+  },
+  {
+    "file": "packages/api/src/modules/slack/events.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Signed Slack event inside runWithTenant and tenantTx. Bind tenant, installation, app, workspace and event time, locking the exact installation FOR UPDATE against disconnect. No token selected."
+  },
+  {
+    "file": "packages/api/src/modules/slack/router.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Authorized Slack install inside tenantTx. Parameterized per-team transaction advisory lock serializes the revocation fence and grant persistence. No row data read by this statement."
   }
 ]
