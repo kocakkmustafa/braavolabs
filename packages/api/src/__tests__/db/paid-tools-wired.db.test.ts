@@ -148,6 +148,43 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     for (let i = 0; i < count; i++) await db.activityLog.create({ data: { tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: `other-${randomUUID()}`, details: { toolName: tool, estimatedMicros: 1 } as never } });
   };
 
+  it("BRA-513 a concurrent effect claim rolls back grant consumption and spend", async () => {
+    const { reserveAndConsume } = await import("../../modules/approval/paid-spend");
+    const { tenantTx } = await import("../../lib/db");
+    const { runId, stepId } = await newRun();
+    const tenantId = seed.tenantId;
+    const id = await cardAndApprove("generate_image", { runId, stepId });
+    const where = { id, tenantId };
+    const card = await db.approval.findUniqueOrThrow({ where });
+    await db.taskEffect.create({ data: { tenantId, runId, effectKey: "taken" } });
+    const result = await inTenant(() => reserveAndConsume(
+      { db: db as never, tx: tenantTx as never },
+      { tenantId, runId, toolName: "generate_image", estimateMicros: 80000, spend: spendOf(),
+        expected: { tenantId, runId, actionHash: card.actionHash! }, minuteLimit: 5, paidBy: "tenant",
+        grantApprovalId: id, effectKey: "taken" },
+    ));
+    expect(result).toMatchObject({ ok: false, kind: "refused", gate: "record" });
+    expect((await db.approval.findUniqueOrThrow({ where })).consumedAt).toBeNull();
+    expect(await rowsOf(runId, "tool.spend")).toHaveLength(0);
+    expect(fetchCalls).toHaveLength(0);
+  });
+
+  it("BRA-513 suppresses a fresh request after an approved action without another card or spend", async () => {
+    vi.stubEnv("RUN_TASK_EFFECTS", "true");
+    try {
+      const r = await newRun();
+      const id = await cardAndApprove("generate_image", r);
+      expect((await replay(r, id, "generate_image")).outcomes[0].state).toBe("RAN");
+      const again = await executeTool("generate_image", withCompany("generate_image"), ctxOf(r));
+      expect(again).toMatchObject({ status: "FAILED", paidRefused: true });
+      expect(await cardCount(r.runId)).toBe(1);
+      expect(await rowsOf(r.runId, "tool.spend")).toHaveLength(1);
+      expect(fetchCalls).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   for (const n of NAMES) {
     it(`E2E ${n}: card -> approve -> ONE provider call -> a second replay does not run it again; paidBy ${PAID_BY[n]}; spend + result rows; approval says RAN`, async () => {
       const r = await newRun();
