@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 /**
  * Onboarding Router — Faz 8
  *
@@ -35,9 +36,9 @@ onboardingRouter.get("/status", async (req, res, next) => {
     const tenantId = req.auth!.tenantId;
 
     const [companyCount, hasRuns] = await Promise.all([
-      prisma.company.count({ where: { tenantId } }),
+      prisma.company.count({ where: { ...memberCompany(req.auth!) } }),
       prisma.run.count({
-        where: { pipeline: { company: { tenantId } } },
+        where: { pipeline: { company: memberCompany(req.auth!) } },
         take: 1,
       }),
     ]);
@@ -52,7 +53,7 @@ onboardingRouter.get("/status", async (req, res, next) => {
     // Check for first draft
     if (companyCount > 0) {
       const draftCount = await prisma.draft.count({
-        where: { company: { tenantId } },
+        where: { company: memberCompany(req.auth!) },
         take: 1,
       });
       steps.firstDraftCreated = draftCount > 0;

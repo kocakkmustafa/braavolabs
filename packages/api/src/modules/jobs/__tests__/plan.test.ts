@@ -248,7 +248,7 @@ describe("doğrulama, kimlik, tenant", () => {
     companyFindFirst.mockResolvedValue(null);
     const { nextErr } = await post({ message: "Rapor hazırla", workspaceId: "co-x" }, "tenant-2");
     expect(nextErr?.statusCode).toBe(404);
-    expect(companyFindFirst.mock.calls[0][0].where).toEqual({ id: "co-x", tenantId: "tenant-2" });
+    expect(companyFindFirst.mock.calls[0][0].where).toEqual({ id: "co-x", tenantId: "tenant-2", members: { some: { tenantId: "tenant-2", userId: "u-1" } } });
   });
 
   it("kimlik yok → 401 (gerçek authMiddleware, gövdeye ulaşmadan)", async () => {
@@ -410,7 +410,7 @@ describe("limiter bağlantısı ve fiyatsız model", () => {
     const { res, nextErr } = await post({ message: "Haftalık raporu hazırla", workspaceId: "co-1" });
     expect(nextErr).toBeUndefined();
     expect(res.body.intent).toBe("job");
-    expect(companyFindFirst.mock.calls[0][0].where).toEqual({ id: "co-1", tenantId: "tenant-1" });
+    expect(companyFindFirst.mock.calls[0][0].where).toEqual({ id: "co-1", tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "u-1" } } });
   });
 });
 describe("tur 2: ek-serbest kökler, tutarlılık, yanlış-pozitif sınırı", () => {

@@ -1,3 +1,4 @@
+import { requireMemberCompany } from "../../lib/company-scope";
 import { decodeTeamFile, encodeTeamFile } from "./team-file";
 /**
  * Template marketplace router.
@@ -60,6 +61,7 @@ const manageLibrary = requirePermission("marketplace:connector-manage");
 tenantRouter.post("/file/export", authMiddleware, manageLibrary, async (req, res, next) => {
   try {
     const { sourceCompanyId } = z.object({ sourceCompanyId: z.string().min(1).max(200) }).strict().parse(req.body);
+    await requireMemberCompany(sourceCompanyId, req.auth!);
     const snapshot = await exportCompanyToTemplate(sourceCompanyId, req.auth!.tenantId, "file");
     assertSnapshotPublishable(snapshot);
     res.set("Cache-Control", "no-store").json({ file: encodeTeamFile(snapshot) });
@@ -147,6 +149,7 @@ tenantRouter.post("/publish", authMiddleware, manageLibrary, async (req, res, ne
     if (body.pricing === "PAID" && !body.priceUsd) {
       throw new AppError(400, "PAID templates require priceUsd");
     }
+    await requireMemberCompany(body.sourceCompanyId, req.auth!);
     const snapshot = await exportCompanyToTemplate(body.sourceCompanyId, req.auth!.tenantId);
     assertSnapshotPublishable(snapshot); // BRA-111b
     // BRA-217: a template other tenants install must not carry a tool the publisher may not assign (publisher role

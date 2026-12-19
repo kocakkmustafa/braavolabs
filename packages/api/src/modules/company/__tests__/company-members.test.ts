@@ -73,7 +73,7 @@ beforeEach(() => {
   db.logs = []; db.where = []; db.seq = 0;
   db.companies = [{ id: "co-1", tenantId: "t-1" }, { id: "co-B", tenantId: "t-B" }];
   db.users = [
-    { id: "u-1", tenantId: "t-1", name: "Ada", email: "ada@example.invalid" },
+    { id: "u-1", tenantId: "t-1", name: "Ada", email: "ada@example.invalid", role: "ADMIN" },
     { id: "u-2", tenantId: "t-1", name: "Bo", email: "bo@example.invalid" },
     { id: "u-B", tenantId: "t-B", name: "Zed", email: "zed@example.invalid" },
   ];
@@ -220,4 +220,11 @@ describe("GET /", () => {
     const { res } = await call(H.list);
     expect(res.body.members.map((m: any) => m.userId)).toEqual(["u-1"]);
   });
+});
+
+it("rejects an admin demoted while waiting for the company lock", async () => {
+  db.users[0].role = "MEMBER";
+  const { err } = await call(H.add, { body: { userId: "u-2" } });
+  expect(status(err)).toBe(403);
+  expect(db.logs).toEqual([]);
 });

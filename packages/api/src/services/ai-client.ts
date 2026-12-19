@@ -1006,6 +1006,11 @@ export async function chatCompletion(
   maxTokens = 4096,
   options: ChatCompletionOptions = {},
 ): Promise<ChatCompletionResult> {
+  // This transport has no all-in price guarantee. Only the offline path
+  // enforces a local destination on every hop, even for CUSTOM endpoints.
+  if (process.env.PROVIDER_SPEND_CAP === "true" && !(envOfflineMode() && LOCAL_PROVIDERS.has(config.provider))) {
+    throw new Error("Provider spend blocked: unbounded transport");
+  }
   // Before credentials, DNS, retries or any transport; unsupported explicit controls fail closed.
   assertReasoningEffortSupported(config, options.reasoningEffort);
   const tools = options.tools?.length ? options.tools : undefined;

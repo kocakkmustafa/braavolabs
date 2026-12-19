@@ -24,6 +24,11 @@ export class Registry {
   constructor(readonly state: State, now: number) {
     this.timestamp = new Date(now).toISOString();
     this.deadline = now + 1000;
+    // Older clients broadcast moves across all joined rooms. Preserve sequence
+    // numbers without replaying those unscoped locations or actions.
+    for (const event of state.feed) {
+      if (event.type === "user_moved" && event.data && "from" in event.data) event.data = {};
+    }
     // Legacy presence clients renew globally. Native clients opt into
     // independent leases, so switching rooms cannot renew an abandoned one.
     for (const [id, room] of Object.entries(state.rooms)) {
@@ -64,7 +69,8 @@ export class Registry {
   snapshot(id: string) {
     const room = this.state.rooms[id];
     return {
-      participants: this.state.users.filter(u => room?.members.includes(u.userId)),
+      participants: this.state.users.filter(u => room?.members.includes(u.userId))
+        .map(u => ({ ...u, currentPage: "/", currentAction: undefined })),
       control: room?.control ?? null,
     };
   }

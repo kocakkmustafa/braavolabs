@@ -1,0 +1,64 @@
+import { createHash } from "node:crypto";
+import { expect, it } from "vitest";
+import { approved, rejected } from "../../device-pairing/__tests__/audit-receipt-v1.json";
+import { verifyPairedChain } from "../paired-chain";
+
+const stream = "a".repeat(32);
+const zero = "0".repeat(64);
+const midnight = Date.UTC(2027, 1, 1);
+function fixture(times: number[]) {
+  let previous = zero;
+  let previousDay = zero;
+  let lastDay = -1;
+  let count = 0;
+  const head = { stream, position: times.length, digest: zero };
+  const rows = times.map((recordedMs, i) => {
+    const position = i + 1;
+    const day = Math.floor(recordedMs / 86400000);
+    if (day !== lastDay) {
+      lastDay = day;
+      previousDay = previous;
+      count = 0;
+    }
+    count++;
+    const r = i === 0 ? approved : i === 1 ? rejected : {
+      ...approved, receiptRef: "b".repeat(32), scope: { ...approved.scope, approvalRef: "c".repeat(32) },
+    };
+    const digest = createHash("sha256").update([
+      "braavo.daily.v1", stream, position, recordedMs, day, count, previousDay, previous,
+      "braavo.decision-audit", 1, r.receiptRef, r.actorRef, r.deviceRef, r.sessionRef,
+      r.phoneSessionRef, r.decision, r.decidedAtMs, r.scope.tenantRef, r.scope.runRef,
+      r.scope.approvalRef, r.scope.actionRef,
+    ].join("|")).digest("hex");
+    previous = digest;
+    return { stream, position, recordedMs, day, count, previousDay, receipt: r, digest, head };
+  });
+  head.digest = previous;
+  return { rows, head };
+}
+
+it("links occupied UTC days across midnight, same milliseconds and gaps", () => {
+  for (const offset of [0, 2 * 86400000]) {
+    const { rows, head } = fixture([midnight - 1, midnight + offset, midnight + offset]);
+    expect(verifyPairedChain(rows, head)).toBe(true);
+    const [a, b, c] = rows;
+    for (const invalid of [[], [b, c], [a, c], [a, b], [a, c, b], [a, b, b], [a, b, c, c],
+      [a, { ...b, previousDay: zero }, c], [a, b, { ...c, count: 1 }]]) {
+      expect(verifyPairedChain(invalid, head)).toBe(false);
+    }
+    expect(verifyPairedChain(rows, { ...head, digest: zero })).toBe(false);
+  }
+});
+
+it("rejects edits, extra fields, unsigned stop substitution and stale anchors", () => {
+  const { rows, head } = fixture([midnight, midnight + 1]);
+  const [a, b] = rows;
+  for (const edit of [{ decision: "APPROVED" }, { decision: "STOPPED" }, { version: 2 },
+    { actorRef: stream }, { deviceRef: stream }, { decidedAtMs: 1 }, { nonce: "hidden" },
+    { scope: { ...rejected.scope, actionRef: stream } }]) {
+    expect(verifyPairedChain([a, { ...b, receipt: { ...rejected, ...edit } }], head)).toBe(false);
+  }
+  expect(verifyPairedChain(fixture([midnight]).rows, head)).toBe(false);
+  const reversed = fixture([midnight, midnight - 1]);
+  expect(verifyPairedChain(reversed.rows, reversed.head)).toBe(false);
+});
