@@ -6,11 +6,11 @@ CREATE TABLE job_alerts (
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE ON UPDATE CASCADE,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE ON UPDATE CASCADE,
   owner_id TEXT NOT NULL,
-  version TIMESTAMP(3) NOT NULL,
-  due_at TIMESTAMP(3),
-  attempts INTEGER NOT NULL DEFAULT 0,
+  version TIMESTAMPTZ(3) NOT NULL,
+  due_at TIMESTAMPTZ(3),
+  attempts BIGINT NOT NULL DEFAULT 0,
   outcome TEXT NOT NULL DEFAULT 'pending',
-  updated_at TIMESTAMP(3) NOT NULL
+  updated_at TIMESTAMPTZ(3) NOT NULL
 );
 CREATE INDEX job_alerts_tenant_id_due_at_idx ON job_alerts(tenant_id, due_at);
 CREATE INDEX job_alerts_run_id_idx ON job_alerts(run_id);

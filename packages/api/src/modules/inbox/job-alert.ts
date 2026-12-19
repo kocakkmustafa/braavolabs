@@ -89,7 +89,7 @@ export async function drainAlerts(tenantId: string, send = sendJobAlert) {
       data: { attempts: { increment: 1 }, dueAt: lease, outcome: "sending" },
     });
     if (!claim.count) continue;
-    const attempts = a.attempts + 1;
+    const attempts = a.attempts + 1n;
     const fence = { ...key, attempts, dueAt: lease };
     // Serialize revocation and reassignment with the bounded provider call.
     // Recheck the canonical bucket after locking, using the same connection.
@@ -103,7 +103,7 @@ export async function drainAlerts(tenantId: string, send = sendJobAlert) {
         JOIN users u ON u.id = m.user_id AND u.tenant_id = a.tenant_id
         JOIN notification_prefs n ON n.user_id = u.id AND n.runs
         WHERE a.id = ${a.id} AND a.tenant_id = ${tenantId} AND a.owner_id = ${a.ownerId}
-          AND a.run_id = ${a.runId} AND a.attempts = ${attempts} AND a.due_at = (${lease}::timestamptz AT TIME ZONE 'UTC')
+          AND a.run_id = ${a.runId} AND a.attempts = ${attempts} AND a.due_at = ${lease}
         FOR SHARE OF a,r,p,c,m,u,n`;
       return locked.length === 1 && await current(a, tx) && Date.now() < +lease && !stopping;
     };
@@ -114,12 +114,12 @@ export async function drainAlerts(tenantId: string, send = sendJobAlert) {
     } catch {
       // Leave a retryable row. Never persist transport exceptions or tokens.
     }
-    const dueAt = outcome === "retry" ? new Date(Date.now() + Math.min(900, 30 * 2 ** (attempts - 1)) * 1000) : null;
+    const dueAt = outcome === "retry" ? new Date(Date.now() + Math.min(900, 30 * 2 ** Number(a.attempts)) * 1000) : null;
     await tenantTx(async tx => {
       const saved = await tx.jobAlert.updateMany({ where: fence, data: { outcome, dueAt } });
       if (saved.count) await tx.activityLog.create({ data: {
         tenantId, actor: "system", action: "job.alert", resource: "run", resourceId: a.runId,
-        details: { outcome, attempts, delayMs: Date.now() - +a.version },
+        details: { outcome, attempts: Number(attempts), delayMs: Date.now() - +a.version },
       } });
     });
   }

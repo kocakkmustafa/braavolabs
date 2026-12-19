@@ -2848,11 +2848,11 @@ model JobAlert {
   runId     String    @map("run_id")
   run       Run       @relation(fields: [runId], references: [id], onDelete: Cascade)
   ownerId   String    @map("owner_id")
-  version   DateTime
-  dueAt     DateTime? @map("due_at")
-  attempts  Int       @default(0)
+  version   DateTime @db.Timestamptz(3)
+  dueAt     DateTime? @map("due_at") @db.Timestamptz(3)
+  attempts  BigInt       @default(0)
   outcome   String    @default("pending")
-  updatedAt DateTime  @updatedAt @map("updated_at")
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([tenantId, dueAt])
   @@index([runId])
