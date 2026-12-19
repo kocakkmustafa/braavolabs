@@ -41,6 +41,13 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
       AND r.resume_cursor = ${stepIndex} AND p.pipeline_type = 'SEQUENTIAL'
     FOR UPDATE OF r FOR SHARE OF p, c`;
   if (!run?.owner || runId.startsWith("pr16_") || reviewHash(run.steps) !== actionHash) deny();
+  // The owner is transferable. Require the original authenticated requester
+  // and reject reassignment, including transfer away and back.
+  const origins = await tx.activityLog.findMany({
+    where: { tenantId, resource: "run", resourceId: runId, action: { in: ["run.start", "run.owner.assign"] } },
+    select: { actor: true, action: true }, take: 2,
+  });
+  if (origins.length !== 1 || origins[0].action !== "run.start" || origins[0].actor !== run.owner) deny();
   const sorted = steps.parse(run.steps).map((step, i) => ({ ...step, order: step.order ?? i }))
     .sort((a, b) => a.order - b.order);
   const step = sorted[stepIndex];

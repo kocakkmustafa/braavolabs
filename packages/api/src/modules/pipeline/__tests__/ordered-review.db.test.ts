@@ -15,17 +15,20 @@ it.skipIf(!hasTestDb)("serializes named decisions and invalidates stale authorit
     }
     const act = (userId: string, raw: unknown, tenant = tenantId) =>
       db.$transaction(tx => recordOrderedReview(tx, { tenantId: tenant, userId }, raw));
-    async function setup(reviewers = [first, second]) {
+    async function setup(reviewers = [first, second], starter = owner) {
       const steps = [{ name: "check", agentRole: "writer", config: { orderedApprovers: reviewers } }];
       await db.pipeline.updateMany({ where: { id: pipelineId, company: { tenantId } }, data: { steps } });
       const run = await db.run.create({ data: { tenantId, pipelineId, workspaceId: companyId,
         ownerUserId: owner, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
         deadline: new Date(Date.now() + 60000), resumeCursor: 0 } });
+      await db.activityLog.create({ data: { tenantId, actor: starter, action: "run.start",
+        resource: "run", resourceId: run.id } });
       return { runId: run.id, planVersion: 1, companyId, stepIndex: 0, actionHash: reviewHash(steps),
         kind: "select", reviewers };
     }
     await expect(act(owner, await setup([owner]))).rejects.toThrow();
     await expect(act(owner, await setup([first, first]))).rejects.toThrow();
+    await expect(act(owner, await setup([first], first))).rejects.toThrow();
     const select = await setup();
     const { reviewers, ...scope } = select;
     await expect(act(other, select)).rejects.toThrow();
