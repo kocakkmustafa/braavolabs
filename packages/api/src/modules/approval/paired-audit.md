@@ -1,0 +1,72 @@
+# G04 decision receipts for EKP-04 and GOZ-09
+
+## Read boundary
+
+Keep OFF. Apply 20261219123500_paired_audit_receipts after #700, then
+paired-delivery-grants.sql as owner before activation. No new runtime schema
+access. Production needs the trusted computer-step producer and enrolled
+mobile signing submission. Exact actions, paired outbox configuration and
+paired phone decisions are prerequisites. Do not turn these on for exports.
+
+GET /api/v1/approvals/{approvalId}/paired/receipt uses authenticated middleware
+and pairedAudit(req) on the server. It returns one strict receiptV1 object,
+private, no-store. Only the original actor with current verified ADMIN/OWNER
+access and membership in the original active company can read. The executor
+binds tenant context in a new transaction. Never pass client identity overrides,
+a deciding transaction or a general app connection. A different admin cannot
+read it. Missing credentials fail authentication. Unavailable, unauthorized
+after authentication, disabled or invalid receipts give 404 {"error":"Not found"}.
+No list, reverse lookup, tenant-wide auditor permission or pagination exists.
+
+Only a committed paired_audit.decisions row with its atomic immutable projection
+can produce a receipt. No backfill, preflight, outbox, ordinary approval,
+unsigned cancellation, rollback or inference from HTTP success. Retirement
+does not erase evidence. A receipt grants no authority to decide or resume.
+
+## Allowed data
+
+Use the existing strict parser in device-pairing/decision-receipt.ts for each
+server result. Reject the entire object on unknown fields (including nested),
+wrong version, invalid refs or missing fields. Never copy raw records, URLs,
+identities, keys, nonces, signatures, action hashes, user text or errors.
+Example of the complete allowed shape (synthetic only)
+
+```json
+{
+  "protocol": "braavo.decision-audit",
+  "version": 1,
+  "receiptRef": "c33d2025bbeca226b7f3068083a80811",
+  "actorRef": "b3ea6eb80bf0aea36aa9e2ae06a8f4c0",
+  "deviceRef": "be096b57fc631ea82118d5462f0613ea",
+  "sessionRef": "7a5bb3267f5e06a7ef154c8796286b5a",
+  "phoneSessionRef": "90b58135c47649aecccf9b2ac93c8b35",
+  "decidedAtMs": 1800000001000,
+  "decision": "APPROVED",
+  "scope": {
+    "tenantRef": "ca065a8303b4bb785b10acfb91306483",
+    "runRef": "a0c0ed64aa0036b8b144f834ad037be3",
+    "approvalRef": "daa467994bd4c1f418327bc2a7286057",
+    "actionRef": "b580f56f1336dd73d61a4d83c2efeaf8"
+  }
+}
+```
+
+The sibling rejected vector in device-pairing/__tests__/audit-receipt-v1.json
+illustrates REJECTED. An extra scope.actionHash or a top-level email invalidates
+either example. Database claim time is UTC epoch milliseconds. Receipt UUIDs
+lose hyphens. Other refs are persistent random UUIDs per tenant and subject
+kind. Device includes the key binding. Session is the origin, phoneSessionRef
+the separate phone. Action includes run, relay, task, local action and revision.
+Treat all refs and time as linkable pseudonymous data within the tenant.
+
+## Downstream ownership
+
+- EKP-04 can use the single authorized projection for download redaction.
+  Recheck authorization at download. Omit unnecessary refs, never join to raw
+  data or fall back to unfiltered logs. Separate formats need their own schema.
+- GOZ-09 can verify a separately versioned export over the exact redacted
+  content. Define canonical encoding, integrity proof, completeness and replay
+  checks separately. This receipt is neither device-signed nor proof of an
+  exhaustive export. Fail closed on missing evidence for a requested event.
+- Broader access or bulk reads require a separately reviewed authorization
+  policy and backend interface. Neither consumer should query private tables.
