@@ -1,0 +1,58 @@
+import { createHash } from "node:crypto";
+import { tenantTx } from "../../lib/db";
+import { currentTenantId } from "../../lib/tenant-context";
+import { lockMembership } from "./access";
+
+type Actor = { tenantId: string; userId: string; companyId: string };
+type DocumentSource = { signal: AbortSignal; read(): Promise<string | null> };
+
+// Private session capability, never deserialize either argument from an HTTP
+// body. The issuer must supply authenticated scope and a trusted live reader.
+// No durable index, memory promotion, provider or agent access.
+export async function bindKnowledgeDocument(
+  { tenantId, userId, companyId }: Actor, { signal, read }: DocumentSource,
+) {
+  let revoked = false;
+  const revoke = () => { revoked = true; };
+  const active = () => !revoked && !signal.aborted && currentTenantId() === tenantId;
+  async function version() {
+    if (!active()) return null;
+    return tenantTx(async tx => {
+      const m = await lockMembership(tx, { tenantId, userId }, companyId);
+      return JSON.stringify([m.membershipId, m.role, m.tenantRole, m.authorityVersion]);
+    }).catch(() => null);
+  }
+
+  // No locks across file IO. Validate the row versions on both sides.
+  const pinned = await version();
+  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+  async function snapshot() {
+    if (!pinned || !active()) return null;
+    try {
+      const text = await read();
+      if (typeof text === "string" && text.trim() && !text.includes("\0") &&
+          Buffer.byteLength(text) <= 65536 && await version() === pinned && active()) {
+        return text;
+      }
+    } catch {
+      // Reader failures invalidate this binding without exposing host details.
+    }
+    return null;
+  }
+
+  const initial = await snapshot();
+  if (!initial || !active()) return null;
+  const fingerprint = digest(initial);
+
+  async function retrieve(actor: Actor, query: string) {
+    if (actor.tenantId !== tenantId || actor.userId !== userId || actor.companyId !== companyId ||
+        !active() || !query.trim() || query.length > 256) return null;
+    const text = await version() === pinned ? await snapshot() : null;
+    if (!text || !active() || digest(text) !== fingerprint) {
+      revoke();
+      return null;
+    }
+    return text.split(/\r?\n/).find(line => line.includes(query)) ?? null;
+  }
+  return { retrieve, revoke };
+}
