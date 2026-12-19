@@ -1,9 +1,21 @@
 [
   {
-    "file": "packages/api/src/modules/agent/computer-loop.ts",
-    "kind": "queryRaw",
+    "file": "packages/api/src/scripts/mcp-issuer.ts",
+    "kind": "transaction",
     "count": 1,
-    "reason": "Restricted tenant-bound pairing executor. Parameterized single-use computer spend verifies the exact signed review and current assignment under lock before commit."
+    "reason": "Dedicated MCP issuer only. Repeatable-read snapshots bind tenant before accessing any rows. No runtime client fallback."
+  },
+  {
+    "file": "packages/api/src/scripts/mcp-issuer.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Validate dedicated non-bypass login before any tenant access and derive five-minute expiry from database time. No interpolated SQL."
+  },
+  {
+    "file": "packages/api/src/scripts/mcp-issuer.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Set transaction-local app.tenant_id from validated issuer target before any source or binding operation."
   },
   {
     "file": "packages/api/src/modules/approval/paired-audit.ts",
@@ -142,6 +154,12 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Advisory lock keyed by the paid-action digest so parallel identical paid calls open one approval card; inside tenantTx; digest is a bound parameter."
+  },
+  {
+    "file": "packages/api/src/modules/agent/computer-loop.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Restricted tenant-bound pairing executor. Parameterized single-use computer spend verifies the exact signed review and current assignment under lock before commit."
   },
   {
     "file": "packages/api/src/modules/agent/version-control.ts",
