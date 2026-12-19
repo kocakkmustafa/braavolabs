@@ -20,6 +20,13 @@ test("a migration with both timeouts first and plain additive DDL is green", () 
   assert.deepEqual(checkSql(`${TIMEOUTS}ALTER TABLE t ADD COLUMN c TEXT;\n`), []);
 });
 
+test("a BEFORE TRUNCATE event is safe but a following TRUNCATE still requires approval", () => {
+  const guard = TIMEOUTS + "CREATE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON audit.events FOR EACH STATEMENT EXECUTE FUNCTION audit.deny();";
+  assert.deepEqual(checkSql(guard), []);
+  assert.ok(rules(guard + " TRUNCATE audit.events;").includes("data-loss"));
+  assert.ok(rules(guard + " DELETE FROM audit.events;").includes("data-loss"));
+});
+
 test("missing lock_timeout is red", () => {
   assert.ok(rules("SET statement_timeout = '60s';\nALTER TABLE t ADD COLUMN c TEXT;").includes("timeouts"));
 });
