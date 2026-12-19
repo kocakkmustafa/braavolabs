@@ -114,7 +114,7 @@ describe("PATCH /:companyId/agents/:agentId and nl-edit/apply (the acting role r
   it.each([
     ["patch", "/:companyId/agents/:agentId", (tools: string[]) => ({ tools })],
     ["post", "/:companyId/agents/:agentId/nl-edit/apply", (tools: string[]) => ({
-      updatedConfig: { name: "n", role: "support_bot", systemPrompt: "Müşteri sorularını nazikçe yanıtla ve çöz.", model: "m", maxTokens: 100, temperature: 0.5, tools },
+      confirmed: true, updatedConfig: { name: "n", role: "support_bot", systemPrompt: "Müşteri sorularını nazikçe yanıtla ve çöz.", model: "m", maxTokens: 100, temperature: 0.5, tools },
     })],
   ] as const)("%s: MEMBER adding an elevated tool -> 403 and no write; ADMIN (TEAM) -> written", async (method, path, mk) => {
     const a = setupUpdate([OPEN]);
@@ -136,14 +136,14 @@ describe("PATCH /:companyId/agents/:agentId and nl-edit/apply (the acting role r
 
 describe("POST /:id/agents/compose/confirm (model-chosen list)", () => {
   it("a MEMBER's confirm drops the elevated tool, stores the rest and reports it", async () => {
-    const r = await call("/:id/agents/compose/confirm", { draft: { ...AGENT, tools: [OPEN, ELEVATED] } }, "MEMBER");
+    const r = await call("/:id/agents/compose/confirm", { confirmed: true, draft: { ...AGENT, tools: [OPEN, ELEVATED] } }, "MEMBER");
     expect(r.error).toBeUndefined();
     expect(r.body.droppedTools).toContain(ELEVATED);
     expect(db.prisma.agent.create.mock.calls[0][0].data.tools).toEqual([OPEN]);
   });
 
   it("an ADMIN on a TEAM plan keeps it", async () => {
-    const r = await call("/:id/agents/compose/confirm", { draft: { ...AGENT, tools: [OPEN, ELEVATED] } }, "ADMIN");
+    const r = await call("/:id/agents/compose/confirm", { confirmed: true, draft: { ...AGENT, tools: [OPEN, ELEVATED] } }, "ADMIN");
     expect(r.body.droppedTools ?? []).not.toContain(ELEVATED);
     expect(db.prisma.agent.create.mock.calls[0][0].data.tools).toEqual([OPEN, ELEVATED]);
   });

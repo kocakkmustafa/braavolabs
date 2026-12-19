@@ -55,19 +55,45 @@ d("NL-edit tool adding (BRA-261), real Postgres + real router + real tool policy
     const res = { statusCode: 200, body: undefined as any, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
     let err: any;
     await runWithTenant(seed.tenantId, async () => {
-      await handler({ params: { companyId: seed.companyId, agentId }, body, query: {}, auth: { tenantId: seed.tenantId, userId, role } }, res, (e?: unknown) => { err = e; });
+      await handler({ params: { id: seed.companyId, companyId: seed.companyId, agentId }, body, query: {}, auth: { tenantId: seed.tenantId, userId, role } }, res, (e?: unknown) => { err = e; });
     });
     return { res, err };
   }
   const agentRow = () => db.agent.findUniqueOrThrow({ where: { id: agentId, company: { tenantId: seed.tenantId } } });
   const reset = () => db.agent.update({ where: { id: agentId, company: { tenantId: seed.tenantId } }, data: { name: "Writer", systemPrompt: "base prompt", model: "claude-haiku-5-5", tools: BASE_TOOLS } });
 
-  /** preview -> apply exactly as the UI does: the client sends back what the preview returned. */
+  it("requires approval before writing agents, versions or audit entries", async () => {
+    const { companyRouter } = await import("../../modules/company/router");
+    const confirm = getHandler(companyRouter as Router, "post", "/:id/agents/compose/confirm");
+    const draft = { name: "Reviewer", role: "reviewer", systemPrompt: "Use only the approved instructions.", tools: [] };
+    const updatedConfig = { ...draft, model: "claude-haiku-5-5", temperature: 0.7, maxTokens: 1024 };
+    const snapshot = async () => ({
+      agents: await db.agent.findMany({ where: { companyId: seed.companyId, company: { tenantId: seed.tenantId } } }),
+      versions: await db.agentVersion.count({ where: { agent: { company: { tenantId: seed.tenantId } } } }),
+      audit: await db.activityLog.count({ where: { tenantId: seed.tenantId } }),
+    });
+    const before = await snapshot();
+    for (const decision of [{}, { confirmed: false }, { confirmed: "true" }, { confirmed: false, action: "REJECT" },
+      { confirmed: true, action: "REJECT" }, { confirmed: true, cancelled: true }]) {
+      expect((await call(confirm, "OWNER", { draft, ...decision })).err?.name).toBe("ZodError");
+      expect((await call(apply, "OWNER", { updatedConfig, ...decision })).err?.name).toBe("ZodError");
+    }
+    expect((await call(apply, "OWNER", { confirmed: true, updatedConfig: { ...updatedConfig, approved: false } })).err?.name).toBe("ZodError");
+    expect(await snapshot()).toEqual(before);
+    const created = await call(confirm, "OWNER", { confirmed: true, draft });
+    expect(created.err).toBeUndefined();
+    expect((await snapshot()).agents).toContainEqual(expect.objectContaining({ ...draft, id: created.res.body.agent.id }));
+    expect((await call(apply, "OWNER", { confirmed: true, updatedConfig })).err).toBeUndefined();
+    expect((await agentRow()).systemPrompt).toBe(draft.systemPrompt);
+    await reset();
+  });
+
+  /** Preview and explicitly approve the returned config. */
   async function previewThenApply(role: string, instruction: string) {
     await reset();
     const p = await call(preview, role, { instruction });
     expect(p.err).toBeUndefined();
-    const a = await call(apply, role, { updatedConfig: p.res.body.preview.updatedConfig });
+    const a = await call(apply, role, { confirmed: true, updatedConfig: p.res.body.preview.updatedConfig });
     return { p: p.res.body, a };
   }
 
@@ -140,7 +166,7 @@ d("NL-edit tool adding (BRA-261), real Postgres + real router + real tool policy
   it("APPLY STAYS GUARDED: a client that sends an unregistered name itself still gets 400 and NOTHING is written", async () => {
     await reset();
     const before = await agentRow();
-    const a = await call(apply, "OWNER", { updatedConfig: { name: "Writer", role: "writer", systemPrompt: "changed", model: "claude-sonnet-5-5", temperature: 0.7, maxTokens: 1024, tools: ["web_search", "send_email"] } });
+    const a = await call(apply, "OWNER", { confirmed: true, updatedConfig: { name: "Writer", role: "writer", systemPrompt: "changed", model: "claude-sonnet-5-5", temperature: 0.7, maxTokens: 1024, tools: ["web_search", "send_email"] } });
     expect(a.err?.status ?? a.err?.statusCode).toBe(400);
     const after = await agentRow();
     expect(after.systemPrompt).toBe(before.systemPrompt);
@@ -150,12 +176,12 @@ d("NL-edit tool adding (BRA-261), real Postgres + real router + real tool policy
   it("legacy: an agent that ALREADY carries a v0.2.8 invented name keeps it through an unrelated edit, and the user can still remove it by name", async () => {
     await db.agent.update({ where: { id: agentId, company: { tenantId: seed.tenantId } }, data: { tools: ["web_search", "post_to_linkedin"] } });
     const p = await call(preview, "OWNER", { instruction: "use sonnet" });
-    const a = await call(apply, "OWNER", { updatedConfig: p.res.body.preview.updatedConfig });
+    const a = await call(apply, "OWNER", { confirmed: true, updatedConfig: p.res.body.preview.updatedConfig });
     expect(a.err).toBeUndefined();
     expect((await agentRow()).tools).toEqual(["web_search", "post_to_linkedin"]);
 
     const p2 = await call(preview, "OWNER", { instruction: "remove linkedin tool" });
-    const a2 = await call(apply, "OWNER", { updatedConfig: p2.res.body.preview.updatedConfig });
+    const a2 = await call(apply, "OWNER", { confirmed: true, updatedConfig: p2.res.body.preview.updatedConfig });
     expect(a2.err).toBeUndefined();
     expect((await agentRow()).tools).toEqual(["web_search"]);
   });
