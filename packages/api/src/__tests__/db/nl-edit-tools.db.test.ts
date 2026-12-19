@@ -66,7 +66,7 @@ d("NL-edit tool adding (BRA-261), real Postgres + real router + real tool policy
     const { companyRouter } = await import("../../modules/company/router");
     const confirm = getHandler(companyRouter as Router, "post", "/:id/agents/compose/confirm");
     const draft = { name: "Reviewer", role: "reviewer", systemPrompt: "Use only the approved instructions.", tools: [] };
-    const updatedConfig = { ...draft, model: "claude-haiku-5-5", temperature: 0.7, maxTokens: 1024 };
+    const updatedConfig = { ...draft, role: "writer", model: "claude-haiku-5-5", temperature: 0.7, maxTokens: 4096 };
     const snapshot = async () => ({
       agents: await db.agent.findMany({ where: { companyId: seed.companyId, company: { tenantId: seed.tenantId } } }),
       versions: await db.agentVersion.count({ where: { agent: { company: { tenantId: seed.tenantId } } } }),
