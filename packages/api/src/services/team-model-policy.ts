@@ -30,7 +30,7 @@ export class TeamModelDenied extends AppError {
 
 // Server-owned snapshot. Once a tenant opts in, every company needs an explicit
 // rule. Never interpret missing attribution or malformed configuration as OFF.
-export function teamDispatch(tenant?: string, team?: Team) {
+export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string) {
   const raw = process.env.TEAM_MODEL_POLICIES;
   if (raw === undefined) return;
   let rules: z.infer<typeof policies>;
@@ -38,7 +38,7 @@ export function teamDispatch(tenant?: string, team?: Team) {
   catch { throw new TeamModelDenied(); }
 
   const actor = actors.getStore();
-  const ids = [tenant, team?.tenantId, actor?.tenantId, currentTenantId()].filter(x => x !== undefined);
+  const ids = [tenant, chainTenant, team?.tenantId, actor?.tenantId, currentTenantId()].filter(x => x !== undefined);
   const tenantId = ids[0];
   if (!tenantId || ids.some(value => value !== tenantId)) throw new TeamModelDenied();
   if (!rules.some(rule => rule.tenantId === tenantId)) return;

@@ -1,3 +1,4 @@
+import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
 import { observeTurn } from "../run/cost-attribution";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
 import { observeServerLoop } from "../run/execution-host";
@@ -1142,6 +1143,7 @@ async function runProviderAgentLoopInner(
   // bidirectional converters needed, plan A8).
   const pendingLinks: ProviderChainLink[] = [...(failover?.chain ?? [])];
   let activeSource: ProviderChainSource | undefined = failover?.source;
+  const authorizeModel = teamDispatch(config.tenantId, govContext, failover?.tenantId);
   const cbTenant = failover?.tenantId ?? govContext?.tenantId;
   // SEC-BRA-06c: acting tenant for ungoverned tool scoping (also on the aiConfigOverride path).
   const toolTenant = cbTenant ?? config.tenantId;
@@ -1325,16 +1327,23 @@ async function runProviderAgentLoopInner(
      * either dial funnel into the failover catch below. */
     let settled: { actual: bigint; overrun: boolean } | undefined;
     const attemptTurn = async (): Promise<ChatCompletionResult> => {
+      // The active link can change between turns or after a provider failure.
+      // Bind the effective effort to this attempt and recheck on transport retries.
+      const effort = authorizeModel ? await authorizeModel(callConfig, config.reasoningEffort) : config.reasoningEffort;
+      const checkAttempt = authorizeModel ? async () => {
+        await beforeModel?.();
+        await authorizeModel(callConfig, config.reasoningEffort);
+      } : beforeModel;
       const wantNativeTools = toolUseMode === "native" && toolDefs.length > 0;
       if (govContext && capped && !offlineLocal) {
         if (LOCAL_PROVIDERS.has(callConfig.provider)) throw new SpendBlocked("unverified local endpoint");
         const tools = wantNativeTools ? toolDefs : undefined;
         try {
-          await beforeModel?.();
+          await checkAttempt?.();
           const posted = await reservedProviderCall(govContext, {
             provider: callConfig.provider, model: callConfig.model, source: activeSource, remaining: budgetUsd - totalCost, turn: turnBase + turn,
-            payload: [effectiveSystemPrompt, messages, maxTokens, tools, config.reasoningEffort],
-          }, beforeModel);
+            payload: [effectiveSystemPrompt, messages, maxTokens, tools, effort],
+          }, checkAttempt);
           settled = posted;
           return posted.result;
         } catch (err) {
@@ -1349,8 +1358,8 @@ async function runProviderAgentLoopInner(
           messages,
           maxTokens,
           wantNativeTools ? toolDefs : undefined,
-          config.reasoningEffort,
-          beforeModel,
+          effort,
+          checkAttempt,
         );
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
@@ -1365,7 +1374,7 @@ async function runProviderAgentLoopInner(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
-          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, config.reasoningEffort, beforeModel);
+          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, checkAttempt);
         }
         throw err;
       }
@@ -1383,7 +1392,7 @@ async function runProviderAgentLoopInner(
         recordProviderSuccess(cbTenant, callConfig.provider);
         break;
       } catch (err) {
-        if (err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
+        if (err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError || err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
         const cls = classifyProviderError(err);
         // FATAL = request-shape error; says nothing about provider health
         // and would replay identically elsewhere — never breaker-counted,
@@ -1663,6 +1672,7 @@ export async function runAgentLoop(config: {
   // Route to local CLI if configured
   if (env.LLM_PROVIDER === "local") {
     const gov = config.govContext;
+    if (teamDispatch(config.tenantId, gov)) throw new TeamModelDenied();
     if (gov && (process.env.PROVIDER_SPEND_CAP === "true" || process.env.RUN_LOOP_BUDGET === "true")) throw new SpendBlocked("unbounded");
     if (gov?.toolGuard) throw new Error("Local CLI cannot attest individual tool completions");
     let admitted = false;
