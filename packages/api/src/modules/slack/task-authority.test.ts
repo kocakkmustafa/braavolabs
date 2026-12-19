@@ -6,6 +6,7 @@ import { slackTaskLookup } from "./task-authority";
 
 const tx = vi.hoisted(() => ({
   user: { findFirst: vi.fn() },
+  companyMember: { findFirst: vi.fn() },
   company: { findFirst: vi.fn() },
   slackInstallation: { findUnique: vi.fn() },
 }));
@@ -21,6 +22,7 @@ function fixture() {
   const grant = { id: "grant", appId: "A1", tenantId: "tenant", teamId: "T1", scopes, revoking: false,
     sealed: seal(config.key, installationContext("A1", "tenant", "T1"), "synthetic") };
   tx.user.findFirst.mockResolvedValue({ role: "ADMIN" });
+  tx.companyMember.findFirst.mockResolvedValue({ id: "member" });
   tx.company.findFirst.mockResolvedValue({ id: "company" });
   tx.slackInstallation.findUnique.mockResolvedValue(grant);
   const lookup = slackTaskLookup(config, cache, source);
@@ -59,9 +61,19 @@ test("reads original scope only, rechecks current authority and never exports cr
     expect(await read()).toBeNull();
   }
   tx.slackInstallation.findUnique.mockResolvedValueOnce(null);
+  expect(await read()).toBeNull();
   tx.company.findFirst.mockResolvedValueOnce(null);
+  expect(await read()).toBeNull();
+  expect(tx.companyMember.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+    where: { tenantId: "tenant", companyId: "company", userId: "owner" },
+  }));
+  tx.companyMember.findFirst.mockResolvedValueOnce(null);
+  expect(await read()).toBeNull();
   tx.user.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ role: "MEMBER" });
+  expect(await read()).toBeNull();
+  expect(await read()).toBeNull();
   cache.get.mockResolvedValueOnce("1").mockRejectedValueOnce(new Error());
-  for (let i = 0; i < 6; i++) expect(await read()).toBeNull();
+  expect(await read()).toBeNull();
+  expect(await read()).toBeNull();
   expect(cache.get).toHaveBeenCalledWith("slack:revoked:T1");
 });

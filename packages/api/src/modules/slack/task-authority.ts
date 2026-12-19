@@ -47,7 +47,9 @@ export function slackTaskLookup(
         const company = await tx.company.findFirst({
           where: { tenantId, id: companyId, status: "ACTIVE" }, select: { id: true },
         });
-        if (!company) return null;
+        if (!company || !await tx.companyMember.findFirst({
+          where: { tenantId, companyId, userId }, select: { id: true },
+        })) return null;
         const grant = await tx.slackInstallation.findUnique({ where: { tenantId } });
         if (!grant || grant.revoking !== false || grant.id !== grantId ||
             grant.tenantId !== tenantId || grant.teamId !== workspaceId || grant.appId !== app ||
