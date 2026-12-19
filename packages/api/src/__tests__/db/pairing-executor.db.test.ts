@@ -1,3 +1,4 @@
+import { receiptV1 } from "../../modules/device-pairing/decision-receipt";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -235,6 +236,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       expect(await commitPairedDecision(tx, pair.phone.scope, reviewed, "APPROVED", proof)).toBe(true);
       throw new Error("rollback decision");
     }))).rejects.toThrow("rollback decision");
+    const receipt = (target: string, actor = userId) =>
+      request("/approvals/" + target + "/paired/receipt", "", undefined, actor);
+    expect((await receipt(reviewed)).status).toBe(404);
     expect(await audit(reviewed)).toEqual([]);
     expect(await decide(reviewed, { ...proof, signature: "A".repeat(86) })).toBe(false);
     expect((await Promise.all([decide(reviewed, proof), decide(reviewed, proof)])).sort()).toEqual([false, true]);
@@ -261,6 +265,29 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect((await paired(id, "decide", body)).status).toBe(404);
     expect(await audit(id)).toEqual([{ ...facts, decision: "REJECTED" }]);
     expect((await db.approval.findUniqueOrThrow({ where: { id } })).status).toBe("REJECTED");
+    const first = await receipt(reviewed);
+    expect(first.headers.get("cache-control")).toBe("private, no-store");
+    const approved = receiptV1.parse(await first.json());
+    const rejected = receiptV1.parse(await (await receipt(id)).json());
+    expect(approved.decision).toBe("APPROVED");
+    expect(rejected).toMatchObject({ decision: "REJECTED", actorRef: approved.actorRef,
+      deviceRef: approved.deviceRef, sessionRef: approved.sessionRef, phoneSessionRef: approved.phoneSessionRef,
+      scope: { tenantRef: approved.scope.tenantRef, runRef: approved.scope.runRef } });
+    expect(rejected.receiptRef).not.toBe(approved.receiptRef);
+    expect(rejected.scope.approvalRef).not.toBe(approved.scope.approvalRef);
+    expect(rejected.scope.actionRef).not.toBe(approved.scope.actionRef);
+    expect(await db.$queryRaw`SELECT replace(receipt_id::text,'-','') AS ref, decided_at AS stamp
+      FROM paired_audit.decisions WHERE approval_id=${id}`).toEqual([
+      { ref: rejected.receiptRef, stamp: new Date(rejected.decidedAtMs) },
+    ]);
+    expect((await receipt(id, peer)).status).toBe(404);
+    vi.stubEnv("PAIRED_PHONE_DECISIONS", "false");
+    expect((await receipt(id)).status).toBe(404);
+    vi.stubEnv("PAIRED_PHONE_DECISIONS", "true");
+    expect(await runWithTenant(randomUUID(), () => transaction(tx => tx.$queryRaw`
+      SELECT public.read_paired_receipt(${tenantId}, ${id}, ${userId}) AS result`))).toEqual([{ result: null }]);
+    await expect(runWithTenant(tenantId, () => transaction(tx =>
+      tx.$queryRaw`SELECT * FROM paired_audit.subjects`))).rejects.toThrow();
     const { consumeGrant, hasGrantCandidate } = await import("../../modules/approval/exact-action");
     const expected = { tenantId, runId, actionHash: original.actionHash };
     expect(await hasGrantCandidate(db, expected)).toBe(false);
@@ -318,6 +345,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     await expect(runWithTenant(tenantId, () => executor.transaction(tx =>
       tx.user.updateMany({ where: { id: userId }, data: { role: "OWNER" } })))).rejects.toThrow();
     await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
+    expect((await receipt(id)).status).not.toBe(200);
     expect((await pair.revoke()).status).toBe(403);
     await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
     expect(await authorized()).toBeNull();
@@ -348,6 +376,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect(await check()).toBeNull();
     expect(await audit(finalId)).toEqual([]);
     expect(await audit(id)).toEqual([{ ...facts, decision: "REJECTED" }]);
+    expect(await (await receipt(id)).json()).toEqual(rejected);
+    await db.companyMember.deleteMany({ where: { tenantId, companyId, userId } });
+    expect((await receipt(id)).status).toBe(404);
     expect((await pair.status()).status).toBe(403);
     expect(await authorized()).toBeNull();
     vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "false");
