@@ -8,10 +8,14 @@ import {
   mapGoogleNotify,
   mapAppleReverify,
   NEW_SALE_IAP_PRODUCT_MAP,
+  LEGACY_IAP_PRODUCT_MAP,
   resolveIapProductPlan,
   resolveStripePricePlan,
 } from "../entitlement-mapping";
 import type { VerifiedReceipt } from "../iap/apple";
+
+import { NEW_SALE_PLAN_CATALOG, PLAN_LIMITS } from "@ai-company-os/core";
+import { getIapProduct } from "../iap/catalog";
 
 const EVENT = { id: "evt_123", created: 1_800_000_000 }; // fixed unix seconds
 
@@ -33,6 +37,25 @@ describe("IAP catalog and additive receipt normalization", () => {
     });
   });
 
+  it("keeps the account-funded monthly plan separate from legacy restores", () => {
+    expect(NEW_SALE_PLAN_CATALOG.filter(row => row.id === "INDIVIDUAL")).toEqual([
+      expect.objectContaining({
+        monthlyUsd: 19.99, billingCycle: "monthly", billingUnit: "account",
+        inferenceIncluded: false, providerFunding: "tenant",
+      }),
+    ]);
+    expect(PLAN_LIMITS.INDIVIDUAL.localProvider).toBe(true);
+    expect(LEGACY_IAP_PRODUCT_MAP["com.braavolabs.creator.yearly"]).toBe("CREATOR");
+    expect(LEGACY_IAP_PRODUCT_MAP).not.toHaveProperty(["com.braavolabs.individual.monthly"]);
+  });
+
+  it("rejects malformed identifiers without property key coercion", () => {
+    const id = "com.braavolabs.individual.monthly";
+    for (const value of [undefined, null, "", [id], { toString: () => id }, id + " "]) {
+      expect(getIapProduct(value)).toBeUndefined();
+    }
+  });
+
   it("replays stable legacy SKUs deterministically and fails ambiguity closed", () => {
     expect(resolveIapProductPlan("com.braavolabs.creator.monthly")).toBe("INDIVIDUAL");
     expect(resolveIapProductPlan("com.braavolabs.creator.yearly")).toBe("INDIVIDUAL");
@@ -51,6 +74,12 @@ describe("Stripe price snapshot", () => {
     team: ["price_team", "legacy_pro_yearly"],
     ambiguousLegacy: ["legacy_business", "legacy_enterprise"],
   } as const;
+
+  it("requires an unambiguous configured price even when a paid tier matches", () => {
+    for (const price of ["price_team", "legacy_business", " ", ""]) {
+      expect(resolveStripePricePlan(price, { ...snapshot, individual: [price] })).toBe("MANUAL_REVIEW");
+    }
+  });
 
   it("maps canonical and stable legacy aliases without exposing extra saleable plans", () => {
     expect(resolveStripePricePlan("price_individual", snapshot)).toBe("INDIVIDUAL");
