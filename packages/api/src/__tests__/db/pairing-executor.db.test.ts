@@ -237,7 +237,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       throw new Error("rollback decision");
     }))).rejects.toThrow("rollback decision");
     const receipt = (target: string, actor = userId) =>
-      request("/approvals/" + target + "/paired/receipt", "", undefined, actor);
+      request("/approvals/paired/receipt", "", { approvalId: target }, actor);
     expect((await receipt(reviewed)).status).toBe(404);
     expect(await audit(reviewed)).toEqual([]);
     expect(await decide(reviewed, { ...proof, signature: "A".repeat(86) })).toBe(false);
@@ -281,6 +281,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       { ref: rejected.receiptRef, stamp: new Date(rejected.decidedAtMs) },
     ]);
     expect((await receipt(id, peer)).status).toBe(404);
+    expect((await request("/approvals/paired/receipt", "", { approvalId: id, tenantId })).status).toBe(404);
+    expect((await request("/approvals/paired/receipt?actor=override", "", { approvalId: id })).status).toBe(404);
     vi.stubEnv("PAIRED_PHONE_DECISIONS", "false");
     expect((await receipt(id)).status).toBe(404);
     vi.stubEnv("PAIRED_PHONE_DECISIONS", "true");

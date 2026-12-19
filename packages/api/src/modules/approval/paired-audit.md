@@ -8,7 +8,9 @@ access. Production needs the trusted computer-step producer and enrolled
 mobile signing submission. Exact actions, paired outbox configuration and
 paired phone decisions are prerequisites. Do not turn these on for exports.
 
-GET /api/v1/approvals/{approvalId}/paired/receipt uses authenticated middleware
+POST /api/v1/approvals/paired/receipt with application/json and only
+`{"approvalId":"<server approval ID>"}` in the body keeps the ID out of access
+log URLs. No query parameters. The read uses authenticated middleware
 and pairedAudit(req) on the server. It returns one strict receiptV1 object,
 private, no-store. Only the original actor with current verified ADMIN/OWNER
 access and membership in the original active company can read. The executor

@@ -38,7 +38,7 @@ approvalRouter.get("/:id/recipient", async (req, res) => {
   res.json(scope);
 });
 
-approvalRouter.get("/:id/paired/receipt", async (req, res) => {
+approvalRouter.post("/paired/receipt", async (req, res) => {
   res.set("Cache-Control", "private, no-store");
   const receipt = await pairedAudit(req).catch(() => null);
   if (!receipt) return void res.status(404).json({ error: "Not found" });
