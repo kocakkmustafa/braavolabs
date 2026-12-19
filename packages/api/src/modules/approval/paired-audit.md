@@ -72,3 +72,36 @@ Treat all refs and time as linkable pseudonymous data within the tenant.
   exhaustive export. Fail closed on missing evidence for a requested event.
 - Broader access or bulk reads require a separately reviewed authorization
   policy and backend interface. Neither consumer should query private tables.
+
+## BRA-408 daily chain → GOZ-09
+
+After 20261219180600_paired_daily_chain reapply paired-delivery-grants.sql
+before use. Keep OFF. Only new paired receipt inserts participate. ES256 v1
+verification and the receipt format stay unchanged. No historical backfill.
+Each stream covers one actor in one tenant and company. The random stream
+alias and all references remain private. No general app reads or list grant.
+
+For each known approval use public.read_paired_link(tenant,target,actor)
+in a fresh restricted pairing transaction with authenticated actor, current
+tenant context and the same gates as readPairedAudit. It returns null on
+missing evidence or access loss. Never accept actor, tenant or head from an
+upload. Parse each result with pairedLink. Pass ordered results and a fresh
+independent server lookup's head to verifyPairedChain. Reject false, missing
+positions, mismatched snapshots or unavailable reads. Retry from a fresh
+snapshot on concurrent append. Never sort, deduplicate or infer a missing
+event. This requires all known IDs from genesis. No enumeration, new HTTP
+endpoint or CSV change here. A database owner remains trusted. Hashes alone
+cannot prove authenticity against a substituted head.
+
+braavo.daily.v1 uses SHA-256 of the UTF-8 pipe-joined fields in paired-chain.ts.
+Position starts at one. recordedMs is database append time after serialization,
+distinct from decidedAtMs. Day is floor(recordedMs / 86400000) in UTC.
+The last digest per occupied day commits to its count, all prior links and
+the previous occupied day's final digest. Genesis uses 64 zeroes. Empty days
+produce no events. The current day is provisional. No job mutates a checkpoint.
+
+Stop is pending a trusted producer. Relay kill has no verified signing device
+and publication does not attest a host stop. Ordinary run cancellation, expiry,
+revocation and signed rejection must never stand in for it. Require a distinct
+verified Stop event bound to actor, device, scope, version and server time
+before extending this contract. Never block emergency Stop on this reader.
