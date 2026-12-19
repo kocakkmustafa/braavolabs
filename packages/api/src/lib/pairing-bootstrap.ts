@@ -50,9 +50,11 @@ export async function bootstrapPairing() {
           has_table_privilege('paired_outbox','SELECT')
           AND has_column_privilege('paired_approvals','claimed_at','UPDATE')
           AND has_function_privilege('public.lock_paired_grant(text,text,text)','EXECUTE')))
-        AND (NOT ${process.env.PAIRED_PHONE_DECISIONS === "true"} OR has_function_privilege(
+        AND (NOT ${process.env.PAIRED_PHONE_DECISIONS === "true"} OR (has_function_privilege(
           to_regprocedure('public.commit_signed_paired_decision(text,text,text,text,text,text,text,text,text,text,text,bigint,text)'),
-          'EXECUTE'))
+          'EXECUTE')
+          AND has_function_privilege(to_regprocedure('public.read_paired_receipt(text,text,text)'), 'EXECUTE')
+          AND NOT has_schema_privilege('paired_audit','USAGE')))
         AND NOT has_any_column_privilege('users','INSERT')
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'users'::regclass AND attnum > 0
           AND NOT attisdropped AND attname <> 'updated_at' AND has_column_privilege(attrelid,attnum,'UPDATE'))

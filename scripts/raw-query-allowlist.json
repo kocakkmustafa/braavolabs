@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/approval/paired-audit.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Dedicated tenant-bound pairing transaction, one parameterized receipt lookup by authenticated actor and approval. The function rechecks membership and returns only the private projection validated by receiptV1."
+  },
+  {
     "file": "packages/api/src/lib/paired-outbox.ts",
     "kind": "queryRaw",
     "count": 5,
