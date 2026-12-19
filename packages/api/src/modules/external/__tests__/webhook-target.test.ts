@@ -6,7 +6,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("../../../lib/db", () => {
   const db = {
-    externalConnection: m, activityLog: { create: m.audit }, approval: { create: m.create },
+    company: { findMany: async () => [] }, externalConnection: m, activityLog: { create: m.audit }, approval: { create: m.create },
     run: { findFirst: async () => ({ status: "RUNNING" }), updateMany: async () => ({ count: 1 }) },
   };
   return { prisma: db, tenantTx: (fn: (tx: unknown) => unknown) => fn(db) };

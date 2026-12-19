@@ -15,6 +15,7 @@
  * activity_log'a yazılır. Yazmalar tenantTx içinde, şirket satırı FOR UPDATE kilitli (eşzamanlı
  * iki "son OWNER" değişimi yarışamaz).
  */
+import { roleCan } from "../../lib/rbac";
 import { Router } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
@@ -45,6 +46,8 @@ async function lockCompany(tx: any, companyId: string, tenantId: string, userId:
   // A removal may have committed while this writer waited on the company lock.
   const actor = await tx.companyMember.findFirst({ where: { companyId, tenantId, userId }, select: { id: true } });
   if (!actor) throw new AppError(404, "Company not found");
+  const current = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { role: true } });
+  if (!current || !roleCan(current.role, "billing:budget")) throw new AppError(403, "Insufficient permissions");
 }
 
 async function assertNotLastOwner(tx: any, companyId: string, tenantId: string): Promise<void> {

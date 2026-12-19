@@ -14,7 +14,7 @@ vi.mock("../../../middleware/auth", () => ({
   },
 }));
 vi.mock("../../../lib/db", () => ({ prisma: {
-  companyTemplate: m, user: { findUnique: m.user }, templateInstall: { findMany: m.installs },
+  company: { findFirst: async () => ({ id: "source" }) }, companyTemplate: m, user: { findUnique: m.user }, templateInstall: { findMany: m.installs },
 } }));
 vi.mock("../templates.service", () => ({
   exportCompanyToTemplate: m.exportCompany, assertSnapshotPublishable: vi.fn(),

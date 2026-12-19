@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 /**
  * Pipeline export DRM endpoints. The runtime SDK (separate package,
  * shipped to user machines alongside the encrypted bundle) is the
@@ -85,19 +86,19 @@ licenseRouter.post("/download", async (req, res, next) => {
 
     const tenantId = req.auth!.tenantId;
 
+    // Build the plaintext bundle. Pipeline-scoped or whole-tenant
+    // depending on body.pipelineId.
+    const plaintext = await buildPlaintextBundle(req.auth!, body.pipelineId);
+    if (!plaintext) {
+      throw new AppError(404, "No exportable pipeline found for the given pipelineId");
+    }
+
     const bind = await bindMachine(tenantId, body.fingerprint, { rebind: false });
     if (!bind.ok) {
       // 409 Conflict — the same machine semantically conflicts with the
       // already-bound one. The SDK uses this status to trigger the
       // change-machine prompt.
       throw new AppError(409, bind.message, { reason: bind.reason });
-    }
-
-    // Build the plaintext bundle. Pipeline-scoped or whole-tenant
-    // depending on body.pipelineId.
-    const plaintext = await buildPlaintextBundle(tenantId, body.pipelineId);
-    if (!plaintext) {
-      throw new AppError(404, "No exportable pipeline found for the given pipelineId");
     }
 
     const bundle = encryptForMachine(plaintext, body.fingerprint, {
@@ -273,12 +274,13 @@ licenseRouter.get("/status", async (req, res, next) => {
 /** Build the plaintext JSON bundle that gets encrypted. Returns null
  * when no exportable rows exist. */
 async function buildPlaintextBundle(
-  tenantId: string,
+  actor: { tenantId: string; userId: string },
   pipelineId?: string,
 ): Promise<string | null> {
+  const { tenantId } = actor;
   if (pipelineId) {
     const pipeline = await prisma.pipeline.findFirst({
-      where: { id: pipelineId, company: { tenantId } },
+      where: { id: pipelineId, company: memberCompany(actor) },
       include: {
         company: { include: { agents: true } },
       },
@@ -318,9 +320,9 @@ async function buildPlaintextBundle(
     );
   }
 
-  // No pipelineId — bundle the whole tenant. Used by enterprise hand-off.
+  // No pipelineId — bundle accessible companies. Used by enterprise hand-off.
   const companies = await prisma.company.findMany({
-    where: { tenantId },
+    where: memberCompany(actor),
     include: {
       agents: true,
       pipelines: true,

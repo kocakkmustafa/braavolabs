@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 /**
  * A/B Test Router — Agent prompt/config variant testing
  *
@@ -44,9 +45,10 @@ const completeSchema = z.object({
 
 // ─── Helper: verify test belongs to tenant ─────────────
 
-async function findTestForTenant(testId: string, tenantId: string) {
+async function findTestForTenant(testId: string, actor: { tenantId: string; userId: string }) {
+  const { tenantId } = actor;
   const test = await prisma.abTest.findUnique({
-    where: { id: testId },
+    where: { id: testId, company: memberCompany(actor) },
     include: {
       company: { select: { name: true, tenantId: true } },
       agent: { select: { name: true } },
@@ -70,7 +72,7 @@ abTestRouter.get("/", async (req, res, next) => {
     const tenantId = req.auth!.tenantId;
     const { status, companyId } = req.query;
 
-    const where: any = { tenantId };
+    const where: any = { tenantId, company: memberCompany(req.auth!) };
     if (status) where.status = status as string;
     if (companyId) where.companyId = companyId as string;
 
@@ -115,7 +117,7 @@ abTestRouter.post("/", async (req, res, next) => {
 
     // Verify company belongs to tenant
     const company = await prisma.company.findUnique({
-      where: { id: body.companyId },
+      where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company || company.tenantId !== tenantId) {
       throw new AppError(404, "Company not found");
@@ -176,7 +178,7 @@ abTestRouter.post("/", async (req, res, next) => {
 
 abTestRouter.get("/:id", async (req, res, next) => {
   try {
-    const test = await findTestForTenant(req.params.id, req.auth!.tenantId);
+    const test = await findTestForTenant(req.params.id, req.auth!);
 
     // Aggregate metrics per variant
     const variantsWithAgg = test.variants.map((v) => {
@@ -228,7 +230,7 @@ abTestRouter.get("/:id", async (req, res, next) => {
 
 abTestRouter.patch("/:id/start", async (req, res, next) => {
   try {
-    const test = await findTestForTenant(req.params.id, req.auth!.tenantId);
+    const test = await findTestForTenant(req.params.id, req.auth!);
 
     if (test.status !== "DRAFT" && test.status !== "PAUSED") {
       throw new AppError(400, `Cannot start test in ${test.status} status`);
@@ -267,7 +269,7 @@ abTestRouter.patch("/:id/start", async (req, res, next) => {
 
 abTestRouter.patch("/:id/pause", async (req, res, next) => {
   try {
-    const test = await findTestForTenant(req.params.id, req.auth!.tenantId);
+    const test = await findTestForTenant(req.params.id, req.auth!);
 
     if (test.status !== "RUNNING") {
       throw new AppError(400, "Only running tests can be paused");
@@ -298,7 +300,7 @@ abTestRouter.patch("/:id/pause", async (req, res, next) => {
 
 abTestRouter.patch("/:id/complete", async (req, res, next) => {
   try {
-    const test = await findTestForTenant(req.params.id, req.auth!.tenantId);
+    const test = await findTestForTenant(req.params.id, req.auth!);
     const body = completeSchema.parse(req.body);
 
     if (test.status !== "RUNNING" && test.status !== "PAUSED") {
@@ -350,7 +352,7 @@ abTestRouter.patch("/:id/complete", async (req, res, next) => {
 
 abTestRouter.post("/:id/promote-winner", async (req, res, next) => {
   try {
-    const test = await findTestForTenant(req.params.id, req.auth!.tenantId);
+    const test = await findTestForTenant(req.params.id, req.auth!);
 
     if (test.status !== "COMPLETED") {
       throw new AppError(400, "Only completed tests can promote a winner");
@@ -438,7 +440,7 @@ abTestRouter.post("/:id/promote-winner", async (req, res, next) => {
 
 abTestRouter.delete("/:id", async (req, res, next) => {
   try {
-    const test = await findTestForTenant(req.params.id, req.auth!.tenantId);
+    const test = await findTestForTenant(req.params.id, req.auth!);
 
     if (test.status !== "DRAFT") {
       throw new AppError(400, "Only draft tests can be deleted");
@@ -467,7 +469,7 @@ abTestRouter.delete("/:id", async (req, res, next) => {
 
 abTestRouter.post("/:id/metrics", async (req, res, next) => {
   try {
-    const test = await findTestForTenant(req.params.id, req.auth!.tenantId);
+    const test = await findTestForTenant(req.params.id, req.auth!);
     const body = recordMetricSchema.parse(req.body);
 
     if (test.status !== "RUNNING") {
@@ -516,7 +518,7 @@ abTestRouter.post("/:id/metrics", async (req, res, next) => {
 
 abTestRouter.get("/:id/results", async (req, res, next) => {
   try {
-    const test = await findTestForTenant(req.params.id, req.auth!.tenantId);
+    const test = await findTestForTenant(req.params.id, req.auth!);
 
     const variantResults = test.variants.map((v) => {
       // Group metrics by name

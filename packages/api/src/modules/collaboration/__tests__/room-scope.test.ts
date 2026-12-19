@@ -72,6 +72,7 @@ function makeRes() {
     body: undefined as unknown,
     chunks: [] as string[],
     headWritten: false,
+    destroy: vi.fn(),
     status(code: number) { this.statusCode = code; return this; },
     json(value: unknown) { this.body = value; return this; },
     writeHead() { this.headWritten = true; },
@@ -233,7 +234,7 @@ describe("events stay inside the workspace", () => {
   });
 
   it("a page move reaches the mover's room mates and nobody in another workspace", async () => {
-    await join(A1, "settings:global");
+    const lease = (await join(A1, "settings:global", { scoped: true })).res.body as { leaseId: string };
     await join(A2, "settings:global");
     await join(B1, "settings:global");
     await heartbeat(A1, { page: "/one" });
@@ -241,11 +242,39 @@ describe("events stay inside the workspace", () => {
     const outsider = await stream(B1, "settings:global");
     mate.res.chunks.length = 0;
     outsider.res.chunks.length = 0;
-    await heartbeat(A1, { page: "/two" });
+    await heartbeat(A1, { page: "/two", roomId: "settings:global", leaseId: lease.leaseId });
     expect(events(mate.res)).toEqual([
       expect.objectContaining({ type: "user_moved", userId: "user-a1", roomId: "settings:global" }),
     ]);
     expect(events(outsider.res)).toEqual([]);
+  });
+
+  it("keeps another room's page and action out of presence and both snapshots", async () => {
+    await join(A1, "settings:global");
+    const lease = (await join(A1, "company:co-A", { scoped: true })).res.body as { leaseId: string };
+    await heartbeat(A1, { page: "/private-page", action: "private-action", roomId: "company:co-A", leaseId: lease.leaseId });
+    const view = (await room(A2, "settings:global")).res.body;
+    const live = events((await stream(A2, "settings:global")).res)[0];
+    const presence = (await call("get", "/presence", A2)).res.body;
+    for (const value of [view, live, presence]) {
+      expect(JSON.stringify(value)).toContain(A1.userId);
+      expect(JSON.stringify(value)).not.toMatch(/private-page|private-action/);
+    }
+  });
+
+  it("drops a revoked room stream and hides its feed on the next poll", async () => {
+    owners.company.set("temporary", A1.tenantId);
+    const roomId = "company:temporary";
+    await join(A1, roomId);
+    const event = expect.objectContaining({ roomId });
+    expect((await call("get", "/activity", A1)).res.body).toContainEqual(event);
+    const { res } = await stream(A1, roomId);
+    const before = res.chunks.length;
+    owners.company.delete("temporary");
+    await pollRooms(A1.tenantId);
+    expect(res.destroy).toHaveBeenCalledTimes(1);
+    expect(res.chunks).toHaveLength(before);
+    expect((await call("get", "/activity", A1)).res.body).not.toContainEqual(event);
   });
 
   it("the activity feed and presence list are per workspace", async () => {
