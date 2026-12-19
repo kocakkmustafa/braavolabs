@@ -1349,6 +1349,7 @@ model Connector {
 }
 
 model TenantConnector {
+  profile String @default("default")
   mcpBindings McpBinding[]
   id           String   @id @default(cuid())
   tenantId     String   @map("tenant_id")
@@ -1377,7 +1378,7 @@ model TenantConnector {
 
   connector Connector @relation(fields: [connectorId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
-  @@unique([tenantId, connectorId], map: "tenant_connectors_tenant_id_connector_id_unique")
+  @@unique([tenantId, connectorId, profile], map: "tenant_connector_profile_unique")
   @@index([tenantId])
   @@map("tenant_connectors")
 }

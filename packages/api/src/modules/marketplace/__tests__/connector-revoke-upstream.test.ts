@@ -15,7 +15,7 @@ const dbMock = {
   connector: { findUnique: async () => connectorRow },
   tenantConnector: {
     findUnique: async ({ where }: any) =>
-      where.tenantId_connectorId.tenantId === row.tenantId ? { ...row, connector: connectorRow } : null,
+      where.tenantId_connectorId_profile.tenantId === row.tenantId ? { ...row, connector: connectorRow } : null,
     updateMany: async ({ where, data }: any) => {
       if (where.tenantId === undefined) throw new Error("claim must be tenant-scoped");
       if (where.tenantId !== row.tenantId) return { count: 0 };

@@ -15,8 +15,11 @@ import { safeExternalFetch } from "../../lib/ssrf";
 import { isSameSiteUrl } from "./same-site";
 import { verifyManifest, isSignedManifest, carryDeclaredCapabilities } from "./manifest-signature";
 
-export function connectorAad(tenantId: string, connectorId: string): string {
-  return `${tenantId}|tenant_connector|${connectorId}`;
+type Selection = { profile: string; installationId?: string };
+
+export function connectorAad(tenantId: string, connectorId: string, profile = "default"): string {
+  const legacy = `${tenantId}|tenant_connector|${connectorId}`;
+  return profile === "default" ? legacy : `${legacy}|profile|${profile}`;
 }
 
 /** Origin an install's credentials are bound to (audience). */
@@ -86,11 +89,11 @@ export async function pinAudienceIfUnset(
   });
 }
 
-export async function refreshInstall(tenantId: string, slug: string): Promise<{ toolCount: number }> {
+export async function refreshInstall(tenantId: string, slug: string, { profile, installationId }: Selection = { profile: "default" }): Promise<{ toolCount: number }> {
   const connector = await prisma.connector.findUnique({ where: { slug } });
   if (!connector) throw new AppError(404, "Connector not found");
   const install = await prisma.tenantConnector.findUnique({
-    where: { tenantId_connectorId: { tenantId, connectorId: connector.id } },
+    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
   });
   if (!install) throw new AppError(404, "Connector not installed");
   // Gate BEFORE any decrypt/probe so credentials never travel to a revoked,
@@ -102,7 +105,7 @@ export async function refreshInstall(tenantId: string, slug: string): Promise<{ 
   if (denied) throw new AppError(409, denied);
   let creds: Record<string, string> | undefined;
   try {
-    creds = JSON.parse(decrypt(install.encryptedCredentials, connectorAad(tenantId, connector.id)));
+    creds = JSON.parse(decrypt(install.encryptedCredentials, connectorAad(tenantId, connector.id, profile)));
   } catch {
     throw new AppError(500, "Failed to decrypt connector credentials");
   }
@@ -200,15 +203,15 @@ async function sendUpstreamRevoke(slug: string, { url, form }: UpstreamRevoke): 
   }
 }
 
-export async function revokeInstall(tenantId: string, actor: string, slug: string): Promise<{ revokedAt: Date }> {
+export async function revokeInstall(tenantId: string, actor: string, slug: string, { profile, installationId }: Selection = { profile: "default" }): Promise<{ revokedAt: Date }> {
   const connector = await prisma.connector.findUnique({ where: { slug } });
   if (!connector) throw new AppError(404, "Connector not found");
   const install = await prisma.tenantConnector.findUnique({
-    where: { tenantId_connectorId: { tenantId, connectorId: connector.id } },
+    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
   });
   if (!install) throw new AppError(404, "Connector not installed");
   if (install.revokedAt) return { revokedAt: install.revokedAt }; // idempotent
-  const aad = connectorAad(tenantId, connector.id);
+  const aad = connectorAad(tenantId, connector.id, profile);
   const revokedAt = new Date();
   let blob = install.encryptedCredentials;
   // At most two claim attempts (no loop): a concurrent refresh rotation changes
@@ -247,7 +250,7 @@ export async function revokeInstall(tenantId: string, actor: string, slug: strin
       return { revokedAt };
     }
     const current = await prisma.tenantConnector.findUnique({
-      where: { tenantId_connectorId: { tenantId, connectorId: connector.id } },
+      where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
       select: { revokedAt: true, encryptedCredentials: true },
     });
     if (!current) break;
@@ -255,7 +258,7 @@ export async function revokeInstall(tenantId: string, actor: string, slug: strin
     blob = current.encryptedCredentials;
   }
   const final = await prisma.tenantConnector.findUnique({
-    where: { tenantId_connectorId: { tenantId, connectorId: connector.id } },
+    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
     select: { revokedAt: true },
   });
   if (final?.revokedAt) return { revokedAt: final.revokedAt };
@@ -269,15 +272,15 @@ export async function revokeInstall(tenantId: string, actor: string, slug: strin
  * a revoke that fails closed (409, concurrent credential change) propagates and
  * the row is NOT deleted. No install for this tenant -> idempotent no-op.
  */
-export async function uninstallInstall(tenantId: string, actor: string, slug: string): Promise<void> {
+export async function uninstallInstall(tenantId: string, actor: string, slug: string, { profile, installationId }: Selection = { profile: "default" }): Promise<void> {
   const connector = await prisma.connector.findUnique({ where: { slug } });
   if (!connector) throw new AppError(404, "Connector not found");
   const install = await prisma.tenantConnector.findUnique({
-    where: { tenantId_connectorId: { tenantId, connectorId: connector.id } },
+    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
   });
   if (!install) return;
   try {
-    await revokeInstall(tenantId, actor, slug); // 409 (fail closed) propagates => no delete
+    await revokeInstall(tenantId, actor, slug, { profile, installationId: install.id }); // 409 (fail closed) propagates => no delete
   } catch (e) {
     // A concurrent uninstall already removed the row: idempotent success.
     if (e instanceof AppError && e.statusCode === 404) return;
@@ -287,6 +290,6 @@ export async function uninstallInstall(tenantId: string, actor: string, slug: st
   // upserts revokedAt back to null; that fresh install must survive. count 0 is
   // therefore a normal outcome and uninstall still reports success.
   await prisma.tenantConnector.deleteMany({
-    where: { tenantId, connectorId: connector.id, revokedAt: { not: null } },
+    where: { id: install.id, tenantId, connectorId: connector.id, profile, revokedAt: { not: null } },
   });
 }

@@ -1363,7 +1363,7 @@ export async function executeTool(
         if (!mcpGrantSpent) throw new Error("MCP grant unavailable");
         const permit = {};
         dispatch.set(permit, { pin: runPin, args: scopedInput });
-        return executeMcpTool(context.tenantId, parsed.slug, parsed.remoteName, scopedInput, permit);
+        return executeMcpTool(context.tenantId, parsed.slug, parsed.remoteName, scopedInput, permit, parsed.installationId);
       },
     );
     // BRA-227 PR-3: the outcome row goes in before anything else can throw (the tool_calls write below)

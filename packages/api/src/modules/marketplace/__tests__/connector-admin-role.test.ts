@@ -25,6 +25,7 @@ const lifecycle = vi.hoisted(() => ({
 }));
 vi.mock("../connector-lifecycle", () => ({
   ...lifecycle,
+  connectorAad: () => "test",
   audienceOf: () => "mcp.acme.example",
   toInstalledView: (x: unknown) => x,
 }));

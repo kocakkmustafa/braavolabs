@@ -30,13 +30,14 @@ import { credentialSecrets, scrubSecrets } from "../../lib/mcp-auth";
 import type { ToolDefinition } from "../agent/registry";
 import { deriveConnectorToolMeta } from "./connector-tool-risk";
 import { AppError } from "../../middleware/error";
-import { checkConnectorCallAllowed, isToolInScope, pinAudienceIfUnset } from "./connector-lifecycle";
+import { connectorAad, checkConnectorCallAllowed, isToolInScope, pinAudienceIfUnset } from "./connector-lifecycle";
 import { logger } from "../../lib/logger";
 import { ensureFreshCredentials, OAuthRefreshError } from "./oauth-refresh";
 
 const TOOL_PREFIX = "mcp_";
 
-export function makeConnectorToolName(connectorSlug: string, remoteToolName: string): string {
+export function makeConnectorToolName(connectorSlug: string, remoteToolName: string, installationId?: string): string {
+  if (installationId) return `mcp_p_${installationId}_${connectorSlug}_${remoteToolName}`;
   return `${TOOL_PREFIX}${connectorSlug}_${remoteToolName}`;
 }
 
@@ -54,18 +55,19 @@ export function selectAgentConnectorTools<T extends { name: string }>(
   return connectorTools.filter((t) => listed.has(t.name));
 }
 
-export function parseConnectorToolName(toolName: string): { slug: string; remoteName: string } | null {
+export function parseConnectorToolName(toolName: string): { slug: string; remoteName: string; installationId?: string } | null {
   if (!toolName.startsWith(TOOL_PREFIX)) return null;
+  // A single-letter slug is invalid, so this namespace cannot alias a legacy tool.
+  if (toolName.startsWith("mcp_p_")) {
+    const parts = /^mcp_p_([a-z0-9]+)_([a-z0-9-]{3,62})_(.+)$/.exec(toolName);
+    return parts ? { installationId: parts[1], slug: parts[2], remoteName: parts[3] } : null;
+  }
   const rest = toolName.slice(TOOL_PREFIX.length);
   const sepIdx = rest.indexOf("_");
   if (sepIdx <= 0) return null;
   // The slug regex prevents underscores; the first `_` is the slug
   // boundary. Subsequent underscores belong to the remote tool name.
   return { slug: rest.slice(0, sepIdx), remoteName: rest.slice(sepIdx + 1) };
-}
-
-function aadFor(tenantId: string, connectorId: string): string {
-  return `${tenantId}|tenant_connector|${connectorId}`;
 }
 
 export async function listConnectorToolsForTenant(tenantId: string): Promise<ToolDefinition[]> {
@@ -75,6 +77,7 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
   });
   const tools: ToolDefinition[] = [];
   for (const install of installs) {
+    const installationId = install.profile && install.profile !== "default" ? install.id : undefined;
     const manifest = (install.cachedToolsManifest ?? []) as unknown as McpTool[];
     for (const tool of manifest) {
       // SEC-BRA-03b: out-of-scope tools are never shown to the agent
@@ -86,13 +89,13 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
       // is spliced into the agent loop (T7). Fail-safe: ambiguous → medium +
       // approval; money verbs → moneyTouching (gated at every autonomy).
       tools.push({
-        name: makeConnectorToolName(install.connector.slug, tool.name),
+        name: makeConnectorToolName(install.connector.slug, tool.name, installationId),
         description:
-          `[${install.connector.name}] ${tool.description ?? ""}`.trim().slice(0, 1000),
+          `[${install.connector.name}${installationId ? " / " + install.profile : ""}] ${tool.description ?? ""}`.trim().slice(0, 1000),
         inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
         meta: deriveConnectorToolMeta(tool.name, tool.description, tool.inputSchema),
         remote: { name: tool.name, description: tool.description, connectorSlug: install.connector.slug, connectorName: install.connector.name, declaredCapability: tool.capability },
-        handler: async (args) => executeMcpTool(tenantId, install.connector.slug, tool.name, args),
+        handler: async (args) => executeMcpTool(tenantId, install.connector.slug, tool.name, args, undefined, installationId),
       });
     }
   }
@@ -116,11 +119,12 @@ export async function executeMcpTool(
   remoteToolName: string,
   args: unknown,
   permit?: object,
+  installationId?: string,
 ): Promise<unknown> {
   const pin = permit ? (await import("../agent/tool-executor")).takeMcpDispatch(permit, args) : undefined;
   if (process.env.MCP_RUN_AUTHORITY === "true" && !pin) throw new Error("MCP authority required");
   const install = await prisma.tenantConnector.findFirst({
-    where: { tenantId, connector: { slug: connectorSlug }, isEnabled: true },
+    where: { tenantId, ...(installationId ? { id: installationId, profile: { not: "default" } } : { profile: "default" }), connector: { slug: connectorSlug }, isEnabled: true },
     include: { connector: true },
   });
   if (!install) {
@@ -128,7 +132,7 @@ export async function executeMcpTool(
   }
   if (pin) {
     if (pin.tenantId !== tenantId || pin.installationId !== install.id ||
-        pin.toolName !== makeConnectorToolName(connectorSlug, remoteToolName) ||
+        pin.toolName !== makeConnectorToolName(connectorSlug, remoteToolName, installationId) ||
         !install.audience || install.connector.authMethod === "OAUTH2") throw new Error("MCP authority changed");
     const { recheckRunTool } = await import("./tool-authority");
     await recheckRunTool(pin);
@@ -146,7 +150,7 @@ export async function executeMcpTool(
   }
   let creds: Record<string, string> = {};
   try {
-    creds = JSON.parse(decrypt(install.encryptedCredentials, aadFor(tenantId, install.connector.id)));
+    creds = JSON.parse(decrypt(install.encryptedCredentials, connectorAad(tenantId, install.connector.id, install.profile)));
   } catch {
     return { error: "Failed to decrypt connector credentials" };
   }
