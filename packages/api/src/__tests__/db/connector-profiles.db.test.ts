@@ -50,11 +50,15 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("Connector profiles",
       expect(legacy.status).toBe(200);
       const other = await request("install", named);
       expect(other.status).toBe(200);
-      const selection = { profile: "work", installationId: (await other.json()).id };
+      const selection = { profile: "work", accountRevision: "legacy", installationId: (await other.json()).id };
       expect((await request("install", named)).status).toBe(409);
       const list = await (await request("installed")).json();
       expect(list).toHaveLength(2);
       expect(JSON.stringify(list)).not.toMatch(/Credentials|work-only|legacy-only/);
+      const previous = { profile: "default", installationId: (await legacy.json()).id, accountRevision: "legacy" };
+      expect((await request("install", { credentials: { apiKey: "replacement" } })).status).toBe(200);
+      expect((await request("revoke", previous)).status).toBe(404);
+      await request("uninstall", previous);
       const { listConnectorToolsForTenant, parseConnectorToolName, executeMcpTool } = await import("../../modules/marketplace/dynamic-tools");
       const { runWithTenant } = await import("../../lib/tenant-context");
       await runWithTenant(tenantId, async () => {
@@ -63,7 +67,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("Connector profiles",
       expect(parseConnectorToolName(work.name)?.installationId).toBe(selection.installationId);
       await work.handler({}, {} as never);
       expect(invoke.mock.calls.at(-1)).toContainEqual(named.credentials);
-      expect((await request("revoke", { ...selection, installationId: (await legacy.json()).id })).status).toBe(404);
+      expect((await request("revoke", { ...selection, installationId: previous.installationId })).status).toBe(404);
       expect((await request("refresh", selection)).status).toBe(200);
       expect((await request("revoke", selection)).status).toBe(200);
       await work.handler({}, {} as never);
@@ -73,7 +77,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("Connector profiles",
       await work.handler({}, {} as never);
       expect(invoke).toHaveBeenCalledTimes(1);
       await executeMcpTool(tenantId, slug, "read", {});
-      expect(invoke.mock.calls.at(-1)).toContainEqual({ apiKey: "legacy-only" });
+      expect(invoke.mock.calls.at(-1)).toContainEqual({ apiKey: "replacement" });
       });
       expect(outbound).not.toHaveBeenCalled();
     } finally {

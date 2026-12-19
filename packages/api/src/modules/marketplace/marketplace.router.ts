@@ -35,6 +35,7 @@ import { assertSafeExternalUrl, SsrfError } from "../../lib/ssrf";
 import { listTools, type McpTool } from "../../lib/mcp";
 import { connectorManifestSchema } from "@ai-company-os/connector-sdk";
 import { signManifest, verifyManifest, isSignedManifest, carryDeclaredCapabilities } from "./manifest-signature";
+import { randomUUID } from "node:crypto";
 import { connectorAad, refreshInstall, revokeInstall, uninstallInstall, audienceOf, toInstalledView } from "./connector-lifecycle";
 import { firstOffSiteCredentialUrl } from "./same-site";
 import { claimQuota } from "../billing/metering";
@@ -107,7 +108,7 @@ tenantRouter.use(authMiddleware);
 
 // Profile clients use a separate path so older servers cannot silently target default.
 tenantRouter.post("/profiles/:slug/:action", (req, _res, next) => {
-  if (!req.body?.profile || (req.params.action === "install" ? req.body.profile === "default" : !req.body.installationId)) {
+  if (!req.body?.profile || (req.params.action === "install" ? req.body.profile === "default" : !req.body.installationId || !req.body.accountRevision)) {
     return next(new AppError(400, "Explicit connector profile required"));
   }
   next();
@@ -122,7 +123,7 @@ tenantRouter.get("/tool-authority", async (req, res, next) => {
 });
 
 const profile = z.string().regex(/^[a-z][a-z0-9-]{0,23}$/).default("default");
-const selection = z.strictObject({ profile, installationId: z.string().min(1).optional() })
+const selection = z.strictObject({ profile, accountRevision: z.string().min(1).optional(), installationId: z.string().min(1).optional() })
   .refine(value => value.profile === "default" || !!value.installationId);
 
 const installSchema = z.strictObject({
@@ -251,6 +252,7 @@ tenantRouter.post(["/connectors/:slug/install", "/profiles/:slug/install"], requ
       where: { tenantId_connectorId_profile: { tenantId: data.tenantId, connectorId: connector.id, profile: body.profile } },
       create: data,
       update: {
+        accountRevision: randomUUID(),
         encryptedCredentials,
         cachedToolsManifest: manifest as any,
         cachedAt: new Date(),

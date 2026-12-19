@@ -141,7 +141,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ pin: Run
     if (!step?.agentId || step.run.mcpActor?.tenantId !== tenantId || !accountId || accountId !== step.run.ownerUserId) throw unavailable();
     const install = await tx.tenantConnector.findFirst({
       where: { tenantId, ...(parsed.installationId ? { id: parsed.installationId, profile: { not: "default" } } : { profile: "default" }), connector: { slug: parsed.slug }, isEnabled: true, revokedAt: null },
-      select: { id: true, cachedToolsManifest: true, connector: { select: { name: true, authMethod: true } } },
+      select: { id: true, profile: true, cachedToolsManifest: true, connector: { select: { name: true, authMethod: true } } },
     });
     // OAuth refresh can rotate credentials during dispatch. No implicit rebind.
     if (!install || install.connector.authMethod === "OAUTH2") throw unavailable();
@@ -156,7 +156,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ pin: Run
     return {
       pin: { claimMs: scope.claimMs, runId, runStepId, tenantId, ...request, authorizationRevision: snapshot.authorizationRevision },
       tool: {
-        name: toolName, description: ("[" + install.connector.name + "] " + remote.description).slice(0, 1000),
+        name: toolName, description: ("[" + install.connector.name + (parsed.installationId ? " / " + install.profile : "") + "] " + remote.description).slice(0, 1000),
         inputSchema: remote.inputSchema, meta: Object.freeze(meta),
         remote: Object.freeze({
           name: remote.name, description: remote.description, declaredCapability: remote.capability,

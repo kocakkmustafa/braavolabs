@@ -15,7 +15,7 @@ import { safeExternalFetch } from "../../lib/ssrf";
 import { isSameSiteUrl } from "./same-site";
 import { verifyManifest, isSignedManifest, carryDeclaredCapabilities } from "./manifest-signature";
 
-type Selection = { profile: string; installationId?: string };
+type Selection = { profile: string; installationId?: string; accountRevision?: string };
 
 export function connectorAad(tenantId: string, connectorId: string, profile = "default"): string {
   const legacy = `${tenantId}|tenant_connector|${connectorId}`;
@@ -89,11 +89,11 @@ export async function pinAudienceIfUnset(
   });
 }
 
-export async function refreshInstall(tenantId: string, slug: string, { profile, installationId }: Selection = { profile: "default" }): Promise<{ toolCount: number }> {
+export async function refreshInstall(tenantId: string, slug: string, { profile, installationId, accountRevision }: Selection = { profile: "default" }): Promise<{ toolCount: number }> {
   const connector = await prisma.connector.findUnique({ where: { slug } });
   if (!connector) throw new AppError(404, "Connector not found");
   const install = await prisma.tenantConnector.findUnique({
-    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
+    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId, accountRevision },
   });
   if (!install) throw new AppError(404, "Connector not installed");
   // Gate BEFORE any decrypt/probe so credentials never travel to a revoked,
@@ -131,7 +131,7 @@ export async function refreshInstall(tenantId: string, slug: string, { profile, 
   }
 
   await prisma.tenantConnector.update({
-    where: { id: install.id },
+    where: { id: install.id, accountRevision, revokedAt: null },
     data: { cachedToolsManifest: tools as any, cachedAt: new Date() },
   });
   return { toolCount: tools.length };
@@ -203,11 +203,11 @@ async function sendUpstreamRevoke(slug: string, { url, form }: UpstreamRevoke): 
   }
 }
 
-export async function revokeInstall(tenantId: string, actor: string, slug: string, { profile, installationId }: Selection = { profile: "default" }): Promise<{ revokedAt: Date }> {
+export async function revokeInstall(tenantId: string, actor: string, slug: string, { profile, installationId, accountRevision }: Selection = { profile: "default" }): Promise<{ revokedAt: Date }> {
   const connector = await prisma.connector.findUnique({ where: { slug } });
   if (!connector) throw new AppError(404, "Connector not found");
   const install = await prisma.tenantConnector.findUnique({
-    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
+    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId, accountRevision },
   });
   if (!install) throw new AppError(404, "Connector not installed");
   if (install.revokedAt) return { revokedAt: install.revokedAt }; // idempotent
@@ -225,7 +225,7 @@ export async function revokeInstall(tenantId: string, actor: string, slug: strin
       // Conditional claim: a losing call gets count 0 -> no audit, no upstream.
       // If the audit insert throws, the whole tx (claim included) rolls back.
       const claimed = await tx.tenantConnector.updateMany({
-        where: { id: install.id, tenantId, revokedAt: null, encryptedCredentials: blob },
+        where: { id: install.id, tenantId, accountRevision, revokedAt: null, encryptedCredentials: blob },
         data: { isEnabled: false, revokedAt, encryptedCredentials: encrypt("{}", aad) },
       });
       if (claimed.count === 0) return false;
@@ -250,7 +250,7 @@ export async function revokeInstall(tenantId: string, actor: string, slug: strin
       return { revokedAt };
     }
     const current = await prisma.tenantConnector.findUnique({
-      where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
+      where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId, accountRevision },
       select: { revokedAt: true, encryptedCredentials: true },
     });
     if (!current) break;
@@ -258,7 +258,7 @@ export async function revokeInstall(tenantId: string, actor: string, slug: strin
     blob = current.encryptedCredentials;
   }
   const final = await prisma.tenantConnector.findUnique({
-    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
+    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId, accountRevision },
     select: { revokedAt: true },
   });
   if (final?.revokedAt) return { revokedAt: final.revokedAt };
@@ -272,15 +272,15 @@ export async function revokeInstall(tenantId: string, actor: string, slug: strin
  * a revoke that fails closed (409, concurrent credential change) propagates and
  * the row is NOT deleted. No install for this tenant -> idempotent no-op.
  */
-export async function uninstallInstall(tenantId: string, actor: string, slug: string, { profile, installationId }: Selection = { profile: "default" }): Promise<void> {
+export async function uninstallInstall(tenantId: string, actor: string, slug: string, { profile, installationId, accountRevision }: Selection = { profile: "default" }): Promise<void> {
   const connector = await prisma.connector.findUnique({ where: { slug } });
   if (!connector) throw new AppError(404, "Connector not found");
   const install = await prisma.tenantConnector.findUnique({
-    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId },
+    where: { tenantId_connectorId_profile: { tenantId, connectorId: connector.id, profile }, id: installationId, accountRevision },
   });
   if (!install) return;
   try {
-    await revokeInstall(tenantId, actor, slug, { profile, installationId: install.id }); // 409 (fail closed) propagates => no delete
+    await revokeInstall(tenantId, actor, slug, { profile, installationId: install.id, accountRevision }); // 409 (fail closed) propagates => no delete
   } catch (e) {
     // A concurrent uninstall already removed the row: idempotent success.
     if (e instanceof AppError && e.statusCode === 404) return;
@@ -290,6 +290,6 @@ export async function uninstallInstall(tenantId: string, actor: string, slug: st
   // upserts revokedAt back to null; that fresh install must survive. count 0 is
   // therefore a normal outcome and uninstall still reports success.
   await prisma.tenantConnector.deleteMany({
-    where: { id: install.id, tenantId, connectorId: connector.id, profile, revokedAt: { not: null } },
+    where: { id: install.id, accountRevision, tenantId, connectorId: connector.id, profile, revokedAt: { not: null } },
   });
 }

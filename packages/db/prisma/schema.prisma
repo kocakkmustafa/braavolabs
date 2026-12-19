@@ -1350,6 +1350,7 @@ model Connector {
 
 model TenantConnector {
   profile String @default("default")
+  accountRevision String @default("legacy") @map("account_revision")
   mcpBindings McpBinding[]
   id           String   @id @default(cuid())
   tenantId     String   @map("tenant_id")
