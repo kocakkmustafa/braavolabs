@@ -1332,10 +1332,10 @@ export async function processScheduledTick(
   // before the quota claim so a duplicate tick never burns quota.
   const slotMs = tickSlotMs(job);
   // Boot reconciliation replaces overdue jobs with the next future fire.
-  // A consumer that wins the startup race must likewise avoid backfilling.
+  // Cron selects strictly after startup, including when a slot equals it.
   // Compare against a fixed boundary, never processing time: normal queue
   // latency after startup must not suppress a valid fire.
-  if (slotMs !== null && workerStartedAt !== undefined && slotMs < workerStartedAt) {
+  if (slotMs !== null && workerStartedAt !== undefined && slotMs <= workerStartedAt) {
     await logTickSkip(pipeline.company.tenantId, pipelineId, "missed_slot", { slotMs, workerStartedAt });
     return;
   }

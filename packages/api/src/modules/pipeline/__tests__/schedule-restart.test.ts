@@ -8,7 +8,13 @@ const url = process.env.REDIS_TEST_URL;
 // Use the production tick callback with manual BullMQ pulls to control exactly
 // when a delayed job becomes active relative to boot reconciliation.
 describe.skipIf(!url)("scheduled pipeline restart (Redis)", () => {
-  it.each(["worker", "reconcile"])("%s first skips downtime and admits the next slot once", async (first) => {
+  it.each([
+    ["worker", "2027-05-01T20:00:00Z", "2027-05-05T12:00:00Z"],
+    ["reconcile", "2027-05-01T20:00:00Z", "2027-05-05T12:00:00Z"],
+    // Cron reconciliation chooses the strictly next fire even at equality.
+    ["worker", "2027-05-04T20:00:00Z", "2027-05-04T20:45:00Z"],
+    ["reconcile", "2027-05-04T20:00:00Z", "2027-05-04T20:45:00Z"],
+  ] as const)("%s first, registered %s, restarted %s admits the next slot once", async (first, registered, restart) => {
     const id = randomUUID();
     const pipeline = {
       id, schedule: "30 2 * * *", enabled: true, trigger: "SCHEDULED",
@@ -34,6 +40,7 @@ describe.skipIf(!url)("scheduled pipeline restart (Redis)", () => {
     const executor = new Worker(runQueue.name, null, { ...options, autorun: false });
     let tick!: (job: Job) => Promise<void>;
     vi.resetModules();
+    vi.doMock("../../../lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
     vi.doMock("../../../lib/db", () => ({ prisma: db }));
     vi.doMock("../../billing/metering", () => ({ claimQuota }));
     vi.doMock("../../../lib/redis", () => ({ redis }));
@@ -45,9 +52,9 @@ describe.skipIf(!url)("scheduled pipeline restart (Redis)", () => {
     try {
       const { registerSchedule, initScheduledPipelines, initScheduledTickWorker } = await import("../runner");
       vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(new Date("2027-05-01T20:00:00Z"));
+      vi.setSystemTime(new Date(registered));
       await registerSchedule(pipeline);
-      vi.setSystemTime(new Date("2027-05-05T12:00:00Z"));
+      vi.setSystemTime(new Date(restart));
       if (first === "reconcile") await initScheduledPipelines();
       initScheduledTickWorker();
       const pull = () => worker.getNextJob(id, { block: false });
