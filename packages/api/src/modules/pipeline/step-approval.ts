@@ -59,6 +59,7 @@ export function stepRequiresApproval(config: unknown): boolean {
   if (config === undefined || config === null) return false;
   if (typeof config !== "object" || Array.isArray(config)) return true;
   const c = config as Record<string, unknown>;
+  if ("orderedApprovers" in c) return true;
   if (!isExplicitlyOff(c.needsApproval)) return true;
   const r = c.risk;
   if (r === undefined || r === null) return false;
@@ -89,6 +90,8 @@ function configDigest(config: unknown): string {
 
 export function buildStepAction(i: StepGateInput): ExactAction {
   const c = (i.config ?? {}) as Record<string, unknown>;
+  // Owner-only paired review and generic grants cannot represent a named chain.
+  if (typeof c === "object" && "orderedApprovers" in c) throw new Error("Ordered review required");
   return {
     tenantId: i.tenantId,
     runId: i.runId,
@@ -116,6 +119,9 @@ export function buildStepAction(i: StepGateInput): ExactAction {
  * kullanılır, koşu WAITING_APPROVAL'a geçirilir ve `proceed:false` döner.
  */
 export async function requireStepApproval(input: StepGateInput): Promise<StepGateResult> {
+  if (input.config && typeof input.config === "object" && "orderedApprovers" in input.config) {
+    return { proceed: false, reason: "gate_unavailable", message: "Ordered review cannot authorize execution" };
+  }
   if (input.runId.startsWith("pr16_")) {
     return { proceed: false, reason: "gate_unavailable", message: "Paired review cannot execute a step" };
   }
