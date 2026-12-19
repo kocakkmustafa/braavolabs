@@ -52,6 +52,7 @@ const TASK_SLICE = 2000;
 export interface ModelCandidateAnswer {
   /** Submitted control, when explicit; no claim about measured hidden reasoning. */
   reasoningEffort?: ReasoningEffort;
+  effectiveReasoningEffort?: ReasoningEffort;
   provider: AIProviderType;
   model: string;
   answer: string;
@@ -398,6 +399,7 @@ export async function compareAcrossModels(
       });
       return {
         ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
+        ...(result.effectiveReasoningEffort ? { effectiveReasoningEffort: result.effectiveReasoningEffort } : {}),
         provider: result.provider ?? link.provider,
         model: result.model ?? link.config.model,
         answer: result.finalContent,

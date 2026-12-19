@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/inbox/job-alert.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Lock the current alert, run, company membership and opt-in in the tenant-bound push transaction before transport. Parameterized tenant, owner, run and lease."
+  },
+  {
     "file": "packages/api/src/modules/approval/scoped-policy.ts",
     "kind": "queryRaw",
     "count": 2,
@@ -22,6 +28,12 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Set transaction-local app.tenant_id from validated issuer target before any source or binding operation."
+  },
+  {
+    "file": "packages/api/src/modules/approval/audit-export-chain.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Restricted tenant-bound pairing transaction for each authenticated actor and known approval. read_paired_link repeats membership and receipt checks, including on independent head read."
   },
   {
     "file": "packages/api/src/modules/approval/paired-audit.ts",
@@ -454,5 +466,11 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "Parameterized tenantTx FOR SHARE binds the authenticated member, consent, team, provider and running job owner through synchronous server handoff."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/ordered-review.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Tenant transaction locks the waiting run and company plan, locks current tenant memberships and roles, then checks its UTC deadline against the database clock. Parameterized review evidence only."
   }
 ]

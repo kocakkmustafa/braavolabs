@@ -32,9 +32,22 @@ it.skipIf(!hasTestDb)("revalidates a private synthetic document across revocatio
     const source = (await bind())!;
     expect(await source.retrieve(actor, "data")).toBe("synthetic data");
     expect(await source.retrieve(actor, "absent")).toBeNull();
+    expect(await source.answer(actor, "data")).toEqual({
+      text: "synthetic data", citation: { documentId: source.documentId, line: 2 },
+    });
+    const alternate = (await bindKnowledgeDocument(actor, {
+      signal: controller.signal, read: async () => "alternate data",
+    }))!;
+    expect(alternate.documentId).not.toBe(source.documentId);
+    expect(await alternate.answer(actor, "data")).toEqual({
+      text: "alternate data", citation: { documentId: alternate.documentId, line: 1 },
+    });
+    expect(await source.answer(actor, "alternate")).toBeNull();
+    alternate.revoke();
+    expect(await alternate.answer(actor, "data")).toBeNull();
     read.mockClear();
     for (const other of [{ userId: randomUUID() }, { tenantId: foreign.tenantId }, { companyId: foreign.companyId }]) {
-      expect(await source.retrieve({ ...actor, ...other }, "data")).toBeNull();
+      expect(await source.answer({ ...actor, ...other }, "data")).toBeNull();
     }
     expect(await runWithTenant(foreign.tenantId, () => source.retrieve(actor, "data"))).toBeNull();
     expect(read).not.toHaveBeenCalled();
@@ -48,23 +61,23 @@ it.skipIf(!hasTestDb)("revalidates a private synthetic document across revocatio
       await db.companyMember.updateMany({ where: actor, data: { role: "MEMBER" } });
       return "one\nsynthetic data";
     });
-    expect(await changed.retrieve(actor, "data")).toBeNull();
+    expect(await changed.answer(actor, "data")).toBeNull();
     const removed = (await bind())!;
     await db.companyMember.deleteMany({ where: actor });
     expect(await bind()).toBeNull();
     await join();
-    expect(await removed.retrieve(actor, "data")).toBeNull();
+    expect(await removed.answer(actor, "data")).toBeNull();
 
     const stale = (await bind())!;
     read.mockResolvedValueOnce("changed data");
-    expect(await stale.retrieve(actor, "data")).toBeNull();
-    expect(await stale.retrieve(actor, "data")).toBeNull();
+    expect(await stale.answer(actor, "data")).toBeNull();
+    expect(await stale.answer(actor, "data")).toBeNull();
     const cancelled = (await bind())!;
     read.mockImplementationOnce(async () => {
       cancelled.revoke();
       return "one\nsynthetic data";
     });
-    expect(await cancelled.retrieve(actor, "data")).toBeNull();
+    expect(await cancelled.answer(actor, "data")).toBeNull();
     const lost = (await bind())!;
     controller.abort();
     expect(await lost.retrieve(actor, "data")).toBeNull();

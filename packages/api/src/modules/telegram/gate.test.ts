@@ -1,0 +1,126 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { signedApproval } from "@braavo/core";
+import { runWithTenant } from "../../lib/tenant-context";
+import { canonicalAction, computeActionHash } from "../approval/exact-action";
+import { telegramGate, type TelegramAuthority } from "./gate";
+
+vi.mock("../../lib/redis", () => ({ redis: { get: async () => null } }));
+vi.mock("../relay/bus", () => ({ relayHostEnd: () => "end" }));
+vi.mock("../relay/registry-store", () => ({ createRedisRegistryStore: () => ({
+  load: async () => ({ tenantId: "t", userId: "u", status: "active", sessionId: "r", surface: "cli" }),
+}) }));
+vi.mock("../approval/grant-clock", () => ({ grantClockIn: async tx => new Date(tx.time) }));
+
+beforeEach(() => {
+  for (const flag of ["PAIRED_PHONE_DECISIONS", "PAIRING_PASSWORD_SESSIONS", "PAIRED_APPROVAL_OUTBOX",
+    "EXACT_ACTION_APPROVAL"]) vi.stubEnv(flag, "true");
+});
+afterEach(() => vi.unstubAllEnvs());
+
+const approvalId = "p16_00000000-0000-0000-0000-000000000000";
+const now = 100000;
+const original = { tenantId: "t", runId: "run", type: "SPEND", toolName: "test", amountUsd: 1, input: null } as const;
+const phone = { tenantId: "t", userId: "u", sessionId: "phone" };
+const ids = { botId: "5", senderId: "6", chatId: "6", bindingId: "link" };
+const details = { nonce: "a".repeat(32), deviceId: "device", keyId: "key" };
+
+async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS", input: unknown = null) {
+  const action = { ...original, input };
+  const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", key.publicKey)).toString("hex");
+  const event = { ...ids, updateId: "one", approvalId, chatType: "private" as const, issuedAt: new Date(now), operation };
+  const owner = { ...ids, phone: { ...phone }, verifiedAt: new Date(1), expiresAt: new Date(now + 50000), revokedAt: null };
+  const binding = { approvalId, recipientUserId: "u", tenantId: "t", phoneSessionId: "phone", ownerSessionId: "owner",
+    publicKey, companyId: "c", pipelineId: "p", localActionId: "act", runId: "run", actionHash: computeActionHash(action), claimedAt: new Date(2),
+    expiresAt: new Date(now + 90000), surface: "cli", relaySessionId: "r", revokedAt: null };
+  let used = false;
+  const tx = {
+    time: now, live: true, delay: 0, committed: false,
+    pairedApproval: { findFirst: async () => binding },
+    async $queryRaw(sql: TemplateStringsArray) {
+      const q = sql.join("?");
+      if (q.includes("FOR UPDATE")) return [{ approval_id: approvalId }];
+      if (q.includes("lock_paired_grant")) return [{ live: this.live && !this.committed }];
+      if (q.includes("review_json")) return [{ review: canonicalAction(action), ...details }];
+      if (q.includes("commit_signed_paired_decision")) {
+        this.time += this.delay;
+        this.committed = true;
+        return [{ committed: true }];
+      }
+      throw new Error("unexpected query");
+    },
+  };
+  const source: TelegramAuthority = {
+    async transaction(fn) {
+      const before = tx.committed;
+      try { return await fn(tx as never); } catch (error) { tx.committed = before; throw error; }
+    },
+    async take() {
+      if (used) return null;
+      used = true;
+      return { event, owner };
+    },
+  };
+  async function sign(decision: "APPROVED" | "REJECTED", changes = {}) {
+    const payload = { ...phone, sessionId: "owner", ...details, runId: "run", approvalId,
+      actionId: "act", actionHash: binding.actionHash, expiresAtMs: binding.expiresAt.getTime(), decision, ...changes };
+    const bytes = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey,
+      Buffer.from(signedApproval.signingInput(payload)!));
+    return { confirmed: true, decision, envelope: { protocol: "braavo.signed-approval", version: 1,
+      algorithm: "ES256", payload, signature: Buffer.from(bytes).toString("base64url") } };
+  }
+  return { event, owner, tx, sign, source, run: (choice?: unknown) =>
+    runWithTenant("t", () => telegramGate(source, "one", choice)) };
+}
+
+it("returns only pending status once", async () => {
+  const f = await fixture();
+  expect(await f.run()).toEqual({ status: "PENDING" });
+  expect(await f.run()).toBeNull();
+  expect(f.tx.committed).toBe(false);
+});
+it.each(["APPROVED", "REJECTED"] as const)("requires the signed %s grant", async decision => {
+  const f = await fixture(decision);
+  const choice = await f.sign(decision);
+  expect(await f.run(choice)).toEqual({ status: decision });
+  expect(f.tx.committed).toBe(true);
+  expect(await f.run(choice)).toBeNull();
+});
+it.each([{ senderId: "7" }, { chatId: "7" }, { botId: "7" }, { chatType: "group" }, { bindingId: "old" },
+  { updateId: "two" }, { username: "u" }, { message: "yes" }, { issuedAt: new Date(now + 1) },
+  { issuedAt: new Date(now - 60000) }])("hides status for %j", async patch => {
+  const f = await fixture();
+  Object.assign(f.event, patch);
+  expect(await f.run()).toBeNull();
+});
+it.each([{ revokedAt: new Date() }, { expiresAt: new Date(now) }, { verifiedAt: new Date(now + 1) },
+  ...["tenantId", "userId", "sessionId"].map(field => ({ phone: { ...phone, [field]: "other" } }))])(
+  "rejects invalid owner %j", async patch => {
+    const f = await fixture("APPROVED");
+    Object.assign(f.owner, patch);
+    expect(await f.run(await f.sign("APPROVED"))).toBeNull();
+    expect(f.tx.committed).toBe(false);
+  });
+it.each(["message", "missing", "unconfirmed", "nonce", "opposite", "expired", "inactive", "production", "off", "unavailable"])(
+  "fails closed for %s", async scenario => {
+    const f = await fixture("APPROVED");
+    let choice: unknown = await f.sign("APPROVED");
+    if (scenario === "message") choice = { username: "u", message: "approve" };
+    if (scenario === "missing") choice = undefined;
+    if (scenario === "unconfirmed") Object.assign(choice as object, { confirmed: false });
+    if (scenario === "nonce") choice = await f.sign("APPROVED", { nonce: "b".repeat(32) });
+    if (scenario === "opposite") choice = { ...await f.sign("REJECTED"), decision: "APPROVED" };
+    if (scenario === "expired") f.tx.delay = 50000;
+    if (scenario === "inactive") f.tx.live = false;
+    if (scenario === "production") vi.stubEnv("NODE_ENV", "production");
+    if (scenario === "off") vi.stubEnv("PAIRED_PHONE_DECISIONS", "false");
+    if (scenario === "unavailable") f.source.take = async () => { throw new Error("offline"); };
+    expect(await f.run(choice)).toBeNull();
+    expect(f.tx.committed).toBe(false);
+  });
+
+it("rejects signed decisions beyond the phone review byte limit", async () => {
+  const f = await fixture("APPROVED", "界".repeat(5500));
+  expect(await f.run(await f.sign("APPROVED"))).toBeNull();
+  expect(f.tx.committed).toBe(false);
+});

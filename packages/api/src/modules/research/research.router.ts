@@ -22,6 +22,8 @@ import { RESEARCH_LIMITS } from "./research-limits";
 import { runTenantCascade, runTenantSelectedCascade } from "./cascade.service";
 import { listCompareSelectionOptions } from "../../services/compare-options";
 
+import { withTeamActor } from "../../services/team-model-policy";
+
 export const researchRouter = Router();
 researchRouter.use(authMiddleware);
 
@@ -52,7 +54,7 @@ researchRouter.post("/", startLimiter, async (req, res, next) => {
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
-    const { sessionId } = await startResearch({
+    const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startResearch({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
       query: body.query,
@@ -60,7 +62,7 @@ researchRouter.post("/", startLimiter, async (req, res, next) => {
       maxSources: body.maxSources,
       maxCostUsd: body.maxCostUsd,
       multiModel: body.multiModel,
-    });
+    }));
     res.status(201).json({ id: sessionId, status: "PENDING" });
   } catch (err) { next(err); }
 });
@@ -115,7 +117,7 @@ researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (re
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
-    const { sessionId } = await startCompare({
+    const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startCompare({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
       query: body.query,
@@ -124,7 +126,7 @@ researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (re
       maxTokensPerCandidate: body.maxTokensPerCandidate,
       maxCostUsd: body.maxCostUsd,
       debateRounds: body.debateRounds,
-    });
+    }));
     res.status(201).json({ id: sessionId, status: "PENDING" });
   } catch (err) { next(err); }
 });
@@ -144,6 +146,7 @@ const cascadeLimiter = rateLimit({
 });
 
 const cascadeSchema = z.object({
+  companyId: z.string().min(1).optional(),
   prompt: z.string().min(1).max(4000),
   confidenceThreshold: z.number().min(0).max(1).optional(),
   secondOpinion: z.boolean().optional(),
@@ -153,11 +156,11 @@ const cascadeSchema = z.object({
 researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
   try {
     const body = cascadeSchema.parse(req.body);
-    const result = await runTenantCascade(req.auth!.tenantId, body.prompt, {
+    const result = await withTeamActor(req.auth!, body.companyId, () => runTenantCascade(req.auth!.tenantId, body.prompt, {
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
-    });
+    }));
     res.status(200).json(result);
   } catch (err) { next(err); }
 });
@@ -184,11 +187,11 @@ const selectedCascadeSchema = cascadeSchema.extend({
 researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) => {
   try {
     const body = selectedCascadeSchema.parse(req.body);
-    const result = await runTenantSelectedCascade(req.auth!.tenantId, body.prompt, body.selection, {
+    const result = await withTeamActor(req.auth!, body.companyId, () => runTenantSelectedCascade(req.auth!.tenantId, body.prompt, body.selection, {
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
-    });
+    }));
     res.status(200).json(result);
   } catch (err) { next(err); }
 });
