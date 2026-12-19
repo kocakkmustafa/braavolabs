@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 /**
  * Governance Router — Faz 6
  *
@@ -56,7 +57,7 @@ governanceRouter.get("/stops", async (req, res, next) => {
 governanceRouter.post("/hard-stop/:runId", requirePermission("governance:hard-stop"), async (req, res, next) => {
   try {
     const run = await prisma.run.findUnique({
-      where: { id: req.params.runId },
+      where: { id: req.params.runId, pipeline: { company: memberCompany(req.auth!) } },
       include: { pipeline: { include: { company: true } } },
     });
 
@@ -107,7 +108,7 @@ governanceRouter.get("/eval-results", async (req, res, next) => {
     const limit = Math.min(Number(req.query.limit) || 50, 100);
 
     const results = await prisma.evalResult.findMany({
-      where: { company: { tenantId } },
+      where: { company: memberCompany(req.auth!) },
       orderBy: { createdAt: "desc" },
       take: limit,
       include: { company: { select: { name: true } } },

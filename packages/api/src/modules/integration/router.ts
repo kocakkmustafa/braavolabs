@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../../lib/db";
@@ -79,7 +80,7 @@ integrationRouter.get("/:companyId", async (req, res, next) => {
   try {
     const companyId = req.params.companyId as string;
     const company = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
+      where: { id: companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -116,7 +117,7 @@ integrationRouter.post("/:companyId", requirePermission("integration:credentials
   try {
     const companyId = req.params.companyId as string;
     const ownerCheck = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
+      where: { id: companyId, ...memberCompany(req.auth!) },
     });
     if (!ownerCheck) throw new AppError(404, "Company not found");
 
@@ -206,7 +207,7 @@ integrationRouter.post("/:companyId/test", validate(testIntegrationSchema), asyn
   try {
     const companyId = req.params.companyId as string;
     const ownerCheck = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
+      where: { id: companyId, ...memberCompany(req.auth!) },
     });
     if (!ownerCheck) throw new AppError(404, "Company not found");
 
@@ -267,7 +268,7 @@ integrationRouter.delete("/:companyId/:provider", requirePermission("integration
   try {
     const { companyId, provider } = req.params;
     const ownerCheck = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
+      where: { id: companyId, ...memberCompany(req.auth!) },
     });
     if (!ownerCheck) throw new AppError(404, "Company not found");
 
@@ -289,7 +290,7 @@ integrationRouter.get("/:companyId/missing", async (req, res, next) => {
   try {
     const companyId = req.params.companyId as string;
     const ownerCheck = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
+      where: { id: companyId, ...memberCompany(req.auth!) },
     });
     if (!ownerCheck) throw new AppError(404, "Company not found");
 

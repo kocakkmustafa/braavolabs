@@ -55,7 +55,7 @@ describe("GET /inbox/waiting-count", () => {
 
   it("scopes both counts to the session tenant and ignores a tenant in the query string", async () => {
     await fetch(base + "/waiting-count?tenantId=t-b&companyId=c-b", { headers: { Authorization: `Bearer ${token("t-a")}` } });
-    const scope = { pipeline: { company: { tenantId: "t-a" } } };
+    const scope = { pipeline: { company: { tenantId: "t-a", members: { some: { tenantId: "t-a", userId: "u-1" } } } } };
     expect(h.approvalCount).toHaveBeenCalledWith({ where: { status: "PENDING", run: scope } });
     const runWhere = h.runCount.mock.calls[0][0].where.AND;
     expect(runWhere[0]).toEqual(scope);

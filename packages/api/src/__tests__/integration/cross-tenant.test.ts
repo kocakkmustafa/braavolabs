@@ -214,6 +214,8 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
     api.use("/dashboard", dashboardRouter);
     api.use("/billing", billingRouter);
     api.use("/crm", crmRouter);
+    api.use("/external-connections", (await import("../../modules/external/router")).externalRouter);
+    api.use("/integrations", (await import("../../modules/integration/router")).integrationRouter);
     app.use("/api/v1", api);
     app.use((err: any, _q: any, res: any, _n: any) =>
       res.status(err?.statusCode ?? err?.status ?? 500).json({ error: err?.message ?? "error" }));
@@ -237,6 +239,45 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
     const text = await res.text();
     return { status: res.status, text, json: (() => { try { return JSON.parse(text); } catch { return null; } })() };
   }
+
+  it("rechecks a stale admin token across company, CRM, integration and connection boundaries", async () => {
+    const { tenantId, companyId } = A;
+    const userId = randomUUID();
+    await db.user.create({ data: { id: userId, tenantId, email: userId + "@probe.test", role: "ADMIN" } });
+    const token = jwt.sign({ userId, tenantId, role: "ADMIN" }, SECRET, { expiresIn: "1h" });
+    const members = "/api/v1/companies/" + companyId + "/members";
+    const paths = [members, "/api/v1/crm/contacts?companyId=" + companyId, "/api/v1/integrations/" + companyId];
+    const connection = await db.externalConnection.create({ data: {
+      tenantId, companyId, platform: "GENERIC", label: "fixture", encryptedCredentials: "fixture",
+      baseUrl: "https://fixture.invalid", enabled: false,
+    } });
+    const list = "/api/v1/external-connections";
+    const check = async (allowed: boolean) => {
+      for (const path of paths) expect((await req("GET", path, token)).status, path).toBe(allowed ? 200 : 404);
+      const result = await req("GET", list, token);
+      expect(result.status).toBe(200);
+      expect(result.text.includes(connection.id)).toBe(allowed);
+      expect((await req("GET", list + "/" + connection.id + "/runs", token)).status).toBe(allowed ? 200 : 404);
+    };
+    try {
+      await check(false);
+      expect((await req("POST", members, A.token, { userId })).status).toBe(201);
+      await check(true);
+      expect((await req("POST", members, token, { userId: B.userId })).status).toBe(404);
+      const self = members + "/" + userId;
+      expect((await req("PATCH", self, token, { role: "OWNER" })).status).toBe(200);
+      await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
+      expect((await req("PATCH", self, token, { role: "MEMBER" })).status).toBe(403);
+      expect((await req("DELETE", list + "/" + connection.id, token)).status).toBe(403);
+      await check(true);
+      expect((await req("DELETE", self, A.token)).status).toBe(200);
+      await check(false);
+      expect((await req("GET", members, A.token)).status).toBe(200);
+    } finally {
+      await db.externalConnection.deleteMany({ where: { id: connection.id } });
+      await db.user.delete({ where: { id: userId } });
+    }
+  });
 
   /** A response must never contain the other tenant's identifiers or secrets. */
   function assertNoLeak(text: string, victim: Seed, label: string) {

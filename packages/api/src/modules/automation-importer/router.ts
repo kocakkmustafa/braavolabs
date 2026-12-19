@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 /**
  * External automation importer.
  *
@@ -150,7 +151,7 @@ automationImporterRouter.post("/", async (req, res, next) => {
       // no companyId can then share one bucket instead of racing to INSERT.
       let companyId = body.companyId;
       if (companyId) {
-        const company = await tx.company.findFirst({ where: { id: companyId, tenantId } });
+        const company = await tx.company.findFirst({ where: { id: companyId, ...memberCompany(req.auth!) } });
         if (!company) throw new AppError(404, "Company not found");
       } else {
         const lockedTenant = await tx.$queryRaw<Array<{ id: string }>>`
@@ -158,7 +159,7 @@ automationImporterRouter.post("/", async (req, res, next) => {
         `;
         if (lockedTenant.length !== 1) throw new AppError(401, "Tenant not found");
         const bucket = await tx.company.findFirst({
-          where: { tenantId, slug: draft ? "imported-definitions" : "imported-automations" },
+          where: { ...memberCompany(req.auth!), slug: draft ? "imported-definitions" : "imported-automations" },
         });
         if (bucket) {
           companyId = bucket.id;

@@ -9,7 +9,7 @@ inboxRouter.use(authMiddleware);
 // Read-only. The tenant comes from the session only; no query parameter is read.
 inboxRouter.get("/waiting-count", async (req, res, next) => {
   try {
-    const counts = await countWaiting(req.auth!.tenantId);
+    const counts = await countWaiting(req.auth!);
     res.setHeader("Cache-Control", "no-store");
     res.json(counts);
   } catch (err) { next(err); }

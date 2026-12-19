@@ -145,7 +145,7 @@ describe("draft decisions respect company lifecycle", () => {
     expect(edit.error).toBeUndefined();
     expect(edit.res.json).toHaveBeenCalledWith(expect.objectContaining({ title: "Updated title" }));
     expect(draftUpdateMany).toHaveBeenCalledWith({
-      where: { id: "draft-1", status: "PENDING", company: { tenantId: "tenant-1" } },
+      where: { id: "draft-1", status: "PENDING", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } },
       data: { title: "Updated title" },
     });
 
@@ -156,7 +156,7 @@ describe("draft decisions respect company lifecycle", () => {
     expect(archive.error).toBeUndefined();
     expect(archive.res.json).toHaveBeenCalledWith(expect.objectContaining({ status: "ARCHIVED" }));
     expect(draftUpdateMany).toHaveBeenCalledWith({
-      where: { id: "draft-1", status: "PENDING", company: { tenantId: "tenant-1" } },
+      where: { id: "draft-1", status: "PENDING", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } },
       data: { status: "ARCHIVED" },
     });
   });
@@ -178,7 +178,7 @@ describe("draft decisions respect company lifecycle", () => {
     expect(pending.error).toBeUndefined();
     expect(pending.res.json).toHaveBeenCalledWith(expect.objectContaining({ status: "REJECTED" }));
     expect(draftUpdateMany).toHaveBeenCalledWith({
-      where: { id: "draft-1", status: "PENDING", company: { tenantId: "tenant-1" } },
+      where: { id: "draft-1", status: "PENDING", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } },
       data: { status: "REJECTED" },
     });
 

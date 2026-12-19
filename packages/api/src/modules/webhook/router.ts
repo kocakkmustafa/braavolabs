@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 import { Router, raw } from "express";
 import crypto from "crypto";
 import { z } from "zod";
@@ -355,7 +356,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
 
     // Verify company belongs to tenant
     const company = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
+      where: { id: companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 

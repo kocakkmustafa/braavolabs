@@ -1,3 +1,4 @@
+import { memberCompany, requireMemberCompany } from "../../lib/company-scope";
 /**
  * Company definition downloads keep the existing Markdown and JSON
  * envelopes. Rebind private instructions and credentials locally.
@@ -40,7 +41,7 @@ function hookDrafts(pipelines: { trigger: string }[]) {
 exportRouter.get("/:companyId/claude-md", async (req, res, next) => {
   try {
     const company = await prisma.company.findFirst({
-      where: { id: req.params.companyId, tenantId: req.auth!.tenantId },
+      where: { id: req.params.companyId, ...memberCompany(req.auth!) },
       select: { agents: agentFields },
     });
     if (!company) return res.status(404).json({ error: "Company not found" });
@@ -54,7 +55,7 @@ exportRouter.get("/:companyId/claude-md", async (req, res, next) => {
 exportRouter.get("/:companyId/skills", async (req, res, next) => {
   try {
     const company = await prisma.company.findFirst({
-      where: { id: req.params.companyId, tenantId: req.auth!.tenantId },
+      where: { id: req.params.companyId, ...memberCompany(req.auth!) },
       select: { agents: agentFields },
     });
     if (!company) return res.status(404).json({ error: "Company not found" });
@@ -66,7 +67,7 @@ exportRouter.get("/:companyId/skills", async (req, res, next) => {
 exportRouter.get("/:companyId/hooks", async (req, res, next) => {
   try {
     const company = await prisma.company.findFirst({
-      where: { id: req.params.companyId, tenantId: req.auth!.tenantId },
+      where: { id: req.params.companyId, ...memberCompany(req.auth!) },
       select: { pipelines: triggerFields },
     });
     if (!company) return res.status(404).json({ error: "Company not found" });
@@ -77,7 +78,7 @@ exportRouter.get("/:companyId/hooks", async (req, res, next) => {
 exportRouter.get("/:companyId/bundle", async (req, res, next) => {
   try {
     const company = await prisma.company.findFirst({
-      where: { id: req.params.companyId, tenantId: req.auth!.tenantId },
+      where: { id: req.params.companyId, ...memberCompany(req.auth!) },
       select: { id: true, primitives: true, agents: agentFields, pipelines: triggerFields },
     });
     if (!company) return res.status(404).json({ error: "Company not found" });
@@ -130,6 +131,7 @@ exportRouter.get("/:companyId/micro-app", async (req, res, next) => {
     const count = parseQueryInt(req.query.count, "count", MICRO_APP_DEFAULT_COUNT, SYNTHETIC_MAX_COUNT);
 
     // Throws AppError(404) for missing AND other-tenant companies alike.
+    await requireMemberCompany(req.params.companyId, req.auth!);
     const snapshot = await exportCompanyToTemplate(req.params.companyId, req.auth!.tenantId);
     const manifest = toMicroAppManifest(snapshot, { version: MICRO_APP_VERSION });
     const syntheticData = generateSyntheticData({ seed, count });
@@ -165,6 +167,7 @@ exportRouter.post("/:companyId/micro-app", async (req, res, next) => {
     res.set("Cache-Control", "private, no-store");
     const { companyId } = req.params;
     const { tenantId, userId } = req.auth!;
+    await requireMemberCompany(companyId, req.auth!);
     const snapshot = await exportCompanyToTemplate(companyId, tenantId);
     let manifest;
     try {

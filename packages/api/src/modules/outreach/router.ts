@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -29,7 +30,7 @@ outreachRouter.get("/sequences", async (req, res, next) => {
   try {
     const { companyId } = req.query;
     const company = await prisma.company.findFirst({
-      where: { id: companyId as string, tenantId: req.auth!.tenantId },
+      where: { id: companyId as string, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -50,7 +51,7 @@ outreachRouter.post("/sequences", async (req, res, next) => {
     assertOutboundFeatureEnabled("outreach");
     const data = createSequenceSchema.parse(req.body);
     const company = await prisma.company.findFirst({
-      where: { id: data.companyId, tenantId: req.auth!.tenantId },
+      where: { id: data.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -84,7 +85,7 @@ outreachRouter.post("/sequences/:id/enroll", async (req, res, next) => {
     const { contactId } = z.object({ contactId: z.string() }).parse(req.body);
 
     const sequence = await prisma.outreachSequence.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!sequence || sequence.company.tenantId !== req.auth!.tenantId) {
@@ -100,7 +101,7 @@ outreachRouter.post("/sequences/:id/enroll", async (req, res, next) => {
     const contact = await prisma.contact.findFirst({
       where: {
         id: contactId,
-        company: { tenantId: req.auth!.tenantId },
+        company: memberCompany(req.auth!),
       },
       select: { id: true, companyId: true, email: true },
     });
@@ -171,7 +172,7 @@ outreachRouter.get("/enrollments", async (req, res, next) => {
       where: {
         sequenceId: sequenceId as string,
         ...(status && { status: status as any }),
-        sequence: { company: { tenantId: req.auth!.tenantId } },
+        sequence: { company: memberCompany(req.auth!) },
       },
       include: { contact: true },
       orderBy: { createdAt: "desc" },
@@ -185,7 +186,7 @@ outreachRouter.get("/enrollments", async (req, res, next) => {
 outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
   try {
     const enrollment = await prisma.outreachEnrollment.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, sequence: { company: memberCompany(req.auth!) } },
       include: { sequence: { include: { company: true } }, contact: true },
     });
     if (!enrollment || enrollment.sequence.company.tenantId !== req.auth!.tenantId) {
@@ -224,7 +225,7 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
 outreachRouter.post("/enrollments/:id/unsubscribe", async (req, res, next) => {
   try {
     const enrollment = await prisma.outreachEnrollment.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, sequence: { company: memberCompany(req.auth!) } },
       include: { sequence: { include: { company: true } } },
     });
     if (!enrollment || enrollment.sequence.company.tenantId !== req.auth!.tenantId) {

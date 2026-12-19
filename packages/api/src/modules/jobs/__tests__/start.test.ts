@@ -177,7 +177,7 @@ describe("POST /jobs/start", () => {
     const { res } = await call("/start", { message: MSG, planHash, idempotencyKey: KEY });
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual({ runId: "run-1", pipelineId: "pl-1", state: "PENDING" });
-    expect(m.runFindFirst.mock.calls[0]![0].where).toEqual({ tenantId: "tenant-1", idempotencyKey: KEY });
+    expect(m.runFindFirst.mock.calls[0]![0].where).toEqual({ tenantId: "tenant-1", idempotencyKey: KEY, pipeline: { companyId: "ws-1", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "u-1" } } } } });
     expect(m.runCreate).not.toHaveBeenCalled();
     expect(m.pipelineCreate).not.toHaveBeenCalled();
     expect(m.enqueueRun).not.toHaveBeenCalled();
@@ -263,7 +263,7 @@ describe("POST /jobs/start", () => {
     m.companyFindFirst.mockResolvedValue(null);
     const { nextErr } = await call("/start", { message: MSG, workspaceId: "ws-x", planHash: "v1:x", idempotencyKey: KEY });
     expect(nextErr.statusCode).toBe(404);
-    expect(m.companyFindFirst.mock.calls[0]![0].where).toEqual({ id: "ws-x", tenantId: "tenant-1" });
+    expect(m.companyFindFirst.mock.calls[0]![0].where).toEqual({ id: "ws-x", tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "u-1" } } });
   });
 
   it("workspaceId yok ve birden çok şirket: 400", async () => {

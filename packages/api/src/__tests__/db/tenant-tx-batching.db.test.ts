@@ -24,6 +24,7 @@ function getHandler(router: Router, method: string, path: string): Handler {
   if (!layer?.route) throw new Error(`No route ${method} ${path}`);
   return layer.route.stack[layer.route.stack.length - 1].handle;
 }
+const viewer = randomUUID();
 async function invoke(handler: Handler, query: Record<string, unknown>, tenantId: string) {
   const { runWithTenant } = await import("../../lib/tenant-context");
   const res = {
@@ -34,7 +35,7 @@ async function invoke(handler: Handler, query: Record<string, unknown>, tenantId
   };
   let nextErr: unknown;
   await runWithTenant(tenantId, async () => {
-    await handler({ body: {}, query, auth: { tenantId, userId: randomUUID(), role: "OWNER" } }, res, (e?: unknown) => { nextErr = e; });
+    await handler({ body: {}, query, auth: { tenantId, userId: viewer, role: "OWNER" } }, res, (e?: unknown) => { nextErr = e; });
   });
   return { res, nextErr };
 }
@@ -63,6 +64,8 @@ d("BRA-121 tenant transaction batching on a real Postgres", () => {
   beforeAll(async () => {
     db = makeClient();
     a = await seedTenant(db, "bra121");
+    await db.user.create({ data: { id: viewer, tenantId: a.tenantId, email: viewer+"@probe.invalid", passwordHash: "test-only", name: "viewer", role: "OWNER" } });
+    await db.companyMember.create({ data: { tenantId: a.tenantId, companyId: a.companyId, userId: viewer, role: "MEMBER" } });
     tenants.push(a.tenantId);
     await seedRun(db, a, "RUNNING");
     const doneRun = await seedRun(db, a, "COMPLETED");

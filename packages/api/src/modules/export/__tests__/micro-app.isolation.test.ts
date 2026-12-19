@@ -125,7 +125,7 @@ describe("micro-app export isolation (negative)", () => {
       expect(r.text, t).not.toContain(t);
     }
     expect(calls.company).toHaveLength(1);
-    expect(calls.company[0].where).toEqual({ id: CO_B1, tenantId: T_A });
+    expect(calls.company[0].where).toEqual({ id: CO_B1, tenantId: T_A, members: { some: { tenantId: T_A, userId: "user-A" } } });
     expect(calls.user[0].where.tenantId).toBe(T_A);
     // never reaches child tables, never logs activity
     expect(calls.agent.length + calls.pipeline.length + calls.memory.length + calls.log.length).toBe(0);

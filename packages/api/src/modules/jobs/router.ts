@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 import { goalQuery, lookupGoal } from "./goal-verification";
 import { changeWorkSession, checkSessionReplay, sessionRequest, sessionsEnabled } from "../../lib/work-session";
 import { Router } from "express";
@@ -92,7 +93,7 @@ jobsRouter.post("/plan", planLimiter, async (req, res, next) => {
 
     // workspaceId = companyId (ADR-0001); verilmişse tenant sahipliği doğrulanır.
     if (workspaceId) {
-      const company = await prisma.company.findFirst({ where: { id: workspaceId, tenantId }, select: { id: true } });
+      const company = await prisma.company.findFirst({ where: { id: workspaceId, ...memberCompany(req.auth!) }, select: { id: true } });
       if (!company) throw new AppError(404, "Workspace not found");
     }
 
@@ -163,11 +164,11 @@ jobsRouter.post("/start", startLimiter, async (req, res, next) => {
     // workspaceId = companyId; verilmediyse tenant'ın TEK şirketi, yoksa belirsiz → 400.
     let company: { id: string; status?: string };
     if (workspaceId) {
-      const found = await prisma.company.findFirst({ where: { id: workspaceId, tenantId }, select: { id: true, status: true } });
+      const found = await prisma.company.findFirst({ where: { id: workspaceId, ...memberCompany(req.auth!) }, select: { id: true, status: true } });
       if (!found) throw new AppError(404, "Workspace not found");
       company = found;
     } else {
-      const all = await prisma.company.findMany({ where: { tenantId }, select: { id: true, status: true }, take: 2 });
+      const all = await prisma.company.findMany({ where: memberCompany(req.auth!), select: { id: true, status: true }, take: 2 });
       if (all.length !== 1) throw new AppError(400, "workspaceId is required");
       company = all[0]!;
     }
@@ -194,7 +195,7 @@ jobsRouter.post("/start", startLimiter, async (req, res, next) => {
     // Aynı anahtar → aynı koşu (kiracı kapsamlı). Farklı plan ile çakışırsa 409.
     const replay = async () => {
       const existing = await prisma.run.findFirst({
-        where: { tenantId, idempotencyKey },
+        where: { tenantId, idempotencyKey, pipeline: { companyId: company.id, company: memberCompany(req.auth!) } },
         select: { id: true, pipelineId: true, status: true, input: true },
       });
       if (!existing) return null;
