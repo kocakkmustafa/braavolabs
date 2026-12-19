@@ -157,7 +157,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
         b.phoneSessionId !== actor.sessionId || !b.claimedAt || b.revokedAt ||
         action.type !== "SPEND" || action.tenantId !== actor.tenantId || action.runId !== b.runId ||
         computeActionHash(action) !== b.actionHash) return null;
-    const fields = { ...actor, deviceId, keyId, runId: b.runId, approvalId, actionId: b.localActionId,
+    const fields = { ...actor, sessionId: b.ownerSessionId, deviceId, keyId, runId: b.runId, approvalId, actionId: b.localActionId,
       actionHash: b.actionHash, nonce, expiresAtMs: b.expiresAt.getTime() };
     if (!signedApproval.signingInput({ ...fields, decision: "APPROVED" })) return null;
     const result = { fields, companyId: b.companyId, pipelineId: b.pipelineId, surface: b.surface,

@@ -173,7 +173,13 @@ function scanStatement(s, { top, created, freshTargets }) {
     (at && !onNewTable && /\bADD\s+(?:CONSTRAINT\s+\S+\s+)?FOREIGN\s+KEY\b/i.test(s) && !/\bNOT\s+VALID\b/i.test(s)) ||
     (at && /\bALTER\s+(?:COLUMN\s+)?\S+\s+(?:SET\s+DATA\s+)?TYPE\b/i.test(s));
   if (narrowing) found.push({ rule: "contract-step", s });
-  if (/\bDELETE\s+FROM\b/i.test(s) || /\bTRUNCATE\b/i.test(s) || /\bDROP\s+(?:TABLE|SCHEMA)\b/i.test(s)) {
+  // A BEFORE trigger listens for the event. Remove only that event keyword,
+  // keeping any remaining destructive statement visible to the gate.
+  const commands = s.replace(
+    /^(CREATE\s+TRIGGER\s+\w+\s+BEFORE\s+(?:(?:UPDATE|INSERT|DELETE)\s+OR\s+)*)TRUNCATE(?=\s+ON\s+)/i,
+    "$1",
+  );
+  if (/\bDELETE\s+FROM\b/i.test(s) || /\bTRUNCATE\b/i.test(commands) || /\bDROP\s+(?:TABLE|SCHEMA)\b/i.test(s)) {
     found.push({ rule: "data-loss", s });
   }
   return found;

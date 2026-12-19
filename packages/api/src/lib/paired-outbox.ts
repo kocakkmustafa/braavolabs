@@ -175,13 +175,19 @@ export async function commitPairedDecision(tx: Tx, actor: Scope, approvalId: str
   const { binding: b, nonce, deviceId, keyId } = review;
   const key = await crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(b.publicKey, "hex")),
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-  const expected = { tenantId: b.tenantId, userId: b.recipientUserId, sessionId: b.phoneSessionId,
+  const expected = { tenantId: b.tenantId, userId: b.recipientUserId, sessionId: b.ownerSessionId,
     deviceId, keyId, runId: b.runId, approvalId, actionId: b.localActionId, actionHash: b.actionHash,
     nonce, expiresAtMs: b.expiresAt.getTime(), decision };
   const verified = await signedApproval.verifySignature(envelope, expected, key, (await grantClockIn(tx)).getTime());
-  if (!verified || !await hostActive(b)) return false;
+  if (!verified) return false;
+  if (!await hostActive(b)) {
+    // A host end observed during verification must survive marker expiry.
+    await tx.pairedApproval.updateMany({ where: { approvalId, tenantId: b.tenantId, revokedAt: null },
+      data: { revokedAt: new Date() } });
+    return false;
+  }
   const [result] = await tx.$queryRaw<{ committed: boolean }[]>`
-    SELECT public.commit_paired_decision(${approvalId},${b.tenantId},${b.recipientUserId},${b.phoneSessionId},
-      ${b.publicKey},${b.localActionId},${b.actionHash},${nonce},${BigInt(verified.expiresAtMs)},${verified.decision}) AS committed`;
+    SELECT public.commit_signed_paired_decision(${approvalId},${b.tenantId},${b.recipientUserId},${verified.sessionId},${b.phoneSessionId},
+      ${b.publicKey},${verified.deviceId},${verified.keyId},${b.localActionId},${b.actionHash},${nonce},${BigInt(verified.expiresAtMs)},${verified.decision}) AS committed`;
   return result?.committed === true;
 }
