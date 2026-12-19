@@ -13,6 +13,5 @@ CREATE TABLE member_provider_keys (
 );
 ALTER TABLE member_provider_keys ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_rls ON member_provider_keys
-  USING (tenant_id = current_tenant_id())
-  WITH CHECK (tenant_id = current_tenant_id());
+  USING (tenant_id = current_tenant_id());
 COMMIT;
