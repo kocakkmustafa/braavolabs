@@ -19,18 +19,19 @@ afterEach(() => vi.unstubAllEnvs());
 
 const approvalId = "p16_00000000-0000-0000-0000-000000000000";
 const now = 100000;
-const action = { tenantId: "t", runId: "run", type: "SPEND", toolName: "test", amountUsd: 1, input: null } as const;
+const original = { tenantId: "t", runId: "run", type: "SPEND", toolName: "test", amountUsd: 1, input: null } as const;
 const phone = { tenantId: "t", userId: "u", sessionId: "phone" };
 const ids = { botId: "5", senderId: "6", chatId: "6", bindingId: "link" };
 const details = { nonce: "a".repeat(32), deviceId: "device", keyId: "key" };
 
-async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS") {
+async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS", input: unknown = null) {
+  const action = { ...original, input };
   const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", key.publicKey)).toString("hex");
   const event = { ...ids, updateId: "one", approvalId, chatType: "private" as const, issuedAt: new Date(now), operation };
   const owner = { ...ids, phone: { ...phone }, verifiedAt: new Date(1), expiresAt: new Date(now + 50000), revokedAt: null };
   const binding = { approvalId, recipientUserId: "u", tenantId: "t", phoneSessionId: "phone", ownerSessionId: "owner",
-    publicKey, localActionId: "act", runId: "run", actionHash: computeActionHash(action), claimedAt: new Date(2),
+    publicKey, companyId: "c", pipelineId: "p", localActionId: "act", runId: "run", actionHash: computeActionHash(action), claimedAt: new Date(2),
     expiresAt: new Date(now + 90000), surface: "cli", relaySessionId: "r", revokedAt: null };
   let used = false;
   const tx = {
@@ -117,3 +118,9 @@ it.each(["message", "missing", "unconfirmed", "nonce", "opposite", "expired", "i
     expect(await f.run(choice)).toBeNull();
     expect(f.tx.committed).toBe(false);
   });
+
+it("rejects signed decisions beyond the phone review byte limit", async () => {
+  const f = await fixture("APPROVED", "界".repeat(5500));
+  expect(await f.run(await f.sign("APPROVED"))).toBeNull();
+  expect(f.tx.committed).toBe(false);
+});

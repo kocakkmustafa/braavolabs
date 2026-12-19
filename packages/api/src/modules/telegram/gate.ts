@@ -1,3 +1,4 @@
+import { signedApproval } from "@braavo/core";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
@@ -62,9 +63,18 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
       if (!await fresh()) return null;
       const review = await readPairedReview(tx, actor, e.approvalId);
       const b = review?.binding;
-      if (!b?.claimedAt || b.claimedAt > e.issuedAt || b.tenantId !== actor.tenantId ||
+      if (!review || !b?.claimedAt || b.claimedAt > e.issuedAt || b.tenantId !== actor.tenantId ||
           b.recipientUserId !== actor.userId || b.phoneSessionId !== actor.sessionId ||
           b.approvalId !== e.approvalId || b.revokedAt) return null;
+      // Match phoneDecision's review preflight without disclosing it here.
+      const { action, nonce, deviceId, keyId } = review;
+      const fields = { ...actor, sessionId: b.ownerSessionId, deviceId, keyId, runId: b.runId,
+        approvalId: b.approvalId, actionId: b.localActionId, actionHash: b.actionHash, nonce,
+        expiresAtMs: b.expiresAt.getTime() };
+      if (!signedApproval.signingInput({ ...fields, decision: "APPROVED" })) return null;
+      const preview = { fields, companyId: b.companyId, pipelineId: b.pipelineId, surface: b.surface,
+        action: { toolName: action.toolName, amountUsd: action.amountUsd, input: action.input } };
+      if (Buffer.byteLength(JSON.stringify(preview)) > 16384) return null;
       if (signed && !await commitPairedDecision(tx, actor, e.approvalId, signed.decision, signed.envelope)) return null;
       // Expiry during verification must roll back even the signed audit write.
       if (!await fresh(b.expiresAt)) throw new Error("Expired");
