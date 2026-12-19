@@ -6,6 +6,10 @@ import jwt from "jsonwebtoken";
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedTenant } from "./db-harness";
 
+const provider = vi.hoisted(() => vi.fn(async () => "a".repeat(64)));
+vi.mock("../../modules/marketplace/github-subject", async original => ({
+  ...await original<typeof import("../../modules/marketplace/github-subject")>(), githubSubject: provider,
+}));
 const invoke = vi.hoisted(() => vi.fn(async () => ({ result: "synthetic" })));
 vi.mock("../../lib/mcp", async original => ({ ...await original<typeof import("../../lib/mcp")>(), callTool: invoke }));
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn(async () => undefined) }));
@@ -157,9 +161,13 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         ...governed, replayApproved: true, replayApprovalId: ask.approvalId,
       }));
       expect(await replay("changed")).toMatchObject({ status: "FAILED", replayRefused: true });
+      const { verifyDispatchSubject } = await import("../../modules/marketplace/tool-authority");
+      provider.mockResolvedValueOnce("b".repeat(64));
+      await expect(inTenant(() => verifyDispatchSubject(pin, { ...install, connector }, {}))).rejects.toThrow();
       const attempts = await Promise.all([replay("one"), replay("one")]);
       expect(attempts.map(a => a.status).sort()).toEqual(["COMPLETED", "FAILED"]);
       expect(invoke).toHaveBeenCalledTimes(1);
+      expect(provider).toHaveBeenLastCalledWith(expect.objectContaining({ id: install.id }), { apiKey: "synthetic-only" });
       expect(invoke).toHaveBeenCalledWith(connector.mcpServerUrl, "API_KEY", expect.anything(), "read", { q: "one" });
 
       // ENT-08: exercise the actual run permit, grant consumption and checkpoint reader.
