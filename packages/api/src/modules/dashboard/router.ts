@@ -1,3 +1,4 @@
+import { downloadDecision } from "./audit-download";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -16,6 +17,7 @@ export function clampOffset(raw: unknown): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 dashboardRouter.use(authMiddleware);
+dashboardRouter.post("/audit/download", downloadDecision);
 
 // GET /api/v1/dashboard/health — system health
 dashboardRouter.get("/health", async (req, res, next) => {
