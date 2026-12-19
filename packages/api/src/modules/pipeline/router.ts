@@ -497,8 +497,9 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
     // Single SQL statement claims one run from the meter or refuses if over
     // limit. Closes the read-then-write TOCTOU window that previously let
     // two concurrent POSTs at value=9, limit=10 both succeed.
-    const paired = !reviewOnly && req.body.pairedStep === undefined ? null :
-      await (await import("./paired-task")).preparePairedTask(req, pipeline, reviewOnly);
+    if (!reviewOnly && req.body?.pairedStep !== undefined) throw new AppError(409, "Use paired review");
+    const paired = !reviewOnly ? null :
+      await (await import("./paired-task")).preparePairedTask(req, pipeline);
     const sessionId = sessionRequest(req.body.workSessionId);
     const admit = async (tx?: Prisma.TransactionClient) => {
       const claim = tx ? await claimQuota(req.auth!.tenantId, "runs", tx) : await claimQuota(req.auth!.tenantId, "runs");

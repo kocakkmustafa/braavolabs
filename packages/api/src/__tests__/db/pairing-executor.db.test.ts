@@ -222,6 +222,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect((await start(pair.phone.secret)).status).toBe(409);
     expect((await start(pair.owner.secret, { pairedStep }, peer)).status).toBe(409);
     expect((await start(undefined, { pairedStep, input: { runId } })).status).toBe(409);
+    const legacy = { pairedStep: { requestId: randomUUID(), relaySessionId, surface } };
+    expect((await request("/pipelines/" + pipelineId + "/run", pair.owner.secret, legacy)).status).toBe(409);
+    expect((await start(undefined, legacy)).status).toBe(409);
     expect((await start(undefined, {})).status).toBe(409);
     for (const field of Object.keys(pin)) {
       expect((await start(undefined, { pairedStep: { ...pairedStep, [field]: "0".repeat(64) } })).status).toBe(409);
