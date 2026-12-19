@@ -236,7 +236,17 @@ collaborationRouter.post("/rooms/:roomId/control", route(async (req, res) => {
 
 collaborationRouter.get("/activity", route(async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 50, 200);
-  res.json(await transact(req.auth!.tenantId, r => r.state.feed.slice(0, limit)));
+  const events = await transact(req.auth!.tenantId, r => r.state.feed.slice(0, limit));
+  const visible = new Set<string>();
+  for (const id of new Set(events.map(event => event.roomId))) {
+    try {
+      await authorizeRoom(req.auth!, id);
+      visible.add(id);
+    } catch (err) {
+      if (!(err instanceof AppError && err.statusCode === 404)) throw err;
+    }
+  }
+  res.json(events.filter(event => visible.has(event.roomId)));
 }));
 
 // One read per watched tenant. Snapshot and cursor come from the same

@@ -215,6 +215,8 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
     api.use("/billing", billingRouter);
     api.use("/crm", crmRouter);
     api.use("/external-connections", (await import("../../modules/external/router")).externalRouter);
+    api.use("/pipelines", (await import("../../modules/pipeline/router")).pipelineRouter);
+    api.use("/export", (await import("../../modules/export/router")).exportRouter);
     api.use("/integrations", (await import("../../modules/integration/router")).integrationRouter);
     app.use("/api/v1", api);
     app.use((err: any, _q: any, res: any, _n: any) =>
@@ -246,7 +248,8 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
     await db.user.create({ data: { id: userId, tenantId, email: userId + "@probe.test", role: "ADMIN" } });
     const token = jwt.sign({ userId, tenantId, role: "ADMIN" }, SECRET, { expiresIn: "1h" });
     const members = "/api/v1/companies/" + companyId + "/members";
-    const paths = [members, "/api/v1/crm/contacts?companyId=" + companyId, "/api/v1/integrations/" + companyId];
+    const paths = [members, "/api/v1/crm/contacts?companyId=" + companyId, "/api/v1/integrations/" + companyId,
+      "/api/v1/pipelines?companyId=" + companyId, "/api/v1/export/" + companyId + "/claude-md"];
     const connection = await db.externalConnection.create({ data: {
       tenantId, companyId, platform: "GENERIC", label: "fixture", encryptedCredentials: "fixture",
       baseUrl: "https://fixture.invalid", enabled: false,
@@ -260,7 +263,13 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
       expect((await req("GET", list + "/" + connection.id + "/runs", token)).status).toBe(allowed ? 200 : 404);
     };
     try {
+      const second = await db.company.create({ data: { tenantId, name: "Other team", slug: "other-" + userId } });
+      await db.companyMember.create({ data: { tenantId, companyId: second.id, userId, role: "OWNER" } });
       await check(false);
+      expect((await req("GET", "/api/v1/companies/" + second.id + "/members", token)).status).toBe(200);
+      expect((await req("POST", list, token, { companyId, platform: "GENERIC", label: "Denied",
+        baseUrl: "https://fixture.invalid", apiKey: "test-value" })).status).toBe(404);
+      await db.company.delete({ where: { id: second.id } });
       expect((await req("POST", members, A.token, { userId })).status).toBe(201);
       await check(true);
       expect((await req("POST", members, token, { userId: B.userId })).status).toBe(404);

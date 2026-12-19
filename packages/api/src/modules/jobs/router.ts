@@ -1,4 +1,4 @@
-import { memberCompany } from "../../lib/company-scope";
+import { memberCompany, requireMemberCompany } from "../../lib/company-scope";
 import { goalQuery, lookupGoal } from "./goal-verification";
 import { changeWorkSession, checkSessionReplay, sessionRequest, sessionsEnabled } from "../../lib/work-session";
 import { Router } from "express";
@@ -36,6 +36,7 @@ jobsRouter.post("/goal-verification", planLimiter, async (req, res, next) => {
     res.set("Cache-Control", "private, no-store");
     const query = goalQuery.parse(req.body);
     const { tenantId, userId } = req.auth!;
+    await requireMemberCompany(query.companyId, req.auth!);
     const result = await lookupGoal({ tenantId, userId }, query);
     await prisma.activityLog.create({
       data: {
@@ -44,6 +45,7 @@ jobsRouter.post("/goal-verification", planLimiter, async (req, res, next) => {
       },
     });
     // A withdrawal, replacement or expiry during the audit must win.
+    if (result) await requireMemberCompany(query.companyId, req.auth!);
     const current = result && await lookupGoal({ tenantId, userId }, query);
     res.json({ result: current && JSON.stringify(current) === JSON.stringify(result) ? current : null });
   } catch (err) { next(err); }

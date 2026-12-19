@@ -72,6 +72,7 @@ function makeRes() {
     body: undefined as unknown,
     chunks: [] as string[],
     headWritten: false,
+    destroy: vi.fn(),
     status(code: number) { this.statusCode = code; return this; },
     json(value: unknown) { this.body = value; return this; },
     writeHead() { this.headWritten = true; },
@@ -246,6 +247,21 @@ describe("events stay inside the workspace", () => {
       expect.objectContaining({ type: "user_moved", userId: "user-a1", roomId: "settings:global" }),
     ]);
     expect(events(outsider.res)).toEqual([]);
+  });
+
+  it("drops a revoked room stream and hides its feed on the next poll", async () => {
+    owners.company.set("temporary", A1.tenantId);
+    const roomId = "company:temporary";
+    await join(A1, roomId);
+    const event = expect.objectContaining({ roomId });
+    expect((await call("get", "/activity", A1)).res.body).toContainEqual(event);
+    const { res } = await stream(A1, roomId);
+    const before = res.chunks.length;
+    owners.company.delete("temporary");
+    await pollRooms(A1.tenantId);
+    expect(res.destroy).toHaveBeenCalledTimes(1);
+    expect(res.chunks).toHaveLength(before);
+    expect((await call("get", "/activity", A1)).res.body).not.toContainEqual(event);
   });
 
   it("the activity feed and presence list are per workspace", async () => {

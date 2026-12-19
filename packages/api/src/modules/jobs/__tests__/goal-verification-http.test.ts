@@ -18,7 +18,7 @@ vi.mock("../../../middleware/auth", () => ({ authMiddleware: (req: any, res: any
   next();
 } }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
-vi.mock("../../../lib/db", () => ({ prisma: { activityLog: { create: state.audit } } }));
+vi.mock("../../../lib/db", () => ({ prisma: { company: { findFirst: async () => ({ id: "company" }) }, activityLog: { create: state.audit } } }));
 vi.mock("../../../config/env", () => ({ env: {} }));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 vi.mock("../../../services/ai-client", () => ({}));
