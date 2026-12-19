@@ -5,21 +5,61 @@ import type { ProviderChainSource } from "../services/provider-chain";
 import { reserve, resolveHold, type Call } from "../modules/spend-cap/reservation";
 import { currentTenantContext, runWithTenant } from "./tenant-context";
 import { tenantTx } from "./db";
-import { spendStore, type SpendAuthority } from "./spend-store";
+import { spendStore, type Admission } from "./spend-store";
 
 export class SpendBlocked extends Error {
   constructor(readonly reason: string) { super("Provider spend blocked: " + reason); }
 }
 
-type Attempt = Readonly<Call & {
+export type Attempt = Readonly<Call & {
   runId: string; stepId: string; companyId: string; provider: string; model: string;
   source: ProviderChainSource | undefined;
 }>;
+type Permit = Readonly<Attempt & { maximum: bigint; expiresAt: number }>;
+type Terminal = Call & { outside: Admission["outside"] } & (
+  | { kind: "final"; actual: bigint; inputTokens?: number; outputTokens?: number }
+  | { kind: "proven-no-charge" }
+);
+
+// Server-only capability. Never construct from a route body, tool input or model response.
 export interface ProviderAuthority {
-  // No network I/O here. A server-issued quote must cover the complete
-  // request, including input, output, tools, reasoning and provider fees.
-  forAttempt(attempt: Attempt): Omit<SpendAuthority, "target">;
-  finalMicros(attempt: Attempt, result: ChatCompletionResult): Promise<bigint | null>;
+  // Verify the acting principal, approval and complete outside ledger under the tenant lock.
+  // Quote covers all input, output, tools, reasoning and fees on this credential route.
+  approved(tx: Prisma.TransactionClient, attempt: Attempt, period: Date): Promise<
+    (Admission & Call & { approved: true; expiresAt: number }) | null>;
+  // Only a gateway enforcing the expiry, all-in maximum and single use of callId
+  // at acceptance can implement this. No generic SDK or retry fallback.
+  sendBounded(permit: Permit, payload: readonly unknown[]): Promise<ChatCompletionResult>;
+  // Authenticated terminal readback by idempotency key, independent of transport outcome.
+  // No-charge must irrevocably close that key against future acceptance.
+  receipt(call: Call): Promise<Terminal | null>;
+}
+
+export async function reconcileProviderCall(key: Call, authority: Pick<ProviderAuthority, "receipt">) {
+  const call = Object.freeze({ tenantId: key.tenantId, callId: key.callId, binding: key.binding });
+  const context = currentTenantContext();
+  if (!context || (context.kind === "tenant" ? context.tenantId !== call.tenantId
+    : context.reason !== "worker:pipeline-runs")) throw new SpendBlocked("invalid context");
+  const proof = await authority.receipt(call);
+  if (!proof || proof.tenantId !== call.tenantId || proof.callId !== call.callId ||
+      proof.binding !== call.binding || (proof.kind !== "final" && proof.kind !== "proven-no-charge")) {
+    throw new SpendBlocked("pending receipt");
+  }
+  const store = spendStore({
+    target: () => null, admit: async () => null,
+    async reconcile(tx, _, row) {
+      if (proof.kind === "final" && Number.isSafeInteger(proof.inputTokens) && Number.isSafeInteger(proof.outputTokens)
+          && proof.inputTokens! >= 0 && proof.outputTokens! >= 0) {
+        await tx.activityLog.create({ data: {
+          tenantId: call.tenantId, actor: "system", resource: "run", resourceId: row.runId,
+          action: "model.receipt.tokens", details: { callId: call.callId, runStepId: row.stepId,
+            inputTokens: proof.inputTokens!, outputTokens: proof.outputTokens! },
+        } });
+      }
+      return { verified: true, outside: proof.outside };
+    },
+  });
+  return { state: await runWithTenant(call.tenantId, () => resolveHold(store, call, proof)), proof };
 }
 
 const digest = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -84,7 +124,7 @@ export async function reservedProviderCall(
   scope: { tenantId: string; runId: string; runStepId: string; companyId: string;
     claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker" },
   request: { provider: string; model: string; source?: ProviderChainSource; remaining: number; turn: number; payload: unknown[] },
-  dispatch: () => Promise<ChatCompletionResult>,
+  beforeSend?: () => Promise<void>,
 ) {
   const { tenantId, runId, runStepId: stepId, companyId, claimStartedAt, providerAuthority } = scope;
   if (!providerAuthority || !claimStartedAt) throw new SpendBlocked("unbounded");
@@ -94,13 +134,20 @@ export async function reservedProviderCall(
   // Same logical attempt on redelivery cannot spend again. The separate
   // binding also detects changed model, credential route or request.
   const callId = attemptId(tenantId, runId, stepId, turn);
-  const binding = digest([callId, companyId, claimStartedAt.getTime(), provider, model, source, request.payload]);
+  const payload = JSON.parse(JSON.stringify(request.payload)) as unknown[];
+  const binding = digest([callId, companyId, claimStartedAt.getTime(), provider, model, source, payload]);
   const attempt = Object.freeze({ tenantId, runId, stepId, companyId, provider, model, source, binding, callId });
-  const authority = providerAuthority.forAttempt(attempt);
+  let permit: Permit | undefined;
   const store = spendStore({
     target: () => runId,
     async admit(tx, call, period) {
-      const a = await authority.admit(tx, call, period);
+      const a = await providerAuthority.approved(tx, attempt, period);
+      const tenantKey = source === "byok-default" || source === "byok-fallback";
+      if (!a || a.approved !== true || a.callId !== callId || a.binding !== binding || a.tenantId !== tenantId ||
+          !Number.isSafeInteger(a.expiresAt) || a.expiresAt <= Date.now() || !a.maximum ||
+          (!tenantKey && source !== "system") || a.keySource !== (tenantKey ? "tenant" : "platform") ||
+          a.payer !== a.keySource) return null;
+      permit = Object.freeze({ ...attempt, maximum: a.maximum, expiresAt: a.expiresAt });
       if (!a || a.runId !== runId || a.stepId !== stepId || a.companyId !== companyId ||
           a.claimAt.getTime() !== claimStartedAt.getTime() || a.model !== model) return null;
       if (!Number.isFinite(request.remaining) || request.remaining < 0 ||
@@ -110,7 +157,7 @@ export async function reservedProviderCall(
       if (!await settledPrefix(tx, { ...a, tenantId }, turn)) return null;
       return a;
     },
-    reconcile: (tx, call, row, change) => authority.reconcile(tx, call, row, change),
+    reconcile: async () => false,
   });
   const context = currentTenantContext();
   if (context?.kind !== "tenant" && !(context?.kind === "system" && context.reason === "worker:pipeline-runs")) {
@@ -150,6 +197,7 @@ export async function reservedProviderCall(
   if (decision.decision !== "allow") throw new SpendBlocked(decision.reason);
   // A lost response, Stop or exception is NOT proof of no charge. Never
   // replay this attempt or use token-price estimates as final evidence.
+  await beforeSend?.();
   const live = await runWithTenant(tenantId, () => tenantTx(async tx => {
     const gate = await tx.spendFence.findUnique({ where: { tenantId } });
     return gate && !gate.halted && await tx.spendHold.findFirst({
@@ -161,14 +209,16 @@ export async function reservedProviderCall(
     });
   }));
   if (!live) throw new SpendBlocked("stopped");
-  const result = await dispatch();
+  const authorized = permit as Permit | undefined;
+  if (!authorized || authorized.expiresAt <= Date.now() || decision.maxMicroUsd !== String(authorized.maximum)) {
+    throw new SpendBlocked("expired permit");
+  }
+  const result = await providerAuthority.sendBounded(authorized, payload);
   if (result.provider !== provider) throw new SpendBlocked("provider mismatch");
   if (result.model !== model || (result.reportedModel !== undefined && result.reportedModel !== model)) {
     throw new SpendBlocked("model mismatch");
   }
-  const actual = await providerAuthority.finalMicros(attempt, result);
-  if (actual === null) throw new SpendBlocked("pending receipt");
-  const state = await runWithTenant(tenantId, () => resolveHold(store, attempt, { kind: "final", actual }));
-  if (state !== "settled" && state !== "overrun") throw new SpendBlocked(state);
-  return { result, actual, overrun: state === "overrun" };
+  const { state, proof } = await reconcileProviderCall(attempt, providerAuthority);
+  if (proof.kind !== "final" || (state !== "settled" && state !== "duplicate" && state !== "overrun")) throw new SpendBlocked(state);
+  return { result, actual: proof.actual, overrun: state === "overrun" };
 }
