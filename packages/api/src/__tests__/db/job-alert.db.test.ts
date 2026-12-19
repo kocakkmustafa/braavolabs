@@ -50,6 +50,7 @@ bindEnvToTestDb();
     const id = await job();
     await Promise.all([queue(), queue()]);
     await Promise.all([drain(), drain()]);
+    await db.run.update({ where: { id }, data: { error: "metadata only" } });
     await queue();
     await drain();
     expect(post).toHaveBeenCalledTimes(1);
@@ -74,6 +75,30 @@ bindEnvToTestDb();
     expect(await rows()).toMatchObject([{ outcome: "accepted", attempts: 3 }]);
   });
 
+  it("does not reroute a revoked push token and recovers after a transient outage", async () => {
+    const id = await job();
+    await queue();
+    post.mockRejectedValueOnce(new Error("transport offline"));
+    await drain();
+    const where = { tenantId: a.tenantId, runId: id };
+    const retry = await db.jobAlert.findFirstOrThrow({ where });
+    expect(retry.outcome).toBe("retry");
+    expect(+retry.dueAt!).toBeGreaterThan(Date.now());
+    await db.jobAlert.updateMany({ where, data: { dueAt: new Date(0) } });
+    await drain();
+    expect(await rows()).toMatchObject([{ outcome: "accepted", attempts: 2 }]);
+    const push = await import("../../lib/pushOwnership");
+    const device = await db.device.findFirstOrThrow({ where: { userId: owner } });
+    await job();
+    await queue();
+    await runWithTenant(a.tenantId, () => push.retirePushSession({
+      tenantId: a.tenantId, userId: owner, pushSessionId: device.pushSessionId!,
+    }));
+    await drain();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect((await rows()).map(row => row.outcome).sort()).toEqual(["accepted", "retry"]);
+  });
+
   it("excludes unowned, old and fresh jobs, discards recovered stale heartbeats", async () => {
     await seedRun(db, a, "FAILED");
     await job("RUNNING");
@@ -87,6 +112,27 @@ bindEnvToTestDb();
     await drain();
     expect(post).not.toHaveBeenCalled();
     expect(await rows()).toMatchObject([{ outcome: "obsolete" }]);
+  });
+
+  it("serializes membership revocation with the provider handoff", async () => {
+    await job();
+    await queue();
+    let blocked = false;
+    post.mockImplementationOnce(async () => {
+      try {
+        await db.$transaction(async tx => {
+          await tx.$executeRaw`SET LOCAL lock_timeout = '100ms'`;
+          await tx.companyMember.deleteMany({ where: { tenantId: a.tenantId } });
+        });
+      } catch (err) {
+        blocked = String(err).includes("lock timeout");
+      }
+      return ticket();
+    });
+    await drain();
+    expect(blocked).toBe(true);
+    expect(await rows()).toMatchObject([{ outcome: "accepted" }]);
+    expect((await db.companyMember.deleteMany({ where: { tenantId: a.tenantId } })).count).toBe(1);
   });
 
   it.each(["owner", "member", "preference"])("rechecks %s and blocks foreign drains", async change => {

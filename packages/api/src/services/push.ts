@@ -231,7 +231,7 @@ export async function diagnosticPush({ userId, pushSessionId }: { userId: string
 
 // One current destination per alert. Do not use approval grants or tenant fan-out.
 // False (including no eligible device) leaves the job available for recovery.
-export async function sendJobAlert(userId: string, runId: string, valid: () => Promise<boolean>): Promise<boolean> {
+export async function sendJobAlert(userId: string, runId: string, valid: (tx: import("@prisma/client").Prisma.TransactionClient) => Promise<boolean>): Promise<boolean> {
   const link = deepLinkDataFor({ kind: "run", id: runId });
   if (link.dropped.length) return false;
   const devices = await devicesForUserKind(userId, "run");
@@ -239,8 +239,8 @@ export async function sendJobAlert(userId: string, runId: string, valid: () => P
   if (!device) return false;
   if (device.checkActivity && await (await import("../modules/device/activity")).desktopActive(userId)) return false;
   let accepted = false;
-  await withCurrentPushDelivery([device], async ([live]) => {
-    if (!live || live.userId !== userId || !await valid()) return [];
+  await withCurrentPushDelivery([device], async ([live], tx) => {
+    if (!live || live.userId !== userId || !await valid(tx)) return [];
     const response = await fetch(EXPO_ENDPOINT, {
       method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify([{ to: live.pushToken, sound: "default", title: "Braavolabs",
