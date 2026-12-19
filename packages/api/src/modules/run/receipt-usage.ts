@@ -20,7 +20,7 @@ export async function readReceiptUsage(tenantId: string, runId: string) {
       const rows = await tx.spendHold.findMany({
         where: { tenantId, runId },
         select: { tenantId: true, runId: true, companyId: true, projectId: true, callId: true,
-          agentId: true, model: true, state: true, actual: true },
+          stepId: true, agentId: true, model: true, state: true, actual: true },
         orderBy: { callId: "asc" },
       });
       if (!rows.length) return unknown;
@@ -29,10 +29,51 @@ export async function readReceiptUsage(tenantId: string, runId: string) {
       const subtotal = receiptSubtotal(tenantId, runId, rows);
       if (!subtotal) return unknown;
       const { pending, cancelled, settled } = subtotal;
+      // The event and hold commit together. Reconcile by call, not just by
+      // total: two wrong postings can offset one another.
+      const ledger = await tx.activityLog.findMany({
+        where: { tenantId, resource: "run", resourceId: runId, actor: "system",
+          action: { in: ["model.spend", "model.receipt.tokens"] } },
+        select: { action: true, details: true },
+      });
+      const charges = new Map(rows.filter(row => row.state === "settled").map(row => [row.callId, row]));
+      const posted = new Set<string>();
+      const counted = new Set<string>();
+      let inputTokens = 0;
+      let outputTokens = 0;
+      let validTokens = true;
+      for (const { action, details } of ledger) {
+        const entry = details as Record<string, unknown> | null;
+        const id = entry?.callId;
+        const charge = typeof id === "string" ? charges.get(id) : undefined;
+        if (action === "model.spend") {
+          if (!charge || posted.has(charge.callId) || entry?.runStepId !== charge.stepId ||
+              entry.actualMicros !== charge.actual?.toString()) return unknown;
+          posted.add(charge.callId);
+          continue;
+        }
+        const input = entry?.inputTokens;
+        const output = entry?.outputTokens;
+        if (!charge || counted.has(charge.callId) || entry?.runStepId !== charge.stepId ||
+            typeof input !== "number" || !Number.isSafeInteger(input) || input < 0 ||
+            typeof output !== "number" || !Number.isSafeInteger(output) || output < 0) {
+          validTokens = false;
+          continue;
+        }
+        counted.add(charge.callId);
+        inputTokens += input;
+        outputTokens += output;
+      }
+      if (posted.size !== charges.size) return unknown;
+      // Optional token counts cover settled calls only, never a whole run.
+      const tokens = validTokens && counted.size === charges.size &&
+        Number.isSafeInteger(inputTokens) && Number.isSafeInteger(outputTokens)
+        ? { inputTokens, outputTokens } : null;
       // DB triggers prohibit deletion, reopening and edits after closure.
       // One revision per insert and one per close, including zero-cost calls.
       const revision = rows.length * 2 - pending;
-      return { ...base, status: "partial", revision, pending, cancelled, settled } as const;
+      return { ...base, status: "partial", revision, pending, cancelled,
+        settled: settled ? { ...settled, tokens } : null } as const;
     }, { isolationLevel: "RepeatableRead" }));
   } catch {
     return unknown;

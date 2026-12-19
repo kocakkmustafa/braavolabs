@@ -188,6 +188,7 @@ export interface TenantCascadeAttempt {
 }
 
 export interface TenantCascadeResult {
+  effectiveReasoningEffort?: ModelSelection["reasoningEffort"];
   answer: string;
   provider: string;
   model: string;
@@ -290,6 +291,7 @@ async function runCascadeWithLinks(
   const req: RouteRequest = { taskType: "cascade", requiredCapabilities: ["chat"] };
   const maxTokens = opts.maxTokensPerAttempt ?? DEFAULT_MAX_TOKENS_PER_ATTEMPT;
 
+  let effectiveReasoningEffort: ModelSelection["reasoningEffort"];
   const run: CascadeRunner = async (model) => {
     const link = linkByModelId.get(model.id);
     if (!link) {
@@ -310,6 +312,7 @@ async function runCascadeWithLinks(
       ...(selection ? {rejectToolCalls: true} : {}),
       ...(selection?.reasoningEffort !== undefined ? {reasoningEffort: selection.reasoningEffort} : {}),
     });
+    if (selection) effectiveReasoningEffort = result.effectiveReasoningEffort;
     if (selection && (result.provider !== selection.provider || result.model !== selection.model)) {
       throw new AppError(502, "Selected model response identity mismatch");
     }
@@ -342,6 +345,7 @@ async function runCascadeWithLinks(
   });
 
   return {
+    ...(effectiveReasoningEffort ? { effectiveReasoningEffort } : {}),
     answer: result.answer,
     provider: linkByModelId.get(result.model.id)?.provider ?? "unknown",
     model: result.model.id,
