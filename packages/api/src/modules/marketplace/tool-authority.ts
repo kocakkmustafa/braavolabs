@@ -1,5 +1,5 @@
 import { mandatoryFloor } from "../approval/scoped-policy";
-import { createHash } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { connectorManifestToolSchema } from "@ai-company-os/connector-sdk";
 import { z } from "zod";
@@ -87,6 +87,56 @@ export async function readToolAuthority(actor: { tenantId: string; userId: strin
   return tenantTx(tx => restrictionSnapshot(tx, target), { isolationLevel: "RepeatableRead" });
 }
 
+const edit = query.extend({
+  authorizationRevision: z.string().regex(/^[a-f0-9]{64}$/),
+  mode: z.enum(["allow", "ask", "deny"]),
+});
+
+function preferenceKey({ tenantId, accountId, agentId, installationId, toolName }: Target) {
+  return { tenantId, accountId, agentId, installationId, toolName };
+}
+
+type Actor = { tenantId: string; userId: string };
+
+// The v1 read contract stays strict. Preferences require the guarded runner,
+// and never create a provider binding, a standing grant or an approval.
+export async function toolPreference(actor: Actor, params: unknown, write: boolean) {
+  if (process.env.MCP_AUTHORITY_READ !== "true" || process.env.MCP_RUN_AUTHORITY !== "true" ||
+      process.env.MCP_TOOL_PREFERENCES !== "true") throw unavailable();
+  const { tenantId, userId: accountId } = actor;
+  const change = write ? edit.parse(params) : undefined;
+  const target = { ...query.parse(change ? {
+    companyId: change.companyId, agentId: change.agentId, installationId: change.installationId, toolName: change.toolName,
+  } : params), tenantId, accountId };
+  const key = preferenceKey(target);
+  return tenantTx(async tx => {
+    const user = await tx.user.findFirst({ where: { id: accountId, tenantId, role: { in: ["ADMIN", "OWNER"] } }, select: { id: true } });
+    if (!user) throw unavailable();
+    const current = await restrictionSnapshot(tx, target);
+    const install = await tx.tenantConnector.findFirstOrThrow({
+      where: { tenantId, id: target.installationId }, select: { connector: { select: { authMethod: true } } },
+    });
+    const modes = install.connector.authMethod === "API_KEY" ? ["deny", "ask"] : ["deny", "ask", "allow"];
+    if (change) {
+      if (!modes.includes(change.mode)) throw new AppError(400, "Unsupported preference");
+      if (current.authorizationRevision !== change.authorizationRevision) throw new AppError(409, "Refresh tool authority");
+      const data = { mode: change.mode, revision: randomUUID() };
+      await tx.mcpPreference.upsert({
+        where: { tenantId_accountId_agentId_installationId_toolName: key }, create: { ...key, ...data }, update: data,
+      });
+      await tx.activityLog.create({ data: {
+        tenantId, actor: accountId, resource: "agent", resourceId: target.agentId, action: "marketplace.tool-preference",
+        details: { installationId: target.installationId, toolName: target.toolName, mode: change.mode },
+      } });
+    }
+    const saved = await tx.mcpPreference.findFirst({ where: key });
+    return { authority: change ? await restrictionSnapshot(tx, target) : current, mode: saved && modes.includes(saved.mode) ? saved.mode : null, modes };
+  }, { isolationLevel: "Serializable" }).catch(error => {
+    if (error?.code === "P2034" || error?.code === "P2002") throw new AppError(409, "Refresh tool authority");
+    throw error;
+  });
+}
+
 async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: string) => void) {
   const { tenantId, accountId, agentId, installationId, toolName } = target;
   const source = await observeMcpTarget(tx, target);
@@ -100,13 +150,18 @@ async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: stri
   if (!binding) throw unavailable();
   remember?.(binding.ref);
   const { baseline, restriction } = binding;
-  const authorizationRevision = digest([version, source, binding.id, binding.stamp, binding.ref, baseline, restriction]);
+  const preference = await tx.mcpPreference.findFirst({ where: preferenceKey(target) });
+  const authorizationRevision = digest([version, source, binding.id, binding.stamp, binding.ref, baseline, restriction,
+    ...(preference ? [preference.revision, preference.mode] : [])]);
   const config: McpRestrictions = {
     agentId, installationId, authorizationRevision, baseline, runnable: [toolName],
     policy: { version: 1, tenantId, agentId, rules: [{ toolName, restriction }] },
   };
   const restrictionResult = mcpRestriction(config, tenantId, toolName, new Map([[toolName, { name: toolName }]]));
-  const effective = mandatoryFloor(baseline, restrictionResult);
+  // Allow means inherit. Neither issuer floor can be relaxed by the account.
+  const mode = preference?.mode ?? "allow";
+  const effective = mandatoryFloor(mandatoryFloor(baseline, restrictionResult),
+    mode === "allow" ? "inherit" : mode === "ask" ? "require-approval" : "deny");
   return { version, ...target, authorizationRevision, baseline, effective };
 }
 

@@ -79,7 +79,7 @@ const searchSchema = z.object({
   status: z.literal("APPROVED").optional(),
   limit: numeric.pipe(z.number().int().min(1).max(50)).default(10),
   minConfidence: score.default(0),
-  mode: z.enum(["vector", "text"]).default("vector"),
+  mode: z.enum(["vector", "text", "hybrid"]).default("vector"),
 });
 
 // POST /api/v1/memory/search — semantic memory search (pgvector)
@@ -102,7 +102,7 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
     // BRA-202: the query embedding (provider network call) is computed BEFORE the
     // transaction opens, so the call never holds a pooled connection.
     let queryEmbedding: number[] | undefined;
-    if (params.mode === "vector") {
+    if (params.mode !== "text") {
       try {
         queryEmbedding = await generateEmbedding(params.query);
       } catch (err) {
@@ -131,10 +131,26 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
     const results = await tenantTx(async tx => {
       await lockMember(tx, req.auth!, params.companyId);
       const input = { ...params, tenantId, status: "APPROVED" as const };
-      return params.mode === "vector"
-        ? searchMemory({ ...input, queryEmbedding }, tx)
-        : searchMemoryText(input, tx);
-    });
+      if (params.mode === "text") return searchMemoryText(input, tx);
+      if (params.mode === "vector") return searchMemory({ ...input, queryEmbedding }, tx);
+
+      // Reciprocal rank fusion over bounded candidate lists. Text results
+      // have no cosine score. Keep the vector score when both lists agree.
+      const candidates = { ...input, limit: 50 };
+      const semantic = await searchMemory({ ...candidates, queryEmbedding }, tx);
+      const literal = await searchMemoryText(candidates, tx);
+      const ranked = new Map<string, { item: typeof semantic[number]; score: number }>();
+      for (const list of [semantic, literal]) {
+        list.forEach((item, index) => {
+          const entry = ranked.get(item.id) ?? { item, score: 0 };
+          entry.score += 1 / (61 + index);
+          ranked.set(item.id, entry);
+        });
+      }
+      return [...ranked.values()]
+        .sort((a, b) => b.score - a.score || a.item.id.localeCompare(b.item.id))
+        .slice(0, params.limit).map(entry => entry.item);
+    }, params.mode === "hybrid" ? { isolationLevel: "RepeatableRead" } : undefined);
 
     await prisma.activityLog.create({
       data: {
