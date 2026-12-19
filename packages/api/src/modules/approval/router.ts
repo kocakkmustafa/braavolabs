@@ -1,3 +1,4 @@
+import { auditHandler } from "./audit-export";
 import { capturePairingHandle } from "../device-pairing/handle";
 import { pairedApproval, pairedAudit, phoneDecision } from "./paired-approval";
 import { Router } from "express";
@@ -29,6 +30,8 @@ import {
 export const approvalRouter = Router();
 approvalRouter.use(capturePairingHandle);
 approvalRouter.use(authMiddleware);
+approvalRouter.post("/paired/audit-export", auditHandler("download"));
+approvalRouter.post("/paired/audit-export/verify", auditHandler("verify"));
 
 // Separate from tenant-wide list access. Binding proof is request-local.
 approvalRouter.get("/:id/recipient", async (req, res) => {
