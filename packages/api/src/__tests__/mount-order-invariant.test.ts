@@ -76,7 +76,8 @@ describe("index.ts mount order", () => {
     // 48 → 49: outbound legal guards added `/public/unsubscribe` (unsubscribeRouter, signed token, no auth).
     // 49 → 50: BRA-240 PR-B added `/inbox` (inboxRouter, tenant-wide waiting counts).
     // 50 → 52: BRA-235 bounded JSON parser and device pairing router.
-    expect(mounts().length).toBe(52);
+    // 52 → 53: BRA-053 Slack customer OAuth.
+    expect(mounts().length).toBe(53);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {
