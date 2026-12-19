@@ -87,7 +87,7 @@ function configDigest(config: unknown): string {
   return createHash("sha256").update(canonicalize(config === undefined ? null : config)).digest("hex");
 }
 
-function buildAction(i: StepGateInput): ExactAction {
+export function buildStepAction(i: StepGateInput): ExactAction {
   const c = (i.config ?? {}) as Record<string, unknown>;
   return {
     tenantId: i.tenantId,
@@ -116,6 +116,9 @@ function buildAction(i: StepGateInput): ExactAction {
  * kullanılır, koşu WAITING_APPROVAL'a geçirilir ve `proceed:false` döner.
  */
 export async function requireStepApproval(input: StepGateInput): Promise<StepGateResult> {
+  if (input.runId.startsWith("pr16_")) {
+    return { proceed: false, reason: "gate_unavailable", message: "Paired review cannot execute a step" };
+  }
   if (!isStepApprovalGateEnabled() || !stepRequiresApproval(input.config)) {
     return { proceed: true, gated: false };
   }
@@ -123,7 +126,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   let action: ExactAction;
   let actionHash: string;
   try {
-    action = buildAction(input);
+    action = buildStepAction(input);
     actionHash = computeActionHash(action);
   } catch (err) {
     logger.error({ runId: input.runId, err }, "Step gate: action cannot be bound — blocking");

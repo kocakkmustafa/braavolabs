@@ -196,7 +196,7 @@ describe("raw SQL / bare $transaction census (BRA-204)", () => {
     }
     for (const key of Object.keys(ALLOWED)) if (!counts.has(key)) violations.push(`${key}: allow-listed but not found any more (delete the entry)`);
     expect(violations).toEqual([]);
-  });
+  }, 20_000); // Parse the entire API tree even under concurrent CI builds.
 
   it("every allow-list entry carries a real reason", () => {
     for (const [key, a] of Object.entries(ALLOWED)) {

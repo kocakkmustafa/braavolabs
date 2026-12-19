@@ -174,3 +174,9 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
 export function pairedAudit(req: Request) {
   return readPairedAudit(req, source?.transaction);
 }
+
+// Server-side pipeline producer only. Keep the configured sender's
+// post-commit boundary around issuance and the sole outbox claim.
+export function pairedTaskSource() {
+  return source;
+}
