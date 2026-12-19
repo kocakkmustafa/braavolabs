@@ -24,6 +24,12 @@
     "reason": "Set transaction-local app.tenant_id from validated issuer target before any source or binding operation."
   },
   {
+    "file": "packages/api/src/modules/approval/audit-export-chain.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Restricted tenant-bound pairing transaction for each authenticated actor and known approval. read_paired_link repeats membership and receipt checks, including on independent head read."
+  },
+  {
     "file": "packages/api/src/modules/approval/paired-audit.ts",
     "kind": "queryRaw",
     "count": 1,
