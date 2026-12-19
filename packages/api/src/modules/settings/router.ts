@@ -17,7 +17,7 @@ import {
   PROVIDER_BASE_URLS,
   type AIProviderType,
 } from "../../services/ai-client";
-import { decryptForTenant } from "../../lib/encryption";
+import { encryptForTenant, decryptForTenant } from "../../lib/encryption";
 import { orderRowsForCandidates, dropCloudRowsBehindLocalDefault } from "../../services/provider-chain";
 import { getProviderModels, isKnownProvider } from "./provider-models";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
@@ -175,7 +175,12 @@ const aiConfigSchema = z.object({
   // Historical input retained for one compatibility release. It is stored but
   // cannot enable a shared provider path in getTenantAIConfig/provider-chain.
   allowSystemFallback: z.boolean().optional(),
+  fallbackOrder: z.number().int().min(1).max(2147483647).nullable().optional(),
 });
+
+const preferenceSchema = aiConfigSchema.pick({ provider: true, fallbackOrder: true })
+  .extend({ provider: z.enum([...aiConfigSchema.shape.provider.options, "DEEPSEEK", "KIMI", "QWEN", "ZHIPU"]) })
+  .required().strict();
 
 // Canonical plans may configure self-hosted LLM providers (Ollama, LM Studio,
 // Custom). The frontend mirrors this list in LOCAL_LLM_PLANS.
@@ -192,11 +197,15 @@ const LOCAL_LLM_PLANS: ReadonlySet<string> = new Set([
 // Save AI provider selection and (optionally) API key + base URL.
 settingsRouter.put("/ai-config", requirePermission("settings:ai-config"), async (req, res, next) => {
   try {
-    const { provider, model, apiKey, baseUrl, allowSystemFallback } = aiConfigSchema.parse(req.body);
+    const preferenceOnly = preferenceSchema.safeParse(req.body);
+    const input = preferenceOnly.success ? preferenceOnly.data : aiConfigSchema.parse(req.body);
+    const { provider, fallbackOrder } = input;
+    const tenantId = req.auth!.tenantId;
     const isLocal = (LOCAL_PROVIDER_LITERALS as readonly string[]).includes(provider);
 
     // Plan gate mirrors the canonical two-plan UI guard.
-    if (isLocal) {
+    // Removing an existing backup must remain possible after a downgrade.
+    if (isLocal && !(preferenceOnly.success && fallbackOrder === null)) {
       const tenant = await prisma.tenant.findUnique({
         where: { id: req.auth!.tenantId },
         select: { plan: true },
@@ -209,6 +218,44 @@ settingsRouter.put("/ai-config", requirePermission("settings:ai-config"), async 
         );
       }
     }
+
+    if (fallbackOrder !== undefined) {
+      // Never route preference saves through the default-selection transaction.
+      // A narrow edit must also preserve credentials and custom endpoints.
+      await tenantTx(async (tx) => {
+        const head = await tx.userAIConfig.findFirst({ where: { tenantId, isDefault: true } });
+        if (!head || head.provider === provider) {
+          throw new AppError(409, "Select a different default before configuring this backup.");
+        }
+        const where = { tenantId_provider: { tenantId, provider } };
+        const existing = await tx.userAIConfig.findUnique({ where });
+        if (!("model" in input)) {
+          if (!existing) throw new AppError(404, "Configure the provider first.");
+          await tx.userAIConfig.update({ where, data: { fallbackOrder } });
+          return;
+        }
+        if (!isLocal && !input.apiKey && !existing?.encryptedApiKey) {
+          throw new AppError(400, "API key required for a new cloud backup.");
+        }
+        if (provider === "CUSTOM" && !(input.baseUrl ?? existing?.baseUrl)) {
+          throw new AppError(400, "Custom provider requires a base URL.");
+        }
+        const data = {
+          model: input.model, fallbackOrder,
+          ...(input.apiKey ? { encryptedApiKey: encryptForTenant(input.apiKey, tenantId) } : {}),
+          ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl || null } : {}),
+        };
+        if (existing) await tx.userAIConfig.update({ where, data });
+        else await tx.userAIConfig.create({ data: { tenantId, provider, isDefault: false, ...data } });
+      });
+      await prisma.activityLog.create({ data: {
+        tenantId, actor: req.auth!.userId, action: "settings.ai_config_update",
+        resource: "ai_config", details: { provider, fallbackOrder },
+      } });
+      res.json({ success: true, provider, fallbackOrder });
+      return;
+    }
+    const { model, apiKey, baseUrl, allowSystemFallback } = aiConfigSchema.parse(input);
 
     // CUSTOM requires a baseUrl on first save (no fallback default).
     if (provider === "CUSTOM" && !baseUrl) {
