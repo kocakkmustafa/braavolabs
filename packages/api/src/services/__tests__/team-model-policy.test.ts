@@ -39,3 +39,20 @@ it("leaves unconfigured installations untouched", () => {
   expect(teamDispatch("a")).toBeUndefined();
   expect(findFirst).not.toHaveBeenCalled();
 });
+it("isolates concurrent company decisions for the same user and model", async () => {
+  vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([rule, { ...rule, companyId:"d", maxEffort:"low" }]));
+  const results = await Promise.all(["c","d"].map(companyId => withTeamActor(actor, companyId, async () => {
+    await Promise.resolve();
+    return dispatch();
+  })));
+  expect(results).toEqual(["medium","low"]);
+});
+it("rejects an unverified endpoint, a provider alias and unsupported implicit effort", async () => {
+  await withTeamActor(actor, "c", async () => {
+    const authorize = teamDispatch("a")!;
+    await expect(authorize({...model, apiKey:"",baseUrl:"https://proxy.invalid"})).rejects.toThrow("Team model");
+    await expect(authorize({...model, apiKey:"",provider:"OPENAI"})).rejects.toThrow("Team model");
+    vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([{...rule,allowed:[{provider:"OPENAI",model:"gpt-4o"}]}]));
+    await expect(teamDispatch("a")!({provider:"OPENAI",model:"gpt-4o",apiKey:""})).rejects.toThrow("effort");
+  });
+});

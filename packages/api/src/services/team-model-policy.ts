@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
+import { AppError } from "../middleware/error";
 import { prisma } from "../lib/db";
 import { currentTenantId } from "../lib/tenant-context";
 import type { AIClientConfig } from "./ai-client";
@@ -23,9 +24,8 @@ export function withTeamActor<T>({ tenantId, userId, role }: Actor, companyId: s
   return actors.run({ tenantId, userId, role, companyId }, run);
 }
 
-export class TeamModelDenied extends Error {
-  readonly status = 403;
-  constructor() { super("Team model policy denied dispatch"); }
+export class TeamModelDenied extends AppError {
+  constructor() { super(403, "Team model policy denied dispatch"); }
 }
 
 // Server-owned snapshot. Once a tenant opts in, every company needs an explicit
