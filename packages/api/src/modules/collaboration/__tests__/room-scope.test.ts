@@ -249,6 +249,19 @@ describe("events stay inside the workspace", () => {
     expect(events(outsider.res)).toEqual([]);
   });
 
+  it("keeps another room's page and action out of presence and both snapshots", async () => {
+    await join(A1, "settings:global");
+    const lease = (await join(A1, "company:co-A", { scoped: true })).res.body as { leaseId: string };
+    await heartbeat(A1, { page: "/private-page", action: "private-action", roomId: "company:co-A", leaseId: lease.leaseId });
+    const view = (await room(A2, "settings:global")).res.body;
+    const live = events((await stream(A2, "settings:global")).res)[0];
+    const presence = (await call("get", "/presence", A2)).res.body;
+    for (const value of [view, live, presence]) {
+      expect(JSON.stringify(value)).toContain(A1.userId);
+      expect(JSON.stringify(value)).not.toMatch(/private-page|private-action/);
+    }
+  });
+
   it("drops a revoked room stream and hides its feed on the next poll", async () => {
     owners.company.set("temporary", A1.tenantId);
     const roomId = "company:temporary";
