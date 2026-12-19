@@ -1,3 +1,4 @@
+import { decodeTeamFile, encodeTeamFile } from "./team-file";
 /**
  * Template marketplace router.
  *
@@ -20,6 +21,7 @@ import { AppError } from "../../middleware/error";
 import { guardAgentTools } from "../agent/tool-policy";
 import {
   exportCompanyToTemplate,
+  materialiseTemplate,
   assertSnapshotPublishable,
   installTemplate,
   listPublicTemplates,
@@ -54,6 +56,26 @@ const tenantRouter = Router();
 // Tenant-wide library and reviews use the same ADMIN+ gate as marketplace
 // connectors. CompanyMember does not grant tenant-wide publishing authority.
 const manageLibrary = requirePermission("marketplace:connector-manage");
+
+tenantRouter.post("/file/export", authMiddleware, manageLibrary, async (req, res, next) => {
+  try {
+    const { sourceCompanyId } = z.object({ sourceCompanyId: z.string().min(1).max(200) }).strict().parse(req.body);
+    const snapshot = await exportCompanyToTemplate(sourceCompanyId, req.auth!.tenantId, "file");
+    assertSnapshotPublishable(snapshot);
+    res.set("Cache-Control", "no-store").json({ file: encodeTeamFile(snapshot) });
+  } catch (err) { next(err); }
+});
+
+tenantRouter.post("/file/import", authMiddleware, manageLibrary, async (req, res, next) => {
+  try {
+    const { file } = z.object({ file: z.string(), confirm: z.literal(true) }).strict().parse(req.body);
+    const snapshot = decodeTeamFile(file);
+    assertSnapshotPublishable(snapshot);
+    const { tenantId, userId, role } = req.auth!;
+    const draft = await materialiseTemplate(null, tenantId, snapshot, {}, userId, { role });
+    res.status(201).json({ ...draft, status: "DRAFT" });
+  } catch (err) { next(err); }
+});
 
 tenantRouter.get("/my-installs", authMiddleware, manageLibrary, async (req, res, next) => {
   try {
