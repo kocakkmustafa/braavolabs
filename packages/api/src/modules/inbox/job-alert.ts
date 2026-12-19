@@ -56,7 +56,7 @@ export async function queueAlerts(tenantId: string) {
     });
     if (data.length) await prisma.jobAlert.createMany({ data, skipDuplicates: true });
   }
-  await prisma.jobAlert.deleteMany({ where: { tenantId, dueAt: null, version: { lt: new Date(+now - 7 * STUCK_WINDOW_MS) } } });
+  // The Run FK retains deduplication through late edits and cascades on removal.
 }
 
 async function current(a: JobAlert, db: Pick<Prisma.TransactionClient, "run" | "user">) {

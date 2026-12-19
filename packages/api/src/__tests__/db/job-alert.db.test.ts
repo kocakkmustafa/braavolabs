@@ -50,7 +50,10 @@ bindEnvToTestDb();
     const id = await job();
     await Promise.all([queue(), queue()]);
     await Promise.all([drain(), drain()]);
+    await db.jobAlert.updateMany({ where: { tenantId: a.tenantId }, data: { version: new Date(0) } });
     await db.run.update({ where: { id }, data: { error: "metadata only" } });
+    await queue();
+    await drain();
     await queue();
     await drain();
     expect(post).toHaveBeenCalledTimes(1);
@@ -58,6 +61,8 @@ bindEnvToTestDb();
     expect(await rows()).toMatchObject([{ attempts: 1, outcome: "accepted", dueAt: null }]);
     const audit = await db.activityLog.findFirstOrThrow({ where: { tenantId: a.tenantId, action: "job.alert" } });
     expect(audit.details).toMatchObject({ outcome: "accepted", delayMs: expect.any(Number) });
+    await db.run.delete({ where: { id } });
+    expect(await rows()).toEqual([]);
   });
 
   it("retries ambiguous tickets and reclaims a crashed worker only after lease expiry", async () => {

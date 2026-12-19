@@ -4,7 +4,7 @@ BEGIN;
 CREATE TABLE job_alerts (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE ON UPDATE CASCADE,
-  run_id TEXT NOT NULL,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE ON UPDATE CASCADE,
   owner_id TEXT NOT NULL,
   version TIMESTAMP(3) NOT NULL,
   due_at TIMESTAMP(3),
@@ -13,7 +13,7 @@ CREATE TABLE job_alerts (
   updated_at TIMESTAMP(3) NOT NULL
 );
 CREATE INDEX job_alerts_tenant_id_due_at_idx ON job_alerts(tenant_id, due_at);
-CREATE INDEX job_alerts_tenant_id_version_idx ON job_alerts(tenant_id, version);
+CREATE INDEX job_alerts_run_id_idx ON job_alerts(run_id);
 ALTER TABLE job_alerts ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_rls ON job_alerts USING (tenant_id = current_tenant_id());
 COMMIT;

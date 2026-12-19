@@ -611,6 +611,7 @@ enum ModelMode {
 }
 
 model Run {
+  jobAlerts JobAlert[]
   toolCompletions RunToolCompletion[]
   taskEffects TaskEffect[]
   id          String    @id @default(cuid())
@@ -2845,6 +2846,7 @@ model JobAlert {
   tenantId  String    @map("tenant_id")
   tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   runId     String    @map("run_id")
+  run       Run       @relation(fields: [runId], references: [id], onDelete: Cascade)
   ownerId   String    @map("owner_id")
   version   DateTime
   dueAt     DateTime? @map("due_at")
@@ -2853,6 +2855,6 @@ model JobAlert {
   updatedAt DateTime  @updatedAt @map("updated_at")
 
   @@index([tenantId, dueAt])
-  @@index([tenantId, version])
+  @@index([runId])
   @@map("job_alerts")
 }
