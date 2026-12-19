@@ -248,7 +248,7 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
     await db.user.create({ data: { id: userId, tenantId, email: userId + "@probe.test", role: "ADMIN" } });
     const token = jwt.sign({ userId, tenantId, role: "ADMIN" }, SECRET, { expiresIn: "1h" });
     const members = "/api/v1/companies/" + companyId + "/members";
-    const paths = [members, "/api/v1/crm/contacts?companyId=" + companyId, "/api/v1/integrations/" + companyId,
+    const paths = [members, "/api/v1/runs/" + A.runId, "/api/v1/runs/" + A.runId + "/chat", "/api/v1/crm/contacts?companyId=" + companyId, "/api/v1/integrations/" + companyId,
       "/api/v1/pipelines?companyId=" + companyId, "/api/v1/export/" + companyId + "/claude-md"];
     const connection = await db.externalConnection.create({ data: {
       tenantId, companyId, platform: "GENERIC", label: "fixture", encryptedCredentials: "fixture",
@@ -257,6 +257,9 @@ d("cross-tenant isolation (real Postgres, real routers)", () => {
     const list = "/api/v1/external-connections";
     const check = async (allowed: boolean) => {
       for (const path of paths) expect((await req("GET", path, token)).status, path).toBe(allowed ? 200 : 404);
+      const feed = await req("GET", "/api/v1/dashboard/activity?includeReads=1", token);
+      expect(feed.status).toBe(200);
+      expect(feed.text.includes(companyId)).toBe(allowed);
       const result = await req("GET", list, token);
       expect(result.status).toBe(200);
       expect(result.text.includes(connection.id)).toBe(allowed);

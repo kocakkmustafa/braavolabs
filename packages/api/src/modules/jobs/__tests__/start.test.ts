@@ -198,6 +198,15 @@ describe("POST /jobs/start", () => {
     expect(m.enqueueRun).not.toHaveBeenCalled();
   });
 
+  it("returns a generic conflict when the winner belongs to an inaccessible team", async () => {
+    const planHash = await planHashFor(MSG);
+    m.runFindFirst.mockResolvedValue(null);
+    m.runCreate.mockRejectedValue(Object.assign(new Error("dup"), { code: "P2002" }));
+    const { nextErr } = await call("/start", { message: MSG, planHash, idempotencyKey: KEY });
+    expect(nextErr.statusCode).toBe(409);
+    expect(m.enqueueRun).not.toHaveBeenCalled();
+  });
+
   it("aynı anahtar farklı planla: 409", async () => {
     const planHash = await planHashFor(MSG);
     m.runFindFirst.mockResolvedValue({ id: "run-1", pipelineId: "pl-1", status: "PENDING", input: { planHash: "v1:baska" } });

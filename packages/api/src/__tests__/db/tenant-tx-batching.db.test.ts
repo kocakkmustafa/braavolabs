@@ -25,7 +25,7 @@ function getHandler(router: Router, method: string, path: string): Handler {
   return layer.route.stack[layer.route.stack.length - 1].handle;
 }
 const viewer = randomUUID();
-async function invoke(handler: Handler, query: Record<string, unknown>, tenantId: string) {
+async function invoke(handler: Handler, query: Record<string, unknown>, tenantId: string, userId = viewer) {
   const { runWithTenant } = await import("../../lib/tenant-context");
   const res = {
     statusCode: 200, body: undefined as unknown,
@@ -35,7 +35,7 @@ async function invoke(handler: Handler, query: Record<string, unknown>, tenantId
   };
   let nextErr: unknown;
   await runWithTenant(tenantId, async () => {
-    await handler({ body: {}, query, auth: { tenantId, userId: viewer, role: "OWNER" } }, res, (e?: unknown) => { nextErr = e; });
+    await handler({ body: {}, query, auth: { tenantId, userId, role: "OWNER" } }, res, (e?: unknown) => { nextErr = e; });
   });
   return { res, nextErr };
 }
@@ -95,8 +95,8 @@ d("BRA-121 tenant transaction batching on a real Postgres", () => {
     await db.agent.create({ data: { id: bAgent, companyId: b.companyId, name: "other-agent", role: "writer", systemPrompt: "x" } });
     const bStep = await db.runStep.create({ data: { id: randomUUID(), runId: bDone, agentId: bAgent, stepIndex: 0, name: "b0", status: "COMPLETED", reasoning: "probe", costUsd: "9", startedAt: t0, completedAt: new Date(t0.getTime() + 9_000) } });
     for (const toolName of ["other", "other", "other", "web"]) await db.toolCall.create({ data: { id: randomUUID(), runStepId: bStep.id, toolName } });
-    await db.activityLog.createMany({ data: ["run.failed", "governance.hard_stop", "company.create", "run.start"].map((action) => ({ id: randomUUID(), tenantId: b.tenantId, actor: "system", action, resource: "run" })) });
-    await db.activityLog.createMany({ data: ["company.create", "run.failed"].map((action) => ({ id: randomUUID(), tenantId: a.tenantId, actor: "system", action, resource: "run" })) });
+    await db.activityLog.createMany({ data: ["run.failed", "governance.hard_stop", "company.create", "run.start"].map((action) => ({ id: randomUUID(), tenantId: b.tenantId, actor: "system", action, resource: "run", resourceId: doneRun })) });
+    await db.activityLog.createMany({ data: ["company.create", "run.failed"].map((action) => ({ id: randomUUID(), tenantId: a.tenantId, actor: "system", action, resource: "run", resourceId: doneRun })) });
     ({ dashboardRouter: router } = await import("../../modules/dashboard/router"));
     const base = (globalThis as unknown as { basePrisma?: { $transaction: unknown } }).basePrisma;
     if (!base) throw new Error("raw client not exposed (NODE_ENV must not be production)");
@@ -177,12 +177,16 @@ d("BRA-121 tenant transaction batching on a real Postgres", () => {
   it("clamps the limit on /activity and /risk-events too", async () => {
     const c = await seedTenant(db, "bra121c");
     tenants.push(c.tenantId);
-    await db.activityLog.createMany({ data: Array.from({ length: 105 }, () => ({ id: randomUUID(), tenantId: c.tenantId, actor: "system", action: "run.failed", resource: "run" })) });
+    const runId = await seedRun(db, c, "FAILED");
+    const reader = randomUUID();
+    await db.user.create({ data: { id: reader, tenantId: c.tenantId, email: reader+"@probe.invalid", role: "MEMBER" } });
+    await db.companyMember.create({ data: { tenantId: c.tenantId, companyId: c.companyId, userId: reader } });
+    await db.activityLog.createMany({ data: Array.from({ length: 105 }, () => ({ id: randomUUID(), tenantId: c.tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId })) });
     for (const [given, expected] of [["-5", 1], ["9999", 100], ["2.9", 2], ["abc", 50]] as const) {
-      const act = await invoke(getHandler(router, "get", "/activity"), { limit: given }, c.tenantId);
+      const act = await invoke(getHandler(router, "get", "/activity"), { limit: given }, c.tenantId, reader);
       expect((act.res.body as { limit: number }).limit, `activity limit=${given}`).toBe(expected);
       expect((act.res.body as { logs: unknown[] }).logs.length).toBe(expected);
-      const risk = await invoke(getHandler(router, "get", "/risk-events"), { limit: given }, c.tenantId);
+      const risk = await invoke(getHandler(router, "get", "/risk-events"), { limit: given }, c.tenantId, reader);
       expect((risk.res.body as unknown[]).length, `risk-events limit=${given}`).toBe(expected);
     }
   });

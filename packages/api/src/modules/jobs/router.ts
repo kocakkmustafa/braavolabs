@@ -247,6 +247,7 @@ jobsRouter.post("/start", startLimiter, async (req, res, next) => {
           res.json(raced);
           return;
         }
+        throw new AppError(409, "Idempotency key unavailable");
       }
       throw err;
     }

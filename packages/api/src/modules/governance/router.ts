@@ -1,3 +1,4 @@
+import { memberActivity } from "../../lib/member-activity";
 import { memberCompany } from "../../lib/company-scope";
 /**
  * Governance Router — Faz 6
@@ -29,7 +30,7 @@ governanceRouter.get("/config", async (_req, res) => {
 // GET /api/v1/governance/risks — risk event summary
 governanceRouter.get("/risks", async (req, res, next) => {
   try {
-    const summary = await getRiskSummary(req.auth!.tenantId);
+    const summary = await getRiskSummary(req.auth!);
     res.json(summary);
   } catch (err) { next(err); }
 });
@@ -40,15 +41,7 @@ governanceRouter.get("/stops", async (req, res, next) => {
     const tenantId = req.auth!.tenantId;
     const limit = Math.min(Number(req.query.limit) || 50, 100);
 
-    const stops = await prisma.activityLog.findMany({
-      where: {
-        tenantId,
-        action: { startsWith: "governance." },
-      },
-      orderBy: { createdAt: "desc" },
-      take: limit,
-    });
-
+    const { logs: stops } = await memberActivity(req.auth!, { kind: "governance", limit });
     res.json(stops);
   } catch (err) { next(err); }
 });

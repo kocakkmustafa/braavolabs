@@ -86,7 +86,8 @@ async function claimEmailQuota(tenantId: string): Promise<{ ok: boolean; sent: n
  * data, an audited operation. The unsubscribe gate respects KVKK/GDPR
  * Article 21 (right to object).
  */
-async function isRecipientAllowed(tenantId: string, to: string): Promise<boolean> {
+async function isRecipientAllowed(actor: { tenantId: string; userId: string }, to: string): Promise<boolean> {
+  const { tenantId } = actor;
   if (!to || typeof to !== "string") return false;
   const normalized = to.trim().toLowerCase();
 
@@ -94,7 +95,7 @@ async function isRecipientAllowed(tenantId: string, to: string): Promise<boolean
   const contact = await prisma.contact.findFirst({
     where: {
       email: { equals: normalized, mode: "insensitive" },
-      company: { tenantId },
+      company: memberCompany(actor),
     },
     select: { id: true },
   });
@@ -284,7 +285,7 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
         || typeof content.body !== "string" || !content.body.trim()) {
         throw new AppError(400, "Email draft is missing to/subject/body in content");
       }
-      const allowed = await isRecipientAllowed(req.auth!.tenantId, content.to);
+      const allowed = await isRecipientAllowed(req.auth!, content.to);
       if (!allowed) {
         throw new AppError(
           403,
@@ -304,7 +305,7 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
         status: "PENDING",
         updatedAt: draft.updatedAt,
         content: { equals: draft.content === null ? Prisma.JsonNull : draft.content as Prisma.InputJsonValue },
-        company: { tenantId: req.auth!.tenantId, status: "ACTIVE" },
+        company: { ...memberCompany(req.auth!), status: "ACTIVE" },
       },
       data: { status: "APPROVED" },
     });

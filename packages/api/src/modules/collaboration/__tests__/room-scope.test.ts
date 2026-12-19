@@ -234,7 +234,7 @@ describe("events stay inside the workspace", () => {
   });
 
   it("a page move reaches the mover's room mates and nobody in another workspace", async () => {
-    await join(A1, "settings:global");
+    const lease = (await join(A1, "settings:global", { scoped: true })).res.body as { leaseId: string };
     await join(A2, "settings:global");
     await join(B1, "settings:global");
     await heartbeat(A1, { page: "/one" });
@@ -242,7 +242,7 @@ describe("events stay inside the workspace", () => {
     const outsider = await stream(B1, "settings:global");
     mate.res.chunks.length = 0;
     outsider.res.chunks.length = 0;
-    await heartbeat(A1, { page: "/two" });
+    await heartbeat(A1, { page: "/two", roomId: "settings:global", leaseId: lease.leaseId });
     expect(events(mate.res)).toEqual([
       expect.objectContaining({ type: "user_moved", userId: "user-a1", roomId: "settings:global" }),
     ]);

@@ -105,7 +105,8 @@ function route(run: (req: Request, res: Response) => Promise<void>) {
 }
 
 collaborationRouter.get("/presence", route(async (req, res) => {
-  res.json(await transact(req.auth!.tenantId, r => r.state.users));
+  res.json(await transact(req.auth!.tenantId, r => r.state.users.map(user =>
+    user.userId === req.auth!.userId ? user : { ...user, currentPage: "/", currentAction: undefined })));
 }));
 
 function online(r: Registry, userId: string, userName?: string) {
@@ -147,7 +148,7 @@ collaborationRouter.post("/presence/heartbeat", route(async (req, res) => {
     user.currentAction = action;
     if (from !== user.currentPage) {
       for (const [id, room] of Object.entries(r.state.rooms)) {
-        if (room.members.includes(userId)) r.emit(id, userId, "user_moved", { from, to: page, action });
+        if (id === scoped && room.members.includes(userId)) r.emit(id, userId, "user_moved", { to: page, action });
       }
     }
     return user;

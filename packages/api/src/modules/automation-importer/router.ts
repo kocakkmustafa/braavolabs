@@ -159,9 +159,11 @@ automationImporterRouter.post("/", async (req, res, next) => {
         `;
         if (lockedTenant.length !== 1) throw new AppError(401, "Tenant not found");
         const bucket = await tx.company.findFirst({
-          where: { ...memberCompany(req.auth!), slug: draft ? "imported-definitions" : "imported-automations" },
+          select: { id: true, members: { where: memberCompany(req.auth!).members.some, select: { id: true } } },
+          where: { tenantId, slug: draft ? "imported-definitions" : "imported-automations" },
         });
         if (bucket) {
+          if (!bucket.members.length) throw new AppError(404, "Company not found");
           companyId = bucket.id;
         } else {
           await assertCompanyCapacity(tx, tenantId);

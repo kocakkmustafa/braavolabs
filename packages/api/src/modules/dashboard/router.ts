@@ -1,3 +1,4 @@
+import { memberActivity } from "../../lib/member-activity";
 import { memberCompany } from "../../lib/company-scope";
 import { downloadDecision } from "./audit-download";
 import { Router } from "express";
@@ -144,20 +145,9 @@ dashboardRouter.get("/activity", async (req, res, next) => {
     const offset = clampOffset(req.query.offset);
     const includeReads = req.query.includeReads === "1" || req.query.includeReads === "true";
 
-    const where = buildActivityWhere(tenantId, includeReads);
-
-    // Same filter as the rows: a total that counted the reads would make
-    // pagination lie about how much there is left to page through.
-    // BRA-121: rows and total share one transaction.
-    const { logs, total } = await tenantTx(async (tx) => ({
-      logs: await tx.activityLog.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        take: limit,
-        skip: offset,
-      }),
-      total: await tx.activityLog.count({ where }),
-    }));
+    const { logs, total } = await memberActivity(req.auth!, {
+      limit, offset, excludeSuffixes: includeReads ? [] : READ_ACTION_SUFFIXES,
+    });
 
     res.json({ logs, total, limit, offset });
   } catch (err) { next(err); }
@@ -169,25 +159,7 @@ dashboardRouter.get("/risk-events", async (req, res, next) => {
     const tenantId = req.auth!.tenantId;
     const limit = clampLimit(req.query.limit);
 
-    const events = await prisma.activityLog.findMany({
-      where: {
-        tenantId,
-        action: {
-          in: [
-            "governance.hard_stop",
-            "governance.loop_stop",
-            "governance.cost_anomaly_stop",
-            "governance.spam_stop",
-            "governance.brand_violation_stop",
-            "run.failed",
-            "run.stop",
-          ],
-        },
-      },
-      orderBy: { createdAt: "desc" },
-      take: limit,
-    });
-
+    const { logs: events } = await memberActivity(req.auth!, { kind: "risk", limit });
     res.json(events);
   } catch (err) { next(err); }
 });
