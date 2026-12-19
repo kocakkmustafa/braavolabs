@@ -18,6 +18,10 @@ const click = z
     bundleId: z.string().regex(/^[A-Za-z0-9_.-]{1,255}$/),
     windowId: integer.max(0xffffffff),
     revision: integer,
+    assignment: z.strictObject({
+      computerId: z.string().uuid(), connectionId: z.string().uuid(), sessionId: z.string().uuid(),
+      runId: id, stepId: id, attemptMs: integer, revision: integer,
+    }).optional(),
     pngSha256: z.string().regex(/^[a-f0-9]{64}$/),
     pointsWidth: integer.max(65536),
     pointsHeight: integer.max(65536),
@@ -30,7 +34,7 @@ const click = z
 
 type Original = NonNullable<Awaited<ReturnType<TaskAttestation>>>["original"];
 type Step = Readonly<z.infer<typeof click>>;
-type Ticket = Readonly<{ original: Readonly<Original>; step: Step; approvalId: string }>;
+export type Ticket = Readonly<{ original: Readonly<Original>; step: Step; approvalId: string }>;
 
 export function computerAction(tenantId: string, runId: string, preview: unknown): ExactAction {
   // SPEND is the paired review envelope. No charge or screenshot travels with it.
@@ -77,6 +81,7 @@ export async function superviseComputerStep(transaction: AuthorityTransaction, h
     const original = Object.freeze({ ...task.original });
     const action = computerAction(original.tenantId, original.runId, task.preview);
     const step = action.input as Step;
+    if (step.assignment) Object.freeze(step.assignment);
     const now = (await grantClockIn(tx)).getTime();
     if (
       signal.aborted ||

@@ -40,8 +40,18 @@ const IAP_PRODUCT_CATALOG: Readonly<Record<string, IapProduct>> = Object.freeze(
   "com.braavolabs.enterprise.yearly": product("ENTERPRISE", null, "manual-review"),
 });
 
-export function getIapProduct(productId: string): IapProduct | undefined {
-  return Object.prototype.hasOwnProperty.call(IAP_PRODUCT_CATALOG, productId)
+// Compatibility views must follow the same classification as receipt verification.
+const entries = Object.entries(IAP_PRODUCT_CATALOG);
+export const NEW_SALE_IAP_PRODUCT_MAP = Object.freeze(Object.fromEntries(
+  entries.flatMap(([id, row]) => row.sale === "new-sale" && row.publicTier
+    ? [[id, row.publicTier] as const] : []),
+));
+export const LEGACY_IAP_PRODUCT_MAP = Object.freeze(Object.fromEntries(
+  entries.filter(([, row]) => row.sale !== "new-sale").map(([id, row]) => [id, row.internalPlan] as const),
+));
+
+export function getIapProduct(productId: unknown): IapProduct | undefined {
+  return typeof productId === "string" && Object.prototype.hasOwnProperty.call(IAP_PRODUCT_CATALOG, productId)
     ? IAP_PRODUCT_CATALOG[productId]
     : undefined;
 }

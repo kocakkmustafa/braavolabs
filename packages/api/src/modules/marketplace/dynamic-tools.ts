@@ -175,6 +175,7 @@ export async function executeMcpTool(
       creds,
       remoteToolName,
       args,
+      Boolean(pin),
     );
     // Best-effort cost accounting — connectors can return a `cost`
     // hint in meta. The runtime accumulates so the spend cap stays

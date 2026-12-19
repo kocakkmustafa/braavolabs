@@ -294,3 +294,76 @@ describe("mcp client — SEC-BRA-02b transport safety", () => {
     expect((err as Error).message).not.toContain("SECRET");
   });
 });
+
+describe("BRA-504 guarded provider egress", () => {
+  const endpoint = "https://api.githubcopilot.com/mcp/";
+  const invoke = (url = endpoint) => callTool(url, "API_KEY", creds, "t", {}, true);
+  const publicIp = { address: "93.184.216.34", family: 4 };
+
+  it("refuses every nonconfigured destination before DNS, including normalized aliases", async () => {
+    for (const url of [
+      "https://api.github.com/user", "https://api.githubcopilot.com.evil.example/mcp/",
+      "https://api.githubcopilot.com:443/mcp/", "https://api.githubcopilot.com:8443/mcp/",
+      "https://api.githubcopilot.com/a/../mcp/", "https://x@api.githubcopilot.com/mcp/",
+      endpoint + "?token=x", endpoint + "#", endpoint + "other", endpoint.replace("https:", "http:"),
+    ]) await expect(invoke(url)).rejects.toThrow("Provider destination denied");
+    expect(dns.lookup).not.toHaveBeenCalled();
+    expect(https.request).not.toHaveBeenCalled();
+    expect(http.request).not.toHaveBeenCalled();
+  });
+
+  it("also guards the authority mode if the call site omits its pin hint", async () => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", "true");
+    try {
+      await expect(callTool("https://other.example/", "API_KEY", creds, "t", {}))
+        .rejects.toThrow("Provider destination denied");
+      expect(dns.lookup).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([endpoint, endpoint + "other", "https://other.example/", "http://127.0.0.1/"])(
+    "does not replay a guarded action redirected to %s", async location => {
+      dns.lookup.mockResolvedValue([publicIp]);
+      const seen = mockHttps([{ status: 307, headers: { location } }]);
+      await expect(invoke()).rejects.toThrow();
+      expect(seen).toHaveLength(1);
+      expect(dns.lookup).toHaveBeenCalledTimes(1);
+      expect(http.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("opens a fresh socket for each public IP rotation", async () => {
+    const rotated = { address: "93.184.216.35", family: 4 };
+    dns.lookup.mockResolvedValueOnce([publicIp]).mockResolvedValueOnce([rotated]);
+    const ok = { status: 200, body: JSON.stringify({ jsonrpc: "2.0", id: "x", result: {} }) };
+    const seen = mockHttps([ok, ok]);
+    for (const address of [publicIp, rotated]) {
+      await invoke();
+      const { options } = seen.at(-1)!;
+      expect(options.agent).toBe(false);
+      const callback = vi.fn();
+      options.lookup(options.hostname, {}, callback);
+      expect(callback).toHaveBeenCalledWith(null, address.address, 4);
+    }
+    expect(seen).toHaveLength(2);
+  });
+
+  it("pins the socket and rechecks all fresh answers even after successful authorization", async () => {
+    dns.lookup.mockResolvedValueOnce([publicIp])
+      .mockResolvedValueOnce([publicIp, { address: "::ffff:127.0.0.1", family: 6 }])
+      .mockResolvedValueOnce([{ address: "169.254.169.254", family: 4 }]);
+    const seen = mockHttps([{ status: 200, body: JSON.stringify({ jsonrpc: "2.0", id: "x", result: {} }) }]);
+    await invoke();
+    const options = seen[0]!.options;
+    expect(options.hostname).toBe("api.githubcopilot.com");
+    const callback = vi.fn();
+    options.lookup(options.hostname, { all: true }, callback);
+    expect(callback).toHaveBeenCalledWith(null, [publicIp]);
+    await expect(invoke()).rejects.toThrow();
+    await expect(invoke()).rejects.toThrow();
+    expect(dns.lookup).toHaveBeenCalledTimes(3);
+    expect(https.request).toHaveBeenCalledTimes(1);
+  });
+});
