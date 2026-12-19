@@ -450,6 +450,8 @@ model Company {
   primitives  Primitive[]
   status      CompanyStatus @default(DRAFT)
   config      Json          @default("{}")  // JSONB — company-specific settings
+  teamApprovalFloor AgentAutonomy? @map("team_approval_floor")
+  teamApprovalRevision String? @map("team_approval_revision")
   createdAt   DateTime      @default(now()) @map("created_at")
   updatedAt   DateTime      @updatedAt @map("updated_at")
 
