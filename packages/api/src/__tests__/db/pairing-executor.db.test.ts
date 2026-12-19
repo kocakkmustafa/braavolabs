@@ -33,6 +33,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     await expect(bootstrapPairing()).rejects.toThrow("unavailable");
     return;
   }
+  vi.stubEnv("PAIRED_PHONE_DECISIONS", "true");
   const executor = (await bootstrapPairing())!;
   await expect(executor.transaction(async () => true)).rejects.toThrow("tenant scope");
   const db = makeClient();
@@ -248,7 +249,6 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       .rejects.toThrow("Immutable paired decision");
     await expect(db.$executeRaw`UPDATE paired_audit.decisions SET decision = 'REJECTED' WHERE approval_id = ${reviewed}`)
       .rejects.toThrow("Immutable paired decision");
-    vi.stubEnv("PAIRED_PHONE_DECISIONS", "true");
     const paired = (target: string, op: string, body: unknown, handle = pair.phone.secret) =>
       request("/approvals/" + target + "/paired/" + op, handle, body);
     const rejection = await signed(id, { decision: "REJECTED" });
@@ -286,6 +286,22 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect((await reread())?.deviceId).toBe(pair.binding.deviceId);
     const { relayHostEnd } = await import("../../modules/relay/bus");
     const marker = relayHostEnd(tenantId, relaySessionId);
+    const interrupted = await signed(second);
+    const verify = crypto.subtle.verify.bind(crypto.subtle);
+    const duringVerify = vi.spyOn(crypto.subtle, "verify").mockImplementationOnce(async (...args) => {
+      const ok = await verify(...args);
+      await redis.set(marker, "1", "EX", 30);
+      return ok;
+    });
+    try {
+      expect(await decide(second, interrupted)).toBe(false);
+      expect(duringVerify).toHaveBeenCalledOnce();
+    } finally {
+      duringVerify.mockRestore();
+      await redis.del(marker);
+    }
+    expect(await decide(second, interrupted)).toBe(false);
+    expect(await audit(second)).toEqual([]);
     await redis.set(marker, "1", "EX", 30);
     expect(await reread()).toBeNull();
     await redis.del(marker);
@@ -305,6 +321,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect((await pair.revoke()).status).toBe(403);
     await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
     expect(await authorized()).toBeNull();
+    const cancelled = { ...original, localActionId: randomUUID() };
+    const cancelledId = (await issue(cancelled))!;
+    await send(cancelled.localActionId);
+    const beforeCancel = await signed(cancelledId);
+    await db.approval.update({ where: { id: cancelledId }, data: { status: "REJECTED", decidedAt: new Date() } });
+    expect(await decide(cancelledId, beforeCancel)).toBe(false);
+    expect(await audit(cancelledId)).toEqual([]);
     await db.run.update({ where: { id: runId }, data: { deadline: new Date(Date.now() + 1800) } });
     const expiring = { ...original, localActionId: randomUUID() };
     const expired = (await issue(expiring))!;
