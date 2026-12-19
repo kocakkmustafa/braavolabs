@@ -81,6 +81,7 @@ import { closeWorkers } from "./lib/queue";
 import { initOutreachWorker } from "./modules/outreach/sequence-runner";
 import { initConsolidationCron, stopConsolidationCron } from "./modules/memory/consolidation-cron";
 import { initApprovalExpiryCron, stopApprovalExpiryCron } from "./modules/approval/expiry-cron";
+import { initJobAlerts, stopJobAlerts } from "./modules/inbox/job-alert";
 import { initPendingSweeper, stopPendingSweeper } from "./modules/run/pending-sweeper";
 import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
 
@@ -387,6 +388,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   // BRA-P0-03e: PENDING koşu süpürücüsü (5 dk) — enqueue öncesi süreç ölümünde kuyruksuz kalan
   // PENDING koşuyu yeniden kuyruğa alır (≤24 sa) ya da FAILED yapar (>24 sa).
   initPendingSweeper();
+  initJobAlerts();
   initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
 
   // Initialize the external-automation poller (30s tick) — mirrors connected
@@ -451,6 +453,7 @@ process.on("SIGTERM", async () => {
   stopConsolidationCron();
   stopApprovalExpiryCron();
   stopPendingSweeper();
+  await stopJobAlerts();
   stopIapReverifySweeper();
   stopExternalPoller();
 

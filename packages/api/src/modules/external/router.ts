@@ -297,6 +297,7 @@ externalRouter.post("/:id/control", requirePermission("integration:credentials-m
       where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
+    if (conn.platform === "N8N") throw new AppError(403, "A fresh run approval is required");
     if (usesWebhook(conn.platform) && !["OWNER", "ADMIN"].includes(req.auth!.role)) {
       throw new AppError(403, "Administrator required");
     }

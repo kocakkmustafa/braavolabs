@@ -38,9 +38,15 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
         where: { tenantId, callId, state: "open" },
         data: { state: actual === null ? "cancelled" : "settled", actual, closedAt: new Date() },
       });
+      const post = (callId: string, actualMicros: string) => db.activityLog.create({ data: {
+        tenantId, actor: "system", resource: "run", resourceId: runId, action: "model.spend",
+        details: { callId, runStepId: step.id, actualMicros },
+      } });
       const first = await open(claimAt);
       expect(await read()).toMatchObject({ revision: 1, pending: 1, settled: null });
       await close(first.callId, 0n);
+      expect(await read()).toMatchObject({ status: "unknown", settled: null });
+      const zero = await post(first.callId, "0");
       expect(await read()).toMatchObject({ revision: 2, settled: { calls: 1, totalMicroUsd: "0" } });
       const retry = new Date(claimAt.getTime() + 1);
       await db.runStep.update({ where: { id: step.id }, data: { startedAt: retry } });
@@ -51,6 +57,7 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       expect(await read()).toMatchObject({ revision: 5, pending: 1, cancelled: 1, settled: { calls: 1 } });
       const results = await Promise.all([close(second.callId, 73n), close(second.callId, 73n)]);
       expect(results.map(r => r.count).sort()).toEqual([0, 1]);
+      const paid = await post(second.callId, "73");
       expect(await read()).toMatchObject({ revision: 6, status: "partial", session: null, pending: 0,
         settled: { calls: 2, totalMicroUsd: "73", agents: [{ agentId: agent.id, microUsd: "73" }] } });
       expect(await readReceiptUsage(randomUUID(), runId)).toMatchObject({ status: "unknown", settled: null });
@@ -67,13 +74,23 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       });
       await runWithTenant(tenantId, () => route("/:id")(req, res, (err: Error) => { throw err; }));
       const detail = res.json.mock.calls[0][0].receiptUsage;
-      expect(detail).toMatchObject({ revision: 6, settled: { totalMicroUsd: "73" } });
+      expect(detail).toMatchObject({ revision: 6, settled: { totalMicroUsd: "73", tokens: null } });
       expect(JSON.stringify(detail)).not.toContain(first.callId);
       await runWithTenant(tenantId, () => route("/:id/stream")(req, res));
       await vi.waitFor(() => expect(res.end).toHaveBeenCalledOnce());
       expect(res.write.mock.calls).toEqual([
         [`event: run-receipts\ndata: ${JSON.stringify(detail)}\n\n`], ["event: done\ndata: {}\n\n"],
       ]);
+      // Same ledger sum, different allocation. Neither call is trustworthy.
+      const reprice = (id: string, callId: string, actualMicros: string) => db.activityLog.update({
+        where: { id }, data: { details: { callId, runStepId: step.id, actualMicros } },
+      });
+      await reprice(zero.id, first.callId, "1");
+      await reprice(paid.id, second.callId, "72");
+      expect(await read()).toMatchObject({ status: "unknown", settled: null });
+      await reprice(zero.id, first.callId, "0");
+      await reprice(paid.id, second.callId, "73");
+      expect(await read()).toMatchObject({ revision: 6 });
       await db.run.update({ where: { id: runId }, data: { workspaceId: randomUUID() } });
       expect(await read()).toMatchObject({ status: "unknown", settled: null });
     } finally {
@@ -85,6 +102,102 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
 });
 
 describe.skipIf(!hasTestDb)("authorized work-session usage", () => {
+  it("reconciles bounded sends with live replacements and detail after loss, replay and no charge", async () => {
+    vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+    const { reservedProviderCall, reconcileProviderCall } = await import("../../../lib/provider-reservation");
+    const { runWithTenant } = await import("../../../lib/tenant-context");
+    const { runRouter } = await import("../router");
+    const db = makeClient();
+    const seed = await seedTenant(db, "bounded");
+    const { tenantId, companyId, pipelineId } = seed;
+    const userId = randomUUID();
+    const runId = await seedRun(db, seed, "RUNNING");
+    const req = Object.assign(new EventEmitter(), { auth: { tenantId, userId }, params: { id: runId }, query: {}, headers: {} });
+    const res = Object.assign(new EventEmitter(), {
+      set: vi.fn(), json: vi.fn(), writeHead: vi.fn(), write: vi.fn().mockReturnValue(true), end: vi.fn(),
+    });
+    const route = (path: string) => runWithTenant(tenantId, () =>
+      (runRouter as any).stack.find((l: any) => l.route?.path === path).route.stack[0].handle(
+        req, res, (err: Error) => { throw err; }));
+    try {
+      await db.user.create({ data: { id: userId, tenantId, email: userId + "@example.test" } });
+      await db.companyMember.create({ data: { tenantId, companyId, userId } });
+      const agent = await db.agent.create({ data: { companyId, name: "test", role: "test", systemPrompt: "" } });
+      const claimAt = new Date();
+      const step = await db.runStep.create({ data: {
+        runId, agentId: agent.id, name: "test", stepIndex: 0, reasoning: "", status: "RUNNING", startedAt: claimAt,
+      } });
+      const balance = { limit: null, spent: 0n, open: 0n };
+      const periodStartMs = Date.UTC(claimAt.getUTCFullYear(), claimAt.getUTCMonth(), 1);
+      const monthly = <K extends "agent" | "project" | "company">(scope: K, scopeId: string) =>
+        ({ ...balance, tenantId, periodStartMs, scope, scopeId });
+      const outside = { tenant: balance, job: balance, run: balance, agent: monthly("agent", agent.id),
+        project: monthly("project", pipelineId), company: monthly("company", companyId) };
+      const send = vi.fn(async () => { throw new Error("lost response"); });
+      const invoke = (turn: number) => runWithTenant(tenantId, () => reservedProviderCall({
+        tenantId, companyId, runId, runStepId: step.id, claimStartedAt: claimAt,
+        providerAuthority: {
+          approved: async (_, attempt) => ({ ...attempt, claimAt, agentId: agent.id, projectId: pipelineId,
+            maximum: 6000n, outside, keySource: "tenant", payer: "tenant", approved: true, expiresAt: Date.now() + 60000 }),
+          sendBounded: send, receipt: async () => null,
+        },
+      }, { provider: "DEEPSEEK", source: "byok-default", model: "synthetic", turn, remaining: 1, payload: [] }));
+      const frames = () => res.write.mock.calls.map(([frame]) => frame as string)
+        .filter(f => f.startsWith("event: run-receipts")).map(f => JSON.parse(f.split("data: ")[1]));
+      const check = async (seq: number, expected: object) => {
+        if (seq) stream.current!.emit("message", "", JSON.stringify({
+          runId, type: "COST_UPDATE", seq, ts: new Date().toISOString(),
+        }));
+        await route("/:id");
+        const detail = res.json.mock.calls.at(-1)![0].receiptUsage;
+        expect(detail).toMatchObject(expected);
+        await vi.waitFor(() => expect(frames().at(-1)).toEqual(detail));
+        const posts = await db.activityLog.findMany({ where: { tenantId, resourceId: runId, action: "model.spend" } });
+        expect(detail.settled?.calls ?? 0).toBe(posts.length);
+        const total = posts.reduce((sum, p) => sum + BigInt((p.details as { actualMicros: string }).actualMicros), 0n);
+        expect(detail.settled?.totalMicroUsd ?? null).toBe(posts.length ? String(total) : null);
+      };
+      await route("/:id/stream");
+      await check(0, { status: "unknown", settled: null });
+      await expect(invoke(0)).rejects.toThrow("lost response");
+      await expect(invoke(0)).rejects.toThrow();
+      const open = () => db.spendHold.findFirstOrThrow({ where: { tenantId, runId, state: "open" } });
+      const first = await open();
+      await expect(runWithTenant(tenantId, () => reconcileProviderCall(first, { receipt: async () => null })))
+        .rejects.toThrow("pending receipt");
+      await check(1, { pending: 1, revision: 1, settled: null });
+      const reconcile = () => runWithTenant(tenantId, () => reconcileProviderCall(first, {
+        receipt: async call => ({ ...call, kind: "final", actual: 37n, inputTokens: 8, outputTokens: 5, outside }),
+      }));
+      expect((await reconcile()).state).toBe("settled");
+      expect((await reconcile()).state).toBe("duplicate");
+      const settled = { totalMicroUsd: "37", calls: 1, tokens: { inputTokens: 8, outputTokens: 5 },
+        agents: [{ agentId: agent.id, microUsd: "37", models: [{ model: "synthetic", microUsd: "37" }] }] };
+      await check(2, { revision: 2, pending: 0, settled });
+      await expect(invoke(1)).rejects.toThrow("lost response");
+      await check(3, { revision: 3, pending: 1, settled });
+      const second = await open();
+      await runWithTenant(tenantId, () => reconcileProviderCall(second, {
+        receipt: async call => ({ ...call, kind: "proven-no-charge", outside }),
+      }));
+      await check(4, { status: "partial", revision: 4, pending: 0, cancelled: 1, settled });
+      expect(frames()).toHaveLength(5);
+      expect(send).toHaveBeenCalledTimes(2);
+      req.emit("close");
+      await db.activityLog.create({ data: {
+        tenantId, resource: "run", resourceId: runId, actor: "system", action: "model.receipt.tokens",
+        details: { callId: first.callId, runStepId: step.id, inputTokens: 8, outputTokens: 5 },
+      } });
+      await route("/:id");
+      expect(res.json.mock.calls.at(-1)![0].receiptUsage.settled).toMatchObject({ ...settled, tokens: null });
+    } finally {
+      req.emit("close");
+      vi.unstubAllEnvs();
+      await dropTenants(db, [tenantId]);
+      await db.$disconnect();
+    }
+  });
+
   it("refreshes for another job, keeps missing totals unknown and clears an open stream on revocation", async () => {
     vi.stubEnv("WORK_SESSIONS", "true");
     vi.stubEnv("RUN_RECEIPT_USAGE", "false");

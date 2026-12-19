@@ -1,3 +1,4 @@
+import { spendN8nPermit } from "./n8n-approval";
 /**
  * External-automation CONTROL plane.
  *
@@ -9,12 +10,7 @@
  *   - audited           — written to activity_log (rule #9) on success AND
  *                          failure, since each is a real tool call (rule #1).
  *
- * User-initiated control (someone clicking in the dashboard / app) is the
- * authenticated human's own decision and runs immediately. Agent-initiated
- * control is the next layer: an agent that wants to fire an external automation
- * opens an Approval row first (rule #3) and only acts once a human approves.
- * That gate is intentionally NOT in this slice — runControlAction is the shared
- * executor both paths will call once the approval layer lands.
+ * n8n requires a fresh run approval. The direct route cannot obtain a permit.
  */
 import { allowedTarget, usesWebhook, webhookAad, webhookCipher, webhookId } from "./webhook";
 import { prisma } from "../../lib/db";
@@ -85,12 +81,18 @@ export async function listExternalWorkflows(
  * GENERIC trigger — an opaque webhook id).
  */
 export async function runControlAction(args: {
+  permit?: object;
   conn: ControllableConnection;
   actor: string;
   type: ExternalActionType;
   targetId: string;
 }): Promise<ControlResult> {
   const { conn, actor, type, targetId } = args;
+  if (conn.platform === "N8N" || args.permit) {
+    if (!spendN8nPermit(args.permit, conn, actor, type, targetId)) {
+      throw new AppError(403, "Fresh approval required");
+    }
+  }
   const adapter = ADAPTERS[conn.platform];
   if (!adapter) throw new AppError(400, `No adapter for platform ${conn.platform}`);
   const caps = adapter.capabilities;

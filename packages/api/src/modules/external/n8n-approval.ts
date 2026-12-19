@@ -1,0 +1,97 @@
+import { deriveApprovalDetails } from "../approval/details";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { currentN8nAuthority, type ControlScope } from "./n8n-authority";
+
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+export const controlReview = z.object({
+  approvalId: id, runId: id, userId: id, connectionId: id, targetId: id,
+  action: z.enum(["PAUSE", "RESUME"]), revision: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+type Connection = {
+  id: string; tenantId: string; companyId: string | null; platform: string; enabled: boolean;
+  baseUrl: string; encryptedCredentials: string; updatedAt: Date;
+};
+
+export async function pinN8n(conn: Connection, scope: ControlScope) {
+  const { approvalId, tenantId, companyId, runId, runStepId, connectionId, action, targetId } = scope;
+  if (conn.platform !== "N8N" || !conn.enabled || conn.id !== connectionId ||
+      conn.tenantId !== tenantId || (conn.companyId !== null && conn.companyId !== companyId) ||
+      ![approvalId, tenantId, companyId, runId, runStepId, connectionId, targetId].every(x => id.safeParse(x).success) ||
+      !["PAUSE", "RESUME"].includes(action)) return null;
+  const visible = deriveApprovalDetails("EXTERNAL_CONTROL", { action, connectionId, targetId }).dataTransferStructured;
+  if (visible?.kind !== "external_control" || visible.connectionId !== connectionId || visible.targetId !== targetId) return null;
+  const grant = await currentN8nAuthority(scope);
+  if (!grant?.revision || !id.safeParse(grant.userId).success) return null;
+  // Until a trusted configuration-only revision exists, even a poll
+  // invalidates a pending review. Never tolerate disable/re-enable ABA.
+  const revision = createHash("sha256").update(JSON.stringify([
+    "external-n8n-v1", approvalId, tenantId, companyId, runId, runStepId, connectionId, action, targetId,
+    conn.companyId, conn.baseUrl, conn.encryptedCredentials, conn.updatedAt.toISOString(),
+    grant.userId, grant.revision,
+  ])).digest("hex");
+  return { userId: grant.userId, revision, runStepId };
+}
+
+type Row = { id: string; runId: string; metadata: unknown };
+export function reviewFor(row: Row, userId: string) {
+  const meta = row.metadata as Record<string, unknown> | null;
+  const pin = meta?.n8n as Record<string, unknown> | undefined;
+  if (!pin || pin.userId !== userId) return null;
+  const parsed = controlReview.safeParse({
+    approvalId: row.id, runId: row.runId, userId, connectionId: meta?.connectionId,
+    action: meta?.action, targetId: meta?.targetId, revision: pin.revision,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+export async function matchesN8n(row: Row, actor: { userId: string; tenantId: string },
+  companyId: string, conn: Connection, submitted: z.infer<typeof controlReview> | undefined) {
+  const review = reviewFor(row, actor.userId);
+  if (!review || !submitted || JSON.stringify(review) !== JSON.stringify(submitted)) return false;
+  const { runId, connectionId, targetId, action } = review;
+  const { runStepId } = (row.metadata as { n8n: { runStepId: string } }).n8n;
+  const current = await pinN8n(conn, {
+    approvalId: row.id, tenantId: actor.tenantId, companyId, runId, runStepId, connectionId, action, targetId,
+  });
+  return current?.userId === actor.userId && current.revision === review.revision;
+}
+
+// The approval transition and the provider effect are separate. Burn the
+// latter before I/O, including on provider timeout. Never retry an old row.
+const permits = new WeakMap<object, { conn: Connection; review: z.infer<typeof controlReview> }>();
+export async function claimN8nPermit(row: Row, actor: { userId: string; tenantId: string },
+  companyId: string, conn: Connection, review: z.infer<typeof controlReview>) {
+  const { prisma } = await import("../../lib/db");
+  const { memberCompany } = await import("../../lib/company-scope");
+  if (!await matchesN8n(row, actor, companyId, conn, review)) throw new Error("Control changed");
+  const now = new Date();
+  const claimed = await prisma.approval.updateMany({
+    where: {
+      id: row.id, runId: row.runId, tenantId: actor.tenantId, status: "APPROVED", type: "EXTERNAL_CONTROL",
+      decidedBy: actor.userId, user: { tenantId: actor.tenantId, role: { in: ["ADMIN", "OWNER"] } },
+      metadata: { equals: row.metadata as import("@prisma/client").Prisma.InputJsonObject },
+      consumedAt: null, expiresAt: { gt: now },
+      run: { status: "RUNNING", pipeline: { company: { ...memberCompany(actor), id: companyId } } },
+    },
+    data: { consumedAt: now },
+  });
+  if (claimed.count !== 1) throw new Error("Control no longer available");
+  // Never use the pre-claim connection snapshot after an async spend.
+  // A changed row burns this decision without dispatch.
+  const fresh = await prisma.externalConnection.findFirst({
+    where: { id: conn.id, tenantId: actor.tenantId, OR: [{ companyId: null }, { companyId }] },
+  });
+  if (!fresh || !await matchesN8n(row, actor, companyId, fresh, review)) throw new Error("Control changed");
+  const permit = {};
+  permits.set(permit, { conn, review });
+  return permit;
+}
+
+export function spendN8nPermit(permit: object | undefined, conn: object, actor: string, type: string, targetId: string) {
+  if (!permit) return false;
+  const grant = permits.get(permit);
+  permits.delete(permit);
+  return grant?.conn === conn && grant.review.userId === actor &&
+    grant.review.action === type && grant.review.targetId === targetId;
+}

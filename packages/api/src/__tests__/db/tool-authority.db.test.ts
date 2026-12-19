@@ -32,7 +32,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
     const { runWithTenant } = await import("../../lib/tenant-context");
     const db = makeClient();
     const app = express();
-    app.use("/marketplace", marketplaceRouter, errorHandler);
+    app.use("/marketplace", express.json(), marketplaceRouter, errorHandler);
     const server = app.listen(0, "127.0.0.1");
     const tenants: string[] = [];
     const slug = randomUUID();
@@ -198,15 +198,51 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       expect(invoke).toHaveBeenCalledTimes(2); // first successful grant + one uncertain call
       expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId } })).consumedAt).not.toBeNull();
 
+      const endpoint = url.split("/tool-authority")[0] + "/tool-preference";
+      const preference = (body?: object, userId = accountId) => http(
+        body ? endpoint : endpoint + "?" + new URLSearchParams(params), {
+          method: body ? "PUT" : "GET",
+          headers: { Authorization: "Bearer " + jwt.sign({ tenantId, userId, role: "OWNER" }, key),
+            "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      vi.stubEnv("MCP_TOOL_PREFERENCES", "false");
+      expect((await preference()).status).toBe(404);
+      vi.stubEnv("MCP_TOOL_PREFERENCES", "true");
+      expect(await (await preference()).json()).toMatchObject({ mode: null, modes: ["deny", "ask"] });
+      const request = { ...params, authorizationRevision: (await snapshot()).authorizationRevision, mode: "deny" };
+      expect((await preference({ ...request, mode: "allow" })).status).toBe(400);
+      expect((await preference({ ...request, accountId })).status).toBe(400);
+      expect((await preference(request, peer)).status).toBe(404);
+      await db.user.update({ where: { id: peer }, data: { role: "MEMBER" } });
+      expect((await preference(request, peer)).status).toBe(403);
+      expect((await preference({ ...request, companyId: foreign.companyId })).status).toBe(404);
+      expect((await preference({ ...request, toolName: toolName + "2" })).status).toBe(404);
+      expect(await db.mcpPreference.count({ where: { tenantId } })).toBe(0);
+
       // An approved action cannot be reused after replacement or even a role round trip.
-      for (const change of ["subject", "role"]) {
+      for (const change of ["preference", "subject", "role"]) {
         const [current] = await resolve();
         const context = { ...governed, extraTools: new Map([[toolName, current]]) };
         const pending = await inTenant(() => executeTool(toolName, { change }, context));
         expect(pending.status).toBe("PENDING_APPROVAL");
         await db.approval.update({ where: { id: pending.approvalId! }, data: { status: "APPROVED", decidedAt: new Date() } });
         await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
-        if (change === "subject") {
+        if (change === "preference") {
+          const responses = await Promise.all([preference(request), preference(request)]);
+          expect(responses.map(r => r.status).sort()).toEqual([200, 409]);
+          expect((await snapshot()).effective).toBe("deny");
+          expect(await resolve()).toEqual([]);
+          await expect(inTenant(() => recheckRunTool(pin))).rejects.toThrow();
+          expect((await preference(request)).status).toBe(409);
+          if (hasRuntimeRoleDb) {
+            expect(await runWithTenant(foreign.tenantId, () => tenantTx(tx =>
+              tx.mcpPreference.count({ where: { tenantId } })))).toBe(0);
+          }
+          const ask = await preference({ ...request, mode: "ask", authorizationRevision: (await snapshot()).authorizationRevision });
+          expect(await ask.json()).toMatchObject({ mode: "ask", authority: { effective: "require-approval" } });
+          expect(await db.activityLog.count({ where: { tenantId, actor: accountId, action: "marketplace.tool-preference" } })).toBe(2);
+        } else if (change === "subject") {
           await db.mcpBinding.update({ where, data: { providerAccountRef: "c".repeat(64) } });
         } else {
           for (const role of ["other", "research"]) await db.agent.update({ where: { id: agent.id }, data: { role } });
@@ -254,6 +290,20 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
         expect((await snapshot()).authorizationRevision).not.toBe(first.authorizationRevision);
       }
+      // Synthetic non-key binding only. Allow inherits even a mandatory denial.
+      for (const baseline of ["deny", "require-approval"]) {
+        await db.connector.update({ where: { id: connector.id }, data: { authMethod: "CUSTOM" } });
+        await db.mcpBinding.update({ where, data: { baseline, sourceRevision: await observe() } });
+        const allow = await preference({ ...request, mode: "allow", authorizationRevision: (await snapshot()).authorizationRevision });
+        expect(await allow.json()).toMatchObject({ mode: "allow", authority: { effective: baseline } });
+        expect((await snapshot()).effective).toBe(baseline);
+      }
+      await db.connector.update({ where: { id: connector.id }, data: { authMethod: "API_KEY" } });
+      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      expect(await (await preference()).json()).toMatchObject({
+        mode: null, modes: ["deny", "ask"], authority: { effective: "require-approval" },
+      });
+      expect((await preference({ ...request, mode: "allow", authorizationRevision: (await snapshot()).authorizationRevision })).status).toBe(400);
       await db.tenant.update({ where: { id: tenantId }, data: { plan: "TEAM" } });
       await db.tenant.update({ where: { id: tenantId }, data: { plan: "INDIVIDUAL" } });
       expect((await get()).status).toBe(404);
