@@ -400,5 +400,17 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Authorized Slack install inside tenantTx. Parameterized per-team transaction advisory lock serializes the revocation fence and grant persistence. No row data read by this statement."
+  },
+  {
+    "file": "packages/api/src/modules/run/execution-assignment.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Repeatable-read tenantTx with explicit tenant and owner. Lock the running step and session, insert a unique attempt using the database clock, and read only the current acknowledged lease with its remaining TTL."
+  },
+  {
+    "file": "packages/api/src/modules/run/execution-assignment.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Parameterized tenantTx compare-and-set by tenant, assignment and expected sequence after checking the authenticated channel and active attempt. Database clock prevents expired lease renewal."
   }
 ]
