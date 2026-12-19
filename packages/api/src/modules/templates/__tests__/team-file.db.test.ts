@@ -34,6 +34,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("transfers a team file acro
       const userId = randomUUID();
       const email = userId + "@example.invalid";
       await db.user.create({ data: { id: userId, tenantId, email, role: "ADMIN", emailVerifiedAt: new Date() } });
+      await db.companyMember.create({ data: { tenantId, userId, companyId: seed.companyId, role: "MEMBER" } });
       const token = jwt.sign({ tenantId, userId, role: "ADMIN" }, key);
       return { ...seed, email, request: (path: string, body?: unknown) => http(base + path, {
         method: body ? "POST" : "GET", body: JSON.stringify(body),

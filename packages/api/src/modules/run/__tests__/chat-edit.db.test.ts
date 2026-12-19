@@ -36,6 +36,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("allows one author edit per
     const author = randomUUID(), peer = randomUUID(), outsider = randomUUID();
     for (const id of [author, peer, outsider]) {
       await db.user.create({ data: { id, tenantId: id === outsider ? foreign.tenantId : tenantId, email: id + "@example.invalid" } });
+      if (id !== outsider) await db.companyMember.create({ data: { tenantId, companyId: seed.companyId, userId: id } });
     }
     const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/runs/";
     const client = (userId: string) => {

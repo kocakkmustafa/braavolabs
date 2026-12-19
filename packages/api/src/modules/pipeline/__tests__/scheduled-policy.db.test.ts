@@ -49,6 +49,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("binds admin policy and bot
     tenants.push(peer.tenantId);
     const userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId, email: userId + "@example.invalid", role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId, userId, companyId: companyId, role: "MEMBER" } });
     const headers = { Authorization: "Bearer " + jwt.sign({ tenantId, userId, role: "OWNER" }, key), "Content-Type": "application/json" };
     const path = "/" + pipelineId + "/schedule/";
     const put = (failureThreshold: unknown, scheduleRevision: string | null = null, company = companyId) =>
@@ -142,6 +143,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("binds admin policy and bot
     await fire("pipeline-runs", { data: { runId: last.id, tenantId } });
     expect((await feed()).pauseReason).toBe("consecutive_failures");
     const other = await db.company.create({ data: { tenantId, name: "Other", slug: randomUUID(), status: "ACTIVE" } });
+    await db.companyMember.create({ data: { tenantId, userId, companyId: other.id, role: "MEMBER" } });
     const extra = await db.pipeline.create({ data: {
       companyId: other.id, name: "second", trigger: "SCHEDULED", schedule: "0 10 * * *",
     } });

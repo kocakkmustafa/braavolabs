@@ -1,3 +1,4 @@
+import { memberCompany, memberCompanyIds } from "../../lib/company-scope";
 /**
  * Web research router.
  *
@@ -48,7 +49,7 @@ researchRouter.post("/", startLimiter, async (req, res, next) => {
   try {
     const body = startSchema.parse(req.body);
     const company = await prisma.company.findFirst({
-      where: { id: body.companyId, tenantId: req.auth!.tenantId },
+      where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
     const { sessionId } = await startResearch({
@@ -97,7 +98,7 @@ researchRouter.get("/compare/options", async (req, res, next) => {
   try {
     const { companyId } = compareOptionsQuery.parse(req.query);
     const company = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
+      where: { id: companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
     const selections = await listCompareSelectionOptions(req.auth!.tenantId);
@@ -111,7 +112,7 @@ researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (re
     const body = compareSchema.parse(req.body);
     if (req.path === "/compare/selected" && body.selections === undefined) throw new AppError(400, "Explicit model selections required");
     const company = await prisma.company.findFirst({
-      where: { id: body.companyId, tenantId: req.auth!.tenantId },
+      where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
     const { sessionId } = await startCompare({
@@ -196,7 +197,7 @@ researchRouter.get("/", async (req, res, next) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 30, 100);
     const sessions = await prisma.webResearchSession.findMany({
-      where: { tenantId: req.auth!.tenantId },
+      where: { tenantId: req.auth!.tenantId, companyId: { in: await memberCompanyIds(req.auth!) } },
       orderBy: { createdAt: "desc" },
       take: limit,
       select: {
@@ -217,7 +218,7 @@ researchRouter.get("/", async (req, res, next) => {
 researchRouter.get("/:id", async (req, res, next) => {
   try {
     const session = await prisma.webResearchSession.findFirst({
-      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      where: { id: req.params.id, tenantId: req.auth!.tenantId, companyId: { in: await memberCompanyIds(req.auth!) } },
       include: {
         sources: {
           orderBy: { fetchedAt: "asc" },
@@ -242,7 +243,7 @@ researchRouter.get("/:id", async (req, res, next) => {
 researchRouter.post("/:id/cancel", async (req, res, next) => {
   try {
     const session = await prisma.webResearchSession.findFirst({
-      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      where: { id: req.params.id, tenantId: req.auth!.tenantId, companyId: { in: await memberCompanyIds(req.auth!) } },
     });
     if (!session) throw new AppError(404, "Research session not found");
     if (session.status === "COMPLETED" || session.status === "FAILED") {
