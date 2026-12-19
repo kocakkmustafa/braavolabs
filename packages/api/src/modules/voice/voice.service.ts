@@ -81,6 +81,9 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
   // B-06: every outbound dial (REST and the make_outbound_call tool) stops here
   // while the voice agent is disabled — before quota, provider or DB writes.
   assertOutboundFeatureEnabled("voice");
+  if (process.env.PROVIDER_SPEND_CAP === "true") {
+    throw new AppError(409, "Provider spend blocked: no enforceable maximum");
+  }
   // Flag on is not enough: the AI-disclosure text and the calling window are
   // founder-approved config. Missing => refuse (LEGAL_CONFIG_MISSING), before
   // quota, provider or DB writes.
