@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/company/team-defaults.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Tenant transaction with bound identifiers. Serialize with membership edits and hold company and tenant roles through versioned policy write."
+  },
+  {
     "file": "packages/api/src/modules/approval/scoped-policy.ts",
     "kind": "queryRaw",
     "count": 2,
