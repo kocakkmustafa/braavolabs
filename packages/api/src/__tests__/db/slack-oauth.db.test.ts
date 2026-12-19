@@ -108,6 +108,10 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("customer Slack OAuth
       await db.slackInstallation.updateMany({ where: { tenantId: tenants[1] }, data: { createdAt: new Date() } });
       expect(await event("app_uninstalled", teams[1])).toBe(204);
       expect(await (await b("/")).json()).toEqual({ installation: null });
+      expect((await b("/finish", await consent(b, teams[1]))).status).toBe(409);
+      const quarantined = (await (await b("/")).json()).installation;
+      expect(quarantined.revoking).toBe(true);
+      expect((await b("/disconnect", { id: quarantined.id })).status).toBe(200);
       expect(methods.every(m => /^https:\/\/slack.com\/api\/(oauth.v2.access|auth.revoke)$/.test(m))).toBe(true);
     } finally {
       server.close();

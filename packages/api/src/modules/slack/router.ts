@@ -75,7 +75,7 @@ export function slackRouter(config: Settings, cache: Pick<Redis, "set" | "getdel
     const target = digest(tenantId, userId, handle);
     const active = "slack:active:" + digest(tenantId);
     if (!await cache.eval(`
-      if redis.call('GET', KEYS[1]) == 'busy' then return 0 end
+      if string.sub(redis.call('GET', KEYS[1]) or '', 1, 5) == 'busy:' then return 0 end
       redis.call('SET', KEYS[1], ARGV[1], 'EX', 300)
       return 1`, 1, active, target)) return res.sendStatus(409);
     await cache.set("slack:launch:" + digest(ticket), target, "EX", 60);
@@ -89,11 +89,12 @@ export function slackRouter(config: Settings, cache: Pick<Redis, "set" | "getdel
     const target = digest(tenantId, userId, handle);
     const active = "slack:active:" + digest(tenantId);
     const key = digest(target, proof);
+    const lease = "busy:" + target;
     const result = await cache.eval(`
       if redis.call('GET', KEYS[1]) ~= ARGV[1] then return nil end
       local result = redis.call('GETDEL', KEYS[2])
-      if result then redis.call('SET', KEYS[1], 'busy', 'EX', 60) end
-      return result`, 2, active, "slack:result:" + key, target);
+      if result then redis.call('SET', KEYS[1], ARGV[2], 'EX', 60) end
+      return result`, 2, active, "slack:result:" + key, target, lease);
     if (typeof result !== "string") return res.sendStatus(410);
     try {
       if (result === "denied") return res.json({ status: "denied" });
@@ -103,20 +104,23 @@ export function slackRouter(config: Settings, cache: Pick<Redis, "set" | "getdel
       const sealed = seal(config.key, digest(config.app, tenantId, teamId), grant.access_token);
       const connected = await tenantTx(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${teamId}, 53))`;
-        if (await cache.get("slack:revoked:" + teamId)) return false;
+        if (await cache.get(active) !== lease) return false;
+        // An overlapping revocation may concern this bot. Retain encrypted
+        // access only for explicit cleanup, never activate an ambiguous grant.
+        const revoking = Boolean(await cache.get("slack:revoked:" + teamId));
         // A workspace cannot be transferred by a reinstall. Never revoke a
         // conflicting grant, which may be the incumbent bot's very same token.
         const inserted = await tx.slackInstallation.createMany({ skipDuplicates: true, data: [{
           tenantId, teamId, teamName: grant.team.name, appId: config.app,
-          botUserId: grant.bot_user_id, scopes, sealed,
+          botUserId: grant.bot_user_id, scopes, sealed, revoking,
         }] });
         if (!inserted.count) return false;
-        await tx.activityLog.create({ data: { tenantId, actor: userId, action: "slack.connect", resource: "slack" } });
-        return true;
+        await tx.activityLog.create({ data: { tenantId, actor: userId, action: revoking ? "slack.quarantine" : "slack.connect", resource: "slack" } });
+        return !revoking;
       });
       return connected ? res.json({ status: "connected" }) : res.sendStatus(409);
     } finally {
-      await cache.eval("if redis.call('GET',KEYS[1]) == 'busy' then return redis.call('DEL',KEYS[1]) end", 1, active);
+      await cache.eval("if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) end", 1, active, lease);
     }
   }));
   router.post("/disconnect", guard(async (req, res) => {
