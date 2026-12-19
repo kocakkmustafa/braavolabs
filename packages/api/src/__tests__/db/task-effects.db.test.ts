@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
-import { runWithoutTenant } from "../../lib/tenant-context";
+import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 
 bindEnvToTestDb();
 
@@ -12,12 +12,19 @@ describe.skipIf(!hasTestDb)("BRA-513 durable task dispatch", () => {
     const { tenantId, companyId } = seed;
     try {
       const { executeTool } = await import("../../modules/agent/tool-executor");
-      const { claimEffect } = await import("../../lib/task-effects");
+      const { claimEffect, claimControl } = await import("../../lib/task-effects");
       const runId = await seedRun(db, seed, "RUNNING");
       const step = (stepIndex: number) => db.runStep.create({
         data: { runId, name: "test", stepIndex, reasoning: "test", status: "RUNNING", startedAt: new Date() },
       });
       const first = await step(0);
+      await runWithTenant(tenantId, async () => {
+        const control = () => claimControl(tenantId, runId, { connectionId: "id", action: "TRIGGER", targetId: "target" });
+        const ack = await control();
+        await expect(control()).rejects.toThrow(/already requested/);
+        await ack();
+        await expect(control()).rejects.toThrow(/already requested/);
+      });
       const handler = vi.fn(async () => {
         if (scenario === "throw") throw new Error("reply lost");
         return { status: scenario === "unknown" ? "UNKNOWN" : "OK" };
@@ -41,7 +48,13 @@ describe.skipIf(!hasTestDb)("BRA-513 durable task dispatch", () => {
         expect(retry.error).toMatch(scenario === "success" ? /already completed/ : /outcome unknown/);
         expect(handler).toHaveBeenCalledTimes(scenario === "crash" ? 0 : 1);
         await dispatch(replacement.id, { x: 3, y: 2 });
-        await dispatch((await step(1)).id);
+        const next = await step(1);
+        await dispatch(next.id);
+        const worker = (runStepId: string) => claimEffect({ ...scope, runStepId, hierarchical: "worker" }, "probe", input);
+        const ack = await worker(replacement.id);
+        if (typeof ack !== "function") throw new Error("Expected initial worker claim");
+        await ack();
+        expect(await worker(next.id)).toBe("completed");
         expect(handler).toHaveBeenCalledTimes(scenario === "crash" ? 2 : 3);
       });
     } finally {

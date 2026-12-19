@@ -569,6 +569,7 @@ export async function reserveSpend(deps: SpendDeps, a: ReserveArgs): Promise<{ o
 }
 
 export interface ReserveConsumeArgs {
+  effectKey?: string;
   tenantId: string;
   runId: string;
   runStepId?: string;
@@ -651,6 +652,11 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
       // the paid path ALWAYS applies the 30-minute window (not tied to any flag)
       const grant = await consumeGrant(tx, a.expected, now, { useWindow: true, ...(a.grantApprovalId !== undefined ? { approvalId: a.grantApprovalId } : {}) });
       if (!grant.ok) return { ok: false as const, kind: "grant" as const, reason: grant.reason };
+      // A uniqueness conflict rolls back the grant CAS and the spend together.
+      if (a.effectKey) {
+        await tx.$executeRaw`INSERT INTO task_effects (tenant_id, run_id, effect_key)
+          VALUES (${a.tenantId}, ${a.runId}, ${a.effectKey})`;
+      }
       // the audit row of the consumption is written in the SAME transaction as the compare-and-set (no spent grant without its row)
       await tx.activityLog.create({
         data: {

@@ -3,7 +3,7 @@ import { canonicalize } from "../modules/approval/exact-action";
 import { tenantTx } from "./db";
 import { toolScope } from "./run-loop-store";
 
-type Scope = { tenantId: string; companyId: string; runId: string; runStepId: string; claimStartedAt?: Date };
+type Scope = { tenantId: string; companyId: string; runId: string; runStepId: string; claimStartedAt?: Date; hierarchical?: string };
 
 // A retry can replace the step row, provider call id and approval. Only the
 // logical step and scoped action survive. Never persist arguments or outputs.
@@ -21,7 +21,7 @@ export async function claimEffect(scope: Scope, tool: string, input: unknown) {
              s.started_at = (${claimStartedAt ?? null}::timestamptz AT TIME ZONE 'UTC'))
       FOR UPDATE OF r,s FOR SHARE OF p,c`;
     if (!step) throw new Error("Task unavailable");
-    const effectKey = createHash("sha256").update(JSON.stringify([step.step_index, action])).digest("hex");
+    const effectKey = scope.hierarchical ? runEffectKey(tool, input) : createHash("sha256").update(JSON.stringify([step.step_index, action])).digest("hex");
     const key = { tenantId, runId, effectKey };
     const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
     if (inserted.count === 1) return key;
@@ -33,4 +33,20 @@ export async function claimEffect(scope: Scope, tool: string, input: unknown) {
   // original claim in place and cannot authorize another external action.
   return () => toolScope(tenantId, () => tenantTx(tx =>
     tx.taskEffect.updateMany({ where, data: { completed: true } })));
+}
+
+// A new approval or delegated step is not a fresh external intention.
+export function runEffectKey(tool: string, input: unknown) {
+  return createHash("sha256").update(canonicalize(["run", tool, input])).digest("hex");
+}
+
+export function claimControl(tenantId: string, runId: string, input: unknown) {
+  const key = { tenantId, runId, effectKey: runEffectKey("external_control", input) };
+  return tenantTx(async tx => {
+    const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { id: true } });
+    if (!run) throw new Error("Control unavailable");
+    const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
+    if (!inserted.count) throw new Error("Control already requested. Check external state before retrying.");
+    return () => tenantTx(inner => inner.taskEffect.updateMany({ where: key, data: { completed: true } }));
+  });
 }

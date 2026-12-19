@@ -980,6 +980,8 @@ export async function executeTool(
   // budget share, spend record and run-time gates. The `typeof` test comes first: a tool without an estimate (every tool today)
   // never reads the flag here, and with the flag off none of the paid code runs (P1).
   const paidTool = typeof meta?.estimateCostUsd === "function" && isExactActionApprovalEnabled();
+  const protectEffects = process.env.RUN_TASK_EFFECTS === "true" && !!runId;
+  let paidEffect: { tenantId: string; runId: string; effectKey: string } | undefined;
   let paidReservation: { spendId: string; estimateMicros: number; done: boolean } | null = null;
   // PR-4a: set when the reservation transaction committed (grant spent + spend row written); charged into the loop right after
   let paidReserved: { spendId: string; estimateMicros: number } | null = null;
@@ -1144,6 +1146,14 @@ export async function executeTool(
         };
         const actionHash = computeActionHash(action);
         inputBound = true;
+        if (protectEffects && paidTool) {
+          const { runEffectKey } = await import("../../lib/task-effects");
+          paidEffect = { tenantId, runId: context.runId, effectKey: runEffectKey(toolName, scopedInput) };
+          if (await prisma.taskEffect.findFirst({ where: paidEffect })) {
+            return { output: null, status: "FAILED", durationMs: Date.now() - start, paidRefused: true,
+              error: "Paid action already requested. Check the external result before retrying." };
+          }
+        }
         const expectedGrant = { tenantId: context.tenantId, runId: context.runId, actionHash };
         if (askScope && !context.replayApproved) {
           // Never pick up a prior approval on a new request.
@@ -1154,6 +1164,7 @@ export async function executeTool(
           const candidate = await hasGrantCandidate(prisma, expectedGrant, context.replayApprovalId);
           if (candidate) {
             const reserved = await reserveAndConsume(paidSpendDeps(), {
+              effectKey: paidEffect?.effectKey,
               tenantId: context.tenantId,
               runId: context.runId,
               ...(context.runStepId ? { runStepId: context.runStepId } : {}),
@@ -1355,10 +1366,21 @@ export async function executeTool(
   let uncertain = false;
   try {
     let acknowledge: (() => Promise<unknown>) | undefined;
-    if (process.env.RUN_TASK_EFFECTS === "true" && runId) {
+    // Internal delegation owns its own resume protocol. A dynamic override
+    // never inherits a built-in read exemption merely by choosing its name.
+    const repeatable = !dynamicTool && [
+      "delegate", "get_github_pr_status", "get_github_branch_status", "list_webhook_targets",
+      "fetch_metrics", "compare_performance", "recall_memory", "crm_search_contacts",
+      "social_get_analytics", "knowledge_base_search",
+    ].includes(toolName);
+    if (paidEffect && paidReservation) {
+      const where = paidEffect;
+      acknowledge = () => prisma.taskEffect.updateMany({ where, data: { completed: true } });
+      uncertain = true;
+    } else if (protectEffects && runId && !repeatable) {
       if (!runStepId) throw new Error("Missing task step");
       const { claimEffect } = await import("../../lib/task-effects");
-      const claim = await claimEffect({ tenantId, companyId, runId, runStepId, claimStartedAt }, toolName, scopedInput)
+      const claim = await claimEffect({ tenantId, companyId, runId, runStepId, claimStartedAt, hierarchical: context.hierarchical }, toolName, scopedInput)
         .catch(() => { throw new Error("Task dispatch unavailable"); });
       if (claim === "completed") throw new Error("Action already completed. Do not repeat.");
       uncertain = true;
