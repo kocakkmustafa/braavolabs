@@ -373,3 +373,16 @@ describe("legacyUnchecked (02c-2 operator-route parity while the flag is OFF)", 
     expect(log.datas).toHaveLength(0);
   });
 });
+
+it("keeps paired review snapshots out of retry and legacy resume", async () => {
+  const id = "pr16_task";
+  for (const dualWrite of [true, false]) {
+    const { client, log } = fakeClient({ id, tenant: T, status: "PAUSED", state: "PAUSED" });
+    for (const to of ["RESUMING", "RUNNING"] as const) {
+      expect(await transitionRun(client, id, to, { tenantId: T, dualWrite, legacyUnchecked: true }))
+        .toMatchObject({ ok: false, reason: "illegal_transition" });
+    }
+    expect(log.datas).toHaveLength(0);
+    expect((await transitionRun(client, id, "CANCELLED", { tenantId: T, dualWrite })).ok).toBe(true);
+  }
+});

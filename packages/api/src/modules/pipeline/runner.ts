@@ -197,6 +197,8 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
 
 async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
+  // Review-only tasks cannot be executed by resume, retry or redelivery.
+  if (runId.startsWith("pr16_")) return;
   const runStartTime = Date.now();
 
   // Load run with pipeline and company

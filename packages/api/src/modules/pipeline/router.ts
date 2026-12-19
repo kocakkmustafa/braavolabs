@@ -495,6 +495,8 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
     // Single SQL statement claims one run from the meter or refuses if over
     // limit. Closes the read-then-write TOCTOU window that previously let
     // two concurrent POSTs at value=9, limit=10 both succeed.
+    const paired = req.body.pairedStep === undefined ? null :
+      await (await import("./paired-task")).preparePairedTask(req, pipeline);
     const sessionId = sessionRequest(req.body.workSessionId);
     const admit = async (tx?: Prisma.TransactionClient) => {
       const claim = tx ? await claimQuota(req.auth!.tenantId, "runs", tx) : await claimQuota(req.auth!.tenantId, "runs");
@@ -513,10 +515,11 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
       workspaceId: pipeline.companyId,
       // BRA-P1-06-N2: varsayılan owner = koşuyu başlatan kullanıcı.
       ownerUserId: req.auth!.userId,
+      ...paired?.data,
       ...(parsedBudget.budget ? { jobBudget: parsedBudget.budget as Prisma.InputJsonValue } : {}),
     };
 
-    const priorClaim = sessionId ? undefined : await admit();
+    const priorClaim = sessionId || paired ? undefined : await admit();
     const create = async (tx?: Prisma.TransactionClient) => {
       if (tx && sessionId) {
         await lockSchedule(tx, { tenantId: req.auth!.tenantId, pipelineId, companyId: pipeline.companyId });
@@ -527,23 +530,44 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
         const { markManualMcpStart } = await import("../marketplace/run-actor");
         await markManualMcpStart(tx, req.auth!.userId);
       }
-      return { run: await (tx ?? prisma).run.create({ data }), claim };
+      const run = await (tx ?? prisma).run.create({ data }).catch((err: unknown) => {
+        if (paired && (err as { code?: string })?.code === "P2002")
+          throw new AppError(409, "Paired step request already used");
+        throw err;
+      });
+      if (paired && tx) await logStart(tx, run.id, claim);
+      return { run, claim };
     };
-    const { run, claim } = sessionId || process.env.MCP_RUN_AUTHORITY === "true"
-      ? await tenantTx(create)
-      : await create();
-
-    await prisma.activityLog.create({
+    const logStart = (db: Prisma.TransactionClient | typeof prisma, runId: string,
+      claim: Awaited<ReturnType<typeof admit>>) => db.activityLog.create({
       data: {
         tenantId: req.auth!.tenantId,
         actor: req.auth!.userId,
         action: "run.start",
         resource: "run",
-        resourceId: run.id,
+        resourceId: runId,
         details: { pipelineId: pipeline.id, quotaClaimedValue: claim.value, quotaLimit: claim.limit },
       },
     });
+    const { run, claim } = paired || sessionId || process.env.MCP_RUN_AUTHORITY === "true"
+      ? await tenantTx(create)
+      : await create();
 
+    if (paired) {
+      const approvalId = await paired.issue().catch(async () => {
+        // Transport or logging can fail after commit. Never undo a
+        // committed assignment or retry an ambiguous delivery.
+        await prisma.run.updateMany({
+          where: { id: run.id, tenantId: req.auth!.tenantId, status: "WAITING_APPROVAL",
+            approvals: { none: { tenantId: req.auth!.tenantId } } },
+          data: { status: "CANCELLED", state: "CANCELLED", completedAt: new Date() },
+        });
+        throw new AppError(409, "Paired step review unavailable");
+      });
+      res.status(201).json({ runId: run.id, approvalId, reviewOnly: true });
+      return;
+    }
+    await logStart(prisma, run.id, claim);
     // Enqueue run for BullMQ processing
     const jobId = await enqueueRun(run.id);
 
