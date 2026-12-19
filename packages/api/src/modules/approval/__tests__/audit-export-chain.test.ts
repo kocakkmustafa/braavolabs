@@ -1,13 +1,13 @@
 import type { Request } from "express";
 import { expect, it, vi } from "vitest";
 import { approved, rejected } from "../../device-pairing/__tests__/audit-receipt-v1.json";
-import { chainCsv } from "../audit-export-chain";
+import { chainCsv, chainSelection } from "../audit-export-chain";
 import { hash } from "../audit-export-csv";
 
 const { query, audit } = vi.hoisted(() => ({ query: vi.fn(), audit: vi.fn() }));
 vi.mock("../paired-approval", () => ({
   pairedAudit: audit,
-  pairedTaskSource: () => ({ transaction: (fn: Function) => fn({ $queryRaw: query }) }),
+  pairedTaskSource: () => ({ transaction: (fn: (tx: { $queryRaw: typeof query }) => unknown) => fn({ $queryRaw: query }) }),
 }));
 
 const stream = "a".repeat(32);
@@ -41,4 +41,12 @@ it("requires an independent authorized head even with a consistent earlier snaps
     expect(await render(anchor)).toBeNull();
     expect(query).toHaveBeenCalledTimes(3);
   }
+});
+
+it("bounds the number of distinct known IDs before database work", () => {
+  const ids = Array.from({ length: 65 }, (_, i) => "p16_" + i.toString().padStart(36, "0"));
+  const accepts = (n: number) => chainSelection.safeParse({
+    approvalIds: ids.slice(0, n), challenge: "0".repeat(64),
+  }).success;
+  expect([1, 2, 64, 65].map(accepts)).toEqual([false, true, true, false]);
 });
