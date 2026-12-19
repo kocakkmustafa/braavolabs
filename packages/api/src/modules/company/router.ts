@@ -18,7 +18,7 @@ import {
   getSession,
 } from "./builder";
 import { updateAgentWithHistory } from "./agent-update";
-import { composeAgent } from "../agent/composer";
+import { composeAgent, ComposedAgentSchema } from "../agent/composer";
 import { sanitizeComposedDraft } from "../agent/compose-draft";
 import { assertCompanyCapacity } from "./company-capacity";
 import { createAgentGuarded, precheckAgentCapacity } from "./agent-capacity";
@@ -689,14 +689,14 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
 // POST /api/v1/companies/:id/agents/compose — AI Agent Composer
 //
 // Takes a plain-English description, calls the tenant's configured LLM
-// (BYOK Anthropic / OpenAI / Gemini / Groq / Ollama / etc.), and writes
-// a complete agent (name, role, systemPrompt, tools) to the database.
+// (BYOK Anthropic / OpenAI / Gemini / Groq / Ollama / etc.), and returns
+// a draft. Only an explicitly confirmed payload may be saved.
 //
 // Tool whitelist is enforced — any tool name the LLM hallucinates is
 // dropped during validation, returned in `droppedTools` so the user knows.
 const agentComposeSchema = z.object({
   description: z.string().min(10).max(4000),
-});
+}).strict();
 
 async function runComposer(tenantId: string, description: string) {
   try {
@@ -720,7 +720,7 @@ async function runComposer(tenantId: string, description: string) {
   }
 }
 
-// Tek kayıt yolu: eski compose ve yeni confirm aynı satırı/aynı audit'i yazar.
+// Tek kayıt yolu: yalnızca onaylanan taslağı kaydet.
 async function persistComposedAgent(
   req: { auth?: { tenantId: string; userId: string; role: string } },
   companyId: string,
@@ -787,9 +787,11 @@ companyRouter.post("/:id/agents/compose/draft", agentComposeLimiter, async (req,
 // POST /api/v1/companies/:id/agents/compose/confirm — Taslağı onayla ve kaydet
 //
 // LLM çağrısı YOK. Gövdedeki taslak güvenilmez istemci verisidir: composer'ın
-// zod şeması + araç beyaz listesi yeniden uygulanır, sonra eski compose ile
-// aynı kayıt yolu kullanılır.
-const agentComposeConfirmSchema = z.object({ draft: z.unknown() });
+// zod şeması + araç beyaz listesi yeniden uygulanır.
+// Approval travels with the exact editable payload. Reject ambiguous decisions
+// at either level instead of silently stripping a second decision field.
+const approval = z.object({ confirmed: z.literal(true) }).strict();
+const agentComposeConfirmSchema = approval.extend({ draft: z.lazy(() => ComposedAgentSchema.strict()) });
 
 // Ajan kotası: BRA-UX-API-03k, AGENT_QUOTA_ENABLED bayrağı arkasında (varsayılan KAPALI; sayılar kurucudan, agent-capacity.ts).
 companyRouter.post("/:id/agents/compose/confirm", agentComposeConfirmLimiter, async (req, res, next) => {
@@ -803,36 +805,8 @@ companyRouter.post("/:id/agents/compose/confirm", agentComposeConfirmLimiter, as
   } catch (err) { next(err); }
 });
 
-companyRouter.post("/:id/agents/compose", agentComposeLimiter, async (req, res, next) => {
-  try {
-    // Cast to string — when this endpoint chains through agentComposeLimiter
-    // (rate-limit middleware), the inferred type of req.params.id widens to
-    // `string | string[]` which Prisma rejects. Other endpoints in this file
-    // skip the cast because they don't compose through this middleware.
-    const companyId = req.params.id as string;
-    const company = await findOwnCompany(req, companyId);
-
-    const { description } = agentComposeSchema.parse(req.body);
-    await precheckAgentCapacity(req.auth!.tenantId); // BRA-UX-API-03k: no LLM spend / trial usage for a tenant already at its agent limit
-    const result = await runComposer(req.auth!.tenantId, description);
-
-    const { agent, policyDropped } = await persistComposedAgent(req, company.id, result.agent, {
-      provider: result.provider,
-      model: result.model,
-      inputTokens: result.inputTokens,
-      outputTokens: result.outputTokens,
-      droppedTools: result.droppedTools,
-      descriptionLength: description.length,
-    });
-
-    res.status(201).json({
-      agent,
-      droppedTools: [...result.droppedTools, ...policyDropped],
-      provider: result.provider,
-      model: result.model,
-      tokens: { input: result.inputTokens, output: result.outputTokens },
-    });
-  } catch (err) { next(err); }
+companyRouter.post("/:id/agents/compose", agentComposeLimiter, (_req, res) => {
+  res.status(410).json({ error: "Use compose/draft, then submit the reviewed draft to compose/confirm with confirmed: true." });
 });
 
 // PATCH /api/v1/companies/:companyId/agents/:agentId — update agent
@@ -884,9 +858,9 @@ companyRouter.delete("/:companyId/agents/:agentId", async (req, res, next) => {
 
 const nlEditSchema = z.object({
   instruction: z.string().min(1).max(2000),
-});
+}).strict();
 
-const nlEditApplySchema = z.object({
+const nlEditApplySchema = approval.extend({
   updatedConfig: z.object({
     name: z.string().min(1),
     role: z.string().min(1),
@@ -895,7 +869,7 @@ const nlEditApplySchema = z.object({
     temperature: z.number().min(0).max(2),
     maxTokens: z.number().int().min(100).max(200000),
     tools: z.array(z.string()),
-  }),
+  }).strict(),
 });
 
 // POST /api/v1/companies/:companyId/agents/:agentId/nl-edit — Preview NL edit

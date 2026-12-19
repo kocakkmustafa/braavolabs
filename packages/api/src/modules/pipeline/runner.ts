@@ -1143,6 +1143,7 @@ export type TickSkipReason =
   | "paused"
   | "not_scheduled"
   | "company_inactive"
+  | "missed_slot"
   | "duplicate_tick"
   | "dedup_unavailable"
   | "quota_exhausted"
@@ -1265,7 +1266,11 @@ function liveRunFreshness(nowMs: number): Prisma.RunWhereInput {
  * initScheduledTickWorker). claimQuota has no rollback, so a retry after a
  * post-claim throw would double-bill. We never retry the tick.
  */
-export async function processScheduledTick(job: Job<ScheduledTickData>, policy?: ScheduledFailurePolicy): Promise<void> {
+export async function processScheduledTick(
+  job: Job<ScheduledTickData>,
+  policy?: ScheduledFailurePolicy,
+  workerStartedAt?: number,
+): Promise<void> {
   const { pipelineId } = job.data;
 
   const pipeline = await prisma.pipeline.findUnique({
@@ -1326,6 +1331,14 @@ export async function processScheduledTick(job: Job<ScheduledTickData>, policy?:
   // Idempotency (BRA-P1-04c): one run per (pipeline, planned slot). Taken
   // before the quota claim so a duplicate tick never burns quota.
   const slotMs = tickSlotMs(job);
+  // Boot reconciliation replaces overdue jobs with the next future fire.
+  // Cron selects strictly after startup, including when a slot equals it.
+  // Compare against a fixed boundary, never processing time: normal queue
+  // latency after startup must not suppress a valid fire.
+  if (slotMs !== null && workerStartedAt !== undefined && slotMs <= workerStartedAt) {
+    await logTickSkip(pipeline.company.tenantId, pipelineId, "missed_slot", { slotMs, workerStartedAt });
+    return;
+  }
   const slotClaim = await claimTickSlot(pipelineId, slotMs);
   if (slotClaim !== "claimed") {
     logger.info(
@@ -1466,6 +1479,7 @@ export async function processScheduledTick(job: Job<ScheduledTickData>, policy?:
  * post-claim throw must not be retried by BullMQ.
  */
 export function initScheduledTickWorker(policy?: ScheduledFailurePolicy): void {
+  const workerStartedAt = Date.now();
   createWorker<ScheduledTickData>("pipeline-schedules", async (job) => {
     // Defensive: the schedule queue only ever carries SCHEDULED_TICK_JOB jobs
     // (registerSchedule is the only producer). This guard is belt-and-braces
@@ -1478,7 +1492,7 @@ export function initScheduledTickWorker(policy?: ScheduledFailurePolicy): void {
       );
       return;
     }
-    await processScheduledTick(job as Job<ScheduledTickData>, policy);
+    await processScheduledTick(job as Job<ScheduledTickData>, policy, workerStartedAt);
   });
   logger.info("Scheduled-tick worker initialized (queue=pipeline-schedules)");
 }

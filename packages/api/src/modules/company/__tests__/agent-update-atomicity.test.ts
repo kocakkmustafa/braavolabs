@@ -100,7 +100,7 @@ async function invoke(mode: typeof modes[number], tenantId = "tenant-a", body?: 
   let error: any;
   await handler(mode)({
     params: { companyId: "company-a", agentId: "agent-a" }, auth: { tenantId, userId: "actor-a" },
-    body: body ?? (mode === "patch" ? { autonomy: "SUPERVISED" } : { updatedConfig: {
+    body: body ?? (mode === "patch" ? { autonomy: "SUPERVISED" } : { confirmed: true, updatedConfig: {
       name: "New", role: "edited", systemPrompt: "new prompt", model: "synthetic-model-2",
       temperature: 0.4, maxTokens: 2048, tools: [],
     } }),
@@ -149,7 +149,7 @@ describe.each(modes)("%s agent history transaction", mode => {
   });
 
   it("rejects invalid edits before starting a transaction", async () => {
-    const { error } = await invoke(mode, "tenant-a", mode === "patch" ? { autonomy: "INVALID" } : { updatedConfig: {} });
+    const { error } = await invoke(mode, "tenant-a", mode === "patch" ? { autonomy: "INVALID" } : { confirmed: true, updatedConfig: {} });
     expect(error?.name).toBe("ZodError");
     expect(db.tenantTx).not.toHaveBeenCalled();
   });
@@ -184,7 +184,7 @@ describe("unsupported PATCH config — native validation response", () => {
   it.each(modes)("allows unrelated %s edits on an older agent with retired tools", async mode => {
     const tools = ["web_search", "analyze_trends", "generate_post", "generate_content_strategy", "create_draft"];
     committed.agent.tools = tools;
-    const body = mode === "patch" ? { name: "New", tools } : { updatedConfig: {
+    const body = mode === "patch" ? { name: "New", tools } : { confirmed: true, updatedConfig: {
       name: "New", role: "test", systemPrompt: "old prompt", model: "synthetic-model",
       temperature: 0.4, maxTokens: 4096, tools,
     } };

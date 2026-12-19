@@ -358,6 +358,7 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
         lastRunAt: true,
         schedulePolicy: withPolicy,
         companyId: true,
+        company: { select: { status: true } },
       },
       orderBy: { createdAt: "desc" },
     } satisfies Prisma.PipelineFindManyArgs;
@@ -378,6 +379,9 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
 
     const result = pipelines.map((p) => {
       const next = nextByKey.get(p.id);
+      // A stale queue entry can outlive a cleared cron or workspace pause.
+      const canDispatch = p.enabled && next != null && p.company?.status === "ACTIVE" &&
+        p.schedule && cron.validate(p.schedule);
       return {
         id: p.id,
         name: p.name,
@@ -385,6 +389,13 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
         schedule: p.schedule,
         enabled: p.enabled,
         ...(withPolicy ? scheduleFields(p, req.auth!.tenantId) : {}),
+        // Queue registration describes dispatch, never a particular run or computer.
+        scheduleExecution: canDispatch ? {
+          dispatchHost: "server",
+          serverOnlyRunsWithoutClients: true,
+          computerStepsRequireConnection: true,
+          assignedComputer: null,
+        } : null,
         nextRunAt: p.enabled && next != null ? new Date(next).toISOString() : null,
         lastRunAt: p.lastRunAt ? p.lastRunAt.toISOString() : null,
       };
