@@ -6,17 +6,15 @@ import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import type { ToolDefinition } from "../agent/registry";
 import { filterRunnableAgentTools, resolveToolPlan } from "../agent/tool-policy";
-import { type McpRestrictions, CONNECTOR_TOOL_NAME_PATTERN, MAX_TOOLS_PER_AGENT, mcpRestriction } from "../agent/tool-policy-config";
+import { type McpRestrictions, MAX_TOOLS_PER_AGENT, mcpRestriction } from "../agent/tool-policy-config";
 import { deriveConnectorToolMeta } from "./connector-tool-risk";
 import { checkConnectorCallAllowed } from "./connector-lifecycle";
 import { parseConnectorToolName } from "./dynamic-tools";
 
+import { id, query, type issuerTarget } from "./authority-target";
+
 const version = "mcp-authority.v1";
-const id = z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/);
-const query = z.strictObject({
-  companyId: id, agentId: id, installationId: id, toolName: z.string().regex(CONNECTOR_TOOL_NAME_PATTERN),
-});
-type Target = z.infer<typeof query> & { tenantId: string; accountId: string };
+type Target = z.infer<typeof issuerTarget>;
 type Tx = Prisma.TransactionClient;
 const unavailable = () => new AppError(404, "Tool authority unavailable");
 const digest = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -88,7 +86,7 @@ export async function readToolAuthority(actor: { tenantId: string; userId: strin
   return tenantTx(tx => restrictionSnapshot(tx, target), { isolationLevel: "RepeatableRead" });
 }
 
-async function restrictionSnapshot(tx: Tx, target: Target) {
+async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: string) => void) {
   const { tenantId, accountId, agentId, installationId, toolName } = target;
   const source = await observeMcpTarget(tx, target);
   const [binding] = await tx.$queryRaw<Array<{
@@ -99,6 +97,7 @@ async function restrictionSnapshot(tx: Tx, target: Target) {
       AND agent_id = ${agentId} AND installation_id = ${installationId} AND tool_name = ${toolName}
       AND source_revision = ${source} AND expires_at > clock_timestamp()`;
   if (!binding) throw unavailable();
+  remember?.(binding.ref);
   const { baseline, restriction } = binding;
   const authorizationRevision = digest([version, source, binding.id, binding.stamp, binding.ref, baseline, restriction]);
   const config: McpRestrictions = {
@@ -119,7 +118,7 @@ export type RunToolPin = RunScope & {
 
 // Resolve the actor from the manual start, not the reassignable delivery owner
 // or model arguments. The persisted step is the authority for the acting agent.
-async function pinRunTool(scope: RunScope, toolName: string): Promise<{ pin: RunToolPin; tool: ToolDefinition }> {
+async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: string; pin: RunToolPin; tool: ToolDefinition }> {
   const parsed = parseConnectorToolName(toolName);
   if (process.env.MCP_RUN_AUTHORITY !== "true" || !Number.isSafeInteger(scope.claimMs) || !parsed ||
       ![scope.runId, scope.runStepId, scope.tenantId, scope.companyId].every(v => id.safeParse(v).success)) {
@@ -146,7 +145,8 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ pin: Run
     // OAuth refresh can rotate credentials during dispatch. No implicit rebind.
     if (!install || install.connector.authMethod === "OAUTH2") throw unavailable();
     const request = query.parse({ companyId, toolName, agentId: step.agentId, installationId: install.id });
-    const snapshot = await restrictionSnapshot(tx, { ...request, tenantId, accountId });
+    let ref = "";
+    const snapshot = await restrictionSnapshot(tx, { ...request, tenantId, accountId }, value => { ref = value; });
     if (snapshot.effective !== "require-approval") throw unavailable();
     // Build the exact descriptor from the same snapshot that authorized it.
     const remote = z.array(connectorManifestToolSchema).parse(install.cachedToolsManifest)
@@ -154,7 +154,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ pin: Run
     if (!remote) throw unavailable();
     const meta = deriveConnectorToolMeta(remote.name, remote.description, remote.inputSchema, remote.riskHint);
     return {
-      pin: { claimMs: scope.claimMs, runId, runStepId, tenantId, ...request, authorizationRevision: snapshot.authorizationRevision },
+      ref, pin: { claimMs: scope.claimMs, runId, runStepId, tenantId, ...request, authorizationRevision: snapshot.authorizationRevision },
       tool: {
         name: toolName, description: ("[" + install.connector.name + (parsed.installationId ? " / " + install.profile : "") + "] " + remote.description).slice(0, 1000),
         inputSchema: remote.inputSchema, meta: Object.freeze(meta),
@@ -176,7 +176,7 @@ export async function recheckRunTool(pin: RunToolPin): Promise<void> {
 }
 
 // Keep pins off the model-facing definition and out of serialized checkpoints.
-const issued = new WeakSet<RunToolPin>();
+const issued = new WeakMap<RunToolPin, string>();
 const pins = new WeakMap<object, RunToolPin>();
 
 export async function bindRunTools(
@@ -187,10 +187,10 @@ export async function bindRunTools(
     try {
       const parsed = parseConnectorToolName(tool.name);
       if (!parsed || tool.remote?.connectorSlug !== parsed.slug || tool.remote.name !== parsed.remoteName) continue;
-      const { pin, tool: bound } = await pinRunTool(scope, tool.name);
+      const { pin, ref, tool: bound } = await pinRunTool(scope, tool.name);
       if (pin.agentId !== actingAgentId) continue;
       Object.freeze(pin);
-      issued.add(pin);
+      issued.set(pin, ref);
       Object.freeze(bound);
       pins.set(bound, pin);
       available.push(bound);
@@ -203,4 +203,16 @@ export async function bindRunTools(
 
 export function boundRunTool(tool: object): RunToolPin | undefined {
   return pins.get(tool);
+}
+
+export async function verifyDispatchSubject(
+  pin: RunToolPin,
+  install: Parameters<typeof import("./github-subject").githubSubject>[0],
+  credentials: unknown,
+): Promise<void> {
+  const ref = issued.get(pin);
+  if (!ref) throw unavailable();
+  const { githubSubject } = await import("./github-subject");
+  if (await githubSubject(install, credentials) !== ref) throw unavailable();
+  await recheckRunTool(pin);
 }

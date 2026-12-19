@@ -58,7 +58,10 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       const { runRouter } = await import("../router");
       const { runWithTenant } = await import("../../../lib/tenant-context");
       const route = (path: string) => (runRouter as any).stack.find((l: any) => l.route?.path === path).route.stack[0].handle;
-      const req = Object.assign(new EventEmitter(), { auth: { tenantId }, params: { id: runId }, query: {}, headers: {} });
+      const userId = randomUUID();
+      await db.user.create({ data: { id: userId, tenantId, email: userId + "@example.test" } });
+      await db.companyMember.create({ data: { tenantId, companyId, userId } });
+      const req = Object.assign(new EventEmitter(), { auth: { tenantId, userId }, params: { id: runId }, query: {}, headers: {} });
       const res = Object.assign(new EventEmitter(), {
         set: vi.fn(), json: vi.fn(), writeHead: vi.fn(), write: vi.fn().mockReturnValue(true), end: vi.fn(),
       });
@@ -158,10 +161,14 @@ describe.skipIf(!hasTestDb)("authorized work-session usage", () => {
       expect(frames()[3].totalMicroUsd).toBeNull();
       res.write.mockReturnValueOnce(false);
       tick(4);
+      // Live events first await a membership query. Revoke only after the
+      // socket has actually accepted the blocked write and armed drain.
+      await vi.waitFor(() => expect(res.listenerCount("drain")).toBe(1));
       await db.companyMember.delete({ where: { id: member.id } });
       tick(5);
       res.emit("drain");
       await vi.waitFor(() => expect(frames()[4]).toBeNull());
+      expect(res.end).toHaveBeenCalledOnce();
       await route("/:id");
       expect(res.json.mock.calls.at(-1)![0].workSessionUsage).toBeNull();
     } finally {

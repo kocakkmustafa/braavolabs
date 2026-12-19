@@ -1,5 +1,5 @@
 /**
- * BRA-240 PR-B — "beni bekleyenler" sayıları (tüm şirketler, kiracı çapında).
+ * BRA-240 PR-B — "beni bekleyenler" sayıları (yalnızca güncel üyelikler).
  *
  * Tek doğruluk kaynağı: zil, kenar çubuğu rozeti ve gelen kutusu şeridi aynı sayıyı bu uçtan okur.
  *  - approvals: PENDING onaylar. `GET /approvals?status=PENDING` ile AYNI kapsam (kiracı → şirket → ardışık düzen → koşu).
@@ -8,6 +8,7 @@
  *    şeridindeki 24 saatle aynı (`STUCK_WINDOW_MS`, packages/ui lib/ux-inbox/waiting.ts).
  * Kapsam kiracıdan gelir (oturum); istekten hiçbir kimlik alınmaz. Salt-okur; yazma ve silme yok.
  */
+import { memberCompany } from "../../lib/company-scope";
 import { prisma } from "../../lib/db";
 import { bucketWhere, jobStaleAfterMs } from "../run/job-bucket-query";
 
@@ -20,8 +21,8 @@ export interface WaitingCounts {
   stuckWindowHours: number;
 }
 
-export async function countWaiting(tenantId: string, now: Date = new Date()): Promise<WaitingCounts> {
-  const tenantScope = { pipeline: { company: { tenantId } } };
+export async function countWaiting(actor: { tenantId: string; userId: string }, now: Date = new Date()): Promise<WaitingCounts> {
+  const tenantScope = { pipeline: { company: memberCompany(actor) } };
   const [approvals, stuck] = await Promise.all([
     prisma.approval.count({
       where: { status: "PENDING", run: tenantScope },

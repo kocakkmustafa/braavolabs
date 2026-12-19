@@ -1,3 +1,5 @@
+import { runWithTenant } from "../../lib/tenant-context";
+import { memberCompany } from "../../lib/company-scope";
 import { randomUUID } from "node:crypto";
 import { controlState, transact, type Registry } from "./registry";
 import { z } from "zod";
@@ -58,7 +60,7 @@ const SETTINGS_ROOM = "settings:global";
  * 404, so the response does not reveal whether a resource exists elsewhere.
  */
 async function authorizeRoom(
-  tenantId: string,
+  actor: { tenantId: string; userId: string },
   roomId: string,
 ): Promise<{ resourceType: CollaborationRoom["resourceType"]; resourceId: string }> {
   if (roomId === SETTINGS_ROOM) return { resourceType: "settings", resourceId: "global" };
@@ -69,23 +71,23 @@ async function authorizeRoom(
   let owned: { id: string } | null = null;
   switch (resourceType) {
     case "company":
-      owned = await prisma.company.findFirst({ where: { id, tenantId }, select: { id: true } });
+      owned = await prisma.company.findFirst({ where: { id, ...memberCompany(actor) }, select: { id: true } });
       break;
     case "pipeline":
       owned = await prisma.pipeline.findFirst({
-        where: { id, company: { tenantId } },
+        where: { id, company: memberCompany(actor) },
         select: { id: true },
       });
       break;
     case "agent":
       owned = await prisma.agent.findFirst({
-        where: { id, company: { tenantId } },
+        where: { id, company: memberCompany(actor) },
         select: { id: true },
       });
       break;
     case "draft":
       owned = await prisma.draft.findFirst({
-        where: { id, company: { tenantId } },
+        where: { id, company: memberCompany(actor) },
         select: { id: true },
       });
       break;
@@ -103,7 +105,8 @@ function route(run: (req: Request, res: Response) => Promise<void>) {
 }
 
 collaborationRouter.get("/presence", route(async (req, res) => {
-  res.json(await transact(req.auth!.tenantId, r => r.state.users));
+  res.json(await transact(req.auth!.tenantId, r => r.state.users.map(user =>
+    user.userId === req.auth!.userId ? user : { ...user, currentPage: "/", currentAction: undefined })));
 }));
 
 function online(r: Registry, userId: string, userName?: string) {
@@ -127,7 +130,7 @@ collaborationRouter.post("/presence/heartbeat", route(async (req, res) => {
     if (typeof scoped !== "string" || !revision.safeParse(req.body.leaseId).success) {
       throw new AppError(400, "Invalid heartbeat");
     }
-    await authorizeRoom(tenantId, scoped);
+    await authorizeRoom(req.auth!, scoped);
   }
   const page = boundedText(req.body?.page, MAX_PAGE, "page");
   const action = boundedText(req.body?.action, MAX_ACTION, "action");
@@ -145,7 +148,7 @@ collaborationRouter.post("/presence/heartbeat", route(async (req, res) => {
     user.currentAction = action;
     if (from !== user.currentPage) {
       for (const [id, room] of Object.entries(r.state.rooms)) {
-        if (room.members.includes(userId)) r.emit(id, userId, "user_moved", { from, to: page, action });
+        if (id === scoped && room.members.includes(userId)) r.emit(id, userId, "user_moved", { to: page, action });
       }
     }
     return user;
@@ -155,7 +158,7 @@ collaborationRouter.post("/presence/heartbeat", route(async (req, res) => {
 collaborationRouter.get("/rooms/:roomId", route(async (req, res) => {
   const { tenantId } = req.auth!;
   const roomId = req.params.roomId as string;
-  const resource = await authorizeRoom(tenantId, roomId);
+  const resource = await authorizeRoom(req.auth!, roomId);
   res.json(await transact(tenantId, r => ({ roomId, viewerUserId: req.auth!.userId, ...resource, ...r.snapshot(roomId) })));
 }));
 
@@ -163,7 +166,7 @@ collaborationRouter.post("/rooms/:roomId/join", route(async (req, res) => {
   const { tenantId, userId } = req.auth!;
   const roomId = req.params.roomId as string;
   const name = boundedText(req.body?.userName, MAX_USER_NAME, "userName");
-  await authorizeRoom(tenantId, roomId);
+  await authorizeRoom(req.auth!, roomId);
   res.json(await transact(tenantId, r => {
     const { userName } = online(r, userId, name);
     const room = r.state.rooms[roomId] ??= { leases: {}, members: [], control: controlState(null) };
@@ -204,7 +207,7 @@ collaborationRouter.post("/rooms/:roomId/leave", route(async (req, res) => {
 collaborationRouter.post("/rooms/:roomId/control", route(async (req, res) => {
   const { tenantId, userId } = req.auth!;
   const roomId = req.params.roomId as string;
-  await authorizeRoom(tenantId, roomId);
+  await authorizeRoom(req.auth!, roomId);
   const parsed = controlCommand.safeParse(req.body);
   if (!parsed.success) throw new AppError(400, "Invalid control request");
   const command = parsed.data;
@@ -215,6 +218,7 @@ collaborationRouter.post("/rooms/:roomId/control", route(async (req, res) => {
       const room = r.state.rooms[roomId];
       return room?.control.controllerUserId === userId && room.members.includes(target);
     })) throw unavailable;
+    await authorizeRoom({ tenantId, userId: target }, roomId);
     const active = await prisma.user.findFirst({ where: { id: target, tenantId }, select: { id: true } });
     if (!active) throw unavailable;
   }
@@ -233,12 +237,22 @@ collaborationRouter.post("/rooms/:roomId/control", route(async (req, res) => {
 
 collaborationRouter.get("/activity", route(async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 50, 200);
-  res.json(await transact(req.auth!.tenantId, r => r.state.feed.slice(0, limit)));
+  const events = await transact(req.auth!.tenantId, r => r.state.feed.slice(0, limit));
+  const visible = new Set<string>();
+  for (const id of new Set(events.map(event => event.roomId))) {
+    try {
+      await authorizeRoom(req.auth!, id);
+      visible.add(id);
+    } catch (err) {
+      if (!(err instanceof AppError && err.statusCode === 404)) throw err;
+    }
+  }
+  res.json(events.filter(event => visible.has(event.roomId)));
 }));
 
 // One read per watched tenant. Snapshot and cursor come from the same
 // transaction. A truncated feed or an expired key requires a new snapshot.
-type Stream = (r?: Registry) => void;
+type Stream = (r?: Registry) => Promise<void>;
 const streams = new Map<string, Set<Stream>>();
 const polling = new Set<string>();
 export async function pollRooms(tenant: string) {
@@ -248,7 +262,7 @@ export async function pollRooms(tenant: string) {
   const listeners = [...clients];
   try {
     const r = await transact(tenant, value => value);
-    for (const listener of listeners) listener(r);
+    await Promise.all(listeners.map(listener => listener(r)));
   } catch {
     for (const listener of listeners) listener();
   } finally {
@@ -262,7 +276,7 @@ setInterval(() => {
 collaborationRouter.get("/rooms/:roomId/events", route(async (req, res) => {
   const { tenantId, userId } = req.auth!;
   const roomId = req.params.roomId as string;
-  await authorizeRoom(tenantId, roomId);
+  await authorizeRoom(req.auth!, roomId);
   const initial = await transact(tenantId, value => value);
   if (res.destroyed) return;
   const open = sseCountByUser.get(userId) ?? 0;
@@ -286,10 +300,13 @@ collaborationRouter.get("/rooms/:roomId/events", route(async (req, res) => {
     if (!res.write(value ? `data: ${JSON.stringify(value)}\n\n` : ":\n\n")) throw new Error("Slow stream");
     lastWrite = Date.now();
   }
-  function send(r?: Registry) {
+  async function send(r?: Registry) {
     if (released) return;
     try {
       if (!r) throw new Error("Stream unavailable");
+      // Polling runs outside the HTTP tenant context.
+      await runWithTenant(tenantId, () => authorizeRoom({ tenantId, userId }, roomId));
+      if (released) return;
       const state = r.state;
       const count = state.sequence - cursor;
       if (generation !== state.generation || count > state.feed.length) {
@@ -316,8 +333,8 @@ collaborationRouter.get("/rooms/:roomId/events", route(async (req, res) => {
     });
     write();
     streams.set(tenantId, clients);
-    clients.add(send);
-    send(initial);
+    await send(initial);
+    if (!released) clients.add(send);
   } catch (error) {
     release();
     throw error;

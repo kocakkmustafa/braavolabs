@@ -28,6 +28,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("operator steering across run completio
     db = makeClient();
     seed = await seedTenant(db, "steering");
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "MEMBER" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId } });
     const server = express().use(express.json(), runRouter, errorHandler).listen(0, "127.0.0.1");
     await once(server, "listening");
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

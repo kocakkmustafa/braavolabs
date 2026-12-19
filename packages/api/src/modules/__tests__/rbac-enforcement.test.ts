@@ -211,7 +211,7 @@ describe("AJS-04: only a current privileged user may decide an agent request", (
       userId: "u-ADMIN", tenantId: "t1", role: "ADMIN",
     });
     expect(businessQuery).toHaveBeenCalledExactlyOnceWith("approval", "findUnique", [
-      expect.objectContaining({ where: { id: "a1" } }),
+      expect.objectContaining({ where: { id: "a1", run: { pipeline: { company: { tenantId: "t1", members: { some: { tenantId: "t1", userId: "u-ADMIN" } } } } } } }),
     ]);
   });
 });

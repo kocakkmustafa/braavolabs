@@ -164,6 +164,13 @@ describe("voice outbound — legal guards (flag \"true\")", () => {
     voiceAgentId: "va-1", tenantId: "tenant-1", calleeNumber: "+14155550101", prompt: "Confirm the appointment.",
   });
   beforeEach(() => { vi.stubEnv("VOICE_AGENT_ENABLED", "true"); });
+  it("blocks an unbounded outbound dial even when voice is enabled", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    await expect(call()).rejects.toMatchObject({ statusCode: 409 });
+    expect(voiceAgentFindFirst).not.toHaveBeenCalled();
+    expect(providerPlaceCall).not.toHaveBeenCalled();
+  });
+
 
   it.each([["VOICE_AI_DISCLOSURE_TEXT"], ["VOICE_CALL_WINDOW"]])(
     "%s missing: LEGAL_CONFIG_MISSING before any lookup, provider call or write",

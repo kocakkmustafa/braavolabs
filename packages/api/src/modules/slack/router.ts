@@ -5,7 +5,7 @@ import { systemScope } from "../../middleware/system-scope";
 import { authMiddleware } from "../../middleware/auth";
 import { requirePermission } from "../../middleware/require-permission";
 import { prisma, tenantTx } from "../../lib/db";
-import { nonce, open, provider, scopes, seal, type Settings } from "./provider";
+import { installationContext, nonce, open, provider, scopes, seal, type Settings } from "./provider";
 import { receive } from "./events";
 
 const digest = (...args: string[]) => createHash("sha256").update(JSON.stringify(args)).digest("hex");
@@ -101,7 +101,7 @@ export function slackRouter(config: Settings, cache: Pick<Redis, "set" | "getdel
       if (await prisma.slackInstallation.count({ where: { tenantId } })) return res.sendStatus(409);
       const grant = await slack.exchange(open(config.key, key, result));
       const teamId = grant.team.id;
-      const sealed = seal(config.key, digest(config.app, tenantId, teamId), grant.access_token);
+      const sealed = seal(config.key, installationContext(config.app, tenantId, teamId), grant.access_token);
       const connected = await tenantTx(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${teamId}, 53))`;
         if (await cache.get(active) !== lease) return false;
@@ -134,7 +134,7 @@ export function slackRouter(config: Settings, cache: Pick<Redis, "set" | "getdel
     });
     if (!row) return res.sendStatus(404);
     // Quarantine before network I/O. On ambiguous failure only retry is available.
-    const token = open(config.key, digest(config.app, tenantId, row.teamId), row.sealed);
+    const token = open(config.key, installationContext(config.app, tenantId, row.teamId), row.sealed);
     if (!await slack.revoke(token)) return res.sendStatus(502);
     await tenantTx(async tx => {
       const deleted = await tx.slackInstallation.deleteMany({ where: { tenantId, id } });

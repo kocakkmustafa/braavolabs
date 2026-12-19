@@ -25,6 +25,7 @@ function getHandler(router: Router, method: string, path: string): Handler {
   if (!layer?.route) throw new Error(`No route ${method} ${path}`);
   return layer.route.stack[layer.route.stack.length - 1].handle;
 }
+const viewers = new Map<string, string>();
 async function invoke(handler: Handler, req: Record<string, unknown>, tenantId: string) {
   const { runWithTenant } = await import("../../lib/tenant-context");
   const headers: Record<string, string> = {};
@@ -36,7 +37,7 @@ async function invoke(handler: Handler, req: Record<string, unknown>, tenantId: 
   };
   let nextErr: unknown;
   await runWithTenant(tenantId, async () => {
-    await handler({ body: {}, query: {}, auth: { tenantId, userId: randomUUID(), role: "OWNER" }, ...req }, res, (e?: unknown) => { nextErr = e; });
+    await handler({ body: {}, query: {}, auth: { tenantId, userId: viewers.get(tenantId) ?? randomUUID(), role: "OWNER" }, ...req }, res, (e?: unknown) => { nextErr = e; });
   });
   return { res, headers, nextErr };
 }
@@ -70,6 +71,13 @@ d("GET /inbox/waiting-count on a real Postgres", () => {
       data: { id: randomUUID(), tenantId: a.tenantId, name: "Co-inb-a2", slug: `co-inb-a2-${a.tenantId.slice(0, 8)}`, status: "ACTIVE" },
     });
     const pipeline = await db.pipeline.create({ data: { id: randomUUID(), companyId: company.id, name: "P-inb-a2", trigger: "MANUAL", steps: [] as never } });
+    for (const {tenantId, companyId} of [a, b]) {
+      const userId = randomUUID();
+      viewers.set(tenantId, userId);
+      await db.user.create({ data: { id: userId, tenantId, email: userId+"@probe.invalid", role: "OWNER" } });
+      await db.companyMember.create({ data: { tenantId, companyId, userId, role: "MEMBER" } });
+    }
+    await db.companyMember.create({ data: { tenantId: a.tenantId, companyId: company.id, userId: viewers.get(a.tenantId)!, role: "MEMBER" } });
     a2 = { tenantId: a.tenantId, companyId: company.id, pipelineId: pipeline.id };
 
     const { inboxRouter } = await import("../../modules/inbox/router");
