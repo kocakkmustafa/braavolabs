@@ -228,3 +228,31 @@ export async function diagnosticPush({ userId, pushSessionId }: { userId: string
     return "unconfirmed";
   }
 }
+
+// One current destination per alert. Do not use approval grants or tenant fan-out.
+// False (including no eligible device) leaves the job available for recovery.
+export async function sendJobAlert(userId: string, runId: string, valid: () => Promise<boolean>): Promise<boolean> {
+  const link = deepLinkDataFor({ kind: "run", id: runId });
+  if (link.dropped.length) return false;
+  const devices = await devicesForUserKind(userId, "run");
+  const device = devices.filter(d => d.userId === userId).sort((a, b) => a.id.localeCompare(b.id))[0];
+  if (!device) return false;
+  if (device.checkActivity && await (await import("../modules/device/activity")).desktopActive(userId)) return false;
+  let accepted = false;
+  await withCurrentPushDelivery([device], async ([live]) => {
+    if (!live || live.userId !== userId || !await valid()) return [];
+    const response = await fetch(EXPO_ENDPOINT, {
+      method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify([{ to: live.pushToken, sound: "default", title: "Braavolabs",
+        body: live.locale?.startsWith("tr") ? "Bir görev ilginizi bekliyor." : "A job needs your attention.",
+        data: link.data, channelId: "default" }]), signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return [];
+    const result = await response.json() as ExpoPushResponse;
+    if (result.errors?.length || !Array.isArray(result.data) || result.data.length !== 1) return [];
+    const ticket = result.data[0]!;
+    accepted = ticket.status === "ok" && typeof ticket.id === "string" && !!ticket.id.trim();
+    return ticket.status === "error" && ticket.details?.error === "DeviceNotRegistered" ? [live] : [];
+  });
+  return accepted;
+}
