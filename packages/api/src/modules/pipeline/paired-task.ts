@@ -18,6 +18,11 @@ const request = z.strictObject({
   surface: z.enum(["desktop", "cli"]),
   requestId: z.string().uuid().transform(value => value.toLowerCase()),
 });
+const pinned = request.extend({
+  deviceId: z.string().min(1).max(200),
+  keyId: z.string().min(1).max(200),
+  challengeHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
 const single = z.tuple([z.object({
   name: z.string().min(1), agentRole: z.string().min(1), config: z.record(z.string(), z.unknown()),
 })]);
@@ -27,10 +32,10 @@ const unavailable = () => new AppError(409, "Paired step review unavailable");
 // run. A relay event, run input or caller-selected key cannot issue it.
 export async function preparePairedTask(req: Request, pipeline: {
   id: string; companyId: string; pipelineType: string; steps: unknown;
-}) {
+}, requirePin: boolean) {
   const source = pairedTaskSource();
   const secret = takePairingHandle(req);
-  const parsed = request.safeParse(req.body.pairedStep);
+  const parsed = (requirePin ? pinned : request).safeParse(req.body?.pairedStep);
   const steps = single.safeParse(pipeline.steps);
   const verified = new WeakMap<Request, Scope>();
   if (process.env.PAIRED_PIPELINE_TASKS !== "true" || !isExactActionApprovalEnabled() ||
@@ -48,9 +53,14 @@ export async function preparePairedTask(req: Request, pipeline: {
     const now = await grantClockIn(tx);
     const phones = await tx.deviceCredential.findMany({
       where: { tenantId, userId, sessionId, revokedAt: null, enrolledAt: { lte: now }, delegationId: { not: null } },
-      select: { publicKey: true, phoneSession: true }, take: 2,
+      select: { publicKey: true, phoneSession: true, deviceId: true, keyId: true, challengeHash: true }, take: 2,
     });
     if (phones.length !== 1) throw unavailable();
+    if (requirePin) {
+      const expected = pinned.parse(parsed.data);
+      if (phones[0].deviceId !== expected.deviceId || phones[0].keyId !== expected.keyId ||
+          phones[0].challengeHash !== expected.challengeHash) throw unavailable();
+    }
     return { ...phones[0], deadline: new Date(now.getTime() + 300_000) };
   };
   const target = await source.transaction(resolvePhone);

@@ -135,7 +135,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
         ...binding, intentId, fingerprint: decision.fingerprint, expiresAtMs: expect.any(Number),
       });
       expect(await (await post("list", owner.secret, {})).json()).toEqual({ devices: [binding] });
-      return { sign, owner, phone, publicKey, binding, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
+      return { challengeHash, sign, owner, phone, publicKey, binding, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
     })();
 
     const { transaction } = executor;
@@ -213,14 +213,19 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     // and single outbox claim. No client task, action or recipient supplied.
     await db.pipeline.updateMany({ where: { id: pipelineId, company: { tenantId } },
       data: { steps: [{ name: "verify", agentRole: "reviewer", order: 0, config: { needsApproval: true } }] } });
-    const pairedStep = { requestId: randomUUID(), relaySessionId, surface };
+    const pin = { ...pair.binding, challengeHash: pair.challengeHash };
+    const pairedStep = { ...pin, requestId: randomUUID(), relaySessionId, surface };
     const start = (handle = pair.owner.secret, body: unknown = { pairedStep }, actor = userId) =>
-      request("/pipelines/" + pipelineId + "/run", handle, body, actor);
+      request("/pipelines/" + pipelineId + "/paired-review", handle, body, actor);
     expect((await start()).status).toBe(409);
     vi.stubEnv("PAIRED_PIPELINE_TASKS", "true");
     expect((await start(pair.phone.secret)).status).toBe(409);
     expect((await start(pair.owner.secret, { pairedStep }, peer)).status).toBe(409);
     expect((await start(undefined, { pairedStep, input: { runId } })).status).toBe(409);
+    expect((await start(undefined, {})).status).toBe(409);
+    for (const field of Object.keys(pin)) {
+      expect((await start(undefined, { pairedStep: { ...pairedStep, [field]: "0".repeat(64) } })).status).toBe(409);
+    }
     const started = await start();
     expect(started.status).toBe(201);
     const task = await started.json() as { approvalId: string; runId: string; reviewOnly: boolean };
@@ -237,7 +242,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect(await review(task.approvalId)).toBeNull();
     const cliHost = await request("/relay/sessions", "", { surface: "cli" });
     const cliId = (await cliHost.json() as { sessionId: string }).sessionId;
-    const cliRequest = { pairedStep: { requestId: randomUUID(), relaySessionId: cliId, surface: "cli" } };
+    const cliRequest = { pairedStep: { ...pin, requestId: randomUUID(), relaySessionId: cliId, surface: "cli" } };
     const replies = await Promise.all([start(undefined, cliRequest), start(undefined, cliRequest)]);
     expect(replies.map(r => r.status).sort()).toEqual([201, 409]);
     const cliTask = await replies.find(r => r.ok)!.json() as typeof task;

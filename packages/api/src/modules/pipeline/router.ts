@@ -451,7 +451,9 @@ pipelineRouter.post("/", async (req, res, next) => {
 });
 
 // POST /api/v1/pipelines/:id/run — trigger a pipeline run
-pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
+// A review client must get a 404 on pre-review servers. Never send it to
+// a legacy run URL where unknown properties could be silently ignored.
+const startPipeline = (reviewOnly: boolean): import("express").RequestHandler => async (req, res, next) => {
   try {
     const pipelineId = req.params.id as string;
     const pipeline = await prisma.pipeline.findUnique({
@@ -495,8 +497,8 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
     // Single SQL statement claims one run from the meter or refuses if over
     // limit. Closes the read-then-write TOCTOU window that previously let
     // two concurrent POSTs at value=9, limit=10 both succeed.
-    const paired = req.body.pairedStep === undefined ? null :
-      await (await import("./paired-task")).preparePairedTask(req, pipeline);
+    const paired = !reviewOnly && req.body.pairedStep === undefined ? null :
+      await (await import("./paired-task")).preparePairedTask(req, pipeline, reviewOnly);
     const sessionId = sessionRequest(req.body.workSessionId);
     const admit = async (tx?: Prisma.TransactionClient) => {
       const claim = tx ? await claimQuota(req.auth!.tenantId, "runs", tx) : await claimQuota(req.auth!.tenantId, "runs");
@@ -573,7 +575,9 @@ pipelineRouter.post("/:id/run", runTriggerLimiter, async (req, res, next) => {
 
     res.status(201).json({ ...run, jobId });
   } catch (err) { next(err); }
-});
+};
+pipelineRouter.post("/:id/run", runTriggerLimiter, startPipeline(false));
+pipelineRouter.post("/:id/paired-review", runTriggerLimiter, startPipeline(true));
 
 // GET /api/v1/pipelines/:id/cost-estimate — approximate USD cost to run this
 // pipeline once, using the tenant's configured AI provider/model.
