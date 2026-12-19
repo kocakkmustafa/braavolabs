@@ -18,11 +18,13 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
     const slug = randomUUID();
     try {
       // The throwaway DB owner installs the same NOLOGIN grants as an operator.
-      const [role] = await db.$queryRaw`SELECT 1 FROM pg_roles WHERE rolname = 'aicos_mcp_issuer'` as unknown[];
-      if (!role) {
+      const [role] = await db.$queryRaw`SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AS safe FROM pg_roles WHERE rolname = 'aicos_mcp_issuer'` as { safe: boolean }[];
+      if (role && !role.safe) throw new Error("Unexpected existing issuer login");
+      {
         const setup = readFileSync(new URL("../../../../db/scripts/mcp-issuer-role.sql", import.meta.url), "utf8");
         await db.$transaction(async tx => {
           for (const sql of setup.replace(/--.*$/gm, "").split(";").map(s => s.trim())) {
+            if (role && sql.startsWith("CREATE ROLE")) continue;
             if (sql && !["BEGIN", "COMMIT"].includes(sql)) await tx.$executeRawUnsafe(sql);
           }
         });

@@ -6,17 +6,14 @@ import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import type { ToolDefinition } from "../agent/registry";
 import { filterRunnableAgentTools, resolveToolPlan } from "../agent/tool-policy";
-import { type McpRestrictions, CONNECTOR_TOOL_NAME_PATTERN, MAX_TOOLS_PER_AGENT, mcpRestriction } from "../agent/tool-policy-config";
+import { type McpRestrictions, MAX_TOOLS_PER_AGENT, mcpRestriction } from "../agent/tool-policy-config";
 import { deriveConnectorToolMeta } from "./connector-tool-risk";
 import { checkConnectorCallAllowed } from "./connector-lifecycle";
 import { parseConnectorToolName } from "./dynamic-tools";
 
+import { id, query, type issuerTarget } from "./authority-target";
+
 const version = "mcp-authority.v1";
-const id = z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/);
-const query = z.strictObject({
-  companyId: id, agentId: id, installationId: id, toolName: z.string().regex(CONNECTOR_TOOL_NAME_PATTERN),
-});
-export const issuerTarget = query.extend({ tenantId: id, accountId: id });
 type Target = z.infer<typeof issuerTarget>;
 type Tx = Prisma.TransactionClient;
 const unavailable = () => new AppError(404, "Tool authority unavailable");

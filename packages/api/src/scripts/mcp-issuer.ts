@@ -12,10 +12,7 @@ if (require.main === module) {
 import { PrismaClient, type Prisma } from "@prisma/client";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { decrypt } from "../lib/encryption";
-import { connectorAad } from "../modules/marketplace/connector-lifecycle";
-import { githubSubject, githubRef } from "../modules/marketplace/github-subject";
-import { issuerTarget, observeMcpTarget } from "../modules/marketplace/tool-authority";
+import { issuerTarget } from "../modules/marketplace/authority-target";
 
 const mode = z.enum(["deny", "require-approval"]);
 const request = z.discriminatedUnion("action", [
@@ -56,6 +53,8 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
       return { id };
     });
   }
+  // Revocation above must work without decryption keys or provider access.
+  const { observeMcpTarget } = await import("../modules/marketplace/tool-authority");
   const { target } = command;
   const { companyId, ...key } = target;
   const observed = await scoped(async tx => {
@@ -77,6 +76,9 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
   if (!observed.install) return observed;
   if (command.action !== "issue" || !observed.install.encryptedCredentials.startsWith("v3:")) throw refuse();
   const { install } = observed;
+  const { decrypt } = await import("../lib/encryption");
+  const { connectorAad } = await import("../modules/marketplace/connector-lifecycle");
+  const { githubSubject, githubRef } = await import("../modules/marketplace/github-subject");
   const credentials = JSON.parse(decrypt(install.encryptedCredentials, connectorAad(tenantId, install.connectorId, install.profile)));
   const providerAccountRef = await githubSubject(install, credentials);
   if (providerAccountRef !== githubRef(command.githubId)) throw refuse();
