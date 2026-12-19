@@ -174,7 +174,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       expect(attempts.map(a => a.status).sort()).toEqual(["COMPLETED", "FAILED"]);
       expect(invoke).toHaveBeenCalledTimes(1);
       expect(provider).toHaveBeenLastCalledWith(expect.objectContaining({ id: install.id }), { apiKey: "synthetic-only" });
-      expect(invoke).toHaveBeenCalledWith(connector.mcpServerUrl, "API_KEY", expect.anything(), "read", { q: "one" });
+      expect(invoke).toHaveBeenCalledWith(connector.mcpServerUrl, "API_KEY", expect.anything(), "read", { q: "one" }, true);
 
       // ENT-08: exercise the actual run permit, grant consumption and checkpoint reader.
       const { runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls");

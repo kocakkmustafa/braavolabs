@@ -484,3 +484,75 @@ it("removes pairing handles and QR text before error reporting", () => {
   });
   expect(JSON.stringify(event)).not.toContain(secret);
 });
+
+describe("Slack telemetry exclusion", () => {
+  it.each(["beforeSend", "beforeBreadcrumb", "beforeSendTransaction", "beforeSendSpan"])(
+    "%s excludes the entire payload even when private text is copied into unrelated fields",
+    (hook) => {
+      const copies = {
+        message: "fake-private message",
+        extra: { "fake-private": "fake-query" },
+      };
+      expect(sentryOptions[hook](copies)).toEqual(copies);
+      for (const signal of [
+        { request: { url: "https://example.invalid/api/v1/slack/callback?code=fake-code&state=fake-state" } },
+        { data: { "http.target": "/SLACK/start?ticket=fake-ticket&other=fake-query" } },
+        { transaction: "POST /api/v1/slack/events" },
+        { description: "GET %2Fapi%2Fv1%2Fslack%2Fcallback" },
+        { request: { headers: { "X-Slack-Signature": "v0=fake-signature" } } },
+        { data: { headers: [["x-slack-signature", "v0=fake-signature"]] } },
+        { request: { query_string: "code=fake-code&state=fake-state" } },
+        { data: { url: "/callback?%63ode=fake-code&%73tate=fake-state" } },
+        { request: { query_string: [["code", "fake-code"], ["state", "fake-state"]] } },
+        { request: { data: { event: { type: "message", text: "fake-private" } } } },
+        { request: { query: { ticket: "fake-ticket" } } },
+        { request: { data: { type: "event_callback", event: { text: "fake-private" } } } },
+      ]) {
+        const result = sentryOptions[hook]({ ...signal, ...copies });
+        if (hook === "beforeSendSpan") {
+          expect(result.data).toEqual({ "sentry.redaction_reason": "slack" });
+          expect(JSON.stringify(result)).not.toContain("fake-");
+        } else {
+          expect(result).toBeNull();
+        }
+      }
+    },
+  );
+
+  it.each(["child", "root"])("suppresses private text copied outside a Slack %s span", (kind) => {
+    const data = { "http.target": "/api/v1/slack/events" };
+    const trace_id = "1234567890abcdef1234567890abcdef";
+    expect(runInstalledSdkBeforeSend({
+      type: "transaction", transaction: "POST", start_timestamp: 1, timestamp: 2,
+      contexts: { trace: {
+        span_id: "abcdef1234567890", trace_id, data: kind === "root" ? data : {},
+      } },
+      spans: kind === "child" ? [{
+        span_id: "1234567890abcdef", trace_id, start_timestamp: 1, timestamp: 2, data,
+      }] : [],
+      extra: { message: "fake-private" },
+    })).toBeNull();
+  });
+
+  it("refuses inherited sampling before Slack spans start", () => {
+    const inheritOrSampleWith = vi.fn(() => 1);
+    for (const context of [
+      { normalizedRequest: { url: "https://example.invalid/api/v1/slack/start?ticket=fake" } },
+      { attributes: { "url.path": "/api/v1/Slack/events" } },
+      { name: "GET /slack/callback" },
+    ]) {
+      expect(sentryOptions.tracesSampler({ ...context, inheritOrSampleWith })).toBe(0);
+    }
+    expect(inheritOrSampleWith).not.toHaveBeenCalled();
+  });
+
+  it("keeps ordinary diagnostics, including error codes and state", () => {
+    const event = {
+      request: { url: "/api/v1/slack-stats?state=pending", query: { state: "pending" } },
+      tags: { requestId: "0123456789abcdef0123456789abcdef" },
+      extra: { code: "ETIMEDOUT", state: "pending", status: 503 },
+      message: "retry scheduled",
+    };
+    expect(sentryOptions.beforeSend(event)).toEqual(event);
+  });
+});
