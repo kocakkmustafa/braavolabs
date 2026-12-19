@@ -53,6 +53,7 @@ import { authRouter } from "./modules/auth/auth.router";
 import { ssoConfigRouter, ssoAuthRouter } from "./modules/sso/sso.router";
 import { voiceRouter, voiceWebhookRouter } from "./modules/voice/voice.router";
 import { researchRouter } from "./modules/research/research.router";
+import { slackRouter } from "./modules/slack/router";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.router";
 import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
 import { templatesRouter } from "./modules/templates/templates.router";
@@ -127,6 +128,20 @@ app.use((req, res, next) => {
   }
   next();
 });
+// Keep OAuth redirects, cookies, codes and signed payloads out of HTTP
+// logging and error capture. This integration has no implicit credentials.
+if (process.env.SLACK_CUSTOMER_OAUTH === "true") {
+  const { SLACK_CLIENT_ID: client, SLACK_CLIENT_SECRET: secret, SLACK_SIGNING_SECRET: signing,
+    SLACK_APP_ID: appId, SLACK_INSTALL_KEY: key } = process.env;
+  if (!client || !secret || !signing || !appId || !key || !/^[a-f0-9]{64}$/.test(key) ||
+      !env.API_PUBLIC_URL?.startsWith("https://") || !env.RLS_BIND_SYSTEM_SCOPE) {
+    throw new Error("Incomplete Slack OAuth configuration");
+  }
+  app.use("/api/v1/slack", slackRouter({
+    client, secret, signing, app: appId, key: Buffer.from(key, "hex"),
+    callback: env.API_PUBLIC_URL + "/api/v1/slack/callback",
+  }, redis));
+}
 app.use(capturePairingHandle);
 app.use(requestId);
 app.use(clientErrorMetrics);

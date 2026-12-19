@@ -1,0 +1,122 @@
+import express, { type Request, type Response } from "express";
+import type Redis from "ioredis";
+import { createHash } from "node:crypto";
+import { authMiddleware } from "../../middleware/auth";
+import { requirePermission } from "../../middleware/require-permission";
+import { prisma, tenantTx } from "../../lib/db";
+import { nonce, open, provider, scopes, seal, type Settings } from "./provider";
+import { receive } from "./events";
+
+const digest = (...args: string[]) => createHash("sha256").update(JSON.stringify(args)).digest("hex");
+const valid = (x: unknown): x is string => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
+const guard = (action: (req: Request, res: Response) => Promise<unknown>): express.RequestHandler =>
+  (req, res) => { void action(req, res).catch(() => res.sendStatus(502)); };
+const cookie = "__Host-slack-flow";
+
+export function slackRouter(config: Settings, cache: Pick<Redis, "set" | "getdel" | "get">, request = fetch) {
+  const router = express.Router();
+  const slack = provider(config, request);
+  router.use((_req, res, next) => {
+    res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" });
+    next();
+  });
+  router.post("/events", express.raw({ type: "application/json", inflate: false, limit: "128kb" }),
+    guard((req, res) => receive(config, req, res)));
+
+  // The desktop never receives the Slack code. The browser never receives
+  // the private completion handle. Store hashes only for lookup keys.
+  router.get("/launch", guard(async (req, res) => {
+    const ticket = req.query.ticket;
+    if (!valid(ticket)) return res.sendStatus(400);
+    const target = await cache.getdel("slack:launch:" + digest(ticket));
+    if (!target) return res.sendStatus(410);
+    const state = nonce(), browser = nonce();
+    await cache.set("slack:state:" + digest(state, browser), target, "EX", 300);
+    res.cookie(cookie, browser, { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 300000 });
+    const params = new URLSearchParams({
+      state, client_id: config.client, redirect_uri: config.callback, scope: scopes.join(","),
+    });
+    return res.redirect("https://slack.com/oauth/v2/authorize?" + params);
+  }));
+  router.get("/callback", guard(async (req, res) => {
+    const { state, code, error } = req.query;
+    const browser = req.headers.cookie?.match(/(?:^|;\s*)__Host-slack-flow=([a-f0-9]{64})(?:;|$)/)?.[1];
+    if (!valid(state) || !browser) return res.sendStatus(400);
+    const target = await cache.getdel("slack:state:" + digest(state, browser));
+    if (!target) return res.sendStatus(410);
+    res.clearCookie(cookie, { secure: true, path: "/" });
+    const accepted = error === undefined && typeof code === "string" && code.length > 0 && code.length <= 2048;
+    await cache.set("slack:result:" + target, accepted ? seal(config.key, target, code) : "denied", "EX", 120);
+    return res.type("text").send(accepted ? "Return to Braavolabs to finish connecting." : "Slack connection cancelled.");
+  }));
+
+  router.use(express.json({ limit: "2kb" }), authMiddleware, requirePermission("integration:credentials-manage"));
+  router.get("/", guard(async (req, res) => {
+    const tenantId = req.auth!.tenantId;
+    const installation = await prisma.slackInstallation.findUnique({
+      where: { tenantId }, select: { id: true, teamId: true, teamName: true, scopes: true, revoking: true },
+    });
+    return res.json({ installation });
+  }));
+  router.post("/start", guard(async (req, res) => {
+    const { tenantId, userId } = req.auth!;
+    if (await prisma.slackInstallation.count({ where: { tenantId } })) return res.sendStatus(409);
+    const ticket = nonce(), handle = nonce();
+    const target = digest(tenantId, userId, handle);
+    await cache.set("slack:active:" + digest(tenantId), target, "EX", 300);
+    await cache.set("slack:launch:" + digest(ticket), target, "EX", 60);
+    return res.json({ ticket, handle });
+  }));
+  router.post("/finish", guard(async (req, res) => {
+    const { tenantId, userId } = req.auth!;
+    const handle = req.body?.handle;
+    if (!valid(handle)) return res.sendStatus(400);
+    const target = digest(tenantId, userId, handle);
+    const active = "slack:active:" + digest(tenantId);
+    if (await cache.get(active) !== target) return res.sendStatus(410);
+    if (await cache.get("slack:used:" + target)) return res.sendStatus(410);
+    const result = await cache.getdel("slack:result:" + target);
+    if (!result) return res.json({ status: "waiting" });
+    if (!await cache.set("slack:used:" + target, "1", "EX", 300, "NX")) return res.sendStatus(410);
+    if (result === "denied") return res.json({ status: "denied" });
+    const grant = await slack.exchange(open(config.key, target, result));
+    const teamId = grant.team.id;
+    const sealed = seal(config.key, digest(config.app, tenantId, teamId), grant.access_token);
+    const connected = await tenantTx(async tx => {
+      if (await cache.get(active) !== target) return false;
+      // A workspace cannot be transferred by a reinstall. Never revoke a
+      // conflicting grant, which may be the incumbent bot's very same token.
+      const inserted = await tx.slackInstallation.createMany({ skipDuplicates: true, data: [{
+        tenantId, teamId, teamName: grant.team.name, appId: config.app,
+        botUserId: grant.bot_user_id, scopes, sealed,
+      }] });
+      if (!inserted.count) return false;
+      await tx.activityLog.create({ data: { tenantId, actor: userId, action: "slack.connect", resource: "slack" } });
+      return true;
+    });
+    return connected ? res.json({ status: "connected" }) : res.sendStatus(409);
+  }));
+  router.post("/disconnect", guard(async (req, res) => {
+    const { tenantId, userId } = req.auth!;
+    const id = req.body?.id;
+    if (typeof id !== "string" || !id) return res.sendStatus(400);
+    const row = await tenantTx(async tx => {
+      const where = { tenantId, id, appId: config.app };
+      if (!(await tx.slackInstallation.updateMany({ where, data: { revoking: true } })).count) return null;
+      return tx.slackInstallation.findFirst({ where });
+    });
+    if (!row) return res.sendStatus(404);
+    // Quarantine before network I/O. On ambiguous failure only retry is available.
+    const token = open(config.key, digest(config.app, tenantId, row.teamId), row.sealed);
+    if (!await slack.revoke(token)) return res.sendStatus(502);
+    await tenantTx(async tx => {
+      const deleted = await tx.slackInstallation.deleteMany({ where: { tenantId, id } });
+      if (deleted.count) await tx.activityLog.create({ data: {
+        tenantId, actor: userId, action: "slack.disconnect", resource: "slack", resourceId: id,
+      } });
+    });
+    return res.json({ disconnected: true });
+  }));
+  router.use((_: unknown, _req: Request, res: Response, _next: express.NextFunction) => res.sendStatus(400));
+  return router;
+}

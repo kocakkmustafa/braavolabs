@@ -10,6 +10,7 @@ datasource db {
 // ─── TENANT & AUTH ──────────────────────────────────────
 
 model Tenant {
+  slackInstallation SlackInstallation?
   mcpRunActors McpRunActor[]
   mcpBindings McpBinding[]
   reviewSubjects ReviewSubject[]
@@ -2784,4 +2785,20 @@ model RunToolCompletion {
   @@id([tenantId, runId, eventId])
   @@unique([tenantId, runId, sequence])
   @@map("run_tool_completions")
+}
+
+model SlackInstallation {
+  id         String   @id @default(uuid())
+  tenantId   String   @unique @map("tenant_id")
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  teamId     String   @unique @map("team_id")
+  teamName   String   @map("team_name")
+  botUserId  String   @map("bot_user_id")
+  appId      String   @map("app_id")
+  scopes     String[]
+  sealed     String
+  revoking   Boolean  @default(false)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("slack_installations")
 }
