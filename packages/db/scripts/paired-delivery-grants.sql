@@ -12,4 +12,5 @@ GRANT SELECT ON paired_outbox TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION lock_paired_grant(text,text,text) TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION commit_signed_paired_decision(text,text,text,text,text,text,text,text,text,text,text,bigint,text) TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION public.read_paired_receipt(text,text,text) TO aicos_pairing;
+GRANT EXECUTE ON FUNCTION public.read_paired_link(text,text,text) TO aicos_pairing;
 COMMIT;
