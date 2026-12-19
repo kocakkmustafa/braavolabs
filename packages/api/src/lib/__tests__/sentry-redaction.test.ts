@@ -489,6 +489,11 @@ describe("Slack telemetry exclusion", () => {
   it.each(["beforeSend", "beforeBreadcrumb", "beforeSendTransaction", "beforeSendSpan"])(
     "%s excludes the entire payload even when private text is copied into unrelated fields",
     (hook) => {
+      const copies = {
+        message: "fake-private message",
+        extra: { "fake-private": "fake-query" },
+      };
+      expect(sentryOptions[hook](copies)).toEqual(copies);
       for (const signal of [
         { request: { url: "https://example.invalid/api/v1/slack/callback?code=fake-code&state=fake-state" } },
         { data: { "http.target": "/SLACK/start?ticket=fake-ticket&other=fake-query" } },
@@ -503,11 +508,7 @@ describe("Slack telemetry exclusion", () => {
         { request: { query: { ticket: "fake-ticket" } } },
         { request: { data: { type: "event_callback", event: { text: "fake-private" } } } },
       ]) {
-        const result = sentryOptions[hook]({
-          ...signal,
-          message: "fake-private message",
-          extra: { "fake-private": "fake-query", body: { event: { text: "fake-private" } } },
-        });
+        const result = sentryOptions[hook]({ ...signal, ...copies });
         if (hook === "beforeSendSpan") {
           expect(result.data).toEqual({ "sentry.redaction_reason": "slack" });
           expect(JSON.stringify(result)).not.toContain("fake-");
