@@ -179,6 +179,7 @@ const aiConfigSchema = z.object({
 });
 
 const preferenceSchema = aiConfigSchema.pick({ provider: true, fallbackOrder: true })
+  .extend({ provider: z.enum([...aiConfigSchema.shape.provider.options, "DEEPSEEK", "KIMI", "QWEN", "ZHIPU"]) })
   .required().strict();
 
 // Canonical plans may configure self-hosted LLM providers (Ollama, LM Studio,
@@ -203,7 +204,8 @@ settingsRouter.put("/ai-config", requirePermission("settings:ai-config"), async 
     const isLocal = (LOCAL_PROVIDER_LITERALS as readonly string[]).includes(provider);
 
     // Plan gate mirrors the canonical two-plan UI guard.
-    if (isLocal) {
+    // Removing an existing backup must remain possible after a downgrade.
+    if (isLocal && !(preferenceOnly.success && fallbackOrder === null)) {
       const tenant = await prisma.tenant.findUnique({
         where: { id: req.auth!.tenantId },
         select: { plan: true },

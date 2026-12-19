@@ -67,3 +67,15 @@ it("rejects stale edits of the default or missing providers", async () => {
     await expect(settings({ provider, fallbackOrder: null })).rejects.toThrow();
   }
 });
+it.each(["DEEPSEEK", "KIMI", "QWEN", "ZHIPU"])("can rank every stored %s provider", async provider => {
+  rows.push({ ...rows[0], provider, isDefault: false });
+  await settings({ provider, fallbackOrder: 2 });
+  expect(await chain()).toEqual(["OPENAI", provider]);
+  await settings({ provider, fallbackOrder: null });
+  expect(await chain()).toEqual(["OPENAI"]);
+});
+it("can remove a local backup without a current paid plan", async () => {
+  rows.push({ ...rows[0], provider: "OLLAMA", isDefault: false, fallbackOrder: 1 });
+  await settings({ provider: "OLLAMA", fallbackOrder: null });
+  expect(await chain()).toEqual(["OPENAI"]);
+});
