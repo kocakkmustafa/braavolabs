@@ -1,3 +1,4 @@
+import { claimN8nPermit, controlReview, matchesN8n, reviewFor } from "../external/n8n-approval";
 import { memberCompany } from "../../lib/company-scope";
 import { logger as taskLogger } from "../../lib/logger";
 import { auditHandler } from "./audit-export";
@@ -170,6 +171,8 @@ approvalRouter.get("/", async (req, res, next) => {
     // BRA-SEC-01: strip Company.config secrets (webhookSecret etc.) from the nested company.
     const safe = page.map((ap) => ({
       ...ap,
+      ...(ap.type === "EXTERNAL_CONTROL" && ap.status === "PENDING" && reviewFor(ap, req.auth!.userId)
+        ? { controlReview: reviewFor(ap, req.auth!.userId) } : {}),
       ...(expiryView ? { status: "EXPIRED" as const } : {}),
       run: ap.run && {
         ...ap.run,
@@ -309,6 +312,7 @@ async function cancelRunAfterReject(tx: DecideTx, runId: string, tenantId: strin
 }
 
 const decideSchema = z.object({
+  controlReview: controlReview.optional(),
   decision: z.enum(["APPROVED", "REJECTED"]),
   // CLI/operator rationale is audit-only. Keep it separate from an INPUT
   // answer so approving with a reason never sends that text to the agent.
@@ -333,7 +337,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ("envelope" in req.body || "signature" in req.body || "protocol" in req.body || "confirmed" in req.body || "payload" in req.body))) {
       throw new AppError(400, "Use the paired decision protocol");
     }
-    const { decision, note, reason } = decideSchema.parse(req.body);
+    const { decision, note, reason, controlReview: review } = decideSchema.parse(req.body);
     const auditReason = reason?.trim();
 
     const approval = await prisma.approval.findUnique({
@@ -350,6 +354,25 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
         ? (approval.metadata as Record<string, unknown>)
         : {};
+    const external = approval.type === "EXTERNAL_CONTROL" && decision === "APPROVED";
+    if (review && note?.trim()) throw new AppError(400, "Use reason for a control decision");
+    if (review && !external) throw new AppError(409, "Control changed");
+    const companyId = approval.run.pipeline.company.id;
+    const actor = req.auth!;
+    const checkControl = async (conn: import("@prisma/client").ExternalConnection) => {
+      if (conn.platform !== "N8N" && !prevMeta.n8n && !review) return;
+      if (approval.tenantId !== actor.tenantId || !["ADMIN", "OWNER"].includes(actor.role) ||
+          !await matchesN8n(approval, actor, companyId, conn, review)) {
+        throw new AppError(409, "Fresh n8n approval required");
+      }
+    };
+    if (external) {
+      const conn = typeof prevMeta.connectionId === "string" && await prisma.externalConnection.findFirst({
+        where: { id: prevMeta.connectionId, tenantId: actor.tenantId, OR: [{ companyId: null }, { companyId }] },
+      });
+      if (!conn) throw new AppError(409, "Connection unavailable");
+      await checkControl(conn);
+    }
     const boundedInput = approval.type === "INPUT" && typeof prevMeta.questionAgentId === "string";
     if (boundedInput && decision === "APPROVED" && !note?.trim()) {
       throw new AppError(400, "An answer is required for this question");
@@ -386,7 +409,14 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
 
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
-        where: { id: approval.id, status: "PENDING", run: { pipeline: { company: memberCompany(req.auth!) } } },
+        where: { id: approval.id, status: "PENDING",
+          ...(review ? { consumedAt: null, expiresAt: { gt: decidedAt } } : {}),
+          ...(external ? { type: approval.type, runId: approval.runId, metadata: { equals: prevMeta as import("@prisma/client").Prisma.InputJsonObject } } : {}),
+          run: {
+            ...(review ? { status: "WAITING_APPROVAL" as const, OR: [{ state: null }, { state: "NEEDS_APPROVAL" as const }] } : {}),
+            pipeline: { company: { ...memberCompany(req.auth!), ...(review ? { id: companyId } : {}) } },
+          },
+        },
         data: {
           status: decision,
           decidedBy: req.auth!.userId,
@@ -528,7 +558,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         const acknowledge = process.env.RUN_TASK_EFFECTS === "true"
           ? await (await import("../../lib/task-effects")).claimControl(req.auth!.tenantId, approval.runId, { connectionId, action, targetId })
           : undefined;
-        const r = await runControlAction({ conn, actor: req.auth!.userId, type: action, targetId });
+        if (!review) await checkControl(conn);
+        const permit = review ? await claimN8nPermit(approval, actor, companyId, conn, review) : undefined;
+        const r = await runControlAction({ ...(permit ? { permit } : {}), conn, actor: req.auth!.userId, type: action, targetId });
         await acknowledge?.().catch(() => taskLogger.warn({ runId: approval.runId }, "Control acknowledgement unavailable"));
         resultText = `External control ${action} executed: ${r.detail ?? "ok"}`;
       } catch (err) {

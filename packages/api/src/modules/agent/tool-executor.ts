@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { effectiveAutonomy } from "../company/team-defaults";
 /**
  * Tool Executor — executes tool calls with approval gates,
  * rate limiting, tenant isolation, and audit logging.
  */
 
+import { pinN8n } from "../external/n8n-approval";
 import { allowedTarget, controlInput, usesWebhook } from "../external/webhook";
 import { prisma, tenantTx } from "../../lib/db";
 import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
@@ -899,7 +901,7 @@ export async function executeTool(
     // platform + label for a human-readable approval card.
     const conn = await prisma.externalConnection.findFirst({
       where: { id: connectionId, tenantId: context.tenantId },
-      select: { id: true, tenantId: true, platform: true, label: true, enabled: true, encryptedCredentials: true },
+      select: { id: true, tenantId: true, platform: true, label: true, enabled: true, encryptedCredentials: true, companyId: true, updatedAt: true, baseUrl: true },
     });
     if (!conn) {
       return {
@@ -912,17 +914,26 @@ export async function executeTool(
     if (!allowedTarget(conn, action, targetId)) {
       return { output: null, status: "FAILED", durationMs: Date.now() - start, error: "Invalid control target" };
     }
-    const description = usesWebhook(conn.platform)
+    const approvalId = randomUUID();
+    const n8n = conn.platform === "N8N" ? await pinN8n(conn, {
+      tenantId: context.tenantId, companyId: context.companyId ?? "", runId: context.runId,
+      approvalId, runStepId: context.runStepId ?? "", connectionId, action, targetId,
+    }) : null;
+    if (conn.platform === "N8N" && !n8n) {
+      return { output: null, status: "FAILED", durationMs: Date.now() - start, error: "No current n8n run authority" };
+    }
+    const description = n8n ? `${action} N8N · ${connectionId} · ${targetId} · ${context.runId}` : usesWebhook(conn.platform)
       ? `${action} ${conn.platform} webhook ${targetId}`
       : `${action} ${conn.platform} automation "${conn.label}"`;
     const approval = await prisma.approval.create({
       data: {
         runId: context.runId,
         tenantId: context.tenantId, // SEC-BRA-05
+        ...(n8n ? { id: approvalId, expiresAt: new Date(Date.now() + 5 * 60_000) } : {}),
         type: "EXTERNAL_CONTROL",
         description: description.slice(0, 2000),
         // BRA-UX-API-01c: riskLevel registry meta'sından; TRIGGER geri alınamaz, PAUSE/RESUME birbirinin tersi.
-        metadata: { toolName, connectionId, action, targetId, riskLevel: meta.riskLevel, reversible: action !== "TRIGGER" } as any,
+        metadata: { toolName, ...(n8n ? { n8n } : {}), connectionId, action, targetId, riskLevel: meta.riskLevel, reversible: action !== "TRIGGER" } as any,
         status: "PENDING",
       },
     });
