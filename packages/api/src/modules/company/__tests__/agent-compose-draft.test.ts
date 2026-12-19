@@ -87,64 +87,59 @@ describe("compose draft/confirm", () => {
     expect(db.prisma.company.findFirst).toHaveBeenCalledWith({ where: { id: "company-a", tenantId: "tenant-a" } });
   });
 
-  it("taslak → oluştur, eski compose ile aynı ajan alanlarını ve audit'i yazar", async () => {
+  it("only creates the reviewed draft, without a second model call", async () => {
     const d = await call("/:id/agents/compose/draft", DESC);
-    composeAgent.mockClear();
-    const c = await call("/:id/agents/compose/confirm", { draft: d.body.draft });
-    expect(composeAgent).toHaveBeenCalledTimes(0); // confirm LLM çağırmaz
-    const old = await call("/:id/agents/compose", DESC);
+    const draft = { ...d.body.draft, systemPrompt: "This is the reviewed prompt." };
+    const c = await call("/:id/agents/compose/confirm", { confirmed: true, draft });
     expect(c.status).toBe(201);
-    expect(c.body.agent).toEqual(old.body.agent);
-    expect(old.body).toMatchObject({ droppedTools: ["fake_tool"], provider: "anthropic", tokens: { input: 10, output: 20 } });
-    expect(db.prisma.agent.create).toHaveBeenCalledTimes(2);
+    expect(c.body.agent).toMatchObject(draft);
+    expect(db.prisma.agent.create).toHaveBeenCalledTimes(1);
     expect(db.prisma.activityLog.create.mock.calls[0][0].data).toMatchObject({
       tenantId: "tenant-a", actor: "u1", action: "agent.compose", resource: "agent", resourceId: "agent-1" });
-    expect(composeAgent).toHaveBeenCalledTimes(1); // yalnız eski compose
+    expect(composeAgent).toHaveBeenCalledTimes(1);
   });
 
-  it("eski compose yanıt şekli değişmez", async () => {
-    const r = await call("/:id/agents/compose", DESC);
-    expect(r.status).toBe(201);
-    expect(Object.keys(r.body).sort()).toEqual(["agent", "droppedTools", "model", "provider", "tokens"]);
-    expect(db.prisma.activityLog.create.mock.calls[0][0].data.details).toMatchObject({ provider: "anthropic", descriptionLength: DESC.description.length });
+  it.each([DESC, { ...DESC, confirmed: true }])("retires one-step compose before generation", async body => {
+    expect((await call("/:id/agents/compose", body)).status).toBe(410);
+    expect(composeAgent).not.toHaveBeenCalled();
+    expect(db.prisma.agent.create).not.toHaveBeenCalled();
+    expect(db.prisma.activityLog.create).not.toHaveBeenCalled();
   });
 
-  it("fazladan anahtarlar kayda geçmez (autonomy/model/provider/budget)", async () => {
-    const r = await call("/:id/agents/compose/confirm", { draft: { ...LLM.agent, autonomy: "AUTONOMOUS", model: "x", provider: "p", budget: 9, companyId: "evil" } });
-    expect(r.error).toBeUndefined();
-    expect(db.prisma.agent.create.mock.calls[0][0].data).toEqual({
-      companyId: "company-a", name: "Destek", role: "support_bot", systemPrompt: LLM.agent.systemPrompt, tools: ["web_search"] });
-  });
-
-  it("__proto__ anahtarlı gövde prototipi kirletmez ve kayda geçmez", async () => {
-    const body = JSON.parse(JSON.stringify({ draft: { ...LLM.agent, tools: [] } }).replace('"draft":{', '"draft":{"__proto__":{"autonomy":"AUTONOMOUS","polluted":true},'));
-    expect(Object.keys(body.draft)).toContain("__proto__");
+  it.each([
+    { draft: LLM.agent },
+    { confirmed: false, draft: LLM.agent },
+    { confirmed: "true", draft: LLM.agent },
+    { confirmed: true, action: "REJECT", draft: LLM.agent },
+    { confirmed: true, draft: { ...LLM.agent, decision: "cancel" } },
+    { confirmed: true, draft: { ...LLM.agent, autonomy: "AUTONOMOUS", model: "x", provider: "p", budget: 9, companyId: "evil" } },
+    { confirmed: true, draft: { ...LLM.agent, ["__proto__"]: { polluted: true } } },
+  ])("rejects ambiguous or unapproved drafts before any write", async body => {
     const r = await call("/:id/agents/compose/confirm", body);
-    expect(r.error).toBeUndefined();
-    const data = db.prisma.agent.create.mock.calls[0][0].data;
-    expect(Object.keys(data).sort()).toEqual(["companyId", "name", "role", "systemPrompt", "tools"]);
+    expect(r.error?.name).toBe("ZodError");
+    expect(db.prisma.agent.create).not.toHaveBeenCalled();
+    expect(db.prisma.activityLog.create).not.toHaveBeenCalled();
     expect(({} as any).polluted).toBeUndefined();
-    expect(data.polluted).toBeUndefined();
   });
 
   it("confirm güvenilmez araç adlarını düşürür", async () => {
-    const r = await call("/:id/agents/compose/confirm", { draft: { ...LLM.agent, tools: ["web_search", "rm_rf"] } });
+    const r = await call("/:id/agents/compose/confirm", { confirmed: true, draft: { ...LLM.agent, tools: ["web_search", "rm_rf"] } });
     expect(r.body.droppedTools).toEqual(["rm_rf"]);
     expect(db.prisma.agent.create.mock.calls[0][0].data.tools).toEqual(["web_search"]);
   });
 
   it.each(["draft", "confirm"])("yabancı tenant %s 404, yazma yok", async (k) => {
-    const r = await call(`/:id/agents/compose/${k}`, k === "draft" ? DESC : { draft: LLM.agent }, "tenant-b");
+    const r = await call(`/:id/agents/compose/${k}`, k === "draft" ? DESC : { confirmed: true, draft: LLM.agent }, "tenant-b");
     expect(r.error).toMatchObject({ statusCode: 404 });
     expect(db.prisma.agent.create).not.toHaveBeenCalled();
     expect(composeAgent).not.toHaveBeenCalled();
   });
 
   it.each([
-    { draft: { ...LLM.agent, role: "Bad Role" } },
-    { draft: { ...LLM.agent, systemPrompt: "kısa" } },
-    { draft: { ...LLM.agent, tools: Array(21).fill("web_search") } },
-    { draft: null },
+    { confirmed: true, draft: { ...LLM.agent, role: "Bad Role" } },
+    { confirmed: true, draft: { ...LLM.agent, systemPrompt: "kısa" } },
+    { confirmed: true, draft: { ...LLM.agent, tools: Array(21).fill("web_search") } },
+    { confirmed: true, draft: null },
     {},
   ])("geçersiz taslak ZodError (400 hata işleyicisi), yazma yok", async (body) => {
     const r = await call("/:id/agents/compose/confirm", body);

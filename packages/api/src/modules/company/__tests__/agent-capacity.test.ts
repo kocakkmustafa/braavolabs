@@ -140,7 +140,7 @@ describe("router wiring guard (source level)", () => {
     const next = src.indexOf("companyRouter.", start + 10);
     return src.slice(start, next === -1 ? undefined : next);
   };
-  it.each(["/:id/agents/compose", "/:id/agents/compose/draft"])("%s prechecks the quota BEFORE the LLM call", (route) => {
+  it.each(["/:id/agents/compose/draft"])("%s prechecks the quota BEFORE the LLM call", (route) => {
     const body = handlerBody(route);
     const pre = body.indexOf("precheckAgentCapacity(");
     const llm = body.indexOf("runComposer(");
@@ -148,7 +148,7 @@ describe("router wiring guard (source level)", () => {
     expect(llm, `${route} runComposer`).toBeGreaterThan(-1);
     expect(pre).toBeLessThan(llm);
   });
-  it.each(["/:id/agents", "/:id/agents/compose/confirm"])("%s (and compose via persistComposedAgent) insert through createAgentGuarded", (route) => {
+  it.each(["/:id/agents", "/:id/agents/compose/confirm"])("%s insert through createAgentGuarded", (route) => {
     expect(handlerBody(route)).toMatch(/createAgentGuarded|persistComposedAgent/);
   });
   it("no raw prisma.agent.create is left in the company router", () => {
