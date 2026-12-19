@@ -16,11 +16,12 @@ const validChannel = (c: Channel) => Boolean(c?.tenantId && c.userId && uuid.saf
   uuid.safeParse(c.connectionId).success);
 const enabled = () => process.env.RUN_EXECUTION_HOST === "true" && process.env.COMPUTER_ASSIGNMENTS === "true";
 
-async function current(tx: Tx, a: Attempt) {
+async function current(tx: Tx, a: Attempt, renew = false) {
   const { tenantId, userId, runId, stepId, attempt, sessionId, revision } = a;
   const membership = await readWorkSession(tx, { tenantId, userId }, runId);
   if (!membership || membership.closed || membership.sessionId !== sessionId ||
-      membership.revision !== revision || !Number.isSafeInteger(revision)) return false;
+      (renew ? membership.revision < revision : membership.revision !== revision) ||
+      !Number.isSafeInteger(membership.revision)) return false;
   const rows = await tx.$queryRaw<{ id: string; started_at: Date }[]>`
     SELECT s.id, s.started_at FROM run_steps s
     JOIN runs r ON r.id = s.run_id
@@ -29,10 +30,11 @@ async function current(tx: Tx, a: Attempt) {
     WHERE r.tenant_id = ${tenantId} AND r.owner_user_id = ${userId}
       AND r.id = ${runId} AND r.status = 'RUNNING' AND r.completed_at IS NULL
       AND (r.state IS NULL OR r.state = 'RUNNING') AND c.status = 'ACTIVE'
-      AND w.revision = ${revision} AND NOT w.closed
+      AND w.revision = ${membership.revision} AND NOT w.closed
       AND s.status = 'RUNNING' AND s.completed_at IS NULL
     FOR SHARE OF r,s,w`;
-  return rows.length === 1 && rows[0].id === stepId && rows[0].started_at?.getTime() === attempt.getTime();
+  return rows.length === 1 && rows[0].id === stepId && rows[0].started_at?.getTime() === attempt.getTime()
+    ? membership.revision : false;
 }
 
 function scoped<T>(tenantId: string, work: (tx: Tx) => Promise<T>) {
@@ -66,9 +68,13 @@ export async function reportComputer(channel: Channel, id: string, sequence: num
     if (event === "end") {
       return (await tx.executionAssignment.updateMany({ where: { tenantId, id, ended: false }, data: { ended: true } })).count === 1;
     }
-    if (a.sequence + 1 !== sequence || !await current(tx, { ...a, revision: Number(a.revision) })) return false;
+    if (a.sequence + 1 !== sequence) return false;
+    // Progress writes advance the session. Only a new authenticated report
+    // can rebind the same live attempt to that newer revision.
+    const revision = await current(tx, { ...a, revision: Number(a.revision) }, true);
+    if (!revision) return false;
     return (await tx.$executeRaw`
-      UPDATE execution_assignments SET sequence = ${sequence}, expires_at = clock_timestamp()+interval '15 seconds'
+      UPDATE execution_assignments SET revision = ${revision}, sequence = ${sequence}, expires_at = clock_timestamp()+interval '15 seconds'
       WHERE tenant_id = ${tenantId} AND id = ${id}::uuid AND NOT ended
         AND sequence = ${sequence - 1} AND expires_at > clock_timestamp()`) === 1;
   });

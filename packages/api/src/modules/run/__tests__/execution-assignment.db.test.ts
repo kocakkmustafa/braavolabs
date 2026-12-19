@@ -76,18 +76,29 @@ describe.skipIf(!hasTestDb)("computer execution assignment", () => {
       expect(await read()).toMatchObject({ executionHost: "computer", executionAssignment: {
         runId, sessionId, revision, stepId, startedAt: attempt.toISOString(), computer: channel.computerId.slice(-12),
       } });
+      await db.runStep.update({ where: { id: stepId }, data: { reasoning: "progress" } });
+      expect((await read()).executionHost).toBe("unknown");
+      expect(await reportComputer(channel, id, 2, "running")).toBe(true);
+      expect((await read()).executionAssignment.revision).toBeGreaterThan(revision);
       await db.executionAssignment.updateMany({ where: { tenantId, id }, data: { expiresAt: new Date(0) } });
-      expect(await reportComputer(channel, id, 2, "running")).toBe(false);
+      expect(await reportComputer(channel, id, 3, "running")).toBe(false);
       expect((await read()).executionHost).toBe("unknown");
       const retry = new Date(attempt.getTime() + 1);
       await db.runStep.update({ where: { id: stepId }, data: { startedAt: retry } });
       expect(await reserveComputer(a, channel)).toBeNull();
       const next = (await reserveComputer({ ...a, revision: (await read()).workSessionUsage.revision, attempt: retry }, channel))!;
       expect(await reportComputer(channel, next, 1, "running")).toBe(true);
-      await db.$transaction(tx => changeWorkSession(tx, actor, companyId, sessionId));
+      await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } });
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
       expect(await reportComputer(channel, next, 2, "running")).toBe(false);
+      const last = new Date(retry.getTime() + 1);
+      await db.runStep.update({ where: { id: stepId }, data: { startedAt: last } });
+      const finalId = (await reserveComputer({ ...a, revision: (await read()).workSessionUsage.revision, attempt: last }, channel))!;
+      expect(await reportComputer(channel, finalId, 1, "running")).toBe(true);
+      await db.$transaction(tx => changeWorkSession(tx, actor, companyId, sessionId));
+      expect(await reportComputer(channel, finalId, 2, "running")).toBe(false);
       expect((await read()).executionHost).toBe("unknown");
-      expect(await reportComputer(channel, next, 3, "end")).toBe(true);
+      expect(await reportComputer(channel, finalId, 3, "end")).toBe(true);
     } finally {
       vi.unstubAllEnvs();
       await dropTenants(db, [tenantId]);

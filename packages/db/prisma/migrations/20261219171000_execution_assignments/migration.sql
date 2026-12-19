@@ -19,4 +19,26 @@ CREATE TABLE execution_assignments (
 );
 ALTER TABLE execution_assignments ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_rls ON execution_assignments USING (tenant_id = current_tenant_id());
+
+-- A pause or replaced claim cannot revive an old channel even if a later
+-- resume happens to reuse the same millisecond timestamp.
+CREATE INDEX execution_assignments_live_run ON execution_assignments(run_id) WHERE NOT ended;
+CREATE FUNCTION end_execution_assignment() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'runs' THEN
+    UPDATE execution_assignments SET ended = true WHERE run_id = OLD.id AND NOT ended;
+  ELSE
+    UPDATE execution_assignments SET ended = true WHERE step_id = OLD.id AND NOT ended;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER end_run_execution AFTER UPDATE ON runs FOR EACH ROW
+WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.state IS DISTINCT FROM NEW.state
+  OR OLD.owner_user_id IS DISTINCT FROM NEW.owner_user_id OR OLD.completed_at IS DISTINCT FROM NEW.completed_at)
+EXECUTE FUNCTION end_execution_assignment();
+CREATE TRIGGER end_step_execution AFTER UPDATE ON run_steps FOR EACH ROW
+WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.started_at IS DISTINCT FROM NEW.started_at
+  OR OLD.run_id IS DISTINCT FROM NEW.run_id OR OLD.completed_at IS DISTINCT FROM NEW.completed_at)
+EXECUTE FUNCTION end_execution_assignment();
 COMMIT;

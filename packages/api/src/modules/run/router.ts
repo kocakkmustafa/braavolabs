@@ -214,8 +214,9 @@ runRouter.get("/:id", async (req, res, next) => {
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
       ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
     const session = receipts && sessionsEnabled() ? { workSessionUsage: await readWorkSessionUsage(req.auth!, run.id) } : {};
-    if (host.executionHost === "unknown" && "workSessionUsage" in session) {
-      host = await computerLocation(req.auth!, run, session.workSessionUsage) ?? host;
+    if (host.executionHost && process.env.COMPUTER_ASSIGNMENTS === "true") {
+      // Process-local provider observations cannot establish dispatch location.
+      host = await computerLocation(req.auth!, run, session.workSessionUsage) ?? { executionHost: "unknown" };
     }
     if (host.executionHost || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
     res.json({ ...run, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...labels?.(run.id), steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
