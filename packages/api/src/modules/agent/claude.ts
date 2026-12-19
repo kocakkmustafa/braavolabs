@@ -245,6 +245,7 @@ export interface AgentTurnResult {
 }
 
 export interface AgentLoopResult {
+  effectiveReasoningEffort?: ReasoningEffort;
   finalContent: string;
   turns: AgentTurnResult[];
   totalInputTokens: number;
@@ -1143,6 +1144,7 @@ async function runProviderAgentLoopInner(
   // bidirectional converters needed, plan A8).
   const pendingLinks: ProviderChainLink[] = [...(failover?.chain ?? [])];
   let activeSource: ProviderChainSource | undefined = failover?.source;
+  let effectiveReasoningEffort: ReasoningEffort | undefined;
   const authorizeModel = teamDispatch(config.tenantId, govContext, failover?.tenantId);
   const cbTenant = failover?.tenantId ?? govContext?.tenantId;
   // SEC-BRA-06c: acting tenant for ungoverned tool scoping (also on the aiConfigOverride path).
@@ -1330,6 +1332,7 @@ async function runProviderAgentLoopInner(
       // The active link can change between turns or after a provider failure.
       // Bind the effective effort to this attempt and recheck on transport retries.
       const effort = authorizeModel ? await authorizeModel(callConfig, config.reasoningEffort) : config.reasoningEffort;
+      if (authorizeModel) effectiveReasoningEffort = effort;
       const checkAttempt = authorizeModel ? async () => {
         await beforeModel?.();
         await authorizeModel(callConfig, config.reasoningEffort);
@@ -1359,7 +1362,7 @@ async function runProviderAgentLoopInner(
           maxTokens,
           wantNativeTools ? toolDefs : undefined,
           effort,
-          checkAttempt,
+          beforeModel,
         );
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
@@ -1374,7 +1377,7 @@ async function runProviderAgentLoopInner(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
-          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, checkAttempt);
+          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel);
         }
         throw err;
       }
@@ -1589,6 +1592,7 @@ async function runProviderAgentLoopInner(
   const lastTurn = turns[turns.length - 1];
 
   return {
+    ...(effectiveReasoningEffort ? { effectiveReasoningEffort } : {}),
     finalContent: lastTurn?.content ?? "",
     turns,
     totalInputTokens,

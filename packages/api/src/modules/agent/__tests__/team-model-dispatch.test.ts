@@ -58,3 +58,15 @@ it.each([true,false])("checks the resolved fallback independently (allowed=%s)",
     expect(m.send).toHaveBeenCalledTimes(1);
   }
 });
+
+it("blocks direct completion without a team and disallowed direct provider before send", async () => {
+  const { chatCompletion } = await import("../../../services/ai-client");
+  const { runWithTenant } = await import("../../../lib/tenant-context");
+  await expect(runWithTenant(actor.tenantId, () => chatCompletion({...primary,apiKey:""}, "", []))).rejects.toThrow("Team model");
+  await expect(withTeamActor(actor,"team", () => chatCompletion({...primary,model:"glm-4.7",apiKey:""}, "", []))).rejects.toThrow("Team model");
+  expect(m.send).not.toHaveBeenCalled();
+});
+it("separates effective effort from the submitted value", async () => {
+  await expect(run({aiConfigOverride:{...primary,apiKey:"synthetic"},reasoningEffort:"high"}))
+    .resolves.toMatchObject({effectiveReasoningEffort:"medium"});
+});

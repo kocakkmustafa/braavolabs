@@ -1,3 +1,4 @@
+import { teamDispatch } from "./team-model-policy";
 import { reportedModel } from "../lib/modelPricing";
 /**
  * Unified AI Client — routes to the correct provider based on tenant config.
@@ -1013,6 +1014,20 @@ export async function chatCompletion(
   }
   // Before credentials, DNS, retries or any transport; unsupported explicit controls fail closed.
   assertReasoningEffortSupported(config, options.reasoningEffort);
+  // Direct completions also cross this boundary. Anonymous calls cannot
+  // establish authority for a configured team, even on transport retries.
+  const authorize = teamDispatch();
+  if (authorize) {
+    const { assertResumeClaim, reasoningEffort } = options;
+    options = {
+      ...options,
+      reasoningEffort: await authorize(config, reasoningEffort),
+      assertResumeClaim: async () => {
+        await assertResumeClaim?.();
+        await authorize(config, reasoningEffort);
+      },
+    };
+  }
   const tools = options.tools?.length ? options.tools : undefined;
   logger.debug(
     { provider: config.provider, model: config.model, toolCount: tools?.length ?? 0 },
