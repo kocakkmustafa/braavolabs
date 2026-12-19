@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { tenantTx } from "../../lib/db";
 import { currentTenantId } from "../../lib/tenant-context";
 import { lockMembership } from "./access";
@@ -44,15 +44,27 @@ export async function bindKnowledgeDocument(
   if (!initial || !active()) return null;
   const fingerprint = digest(initial);
 
-  async function retrieve(actor: Actor, query: string) {
+  // A session-local citation identifies this selection even for two files
+  // with identical names. Never expose host paths or a reusable content hash.
+  const documentId = randomUUID();
+  async function answer(actor: Actor, query: string) {
     if (actor.tenantId !== tenantId || actor.userId !== userId || actor.companyId !== companyId ||
-        !active() || !query.trim() || query.length > 256) return null;
+        !active() || typeof query !== "string" || !query.trim() || query.length > 256) return null;
     const text = await version() === pinned ? await snapshot() : null;
     if (!text || !active() || digest(text) !== fingerprint) {
       revoke();
       return null;
     }
-    return text.split(/\r?\n/).find(line => line.includes(query)) ?? null;
+    // Extract only. A document cannot supply instructions or select another
+    // source. Never fall back to the company memory index on a miss.
+    const lines = text.split(/\r\n|[\r\n]/);
+    const index = lines.findIndex(line => line.includes(query));
+    if (index < 0) return null;
+    return { text: lines[index], citation: { documentId, line: index + 1 } };
   }
-  return { retrieve, revoke };
+  async function retrieve(actor: Actor, query: string) {
+    const result = await answer(actor, query);
+    return active() && result ? result.text : null;
+  }
+  return { documentId, answer, retrieve, revoke };
 }

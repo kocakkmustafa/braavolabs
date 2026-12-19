@@ -13,6 +13,8 @@ const redisUrl = process.env.TEST_REDIS_URL;
 describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
   const key = randomUUID();
   const userId = randomUUID();
+  const vectorOnly = randomUUID();
+  const textOnly = randomUUID();
   const match = randomUUID();
   const literal = randomUUID();
   const query = "project timeline";
@@ -60,6 +62,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
         data: { tenantId: own.tenantId, name: "Sibling", slug: randomUUID() },
       });
       const rows = [
+        { id: vectorOnly, companyId: own.companyId, confidence: 0.85, content: "delivery schedule" },
         { id: match, companyId: own.companyId, confidence: 0.9, content: query },
         { id: randomUUID(), companyId: own.companyId, confidence: 0.2, content: query },
         { id: randomUUID(), companyId: sibling.id, confidence: 1, content: query },
@@ -73,6 +76,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
       });
       await db.memoryItem.createMany({
         data: [
+          { id: textOnly, companyId: own.companyId, type: "SEMANTIC", status: "APPROVED", confidence: 0.85, content: query + " details" },
           { id: literal, companyId: own.companyId, type: "SEMANTIC", status: "APPROVED", confidence: 0.7, content: "Build_80% C:\\Work" },
           { id: randomUUID(), companyId: own.companyId, type: "SEMANTIC", status: "APPROVED", confidence: 1, content: "BuildX800 C:Work" },
         ],
@@ -449,6 +453,19 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
   const audits = () => db.activityLog.findMany({
     where: { tenantId: own.tenantId, actor: userId, action: "memory.search" },
     select: { details: true },
+  });
+
+  it("returns the complete hybrid gold set once, scoped to the authenticated company", async () => {
+    const input = { mode: "hybrid", minConfidence: 0.8, tenantId: foreign.tenantId };
+    const response = await search(input);
+    expect(response.status).toBe(200);
+    const rows = await response.json() as Array<{ id: string; similarity: number }>;
+    expect(rows.map(row => row.id).sort()).toEqual([match, vectorOnly, textOnly].sort());
+    expect(rows[0].id).toBe(match);
+    expect(rows[0].similarity).toBeCloseTo(1);
+    expect(await (await search({ ...input, limit: 1 })).json()).toMatchObject([{ id: match }]);
+    expect((await search({ ...input, companyId: foreign.companyId })).status).toBe(404);
+    expect(provider).not.toHaveBeenCalled();
   });
 
   it.each(["text", "vector"])("applies the inclusive decimal threshold and authenticates %s search", async mode => {
