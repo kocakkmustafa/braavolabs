@@ -1,10 +1,11 @@
+import type Redis from "ioredis";
 import { createHash } from "node:crypto";
-import { prisma, tenantTx } from "../../lib/db";
+import { tenantTx } from "../../lib/db";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { signed, type Settings } from "./provider";
 import type { Request, Response } from "express";
 
-export async function receive(config: Settings, req: Request, res: Response) {
+export async function receive(config: Settings, req: Request, res: Response, cache: Pick<Redis, "set">) {
   if (!Buffer.isBuffer(req.body) || !signed(config.signing, req.get("x-slack-request-timestamp") ?? "",
       req.get("x-slack-signature") ?? "", req.body)) return res.sendStatus(401);
   const body = JSON.parse(req.body.toString());
@@ -19,15 +20,23 @@ export async function receive(config: Settings, req: Request, res: Response) {
       body.is_ext_shared_channel || !event || (event.team && event.team !== teamId) ||
       (body.context_team_id && body.context_team_id !== teamId)) return res.sendStatus(204);
 
-  const route = await runWithoutTenant("Slack signed team lookup", async () =>
-    prisma.slackInstallation.findUnique({ where: { teamId }, select: { tenantId: true, id: true } }));
+  const lifecycle = event.type === "app_uninstalled" || event.type === "tokens_revoked";
+  const route = await runWithoutTenant("Slack signed team lookup", () => tenantTx(async tx => {
+    if (lifecycle) {
+      // Serialize against a grant not yet committed. If the event wins,
+      // fence any code exchange still in flight for this team.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${teamId}, 53))`;
+      await cache.set("slack:revoked:" + teamId, "1", "EX", 300);
+    }
+    return tx.slackInstallation.findUnique({ where: { teamId }, select: { tenantId: true, id: true } });
+  }));
   if (!route) return res.sendStatus(204);
   const { tenantId, id } = route;
   await runWithTenant(tenantId, () => tenantTx(async tx => {
     const [row] = await tx.$queryRaw<Array<{ bot_user_id: string; revoking: boolean }>>`
       SELECT bot_user_id, revoking FROM slack_installations
       WHERE tenant_id = ${tenantId} AND id = ${id} AND app_id = ${config.app}
-        AND team_id = ${teamId} AND created_at < to_timestamp(${time}) FOR UPDATE`;
+        AND team_id = ${teamId} AND created_at < to_timestamp(${time + (lifecycle ? 1 : 0)}) FOR UPDATE`;
     if (!row) return;
     const uninstall = event.type === "app_uninstalled" ||
       (event.type === "tokens_revoked" && Array.isArray(event.tokens?.bot) && event.tokens.bot.includes(row.bot_user_id));

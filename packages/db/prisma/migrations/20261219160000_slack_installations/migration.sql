@@ -1,3 +1,5 @@
+SET lock_timeout = '3s';
+SET statement_timeout = '30s';
 BEGIN;
 CREATE TABLE slack_installations (
   id TEXT PRIMARY KEY,
@@ -9,7 +11,7 @@ CREATE TABLE slack_installations (
   scopes TEXT[] NOT NULL,
   sealed TEXT NOT NULL,
   revoking BOOLEAN NOT NULL DEFAULT false,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE slack_installations ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_rls ON slack_installations USING (tenant_id = current_tenant_id());

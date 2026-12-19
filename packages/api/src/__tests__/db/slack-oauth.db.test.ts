@@ -50,16 +50,19 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("customer Slack OAuth
     type Client = Awaited<ReturnType<typeof owner>>;
     async function consent(client: Client, code?: string) {
       const { ticket, handle } = await (await client("/start", {})).json();
-      const launch = await fetch(base + "/launch?ticket=" + ticket, { redirect: "manual" });
+      const launch = await fetch(base + "/launch?port=55555&ticket=" + ticket, { redirect: "manual" });
       const location = new URL(launch.headers.get("location")!);
       expect(location.origin).toBe("https://slack.com");
       const cookie = launch.headers.get("set-cookie")!.split(";")[0]!;
       const callback = base + "/callback?state=" + location.searchParams.get("state") +
         (code ? "&code=" + code : "&error=access_denied");
       expect((await fetch(callback)).status).toBe(400);
-      const responses = await Promise.all([1, 2].map(() => fetch(callback, { headers: { cookie } })));
-      expect(responses.map(r => r.status).sort()).toEqual([200, 410]);
-      return { handle };
+      const responses = await Promise.all([1, 2].map(() => fetch(callback, { redirect: "manual", headers: { cookie } })));
+      expect(responses.map(r => r.status).sort()).toEqual([303, 410]);
+      const redirected = new URL(responses.find(r => r.status === 303)!.headers.get("location")!);
+      expect(redirected.origin).toBe("http://127.0.0.1:55555");
+      expect((await client("/finish", { handle, proof: "0".repeat(64) })).status).toBe(410);
+      return { handle, proof: redirected.pathname.split("/").pop() };
     }
     try {
       const a = await owner(), b = await owner(), other = await owner(tenants[0]);
@@ -102,6 +105,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("customer Slack OAuth
       expect(JSON.stringify(audit)).not.toContain("private");
       revoke = true;
       expect((await a("/disconnect", { id: installation.id })).status).toBe(200);
+      await db.slackInstallation.updateMany({ where: { tenantId: tenants[1] }, data: { createdAt: new Date() } });
       expect(await event("app_uninstalled", teams[1])).toBe(204);
       expect(await (await b("/")).json()).toEqual({ installation: null });
       expect(methods.every(m => /^https:\/\/slack.com\/api\/(oauth.v2.access|auth.revoke)$/.test(m))).toBe(true);

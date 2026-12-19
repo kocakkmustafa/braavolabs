@@ -130,18 +130,20 @@ app.use((req, res, next) => {
 });
 // Keep OAuth redirects, cookies, codes and signed payloads out of HTTP
 // logging and error capture. This integration has no implicit credentials.
+const customerSlack = express.Router();
 if (process.env.SLACK_CUSTOMER_OAUTH === "true") {
   const { SLACK_CLIENT_ID: client, SLACK_CLIENT_SECRET: secret, SLACK_SIGNING_SECRET: signing,
     SLACK_APP_ID: appId, SLACK_INSTALL_KEY: key } = process.env;
   if (!client || !secret || !signing || !appId || !key || !/^[a-f0-9]{64}$/.test(key) ||
-      !env.API_PUBLIC_URL?.startsWith("https://") || !env.RLS_BIND_SYSTEM_SCOPE) {
+      env.API_PUBLIC_URL !== "https://braavolabs.com" || !env.RLS_BIND_SYSTEM_SCOPE) {
     throw new Error("Incomplete Slack OAuth configuration");
   }
-  app.use("/api/v1/slack", slackRouter({
+  customerSlack.use(slackRouter({
     client, secret, signing, app: appId, key: Buffer.from(key, "hex"),
     callback: env.API_PUBLIC_URL + "/api/v1/slack/callback",
   }, redis));
 }
+app.use("/api/v1/slack", customerSlack, (_req, res) => { res.sendStatus(404); });
 app.use(capturePairingHandle);
 app.use(requestId);
 app.use(clientErrorMetrics);

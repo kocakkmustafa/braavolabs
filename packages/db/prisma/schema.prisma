@@ -2798,7 +2798,7 @@ model SlackInstallation {
   scopes     String[]
   sealed     String
   revoking   Boolean  @default(false)
-  createdAt  DateTime @default(now()) @map("created_at")
+  createdAt  DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
 
   @@map("slack_installations")
 }
