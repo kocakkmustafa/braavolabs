@@ -137,6 +137,9 @@ export async function generateImage(
   if (!Object.hasOwn(IMAGE_PRICES, params.model) || !/^[a-z0-9]+(?:[-/][a-z0-9]+)*$/i.test(params.model) || params.model.includes("..")) {
     throw new AppError(400, "Invalid image model");
   }
+  if (process.env.PROVIDER_SPEND_CAP === "true") {
+    throw new AppError(409, "Provider spend blocked: no enforceable maximum");
+  }
   const apiKey = await getTenantMediaKey(tenantId, "FAL");
 
   const controller = new AbortController();
@@ -317,6 +320,9 @@ async function synthesizeElevenLabsTts(apiKey: string, params: SynthesizeTtsPara
 }
 
 export async function synthesizeTts(tenantId: string, params: SynthesizeTtsParams): Promise<SynthesizeTtsResult> {
+  if (process.env.PROVIDER_SPEND_CAP === "true") {
+    throw new AppError(409, "Provider spend blocked: no enforceable maximum");
+  }
   const apiKey = await getTenantMediaKey(tenantId, params.provider);
 
   const controller = new AbortController();
