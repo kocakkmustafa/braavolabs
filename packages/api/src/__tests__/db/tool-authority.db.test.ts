@@ -298,6 +298,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         expect(await allow.json()).toMatchObject({ mode: "allow", authority: { effective: baseline } });
         expect((await snapshot()).effective).toBe(baseline);
       }
+      await db.connector.update({ where: { id: connector.id }, data: { authMethod: "API_KEY" } });
+      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      expect(await (await preference()).json()).toMatchObject({
+        mode: null, modes: ["deny", "ask"], authority: { effective: "require-approval" },
+      });
+      expect((await preference({ ...request, mode: "allow", authorizationRevision: (await snapshot()).authorizationRevision })).status).toBe(400);
       await db.tenant.update({ where: { id: tenantId }, data: { plan: "TEAM" } });
       await db.tenant.update({ where: { id: tenantId }, data: { plan: "INDIVIDUAL" } });
       expect((await get()).status).toBe(404);

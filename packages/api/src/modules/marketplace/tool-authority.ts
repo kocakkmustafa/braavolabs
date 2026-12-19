@@ -110,7 +110,7 @@ export async function toolPreference(actor: Actor, params: unknown, write: boole
   } : params), tenantId, accountId };
   const key = preferenceKey(target);
   return tenantTx(async tx => {
-    const user = await tx.user.findFirst({ where: { id: accountId, tenantId, role: { in: ["ADMIN", "OWNER"] } } });
+    const user = await tx.user.findFirst({ where: { id: accountId, tenantId, role: { in: ["ADMIN", "OWNER"] } }, select: { id: true } });
     if (!user) throw unavailable();
     const current = await restrictionSnapshot(tx, target);
     const install = await tx.tenantConnector.findFirstOrThrow({
@@ -130,7 +130,7 @@ export async function toolPreference(actor: Actor, params: unknown, write: boole
       } });
     }
     const saved = await tx.mcpPreference.findFirst({ where: key });
-    return { authority: change ? await restrictionSnapshot(tx, target) : current, mode: saved?.mode ?? null, modes };
+    return { authority: change ? await restrictionSnapshot(tx, target) : current, mode: saved && modes.includes(saved.mode) ? saved.mode : null, modes };
   }, { isolationLevel: "Serializable" }).catch(error => {
     if (error?.code === "P2034" || error?.code === "P2002") throw new AppError(409, "Refresh tool authority");
     throw error;
