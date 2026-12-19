@@ -60,7 +60,7 @@ const manageLibrary = requirePermission("marketplace:connector-manage");
 tenantRouter.post("/file/export", authMiddleware, manageLibrary, async (req, res, next) => {
   try {
     const { sourceCompanyId } = z.object({ sourceCompanyId: z.string().min(1).max(200) }).strict().parse(req.body);
-    const snapshot = await exportCompanyToTemplate(sourceCompanyId, req.auth!.tenantId);
+    const snapshot = await exportCompanyToTemplate(sourceCompanyId, req.auth!.tenantId, "file");
     assertSnapshotPublishable(snapshot);
     res.set("Cache-Control", "no-store").json({ file: encodeTeamFile(snapshot) });
   } catch (err) { next(err); }

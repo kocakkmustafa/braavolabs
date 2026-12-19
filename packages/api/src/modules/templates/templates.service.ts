@@ -81,6 +81,7 @@ export interface CompanyTemplateSnapshot {
 export async function exportCompanyToTemplate(
   companyId: string,
   tenantId: string,
+  target: "catalog" | "file" = "catalog",
 ): Promise<CompanyTemplateSnapshot> {
   const company = await prisma.company.findFirst({
     where: { id: companyId, tenantId }, select: { id: true, name: true, description: true, primitives: true },
@@ -92,9 +93,14 @@ export async function exportCompanyToTemplate(
     }),
     prisma.pipeline.findMany({ where: { companyId: company.id },
       select: { name: true, description: true, trigger: true, schedule: true, pipelineType: true,
+        ...(target === "file" ? { schedulePolicy: { select: { threshold: true } } } : {}),
         managerAgentId: true, maxDelegationDepth: true, steps: true },
     }),
   ]);
+
+  if (target === "file" && companyPipelines.some(p => p.schedulePolicy?.threshold != null)) {
+    throw new AppError(409, "Team files cannot preserve schedule failure thresholds");
+  }
 
   // Private prose is never portable. Do not resolve or copy memory references.
   // Stable handles so the installer can map manager refs even after

@@ -92,6 +92,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("transfers a team file acro
     expect(await db.company.findUnique({ where: { id: draft.companyId } })).toMatchObject({
       status: "DRAFT", tenantId: dst.tenantId, name: "Editorial",
     });
+    await db.schedulePolicy.create({ data: {
+      tenantId: src.tenantId, companyId, pipelineId: src.pipelineId, threshold: 3n,
+    } });
+    expect((await src.request(exportPath, source)).status).toBe(409);
     expect(outbound).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllEnvs();
