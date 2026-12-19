@@ -36,3 +36,35 @@ braavo_v1,single,ref_c33d2025bbeca226b7f3068083a80811,ref_ca065a8303b4bb785b10ac
 ```
 
 File SHA-256 f8ad3df7f4f9f5d27a32dbb38048f3f0c7f3d49233fa77a793e2b790f59e3a9b
+
+## Ordered paired decisions CSV v2 · GOZ-09
+
+Use the same download and verify POSTs, independent challenge, original
+bytes and authenticated verification rules above. Replace approvalId with
+approvalIds, an ordered array of 2 to 64 distinct already-known IDs. This
+bounds database work per request. Longer streams are unavailable. Never
+split or truncate them. A single receipt still uses v1.
+
+Supply every link from position one through the current head for one
+actor, tenant and company since the daily chain migration. The server
+checks each receipt and restricted link, then reads the last ID again in
+a new transaction for the independent head. Both POSTs verify the daily
+chain before projecting rows. A concurrent append can invalidate a file.
+On 404 discard the result and recheck selection and authority. No listing,
+history before migration, Stop events, peer rights or general ledger claim.
+
+UTC day is the Unix day of database append. Count resets on each occupied
+day. File chaining follows v1 with the v2 header, braavo.audit.csv.v2 seed
+domain and each previous row's chain as the next previous value. The file
+chain can be recomputed publicly. Only the authenticated verification
+binds it to the private database chain. Keep OFF.
+
+Synthetic two-day example with the v1 zero challenge and CRLF restored.
+
+```csv
+format,position,utc_day,day_count,recorded_ms,receipt,approval,time_ms,decision,previous,chain
+braavo_v2,1,21001,1,ms_1814486400000,ref_c33d2025bbeca226b7f3068083a80811,ref_daa467994bd4c1f418327bc2a7286057,ms_1800000001000,APPROVED,sha256_7347a424903549931d0463c4cbaa9f21724f9fe1ef7ceceed0cbcd6d65714e3d,sha256_45338c03056784c110cc2e5c5ad722ebb949aca1def65da3cb2f2199b802715a
+braavo_v2,2,21002,1,ms_1814572800000,ref_4059e2d623691dfd0471a1e28b7d742f,ref_1b4fc9756fd915056f13b580fd912058,ms_1800000002000,REJECTED,sha256_45338c03056784c110cc2e5c5ad722ebb949aca1def65da3cb2f2199b802715a,sha256_baa6d91ba8539b1263114aa07054498c2109db0d24d8ecc41a3c6fd0c76a0e67
+```
+
+File SHA-256 b461d8de21fc7096043540802acb2adf8c1513edc882651ce47e4a99297c2d7d
