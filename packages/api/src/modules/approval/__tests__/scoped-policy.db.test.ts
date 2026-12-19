@@ -1,0 +1,79 @@
+import { randomUUID } from "node:crypto";
+import type { Prisma } from "@prisma/client";
+import { describe, expect, it } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "../../../__tests__/db/db-harness";
+import { runWithTenant } from "../../../lib/tenant-context";
+import { buildApprovalStamp } from "../exact-action";
+import { checkPermission, claimPermission, observePermissionRole, permissionAction, revokePermission } from "../scoped-policy";
+
+bindEnvToTestDb();
+
+describe.skipIf(!hasTestDb)("scoped approvals", () => {
+  it("spends only the signed choice and rechecks scope, expiry, roles and revocation", async () => {
+    const db = makeClient();
+    const { tenantTx } = await import("../../../lib/db");
+    const seed = await seedTenant(db, "permission");
+    const { tenantId, companyId } = seed;
+    const userId = randomUUID();
+    const agentId = randomUUID();
+    const actor = { tenantId, userId };
+    const transact = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => runWithTenant(tenantId, () => tenantTx(fn));
+    try {
+      await db.user.create({ data: { id: userId, tenantId, name: "Test", email: userId + "@example.test" } });
+      await db.companyMember.create({ data: { ...actor, companyId } });
+      await db.agent.create({ data: { id: agentId, companyId, name: "Reader", role: "reader", systemPrompt: "Read" } });
+      const runId = await seedRun(db, seed, "RUNNING");
+      const second = await seedRun(db, seed, "RUNNING");
+      const target = { ...actor, companyId, agentId };
+      const authorizationRevision = await transact(tx => observePermissionRole(tx, target));
+      const scope = { ...target, authorizationRevision, runId, role: "MEMBER", policyRevision: "p1",
+        toolName: "browser.read", origin: "https://example.org", mode: "auto", baseline: "inherit",
+        restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
+      for (const duration of ["once", "task", "always"]) {
+        const selection = { duration, surface: duration === "always" ? "desktop" : "phone",
+          actionHash: "v1:" + "1".repeat(64), expiresAt: Date.now() + 60000 };
+        const stamp = buildApprovalStamp(permissionAction(scope, selection));
+        const { id } = await db.approval.create({ data: { ...stamp, runId, type: "INPUT", status: "APPROVED",
+          description: "Synthetic permission", decidedBy: userId, decidedAt: new Date() } });
+        const claim = (patch = {}) => transact(tx => claimPermission(tx, scope, { ...selection, ...patch }, id, duration === "always" ? "desktop" : "phone"));
+        const check = (patch = {}) => transact(tx => checkPermission(tx, { ...scope, ...patch }, id));
+        if (duration === "always") expect(await transact(tx => claimPermission(tx, scope, selection, id, "phone"))).toBe(false);
+        expect(await claim({ actionHash: "v1:" + "2".repeat(64) })).toBe(false);
+        expect(await claim({ duration: duration === "once" ? "task" : "once" })).toBe(false);
+        expect((await Promise.all([claim(), claim()])).sort()).toEqual([false, true]);
+        expect(await check()).toBe(duration !== "once");
+        expect(await check({ runId: second })).toBe(duration === "always");
+        if (duration === "once") continue;
+        for (const patch of [{ origin: "https://sub.example.org" }, { userId: randomUUID() },
+          { agentId: randomUUID() }, { tenantId: randomUUID() }, { companyId: randomUUID() },
+          { policyRevision: "p2" }, { authorizationRevision: "old" }, { baseline: "deny" },
+          { restriction: "require-approval" }, { mode: "ask" }, { costMicros: 1 }]) {
+          expect(await check(patch)).toBe(false);
+        }
+        if (duration === "task") {
+          expect(await transact(tx => revokePermission(tx, { tenantId, userId: randomUUID() }, id))).toBe(false);
+          expect(await check()).toBe(true);
+          expect(await transact(tx => revokePermission(tx, actor, id))).toBe(true);
+          expect(await check()).toBe(false);
+          expect(await claim()).toBe(false);
+        } else {
+          await db.scopedPermission.updateMany({ where: { tenantId, decisionId: id }, data: { expiresAt: new Date(0) } });
+          expect(await check()).toBe(false);
+          await db.scopedPermission.updateMany({ where: { tenantId, decisionId: id }, data: { expiresAt: new Date(selection.expiresAt) } });
+          expect(await check()).toBe(true);
+          for (const role of ["OWNER", "MEMBER"] as const) {
+            await db.companyMember.updateMany({ where: { tenantId, companyId, userId }, data: { role } });
+            expect(await check()).toBe(false);
+          }
+          for (const role of ["ADMIN", "MEMBER"] as const) {
+            await db.user.updateMany({ where: { tenantId, id: userId }, data: { role } });
+            expect(await check()).toBe(false);
+          }
+        }
+      }
+    } finally {
+      await dropTenants(db, [tenantId]);
+      await db.$disconnect();
+    }
+  });
+});
