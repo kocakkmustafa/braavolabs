@@ -90,6 +90,12 @@
     "reason": "/health liveness probe `SELECT 1`: touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
   },
   {
+    "file": "packages/api/src/lib/task-effects.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "BRA-513 tenantTx binds tenant, active company, run, running step and optional attempt. FOR UPDATE locks run and step through claim insertion, FOR SHARE pins pipeline and company. Tagged parameters only."
+  },
+  {
     "file": "packages/api/src/lib/run-loop-store.ts",
     "kind": "queryRaw",
     "count": 3,
@@ -152,8 +158,8 @@
   {
     "file": "packages/api/src/modules/approval/paid-spend.ts",
     "kind": "executeRaw",
-    "count": 4,
-    "reason": "Advisory locks and lock_timeout for the paid-spend gate; the tx comes from deps.tx, which production wires to tenantTx (tool-executor.ts); bound parameters."
+    "count": 5,
+    "reason": "BRA-513 inserts the tenant and run scoped effect key atomically with grant consumption. Advisory locks and lock_timeout for the paid-spend gate; the tx comes from deps.tx, which production wires to tenantTx (tool-executor.ts); bound parameters."
   },
   {
     "file": "packages/api/src/modules/approval/paid-spend.ts",
