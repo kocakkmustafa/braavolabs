@@ -12,7 +12,7 @@ const actor = z.strictObject({ tenantId: id, userId: id });
 const floor = z.enum(["inherit", "require-approval", "deny"]);
 const money = z.number().int().nonnegative().safe();
 const authority = actor.extend({
-  companyId: id, agentId: id, runId: id, role: z.enum(["OWNER", "ADMIN", "MEMBER"]),
+  companyId: id, agentId: id, runId: id, planVersion: z.number().int().positive().max(2147483647), role: z.enum(["OWNER", "ADMIN", "MEMBER"]),
   authorizationRevision: id, policyRevision: id,
   toolName: z.literal("browser.read"),
   origin: z.string().max(512).refine(value => {
@@ -63,17 +63,18 @@ export function permissionAction(input: unknown, selection: unknown) {
 
 function scopeHash(a: Authority, duration: Choice["duration"]) {
   return createHash("sha256").update(canonicalize({
-    version: 1, ...a, runId: duration === "always" ? null : a.runId, duration,
+    version: 1, ...a, runId: duration === "always" ? null : a.runId,
+    planVersion: duration === "always" ? null : a.planVersion, duration,
   })).digest("hex");
 }
 
 // Snapshot only, never evidence that the browser or the caller is trusted.
 // A separate trusted policy revision must cover assignments and role epochs.
 export async function observePermissionRole(tx: Tx, target: {
-  tenantId: string; userId: string; companyId: string; agentId: string;
+  tenantId: string; userId: string; companyId: string; agentId: string; runId: string; planVersion: number;
 }) {
-  const { tenantId, userId, companyId, agentId } = target;
-  [tenantId, userId, companyId, agentId].forEach(value => id.parse(value));
+  const { tenantId, userId, companyId, agentId, runId, planVersion } = target;
+  [tenantId, userId, companyId, agentId, runId].forEach(value => id.parse(value));
   const [member] = await tx.$queryRaw<Array<{ revision: string }>>`
     SELECT encode(sha256(convert_to(jsonb_build_array(
       u.id, u.xmin::text, u.role, m.id, m.xmin::text, m.role,
@@ -83,18 +84,20 @@ export async function observePermissionRole(tx: Tx, target: {
     JOIN company_members m ON m.user_id = u.id AND m.tenant_id = u.tenant_id
     JOIN companies c ON c.id = m.company_id AND c.tenant_id = u.tenant_id
     JOIN agents a ON a.company_id = c.id
-    WHERE u.tenant_id = ${tenantId} AND u.id = ${userId} AND c.id = ${companyId}
+    JOIN runs r ON r.tenant_id = u.tenant_id AND r.workspace_id = c.id
+    JOIN pipelines p ON p.id = r.pipeline_id AND p.company_id = c.id
+    WHERE r.id = ${runId} AND r.status = 'RUNNING' AND r.completed_at IS NULL
+      AND (r.state IS NULL OR r.state = 'RUNNING') AND r.plan_version = ${planVersion}
+      AND u.tenant_id = ${tenantId} AND u.id = ${userId} AND c.id = ${companyId}
       AND a.id = ${agentId} AND m.role IN ('OWNER','MEMBER') AND c.status = 'ACTIVE'
-    FOR SHARE OF u, m, c, a`;
+    FOR SHARE OF u, m, c, a, r, p`;
   return member?.revision ?? null;
 }
 
 async function current(tx: Tx, a: Authority) {
-  const { tenantId, userId, role, companyId, runId } = a;
+  const { tenantId, userId, role } = a;
   return await observePermissionRole(tx, a) === a.authorizationRevision &&
-    !!await tx.user.findFirst({ where: { tenantId, id: userId, role }, select: { id: true } }) &&
-    !!await tx.run.findFirst({ where: { tenantId, id: runId, workspaceId: companyId,
-      pipeline: { companyId }, status: "RUNNING", completedAt: null }, select: { id: true } });
+    !!await tx.user.findFirst({ where: { tenantId, id: userId, role }, select: { id: true } });
 }
 
 // Call inside the same tenant transaction as the supervised action. Propagate

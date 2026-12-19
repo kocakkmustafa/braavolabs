@@ -24,12 +24,13 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
       await db.agent.create({ data: { id: agentId, companyId, name: "Reader", role: "reader", systemPrompt: "Read" } });
       const runId = await seedRun(db, seed, "RUNNING");
       const second = await seedRun(db, seed, "RUNNING");
-      const target = { ...actor, companyId, agentId };
-      const authorizationRevision = await transact(tx => observePermissionRole(tx, target));
-      const scope = { ...target, authorizationRevision, runId, role: "MEMBER", policyRevision: "p1",
-        toolName: "browser.read", origin: "https://example.org", mode: "auto", baseline: "inherit",
-        restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
-      for (const duration of ["once", "task", "always"]) {
+      const target = { ...actor, companyId, agentId, runId, planVersion: 1 };
+      for (const scenario of ["once", "task", "membership", "user"]) {
+        const duration = scenario === "membership" || scenario === "user" ? "always" : scenario;
+        const authorizationRevision = await transact(tx => observePermissionRole(tx, target));
+        const scope = { ...target, authorizationRevision, role: "MEMBER", policyRevision: "p1",
+          toolName: "browser.read", origin: "https://example.org", mode: "auto", baseline: "inherit",
+          restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
         const selection = { duration, surface: duration === "always" ? "desktop" : "phone",
           actionHash: "v1:" + "1".repeat(64), expiresAt: Date.now() + 60000 };
         const stamp = buildApprovalStamp(permissionAction(scope, selection));
@@ -51,6 +52,14 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
           expect(await check(patch)).toBe(false);
         }
         if (duration === "task") {
+          await transact(async tx => {
+            expect(await checkPermission(tx, scope, id)).toBe(true);
+            // Independent writer must not pause a run during authorized use.
+            await expect(db.$transaction(async writer => {
+              await writer.$executeRaw`SET LOCAL lock_timeout = '100ms'`;
+              await writer.run.updateMany({ where: { tenantId, id: runId }, data: { status: "PAUSED" } });
+            })).rejects.toThrow(/lock timeout/i);
+          });
           expect(await transact(tx => revokePermission(tx, { tenantId, userId: randomUUID() }, id))).toBe(false);
           expect(await check()).toBe(true);
           expect(await transact(tx => revokePermission(tx, actor, id))).toBe(true);
@@ -61,13 +70,16 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
           expect(await check()).toBe(false);
           await db.scopedPermission.updateMany({ where: { tenantId, decisionId: id }, data: { expiresAt: new Date(selection.expiresAt) } });
           expect(await check()).toBe(true);
-          for (const role of ["OWNER", "MEMBER"] as const) {
-            await db.companyMember.updateMany({ where: { tenantId, companyId, userId }, data: { role } });
-            expect(await check()).toBe(false);
-          }
-          for (const role of ["ADMIN", "MEMBER"] as const) {
-            await db.user.updateMany({ where: { tenantId, id: userId }, data: { role } });
-            expect(await check()).toBe(false);
+          if (scenario === "membership") {
+            for (const role of ["OWNER", "MEMBER"] as const) {
+              await db.companyMember.updateMany({ where: { tenantId, companyId, userId }, data: { role } });
+              expect(await check()).toBe(false);
+            }
+          } else {
+            for (const role of ["ADMIN", "MEMBER"] as const) {
+              await db.user.updateMany({ where: { tenantId, id: userId }, data: { role } });
+              expect(await check()).toBe(false);
+            }
           }
         }
       }

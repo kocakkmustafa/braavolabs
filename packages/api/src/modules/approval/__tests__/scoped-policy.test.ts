@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mandatoryFloor, permissionAction, scopedPolicy } from "../scoped-policy";
 
 const scope = {
-  tenantId: "tenant", userId: "user", agentId: "agent", companyId: "company", runId: "run",
+  tenantId: "tenant", userId: "user", agentId: "agent", companyId: "company", runId: "run", planVersion: 1,
   authorizationRevision: "r", policyRevision: "p", role: "MEMBER", toolName: "browser.read",
   origin: "https://example.org", mode: "auto", baseline: "inherit", restriction: "inherit",
   costMicros: 0, thresholdMicros: 1,
