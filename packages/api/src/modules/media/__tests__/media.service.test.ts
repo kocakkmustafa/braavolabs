@@ -119,6 +119,20 @@ describe("getTenantMediaKey", () => {
 
 describe("generateImage", () => {
   const params = { model: "fal-ai/flux/schnell", prompt: "a cat", n: 1, width: 1024, height: 1024 };
+  it("stops image and speech requests before BYOK access without a bounded transport", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const send = vi.fn();
+    vi.stubGlobal("fetch", send);
+    try {
+      await expect(generateImage(TENANT, params)).rejects.toMatchObject({ statusCode: 409 });
+      for (const provider of ["GOOGLE_TTS", "ELEVENLABS"] as const) {
+        await expect(synthesizeTts(TENANT, { provider, text: "hello" })).rejects.toMatchObject({ statusCode: 409 });
+      }
+      expect(mediaProviderKeyFindUnique).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
 
   it("(a) no FAL key configured → AppError 402, fetch is never called (fail-closed)", async () => {
     mediaProviderKeyFindUnique.mockResolvedValue(null);

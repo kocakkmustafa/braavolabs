@@ -164,8 +164,8 @@ export async function executeMcpTool(
     return { error: msg };
   }
   if (pin) {
-    const { recheckRunTool } = await import("./tool-authority");
-    await recheckRunTool(pin);
+    const { verifyDispatchSubject } = await import("./tool-authority");
+    await verifyDispatchSubject(pin, install, creds);
   }
   const secrets = credentialSecrets(install.connector.authMethod, creds);
   try {

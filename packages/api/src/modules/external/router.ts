@@ -1,3 +1,5 @@
+import { memberCompanyIds, requireMemberCompany } from "../../lib/company-scope";
+import { requirePermission } from "../../middleware/require-permission";
 /**
  * External-automation connections API.
  *
@@ -44,14 +46,15 @@ const createSchema = z.object({
   label: z.string().min(1).max(120),
   baseUrl: z.string().url().max(500),
   apiKey: z.string().min(1).max(2000),
-  companyId: z.string().optional(),
+  companyId: z.string().min(1).optional(),
   pollIntervalSec: z.number().int().min(30).max(3600).optional(),
 });
 
 // POST /api/v1/external-connections — connect a platform
-externalRouter.post("/", async (req, res, next) => {
+externalRouter.post("/", requirePermission("integration:credentials-manage"), async (req, res, next) => {
   try {
     const body = createSchema.parse(req.body);
+    if (body.companyId) await requireMemberCompany(body.companyId, req.auth!);
     try {
       await assertPublicUrl(body.baseUrl);
     } catch (e) {
@@ -145,7 +148,7 @@ externalRouter.post("/", async (req, res, next) => {
 externalRouter.get("/", async (req, res, next) => {
   try {
     const conns = await prisma.externalConnection.findMany({
-      where: { tenantId: req.auth!.tenantId },
+      where: { ...await connectionScope(req.auth!) },
       select: PUBLIC_SELECT,
       orderBy: { createdAt: "desc" },
     });
@@ -162,10 +165,10 @@ const patchSchema = z.object({
 });
 
 // PATCH /api/v1/external-connections/:id — toggle enabled / interval / label
-externalRouter.patch("/:id", async (req, res, next) => {
+externalRouter.patch("/:id", requirePermission("integration:credentials-manage"), async (req, res, next) => {
   try {
     const conn = await prisma.externalConnection.findFirst({
-      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
     const patch = patchSchema.parse(req.body);
@@ -179,10 +182,10 @@ externalRouter.patch("/:id", async (req, res, next) => {
 });
 
 // DELETE /api/v1/external-connections/:id
-externalRouter.delete("/:id", async (req, res, next) => {
+externalRouter.delete("/:id", requirePermission("integration:credentials-manage"), async (req, res, next) => {
   try {
     const conn = await prisma.externalConnection.findFirst({
-      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
     await prisma.externalConnection.delete({ where: { id: conn.id } });
@@ -200,10 +203,10 @@ externalRouter.delete("/:id", async (req, res, next) => {
 });
 
 // POST /api/v1/external-connections/:id/poll — poll now (test the connection)
-externalRouter.post("/:id/poll", async (req, res, next) => {
+externalRouter.post("/:id/poll", requirePermission("integration:credentials-manage"), async (req, res, next) => {
   try {
     const conn = await prisma.externalConnection.findFirst({
-      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
     await pollConnection(conn);
@@ -219,7 +222,7 @@ externalRouter.post("/:id/poll", async (req, res, next) => {
 externalRouter.get("/:id/runs", async (req, res, next) => {
   try {
     const conn = await prisma.externalConnection.findFirst({
-      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      where: { id: req.params.id, ...await connectionScope(req.auth!) },
       select: { id: true },
     });
     if (!conn) throw new AppError(404, "Connection not found");
@@ -235,11 +238,11 @@ externalRouter.get("/:id/runs", async (req, res, next) => {
 // ── Control plane ──────────────────────────────────────────────
 
 // Configure, replace or revoke one trigger per connection. Never test-fire it.
-externalRouter.put("/:id/webhook", async (req, res, next) => {
+externalRouter.put("/:id/webhook", requirePermission("integration:credentials-manage"), async (req, res, next) => {
   try {
     const { tenantId, role, userId } = req.auth!;
     if (role !== "OWNER" && role !== "ADMIN") throw new AppError(403, "Administrator required");
-    const conn = await prisma.externalConnection.findFirst({ where: { tenantId, id: req.params.id } });
+    const conn = await prisma.externalConnection.findFirst({ where: { ...await connectionScope(req.auth!), id: req.params.id } });
     if (!conn || !usesWebhook(conn.platform)) throw new AppError(404, "Webhook connection not found");
     const { webhookUrl } = z.object({ webhookUrl: z.string().min(1).max(2000).nullable() }).parse(req.body);
     let ciphertext = null;
@@ -280,7 +283,7 @@ const controlSchema = z.object({
 externalRouter.get("/:id/workflows", async (req, res, next) => {
   try {
     const conn = await prisma.externalConnection.findFirst({
-      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
     res.json(await listExternalWorkflows(conn));
@@ -288,10 +291,10 @@ externalRouter.get("/:id/workflows", async (req, res, next) => {
 });
 
 // POST /api/v1/external-connections/:id/control — trigger / pause / resume / stop
-externalRouter.post("/:id/control", async (req, res, next) => {
+externalRouter.post("/:id/control", requirePermission("integration:credentials-manage"), async (req, res, next) => {
   try {
     const conn = await prisma.externalConnection.findFirst({
-      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
     if (usesWebhook(conn.platform) && !["OWNER", "ADMIN"].includes(req.auth!.role)) {
@@ -302,3 +305,7 @@ externalRouter.post("/:id/control", async (req, res, next) => {
     res.json(result);
   } catch (err) { next(err); }
 });
+
+async function connectionScope(actor: { tenantId: string; userId: string }) {
+  return { tenantId: actor.tenantId, OR: [{ companyId: null }, { companyId: { in: await memberCompanyIds(actor) } }] };
+}

@@ -98,6 +98,7 @@ d("PR-1b(b) hardening on a real Postgres", () => {
     other = await seedTenant(db, "pr1bb-o");
     userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: userId, role: "MEMBER" } });
     const { runRouter } = await import("../../modules/run/router");
     const { approvalRouter } = await import("../../modules/approval/router");
     const { pipelineRouter } = await import("../../modules/pipeline/router");
@@ -227,6 +228,7 @@ d("PR-1b(b) hardening on a real Postgres", () => {
         const a = await approvalOn(s, runId, "SPEND");
         const uid = randomUUID();
         await db.user.create({ data: { id: uid, tenantId: s.tenantId, email: `${uid}@example.invalid`, role: "ADMIN" } });
+        await db.companyMember.create({ data: { tenantId: s.tenantId, companyId: s.companyId, userId: uid, role: "MEMBER" } });
         let tx2!: Prisma.TransactionClient;
         const holder = openTx(db, async (tx) => {
           await tx.$queryRaw`SELECT id FROM approvals WHERE id = ${a.id} FOR UPDATE`;
@@ -263,6 +265,7 @@ d("PR-1b(b) hardening on a real Postgres", () => {
         expect(await db.pipeline.findUnique({ where: { id: s.pipelineId } })).not.toBeNull();
         const uid = randomUUID();
         await db.user.create({ data: { id: uid, tenantId: s.tenantId, email: `${uid}@example.invalid`, role: "ADMIN" } });
+        await db.companyMember.create({ data: { tenantId: s.tenantId, companyId: s.companyId, userId: uid, role: "MEMBER" } });
         const ok = await invoke(deletePipeline, { params: { id: s.pipelineId }, auth: { tenantId: s.tenantId, userId: uid, role: "ADMIN" } }, s.tenantId);
         expect(ok.nextErr).toBeUndefined();
         expect(await db.pipeline.findUnique({ where: { id: s.pipelineId } })).toBeNull();

@@ -5,6 +5,8 @@ import { readWorkSessionUsage } from "./work-session-usage";
 import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
 import { executionHost } from "./execution-host";
+import { runWithTenant } from "../../lib/tenant-context";
+import { memberCompany } from "../../lib/company-scope";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -52,6 +54,19 @@ import { ownRunStep } from "./own-run-step";
 
 export const runRouter = Router();
 runRouter.use(authMiddleware);
+
+// Includes chat, steering, receipts and delivery delegated to tenant-scoped services.
+// Step routes also call their parameter "id", but it identifies a step, not a run.
+runRouter.param("id", async (req, _res, next, id: string) => {
+  try {
+    const scope = { pipeline: { company: memberCompany(req.auth!) } };
+    const found = req.route.path.startsWith("/steps/")
+      ? await prisma.runStep.findFirst({ where: { id, run: scope }, select: { id: true } })
+      : await prisma.run.findFirst({ where: { id, ...scope }, select: { id: true } });
+    if (!found) throw new AppError(404, req.params.messageId ? "Message not found" : "Run not found");
+    next();
+  } catch (err) { next(err); }
+});
 
 // "Explain this failure" calls the tenant's own LLM — throttle per-tenant so a
 // rage-click on the Explain button can't rack up provider cost.
@@ -128,7 +143,7 @@ runRouter.get("/", async (req, res, next) => {
 
     const now = new Date();
     const staleAfterMs = jobStaleAfterMs();
-    const tenantScope = { pipeline: { company: { tenantId: req.auth!.tenantId } } };
+    const tenantScope = { pipeline: { company: memberCompany(req.auth!) } };
     const companyScope = companyId ? [{ pipeline: { companyId } }] : [];
     const rows = await prisma.run.findMany({
       where: {
@@ -1098,8 +1113,8 @@ runRouter.get("/:id/stream", async (req, res) => {
     }
   }
 
-  function onDrain() {
-    if (closed) return;
+  async function onDrain() {
+    if (closed || !await stillMember()) return;
     clearTimeout(drainDeadline);
     drainDeadline = undefined;
     backpressured = false;
@@ -1140,6 +1155,21 @@ runRouter.get("/:id/stream", async (req, res) => {
   let refreshOnDrain = false;
   const nextSession = sessionChanges();
   const actor = { tenantId: req.auth!.tenantId, userId: req.auth!.userId };
+  async function stillMember() {
+    if (closed) return false;
+    try {
+      const allowed = await runWithTenant(actor.tenantId, async () => await prisma.run.findFirst({
+        where: { id: runId, pipeline: { company: memberCompany(actor) } }, select: { id: true },
+      }));
+      if (allowed) return !closed;
+    } catch { /* revoke the stream on an unavailable membership check */ }
+    // Clear the client projection without flushing queued private frames.
+    if (!closed && includeSession) {
+      try { res.write("event: work-session-usage\ndata: null\n\n"); } catch { /* disconnected */ }
+    }
+    cleanup(false);
+    return false;
+  }
   const receiptsEnabled = process.env.RUN_RECEIPT_USAGE === "true";
   const tenantId = req.auth!.tenantId;
   let dirty = false;
@@ -1165,6 +1195,7 @@ runRouter.get("/:id/stream", async (req, res) => {
     const readEpoch = pressureEpoch;
     const snapshot = await readReceiptUsage(tenantId, runId);
     const session = includeSession ? await readWorkSessionUsage(actor, runId) : null;
+    if (!await stillMember()) return;
     reading = false;
     if (closed || endRequested) return;
     if (!final && finishing) {
@@ -1208,29 +1239,37 @@ runRouter.get("/:id/stream", async (req, res) => {
   // Subscribe FIRST and buffer live messages until the backlog is flushed —
   // avoids both gaps (events published mid-fetch) and duplicates.
   let backlogFlushed = false;
+  // Coalesce bursts while keeping the existing byte and event bounds. A
+  // Redis callback has no request context, so re-bind the tenant on each check.
+  let checking = false;
+  async function flushLive() {
+    if (checking || !backlogFlushed || closed || endRequested) return;
+    checking = true;
+    try {
+      if (!await stillMember()) return;
+      const events = pending.splice(0);
+      pendingBytes = 0;
+      for (const event of events) write(event);
+    } finally { checking = false; }
+  }
   sub.on("message", (_ch: string, msg: string) => {
     if (closed || endRequested) return;
     try {
-      if (!backlogFlushed && (pending.length >= MAX_PENDING_EVENTS ||
-        pendingBytes + Buffer.byteLength(msg, "utf8") > MAX_PENDING_BYTES)) {
+      const size = Buffer.byteLength(msg, "utf8");
+      if (pending.length >= MAX_PENDING_EVENTS || pendingBytes + size > MAX_PENDING_BYTES) {
         cleanup(true);
         return;
       }
-      const ev = JSON.parse(msg) as RunEvent;
-      if (backlogFlushed) write(ev);
-      else {
-        pending.push(ev);
-        pendingBytes += Buffer.byteLength(msg, "utf8");
-      }
-    } catch {
-      /* ignore malformed */
-    }
+      pending.push(JSON.parse(msg) as RunEvent);
+      pendingBytes += size;
+      void flushLive();
+    } catch { /* ignore malformed */ }
   });
 
   // nginx/CDNs idle-timeout silent connections; a comment line every 25s
   // keeps the socket alive (": " prefix = ignored per the EventSource spec).
-  const heartbeat = setInterval(() => {
-    if (closed || endRequested || backpressured) return;
+  const heartbeat = setInterval(async () => {
+    if (closed || endRequested || backpressured || !await stillMember()) return;
     void refreshReceipts();
     writeFrame(`: keepalive ${Date.now()}\n\n`);
   }, 25_000);
@@ -1241,7 +1280,9 @@ runRouter.get("/:id/stream", async (req, res) => {
 
   try {
     await sub.subscribe(runEventChannel(runId));
-    for (const ev of await getBufferedRunEvents(runId, lastEventId)) write(ev);
+    const backlog = await getBufferedRunEvents(runId, lastEventId);
+    if (!await stillMember()) return;
+    for (const ev of backlog) write(ev);
     backlogFlushed = true;
     for (const ev of pending.splice(0)) write(ev);
     pendingBytes = 0;

@@ -112,7 +112,7 @@ describe("selected compare over HTTP with real authentication", () => {
   it("registers the endpoint, verifies JWT membership and runs the exact non-default model", async () => {
     expect(await post({...payload, maxCandidates: 1})).toEqual({status: 201, body: {id: "http-session", status: "PENDING"}});
     expect(m.member).toHaveBeenCalledWith({where: {id: "user-a", tenantId: TENANT}, select: {id: true, tenantId: true, role: true}});
-    expect(m.company).toHaveBeenCalledWith({where: {id: "company-a", tenantId: TENANT}});
+    expect(m.company).toHaveBeenCalledWith({where: {id: "company-a", tenantId: TENANT, members: {some: {tenantId: TENANT, userId: "user-a"}}}});
     expect(m.configs).toHaveBeenCalledWith({where: {tenantId: TENANT}});
     expect(m.incr).toHaveBeenCalledWith(`rl:research:compare:${TENANT}`);
     expect(m.create.mock.calls[0][0].data.tenantId).toBe(TENANT);
@@ -136,7 +136,7 @@ describe("selected compare over HTTP with real authentication", () => {
   });
   it("rejects a foreign company under the authenticated tenant before provider lookup", async () => {
     expect((await post({...payload, companyId: "company-b"})).status).toBe(404);
-    expect(m.company).toHaveBeenCalledWith({where: {id: "company-b", tenantId: TENANT}});
+    expect(m.company).toHaveBeenCalledWith({where: {id: "company-b", tenantId: TENANT, members: {some: {tenantId: TENANT, userId: "user-a"}}}});
     expect(m.configs).not.toHaveBeenCalled(); expectNoSessionOrInference();
   });
   it("does not resolve a foreign model pair using a spoofed body tenant", async () => {
@@ -171,7 +171,7 @@ describe("authenticated secret-free compare options", () => {
       {provider: "OPENAI", model: "gpt-4o", reasoningEfforts: []},
       {provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEfforts: ["low", "medium", "high"]},
     ]}});
-    expect(m.company).toHaveBeenCalledWith({where: {id: "company-a", tenantId: TENANT}});
+    expect(m.company).toHaveBeenCalledWith({where: {id: "company-a", tenantId: TENANT, members: {some: {tenantId: TENANT, userId: "user-a"}}}});
     expect(m.configs).toHaveBeenCalledWith({where: {tenantId: TENANT}});
     expect(m.incr).not.toHaveBeenCalled(); expectNoSessionOrInference();
     // Full equality above excludes keys, lazy resolvers, masks, URLs and default config fields.
@@ -219,7 +219,7 @@ describe("authenticated secret-free compare options", () => {
   });
   it("rejects foreign companies before reading provider links", async () => {
     expect((await options("companyId=company-b")).status).toBe(404);
-    expect(m.company).toHaveBeenCalledWith({where: {id: "company-b", tenantId: TENANT}});
+    expect(m.company).toHaveBeenCalledWith({where: {id: "company-b", tenantId: TENANT, members: {some: {tenantId: TENANT, userId: "user-a"}}}});
     expect(m.configs).not.toHaveBeenCalled(); expectNoSessionOrInference();
   });
   it.each(["", "companyId=", "companyId=company-a&tenantId=http-tenant-b", "companyId=company-a&companyId=company-b"])("rejects malformed or spoofed query %s before provider reads", async query => {

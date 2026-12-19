@@ -181,7 +181,7 @@ afterEach(() => { delete process.env.JOB_STATE_DUAL_WRITE; });
 
 // BRA-227 PR-1b (repo rule: every Prisma `where` is tenant-scoped). `approvals.tenant_id` is nullable (legacy rows), so the
 // scope is the traversal through the run, the same path the pre-read already uses.
-const TENANT_SCOPE = { run: { pipeline: { company: { tenantId: "tenant-1" } } } };
+const TENANT_SCOPE = { run: { pipeline: { company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } } } };
 
 describe("decide: every approval query carries the tenant scope (PR-1b)", () => {
   it("the claim CAS (updateMany) is tenant-scoped", async () => {
@@ -196,7 +196,7 @@ describe("decide: every approval query carries the tenant scope (PR-1b)", () => 
     const a = addApproval({ id: "a" }); serve(a);
     await decide("a", "APPROVED");
     expect(store.gateWheres.length).toBeGreaterThan(0);
-    for (const w of store.gateWheres) expect(w).toMatchObject({ runId: "run-1", ...TENANT_SCOPE });
+    for (const w of store.gateWheres) expect(w).toMatchObject({ runId: "run-1", run: { pipeline: { company: { tenantId: "tenant-1" } } } });
   });
   it("the note write (approval.update) is tenant-scoped", async () => {
     flag(false);
