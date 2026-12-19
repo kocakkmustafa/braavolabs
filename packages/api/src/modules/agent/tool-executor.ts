@@ -362,7 +362,8 @@ function refuseApprovalInHierarchical(
  * on (flag off: a bare estimate changes nothing, exactly as before). Returns the refusal text, or null.
  */
 export function ungovernedPaidRefusal(meta: { paidExternalCall?: boolean; estimateCostUsd?: unknown } | undefined, toolName: string): string | null {
-  const paid = meta?.paidExternalCall === true || (typeof meta?.estimateCostUsd === "function" && isExactActionApprovalEnabled());
+  const paid = meta?.paidExternalCall === true || (typeof meta?.estimateCostUsd === "function" &&
+    (process.env.PROVIDER_SPEND_CAP === "true" || isExactActionApprovalEnabled()));
   return paid ? `Tool "${toolName}" is a paid tool and does not run on this path (it needs a governed pipeline run with an approval and a budget share)` : null;
 }
 
@@ -621,7 +622,10 @@ export async function executeTool(
     !context.hierarchical &&
     context.sequential === true &&
     !!context.spend;
-  if (meta?.paidExternalCall && !paidRefusalLifted) {
+  // An estimate and an approval cannot enforce a provider-side maximum.
+  const unbounded = process.env.PROVIDER_SPEND_CAP === "true" &&
+    (meta?.paidExternalCall || typeof meta?.estimateCostUsd === "function");
+  if (unbounded || (meta?.paidExternalCall && !paidRefusalLifted)) {
     return {
       output: null,
       status: "FAILED",

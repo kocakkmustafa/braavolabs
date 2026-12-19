@@ -1275,7 +1275,12 @@ async function runProviderAgentLoopInner(
   if (govContext && process.env.RUN_LOOP_BUDGET === "true" && process.env.PROVIDER_SPEND_CAP !== "true") {
     throw new SpendBlocked("loop requires spend authority");
   }
-  const turnBase = govContext && process.env.PROVIDER_SPEND_CAP === "true" && config.resumeMessages?.length
+  const capped = process.env.PROVIDER_SPEND_CAP === "true";
+  const offlineLocal = env.OFFLINE_MODE === true && startedLocal;
+  if (govContext && capped && env.OFFLINE_MODE && (!offlineLocal || process.env.RUN_LOOP_BUDGET === "true")) {
+    throw new SpendBlocked("offline route unavailable");
+  }
+  const turnBase = govContext && capped && !offlineLocal && config.resumeMessages?.length
     ? await resumedTurnBase(govContext) : 0;
   const buildCheckpoint = (): TranscriptCheckpoint =>
     serializeCheckpoint(messages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash);
@@ -1321,21 +1326,15 @@ async function runProviderAgentLoopInner(
     let settled: { actual: bigint; overrun: boolean } | undefined;
     const attemptTurn = async (): Promise<ChatCompletionResult> => {
       const wantNativeTools = toolUseMode === "native" && toolDefs.length > 0;
-      if (govContext && process.env.PROVIDER_SPEND_CAP === "true") {
+      if (govContext && capped && !offlineLocal) {
+        if (LOCAL_PROVIDERS.has(callConfig.provider)) throw new SpendBlocked("unverified local endpoint");
         const tools = wantNativeTools ? toolDefs : undefined;
         try {
           await beforeModel?.();
           const posted = await reservedProviderCall(govContext, {
             provider: callConfig.provider, model: callConfig.model, source: activeSource, remaining: budgetUsd - totalCost, turn: turnBase + turn,
             payload: [effectiveSystemPrompt, messages, maxTokens, tools, config.reasoningEffort],
-          }, async () => {
-            await beforeModel?.();
-            return chatCompletion(callConfig, effectiveSystemPrompt, messages, maxTokens, {
-              tools, reasoningEffort: config.reasoningEffort,
-              // Disables SDK retries and denies a second transport attempt.
-              assertResumeClaim: async () => { throw new SpendBlocked("retry"); },
-            });
-          });
+          }, beforeModel);
           settled = posted;
           return posted.result;
         } catch (err) {
