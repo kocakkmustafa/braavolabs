@@ -90,7 +90,7 @@ describe("GET /pipelines/scheduled", () => {
     const lastRun = new Date("2026-07-03T09:00:00.000Z");
     const nextMs = Date.parse("2026-07-04T09:00:00.000Z");
     pipelineFindMany.mockResolvedValue([
-      { id: "A", name: "Daily", schedule: "0 9 * * *", enabled: true, lastRunAt: lastRun, companyId: "co-1" },
+      { id: "A", name: "Daily", company: { status: "ACTIVE" }, schedule: "0 9 * * *", enabled: true, lastRunAt: lastRun, companyId: "co-1" },
       { id: "B", name: "Never fired", schedule: "0 8 * * *", enabled: true, lastRunAt: null, companyId: "co-1" },
     ]);
     getJobSchedulers.mockResolvedValue([{ key: "A", next: nextMs }]);
@@ -101,15 +101,38 @@ describe("GET /pipelines/scheduled", () => {
     expect(res.body).toEqual([
       {
         id: "A", name: "Daily", companyId: "co-1", schedule: "0 9 * * *", enabled: true,
+        scheduleExecution: {
+          dispatchHost: "server",
+          serverOnlyRunsWithoutClients: true,
+          computerStepsRequireConnection: true,
+          assignedComputer: null,
+        },
         nextRunAt: new Date(nextMs).toISOString(),
         lastRunAt: lastRun.toISOString(),
       },
       {
         id: "B", name: "Never fired", companyId: "co-1", schedule: "0 8 * * *", enabled: true,
+        scheduleExecution: null,
         nextRunAt: null, // no scheduler entry for B
         lastRunAt: null,
       },
     ]);
+  });
+
+  it.each([
+    ["PAUSED", "0 9 * * *"], ["ARCHIVED", "0 9 * * *"], ["ACTIVE", null], ["ACTIVE", "invalid"],
+  ])("rejects stale dispatch for workspace %s and cron %s", async (status, schedule) => {
+    pipelineFindMany.mockResolvedValue([{ id: "A", enabled: true, company: { status }, schedule }]);
+    getJobSchedulers.mockResolvedValue([{ key: "A", next: Date.now() + 60000 }]);
+    const { res } = await invoke(handler, {});
+    expect(res.body).toMatchObject([{ scheduleExecution: null }]);
+  });
+
+  it("does not advertise a paused job even with a stale queue entry", async () => {
+    pipelineFindMany.mockResolvedValue([{ id: "A", enabled: false }]);
+    getJobSchedulers.mockResolvedValue([{ key: "A", next: Date.now() + 60000 }]);
+    const { res } = await invoke(handler, {});
+    expect(res.body).toMatchObject([{ scheduleExecution: null, nextRunAt: null }]);
   });
 
   it("returns a genuine empty [] when no scheduled pipelines exist", async () => {
