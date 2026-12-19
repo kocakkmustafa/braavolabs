@@ -1,6 +1,7 @@
 -- Optional restricted extension after pairing-role-setup and migration.
 -- No rights to decide, edit a grant or insert a recipient or queue item.
 BEGIN;
+GRANT EXECUTE ON FUNCTION public.consume_computer_click(text,text,text,text,uuid,uuid) TO aicos_pairing;
 GRANT SELECT (id,tenant_id,status) ON companies TO aicos_pairing;
 GRANT SELECT (id,tenant_id,company_id,user_id) ON company_members TO aicos_pairing;
 GRANT SELECT (id,company_id) ON pipelines TO aicos_pairing;

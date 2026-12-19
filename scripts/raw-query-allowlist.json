@@ -24,6 +24,12 @@
     "reason": "Set transaction-local app.tenant_id from validated issuer target before any source or binding operation."
   },
   {
+    "file": "packages/api/src/modules/approval/audit-export-chain.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Restricted tenant-bound pairing transaction for each authenticated actor and known approval. read_paired_link repeats membership and receipt checks, including on independent head read."
+  },
+  {
     "file": "packages/api/src/modules/approval/paired-audit.ts",
     "kind": "queryRaw",
     "count": 1,
@@ -166,6 +172,12 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Advisory lock keyed by the paid-action digest so parallel identical paid calls open one approval card; inside tenantTx; digest is a bound parameter."
+  },
+  {
+    "file": "packages/api/src/modules/agent/computer-loop.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Restricted tenant-bound pairing executor. Parameterized single-use computer spend verifies the exact signed review and current assignment under lock before commit."
   },
   {
     "file": "packages/api/src/modules/agent/version-control.ts",
@@ -442,5 +454,17 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Parameterized tenantTx compare-and-set by tenant, assignment and expected sequence after checking the authenticated channel and active attempt. Database clock prevents expired lease renewal."
+  },
+  {
+    "file": "packages/api/src/services/member-provider-key.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Parameterized tenantTx FOR SHARE binds the authenticated member, consent, team, provider and running job owner through synchronous server handoff."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/ordered-review.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Tenant transaction locks the waiting run and company plan, locks current tenant memberships and roles, then checks its UTC deadline against the database clock. Parameterized review evidence only."
   }
 ]

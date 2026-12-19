@@ -611,7 +611,28 @@ enum ModelMode {
   COMPARE
 }
 
+model OrderedStepReview {
+  tenantId    String @map("tenant_id")
+  runId       String @map("run_id")
+  stepIndex   Int    @map("step_index")
+  planVersion Int    @map("plan_version")
+  actionHash  String @map("action_hash")
+  companyId   String @map("company_id")
+  ownerId     String @map("owner_id")
+  memberships String[]
+  challenge   String @unique
+  position    Int     @default(0)
+  closed      Boolean @default(false)
+  decisions   Json    @default("[]")
+  run         Run     @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, runId, stepIndex])
+  @@index([runId])
+  @@map("ordered_step_reviews")
+}
+
 model Run {
+  orderedStepReviews OrderedStepReview[]
   toolCompletions RunToolCompletion[]
   taskEffects TaskEffect[]
   id          String    @id @default(cuid())
@@ -1895,7 +1916,20 @@ enum CompanyMemberRole {
   MEMBER
 }
 
+model MemberProviderKey {
+  tenantId     String     @map("tenant_id")
+  membershipId String     @map("membership_id")
+  provider     AIProvider
+  ciphertext   String     @db.Text
+  membership   CompanyMember @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, membershipId, provider])
+  @@map("member_provider_keys")
+}
+
 model CompanyMember {
+  providerKeys MemberProviderKey[]
+  @@unique([tenantId, id])
   id          String            @id @default(cuid())
   tenantId    String            @map("tenant_id")
   companyId   String            @map("company_id")
