@@ -192,7 +192,7 @@ export async function installTemplate(
 }
 
 export async function materialiseTemplate(
-  templateId: string,
+  templateId: string | null,
   tenantId: string,
   rawSnapshot: unknown,
   opts: { companyNameOverride?: string },
@@ -268,48 +268,51 @@ export async function materialiseTemplate(
       });
     }
 
-    // assertCompanyCapacity holds the tenant row lock until commit. A concurrent
-    // copy therefore sees the first receipt, even under tenant-scoped RLS.
-    const available = {
-      id: templateId, pricing: "FREE",
-      OR: [
-        { visibility: "PRIVATE", publisherTenantId: tenantId },
-        { visibility: "UNLISTED" },
-        { visibility: "PUBLIC", isApproved: true },
-      ],
-    } satisfies Prisma.CompanyTemplateWhereUniqueInput;
-    try {
-      // Lock the available catalog row even on repeat installs so withdrawal
-      // cannot race the commit. Only read a single tenant-local receipt ID.
-      const locked = await tx.companyTemplate.update({
-        where: available,
-        data: { installCount: { increment: 0 } },
-        select: { installs: { where: { tenantId }, select: { id: true }, take: 1 } },
-      });
-      if (!locked?.installs.length) {
-        await tx.companyTemplate.update({
-          where: { id: templateId, installs: { none: { tenantId } } },
-          data: { installCount: { increment: 1 } },
+    // A file has no catalog entry or marketplace install receipt.
+    if (templateId !== null) {
+      // assertCompanyCapacity holds the tenant row lock until commit. A concurrent
+      // copy therefore sees the first receipt, even under tenant-scoped RLS.
+      const available = {
+        id: templateId, pricing: "FREE",
+        OR: [
+          { visibility: "PRIVATE", publisherTenantId: tenantId },
+          { visibility: "UNLISTED" },
+          { visibility: "PUBLIC", isApproved: true },
+        ],
+      } satisfies Prisma.CompanyTemplateWhereUniqueInput;
+      try {
+        // Lock the available catalog row even on repeat installs so withdrawal
+        // cannot race the commit. Only read a single tenant-local receipt ID.
+        const locked = await tx.companyTemplate.update({
+          where: available,
+          data: { installCount: { increment: 0 } },
+          select: { installs: { where: { tenantId }, select: { id: true }, take: 1 } },
         });
+        if (!locked?.installs.length) {
+          await tx.companyTemplate.update({
+            where: { id: templateId, installs: { none: { tenantId } } },
+            data: { installCount: { increment: 1 } },
+          });
+        }
+      } catch (err) {
+        if ((err as { code?: string }).code === "P2025") throw new AppError(409, "Template no longer available");
+        throw err;
       }
-    } catch (err) {
-      if ((err as { code?: string }).code === "P2025") throw new AppError(409, "Template no longer available");
-      throw err;
-    }
 
-    await tx.templateInstall.create({
-      data: {
-        templateId,
-        tenantId,
-        installedCompanyId: company.id,
-      },
-    });
+      await tx.templateInstall.create({
+        data: {
+          templateId,
+          tenantId,
+          installedCompanyId: company.id,
+        },
+      });
+    }
 
     await tx.activityLog.create({
       data: {
         tenantId,
         actor: "marketplace",
-        action: "template.install",
+        action: templateId === null ? "template.file.import" : "template.install",
         resource: "company",
         resourceId: company.id,
         details: { templateId },
