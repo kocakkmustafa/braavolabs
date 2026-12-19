@@ -442,5 +442,11 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Parameterized tenantTx compare-and-set by tenant, assignment and expected sequence after checking the authenticated channel and active attempt. Database clock prevents expired lease renewal."
+  },
+  {
+    "file": "packages/api/src/services/member-provider-key.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Parameterized tenantTx FOR SHARE binds the authenticated member, consent, team, provider and running job owner through synchronous server handoff."
   }
 ]
