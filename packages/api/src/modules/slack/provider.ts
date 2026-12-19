@@ -1,5 +1,8 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+
+export const installationContext = (app: string, tenantId: string, teamId: string) =>
+  createHash("sha256").update(JSON.stringify([app, tenantId, teamId])).digest("hex");
 
 export const scopes = ["app_mentions:read", "im:history", "chat:write"];
 export const nonce = () => randomBytes(32).toString("hex");
