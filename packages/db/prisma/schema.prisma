@@ -10,6 +10,7 @@ datasource db {
 // ─── TENANT & AUTH ──────────────────────────────────────
 
 model Tenant {
+  jobAlerts JobAlert[]
   slackInstallation SlackInstallation?
   mcpRunActors McpRunActor[]
   mcpBindings McpBinding[]
@@ -610,6 +611,7 @@ enum ModelMode {
 }
 
 model Run {
+  jobAlerts JobAlert[]
   toolCompletions RunToolCompletion[]
   taskEffects TaskEffect[]
   id          String    @id @default(cuid())
@@ -2836,4 +2838,23 @@ model ExecutionAssignment {
 
   @@unique([stepId, attempt])
   @@map("execution_assignments")
+}
+
+// GOZ-05. A due date doubles as a crash-recovery lease until a terminal outcome.
+model JobAlert {
+  id        String    @id
+  tenantId  String    @map("tenant_id")
+  tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  runId     String    @map("run_id")
+  run       Run       @relation(fields: [runId], references: [id], onDelete: Cascade)
+  ownerId   String    @map("owner_id")
+  version   DateTime @db.Timestamptz(3)
+  dueAt     DateTime? @map("due_at") @db.Timestamptz(3)
+  attempts  BigInt       @default(0)
+  outcome   String    @default("pending")
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([tenantId, dueAt])
+  @@index([runId])
+  @@map("job_alerts")
 }
