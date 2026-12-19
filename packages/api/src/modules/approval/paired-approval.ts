@@ -1,3 +1,4 @@
+import { readPairedAudit } from "./paired-audit";
 import { signedApproval } from "@braavo/core";
 import { takePairingHandle } from "../device-pairing/handle";
 import type { Prisma } from "@prisma/client";
@@ -168,4 +169,8 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope)) return null;
     return { success: true, approvalId, actionHash: b.actionHash, decision: choice.decision };
   });
+}
+
+export function pairedAudit(req: Request) {
+  return readPairedAudit(req, source?.transaction);
 }

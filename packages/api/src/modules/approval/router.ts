@@ -1,5 +1,5 @@
 import { capturePairingHandle } from "../device-pairing/handle";
-import { pairedApproval, phoneDecision } from "./paired-approval";
+import { pairedApproval, pairedAudit, phoneDecision } from "./paired-approval";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
@@ -36,6 +36,13 @@ approvalRouter.get("/:id/recipient", async (req, res) => {
   const scope = await pairedApproval(req, { side: "phone", approvalId: req.params.id }).catch(() => null);
   if (!scope) return void res.status(404).json({ error: "Not found" });
   res.json(scope);
+});
+
+approvalRouter.post("/paired/receipt", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  const receipt = await pairedAudit(req).catch(() => null);
+  if (!receipt) return void res.status(404).json({ error: "Not found" });
+  res.json(receipt);
 });
 
 // Never send signed decisions through the legacy parser or resume a run here.
