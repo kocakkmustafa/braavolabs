@@ -21,22 +21,7 @@ export type EntitlementEventInput = Omit<AppendEntitlementEventInput, "tenantId"
 
 export type PlanTier = Plan;
 
-export const NEW_SALE_IAP_PRODUCT_MAP = {
-  "com.braavolabs.individual.monthly": "INDIVIDUAL",
-} as const;
-
-export const LEGACY_IAP_PRODUCT_MAP: Record<string, PlanTier> = {
-  "com.braavolabs.team.monthly": "PRO",
-  "com.braavolabs.team.yearly": "PRO",
-  "com.braavolabs.creator.monthly": "CREATOR",
-  "com.braavolabs.creator.yearly": "CREATOR",
-  "com.braavolabs.pro.monthly": "PRO",
-  "com.braavolabs.pro.yearly": "PRO",
-  "com.braavolabs.business.monthly": "BUSINESS",
-  "com.braavolabs.business.yearly": "BUSINESS",
-  "com.braavolabs.enterprise.monthly": "ENTERPRISE",
-  "com.braavolabs.enterprise.yearly": "ENTERPRISE",
-};
+export { NEW_SALE_IAP_PRODUCT_MAP, LEGACY_IAP_PRODUCT_MAP } from "./iap/catalog";
 
 export function resolveIapProductPlan(
   productId: string,
@@ -102,9 +87,13 @@ export function resolveStripePricePlan(
   priceId: string | undefined,
   snapshot: StripePriceSnapshot,
 ): "INDIVIDUAL" | "TEAM" | "MANUAL_REVIEW" {
-  if (priceId && snapshot.individual.includes(priceId)) return "INDIVIDUAL";
-  if (priceId && snapshot.team.includes(priceId)) return "TEAM";
-  return "MANUAL_REVIEW";
+  if (typeof priceId !== "string" || !priceId || priceId.trim() !== priceId || snapshot.ambiguousLegacy.includes(priceId)) {
+    return "MANUAL_REVIEW";
+  }
+  const individual = snapshot.individual.includes(priceId);
+  const team = snapshot.team.includes(priceId);
+  if (individual === team) return "MANUAL_REVIEW";
+  return individual ? "INDIVIDUAL" : "TEAM";
 }
 
 // ─── Stripe ──────────────────────────────────────────────────────────

@@ -162,6 +162,12 @@
     "reason": "Advisory lock keyed by the paid-action digest so parallel identical paid calls open one approval card; inside tenantTx; digest is a bound parameter."
   },
   {
+    "file": "packages/api/src/modules/agent/computer-loop.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Restricted tenant-bound pairing executor. Parameterized single-use computer spend verifies the exact signed review and current assignment under lock before commit."
+  },
+  {
     "file": "packages/api/src/modules/agent/version-control.ts",
     "kind": "queryRaw",
     "count": 1,

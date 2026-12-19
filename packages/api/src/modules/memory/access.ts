@@ -26,10 +26,11 @@ export async function lockMembership(
     throw new AppError(404, "Memory item not found");
   }
   const [member] = await tx.$queryRaw<Array<{
-    role: "MEMBER" | "OWNER"; membershipId: string; tenantRole: string; now: Date;
+    role: "MEMBER" | "OWNER"; membershipId: string; tenantRole: string; authorityVersion: string; now: Date;
   }>>`
     WITH locked AS MATERIALIZED (
-      SELECT m.role, m.id AS "membershipId", u.role AS "tenantRole"
+      SELECT m.role, m.id AS "membershipId", u.role AS "tenantRole",
+             concat_ws(':', u.xmin::text, m.xmin::text, c.xmin::text) AS "authorityVersion"
       FROM company_members m
       JOIN companies c ON c.id = m.company_id AND c.tenant_id = m.tenant_id
       JOIN users u ON u.id = m.user_id AND u.tenant_id = m.tenant_id
