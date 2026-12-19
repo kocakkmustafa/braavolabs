@@ -4,12 +4,14 @@ import { portableSnapshot } from "./portable-snapshot";
 const limit = 512 * 1024;
 const invalid = () => new AppError(400, "Invalid team file");
 
-function project(value: unknown) {
+function project(value: unknown): ReturnType<typeof portableSnapshot> {
   const snapshot = portableSnapshot(value);
   if (snapshot.pipelines.some(p => p.trigger === "SCHEDULED" && !p.schedule) ||
       snapshot.agents.some(a => a.maxTokens > 2147483647)) throw invalid();
   return {
     ...snapshot,
+    description: null,
+    pipelines: snapshot.pipelines.map(p => ({ ...p, description: undefined })),
     agents: snapshot.agents.map(agent => ({ ...agent, tools: [] })),
   };
 }
