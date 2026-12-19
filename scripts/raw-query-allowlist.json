@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/inbox/job-alert.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Lock the current alert, run, company membership and opt-in in the tenant-bound push transaction before transport. Parameterized tenant, owner, run and lease."
+  },
+  {
     "file": "packages/api/src/modules/approval/scoped-policy.ts",
     "kind": "queryRaw",
     "count": 2,
