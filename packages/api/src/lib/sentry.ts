@@ -27,7 +27,7 @@ export function getSentryRedactionStats(): { unreadablePayloadCount: number } {
 }
 
 const SENTRY_REDACTED = "[REDACTED]";
-const SENTRY_UNREADABLE_REASON_KEY = "sentry.redaction_reason";
+const SENTRY_REDACTION_REASON_KEY = "sentry.redaction_reason";
 const SENTRY_UNREADABLE_REASON = "unreadable-payload";
 const MIN_PROPAGATED_SECRET_LENGTH = 8;
 
@@ -279,7 +279,7 @@ function snapshotSentryValue(
       // The SDK runs span hooks before the transaction hook. Preserve the
       // placeholder's taint through its child/root span conversion, since a
       // credential from the original accessor may also appear in outer text.
-      if (key === SENTRY_UNREADABLE_REASON_KEY && "value" in descriptor &&
+      if (key === SENTRY_REDACTION_REASON_KEY && "value" in descriptor &&
           descriptor.value === SENTRY_UNREADABLE_REASON) state.unreadable = true;
       // Accessors may throw, change between reads, or expose untrusted values.
       // Retain the key, but emit neither the accessor nor its exception.
@@ -299,7 +299,53 @@ function snapshotSentryValue(
   }
 }
 
-function scrubSentryPayload<T>(payload: T): T | null {
+// The SDK may retain copies in exception text, keys and nested span data.
+// Exclude the whole detached payload when a Slack request is identifiable.
+function decodeAscii(value: string): string {
+  return value.replace(/%([a-f0-9]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+function hasSlackRoute(value: string): boolean {
+  return /\/slack(?:[/?#\s"']|$)/i.test(decodeAscii(value));
+}
+
+function hasOAuthQuery(query: unknown): boolean {
+  const names = new Set<string>();
+  if (typeof query === "string") {
+    for (const match of decodeAscii(query).matchAll(/(?:^|[?&])(code|state|ticket)=/gi)) {
+      names.add(match[1]!.toLowerCase());
+    }
+  } else if (Array.isArray(query)) {
+    for (const pair of query) {
+      if (Array.isArray(pair) && typeof pair[0] === "string") names.add(decodeAscii(pair[0]).toLowerCase());
+    }
+  } else if (query && typeof query === "object") {
+    for (const key of Object.keys(query)) names.add(decodeAscii(key).toLowerCase());
+  }
+  // A lone state or code is common in unrelated API diagnostics.
+  return names.has("ticket") || (names.has("code") && names.has("state"));
+}
+
+function containsSlackData(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (typeof value === "string") {
+    return hasSlackRoute(value) || /x[-_]slack[-_]signature|\bevent_callback\b/i.test(value)
+      || (value.includes("=") && hasOAuthQuery(value));
+  }
+  if (!value || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  for (const [key, nested] of Object.entries(value)) {
+    // The SDK replaces child and root spans before processing the transaction.
+    if (key === SENTRY_REDACTION_REASON_KEY && nested === "slack") return true;
+    const field = normalizedCredentialKey(key);
+    if (field.endsWith("xslacksignature") || hasSlackRoute(key)) return true;
+    if (field === "event" && nested && typeof nested === "object" && Object.hasOwn(nested, "text")) return true;
+    if (["query", "querystring", "urlquery", "httpquery"].includes(field) && hasOAuthQuery(nested)) return true;
+    if (containsSlackData(nested, seen)) return true;
+  }
+  return false;
+}
+
+function scrubSentryPayload<T>(payload: T, onSlack?: () => void): T | null {
   const state = { unreadable: false };
   const snapshot = snapshotSentryValue(payload, new WeakMap(), state);
   // A skipped accessor may be the only source of a credential also copied
@@ -307,6 +353,10 @@ function scrubSentryPayload<T>(payload: T): T | null {
   // executing untrusted code, so none of this payload may leave the boundary.
   if (state.unreadable) {
     unreadablePayloadCount += 1;
+    return null;
+  }
+  if (containsSlackData(snapshot)) {
+    onSlack?.();
     return null;
   }
   const secrets = new Set<string>();
@@ -333,7 +383,7 @@ function redactExceptionValues<T>(event: T | null): T | null {
 const CREDENTIAL_BEARING_IAP_ROUTE =
   /\/(?:api\/v1\/)?billing\/iap\/(?:restore-owned|verify|manual-reviews\/[^/?#\s]+\/decide)(?:[/?#\s]|$)/i;
 
-function isCredentialBearingIapTrace(samplingContext: {
+function isSensitiveTrace(samplingContext: {
   name?: unknown;
   normalizedRequest?: { url?: unknown };
   attributes?: Record<string, unknown>;
@@ -349,7 +399,7 @@ function isCredentialBearingIapTrace(samplingContext: {
     attributes?.["url.full"],
   ];
   return candidates.some(
-    (candidate) => typeof candidate === "string" && CREDENTIAL_BEARING_IAP_ROUTE.test(candidate),
+    (candidate) => typeof candidate === "string" && (CREDENTIAL_BEARING_IAP_ROUTE.test(candidate) || hasSlackRoute(candidate)),
   );
 }
 
@@ -393,10 +443,10 @@ export function initSentry(): void {
     environment: process.env.NODE_ENV ?? "development",
     release: resolveSentryRelease(),
     // Sample 100% of errors. Sample traces sparingly (5%) — they're cheap
-    // per event but add up under load. Credential-bearing IAP POST routes are
+    // per event but add up under load. Slack and credential-bearing IAP routes are
     // never traced because sampling happens before the final scrub hooks.
     tracesSampler(samplingContext) {
-      if (isCredentialBearingIapTrace(samplingContext)) return 0;
+      if (isSensitiveTrace(samplingContext)) return 0;
       return samplingContext.inheritOrSampleWith(traceSampleRate);
     },
     sendDefaultPii: false,
@@ -412,13 +462,14 @@ export function initSentry(): void {
     beforeSendSpan(span) {
       // Unlike the other hooks, this SDK hook cannot return null. Emit a
       // schema-valid zero-duration placeholder containing no original data.
-      return scrubSentryPayload(span) ?? {
+      let reason = SENTRY_UNREADABLE_REASON;
+      return scrubSentryPayload(span, () => { reason = "slack"; }) ?? {
         span_id: "0000000000000001",
         trace_id: "00000000000000000000000000000001",
         start_timestamp: 0,
         timestamp: 0,
         description: SENTRY_REDACTED,
-        data: { [SENTRY_UNREADABLE_REASON_KEY]: SENTRY_UNREADABLE_REASON },
+        data: { [SENTRY_REDACTION_REASON_KEY]: reason },
       };
     },
   });

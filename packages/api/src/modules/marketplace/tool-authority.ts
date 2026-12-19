@@ -1,3 +1,4 @@
+import { mandatoryFloor } from "../approval/scoped-policy";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { connectorManifestToolSchema } from "@ai-company-os/connector-sdk";
@@ -104,7 +105,8 @@ async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: stri
     agentId, installationId, authorizationRevision, baseline, runnable: [toolName],
     policy: { version: 1, tenantId, agentId, rules: [{ toolName, restriction }] },
   };
-  const effective = mcpRestriction(config, tenantId, toolName, new Map([[toolName, { name: toolName }]]));
+  const restrictionResult = mcpRestriction(config, tenantId, toolName, new Map([[toolName, { name: toolName }]]));
+  const effective = mandatoryFloor(baseline, restrictionResult);
   return { version, ...target, authorizationRevision, baseline, effective };
 }
 

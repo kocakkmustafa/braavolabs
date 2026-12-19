@@ -1,0 +1,72 @@
+import { randomUUID } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
+import { runWithTenant } from "../../../lib/tenant-context";
+
+bindEnvToTestDb();
+
+it.skipIf(!hasTestDb)("revalidates a private synthetic document across revocation and stale authority", async t => {
+  const { bindKnowledgeDocument } = await import("../knowledge-source");
+  const { prisma } = await import("../../../lib/db");
+  const db = makeClient();
+  const tenants: string[] = [];
+  t.onTestFinished(async () => {
+    await dropTenants(db, tenants);
+    await Promise.all([db.$disconnect(), prisma.$disconnect()]);
+  });
+  const { tenantId, companyId } = await seedTenant(db, "source");
+  tenants.push(tenantId);
+  const foreign = await seedTenant(db, "foreign");
+  tenants.push(foreign.tenantId);
+  const userId = randomUUID();
+  const actor = { tenantId, companyId, userId };
+  const controller = new AbortController();
+  const read = vi.fn(async () => "one\nsynthetic data");
+  const bind = () => bindKnowledgeDocument(actor, { signal: controller.signal, read });
+  await db.user.create({ data: { id: userId, tenantId, role: "ADMIN", email: userId + "@example.invalid" } });
+  await runWithTenant(tenantId, async () => {
+    expect(await bind()).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    const join = () => db.companyMember.create({ data: { ...actor, role: "OWNER" } });
+    await join();
+    const source = (await bind())!;
+    expect(await source.retrieve(actor, "data")).toBe("synthetic data");
+    expect(await source.retrieve(actor, "absent")).toBeNull();
+    read.mockClear();
+    for (const other of [{ userId: randomUUID() }, { tenantId: foreign.tenantId }, { companyId: foreign.companyId }]) {
+      expect(await source.retrieve({ ...actor, ...other }, "data")).toBeNull();
+    }
+    expect(await runWithTenant(foreign.tenantId, () => source.retrieve(actor, "data"))).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    await db.user.updateMany({ where: { tenantId, id: userId }, data: { role: "MEMBER" } });
+    await db.user.updateMany({ where: { tenantId, id: userId }, data: { role: "ADMIN" } });
+    expect(await source.retrieve(actor, "data")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+
+    const changed = (await bind())!;
+    read.mockImplementationOnce(async () => {
+      await db.companyMember.updateMany({ where: actor, data: { role: "MEMBER" } });
+      return "one\nsynthetic data";
+    });
+    expect(await changed.retrieve(actor, "data")).toBeNull();
+    const removed = (await bind())!;
+    await db.companyMember.deleteMany({ where: actor });
+    expect(await bind()).toBeNull();
+    await join();
+    expect(await removed.retrieve(actor, "data")).toBeNull();
+
+    const stale = (await bind())!;
+    read.mockResolvedValueOnce("changed data");
+    expect(await stale.retrieve(actor, "data")).toBeNull();
+    expect(await stale.retrieve(actor, "data")).toBeNull();
+    const cancelled = (await bind())!;
+    read.mockImplementationOnce(async () => {
+      cancelled.revoke();
+      return "one\nsynthetic data";
+    });
+    expect(await cancelled.retrieve(actor, "data")).toBeNull();
+    const lost = (await bind())!;
+    controller.abort();
+    expect(await lost.retrieve(actor, "data")).toBeNull();
+  });
+});

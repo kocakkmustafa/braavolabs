@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/approval/scoped-policy.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Tenant transaction only. Lock current role revisions and the exact unrevoked permission through use. Bound values only."
+  },
+  {
     "file": "packages/api/src/scripts/mcp-issuer.ts",
     "kind": "transaction",
     "count": 1,
@@ -160,6 +166,12 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Advisory lock keyed by the paid-action digest so parallel identical paid calls open one approval card; inside tenantTx; digest is a bound parameter."
+  },
+  {
+    "file": "packages/api/src/modules/agent/computer-loop.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Restricted tenant-bound pairing executor. Parameterized single-use computer spend verifies the exact signed review and current assignment under lock before commit."
   },
   {
     "file": "packages/api/src/modules/agent/version-control.ts",
@@ -436,5 +448,11 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Parameterized tenantTx compare-and-set by tenant, assignment and expected sequence after checking the authenticated channel and active attempt. Database clock prevents expired lease renewal."
+  },
+  {
+    "file": "packages/api/src/services/member-provider-key.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Parameterized tenantTx FOR SHARE binds the authenticated member, consent, team, provider and running job owner through synchronous server handoff."
   }
 ]
