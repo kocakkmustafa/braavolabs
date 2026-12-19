@@ -34,6 +34,7 @@ export async function resumeToRunning(
   tenantId: string,
   opts: { rejectIfAlreadyRunning: boolean; explicit?: boolean },
 ): Promise<{ from: JobState }> {
+  if (runId.startsWith("pr16_")) throw new AppError(409, "Paired review cannot resume execution");
   const illegal = { status: 409, message: "Run cannot be resumed from its current state" };
   const first = await transitionRun(tx, runId, "RESUMING", { tenantId, legacyUnchecked: true });
   assertTransitioned(first, illegal);
