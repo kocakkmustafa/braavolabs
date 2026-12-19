@@ -206,7 +206,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       transaction(tx => commitPairedDecision(tx, pair.phone.scope, approvalId, "APPROVED", envelope)));
     const signed = async (approvalId: string, override: Partial<signedApproval.Decision> = {}) => {
       const snapshot = (await review(approvalId))!;
-      const payload = { ...pair.phone.scope, ...pair.binding, runId, approvalId, actionId: snapshot.binding.localActionId,
+      const payload = { ...pair.owner.scope, ...pair.binding, runId, approvalId, actionId: snapshot.binding.localActionId,
         actionHash: snapshot.binding.actionHash, nonce: snapshot.nonce, expiresAtMs: snapshot.binding.expiresAt.getTime(),
         decision: "APPROVED" as const, ...override };
       return { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
@@ -223,12 +223,44 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect(await decide(reviewed, await signed(reviewed, { actionHash: computeActionHash(action) }))).toBe(false);
     action.input.patch = "original";
     expect(await decide(reviewed, await signed(reviewed, { decision: "REJECTED" }))).toBe(false);
+    const audit = (approvalId: string) => db.$queryRaw`
+      SELECT actor_id, owner_session_id, phone_session_id, device_id, key_id, action_hash, decision,
+        decided_at < expires_at AS timely FROM paired_audit.decisions
+      WHERE tenant_id = ${tenantId} AND approval_id = ${approvalId}`;
     const proof = await signed(reviewed);
+    expect(await decide(reviewed, await signed(reviewed, { sessionId: pair.phone.scope.sessionId }))).toBe(false);
+    expect(await decide(reviewed, await signed(reviewed, { nonce: "a".repeat(32) }))).toBe(false);
+    await expect(runWithTenant(tenantId, () => transaction(async tx => {
+      expect(await commitPairedDecision(tx, pair.phone.scope, reviewed, "APPROVED", proof)).toBe(true);
+      throw new Error("rollback decision");
+    }))).rejects.toThrow("rollback decision");
+    expect(await audit(reviewed)).toEqual([]);
     expect(await decide(reviewed, { ...proof, signature: "A".repeat(86) })).toBe(false);
     expect((await Promise.all([decide(reviewed, proof), decide(reviewed, proof)])).sort()).toEqual([false, true]);
     expect(await db.approval.findUnique({ where: { id: reviewed } })).toMatchObject({
       status: "APPROVED", decidedBy: userId, consumedAt: null,
     });
+    const facts = { actor_id: userId, owner_session_id: pair.owner.scope.sessionId,
+      phone_session_id: pair.phone.scope.sessionId, device_id: pair.binding.deviceId, key_id: pair.binding.keyId,
+      action_hash: original.actionHash, timely: true };
+    expect(await audit(reviewed)).toEqual([{ ...facts, decision: "APPROVED" }]);
+    await expect(db.$executeRaw`DELETE FROM paired_audit.decisions WHERE approval_id = ${reviewed}`)
+      .rejects.toThrow("Immutable paired decision");
+    await expect(db.$executeRaw`UPDATE paired_audit.decisions SET decision = 'REJECTED' WHERE approval_id = ${reviewed}`)
+      .rejects.toThrow("Immutable paired decision");
+    vi.stubEnv("PAIRED_PHONE_DECISIONS", "true");
+    const paired = (target: string, op: string, body: unknown, handle = pair.phone.secret) =>
+      request("/approvals/" + target + "/paired/" + op, handle, body);
+    const rejection = await signed(id, { decision: "REJECTED" });
+    const body = { confirmed: true, decision: "REJECTED", envelope: rejection };
+    const response = await paired(id, "review", {});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ fields: { sessionId: pair.owner.scope.sessionId } });
+    expect((await paired(id, "decide", body, pair.owner.secret)).status).toBe(404);
+    expect((await paired(id, "decide", body)).status).toBe(200);
+    expect((await paired(id, "decide", body)).status).toBe(404);
+    expect(await audit(id)).toEqual([{ ...facts, decision: "REJECTED" }]);
+    expect((await db.approval.findUniqueOrThrow({ where: { id } })).status).toBe("REJECTED");
     const { consumeGrant, hasGrantCandidate } = await import("../../modules/approval/exact-action");
     const expected = { tenantId, runId, actionHash: original.actionHash };
     expect(await hasGrantCandidate(db, expected)).toBe(false);
@@ -273,6 +305,15 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect((await pair.revoke()).status).toBe(403);
     await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
     expect(await authorized()).toBeNull();
+    await db.run.update({ where: { id: runId }, data: { deadline: new Date(Date.now() + 1800) } });
+    const expiring = { ...original, localActionId: randomUUID() };
+    const expired = (await issue(expiring))!;
+    await send(expiring.localActionId);
+    const late = await signed(expired);
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, late.payload.expiresAtMs - Date.now() + 20)));
+    expect(await decide(expired, late)).toBe(false);
+    expect(await audit(expired)).toEqual([]);
+    await db.run.update({ where: { id: runId }, data: { deadline: null } });
     const last = { ...original, localActionId: randomUUID() };
     const finalId = (await issue(last))!;
     await send(last.localActionId);
@@ -282,7 +323,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect((await pair.revoke()).status).toBe(200);
     expect(await decide(finalId, stale)).toBe(false);
     expect(await check()).toBeNull();
-    await db.approval.update({ where: { id }, data: { status: "REJECTED", decidedAt: new Date() } });
+    expect(await audit(finalId)).toEqual([]);
+    expect(await audit(id)).toEqual([{ ...facts, decision: "REJECTED" }]);
     expect((await pair.status()).status).toBe(403);
     expect(await authorized()).toBeNull();
     vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "false");

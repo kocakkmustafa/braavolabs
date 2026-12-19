@@ -34,7 +34,7 @@ const handle = "b".repeat(64);
 const action = { tenantId: actor.tenantId, runId: "run", toolName: "tool", type: "SPEND",
   input: { name: "exact" }, amountUsd: 1 };
 const binding = { ...action, actionHash: computeActionHash(action), approvalId, recipientUserId: actor.userId,
-  phoneSessionId: actor.sessionId, claimedAt: new Date(), revokedAt: null, expiresAt: new Date(Date.now() + 60000),
+  ownerSessionId: "origin", phoneSessionId: actor.sessionId, claimedAt: new Date(), revokedAt: null, expiresAt: new Date(Date.now() + 60000),
   companyId: "company", pipelineId: "pipeline", localActionId: "original", publicKey: "private-fixture", surface: "cli" };
 const review = { binding, action, deviceId: "device", keyId: "key", nonce: "a".repeat(32) };
 const body = { decision: "REJECTED", confirmed: true, envelope: { signature: "synthetic" } };
@@ -77,7 +77,7 @@ it("returns a private exact review without authority records", async () => {
   const response = await post("paired/review", {});
   expect(response.headers.get("cache-control")).toContain("no-store");
   expect(await response.json()).toEqual({ companyId: "company", pipelineId: "pipeline", surface: "cli",
-    fields: { ...actor, approvalId, deviceId: "device", keyId: "key", runId: "run", actionId: "original",
+    fields: { ...actor, sessionId: "origin", approvalId, deviceId: "device", keyId: "key", runId: "run", actionId: "original",
       actionHash: binding.actionHash, nonce: review.nonce, expiresAtMs: binding.expiresAt.getTime() },
     action: { toolName: "tool", input: action.input, amountUsd: 1 } });
   expect(mocks.commit).not.toHaveBeenCalled();
