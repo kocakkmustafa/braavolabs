@@ -26,7 +26,8 @@ export function buildPlan(service, approved, blobs) {
   requireProof(services.includes(service) && approved instanceof Map && blobs instanceof Map);
   const recipe = "ENV/Dockerfile." + service;
   const required = [...common, recipe, ...packages[service].flatMap(name =>
-    ["package.json", "tsconfig.json"].map(file => "packages/" + name + "/" + file))];
+    ["package.json", "tsconfig.json", name === "db" ? "prisma/schema.prisma" :
+      name === "ui" ? "app/layout.tsx" : "src/index.ts"].map(file => "packages/" + name + "/" + file))];
   requireProof(required.every(path => approved.has(path)) && approved.size === blobs.size);
   const context = [];
   for (const [path, hash] of approved) {
@@ -87,7 +88,10 @@ function images(record) {
   return { api, ui, worker };
 }
 
-export function rehearse(current, next, signingId) {
+export function rehearse(current, next, signingId, previousGood, publisher) {
+  for (const [observed, expected] of [[current, previousGood], [next, publisher]]) {
+    requireProof(["release", "api", "ui", "worker"].every(key => observed[key] === expected?.[key]));
+  }
   digest(signingId);
   checkIdentity(current, signingId);
   checkIdentity(next, signingId);
@@ -97,26 +101,30 @@ export function rehearse(current, next, signingId) {
   requireProof(Boolean(rollback.worker) === Boolean(cutover.worker));
   const journal = { release: next.release, ...cutover, previousApi: rollback.api,
     previousUi: rollback.ui, ...(rollback.worker ? { previousWorker: rollback.worker } : {}) };
-  return { cutover, rollback, journal };
+  return { cutover, rollback, journal, signing: { cutover: signingId, rollback: signingId } };
 }
 
 // Host inventory only. Protect by image ID across aliases, including stopped containers.
 // Missing history, unresolved references and ambiguous rows must never yield a removal.
-export function cleanupPlan(journals, rows, containerIds) {
+export function cleanupPlan(journals, rows, containerIds, previousGood) {
   requireProof(Array.isArray(journals) && journals.length > 0 && Array.isArray(rows) && Array.isArray(containerIds));
   const kept = new Set(containerIds.map(digest));
+  function protect(ref) {
+    const matches = rows.filter(row => row.ref === ref);
+    requireProof(matches.length === 1);
+    kept.add(digest(matches[0].id));
+  }
+  for (const ref of Object.values(images(previousGood))) protect(ref);
   for (const journal of journals) {
     const current = images(journal);
     const previous = images({ api: journal.previousApi, ui: journal.previousUi, worker: journal.previousWorker });
     requireProof(Boolean(current.worker) === Boolean(previous.worker));
     for (const ref of [current.api, current.ui, previous.api, previous.ui]) {
-      const matches = rows.filter(row => row.ref === ref);
-      requireProof(matches.length === 1);
-      kept.add(digest(matches[0].id));
+      protect(ref);
     }
   }
   return rows.filter(({ id, ref }) => {
-    if (kept.has(digest(id)) || rows.filter(row => row.id === id).length !== 1) return false;
+    if (kept.has(digest(id)) || rows.filter(row => row.id === id || row.ref === ref).length !== 1) return false;
     return typeof ref === "string" && roots.some(root => services.some(service => {
       const prefix = root + "/" + service + "@";
       return ref.startsWith(prefix) && /^sha256:[a-f0-9]{64}$/.test(ref.slice(prefix.length));
