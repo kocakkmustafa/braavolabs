@@ -23,6 +23,7 @@ import { interrupted, missingSession } from "./mcp-recovery";
 import { logger } from "./logger";
 import { AppError } from "../middleware/error";
 import { authHeaders, credentialSecrets, scrubSecrets } from "./mcp-auth";
+import { githubProviderFetch } from "./sandbox-egress";
 import { safeExternalFetch, SsrfError, SsrfResponseTooLargeError } from "./ssrf";
 
 export interface McpTool {
@@ -59,6 +60,7 @@ async function callMcp<T>(
   body: JsonRpcRequest,
   authMethod: string,
   creds: Record<string, string> | undefined,
+  guarded = false,
 ): Promise<T> {
   // SSRF: validate + pin the resolved address to the socket (no DNS-rebinding
   // gap) and re-validate every redirect hop. The connector credentials must
@@ -74,7 +76,7 @@ async function callMcp<T>(
     /* invalid URL is rejected by safeExternalFetch */
   }
   try {
-    res = await safeExternalFetch(baseUrl, {
+    const init = {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -83,13 +85,16 @@ async function callMcp<T>(
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    }, {
-      // Credentials must never travel in cleartext: HTTPS is mandatory
-      // (initial URL and every redirect hop) whenever auth headers are sent.
-      // Even a same-origin 307/308 would send the action twice.
-      ...(invoking ? { maxRedirects: 0 } : {}),
-      requireHttps: Object.keys(auth).length > 0 || hasQuery,
-    });
+    };
+    res = invoking && (guarded || process.env.MCP_RUN_AUTHORITY === "true")
+      ? await githubProviderFetch("mcp", baseUrl, init)
+      : await safeExternalFetch(baseUrl, init, {
+          // Credentials must never travel in cleartext: HTTPS is mandatory
+          // (initial URL and every redirect hop) whenever auth headers are sent.
+          // Even a same-origin 307/308 would send the action twice.
+          ...(invoking ? { maxRedirects: 0 } : {}),
+          requireHttps: Object.keys(auth).length > 0 || hasQuery,
+        });
   } catch (err) {
     if (invoking && err instanceof SsrfError && err.message === "Too many redirects") {
       throw new AppError(502, interrupted);
@@ -164,6 +169,7 @@ export async function callTool(
   creds: Record<string, string> | undefined,
   toolName: string,
   args: unknown,
+  guarded = false,
 ): Promise<McpInvokeResult> {
   const result = await callMcp<McpInvokeResult>(
     mcpServerUrl,
@@ -175,6 +181,7 @@ export async function callTool(
     },
     authMethod,
     creds,
+    guarded,
   );
   if (!result || typeof result !== "object" || Array.isArray(result)) {
     throw new AppError(502, interrupted);

@@ -80,10 +80,28 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       tenantId, id, role: "ADMIN" as const, email: id + "@example.invalid", emailVerifiedAt: new Date(), passwordHash,
     })) });
     await db.companyMember.createMany({ data: [userId, peer].map(id => ({ tenantId, companyId, userId: id })) });
+    const { createPushSession, registerPushDevice } = await import("../../lib/pushOwnership");
+    const pushSessionId = randomUUID();
+    for (const login of [pushSessionId, randomUUID()]) {
+      await runWithTenant(tenantId, () => createPushSession(account, login, new Date(Date.now() + 300_000)));
+      await runWithTenant(tenantId, () => registerPushDevice({ ...account, pushSessionId: login },
+        { token: "fixture-" + login, revision: 1, platform: "ios", locale: "en" }));
+    }
+    const http = fetch;
+    const messages: Array<{ to: string; data: { challengeId: string; nonce: string } }> = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.startsWith(base + "/")) return http(url, init);
+      if (url !== "https://exp.host/--/api/v2/push/send") throw Error("Unexpected transport");
+      messages.push(...JSON.parse(String(init.body)));
+      return Response.json({ data: [{ status: "ok", id: "fixture" }] });
+    });
+    vi.stubEnv("PAIRED_PRIVATE_PUSH", "true");
+    const { configurePairedSender } = await import("../../lib/paired-sender");
+    const sender = configurePairedSender(executor.transaction);
     const request = (path: string, handle: string, body?: unknown, actor = userId) =>
       fetch(base + path, { method: body ? "POST" : "GET", body: JSON.stringify(body),
         headers: { "X-Forwarded-For": clientIp, "Content-Type": "application/json", ...(handle ? { "X-Braavo-Pairing-Handle": handle } : {}), "X-Forwarded-Proto": "https",
-          Authorization: "Bearer " + jwt.sign({ tenantId, userId: actor, role: "ADMIN" }, process.env.JWT_SECRET!) } });
+          Authorization: "Bearer " + jwt.sign({ tenantId, userId: actor, ...(actor === userId && path.startsWith("/device-pairing/v1/destination/") ? { pushSessionId } : {}), role: "ADMIN" }, process.env.JWT_SECRET!) } });
 
 
     const pair = await (async () => {
@@ -115,6 +133,15 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       const { intentId } = await intent.json() as { intentId: string };
       expect((await post("delegation/prove", phone.secret, { intentId,
         signature: await sign(possessionInput(intentId, challengeHash, { ...binding, publicKey })) })).status).toBe(200);
+      vi.stubEnv("PAIRED_APPROVAL_OUTBOX", "true");
+      expect((await post("destination/begin", phone.secret, { intentId })).status).toBe(202);
+      expect(messages).toHaveLength(1);
+      const { challengeId, nonce } = messages.pop()!.data;
+      const transcript = JSON.stringify(["braavo.push-destination", 1, "ES256", intentId,
+        binding.deviceId, binding.keyId, challengeId, nonce]);
+      expect((await post("destination/prove", phone.secret, {
+        challengeId, nonce, signature: await sign(transcript),
+      })).status).toBe(200);
       expect((await post("delegation/review", owner.secret, { challengeHash })).status).toBe(200);
       const decision = { intentId, decision: "APPROVE", fingerprint: fingerprint(publicKey) };
       // Fresh purpose-bound reauthentication belongs to the auth authority.
@@ -135,12 +162,12 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
         ...binding, intentId, fingerprint: decision.fingerprint, expiresAtMs: expect.any(Number),
       });
       expect(await (await post("list", owner.secret, {})).json()).toEqual({ devices: [binding] });
-      return { challengeHash, sign, owner, phone, publicKey, binding, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
+      return { intentId, challengeHash, sign, owner, phone, publicKey, binding, status, revoke: () => post("revoke", owner.secret, { ...binding, confirmed: true }) };
     })();
 
     const { transaction } = executor;
     const source = pairedOutbox(transaction);
-    configurePairedApprovals(source);
+    configurePairedApprovals(sender);
     const runId = randomUUID();
     await db.run.create({ data: { id: runId, tenantId, pipelineId, workspaceId: companyId, ownerUserId: userId,
       status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
@@ -153,6 +180,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       actionHash: computeActionHash(action), localTaskId: randomUUID(), localActionId: randomUUID() };
     const issue = (binding = original) => runWithTenant(tenantId, () =>
       issuePairedGrant(transaction, async () => ({ original: binding, action, description: "fixture" })));
+    vi.stubEnv("PAIRED_APPROVAL_OUTBOX", "false");
     expect(await issue()).toBeNull();
     vi.stubEnv("PAIRED_APPROVAL_OUTBOX", "true");
     expect(await issue({ ...original, actionHash: "v1:" + "0".repeat(64) })).toBeNull();
@@ -213,6 +241,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     // and single outbox claim. No client task, action or recipient supplied.
     await db.pipeline.updateMany({ where: { id: pipelineId, company: { tenantId } },
       data: { steps: [{ name: "verify", agentRole: "reviewer", order: 0, config: { needsApproval: true } }] } });
+    expect(messages.splice(0)).toHaveLength(1);
+    const notification = (id: string) => ({ to: "fixture-" + pushSessionId, priority: "high", ttl: 0,
+      sound: "default", channelId: "approvals", title: expect.any(String), data: { v: 1, kind: "approval", id } });
     const pin = { ...pair.binding, challengeHash: pair.challengeHash };
     const pairedStep = { ...pin, requestId: randomUUID(), relaySessionId, surface };
     const start = (handle = pair.owner.secret, body: unknown = { pairedStep }, actor = userId) =>
@@ -243,12 +274,26 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect(await db.pairedOutbox.count({ where: { tenantId, approvalId: task.approvalId } })).toBe(1);
     expect((await request("/runs/" + task.runId + "/stop", "", {})).status).toBe(200);
     expect(await review(task.approvalId)).toBeNull();
+    expect(messages).toEqual([notification(task.approvalId)]);
+    const { withPairedPushTarget } = await import("../../modules/device-pairing/destination");
+    const attempt = vi.fn(async () => true);
+    await runWithTenant(tenantId, () => withPairedPushTarget(transaction, task.approvalId, attempt));
+    expect(attempt).not.toHaveBeenCalled();
     const cliHost = await request("/relay/sessions", "", { surface: "cli" });
     const cliId = (await cliHost.json() as { sessionId: string }).sessionId;
     const cliRequest = { pairedStep: { ...pin, requestId: randomUUID(), relaySessionId: cliId, surface: "cli" } };
     const replies = await Promise.all([start(undefined, cliRequest), start(undefined, cliRequest)]);
     expect(replies.map(r => r.status).sort()).toEqual([201, 409]);
     const cliTask = await replies.find(r => r.ok)!.json() as typeof task;
+    expect(messages).toEqual([notification(task.approvalId), notification(cliTask.approvalId)]);
+    expect((await review(cliTask.approvalId))?.binding).toMatchObject({
+      localTaskId: cliTask.runId, relaySessionId: cliId, phoneSessionId: pair.phone.scope.sessionId, recipientUserId: userId,
+    });
+    expect((await request("/device-pairing/v1/destination/revoke", pair.phone.secret,
+      { intentId: pair.intentId, confirmed: true })).status).toBe(200);
+    const revoked = await start(undefined, { pairedStep: { ...cliRequest.pairedStep, requestId: randomUUID() } });
+    expect(revoked.status).toBe(201); // Review exists, but no fallback to the other login.
+    expect(messages).toHaveLength(2);
     vi.stubEnv("PAIRED_PIPELINE_TASKS", "false");
     const signed = async (approvalId: string, override: Partial<signedApproval.Decision> = {}) => {
       const snapshot = (await review(approvalId))!;
@@ -449,6 +494,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       (await (tx ?? prisma).user.updateMany({ where: { id: userId, tenantId }, data: { passwordHash: null } })).count));
     expect(await db.pairingSession.count({ where: { userId, revokedAt: null } })).toBe(0);
   } finally {
+    vi.unstubAllGlobals();
     server.close();
     await shutdownPasswordPool();
     redis.disconnect();
