@@ -1,3 +1,4 @@
+import { checkChain } from "./paired-chain-db";
 import { createHash, randomBytes } from "node:crypto";
 import { expect } from "vitest";
 
@@ -5,6 +6,7 @@ export async function checkAuditExport<Actor extends string>(
   request: (path: string, handle: string, body: unknown, actor?: Actor) => Promise<Response>,
   approvalId: string, other: string, peer: Actor,
 ) {
+  await checkChain(approvalId, peer);
   const path = "/approvals/paired/audit-export";
   const input = { approvalId, challenge: randomBytes(32).toString("hex") };
   const response = await request(path, "", input);

@@ -30,6 +30,12 @@
     "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies. Read immutable review under lock and CAS the verified ES256 decision only."
   },
   {
+    "file": "packages/api/src/lib/member-activity.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant transaction, parameterized membership and resource joins constrain audit page identifiers and count before pagination."
+  },
+  {
     "file": "packages/api/src/lib/paired-outbox.ts",
     "kind": "executeRaw",
     "count": 1,

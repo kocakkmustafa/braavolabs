@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 /**
  * Voice agent router.
  *
@@ -40,7 +41,7 @@ const upsertSchema = z.object({
 voiceRouter.get("/agents", async (req, res, next) => {
   try {
     const agents = await prisma.voiceAgent.findMany({
-      where: { company: { tenantId: req.auth!.tenantId } },
+      where: { company: memberCompany(req.auth!) },
       orderBy: { createdAt: "desc" },
     });
     res.json(agents);
@@ -54,7 +55,7 @@ voiceRouter.post("/agents", async (req, res, next) => {
     assertOutboundFeatureEnabled("voice");
     const body = upsertSchema.parse(req.body);
     const company = await prisma.company.findFirst({
-      where: { id: body.companyId, tenantId: req.auth!.tenantId },
+      where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -95,7 +96,7 @@ voiceRouter.post("/agents", async (req, res, next) => {
 voiceRouter.patch("/agents/:id", async (req, res, next) => {
   try {
     const existing = await prisma.voiceAgent.findFirst({
-      where: { id: req.params.id, company: { tenantId: req.auth!.tenantId } },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
     });
     if (!existing) throw new AppError(404, "Voice agent not found");
     const partial = upsertSchema.partial().parse(req.body);
@@ -119,7 +120,7 @@ voiceRouter.patch("/agents/:id", async (req, res, next) => {
 voiceRouter.delete("/agents/:id", async (req, res, next) => {
   try {
     const existing = await prisma.voiceAgent.findFirst({
-      where: { id: req.params.id, company: { tenantId: req.auth!.tenantId } },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
     });
     if (!existing) throw new AppError(404, "Voice agent not found");
     await prisma.voiceAgent.delete({ where: { id: existing.id } });
@@ -131,7 +132,7 @@ voiceRouter.get("/agents/:id/calls", async (req, res, next) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 50, 200);
     const agent = await prisma.voiceAgent.findFirst({
-      where: { id: req.params.id, company: { tenantId: req.auth!.tenantId } },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
     });
     if (!agent) throw new AppError(404, "Voice agent not found");
     const calls = await prisma.voiceCall.findMany({
@@ -151,6 +152,8 @@ voiceRouter.post("/agents/:id/dial", async (req, res, next) => {
   try {
     assertOutboundFeatureEnabled("voice");
     const body = outboundSchema.parse(req.body);
+    const agent = await prisma.voiceAgent.findFirst({ where: { id: req.params.id, company: memberCompany(req.auth!) }, select: { id: true } });
+    if (!agent) throw new AppError(404, "Voice agent not found");
     const result = await placeOutboundCall({
       voiceAgentId: req.params.id,
       tenantId: req.auth!.tenantId,
