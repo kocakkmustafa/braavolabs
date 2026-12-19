@@ -161,6 +161,9 @@ describe.skipIf(!hasTestDb)("authorized work-session usage", () => {
       expect(frames()[3].totalMicroUsd).toBeNull();
       res.write.mockReturnValueOnce(false);
       tick(4);
+      // Live events first await a membership query. Revoke only after the
+      // socket has actually accepted the blocked write and armed drain.
+      await vi.waitFor(() => expect(res.listenerCount("drain")).toBe(1));
       await db.companyMember.delete({ where: { id: member.id } });
       tick(5);
       res.emit("drain");

@@ -42,6 +42,24 @@ describe("paid outside-call tools: refused in every loop", () => {
     expect(flagged).toEqual([...PAID].sort());
   });
 
+  it("does not lift refusal for estimated costs under the provider cap", async () => {
+    const { createPaidSpend } = await import("../../approval/paid-spend");
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+    try {
+      const spend = createPaidSpend({ limitMicros: 1000000, seedMicros: 0, loopLlmMicros: () => 0, onCharge: vi.fn() });
+      for (const name of PAID) {
+        const handler = vi.spyOn(getTool(name)!, "handler").mockRejectedValue(new Error("unexpected dispatch"));
+        try {
+          const result = await executeTool(name, {}, { ...base, sequential: true, spend });
+          expect(result.error).toMatch(/not available/);
+          expect(handler).not.toHaveBeenCalled();
+        } finally { handler.mockRestore(); }
+      }
+      expect(approvalCreate).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   for (const flag of ["unset", "true"]) {
     for (const autonomy of AUTONOMIES) {
       for (const hierarchical of [undefined, "worker", "manager"] as const) {
