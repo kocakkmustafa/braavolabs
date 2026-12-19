@@ -47,7 +47,7 @@ const approval = (patch: Record<string, unknown> = {}) => ({
   amountUsd: null,
   metadata: {},
   expiresAt: null,
-  run: { pipeline: { company: { tenantId: "tenant-1" } } },
+  run: { pipeline: { company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "u-1" } } } } },
   ...patch,
 });
 
@@ -124,7 +124,7 @@ describe("exact-action decisions use the database clock (BRA-343)", () => {
       expect(parts.join("?")).toMatch(/FOR UPDATE[\s\S]*clock_timestamp\(\)/i);
       expect(values).toEqual(["ap-1", "run-1", "tenant-1", "hash"]);
       expect(claim).toHaveBeenCalledWith({
-        where: { id: "ap-1", status: "PENDING", run: { pipeline: { company: { tenantId: "tenant-1" } } } },
+        where: { id: "ap-1", status: "PENDING", run: { pipeline: { company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "u-1" } } } } } },
         data: { status: decision, decidedBy: "u-1", decidedAt: now },
       });
     } finally {

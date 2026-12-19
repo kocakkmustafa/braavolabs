@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma } from "../../lib/db";
@@ -15,7 +16,7 @@ crmRouter.get("/contacts", async (req, res, next) => {
   try {
     const { companyId, search } = req.query;
     const company = await prisma.company.findFirst({
-      where: { id: companyId as string, tenantId: req.auth!.tenantId },
+      where: { id: companyId as string, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -52,7 +53,7 @@ crmRouter.post("/contacts", async (req, res, next) => {
   try {
     const data = createContactSchema.parse(req.body);
     const company = await prisma.company.findFirst({
-      where: { id: data.companyId, tenantId: req.auth!.tenantId },
+      where: { id: data.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -86,7 +87,7 @@ crmRouter.get("/deals", async (req, res, next) => {
   try {
     const { companyId } = req.query;
     const company = await prisma.company.findFirst({
-      where: { id: companyId as string, tenantId: req.auth!.tenantId },
+      where: { id: companyId as string, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -105,7 +106,7 @@ crmRouter.post("/sync", async (req, res, next) => {
   try {
     const { companyId } = z.object({ companyId: z.string() }).parse(req.body);
     const company = await prisma.company.findFirst({
-      where: { id: companyId, tenantId: req.auth!.tenantId },
+      where: { id: companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 

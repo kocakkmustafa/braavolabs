@@ -146,7 +146,7 @@ describe("jobs/plan payload sözleşmesi", () => {
 
   it("tenant oturumdan gelir: workspace sahipliği ve audit log oturum tenant'ıyla yazılır", async () => {
     await call("/plan", { message: MSG, workspaceId: "ws-1" }, { tenantId: "tenant-session", userId: "u-1", role: "member" });
-    expect(m.companyFindFirst.mock.calls[0]![0].where).toEqual({ id: "ws-1", tenantId: "tenant-session" });
+    expect(m.companyFindFirst.mock.calls[0]![0].where).toEqual({ id: "ws-1", tenantId: "tenant-session", members: { some: { tenantId: "tenant-session", userId: "u-1" } } });
     expect(m.activityCreate.mock.calls[0]![0].data.tenantId).toBe("tenant-session");
   });
 });
@@ -162,9 +162,9 @@ describe("jobs/start payload sözleşmesi", () => {
   it("geçerli payload kabul (201); tenant/company yalnız oturumdan (workspaceId'siz dal)", async () => {
     const res = await call("/start", await validBody(SESSION), SESSION);
     expect(res.statusCode).toBe(201);
-    expect(m.companyFindMany.mock.calls[0]![0].where).toEqual({ tenantId: "tenant-session" });
+    expect(m.companyFindMany.mock.calls[0]![0].where).toEqual({ tenantId: "tenant-session", members: { some: { tenantId: "tenant-session", userId: "u-1" } } });
     expect(m.claimQuota).toHaveBeenCalledWith("tenant-session", "runs");
-    expect(m.runFindFirst.mock.calls[0]![0].where).toEqual({ tenantId: "tenant-session", idempotencyKey: KEY });
+    expect(m.runFindFirst.mock.calls[0]![0].where).toEqual({ tenantId: "tenant-session", idempotencyKey: KEY, pipeline: { companyId: "ws-1", company: { tenantId: "tenant-session", members: { some: { tenantId: "tenant-session", userId: "u-1" } } } } });
     expect(m.runCreate.mock.calls[0]![0].data.tenantId).toBe("tenant-session");
     const started = m.activityCreate.mock.calls.map((c) => c[0].data).find((d) => d.action === "job.started");
     expect(started.tenantId).toBe("tenant-session");
@@ -175,7 +175,7 @@ describe("jobs/start payload sözleşmesi", () => {
     m.companyFindFirst.mockResolvedValue({ id: "ws-9", status: "ACTIVE" });
     const res = await call("/start", await validBody(SESSION, { workspaceId: "ws-9" }), SESSION);
     expect(res.statusCode).toBe(201);
-    expect(m.companyFindFirst.mock.calls.at(-1)![0].where).toEqual({ id: "ws-9", tenantId: "tenant-session" });
+    expect(m.companyFindFirst.mock.calls.at(-1)![0].where).toEqual({ id: "ws-9", tenantId: "tenant-session", members: { some: { tenantId: "tenant-session", userId: "u-1" } } });
     expect(m.companyFindMany).not.toHaveBeenCalled();
     expect(m.runCreate.mock.calls[0]![0].data.workspaceId).toBe("ws-9");
   });

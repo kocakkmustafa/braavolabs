@@ -42,6 +42,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("exports inert files and re
       tenants.push(tenantId);
       const userId = randomUUID();
       await db.user.create({ data: { id: userId, tenantId, email: userId + "@example.invalid", role: "ADMIN", emailVerifiedAt: new Date() } });
+      await db.companyMember.create({ data: { tenantId, userId, companyId: seed.companyId, role: "MEMBER" } });
       const token = jwt.sign({ tenantId, userId, role: "ADMIN" }, key);
       return { ...seed, request: (path: string, body?: unknown) => http(base + path, {
         method: body ? "POST" : "GET", body: JSON.stringify(body),

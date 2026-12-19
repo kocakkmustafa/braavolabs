@@ -54,6 +54,11 @@ export async function bootstrapPairing() {
           to_regprocedure('public.commit_signed_paired_decision(text,text,text,text,text,text,text,text,text,text,text,bigint,text)'),
           'EXECUTE')
           AND has_function_privilege(to_regprocedure('public.read_paired_receipt(text,text,text)'), 'EXECUTE')
+          AND has_function_privilege(to_regprocedure('public.read_paired_link(text,text,text)'), 'EXECUTE')
+          AND EXISTS (SELECT FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+            JOIN pg_namespace ns ON ns.oid = c.relnamespace
+            WHERE ns.nspname = 'paired_audit' AND c.relname = 'receipts'
+              AND t.tgname = 'link_receipt' AND t.tgenabled IN ('O','A'))
           AND NOT has_schema_privilege('paired_audit','USAGE')))
         AND NOT has_any_column_privilege('users','INSERT')
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'users'::regclass AND attnum > 0

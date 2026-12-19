@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 import { logger as taskLogger } from "../../lib/logger";
 import { auditHandler } from "./audit-export";
 import { capturePairingHandle } from "../device-pairing/handle";
@@ -149,7 +150,7 @@ approvalRouter.get("/", async (req, res, next) => {
     const expiryView = status === "EXPIRED" && expiryNotificationsEnabled();
     const approvals = await prisma.approval.findMany({
       where: {
-        run: { pipeline: { company: { tenantId: req.auth!.tenantId } } },
+        run: { pipeline: { company: memberCompany(req.auth!) } },
         ...(expiryView ? {
           OR: [
             { status: "EXPIRED" as const },
@@ -336,7 +337,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     const auditReason = reason?.trim();
 
     const approval = await prisma.approval.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, run: { pipeline: { company: memberCompany(req.auth!) } } },
       include: { run: { include: { pipeline: { include: { company: true } } } } },
     });
     if (!approval || approval.run.pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -385,7 +386,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
 
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
-        where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
+        where: { id: approval.id, status: "PENDING", run: { pipeline: { company: memberCompany(req.auth!) } } },
         data: {
           status: decision,
           decidedBy: req.auth!.userId,
@@ -464,7 +465,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // loop injects the answer when the run resumes.
       if (note && note.trim()) {
         await tx.approval.update({
-          where: { id: approval.id, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
+          where: { id: approval.id, run: { pipeline: { company: memberCompany(req.auth!) } } },
           data: { metadata: { ...prevMeta, note: note.trim() } as any },
         });
         // A bounded hierarchical question is answered via its own resumed
@@ -492,7 +493,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       let expired = false;
       try {
         const now = await prisma.approval.findFirst({
-          where: { id: approval.id, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
+          where: { id: approval.id, run: { pipeline: { company: memberCompany(req.auth!) } } },
           select: { decidedBy: true, status: true },
         });
         // The database suppresses late claims even between hourly sweeps.
@@ -521,7 +522,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       let resultText: string;
       try {
         const conn = await prisma.externalConnection.findFirst({
-          where: { id: connectionId, tenantId: req.auth!.tenantId },
+          where: { id: connectionId, tenantId: req.auth!.tenantId, OR: [{ companyId: null }, { companyId: approval.run.pipeline.company.id }] },
         });
         if (!conn) throw new Error("connection not found");
         const acknowledge = process.env.RUN_TASK_EFFECTS === "true"

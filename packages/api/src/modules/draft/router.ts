@@ -1,3 +1,4 @@
+import { memberCompany } from "../../lib/company-scope";
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { authMiddleware } from "../../middleware/auth";
@@ -85,7 +86,8 @@ async function claimEmailQuota(tenantId: string): Promise<{ ok: boolean; sent: n
  * data, an audited operation. The unsubscribe gate respects KVKK/GDPR
  * Article 21 (right to object).
  */
-async function isRecipientAllowed(tenantId: string, to: string): Promise<boolean> {
+async function isRecipientAllowed(actor: { tenantId: string; userId: string }, to: string): Promise<boolean> {
+  const { tenantId } = actor;
   if (!to || typeof to !== "string") return false;
   const normalized = to.trim().toLowerCase();
 
@@ -93,7 +95,7 @@ async function isRecipientAllowed(tenantId: string, to: string): Promise<boolean
   const contact = await prisma.contact.findFirst({
     where: {
       email: { equals: normalized, mode: "insensitive" },
-      company: { tenantId },
+      company: memberCompany(actor),
     },
     select: { id: true },
   });
@@ -135,7 +137,7 @@ draftRouter.get("/", async (req, res, next) => {
   try {
     const { companyId, status } = req.query;
     const company = await prisma.company.findFirst({
-      where: { id: companyId as string, tenantId: req.auth!.tenantId },
+      where: { id: companyId as string, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -156,7 +158,7 @@ draftRouter.post("/", async (req, res, next) => {
   try {
     const data = createSchema.parse(req.body);
     const company = await prisma.company.findFirst({
-      where: { id: data.companyId, tenantId: req.auth!.tenantId },
+      where: { id: data.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
 
@@ -208,7 +210,7 @@ draftRouter.patch("/:id", async (req, res, next) => {
     const data = updateDraftSchema.parse(req.body);
 
     const draft = await prisma.draft.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!draft || draft.company.tenantId !== req.auth!.tenantId) {
@@ -221,7 +223,7 @@ draftRouter.patch("/:id", async (req, res, next) => {
     // Edits and terminal decisions share /approve's PENDING compare-and-swap.
     // A stale edit cannot change the recorded content after send is claimed.
     const decision = await prisma.draft.updateMany({
-      where: { id: draft.id, status: "PENDING", company: { tenantId: req.auth!.tenantId } },
+      where: { id: draft.id, status: "PENDING", company: memberCompany(req.auth!) },
       data,
     });
     if (decision.count !== 1) throw new AppError(409, "Draft was already decided.");
@@ -246,7 +248,7 @@ draftRouter.patch("/:id", async (req, res, next) => {
 draftRouter.post("/:id/approve", async (req, res, next) => {
   try {
     const draft = await prisma.draft.findUnique({
-      where: { id: req.params.id },
+      where: { id: req.params.id, company: memberCompany(req.auth!) },
       include: { company: true },
     });
     if (!draft || draft.company.tenantId !== req.auth!.tenantId) {
@@ -283,7 +285,7 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
         || typeof content.body !== "string" || !content.body.trim()) {
         throw new AppError(400, "Email draft is missing to/subject/body in content");
       }
-      const allowed = await isRecipientAllowed(req.auth!.tenantId, content.to);
+      const allowed = await isRecipientAllowed(req.auth!, content.to);
       if (!allowed) {
         throw new AppError(
           403,
@@ -303,7 +305,7 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
         status: "PENDING",
         updatedAt: draft.updatedAt,
         content: { equals: draft.content === null ? Prisma.JsonNull : draft.content as Prisma.InputJsonValue },
-        company: { tenantId: req.auth!.tenantId, status: "ACTIVE" },
+        company: { ...memberCompany(req.auth!), status: "ACTIVE" },
       },
       data: { status: "APPROVED" },
     });
