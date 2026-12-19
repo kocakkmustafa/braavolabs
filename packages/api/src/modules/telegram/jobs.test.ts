@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createHash } from "node:crypto";
 import express, { type RequestHandler } from "express";
 import { once } from "node:events";
@@ -50,7 +51,8 @@ let planHash: string;
 beforeAll(async () => {
   if (!server.listening) await once(server, "listening");
   mocks.company.mockResolvedValue({ id: "c", status: "ACTIVE" });
-  planHash = (await (await post("/plan", { workspaceId: "c", message })).json()).planHash;
+  const response = await post("/plan", { workspaceId: "c", message });
+  planHash = z.object({ planHash: z.string() }).parse(await response.json()).planHash;
   expect(planHash).toMatch(/^v1:/);
   expect(mocks.provider).not.toHaveBeenCalled();
 });
