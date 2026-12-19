@@ -385,6 +385,13 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
         schedule: p.schedule,
         enabled: p.enabled,
         ...(withPolicy ? scheduleFields(p, req.auth!.tenantId) : {}),
+        // Queue registration describes dispatch, never a particular run or computer.
+        scheduleExecution: p.enabled && next != null ? {
+          dispatchHost: "server",
+          serverOnlyRunsWithoutClients: true,
+          computerStepsRequireConnection: true,
+          assignedComputer: null,
+        } : null,
         nextRunAt: p.enabled && next != null ? new Date(next).toISOString() : null,
         lastRunAt: p.lastRunAt ? p.lastRunAt.toISOString() : null,
       };
