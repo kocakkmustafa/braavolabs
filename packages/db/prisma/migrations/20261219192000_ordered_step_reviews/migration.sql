@@ -24,6 +24,5 @@ CREATE TABLE "ordered_step_reviews" (
 CREATE INDEX "ordered_step_reviews_run_id_idx" ON "ordered_step_reviews"("run_id");
 ALTER TABLE ordered_step_reviews ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_rls ON ordered_step_reviews
-  USING (tenant_id = current_tenant_id())
-  WITH CHECK (tenant_id = current_tenant_id());
+  USING (tenant_id = current_tenant_id());
 COMMIT;
