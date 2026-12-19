@@ -3521,3 +3521,138 @@ test("BRA-117 on: after a restart the rollback target is the worker recorded in 
   assert.equal(readFileSync(join(h.state, "active-api"), "utf8"), PREVIOUS_API);
 }));
 
+
+// BRA-248. Offline only, including the signing identity (synthetic attestations).
+import { buildPlan, cleanupPlan, privateImages, rehearse } from "./private-ghcr.mjs";
+
+const signingId = "sha256:" + "9".repeat(64);
+const target = privateImages(API.split("@")[1], UI.split("@")[1], true);
+const prior = { api: PREVIOUS_API, ui: PREVIOUS_UI, worker: PREVIOUS_API };
+
+function syntheticRelease(release, refs) {
+  const root = "/opt/braavolabs/releases/" + release;
+  const workingDir = root + "/input/ENV";
+  const files = [workingDir + "/compose.prod.yaml", root + "/compose.digest-override.yaml"];
+  return { release, ...refs, signatureValid: true, labels: {
+    api: { workingDir, files: [...files, signingId], canonical: true },
+    ui: { workingDir, files, canonical: true },
+  } };
+}
+
+test("GHCR publisher and Compose agree on API, UI and worker before and after cutover", () => {
+  const workflow = readFileSync(join(ROOT, ".github/workflows/deploy.yml"), "utf8");
+  const compose = readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
+  const deploy = readFileSync(SCRIPT, "utf8");
+  for (const service of ["api", "ui", "worker"]) {
+    const role = service === "worker" ? "api" : service;
+    const blockStart = "if: matrix.service == '" + role + "'\n        id: build-" + role;
+    const step = workflow.split(blockStart)[1].split("\n      - name:")[0];
+    assert.ok(step.includes("file: ENV/Dockerfile." + role));
+    assert.deepEqual(step.split("tags: |\n")[1].split("          cache-from:")[0].trim().split(/\n +/),
+      ["${{ steps.tag.outputs.tag }}", "latest"].map(tag =>
+        "${{ env.REGISTRY }}/${{ steps.tag.outputs.prefix }}/" + role + ":" + tag));
+    const upper = role.toUpperCase();
+    assert.ok(workflow.includes(upper + "_DIGEST: ${{ steps.build-" + role + ".outputs.digest }}"));
+    assert.ok(workflow.includes(role + '_digest="$(cat "$RUNNER_TEMP/image-digests/image-digest-' + role + '/' + role + '.digest")"'));
+    assert.ok(workflow.includes(upper + '_IMAGE_REF="${IMAGE_PREFIX,,}/' + role + '@${' + role + '_digest}"'));
+    const block = compose.split("\n  " + service + ":\n")[1].split(/\n  [a-z]/)[0];
+    assert.ok(block.includes("image: ghcr.io/kocakkmustafa/braavolabs/" + role + ":${IMAGE_TAG:-latest}"));
+    assert.equal(target[service], "ghcr.io/kocakkmustafa/braavolabs-private/" + role + "@" + (role === "api" ? API : UI).split("@")[1]);
+    assert.ok(deploy.includes("resolve_running_ref aicos-" + service + " ghcr.io/kocakkmustafa/braavolabs/" + role));
+  }
+  assert.ok(deploy.includes('test "$config_files" = "$expected_config"'));
+});
+
+const good = { release: PREVIOUS_RELEASE, ...prior };
+const published = { release: RELEASE, ...target };
+
+for (const worker of [false, true]) {
+  test("GHCR exact journal and rollback, dedicated worker " + worker, () => {
+    const before = worker ? prior : { api: prior.api, ui: prior.ui };
+    const after = privateImages(API.split("@")[1], UI.split("@")[1], worker);
+    const plan = rehearse(syntheticRelease(PREVIOUS_RELEASE, before), syntheticRelease(RELEASE, after), signingId,
+      { release: PREVIOUS_RELEASE, ...before }, { release: RELEASE, ...after });
+    assert.deepEqual(plan.signing, { cutover: signingId, rollback: signingId });
+    assert.deepEqual(plan.cutover, after);
+    assert.deepEqual(plan.rollback, before);
+    assert.deepEqual(plan.journal, { release: RELEASE, ...after, previousApi: prior.api,
+      previousUi: prior.ui, ...(worker ? { previousWorker: prior.api } : {}) });
+  });
+}
+
+test("GHCR rejects substituted repository, role, digest, worker or signing evidence", () => {
+  const current = syntheticRelease(PREVIOUS_RELEASE, prior);
+  const next = syntheticRelease(RELEASE, target);
+  assert.throws(() => rehearse({ ...current, ui: UI }, next, signingId, good, published));
+  assert.throws(() => rehearse(current, { ...next, ui: target.ui.replace(/b{64}/, "d".repeat(64)) }, signingId, good, published));
+  for (const api of [prior.api, target.ui, target.api + "\n", target.api + "0",
+    target.api.replace("private", "private2"), target.api.replace("ghcr.io", "ghcrXio"),
+    target.api.split("@")[0] + ":latest"]) {
+    assert.throws(() => rehearse(current, { ...next, api, worker: api }, signingId, good, { ...published, api, worker: api }));
+  }
+  for (const change of [{ ui: prior.ui }, { worker: target.ui }, { worker: undefined }, { signatureValid: false }]) {
+    assert.throws(() => rehearse(current, { ...next, ...change }, signingId, good, { ...published, ...change }));
+  }
+  for (const record of [current, next]) {
+    for (const mutate of [
+      labels => labels.api.files.pop(), labels => labels.api.files.reverse(),
+      labels => labels.api.files.push(signingId), labels => labels.ui.files.push(signingId),
+      labels => labels.api.files[2] = "sha256:" + "8".repeat(64),
+      labels => labels.ui.workingDir += "/.", labels => labels.api.canonical = false,
+      labels => labels.ui.files[0] = "/other/compose.prod.yaml",
+    ]) {
+      const a = structuredClone(current), b = structuredClone(next);
+      mutate((record === current ? a : b).labels);
+      assert.throws(() => rehearse(a, b, signingId, good, published));
+    }
+  }
+});
+
+test("GHCR cleanup preserves both generations, aliases, containers and foreign rows", () => {
+  const { journal } = rehearse(syntheticRelease(PREVIOUS_RELEASE, prior), syntheticRelease(RELEASE, target), signingId, good, published);
+  const id = n => "sha256:" + String(n).repeat(64);
+  const rows = [prior.api, prior.ui, target.api, target.ui, API, UI,
+    target.ui.replace(/b{64}/, "f".repeat(64)), SIDECAR].map((ref, i) => ({ ref, id: id(i) }));
+  rows.push({ id: id(5), ref: "other:alias" });
+  assert.deepEqual(cleanupPlan([journal], rows, [id(4)], good), [id(6)]);
+  assert.throws(() => cleanupPlan([journal], rows.slice(1), [], good));
+  assert.throws(() => cleanupPlan([journal], [...rows, rows[0]], [], good));
+  assert.throws(() => cleanupPlan([{ ...journal, previousWorker: target.api }], rows, [], good));
+  assert.deepEqual(cleanupPlan([journal], rows, [id(6)], { api: API, ui: UI }), []);
+  assert.deepEqual(cleanupPlan([journal], [...rows, { ...rows[6], id: id(9) }], [id(4)], good), []);
+});
+
+for (const service of ["api", "ui"]) {
+  test("GHCR clean, isolated " + service + " context and redacted receipt", () => {
+    const names = service === "ui" ? ["ui", "core"] :
+      ["api", "db", "core", "braavo-core", "memory", "integrations", "connector-sdk"];
+    const paths = ["ENV/Dockerfile." + service, "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+      "tsconfig.base.json", ...names.flatMap(name => ["package.json", "tsconfig.json", name === "db" ? "prisma/schema.prisma" :
+        name === "ui" ? "app/layout.tsx" : "src/index.ts"].map(file => "packages/" + name + "/" + file))];
+    const bytes = Buffer.from("synthetic");
+    const blob = { mode: "100644", bytes, scannedClean: true };
+    const hash = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+    const approved = new Map(paths.map(path => [path, hash]));
+    const blobs = new Map(paths.map(path => [path, blob]));
+    for (const path of paths) {
+      const incomplete = new Map(approved), partial = new Map(blobs);
+      incomplete.delete(path);
+      partial.delete(path);
+      assert.throws(() => buildPlan(service, incomplete, partial));
+    }
+    const plan = buildPlan(service, approved, blobs);
+    assert.equal(plan.repository, target[service].split("@")[0]);
+    assert.deepEqual(plan.context, paths);
+    assert.deepEqual(plan.receipt, { service, verifiedFiles: paths.length });
+    assert.equal(plan.noCache, true);
+    assert.deepEqual([...plan.cacheFrom, ...plan.cacheTo, ...plan.secrets], []);
+    for (const path of [".env", ".npmrc", "x.pem", "../api/test.ts", "node_modules/x.js", "dist/x.js", ".next/x.js", "secrets/x.json"]) {
+      const bad = "packages/" + service + "/" + path;
+      assert.throws(() => buildPlan(service, new Map(approved).set(bad, hash), new Map(blobs).set(bad, blob)));
+    }
+    for (const change of [{ mode: "120000" }, { scannedClean: false }, { bytes: Buffer.from("changed") }]) {
+      assert.throws(() => buildPlan(service, approved, new Map(blobs).set(paths[0], { ...blob, ...change })));
+    }
+    assert.throws(() => buildPlan(service, approved, new Map(blobs).set("extra", blob)));
+  });
+}
