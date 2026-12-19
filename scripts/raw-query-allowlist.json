@@ -1,5 +1,23 @@
 [
   {
+    "file": "packages/api/src/scripts/mcp-issuer.ts",
+    "kind": "transaction",
+    "count": 1,
+    "reason": "Dedicated MCP issuer only. Repeatable-read snapshots bind tenant before accessing any rows. No runtime client fallback."
+  },
+  {
+    "file": "packages/api/src/scripts/mcp-issuer.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Validate dedicated non-bypass login before any tenant access and derive five-minute expiry from database time. No interpolated SQL."
+  },
+  {
+    "file": "packages/api/src/scripts/mcp-issuer.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Set transaction-local app.tenant_id from validated issuer target before any source or binding operation."
+  },
+  {
     "file": "packages/api/src/modules/approval/paired-audit.ts",
     "kind": "queryRaw",
     "count": 1,
@@ -406,5 +424,17 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Authorized Slack install inside tenantTx. Parameterized per-team transaction advisory lock serializes the revocation fence and grant persistence. No row data read by this statement."
+  },
+  {
+    "file": "packages/api/src/modules/run/execution-assignment.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Repeatable-read tenantTx with explicit tenant and owner. Lock the running step and session, insert a unique attempt using the database clock, and read only the current acknowledged lease with its remaining TTL."
+  },
+  {
+    "file": "packages/api/src/modules/run/execution-assignment.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Parameterized tenantTx compare-and-set by tenant, assignment and expected sequence after checking the authenticated channel and active attempt. Database clock prevents expired lease renewal."
   }
 ]

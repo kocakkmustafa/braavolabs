@@ -1,3 +1,4 @@
+import { computerLocation } from "./execution-assignment";
 import { sessionsEnabled } from "../../lib/work-session";
 import { sessionChanges } from "../spend-cap/work-session";
 import { readWorkSessionUsage } from "./work-session-usage";
@@ -223,11 +224,15 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
     const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id) }));
-    const host = executionHost(req.auth!.tenantId, run);
+    let host = executionHost(req.auth!.tenantId, run);
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
       ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
     const session = receipts && sessionsEnabled() ? { workSessionUsage: await readWorkSessionUsage(req.auth!, run.id) } : {};
+    if (host.executionHost && process.env.COMPUTER_ASSIGNMENTS === "true") {
+      // Process-local provider observations cannot establish dispatch location.
+      host = await computerLocation(req.auth!, run, session.workSessionUsage) ?? { executionHost: "unknown" };
+    }
     if (host.executionHost || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
     res.json({ ...run, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...labels?.(run.id), steps, pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }

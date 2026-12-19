@@ -48,6 +48,10 @@ interface Allowed { count: number; reason: string }
 
 /** key: `<path relative to src>:<receiver>.<operation>`; `count` is exact. */
 const ALLOWED: Record<string, Allowed> = {
+  "scripts/mcp-issuer.ts:db.$transaction": {
+    count: 1,
+    reason: "Separate issuer login only. Each repeatable-read transaction verifies the non-bypass session and binds app.tenant_id before any row access. The runtime tenantTx cannot issue bindings.",
+  },
   "lib/pairing-bootstrap.ts:db.$transaction": {
     count: 1,
     reason: "Isolated pairing role binds the authenticated tenant locally before authority operations. Rejects missing context and owner connections.",
