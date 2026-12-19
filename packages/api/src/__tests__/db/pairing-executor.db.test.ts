@@ -63,6 +63,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
   const { computeActionHash } = await import("../../modules/approval/exact-action");
   app.use("/relay", relayRouter);
   app.use("/approvals", approvalRouter);
+  app.use("/runs", (await import("../../modules/run/router")).runRouter);
+  app.use("/pipelines", (await import("../../modules/pipeline/router")).pipelineRouter);
   app.use(errorHandler);
   const clientIp = `2001:db8::${tenantId.slice(0, 8).replace(/(.{4})/, "$1:")}`;
   const server = app.listen(0, "127.0.0.1");
@@ -207,6 +209,39 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       transaction(tx => readPairedReview(tx, actor, approvalId)));
     const decide = (approvalId: string, envelope: unknown) => runWithTenant(tenantId, () =>
       transaction(tx => commitPairedDecision(tx, pair.phone.scope, approvalId, "APPROVED", envelope)));
+    // Real owner request -> server pipeline snapshot -> restricted grant
+    // and single outbox claim. No client task, action or recipient supplied.
+    await db.pipeline.updateMany({ where: { id: pipelineId, company: { tenantId } },
+      data: { steps: [{ name: "verify", agentRole: "reviewer", order: 0, config: { needsApproval: true } }] } });
+    const pairedStep = { requestId: randomUUID(), relaySessionId, surface };
+    const start = (handle = pair.owner.secret, body: unknown = { pairedStep }, actor = userId) =>
+      request("/pipelines/" + pipelineId + "/run", handle, body, actor);
+    expect((await start()).status).toBe(409);
+    vi.stubEnv("PAIRED_PIPELINE_TASKS", "true");
+    expect((await start(pair.phone.secret)).status).toBe(409);
+    expect((await start(pair.owner.secret, { pairedStep }, peer)).status).toBe(409);
+    expect((await start(undefined, { pairedStep, input: { runId } })).status).toBe(409);
+    const started = await start();
+    expect(started.status).toBe(201);
+    const task = await started.json() as { approvalId: string; runId: string; reviewOnly: boolean };
+    expect(task.reviewOnly).toBe(true);
+    const snapshot = (await review(task.approvalId))!;
+    expect(snapshot.action).toMatchObject({ runId: task.runId, toolName: "pipeline.step.review.v1",
+      input: { gate: "step", name: "verify", stepIndex: 0, agentRole: "reviewer" } });
+    expect(snapshot.binding).toMatchObject({ recipientUserId: userId, publicKey: pair.publicKey,
+      localTaskId: task.runId, relaySessionId, phoneSessionId: pair.phone.scope.sessionId });
+    expect(snapshot.binding.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 300_000);
+    expect((await start()).status).toBe(409);
+    expect(await db.pairedOutbox.count({ where: { tenantId, approvalId: task.approvalId } })).toBe(1);
+    expect((await request("/runs/" + task.runId + "/stop", "", {})).status).toBe(200);
+    expect(await review(task.approvalId)).toBeNull();
+    const cliHost = await request("/relay/sessions", "", { surface: "cli" });
+    const cliId = (await cliHost.json() as { sessionId: string }).sessionId;
+    const cliRequest = { pairedStep: { requestId: randomUUID(), relaySessionId: cliId, surface: "cli" } };
+    const replies = await Promise.all([start(undefined, cliRequest), start(undefined, cliRequest)]);
+    expect(replies.map(r => r.status).sort()).toEqual([201, 409]);
+    const cliTask = await replies.find(r => r.ok)!.json() as typeof task;
+    vi.stubEnv("PAIRED_PIPELINE_TASKS", "false");
     const signed = async (approvalId: string, override: Partial<signedApproval.Decision> = {}) => {
       const snapshot = (await review(approvalId))!;
       const payload = { ...pair.owner.scope, ...pair.binding, runId, approvalId, actionId: snapshot.binding.localActionId,
@@ -256,6 +291,15 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       .rejects.toThrow("Immutable paired decision");
     const paired = (target: string, op: string, body: unknown, handle = pair.phone.secret) =>
       request("/approvals/" + target + "/paired/" + op, handle, body);
+    const cliReview = await paired(cliTask.approvalId, "review", {});
+    expect(cliReview.status).toBe(200);
+    expect(await cliReview.json()).toMatchObject({ surface: "cli", fields: { runId: cliTask.runId } });
+    const cliDecision = { confirmed: true, decision: "APPROVED",
+      envelope: await signed(cliTask.approvalId, { runId: cliTask.runId }) };
+    expect((await paired(cliTask.approvalId, "decide", cliDecision)).status).toBe(200);
+    expect((await paired(cliTask.approvalId, "decide", cliDecision)).status).toBe(404);
+    expect((await receipt(cliTask.approvalId)).status).toBe(200);
+    expect((await request("/runs/" + cliTask.runId + "/resume", "", {})).status).toBe(409);
     const rejection = await signed(id, { decision: "REJECTED" });
     const body = { confirmed: true, decision: "REJECTED", envelope: rejection };
     const response = await paired(id, "review", {});

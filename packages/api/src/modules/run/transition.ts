@@ -164,6 +164,11 @@ export async function transitionRun(
   if (!row) return { ok: false, reason: "not_found" };
 
   const from = currentJobState(row.status, dual ? row.state : null);
+  // Review snapshots never become executable, even via retry or
+  // legacy unchecked resume. Stop and expiry must still be possible.
+  if (runId.startsWith("pr16_") && (to === "RESUMING" || to === "RUNNING")) {
+    return { ok: false, reason: "illegal_transition", from, to };
+  }
   if (opts.onlyIfStatus && !opts.onlyIfStatus.includes(row.status)) {
     return { ok: false, reason: "illegal_transition", from, to };
   }
