@@ -460,5 +460,11 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "Parameterized tenantTx FOR SHARE binds the authenticated member, consent, team, provider and running job owner through synchronous server handoff."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/ordered-review.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Tenant transaction locks the waiting run and company plan, locks current tenant memberships and roles, then checks its UTC deadline against the database clock. Parameterized review evidence only."
   }
 ]

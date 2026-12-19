@@ -611,7 +611,28 @@ enum ModelMode {
   COMPARE
 }
 
+model OrderedStepReview {
+  tenantId    String @map("tenant_id")
+  runId       String @map("run_id")
+  stepIndex   Int    @map("step_index")
+  planVersion Int    @map("plan_version")
+  actionHash  String @map("action_hash")
+  companyId   String @map("company_id")
+  ownerId     String @map("owner_id")
+  memberships String[]
+  challenge   String @unique
+  position    Int     @default(0)
+  closed      Boolean @default(false)
+  decisions   Json    @default("[]")
+  run         Run     @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, runId, stepIndex])
+  @@index([runId])
+  @@map("ordered_step_reviews")
+}
+
 model Run {
+  orderedStepReviews OrderedStepReview[]
   toolCompletions RunToolCompletion[]
   taskEffects TaskEffect[]
   id          String    @id @default(cuid())
