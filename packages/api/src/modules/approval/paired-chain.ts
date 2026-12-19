@@ -54,9 +54,9 @@ export function verifyPairedChain(input: unknown, trustedHead: unknown): boolean
         (prior && (prior.receipt.actorRef !== r.actorRef ||
           prior.receipt.scope.tenantRef !== r.scope.tenantRef))) return false;
     const previous = prior?.digest ?? genesis;
-    const sameDay = prior?.day === link.day;
-    if (link.count !== (sameDay ? prior.count + 1 : 1) ||
-        link.previousDay !== (sameDay ? prior.previousDay : previous) ||
+    const sameDay = prior?.day === link.day ? prior : undefined;
+    if (link.count !== (sameDay ? sameDay.count + 1 : 1) ||
+        link.previousDay !== (sameDay ? sameDay.previousDay : previous) ||
         link.digest !== digest(link, previous)) return false;
     receipts.add(r.receiptRef);
     approvals.add(r.scope.approvalRef);
