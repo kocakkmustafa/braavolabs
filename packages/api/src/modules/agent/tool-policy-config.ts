@@ -56,7 +56,7 @@ export const TOOL_NAME_PATTERN = /^[a-z0-9_]{1,64}$/;
  * Length bound = the manifest contracts (connector-sdk manifest.schema.ts): slug up to 62 chars + `_` + remote name
  * up to 80 chars = 143 chars after the `mcp_` prefix (147 in all). makeConnectorToolName does not truncate.
  */
-export const CONNECTOR_TOOL_NAME_PATTERN = /^mcp_[A-Za-z0-9_.-]{1,143}$/;
+export const CONNECTOR_TOOL_NAME_PATTERN = /^mcp_(?:p_[a-z0-9]{25}_[a-z0-9-]{3,62}_[A-Za-z0-9_.-]{1,80}|[A-Za-z0-9_.-]{1,143})$/;
 
 /** A request with more distinct names than this is malformed (the registry holds well under 100 tools). */
 export const MAX_TOOLS_PER_AGENT = 200;

@@ -2197,7 +2197,7 @@ test("census #355: the SQL's registered-name list, name patterns and list limit 
   const connRe = config.match(/export const CONNECTOR_TOOL_NAME_PATTERN = \/(.+)\/;/)[1];
   const max = Number(config.match(/export const MAX_TOOLS_PER_AGENT = (\d+);/)[1]);
   assert.equal(toolRe, "^[a-z0-9_]{1,64}$");
-  assert.equal(connRe, "^mcp_[A-Za-z0-9_.-]{1,143}$");
+  assert.equal(connRe, "^mcp_(?:p_[a-z0-9]{25}_[a-z0-9-]{3,62}_[A-Za-z0-9_.-]{1,80}|[A-Za-z0-9_.-]{1,143})$");
   assert.ok(sql.includes(`'${toolRe}'`), "SQL uses TOOL_NAME_PATTERN");
   assert.ok(sql.includes(`'${connRe}'`), "SQL uses CONNECTOR_TOOL_NAME_PATTERN");
   assert.ok(sql.includes(`jsonb_array_length(x) > ${max}`), "SQL uses MAX_TOOLS_PER_AGENT");

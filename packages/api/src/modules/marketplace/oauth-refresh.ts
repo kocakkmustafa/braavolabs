@@ -40,6 +40,7 @@ export class OAuthRefreshError extends Error {
 }
 
 interface RefreshInstall {
+  profile?: string;
   id: string;
   connector: { id: string; slug?: string; authMethod: string; mcpServerUrl: string };
 }
@@ -76,7 +77,7 @@ async function doRefresh(
   // Re-read the row: a refresh that finished after our caller read the
   // credentials must not be repeated with a stale (possibly rotated-away)
   // refresh token. Revoked/disabled rows are refused here too.
-  const aad = connectorAad(tenantId, install.connector.id);
+  const aad = connectorAad(tenantId, install.connector.id, install.profile);
   const row = await prisma.tenantConnector.findFirst({
     where: { id: install.id, tenantId, revokedAt: null, isEnabled: true },
     select: { encryptedCredentials: true },

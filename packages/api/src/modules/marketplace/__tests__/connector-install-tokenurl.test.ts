@@ -23,7 +23,7 @@ function getHandler(router: Router, method: string, path: string) {
   const stacks: any[] = [(router as any).stack];
   while (stacks.length) {
     for (const layer of stacks.shift()) {
-      if (layer.route && layer.route.path === path && layer.route.methods[method]) {
+      if (layer.route && [layer.route.path].flat().includes(path) && layer.route.methods[method]) {
         const s = layer.route.stack;
         return s[s.length - 1].handle as (req: any, res: any, next: any) => Promise<void>;
       }

@@ -13,6 +13,14 @@ const rule = { toolName: connector, restriction: "require-approval" };
 const policy = { version: 1, ...owner, rules: [rule, { toolName: "email_send", restriction: "deny" }] };
 
 describe("per-tool restrictions", () => {
+  it("allows a named installation prefix without extending legacy limits", () => {
+    const toolName = "mcp_p_" + "c".repeat(25) + "_" + "a".repeat(62) + "_" + "b".repeat(80);
+    expect(CONNECTOR_TOOL_NAME_PATTERN.test(toolName)).toBe(true);
+    expect(CONNECTOR_TOOL_NAME_PATTERN.test(toolName + "x")).toBe(false);
+    expect(toolRestrictions.evaluate({ ...policy, rules: [{ ...rule, toolName }] },
+      { ...scope, tools: [toolName] }, toolName, "inherit")).toBe("require-approval");
+  });
+
   it.each([
     ["inherit", "inherit", "require-approval", "deny"],
     ["require-approval", "require-approval", "require-approval", "deny"],

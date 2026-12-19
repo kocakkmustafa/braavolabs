@@ -35,7 +35,8 @@ import { assertSafeExternalUrl, SsrfError } from "../../lib/ssrf";
 import { listTools, type McpTool } from "../../lib/mcp";
 import { connectorManifestSchema } from "@ai-company-os/connector-sdk";
 import { signManifest, verifyManifest, isSignedManifest, carryDeclaredCapabilities } from "./manifest-signature";
-import { refreshInstall, revokeInstall, uninstallInstall, audienceOf, toInstalledView } from "./connector-lifecycle";
+import { randomUUID } from "node:crypto";
+import { connectorAad, refreshInstall, revokeInstall, uninstallInstall, audienceOf, toInstalledView } from "./connector-lifecycle";
 import { firstOffSiteCredentialUrl } from "./same-site";
 import { claimQuota } from "../billing/metering";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
@@ -105,6 +106,14 @@ marketplaceRouter.get("/connectors/:slug", systemScope("route:marketplace-public
 const tenantRouter = Router();
 tenantRouter.use(authMiddleware);
 
+// Profile clients use a separate path so older servers cannot silently target default.
+tenantRouter.post("/profiles/:slug/:action", (req, _res, next) => {
+  if (!req.body?.profile || (req.params.action === "install" ? req.body.profile === "default" : !req.body.installationId || !req.body.accountRevision)) {
+    return next(new AppError(400, "Explicit connector profile required"));
+  }
+  next();
+});
+
 tenantRouter.get("/tool-authority", async (req, res, next) => {
   try {
     res.set("Cache-Control", "private, no-store");
@@ -113,16 +122,17 @@ tenantRouter.get("/tool-authority", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-const installSchema = z.object({
+const profile = z.string().regex(/^[a-z][a-z0-9-]{0,23}$/).default("default");
+const selection = z.strictObject({ profile, accountRevision: z.string().min(1).optional(), installationId: z.string().min(1).optional() })
+  .refine(value => value.profile === "default" || !!value.installationId);
+
+const installSchema = z.strictObject({
+  profile,
   credentials: z.record(z.string(), z.string()).default({}),
   spendCapUsd: z.number().min(0.01).max(10_000).nullable().optional(),
   // Allowed remote tool names; empty/omitted = unrestricted (legacy).
   scopes: z.array(z.string().min(1).max(120)).max(200).optional(),
 });
-
-function aadFor(tenantId: string, connectorId: string): string {
-  return `${tenantId}|tenant_connector|${connectorId}`;
-}
 
 tenantRouter.get("/installed", async (req, res, next) => {
   try {
@@ -148,7 +158,7 @@ tenantRouter.get("/installed", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/install", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
+tenantRouter.post(["/connectors/:slug/install", "/profiles/:slug/install"], requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const body = installSchema.parse(req.body);
     const connector = await prisma.connector.findUnique({ where: { slug: req.params.slug } });
@@ -171,7 +181,7 @@ tenantRouter.post("/connectors/:slug/install", requirePermission("marketplace:co
     }
 
     const credsBlob = JSON.stringify(body.credentials);
-    const encryptedCredentials = encrypt(credsBlob, aadFor(req.auth!.tenantId, connector.id));
+    const encryptedCredentials = encrypt(credsBlob, connectorAad(req.auth!.tenantId, connector.id, body.profile));
 
     // Probe the MCP server with the supplied credentials before
     // committing — fail-fast on a bad API key rather than letting
@@ -194,7 +204,7 @@ tenantRouter.post("/connectors/:slug/install", requirePermission("marketplace:co
         throw new AppError(400, "Bağlayıcı URL'si HTTPS olmalı: kimlik bilgisi düz metin gönderilemez. Bağlayıcı sahibi URL'yi https'e çevirmeli.");
       }
       logger.warn(
-        { err, slug: connector.slug, tenantId: req.auth!.tenantId },
+        { slug: connector.slug, tenantId: req.auth!.tenantId },
         "Connector probe failed during install — caching publish-time manifest instead",
       );
     }
@@ -221,11 +231,8 @@ tenantRouter.post("/connectors/:slug/install", requirePermission("marketplace:co
       }
     }
 
-    const install = await prisma.tenantConnector.upsert({
-      where: {
-        tenantId_connectorId: { tenantId: req.auth!.tenantId, connectorId: connector.id },
-      },
-      create: {
+    const data = {
+        profile: body.profile,
         tenantId: req.auth!.tenantId,
         connectorId: connector.id,
         encryptedCredentials,
@@ -234,8 +241,18 @@ tenantRouter.post("/connectors/:slug/install", requirePermission("marketplace:co
         spendCapUsd: body.spendCapUsd ?? null,
         scopes: body.scopes ?? [],
         audience: audienceOf(connector.mcpServerUrl),
-      },
+    };
+    // Named profiles never silently replace an account behind an existing grant.
+    const install = body.profile !== "default"
+      ? await prisma.tenantConnector.create({ data }).catch(error => {
+          if (error.code === "P2002") throw new AppError(409, "Profile already exists");
+          throw error;
+        })
+      : await prisma.tenantConnector.upsert({
+      where: { tenantId_connectorId_profile: { tenantId: data.tenantId, connectorId: connector.id, profile: body.profile } },
+      create: data,
       update: {
+        accountRevision: randomUUID(),
         encryptedCredentials,
         cachedToolsManifest: manifest as any,
         cachedAt: new Date(),
@@ -261,27 +278,27 @@ tenantRouter.post("/connectors/:slug/install", requirePermission("marketplace:co
         details: { slug: connector.slug, version: connector.version },
       },
     });
-    res.json({ id: install.id, slug: connector.slug, version: connector.version });
+    res.json({ profile: body.profile, id: install.id, slug: connector.slug, version: connector.version });
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/refresh", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
+tenantRouter.post(["/connectors/:slug/refresh", "/profiles/:slug/refresh"], requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
-    const { toolCount } = await refreshInstall(req.auth!.tenantId, req.params.slug);
+    const { toolCount } = await refreshInstall(req.auth!.tenantId, req.params.slug, selection.parse(req.body ?? {}));
     res.json({ success: true, toolCount });
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/revoke", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
+tenantRouter.post(["/connectors/:slug/revoke", "/profiles/:slug/revoke"], requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
-    const { revokedAt } = await revokeInstall(req.auth!.tenantId, req.auth!.userId, req.params.slug);
+    const { revokedAt } = await revokeInstall(req.auth!.tenantId, req.auth!.userId, req.params.slug, selection.parse(req.body ?? {}));
     res.json({ success: true, revokedAt });
   } catch (err) { next(err); }
 });
 
-tenantRouter.post("/connectors/:slug/uninstall", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
+tenantRouter.post(["/connectors/:slug/uninstall", "/profiles/:slug/uninstall"], requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
-    await uninstallInstall(req.auth!.tenantId, req.auth!.userId, req.params.slug);
+    await uninstallInstall(req.auth!.tenantId, req.auth!.userId, req.params.slug, selection.parse(req.body ?? {}));
     res.json({ success: true });
   } catch (err) { next(err); }
 });

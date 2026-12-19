@@ -17,7 +17,7 @@ const dbMock = {
   connector: { findUnique: async () => connectorRow },
   tenantConnector: {
     findUnique: async ({ where }: any) =>
-      where.tenantId_connectorId.tenantId === row.tenantId ? { ...row, connector: connectorRow } : null,
+      where.tenantId_connectorId_profile.tenantId === row.tenantId ? { ...row, connector: connectorRow } : null,
     updateMany: async ({ where, data }: any) => {
       if (where.tenantId === undefined) throw new Error("claim must be tenant-scoped");
       if (where.tenantId !== row.tenantId) return { count: 0 };
@@ -85,7 +85,7 @@ describe("uninstall upstream revoke", () => {
     await uninstallInstall("t1", "u1", "acme");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(new URLSearchParams(fetchMock.mock.calls[0]![1].body).get("token")).toBe("RT-SECRET");
-    expect(deleteSpy).toHaveBeenCalledWith({ tenantId: "t1", connectorId: "conn-1", revokedAt: { not: null } });
+    expect(deleteSpy).toHaveBeenCalledWith({ id: row.id, profile: "default", tenantId: "t1", connectorId: "conn-1", revokedAt: { not: null } });
     expect(flags.deleted).toBe(true);
     expect(activityCreate).toHaveBeenCalledTimes(1);
     expect(activityCreate.mock.calls[0]![0].data.action).toBe("marketplace.revoke");

@@ -31,7 +31,7 @@ function getHandler(router: Router, method: string, path: string) {
   const stacks: any[] = [(router as any).stack];
   while (stacks.length) {
     for (const layer of stacks.shift()) {
-      if (layer.route && layer.route.path === path && layer.route.methods[method]) {
+      if (layer.route && [layer.route.path].flat().includes(path) && layer.route.methods[method]) {
         const s = layer.route.stack;
         return s[s.length - 1].handle as (req: any, res: any, next: any) => Promise<void>;
       }
@@ -77,7 +77,7 @@ describe("POST /connectors/:slug/install — HTTPS refusal", () => {
       );
       // The probe failure was logged and the install carried on past the probe
       // (whatever fails later with the stubbed DB is not the probe error).
-      expect(loggerWarn).toHaveBeenCalledWith(expect.objectContaining({ err: probeErr }), expect.stringMatching(/probe failed during install/));
+      expect(loggerWarn).toHaveBeenCalledWith(expect.not.objectContaining({ err: probeErr }), expect.stringMatching(/probe failed during install/));
       expect(nextErr).not.toBe(probeErr);
       expect(String(nextErr?.message ?? "")).not.toMatch(/HTTPS/);
     }

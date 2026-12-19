@@ -796,9 +796,9 @@ jobs:
                    when jsonb_typeof(x) <> 'array' then true
                    when jsonb_array_length(x) > 200 then true
                    else exists (select 1 from jsonb_array_elements(x) e, reg where jsonb_typeof(e) <> 'string'
-                     or ((e #>> '{}') ~ '^mcp_' and (e #>> '{}') !~ '^mcp_[A-Za-z0-9_.-]{1,143}$')
+                     or ((e #>> '{}') ~ '^mcp_' and (e #>> '{}') !~ '^mcp_(?:p_[a-z0-9]{25}_[a-z0-9-]{3,62}_[A-Za-z0-9_.-]{1,80}|[A-Za-z0-9_.-]{1,143})$')
                      or ((e #>> '{}') !~ '^mcp_' and ((e #>> '{}') !~ '^[a-z0-9_]{1,64}$' or not ((e #>> '{}') = any (reg.n))))) end as bad,
-              case when jsonb_typeof(x) = 'array' then exists (select 1 from jsonb_array_elements(x) e where jsonb_typeof(e) = 'string' and (e #>> '{}') ~ '^mcp_[A-Za-z0-9_.-]{1,143}$') else false end as conn
+              case when jsonb_typeof(x) = 'array' then exists (select 1 from jsonb_array_elements(x) e where jsonb_typeof(e) = 'string' and (e #>> '{}') ~ '^mcp_(?:p_[a-z0-9]{25}_[a-z0-9-]{3,62}_[A-Za-z0-9_.-]{1,80}|[A-Za-z0-9_.-]{1,143})$') else false end as conn
             from src
           ),
           agg as (

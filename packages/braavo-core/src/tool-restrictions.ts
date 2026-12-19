@@ -12,7 +12,7 @@ import { z } from "zod";
 
 // Mirror the static and connector names and raw list bound in BRA-217.
 const maxTools = 200;
-const name = z.union([z.string().regex(/^[a-z0-9_]{1,64}$/), z.string().regex(/^mcp_[A-Za-z0-9_.-]{1,143}$/)]);
+const name = z.union([z.string().regex(/^[a-z0-9_]{1,64}$/), z.string().regex(/^mcp_(?:p_[a-z0-9]{25}_[a-z0-9-]{3,62}_[A-Za-z0-9_.-]{1,80}|[A-Za-z0-9_.-]{1,143})$/)]);
 const id = z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/);
 const owner = { tenantId: id, agentId: id };
 const rule = z.strictObject({ toolName: name, restriction: z.enum(["deny", "require-approval"]) });

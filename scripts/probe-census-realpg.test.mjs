@@ -164,7 +164,7 @@ const CONNS = [["e1", "t1", "http://a.example"], ["e2", "t1", "HTTP://B.example"
 
 // ---- fixture: tool lists (the BRA-244 oracle of evaluateAgentTools' shape and registry rules) ---------------------------
 const TOOL_RE = /^[a-z0-9_]{1,64}$/;
-const CONN_RE = /^mcp_[A-Za-z0-9_.-]{1,143}$/;
+const CONN_RE = /^mcp_(?:p_[a-z0-9]{25}_[a-z0-9-]{3,62}_[A-Za-z0-9_.-]{1,80}|[A-Za-z0-9_.-]{1,143})$/;
 function refuses(list) {
   if (list === undefined || list === null) return false;
   if (!Array.isArray(list)) return true;
@@ -182,7 +182,7 @@ const many = Array.from({ length: 201 }, () => "fetch_metrics");
 const LISTS = {
   ok: ["fetch_metrics", "store_memory"], oldName: ["fetch_metrics", "old_tool_name"], objects: [{ name: "fetch_metrics" }], notArray: "fetch_metrics",
   upper: ["Fetch_Metrics"], hyphen: ["fetch-metrics"], tooLong: ["a".repeat(65)], over200: many, exactly200: many.slice(0, 200),
-  connector: ["mcp_github_list_repos", "fetch_metrics"], connectorBad: ["mcp_bad name"], connectorAndOld: ["mcp_github_list_repos", "old_tool_name"],
+  connector: ["mcp_p_" + "c".repeat(25) + "_" + "a".repeat(62) + "_" + "b".repeat(80), "mcp_github_list_repos", "fetch_metrics"], connectorBad: ["mcp_bad name"], connectorAndOld: ["mcp_github_list_repos", "old_tool_name"],
   nul: null, empty: [], delegate: ["delegate", "ask_user"], numberItem: ["fetch_metrics", 7], nullItem: [null], emptyString: [""], mcpOnlyPrefix: ["mcp_"],
 };
 const TEMPLATES = [
