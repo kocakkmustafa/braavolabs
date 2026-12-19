@@ -51,7 +51,7 @@ export async function reserveComputer(a: Attempt, channel: Channel) {
     const [row] = await tx.$queryRaw<{ id: string }[]>`
       INSERT INTO execution_assignments
         (tenant_id,user_id,run_id,step_id,attempt,session_id,revision,computer_id,connection_id,expires_at)
-      VALUES (${a.tenantId},${a.userId},${a.runId},${a.stepId},${a.attempt.toISOString()}::timestamp,${a.sessionId}::uuid,
+      VALUES (${a.tenantId},${a.userId},${a.runId},${a.stepId},${a.attempt.toISOString()}::timestamptz,${a.sessionId}::uuid,
         ${a.revision},${computerId}::uuid,${connectionId}::uuid,clock_timestamp()+interval '15 seconds')
       ON CONFLICT DO NOTHING RETURNING id`;
     return row?.id ?? null;
@@ -68,7 +68,7 @@ export async function reportComputer(channel: Channel, id: string, sequence: num
     if (event === "end") {
       return (await tx.executionAssignment.updateMany({ where: { tenantId, id, ended: false }, data: { ended: true } })).count === 1;
     }
-    if (a.sequence + 1 !== sequence) return false;
+    if (a.sequence + 1n !== BigInt(sequence)) return false;
     // Progress writes advance the session. Only a new authenticated report
     // can rebind the same live attempt to that newer revision.
     const revision = await current(tx, { ...a, revision: Number(a.revision) }, true);
@@ -98,7 +98,7 @@ export async function computerLocation(actor: Actor, run: Snapshot, session?: {
         SELECT right(computer_id::text, 12) AS computer,
           floor(extract(epoch FROM (expires_at-clock_timestamp()))*1000)::int AS ttl
         FROM execution_assignments WHERE tenant_id = ${tenantId} AND user_id = ${userId}
-          AND run_id = ${runId} AND step_id = ${stepId} AND attempt = ${attempt.toISOString()}::timestamp
+          AND run_id = ${runId} AND step_id = ${stepId} AND attempt = ${attempt.toISOString()}::timestamptz
           AND session_id = ${sessionId}::uuid AND revision = ${revision}
           AND sequence > 0 AND NOT ended AND expires_at > clock_timestamp()`;
       if (!row || row.ttl <= 0 || row.ttl > 15000) return null;
