@@ -35,11 +35,12 @@ const source = (text = "intro\nsynthetic fact") => {
 };
 
 let selection = createKnowledgeSelection();
+let router = knowledgeSelectionRouter(selection);
 let server: Server;
 let base: string;
 beforeAll(async () => {
   const app = express();
-  app.use(express.json(), (req, res, next) => knowledgeSelectionRouter(selection)(req, res, next), errorHandler);
+  app.use(express.json(), (req, res, next) => router(req, res, next), errorHandler);
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -53,6 +54,7 @@ beforeEach(() => {
   member.rows.clear();
   join();
   selection = createKnowledgeSelection();
+  router = knowledgeSelectionRouter(selection);
   db.user.findFirst.mockResolvedValue({ id: own.userId, tenantId: own.tenantId, role: "MEMBER" });
 });
 
@@ -64,13 +66,69 @@ const call = (method: string, path: string, body?: object, who = own) =>
 const grant = (a = actor, s = source()) => runWithTenant(a.tenantId, () => selection.issueGrant(a, s));
 
 describe("knowledge selection bridge", () => {
-  it("is off by default and before authentication", async () => {
+  it("is off by default and refuses before authentication", async () => {
     vi.stubEnv("KNOWLEDGE_SELECTION", "");
     expect(await grant()).toBeNull();
-    expect((await call("POST", "/knowledge/selections", { companyId: "co-A", grant: "x".repeat(43) })).status).toBe(404);
+    expect((await fetch(`${base}/knowledge/selections`, { method: "POST" })).status).toBe(404);
+    const off = await fetch(`${base}/knowledge/selections`, {
+      method: "POST", headers: headersFor(), body: JSON.stringify({ companyId: "co-A", grant: "x".repeat(43) }),
+    });
+    expect(off.status).toBe(404);
+    expect(db.user.findFirst).not.toHaveBeenCalled();
     vi.stubEnv("KNOWLEDGE_SELECTION", "true");
-    const res = await fetch(`${base}/knowledge/selections`, { method: "POST" });
-    expect(res.status).toBe(401);
+    expect((await fetch(`${base}/knowledge/selections`, { method: "POST" })).status).toBe(401);
+  });
+
+  it("destroys every grant and selection when the flag is turned off", async () => {
+    const run = <T>(fn: () => Promise<T>) => runWithTenant(own.tenantId, fn);
+    const pending = (await grant())!;
+    const g = (await grant())!;
+    const { documentId } = (await run(() => selection.select(own, { companyId: "co-A", grant: g })))!;
+    expect(await run(() => selection.answer(own, { companyId: "co-A", documentId, query: "fact" }))).not.toBeNull();
+    vi.stubEnv("KNOWLEDGE_SELECTION", "false");
+    expect(await run(() => selection.list(own, "co-A"))).toEqual([]);
+    vi.stubEnv("KNOWLEDGE_SELECTION", "true");
+    expect(await run(() => selection.answer(own, { companyId: "co-A", documentId, query: "fact" }))).toBeNull();
+    expect(await run(() => selection.select(own, { companyId: "co-A", grant: pending }))).toBeNull();
+    expect(await run(() => selection.list(own, "co-A"))).toEqual([]);
+  });
+
+  it("frees the cap when a binding dies from a content change or a closed source", async () => {
+    const run = <T>(fn: () => Promise<T>) => runWithTenant(own.tenantId, fn);
+    const docs = Array.from({ length: 4 }, () => source());
+    const ids: string[] = [];
+    for (const d of docs) {
+      const g = (await grant(actor, d))!;
+      ids.push((await run(() => selection.select(own, { companyId: "co-A", grant: g })))!.documentId);
+    }
+    const blocked = (await grant())!;
+    expect(await run(() => selection.select(own, { companyId: "co-A", grant: blocked }))).toBeNull();
+    // Content change: the binding revokes itself and the registry drops it.
+    docs[0].read.mockResolvedValue("edited");
+    expect(await run(() => selection.answer(own, { companyId: "co-A", documentId: ids[0], query: "fact" }))).toBeNull();
+    // A plain miss keeps the selection.
+    expect(await run(() => selection.answer(own, { companyId: "co-A", documentId: ids[2], query: "absent" }))).toBeNull();
+    // Closed source: swept.
+    docs[1].controller.abort();
+    expect((await run(() => selection.list(own, "co-A"))).map(x => x.documentId)).toEqual([ids[2], ids[3]]);
+    const next = (await grant())!;
+    expect(await run(() => selection.select(own, { companyId: "co-A", grant: next }))).not.toBeNull();
+  });
+
+  it("does not drop a selection on a call from a foreign tenant context", async () => {
+    const run = <T>(fn: () => Promise<T>) => runWithTenant(own.tenantId, fn);
+    const g = (await grant())!;
+    const { documentId } = (await run(() => selection.select(own, { companyId: "co-A", grant: g })))!;
+    expect(await runWithTenant("tenant-B", () => selection.answer(own, { companyId: "co-A", documentId, query: "fact" }))).toBeNull();
+    expect(await run(() => selection.list(own, "co-A"))).toEqual([{ documentId }]);
+  });
+
+  it("limits each user locally even when the shared limiter is unavailable", async () => {
+    const path = `/knowledge/selections/${randomUUID()}/answer`;
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) statuses.push((await call("POST", path, { companyId: "co-A", query: "q" })).status);
+    expect(statuses.slice(0, 30).every(x => x === 404)).toBe(true);
+    expect(statuses[30]).toBe(429);
   });
 
   it("selects once with a host grant, answers with a citation and revokes", async () => {
@@ -87,6 +145,7 @@ describe("knowledge selection bridge", () => {
     expect(await answered.json()).toEqual({ text: "synthetic fact", citation: { documentId, line: 2 } });
     expect((await call("POST", `/knowledge/selections/${documentId}/answer`, { companyId: "co-A", query: "absent" })).status).toBe(404);
     expect((await call("DELETE", `/knowledge/selections/${documentId}`)).status).toBe(204);
+    expect(await runWithTenant(own.tenantId, () => selection.list(own, "co-A"))).toEqual([]);
     doc.read.mockClear();
     expect((await call("POST", `/knowledge/selections/${documentId}/answer`, { companyId: "co-A", query: "fact" })).status).toBe(404);
     expect(doc.read).not.toHaveBeenCalled();
@@ -113,8 +172,8 @@ describe("knowledge selection bridge", () => {
     db.user.findFirst.mockResolvedValue({ id: other.userId, tenantId: other.tenantId, role: "MEMBER" });
     expect((await call("POST", `/knowledge/selections/${documentId}/answer`, { companyId: "co-A", query: "fact" }, other)).status).toBe(404);
     expect((await call("DELETE", `/knowledge/selections/${documentId}`, undefined, other)).status).toBe(404);
-    expect(selection.list(own, "co-A")).toEqual([{ documentId }]);
-    expect(selection.list(other, "co-A")).toEqual([]);
+    expect(await runWithTenant(own.tenantId, () => selection.list(own, "co-A"))).toEqual([{ documentId }]);
+    expect(await runWithTenant(own.tenantId, () => selection.list(other, "co-A"))).toEqual([]);
   });
 
   it("refuses a grant when membership changed between pick and select", async () => {
@@ -136,7 +195,7 @@ describe("knowledge selection bridge", () => {
     expect(await ask()).not.toBeNull();
     join(actor, "2");
     expect(await ask()).toBeNull();
-    expect(selection.list(own, "co-A")).toEqual([]);
+    expect(await run(() => selection.list(own, "co-A"))).toEqual([]);
     // Restoring the old version does not revive it.
     join(actor, "1");
     expect(await ask()).toBeNull();
@@ -145,7 +204,13 @@ describe("knowledge selection bridge", () => {
   it("expires grants and selections, caps per user and honours revokeMember", async () => {
     let t = 0;
     selection = createKnowledgeSelection({ now: () => t });
+    router = knowledgeSelectionRouter(selection);
     const run = <T>(fn: () => Promise<T>) => runWithTenant(own.tenantId, fn);
+    const early = (await grant())!;
+    t = 59_999;
+    expect(await run(() => selection.select(own, { companyId: "co-A", grant: early }))).not.toBeNull();
+    expect(selection.revokeMember(own)).toBe(1);
+    t = 0;
     const late = (await grant())!;
     t = 60_000;
     expect(await run(() => selection.select(own, { companyId: "co-A", grant: late }))).toBeNull();
@@ -156,8 +221,12 @@ describe("knowledge selection bridge", () => {
     }
     const fifth = (await grant())!;
     expect(await run(() => selection.select(own, { companyId: "co-A", grant: fifth }))).toBeNull();
+    // revokeMember drops pending grants too, scoped to one company.
+    join({ ...actor, companyId: "co-B" });
+    expect(await runWithTenant(own.tenantId, () => selection.issueGrant({ ...actor, companyId: "co-B" }, source()))).not.toBeNull();
     expect(selection.revokeMember(own, "co-A")).toBe(4);
-    expect(selection.list(own, "co-A")).toEqual([]);
+    expect(await run(() => selection.list(own, "co-A"))).toEqual([]);
+    expect(selection.revokeMember(own)).toBe(1);
     const g = (await grant())!;
     const { documentId } = (await run(() => selection.select(own, { companyId: "co-A", grant: g })))!;
     t += 30 * 60_000;

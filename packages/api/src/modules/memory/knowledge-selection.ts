@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { currentTenantId } from "../../lib/tenant-context";
@@ -53,33 +53,47 @@ const sameText = (a: string, b: string) => {
 };
 
 type Grant = { actor: Actor; source: DocumentSource; version: string; expiresAt: number };
-type Selection = { companyId: string; binding: Binding; version: string; expiresAt: number };
+type Selection = {
+  companyId: string; binding: Binding; version: string; expiresAt: number;
+  signal: AbortSignal; probe: { reads: number; failed: boolean };
+};
 
 export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () => number } = {}) {
   const grants = new Map<string, Grant>();
   const selections = new Map<string, Map<string, Selection>>();
   const userKey = ({ tenantId, userId }: Auth) => JSON.stringify([tenantId, userId]);
 
+  // Turning the flag off is an emergency stop: every grant and selection is
+  // destroyed, so turning it on again revives nothing. Closed sources and
+  // dead bindings leave the registry instead of holding the cap.
   function sweep() {
     const t = now();
-    for (const [token, g] of grants) if (g.expiresAt <= t || g.source.signal.aborted) grants.delete(token);
+    const off = !knowledgeSelectionEnabled();
+    for (const [token, g] of grants) {
+      if (off || g.expiresAt <= t || g.source.signal.aborted) grants.delete(token);
+    }
     for (const [key, own] of selections) {
       for (const [documentId, s] of own) {
-        if (s.expiresAt <= t) { s.binding.revoke(); own.delete(documentId); }
+        if (off || s.expiresAt <= t || s.signal.aborted || s.probe.failed) {
+          s.binding.revoke();
+          own.delete(documentId);
+        }
       }
       if (!own.size) selections.delete(key);
     }
   }
+  const pendingFor = (actor: Auth) => [...grants.values()].filter(g => userKey(g.actor) === userKey(actor)).length;
 
   // Trusted host only. The host's picker produced `source` for this
   // authenticated actor. Returns an opaque token for the bridge, or null.
   async function issueGrant(actor: Actor, source: DocumentSource) {
     sweep();
     if (!knowledgeSelectionEnabled() || source.signal.aborted) return null;
-    const pending = [...grants.values()].filter(g => userKey(g.actor) === userKey(actor)).length;
-    if (pending >= MAX_PENDING_GRANTS_PER_USER) return null;
+    if (pendingFor(actor) >= MAX_PENDING_GRANTS_PER_USER) return null;
     const version = await membershipVersion(actor);
-    if (!version || source.signal.aborted) return null;
+    // Count again after the last await: concurrent issues may fill the cap.
+    if (!version || source.signal.aborted || !knowledgeSelectionEnabled() ||
+        pendingFor(actor) >= MAX_PENDING_GRANTS_PER_USER) return null;
     const token = randomBytes(32).toString("base64url");
     grants.set(token, { actor: { ...actor }, source, version, expiresAt: now() + GRANT_TTL_MS });
     return token;
@@ -102,7 +116,22 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
     if ((selections.get(userKey(auth))?.size ?? 0) >= MAX_SELECTIONS_PER_USER) return null;
     const version = await membershipVersion(actor);
     if (!version || version !== grant.version) return null;
-    const binding = await bindKnowledgeDocument(actor, grant.source);
+    // Observe the reader so a binding that revoked itself (content change,
+    // reader failure, closed source) is detected and removed from the cap.
+    const probe = { reads: 0, failed: false };
+    let pinnedDigest: string | null = null;
+    const observed: DocumentSource = {
+      signal: grant.source.signal,
+      async read() {
+        probe.reads++;
+        const text = await grant.source.read().catch(() => null);
+        const digest = typeof text === "string" ? createHash("sha256").update(text).digest("hex") : null;
+        pinnedDigest ??= digest;
+        if (!digest || digest !== pinnedDigest) probe.failed = true;
+        return text;
+      },
+    };
+    const binding = await bindKnowledgeDocument(actor, observed);
     if (!binding) return null;
     // Re-check after the first read: a revocation during binding wins.
     if (!knowledgeSelectionEnabled() || await membershipVersion(actor) !== version) {
@@ -116,7 +145,9 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
       binding.revoke();
       return null;
     }
-    own.set(binding.documentId, { companyId, binding, version, expiresAt: now() + SELECTION_TTL_MS });
+    own.set(binding.documentId, {
+      companyId, binding, version, expiresAt: now() + SELECTION_TTL_MS, signal: grant.source.signal, probe,
+    });
     selections.set(userKey(auth), own);
     return { documentId: binding.documentId };
   }
@@ -129,11 +160,17 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
     const own = selections.get(userKey(auth));
     const selection = own?.get(documentId);
     if (!own || !selection || selection.companyId !== companyId) return null;
+    // A call outside the actor's tenant context is refused without touching
+    // the selection (HTTP always runs inside it; see authMiddleware).
+    if (currentTenantId() !== auth.tenantId) return null;
+    const reads = selection.probe.reads;
     const result = await selection.binding.answer({ ...auth, companyId }, query);
     if (result) return result;
     // A miss and a revocation look the same to the caller. Drop the selection
-    // when authority no longer holds so a later answer cannot revive it.
-    if (!knowledgeSelectionEnabled() || await membershipVersion({ ...auth, companyId }) !== selection.version) {
+    // when authority no longer holds, or when the binding did not even read
+    // (it revoked itself), so a later answer cannot revive it.
+    if (!knowledgeSelectionEnabled() || selection.probe.failed || selection.probe.reads === reads ||
+        await membershipVersion({ ...auth, companyId }) !== selection.version) {
       selection.binding.revoke();
       own.delete(documentId);
     }
@@ -141,6 +178,7 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
   }
 
   function revoke(auth: Auth, input: unknown) {
+    sweep();
     const parsed = revokeInput.safeParse(input);
     const own = selections.get(userKey(auth));
     const selection = parsed.success ? own?.get(parsed.data.documentId) : undefined;
@@ -153,6 +191,7 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
   // Membership hook: drop every grant and selection of one member in one
   // company (removal, demotion) or all of a user's when companyId is omitted.
   function revokeMember(auth: Auth, companyId?: string) {
+    sweep();
     let dropped = 0;
     for (const [token, g] of grants) {
       if (userKey(g.actor) === userKey(auth) && (!companyId || g.actor.companyId === companyId)) {
@@ -171,12 +210,20 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
     return dropped;
   }
 
-  function list(auth: Auth, companyId: string) {
+  // Lists only selections whose pinned authority still holds; stale ones are
+  // destroyed here as well.
+  async function list(auth: Auth, companyId: string) {
     sweep();
-    if (!knowledgeSelectionEnabled()) return [];
-    return [...(selections.get(userKey(auth)) ?? [])]
-      .filter(([, s]) => s.companyId === companyId)
-      .map(([documentId]) => ({ documentId }));
+    const own = selections.get(userKey(auth));
+    if (!knowledgeSelectionEnabled() || !own || currentTenantId() !== auth.tenantId) return [];
+    const version = await membershipVersion({ ...auth, companyId });
+    const live: Array<{ documentId: string }> = [];
+    for (const [documentId, s] of own) {
+      if (s.companyId !== companyId) continue;
+      if (version && s.version === version) live.push({ documentId });
+      else { s.binding.revoke(); own.delete(documentId); }
+    }
+    return live;
   }
 
   return { issueGrant, select, answer, revoke, revokeMember, list };

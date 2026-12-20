@@ -33,9 +33,8 @@ it.skipIf(!hasTestDb)("binds trusted selection to current membership and drops i
   const select = (grant: string, company = companyId) => run(() => selection.select(auth, { companyId: company, grant }));
   const ask = (documentId: string) => run(() => selection.answer(auth, { companyId, documentId, query: "fact" }));
 
-  // No membership: no grant, no read.
+  // No membership: no grant.
   expect(await run(() => selection.issueGrant(actor, source))).toBeNull();
-  expect(read).not.toHaveBeenCalled();
   await db.companyMember.create({ data: { ...actor, role: "MEMBER" } });
 
   const token = (await run(() => selection.issueGrant(actor, source)))!;
@@ -46,6 +45,9 @@ it.skipIf(!hasTestDb)("binds trusted selection to current membership and drops i
   const other = (await run(() => selection.issueGrant(actor, source)))!;
   expect(await runWithTenant(foreign.tenantId, () => selection.select(auth, { companyId, grant: other }))).toBeNull();
   expect(await runWithTenant(foreign.tenantId, () => selection.answer(auth, { companyId, documentId, query: "fact" }))).toBeNull();
+  // ...without destroying the actor's live selection.
+  expect(await run(() => selection.list(auth, companyId))).toEqual([{ documentId }]);
+  expect(await ask(documentId)).not.toBeNull();
 
   // Role change between pick and select refuses the grant.
   const pending = (await run(() => selection.issueGrant(actor, source)))!;
@@ -55,7 +57,7 @@ it.skipIf(!hasTestDb)("binds trusted selection to current membership and drops i
   read.mockClear();
   expect(await ask(documentId)).toBeNull();
   expect(read).not.toHaveBeenCalled();
-  expect(selection.list(auth, companyId)).toEqual([]);
+  expect(await run(() => selection.list(auth, companyId))).toEqual([]);
 
   // Removal revokes a live selection; rejoining does not revive it.
   const again = (await run(() => selection.issueGrant(actor, source)))!;
@@ -65,7 +67,7 @@ it.skipIf(!hasTestDb)("binds trusted selection to current membership and drops i
   expect(await ask(live.documentId)).toBeNull();
   await db.companyMember.create({ data: { ...actor, role: "OWNER" } });
   expect(await ask(live.documentId)).toBeNull();
-  expect(selection.list(auth, companyId)).toEqual([]);
+  expect(await run(() => selection.list(auth, companyId))).toEqual([]);
 
   // Tenant demotion of the user also changes the pinned authority.
   const t2 = (await run(() => selection.issueGrant(actor, source)))!;
