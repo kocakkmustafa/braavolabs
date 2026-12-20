@@ -5,6 +5,7 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenan
 import { runWithTenant } from "../../../lib/tenant-context";
 import { buildApprovalStamp } from "../exact-action";
 import { checkPermission, claimPermission, observePermissionRole, permissionAction, revokePermission } from "../scoped-policy";
+import { listSitePermissions } from "../site-inventory";
 
 bindEnvToTestDb();
 
@@ -44,7 +45,17 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
         expect((await Promise.all([claim(), claim()])).sort()).toEqual([false, true]);
         expect(await check()).toBe(duration !== "once");
         expect(await check({ runId: second })).toBe(duration === "always");
-        if (duration === "once") continue;
+        const list = (who = actor) => transact(tx => listSitePermissions(tx, who));
+        if (duration === "once") {
+          expect((await list()).some(entry => entry.decisionId === id)).toBe(false);
+          continue;
+        }
+        expect((await list()).find(entry => entry.decisionId === id)).toEqual({
+          decisionId: id, duration, surface: selection.surface, expiresAt: new Date(selection.expiresAt),
+          verified: true, origin: "https://example.org", toolName: "browser.read", companyId, agentId,
+          runId: duration === "always" ? null : runId,
+        });
+        expect(await list({ tenantId, userId: randomUUID() })).toEqual([]);
         for (const patch of [{ origin: "https://sub.example.org" }, { userId: randomUUID() },
           { agentId: randomUUID() }, { tenantId: randomUUID() }, { companyId: randomUUID() },
           { policyRevision: "p2" }, { authorizationRevision: "old" }, { baseline: "deny" },
@@ -63,13 +74,23 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
           expect(await transact(tx => revokePermission(tx, { tenantId, userId: randomUUID() }, id))).toBe(false);
           expect(await check()).toBe(true);
           expect(await transact(tx => revokePermission(tx, actor, id))).toBe(true);
+          expect((await list()).some(entry => entry.decisionId === id)).toBe(false);
           expect(await check()).toBe(false);
           expect(await claim()).toBe(false);
         } else {
           await db.scopedPermission.updateMany({ where: { tenantId, decisionId: id }, data: { expiresAt: new Date(0) } });
           expect(await check()).toBe(false);
+          expect((await list()).some(entry => entry.decisionId === id)).toBe(false);
           await db.scopedPermission.updateMany({ where: { tenantId, decisionId: id }, data: { expiresAt: new Date(selection.expiresAt) } });
           expect(await check()).toBe(true);
+          // A rewritten record no longer matches the decision hash: listed, unverified, still revocable.
+          const stored = await db.approval.findUniqueOrThrow({ where: { id }, select: { metadata: true } });
+          const meta = stored.metadata as { scopedPermission: { authority: Record<string, unknown> } };
+          await db.approval.update({ where: { id }, data: { metadata: { ...meta, scopedPermission: {
+            ...meta.scopedPermission, authority: { ...meta.scopedPermission.authority, origin: "https://other.example" } } } } });
+          expect((await list()).find(entry => entry.decisionId === id)).toMatchObject({ verified: false });
+          expect(await check()).toBe(true);
+          await db.approval.update({ where: { id }, data: { metadata: stored.metadata ?? {} } });
           const revised = await seedRun(db, seed, "RUNNING");
           await db.run.updateMany({ where: { tenantId, id: revised }, data: { planVersion: 2 } });
           expect(await check({ runId: revised, planVersion: 2 })).toBe(false);
