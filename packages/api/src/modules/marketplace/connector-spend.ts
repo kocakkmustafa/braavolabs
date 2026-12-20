@@ -1,0 +1,72 @@
+/**
+ * ENT-06 (BRA-489): one budget and approval rule for MCP connector tools.
+ *
+ * A connector install that carries a spend cap (`spendCapUsd`) is a PRICED connector: its tools can cost the customer money.
+ * Behind MCP_SPEND_PARITY (default OFF) such a tool is a paid tool exactly like the built-in paid tools (BRA-227): it declares a
+ * fixed upper bound per call (`estimateCostUsd`), says the customer pays (`paidBy: "tenant"`) and is money-touching, so the
+ * executor runs it only on the governed path: an exact-action approval grant, the run's budget share, the per-run paid call cap,
+ * a spend record before dispatch and settlement from the cost the connector reports. Wherever that path does not exist it is
+ * refused: under PROVIDER_SPEND_CAP (unbounded), in hierarchical loops, in ungoverned loops and with EXACT_ACTION_APPROVAL off.
+ *
+ * An install without a cap is UNPRICED. If one of its calls still reports a cost, that money was spent outside the budget: the
+ * cost is recorded and the install is capped at what it has already spent, so every later call is refused until an admin sets a
+ * cap (which makes it priced). Flag OFF: nothing here runs and connector tools behave exactly as before.
+ */
+import { isExactActionApprovalEnabled } from "../approval/exact-action";
+import type { ToolMeta } from "../agent/registry";
+
+/** The most one connector call may report (the runtime has always clamped reported cost to this). */
+export const MCP_COST_CEILING_USD = 100;
+
+export function mcpSpendParityEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.MCP_SPEND_PARITY === "true";
+}
+
+function finitePositive(v: unknown): number | null {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : v && typeof v === "object" ? Number(String(v)) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * The per-call upper bound of a priced install in USD: its cap, never above the runtime ceiling. Fixed for a given cap (not the
+ * remaining amount), so an approval's amount and action hash stay the same between the card and its replay. null = unpriced.
+ */
+export function connectorCallCeilingUsd(install: { spendCapUsd?: unknown }): number | null {
+  const cap = finitePositive(install.spendCapUsd);
+  return cap === null ? null : Math.min(cap, MCP_COST_CEILING_USD);
+}
+
+/** The tool meta of a priced connector tool: the risk meta raised to a governed paid tool. */
+export function pricedConnectorMeta(base: ToolMeta, ceilingUsd: number): ToolMeta {
+  return {
+    ...base,
+    requiresApproval: true,
+    riskLevel: "high",
+    moneyTouching: true,
+    paidBy: "tenant",
+    estimateCostUsd: () => ceilingUsd,
+  };
+}
+
+/**
+ * Refusal text when a priced connector call reaches its handler outside the governed paid path, or null. The executor only runs
+ * an estimate-declaring tool as paid with EXACT_ACTION_APPROVAL on, and refuses every paid tool under PROVIDER_SPEND_CAP; this
+ * check closes the remaining case (both flags off) at the connector itself.
+ */
+export function ungovernedConnectorRefusal(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env.PROVIDER_SPEND_CAP === "true") return "Paid connector tools cannot run under the provider spend cap; the action was not run";
+  if (!isExactActionApprovalEnabled(env)) return "Paid connector tools need an exact-action approval and a budget share; the action was not run";
+  return null;
+}
+
+/** The cost a connector reported for one call, clamped to [0, 100] as the runtime always did (Infinity → 100); 0 for none or NaN. */
+export function reportedConnectorCostUsd(meta: Record<string, unknown> | undefined): number {
+  const c = meta?.costUsd;
+  return typeof c === "number" && !Number.isNaN(c) ? Math.max(0, Math.min(MCP_COST_CEILING_USD, c)) : 0;
+}
+
+/** Did the connector report a cost at all (a number, even zero)? A priced call without one keeps its estimate counted. */
+export function connectorReportedCost(meta: Record<string, unknown> | undefined): boolean {
+  const c = meta?.costUsd;
+  return typeof c === "number" && !Number.isNaN(c) && c >= 0;
+}
