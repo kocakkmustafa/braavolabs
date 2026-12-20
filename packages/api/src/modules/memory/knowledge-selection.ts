@@ -31,6 +31,10 @@ const GRANT_TTL_MS = 60_000;
 const SELECTION_TTL_MS = 30 * 60_000;
 const MAX_SELECTIONS_PER_USER = 4;
 const MAX_PENDING_GRANTS_PER_USER = 4;
+// Process-wide ceilings so many accounts cannot make every request's scan
+// arbitrarily expensive.
+const MAX_GRANTS = 2048;
+const MAX_SELECTIONS = 4096;
 
 const id = z.string().min(1).max(128);
 const selectInput = z.object({ companyId: id, grant: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();
@@ -43,6 +47,11 @@ async function membershipVersion(actor: Actor) {
   if (!knowledgeSelectionEnabled() || currentTenantId() !== actor.tenantId) return null;
   return tenantTx(async tx => {
     const m = await lockMembership(tx, actor, actor.companyId);
+    // An archived company accepts no new grant or selection.
+    const live = await tx.company.findFirst({
+      where: { id: actor.companyId, tenantId: actor.tenantId, status: { not: "ARCHIVED" } }, select: { id: true },
+    });
+    if (!live) return null;
     return JSON.stringify([m.membershipId, m.role, m.tenantRole, m.authorityVersion]);
   }).catch(() => null);
 }
@@ -87,6 +96,7 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
       if (!own.size) selections.delete(key);
     }
   }
+  const selectionCount = () => [...selections.values()].reduce((n, own) => n + own.size, 0);
   const pendingFor = (actor: Auth) => [...grants.values()].filter(g => userKey(g.actor) === userKey(actor)).length;
 
   // Trusted host only. The host's picker produced `source` for this
@@ -94,11 +104,11 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
   async function issueGrant(actor: Actor, source: DocumentSource) {
     sweep();
     if (!knowledgeSelectionEnabled() || source.signal.aborted) return null;
-    if (pendingFor(actor) >= MAX_PENDING_GRANTS_PER_USER) return null;
+    if (pendingFor(actor) >= MAX_PENDING_GRANTS_PER_USER || grants.size >= MAX_GRANTS) return null;
     const version = await membershipVersion(actor);
     // Count again after the last await: concurrent issues may fill the cap.
     if (!version || source.signal.aborted || !knowledgeSelectionEnabled() ||
-        pendingFor(actor) >= MAX_PENDING_GRANTS_PER_USER) return null;
+        pendingFor(actor) >= MAX_PENDING_GRANTS_PER_USER || grants.size >= MAX_GRANTS) return null;
     const token = randomBytes(32).toString("base64url");
     grants.set(token, { actor: { ...actor }, source, version, expiresAt: now() + GRANT_TTL_MS });
     return token;
@@ -147,7 +157,7 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
     // Read the registry after the last await: concurrent selects may have
     // filled the cap. No await between this check and the insert.
     const own = selections.get(userKey(auth)) ?? new Map<string, Selection>();
-    if (own.size >= MAX_SELECTIONS_PER_USER) {
+    if (own.size >= MAX_SELECTIONS_PER_USER || selectionCount() >= MAX_SELECTIONS) {
       binding.revoke();
       return null;
     }
@@ -269,7 +279,7 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
   // and the emergency stop when the flag was turned off without traffic.
   function tick() {
     sweep();
-    return { grants: grants.size, selections: [...selections.values()].reduce((n, own) => n + own.size, 0) };
+    return { grants: grants.size, selections: selectionCount() };
   }
 
   return { issueGrant, select, answer, revoke, revokeMember, revokeCompany, list, purge, tick };

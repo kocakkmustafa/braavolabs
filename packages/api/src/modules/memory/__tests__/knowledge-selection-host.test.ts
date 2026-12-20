@@ -12,9 +12,14 @@ import { runWithTenant } from "../../../lib/tenant-context";
 
 const key = randomBytes(32).toString("hex");
 const db = vi.hoisted(() => ({ user: { findFirst: vi.fn() } }));
-const member = vi.hoisted(() => ({ rows: new Map<string, string>() }));
+const member = vi.hoisted(() => ({ rows: new Map<string, string>(), archived: new Set<string>() }));
 vi.mock("../../../config/env", () => ({ env: { JWT_SECRET: key, AUTH_COOKIE_MODE: false } }));
-vi.mock("../../../lib/db", () => ({ prisma: db, tenantTx: async (fn: (tx: unknown) => unknown) => fn({}) }));
+vi.mock("../../../lib/db", () => ({
+  prisma: db,
+  tenantTx: async (fn: (tx: unknown) => unknown) => fn({
+    company: { findFirst: async ({ where }: { where: { id: string } }) => member.archived.has(where.id) ? null : { id: where.id } },
+  }),
+}));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("../access", () => ({
@@ -54,6 +59,7 @@ beforeEach(() => {
   vi.stubEnv("KNOWLEDGE_SELECTION", "true");
   router = host.knowledgeSelectionHttpRouter();
   member.rows.clear();
+  member.archived.clear();
   join();
   host.knowledgeSelection.revokeMember(own);
   host.knowledgeSelection.revokeMember(other);
@@ -106,6 +112,8 @@ describe("relayed desktop picker contract", () => {
     expect((await call("POST", "/knowledge/selections/grants", { companyId: "co-A", content: DOC, userId: "user-B" })).status).toBe(404);
     expect((await call("POST", "/knowledge/selections/grants", { companyId: "co-A", content: "x".repeat(65537) })).status).toBe(404);
     expect((await call("POST", "/knowledge/selections/grants", { companyId: "co-A" })).status).toBe(404);
+    expect((await call("POST", "/knowledge/selections/grants", { companyId: "co-A", content: "  " })).status).toBe(404);
+    expect((await call("POST", "/knowledge/selections/grants", { companyId: "co-A", content: "a\0b" })).status).toBe(404);
     // Not a member of the company: no grant.
     expect(await pick(DOC, own, "co-Z")).toBeNull();
     const documentId = (await pick())!;
@@ -120,9 +128,12 @@ describe("relayed desktop picker contract", () => {
     expect((await call("POST", "/knowledge/selections", { companyId: "co-A", grant, content: DOC }, other)).status).toBe(404);
   });
 
-  it("is a uniform 404 before authentication while the flag is off", async () => {
+  it("leaves the router before authentication while the flag is off, like an unknown path", async () => {
     vi.stubEnv("KNOWLEDGE_SELECTION", "false");
-    expect((await fetch(`${base}/knowledge/selections/grants`, { method: "POST" })).status).toBe(404);
+    const anonymous = await fetch(`${base}/knowledge/selections/grants`, { method: "POST" });
+    const unknown = await fetch(`${base}/knowledge/unknown`, { method: "POST" });
+    expect(anonymous.status).toBe(unknown.status);
+    expect(anonymous.headers.get("cache-control")).toBe(unknown.headers.get("cache-control"));
     expect((await call("POST", "/knowledge/selections/grants", { companyId: "co-A", content: DOC })).status).toBe(404);
     expect(db.user.findFirst).not.toHaveBeenCalled();
   });
@@ -152,11 +163,20 @@ describe("membership hooks", () => {
     expect((await ask(mine)).status).toBe(404);
     expect((await ask(theirs, DOC, other)).status).toBe(404);
     expect((await call("POST", "/knowledge/selections", { companyId: "co-A", grant: pending.grant, content: DOC })).status).toBe(404);
+    // An archived company accepts no new grant.
+    member.archived.add("co-A");
+    expect(await pick()).toBeNull();
   });
 
   it("hooks never throw into the membership transaction caller", () => {
-    expect(() => host.revokeKnowledgeMember({ tenantId: "", userId: "" })).not.toThrow();
-    expect(() => host.revokeKnowledgeCompany("", "")).not.toThrow();
+    const member = vi.spyOn(host.knowledgeSelection, "revokeMember").mockImplementation(() => { throw new Error("synthetic"); });
+    const company = vi.spyOn(host.knowledgeSelection, "revokeCompany").mockImplementation(() => { throw new Error("synthetic"); });
+    expect(() => host.revokeKnowledgeMember(own, "co-A")).not.toThrow();
+    expect(() => host.revokeKnowledgeCompany("tenant-A", "co-A")).not.toThrow();
+    expect(member).toHaveBeenCalled();
+    expect(company).toHaveBeenCalled();
+    member.mockRestore();
+    company.mockRestore();
   });
 });
 
@@ -178,11 +198,17 @@ describe("in-process host and sweep", () => {
   it("the periodic sweep destroys everything when the flag is turned off without traffic", async () => {
     const documentId = (await pick())!;
     vi.useFakeTimers();
+    const tick = vi.spyOn(host.knowledgeSelection, "tick");
     const stop = host.startKnowledgeSelectionSweep(1_000);
     vi.stubEnv("KNOWLEDGE_SELECTION", "false");
+    expect(tick).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1_000);
-    expect(host.knowledgeSelection.tick()).toEqual({ grants: 0, selections: 0 });
+    expect(tick).toHaveBeenCalledTimes(1);
+    expect(tick.mock.results[0]?.value).toEqual({ grants: 0, selections: 0 });
     stop();
+    vi.advanceTimersByTime(5_000);
+    expect(tick).toHaveBeenCalledTimes(1);
+    tick.mockRestore();
     vi.useRealTimers();
     vi.stubEnv("KNOWLEDGE_SELECTION", "true");
     expect((await ask(documentId)).status).toBe(404);
@@ -208,11 +234,30 @@ describe("membership change census", () => {
     if (statSync(full).isDirectory()) return name === "__tests__" ? [] : files(full);
     return /\.ts$/.test(name) && !/\.test\.ts$/.test(name) ? [full] : [];
   });
-  const change = /companyMember\.(delete|deleteMany|update|updateMany)\(|tx\.user\.delete\(|status:\s*"ARCHIVED"/;
-  it("finds a hook next to each change", () => {
-    const hits = files(root).filter(f => change.test(readFileSync(f, "utf8")));
-    const rel = hits.map(f => relative(root, f)).sort();
-    expect(rel).toEqual(["modules/company/members.ts", "modules/company/router.ts", "modules/user/user.router.ts"]);
-    for (const f of hits) expect(readFileSync(f, "utf8")).toMatch(/revokeKnowledge(Member|Company)\(/);
+  const change = new RegExp([
+    String.raw`companyMember\.(delete|deleteMany|update|updateMany)\(`,
+    String.raw`\b(tx|prisma)\.(user|tenant|company)\.(delete|deleteMany)\(`,
+    String.raw`\b(tx|prisma)\.company\.(update|updateMany)\([^;]*ARCHIVED`,
+    String.raw`DELETE FROM (company_members|users|companies|tenants)\b`,
+    String.raw`UPDATE (company_members|companies)\b`,
+  ].join("|"), "g");
+  // Restore-time re-application of erasures runs before the API serves
+  // traffic, when no selection can exist.
+  const outOfProcess = ["modules/user/erasure-tombstones.ts"];
+  it("finds a hook for each change site", () => {
+    const sites = new Map<string, number>();
+    for (const f of files(root)) {
+      const n = (readFileSync(f, "utf8").replace(/\s+/g, " ").match(change) ?? []).length;
+      if (n) sites.set(relative(root, f), n);
+    }
+    expect([...sites.keys()].sort()).toEqual([
+      "modules/company/members.ts", "modules/company/router.ts", "modules/user/erasure-tombstones.ts", "modules/user/user.router.ts",
+    ]);
+    for (const [f, n] of sites) {
+      if (outOfProcess.includes(f)) continue;
+      const hooks = (readFileSync(joinPath(root, f), "utf8").match(/\brevokeKnowledge(Member|Company)\(/g) ?? []).length;
+      // user.router.ts: one erasure transaction deletes the user or the whole tenant, one hook covers both.
+      expect({ f, hooks: Math.min(hooks, n) }).toEqual({ f, hooks: f === "modules/user/user.router.ts" ? 1 : n });
+    }
   });
 });

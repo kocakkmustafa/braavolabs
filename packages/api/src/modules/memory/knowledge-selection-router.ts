@@ -9,8 +9,9 @@ import { knowledgeSelectionEnabled, type KnowledgeSelection } from "./knowledge-
 // Mounted under /api/v1/memory by the host composition (knowledge-selection-host.ts);
 // KNOWLEDGE_SELECTION OFF by default. The actor is req.auth only; the body
 // never names a user, tenant, path or handle. Every refusal, miss, revocation
-// and the disabled state is the same 404, and the disabled check runs before
-// authentication so an OFF bridge does not reveal itself. Middleware is bound
+// is the same 404. While the flag is off the gate runs before authentication
+// and leaves this router, so the request meets exactly what an unknown /memory
+// path meets and an OFF bridge does not reveal itself. Middleware is bound
 // per route, so mounting next to memoryRouter cannot shadow its paths.
 //
 // With a relay (the host composition), a remote desktop picker is the reader:
@@ -27,6 +28,8 @@ export type SelectionRelay = {
 
 const contentOf = (value: unknown) =>
   typeof value === "string" && Buffer.byteLength(value) <= MAX_CONTENT_BYTES ? value : null;
+// A grant needs readable text up front, so an empty pick cannot hold the cap.
+const grantContent = (value: string) => value.trim() && !value.includes("\0") ? contentOf(value) : null;
 const grantInput = z.object({ companyId: z.string().min(1).max(128), content: z.string() }).strict();
 const WINDOW_MS = 60_000;
 const MAX_REQUESTS = 30;
@@ -35,10 +38,12 @@ export function knowledgeSelectionRouter(selection: KnowledgeSelection, now = ()
   const router = Router();
   const notFound = () => new AppError(404, "Not found");
   const gate = (_req: Request, res: Response, next: NextFunction) => {
+    if (!knowledgeSelectionEnabled()) {
+      selection.purge();
+      return next("router");
+    }
     res.set("Cache-Control", "private, no-store");
-    if (knowledgeSelectionEnabled()) return next();
-    selection.purge();
-    next(notFound());
+    next();
   };
   const shared = rateLimit({
     windowMs: WINDOW_MS, maxRequests: MAX_REQUESTS, keyPrefix: "rl:memory:knowledge-selection",
@@ -74,7 +79,7 @@ export function knowledgeSelectionRouter(selection: KnowledgeSelection, now = ()
     router.post(`${PREFIX}/grants`, gate, authMiddleware, localLimit, shared, async (req: Request, res: Response, next: NextFunction) => {
       try {
         const parsed = grantInput.safeParse(req.body);
-        const content = parsed.success ? contentOf(parsed.data.content) : null;
+        const content = parsed.success ? grantContent(parsed.data.content) : null;
         if (!parsed.success || content === null) throw notFound();
         const grant = await relay.issue(auth(req), parsed.data.companyId, content);
         if (!grant) throw notFound();

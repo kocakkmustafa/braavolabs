@@ -62,8 +62,12 @@ describe("membership hooks wiring", () => {
     expect(hooks.order).toEqual(["commit", "revoke"]);
   });
 
-  it("an unchanged role revokes nothing", async () => {
+  it("an unchanged role or a rolled-back role change revokes nothing", async () => {
     await patch({ role: "MEMBER" });
+    expect(hooks.member).not.toHaveBeenCalled();
+    state.role = "OWNER";
+    state.fail = true;
+    expect((await patch({ role: "MEMBER" })).err).toBeTruthy();
     expect(hooks.member).not.toHaveBeenCalled();
   });
 

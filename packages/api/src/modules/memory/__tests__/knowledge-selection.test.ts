@@ -10,9 +10,14 @@ import { runWithTenant } from "../../../lib/tenant-context";
 
 const key = randomBytes(32).toString("hex");
 const db = vi.hoisted(() => ({ user: { findFirst: vi.fn() } }));
-const member = vi.hoisted(() => ({ rows: new Map<string, string>() }));
+const member = vi.hoisted(() => ({ rows: new Map<string, string>(), archived: new Set<string>() }));
 vi.mock("../../../config/env", () => ({ env: { JWT_SECRET: key, AUTH_COOKIE_MODE: false } }));
-vi.mock("../../../lib/db", () => ({ prisma: db, tenantTx: async (fn: (tx: unknown) => unknown) => fn({}) }));
+vi.mock("../../../lib/db", () => ({
+  prisma: db,
+  tenantTx: async (fn: (tx: unknown) => unknown) => fn({
+    company: { findFirst: async ({ where }: { where: { id: string } }) => member.archived.has(where.id) ? null : { id: where.id } },
+  }),
+}));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("../access", () => ({
@@ -52,6 +57,7 @@ afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
 beforeEach(() => {
   vi.stubEnv("KNOWLEDGE_SELECTION", "true");
   member.rows.clear();
+  member.archived.clear();
   join();
   selection = createKnowledgeSelection();
   router = knowledgeSelectionRouter(selection);
