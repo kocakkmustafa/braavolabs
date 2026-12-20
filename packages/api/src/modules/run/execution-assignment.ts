@@ -14,9 +14,9 @@ type Tx = Prisma.TransactionClient;
 const uuid = z.string().uuid();
 const validChannel = (c: Channel) => Boolean(c?.tenantId && c.userId && uuid.safeParse(c.computerId).success &&
   uuid.safeParse(c.connectionId).success);
-const enabled = () => process.env.RUN_EXECUTION_HOST === "true" && process.env.COMPUTER_ASSIGNMENTS === "true";
+export const enabled = () => process.env.RUN_EXECUTION_HOST === "true" && process.env.COMPUTER_ASSIGNMENTS === "true";
 
-async function current(tx: Tx, a: Attempt, renew = false) {
+export async function current(tx: Tx, a: Attempt, renew = false) {
   const { tenantId, userId, runId, stepId, attempt, sessionId, revision } = a;
   const membership = await readWorkSession(tx, { tenantId, userId }, runId);
   if (!membership || membership.closed || membership.sessionId !== sessionId ||
@@ -37,7 +37,7 @@ async function current(tx: Tx, a: Attempt, renew = false) {
     ? membership.revision : false;
 }
 
-function scoped<T>(tenantId: string, work: (tx: Tx) => Promise<T>) {
+export function scoped<T>(tenantId: string, work: (tx: Tx) => Promise<T>) {
   return runWithTenant(tenantId, () => tenantTx(work, { isolationLevel: "RepeatableRead" }));
 }
 
@@ -45,8 +45,15 @@ function scoped<T>(tenantId: string, work: (tx: Tx) => Promise<T>) {
 // after timeout or ambiguous dispatch. This records location, not permission.
 export async function reserveComputer(a: Attempt, channel: Channel) {
   if (!enabled() || !validChannel(channel) || a.tenantId !== channel.tenantId || a.userId !== channel.userId) return null;
+  return scoped(a.tenantId, tx => reserveIn(tx, a, channel));
+}
+
+// Same reservation inside a caller transaction (executor-dispatch.ts holds
+// the executor credential lock in that transaction).
+export async function reserveIn(tx: Tx, a: Attempt, channel: Channel) {
+  if (!enabled() || !validChannel(channel) || a.tenantId !== channel.tenantId || a.userId !== channel.userId) return null;
   const { computerId, connectionId } = channel;
-  return scoped(a.tenantId, async tx => {
+  {
     if (!await current(tx, a)) return null;
     const [row] = await tx.$queryRaw<{ id: string }[]>`
       INSERT INTO execution_assignments
@@ -55,14 +62,20 @@ export async function reserveComputer(a: Attempt, channel: Channel) {
         ${a.revision},${computerId}::uuid,${connectionId}::uuid,clock_timestamp()+interval '15 seconds')
       ON CONFLICT DO NOTHING RETURNING id`;
     return row?.id ?? null;
-  });
+  }
 }
 
 export async function reportComputer(channel: Channel, id: string, sequence: number, event: "running" | "end") {
   if (!enabled() || !validChannel(channel) || !uuid.safeParse(id).success || !Number.isSafeInteger(sequence) || sequence < 1 ||
       (event !== "running" && event !== "end")) return false;
+  return scoped(channel.tenantId, tx => reportIn(tx, channel, id, sequence, event));
+}
+
+export async function reportIn(tx: Tx, channel: Channel, id: string, sequence: number, event: "running" | "end") {
+  if (!enabled() || !validChannel(channel) || !uuid.safeParse(id).success || !Number.isSafeInteger(sequence) || sequence < 1 ||
+      (event !== "running" && event !== "end")) return false;
   const { tenantId, userId, computerId, connectionId } = channel;
-  return scoped(tenantId, async tx => {
+  {
     const a = await tx.executionAssignment.findFirst({ where: { tenantId, userId, computerId, connectionId, id } });
     if (!a || a.ended) return false;
     if (event === "end") {
@@ -77,7 +90,7 @@ export async function reportComputer(channel: Channel, id: string, sequence: num
       UPDATE execution_assignments SET revision = ${revision}, sequence = ${sequence}, expires_at = clock_timestamp()+interval '15 seconds'
       WHERE tenant_id = ${tenantId} AND id = ${id}::uuid AND NOT ended
         AND sequence = ${sequence - 1} AND expires_at > clock_timestamp()`) === 1;
-  });
+  }
 }
 
 type Snapshot = { id: string; status: string; steps: { id: string; status: string; startedAt: Date | null }[] };
