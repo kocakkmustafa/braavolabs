@@ -91,6 +91,32 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       await reprice(zero.id, first.callId, "0");
       await reprice(paid.id, second.callId, "73");
       expect(await read()).toMatchObject({ revision: 6 });
+      // MAL-03 coverage: settled receipts cover the recorded cost; anything else is shown as outside.
+      expect((await read()).coverage).toEqual({ version: "run-receipt-coverage.v1", heldCalls: 3, pending: 0,
+        unpricedCalls: 0, unpricedTokens: { inputTokens: 0, outputTokens: 0 }, toolCharges: 0,
+        outsideMicroUsd: "0", covered: true });
+      await db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
+        action: "model.cost.unknown", details: { runStepId: step.id, provider: "OPENAI", model: "unpriced", inputTokens: 11, outputTokens: 4 } } });
+      await db.run.update({ where: { id: runId }, data: { costUsd: "0.000173" } });
+      expect(await read()).toMatchObject({ revision: 7, settled: { totalMicroUsd: "73" }, coverage: {
+        unpricedCalls: 1, unpricedTokens: { inputTokens: 11, outputTokens: 4 }, outsideMicroUsd: "100", covered: false } });
+      // A retry left open: its estimate may sit in the run cost, so the gap is unknown, not counted.
+      const again = new Date(retry.getTime() + 1);
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      await db.runStep.update({ where: { id: step.id }, data: { startedAt: again } });
+      const third = await open(again);
+      expect(await read()).toMatchObject({ revision: 8, pending: 1, settled: { totalMicroUsd: "73" },
+        coverage: { pending: 1, outsideMicroUsd: null, covered: false } });
+      await close(third.callId, null);
+      // Another tenant's ledger never leaks into coverage.
+      const other = await seedTenant(db, "snapshot-other");
+      try {
+        await db.activityLog.create({ data: { tenantId: other.tenantId, actor: "system", resource: "run", resourceId: runId,
+          action: "model.cost.unknown", details: { inputTokens: 1, outputTokens: 1 } } });
+        expect((await read()).coverage).toMatchObject({ unpricedCalls: 1 });
+      } finally {
+        await dropTenants(db, [other.tenantId]);
+      }
       await db.run.update({ where: { id: runId }, data: { workspaceId: randomUUID() } });
       expect(await read()).toMatchObject({ status: "unknown", settled: null });
     } finally {
@@ -98,7 +124,7 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       await dropTenants(db, [tenantId]);
       await db.$disconnect();
     }
-  });
+  }, 20_000);
 });
 
 describe.skipIf(!hasTestDb)("authorized work-session usage", () => {
@@ -272,15 +298,23 @@ describe.skipIf(!hasTestDb)("authorized work-session usage", () => {
       expect(frames()[3].revision).toBeGreaterThan(frames()[2].revision);
       expect(frames()[3].jobs.find((j: { runId: string }) => j.runId === other.id).settled.totalMicroUsd).toBe("37");
       expect(frames()[3].totalMicroUsd).toBeNull();
-      res.write.mockReturnValueOnce(false);
+      expect(frames()[3].coverage).toEqual({ version: "work-session-coverage.v1", runs: 2, settledMicroUsd: "37",
+        heldCalls: 1, pending: 0, unpricedCalls: 0, toolCharges: 0, outsideMicroUsd: "0", covered: true });
+      // Same membership revision, new coverage: the stream replaces the session frame.
+      await db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: other.id,
+        action: "model.cost.unknown", details: { runStepId: step.id, inputTokens: null, outputTokens: null } } });
       tick(4);
+      await vi.waitFor(() => expect(frames()).toHaveLength(5));
+      expect(frames()[4]).toMatchObject({ revision: frames()[3].revision, coverage: { unpricedCalls: 1, covered: false } });
+      res.write.mockReturnValueOnce(false);
+      tick(5);
       // Live events first await a membership query. Revoke only after the
       // socket has actually accepted the blocked write and armed drain.
       await vi.waitFor(() => expect(res.listenerCount("drain")).toBe(1));
       await db.companyMember.delete({ where: { id: member.id } });
-      tick(5);
+      tick(6);
       res.emit("drain");
-      await vi.waitFor(() => expect(frames()[4]).toBeNull());
+      await vi.waitFor(() => expect(frames()[5]).toBeNull());
       expect(res.end).toHaveBeenCalledOnce();
       await route("/:id");
       expect(res.json.mock.calls.at(-1)![0].workSessionUsage).toBeNull();

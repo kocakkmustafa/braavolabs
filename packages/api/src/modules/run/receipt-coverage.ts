@@ -1,0 +1,135 @@
+import type { Prisma } from "@prisma/client";
+import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../approval/paid-spend";
+
+// MAL-03 coverage: what a run's provider receipts do NOT cover. Read in the
+// caller's repeatable-read transaction together with the receipts themselves.
+// Settled-only: an open hold is pending, never an amount; an unpriced call is
+// counted as a call with its reported tokens, never as a cost.
+export const UNPRICED_ACTION = "model.cost.unknown";
+const COVERAGE_READ_CAP = 1000;
+
+type Tx = Prisma.TransactionClient;
+export type Held = { heldCalls: number; pending: number; settledMicros: bigint };
+export type RunCoverage = {
+  version: "run-receipt-coverage.v1";
+  heldCalls: number;
+  pending: number;
+  unpricedCalls: number;
+  unpricedTokens: { inputTokens: number; outputTokens: number } | null;
+  toolCharges: number;
+  outsideMicroUsd: string | null;
+  covered: boolean;
+};
+
+const micros = (value: unknown): bigint | null => {
+  if (value === null || value === undefined) return 0n;
+  const text = String(value);
+  const match = /^(\d+)(?:\.(\d{1,6}))?$/.exec(text);
+  return match ? BigInt(match[1]) * 1_000_000n + BigInt((match[2] ?? "").padEnd(6, "0")) : null;
+};
+const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
+/** Pure part: classify the run's ledger rows against its settled receipts. */
+export function classifyCoverage(
+  held: Held,
+  entries: readonly { id: string; action: string; details: unknown }[],
+  recorded: { run: unknown; steps: unknown },
+  scope: { tenantId: string; runId: string },
+): RunCoverage | null {
+  const { heldCalls, pending, settledMicros } = held;
+  if (!count(heldCalls) || !count(pending) || pending > heldCalls || settledMicros < 0n) return null;
+  let unpricedCalls = 0;
+  let input = 0;
+  let output = 0;
+  let tokensKnown = true;
+  const tools: { id: string; action: string; details: unknown }[] = [];
+  for (const entry of entries) {
+    if (entry.action === SPEND_ACTION.reserve || entry.action === SPEND_ACTION.adjust) {
+      tools.push(entry);
+      continue;
+    }
+    if (entry.action !== UNPRICED_ACTION) return null;
+    // One row per answered turn: a retried step that answered twice was used twice.
+    unpricedCalls++;
+    const d = entry.details as Record<string, unknown> | null;
+    if (count(d?.inputTokens) && count(d?.outputTokens)) {
+      input += d!.inputTokens as number;
+      output += d!.outputTokens as number;
+    } else tokensKnown = false;
+  }
+  const toolCharges = tools.filter(t => t.action === SPEND_ACTION.reserve).length;
+  const toolSpend = sumRecordedSpend(tools, scope);
+  const run = micros(recorded.run);
+  const steps = micros(recorded.steps);
+  let outside: bigint | null = null;
+  // An open hold may have a fail-expensive estimate inside the run cost, so the
+  // gap is unknown until every hold is closed. Same rule as MAL-01's outside
+  // ledger: recorded run/step cost beyond settled receipts, or paid tools.
+  if (pending === 0 && run !== null && steps !== null && toolSpend.micros !== Number.MAX_SAFE_INTEGER) {
+    const legacy = (run > steps ? run : steps) - settledMicros;
+    const tool = BigInt(toolSpend.micros);
+    outside = legacy > tool ? legacy : tool;
+    if (outside < 0n) outside = 0n;
+  }
+  const unpricedTokens = tokensKnown && Number.isSafeInteger(input + output)
+    ? { inputTokens: input, outputTokens: output } : null;
+  return {
+    version: "run-receipt-coverage.v1",
+    heldCalls,
+    pending,
+    unpricedCalls,
+    unpricedTokens,
+    toolCharges,
+    outsideMicroUsd: outside === null ? null : outside.toString(),
+    covered: outside === 0n && unpricedCalls === 0 && toolCharges === 0,
+  };
+}
+
+/**
+ * Coverage of one run, read inside the caller's transaction. Null when
+ * unreadable. `entries` counts the append-only rows read, for revisions.
+ */
+export async function readRunCoverage(tx: Tx, tenantId: string, runId: string, held: Held):
+    Promise<{ coverage: RunCoverage; entries: number } | null> {
+  const entries = await tx.activityLog.findMany({
+    where: { tenantId, resource: "run", resourceId: runId,
+      action: { in: [UNPRICED_ACTION, SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
+    select: { id: true, action: true, details: true }, orderBy: { id: "asc" }, take: COVERAGE_READ_CAP + 1,
+  });
+  if (entries.length > COVERAGE_READ_CAP ||
+      entries.filter(e => e.action !== UNPRICED_ACTION).length >= SPEND_READ_CAP) return null;
+  const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { costUsd: true } });
+  if (!run) return null;
+  const steps = await tx.runStep.aggregate({ where: { runId, run: { pipeline: { company: { tenantId } } } }, _sum: { costUsd: true } });
+  const coverage = classifyCoverage(held, entries, { run: run.costUsd, steps: steps._sum.costUsd }, { tenantId, runId });
+  return coverage && { coverage, entries: entries.length };
+}
+
+/** Session coverage over the listed member runs only; membership completeness stays unproven. */
+export function sessionCoverage(closed: boolean, runs: readonly (RunCoverage & { settledMicros: bigint })[]) {
+  let settled = 0n;
+  let outside: bigint | null = 0n;
+  let heldCalls = 0;
+  let pending = 0;
+  let unpricedCalls = 0;
+  let toolCharges = 0;
+  for (const run of runs) {
+    settled += run.settledMicros;
+    heldCalls += run.heldCalls;
+    pending += run.pending;
+    unpricedCalls += run.unpricedCalls;
+    toolCharges += run.toolCharges;
+    outside = outside === null || run.outsideMicroUsd === null ? null : outside + BigInt(run.outsideMicroUsd);
+  }
+  return {
+    version: "work-session-coverage.v1",
+    runs: runs.length,
+    settledMicroUsd: settled.toString(),
+    heldCalls,
+    pending,
+    unpricedCalls,
+    toolCharges,
+    outsideMicroUsd: outside === null ? null : outside.toString(),
+    covered: closed && runs.length > 0 && runs.every(run => run.covered),
+  } as const;
+}
