@@ -1,4 +1,5 @@
 import { computerLocation } from "./execution-assignment";
+import { executorSettlement, scheduledHostEnabled, verifiedHost } from "./scheduled-host";
 import { withoutPermissionRecord } from "../approval/scoped-policy";
 import { sessionsEnabled } from "../../lib/work-session";
 import { sessionChanges } from "../spend-cap/work-session";
@@ -232,10 +233,13 @@ runRouter.get("/:id", async (req, res, next) => {
     const session = receipts && sessionsEnabled() ? { workSessionUsage: await readWorkSessionUsage(req.auth!, run.id) } : {};
     if (host.executionHost && process.env.COMPUTER_ASSIGNMENTS === "true") {
       // Process-local provider observations cannot establish dispatch location.
-      host = await computerLocation(req.auth!, run, session.workSessionUsage) ?? { executionHost: "unknown" };
+      // OTO-06: with the executor contract on, only an enrolled, live executor counts.
+      host = (scheduledHostEnabled() ? await verifiedHost(req.auth!, run, session.workSessionUsage)
+        : await computerLocation(req.auth!, run, session.workSessionUsage)) ?? { executionHost: "unknown" };
     }
-    if (host.executionHost || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
-    res.json({ ...run, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
+    const settlement = await executorSettlement(req.auth!, run);
+    if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
+    res.json({ ...run, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }
 });
 
