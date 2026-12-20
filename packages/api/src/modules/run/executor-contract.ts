@@ -30,9 +30,28 @@ export const reportSchema = identitySchema.extend({
   assignmentId: uuid, sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   event: z.enum(["running", "end"]), ...proof,
 });
+// Reserved result hash recorded only by the owner abandon path. An executor
+// can never settle with it, so readback can tell an abandonment apart.
+export const abandonedResultHash = createHash("sha256").update("braavo.execution-effect.abandoned.v1", "utf8").digest("hex");
 export const settleSchema = identitySchema.extend({
-  effectId: uuid, outcome: z.enum(["succeeded", "failed"]), resultHash: hex64, ...proof,
+  effectId: uuid, outcome: z.enum(["succeeded", "failed"]),
+  resultHash: hex64.refine(h => h !== abandonedResultHash), ...proof,
 });
+export const abandonSchema = z.strictObject({ effectHash: hex64 });
+
+// The computer id is derived from the tenant, the user and the public key,
+// never chosen by the daemon. Two tenants can only collide on it by
+// enrolling the same key, which needs possession of its private half, so a
+// failed enrollment no longer reveals that a random id or someone else's
+// key is enrolled elsewhere. UUID version 8, lowercase.
+export function computerIdFor(a: Actor, publicKey: string) {
+  const h = createHash("sha256").update(JSON.stringify([executorDomain, executorVersion, "computer-id",
+    a.tenantId, a.userId, publicKey]), "utf8").digest();
+  h[6] = (h[6] & 0x0f) | 0x80;
+  h[8] = (h[8] & 0x3f) | 0x80;
+  const x = h.subarray(0, 16).toString("hex");
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}`;
+}
 
 export type Actor = { tenantId: string; userId: string };
 export type AttemptBinding = Actor & {
@@ -59,6 +78,23 @@ export const statement = {
       b.computerId, b.keyId, b.connectionId, b.assignmentId, b.effectId, b.effectHash,
       b.outcome, b.resultHash, b.issuedAtMs]),
 };
+
+// Platform dispatch proof (server to executor). Signed by the platform
+// dispatch key, never by an executor or pairing key; separate domain. The
+// executor verifies it with a public key pinned in its release build (by
+// kid) before arming anything. `stepDigest` is sha256(canonical(step)) of
+// the exact snapshot sent with it.
+export const dispatchDomain = "braavo.executor-dispatch";
+export const dispatchProofTtlMs = 60_000;
+export type DispatchClaims = {
+  kid: string; computerId: string; assignmentId: string; effectId: string; effectHash: string; runId: string;
+  stepId: string; attempt: string; sessionId: string; stepDigest: string; issuedAtMs: number; expiresAtMs: number;
+};
+export const dispatchStatement = (a: Actor, d: DispatchClaims) =>
+  JSON.stringify([dispatchDomain, executorVersion, "ES256", d.kid, a.tenantId, a.userId, d.computerId, d.assignmentId,
+    d.effectId, d.effectHash, d.runId, d.stepId, d.attempt, d.sessionId, d.stepDigest, d.issuedAtMs, d.expiresAtMs]);
+export const stepDigest = (step: StepSnapshot) =>
+  createHash("sha256").update(canonical({ stepIndex: step.stepIndex, name: step.name, input: step.input }), "utf8").digest("hex");
 
 // Statements older than 30 s or more than 5 s ahead are rejected. Freshness
 // is not replay protection: every operation is additionally once-only in

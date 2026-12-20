@@ -2,8 +2,31 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { enrollmentInput } from "../../device-pairing/contract";
 import {
-  canonical, claimSchema, effectHash, enrollSchema, fresh, freshness, settleSchema, statement, verifyStatement,
+  abandonedResultHash, abandonSchema, canonical, claimSchema, computerIdFor, effectHash, enrollSchema, fresh, freshness,
+  settleSchema, statement, verifyStatement,
 } from "../executor-contract";
+
+describe("computer id and abandonment", () => {
+  it("derives a stable lowercase v8 UUID per tenant, user and key", () => {
+    const k = "04" + "ab".repeat(64);
+    const a = { tenantId: "t1", userId: "u1" };
+    const id = computerIdFor(a, k);
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(computerIdFor(a, k)).toBe(id);
+    expect(computerIdFor({ ...a, tenantId: "t2" }, k)).not.toBe(id);
+    expect(computerIdFor({ ...a, userId: "u2" }, k)).not.toBe(id);
+    expect(computerIdFor(a, "04" + "cd".repeat(64))).not.toBe(id);
+  });
+
+  it("never lets a computer settle with the reserved abandon hash", () => {
+    const base = { computerId: randomUUID(), keyId: "k", connectionId: randomUUID(), effectId: randomUUID(),
+      outcome: "failed", issuedAtMs: 1, signature: "A".repeat(86) };
+    expect(abandonedResultHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(settleSchema.safeParse({ ...base, resultHash: abandonedResultHash }).success).toBe(false);
+    expect(settleSchema.safeParse({ ...base, resultHash: "a".repeat(64) }).success).toBe(true);
+    expect(abandonSchema.safeParse({ effectHash: "a".repeat(64), more: 1 }).success).toBe(false);
+  });
+});
 
 async function keypair() {
   const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);

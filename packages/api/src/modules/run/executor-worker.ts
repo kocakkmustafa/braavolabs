@@ -1,0 +1,159 @@
+import { readWorkSession } from "../../lib/work-session";
+import type { Actor, AttemptBinding } from "./executor-contract";
+import {
+  dispatchEffect, executorContractEnabled, readDispatch, readSettlement, stepPrior,
+} from "./executor-dispatch";
+import { scoped } from "./execution-assignment";
+
+// BRA-428 G21 worker side. A pipeline step whose definition says
+// `config.executionHost: "computer"` never runs on the server: the worker
+// waits for the owner's enrolled computer to claim and acknowledge this exact
+// attempt, dispatches the one effect through dispatchEffect and waits for the
+// computer's signed settlement. Nothing here grants spend, approval or review
+// authority. OFF unless EXECUTOR_CONTRACT and its prerequisites are on.
+
+type StepConfig = { config?: Record<string, unknown> } | null | undefined;
+export const isComputerStep = (def: StepConfig) => def?.config?.executionHost === "computer";
+
+export type ComputerOutcome =
+  | { status: "succeeded" | "failed"; effectId: string; effectHash: string; resultHash: string; computerId: string;
+      adopted?: boolean }
+  // Dispatched, never settled in time (or abandoned by the owner): the effect
+  // may have happened. Never success, never permission to dispatch again.
+  | { status: "unknown"; effectId: string; effectHash: string; computerId: string }
+  // Nothing was dispatched: no computer claimed and acknowledged in time.
+  | { status: "unclaimed" | "disabled" }
+  // Nothing was dispatched: an effect of this run is still unknown.
+  | { status: "blocked" }
+  // The run was not RUNNING when the attempt began (for example a rerun of a finished run).
+  | { status: "not_running" }
+  // The run left RUNNING (pause, cancel) while the step row is still this attempt.
+  | { status: "interrupted"; effectId?: string }
+  // The attempt is no longer this worker's (step replaced or finished).
+  | { status: "lost"; effectId?: string };
+
+const bounded = (name: string, fallback: number, max: number) => {
+  const v = Number(process.env[name]);
+  return Number.isInteger(v) && v > 0 && v <= max ? v : fallback;
+};
+export const waits = () => ({
+  claimMs: bounded("EXECUTOR_CLAIM_WAIT_MS", 120_000, 240_000),
+  settleMs: bounded("EXECUTOR_SETTLE_WAIT_MS", 600_000, 600_000),
+  pollMs: bounded("EXECUTOR_POLL_MS", 1_000, 10_000),
+});
+
+type Target = Actor & { runId: string; stepId: string; attempt: Date };
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+// "owned": the step row is still this attempt and the run is RUNNING;
+// "interrupted": still this attempt but the run left RUNNING; else "lost".
+async function ownership(t: Target): Promise<"owned" | "interrupted" | "lost"> {
+  const row = await scoped(t.tenantId, tx => tx.runStep.findFirst({ where: { id: t.stepId, runId: t.runId,
+    status: "RUNNING", startedAt: t.attempt, run: { tenantId: t.tenantId, ownerUserId: t.userId } },
+  select: { run: { select: { status: true } } } }));
+  if (!row) return "lost";
+  return row.run.status === "RUNNING" ? "owned" : "interrupted";
+}
+
+// An acknowledged live assignment of exactly this attempt, if any.
+async function acknowledged(t: Target) {
+  return scoped(t.tenantId, tx => tx.executionAssignment.findFirst({ where: {
+    tenantId: t.tenantId, userId: t.userId, runId: t.runId, stepId: t.stepId, attempt: t.attempt,
+    ended: false, sequence: { gt: 0 },
+  }, select: { id: true } }));
+}
+
+// A transient database error while waiting is retried until the deadline;
+// it never turns an unknown effect into a plain step failure.
+async function attempt<T>(f: () => Promise<T>): Promise<T | undefined> {
+  try { return await f(); } catch { return undefined; }
+}
+
+export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: number) => Promise<void> = sleep):
+Promise<ComputerOutcome> {
+  if (!executorContractEnabled()) return { status: "disabled" };
+  const claimBy = Date.now() + opts.claimMs;
+  let effect: { effectId: string; effectHash: string; computerId: string } | null = null;
+  let blocked = false;
+  let first = true;
+  while (!effect) {
+    const own = await attempt(() => ownership(t));
+    if (own === "lost") return { status: "lost" };
+    if (own === "interrupted") return { status: first ? "not_running" : "interrupted" };
+    first = false;
+    const prior = own ? await attempt(() => stepPrior(t, t.runId, t.stepId)) : undefined;
+    // An earlier attempt of this step already succeeded (perhaps late): adopt
+    // that settled effect; it is never run again.
+    if (prior?.succeeded) {
+      const p = prior.succeeded;
+      return { status: "succeeded", adopted: true, effectId: p.effectId, effectHash: p.effectHash,
+        resultHash: p.resultHash, computerId: p.computerId };
+    }
+    blocked = prior?.unknown ?? blocked;
+    const a = prior && !prior.unknown ? await attempt(() => acknowledged(t)) : undefined;
+    if (a) {
+      // A lost dispatch reply is recovered by reading back, never by dispatching again.
+      const d = await attempt(() => dispatchEffect(t, a.id)) ?? await attempt(() => readDispatch(t, a.id));
+      if (d && "effectId" in d && d.assignmentId === a.id) {
+        effect = { effectId: d.effectId, effectHash: d.effectHash, computerId: d.computerId };
+      }
+    }
+    if (!effect) {
+      if (Date.now() >= claimBy) return { status: blocked ? "blocked" : "unclaimed" };
+      await wait(opts.pollMs);
+    }
+  }
+  const settleBy = Date.now() + opts.settleMs;
+  for (;;) {
+    const r = await attempt(() => readSettlement(t, effect.effectId));
+    if (r?.status === "settled") {
+      return { status: r.outcome, effectId: r.effectId, effectHash: r.effectHash, resultHash: r.resultHash,
+        computerId: r.computerId };
+    }
+    if (r?.status === "abandoned") return { status: "unknown", ...effect };
+    // A late settlement still lands on the effect; this attempt stops waiting.
+    const own = await attempt(() => ownership(t));
+    if (own === "lost" || own === "interrupted") return { status: own, effectId: effect.effectId };
+    if (Date.now() >= settleBy) return { status: "unknown", ...effect };
+    await wait(opts.pollMs);
+  }
+}
+
+// Work a computer can claim: the owner's running steps configured for a
+// computer, with the exact attempt binding the computer must sign. Every
+// value comes from server state. Unclaimed attempts only.
+export async function computerOffers(actor: Actor, runId?: string): Promise<Omit<AttemptBinding, "tenantId" | "userId">[]> {
+  if (!executorContractEnabled()) return [];
+  const runs = await scoped(actor.tenantId, tx => tx.run.findMany({ where: { tenantId: actor.tenantId, ownerUserId: actor.userId, status: "RUNNING",
+    completedAt: null, ...(runId ? { id: runId } : {}) },
+  select: { id: true, pipeline: { select: { steps: true } },
+    steps: { where: { status: "RUNNING", completedAt: null },
+      select: { id: true, stepIndex: true, name: true, startedAt: true } } },
+  orderBy: { createdAt: "desc" }, take: 20 }));
+  const out: Omit<AttemptBinding, "tenantId" | "userId">[] = [];
+  for (const run of runs) {
+    const defs = Array.isArray(run.pipeline?.steps)
+      ? (run.pipeline.steps as { name?: string; order?: number; config?: Record<string, unknown> }[])
+        .map((s, idx) => ({ ...s, order: s?.order ?? idx })).sort((x, y) => x.order - y.order)
+      : [];
+    for (const step of run.steps) {
+      // Same order the runner executes in; the stored step name must match too.
+      const def = defs[step.stepIndex];
+      if (!step.startedAt || !isComputerStep(def) || def.name !== step.name ||
+          defs.filter(d => d.name === step.name).length !== 1) continue;
+      const binding = await scoped(actor.tenantId, async tx => {
+        const session = await readWorkSession(tx, actor, run.id);
+        if (!session || session.closed) return null;
+        const taken = await tx.executionAssignment.findFirst({ where: { tenantId: actor.tenantId, stepId: step.id,
+          attempt: step.startedAt! }, select: { id: true } }) ?? await tx.executionEffect.findFirst({ where: {
+          tenantId: actor.tenantId, settledAt: null, assignment: { tenantId: actor.tenantId, runId: run.id,
+            step: { runId: run.id, name: step.name } } },
+          select: { id: true } });
+        return taken ? null : { runId: run.id, stepId: step.id, attempt: step.startedAt!, sessionId: session.sessionId,
+          revision: session.revision };
+      });
+      if (binding) out.push(binding);
+    }
+  }
+  return out;
+}
