@@ -15,8 +15,10 @@ CREATE TABLE mcp_issuer_operators (
 ALTER TABLE mcp_issuer_operators ENABLE ROW LEVEL SECURITY;
 CREATE POLICY operator_read ON mcp_issuer_operators FOR SELECT USING (tenant_id = current_tenant_id());
 
--- Append-only grant ledger. Only the isolated issuer login inserts. No update or
--- delete policy. One approval record per grant or revocation in a tenant.
+-- Append-only grant ledger. Only the isolated issuer login inserts, and never
+-- id or recorded_at (database time). No update or delete policy. One approval
+-- record per grant or revocation in a tenant. A live binding must equal its
+-- latest ledger row for the target in every field.
 CREATE TABLE mcp_binding_grants (
   id TEXT NOT NULL DEFAULT gen_random_uuid()::text,
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE ON UPDATE NO ACTION,
@@ -32,15 +34,20 @@ CREATE TABLE mcp_binding_grants (
   baseline TEXT NOT NULL CHECK (baseline IN ('deny', 'require-approval')),
   restriction TEXT NOT NULL CHECK (restriction IN ('deny', 'require-approval')),
   operator_id TEXT NOT NULL,
-  grant_ref TEXT NOT NULL CHECK (grant_ref ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{2,79}$'),
+  grant_ref TEXT NOT NULL CHECK (grant_ref ~ '^[A-Z0-9][A-Z0-9._:/-]{2,79}$'),
   recorded_at TIMESTAMPTZ(3) NOT NULL DEFAULT clock_timestamp(),
+  expires_at TIMESTAMPTZ(3) NOT NULL,
   CONSTRAINT mcp_binding_grants_pkey PRIMARY KEY (id),
   CONSTRAINT mcp_binding_grants_tenant_id_operator_id_fkey FOREIGN KEY (tenant_id, operator_id)
     REFERENCES mcp_issuer_operators(tenant_id, id) ON DELETE NO ACTION ON UPDATE NO ACTION,
-  CHECK ((action = 'issue') = (source_revision IS NOT NULL AND provider_account_ref IS NOT NULL))
+  CHECK ((action = 'issue') = (source_revision IS NOT NULL AND provider_account_ref IS NOT NULL)),
+  CHECK (expires_at <= recorded_at + interval '5 minutes'),
+  CHECK (action = 'issue' OR expires_at = 'epoch'::timestamptz)
 );
 CREATE UNIQUE INDEX mcp_grant_ref ON mcp_binding_grants(tenant_id, grant_ref);
 CREATE UNIQUE INDEX mcp_grant_binding ON mcp_binding_grants(tenant_id, binding_id);
+CREATE INDEX mcp_grant_operator ON mcp_binding_grants(tenant_id, operator_id);
+CREATE INDEX mcp_grant_target ON mcp_binding_grants(tenant_id, account_id, agent_id, installation_id, tool_name, recorded_at);
 ALTER TABLE mcp_binding_grants ENABLE ROW LEVEL SECURITY;
 CREATE POLICY grant_read ON mcp_binding_grants FOR SELECT USING (tenant_id = current_tenant_id());
 CREATE POLICY grant_record ON mcp_binding_grants FOR INSERT WITH CHECK (
@@ -56,5 +63,5 @@ ALTER TABLE mcp_bindings
   ADD CONSTRAINT mcp_binding_provenance CHECK (
     num_nonnulls(granted_by, grant_ref, granted_at) IN (0, 3)
     AND granted_by ~ '^[a-z0-9][a-z0-9._-]{2,63}$'
-    AND grant_ref ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{2,79}$') NOT VALID;
+    AND grant_ref ~ '^[A-Z0-9][A-Z0-9._:/-]{2,79}$') NOT VALID;
 COMMIT;

@@ -2768,11 +2768,14 @@ model McpBindingGrant {
   operatorId         String   @map("operator_id")
   grantRef           String   @map("grant_ref")
   recordedAt         DateTime @default(dbgenerated("clock_timestamp()")) @map("recorded_at") @db.Timestamptz(3)
+  expiresAt          DateTime @map("expires_at") @db.Timestamptz(3)
   tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   operator           McpIssuerOperator @relation(fields: [tenantId, operatorId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
 
   @@unique([tenantId, grantRef], map: "mcp_grant_ref")
   @@unique([tenantId, bindingId], map: "mcp_grant_binding")
+  @@index([tenantId, operatorId], map: "mcp_grant_operator")
+  @@index([tenantId, accountId, agentId, installationId, toolName, recordedAt], map: "mcp_grant_target")
   @@map("mcp_binding_grants")
 }
 

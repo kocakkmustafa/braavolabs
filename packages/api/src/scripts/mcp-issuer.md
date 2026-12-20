@@ -6,7 +6,9 @@ in scope. Real provider response compatibility and a controlled operator
 deployment are unverified. A login, OAuth receipt or tools/list cannot enable it.
 
 After database migration an administrator can provision the separate NOLOGIN
-principal with packages/db/scripts/mcp-issuer-role.sql. Never grant this role
+principal with packages/db/scripts/mcp-issuer-role.sql (psql, which includes
+mcp-issuer-grants.sql). When the role already exists, run only
+mcp-issuer-grants.sql after each migration that changes its privileges. Never grant this role
 to application users. Only a trusted operator may enable login in an isolated
 environment. Keep MCP_ISSUER_DATABASE_URL out of the API, workers and clients.
 Use a verified database connection, a clean working directory without dotenv
@@ -20,7 +22,10 @@ provisioned_by) as the migration owner. Retire an operator by setting
 revoked_at; never delete it. A revoked operator cannot issue or revoke, and
 every live binding it granted stops applying at the next read or dispatch
 recheck. Every issue and revoke appends one row to mcp_binding_grants in the
-same transaction. The issuer cannot change or delete ledger rows.
+same transaction, stamped with database time. The issuer cannot choose the
+ledger id or time, and cannot change or delete ledger rows. A binding applies
+only while it equals the latest ledger entry for its target in every field
+and does not outlive that entry.
 
 Run the compiled packages/api/dist/scripts/mcp-issuer.js with Node. Send one
 JSON object on stdin. Capture the result on stdout. Supply ENCRYPTION_KEY to
@@ -34,11 +39,13 @@ designated operator.
 2. Issue with action "issue", the same target, role, previous, sourceRevision,
    githubId, baseline, restriction, operator and grantRef. The operator is the
    designated id for this tenant and grantRef is the approval record for this
-   exact grant, unique per tenant across all grants and revocations. Both are
+   exact grant (uppercase letters, digits and ._:/-), unique per tenant across
+   all grants and revocations. Both are
    stored on the binding with a database-time timestamp, recorded in the
    ledger and bound into the authorization revision. Inspect shows the prior
-   grant's provenance. A binding applies only with a current operator and its
-   exact ledger entry. Both policy values must be "deny" or "require-approval". Retain the returned id and expiresAt in the operator
+   provenance of the latest grant or revocation. A binding applies only with a
+   current operator and its exact ledger entry. Re-enabling an operator changes
+   the authorization revision, so earlier pins never return. Both policy values must be "deny" or "require-approval". Retain the returned id and expiresAt in the operator
    record. Each renewal needs fresh inspection, authorization and proof.
 3. Revoke with action "revoke", tenantId, bindingId, operator and a fresh
    grantRef. This records the revocation, rotates the id and

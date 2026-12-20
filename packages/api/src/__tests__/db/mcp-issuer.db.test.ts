@@ -21,7 +21,9 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
       const [role] = await db.$queryRaw`SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AS safe FROM pg_roles WHERE rolname = 'aicos_mcp_issuer'` as { safe: boolean }[];
       if (role && !role.safe) throw new Error("Unexpected existing issuer login");
       {
-        const setup = readFileSync(new URL("../../../../db/scripts/mcp-issuer-role.sql", import.meta.url), "utf8");
+        const script = (name: string) => readFileSync(new URL("../../../../db/scripts/" + name, import.meta.url), "utf8");
+        const setup = script("mcp-issuer-role.sql").replace(/^\\ir .*$/m, script("mcp-issuer-grants.sql"));
+        expect(setup).toContain("GRANT INSERT (tenant_id, binding_id");
         await db.$transaction(async tx => {
           for (const sql of setup.replace(/--.*$/gm, "").split(";").map(s => s.trim())) {
             if (role && sql.startsWith("CREATE ROLE")) continue;
@@ -67,7 +69,7 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
       };
       expect((await run(inspect)).prior).toBeNull();
       const initial = await issue();
-      for (const bad of [{ operator: "Op" }, { operator: undefined }, { grantRef: "x" }, { grantRef: undefined }, { grantRef: "a b c" }]) {
+      for (const bad of [{ operator: "Op" }, { operator: undefined }, { grantRef: "x" }, { grantRef: undefined }, { grantRef: "a b c" }, { grantRef: "chg-1" }]) {
         await expect(run({ ...initial, ...bad })).rejects.toThrow();
       }
       await expect(run({ ...initial, role: "other" })).rejects.toThrow();
@@ -91,6 +93,15 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
         bindingId: first.id, previousId: null, action: "issue", operatorId: "operator.alpha", grantRef: "CHG-1",
         accountId, agentId: agent.id, installationId: install.id, toolName, providerAccountRef: expect.stringMatching(/^[0-9a-f]{64}$/),
       })]);
+      // The issuer can neither backdate nor choose the id of a ledger row.
+      await expect(transaction(async tx => {
+        await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+        return tx.mcpBindingGrant.create({ data: {
+          tenantId, bindingId: randomUUID(), action: "revoke", accountId, agentId: agent.id, installationId: install.id,
+          toolName, baseline: "deny", restriction: "deny", operatorId: "operator.alpha", grantRef: "BACKDATED",
+          expiresAt: new Date(0), recordedAt: new Date(0),
+        } });
+      })).rejects.toThrow();
       // The ledger is append-only for the issuer.
       const scopedTx = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => transaction(async tx => {
         await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
@@ -114,15 +125,22 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
       during = async () => { await run(revoke); };
       await expect(run(pending)).rejects.toThrow();
       expect(await db.mcpBinding.findFirst({ where: { tenantId } })).toMatchObject({ baseline: "deny", expiresAt: new Date(0) });
-      expect(await db.mcpBindingGrant.findFirst({ where: { tenantId, action: "revoke" } })).toMatchObject({
+      expect(await db.mcpBindingGrant.findMany({ where: { tenantId, action: "revoke" } })).toEqual([expect.objectContaining({
         previousId: second.id, operatorId: "operator.alpha", grantRef: "REV-1", sourceRevision: null, baseline: "deny",
-      });
+      })]);
+      // Inspect shows the revocation, not the grant it replaced.
+      expect((await run(inspect)).prior).toMatchObject({ grantedBy: "operator.alpha", grantRef: "REV-1" });
+      // Every refused attempt above left no ledger row: two issues and one revoke.
+      expect(await db.mcpBindingGrant.count({ where: { tenantId } })).toBe(3);
       // A pending grant must not reuse the revocation's approval record either.
       during = async () => {};
       await expect(run({ ...await issue(), grantRef: "REV-1" })).rejects.toThrow();
       // A revoked operator can no longer grant or revoke.
       await db.mcpIssuerOperator.update({ where: { tenantId_id: { tenantId, id: "operator.alpha" } }, data: { revokedAt: new Date() } });
       await expect(run(await issue())).rejects.toThrow();
+      const { previous: tombstone } = await run(inspect);
+      await expect(run({ action: "revoke", tenantId, bindingId: tombstone, operator: "operator.alpha", grantRef: "REV-2" })).rejects.toThrow();
+      expect(await db.mcpBindingGrant.count({ where: { tenantId } })).toBe(3);
       await db.mcpIssuerOperator.update({ where: { tenantId_id: { tenantId, id: "operator.alpha" } }, data: { revokedAt: null } });
       during = async () => { await db.agent.update({ where: { id: agent.id }, data: { role: "other" } }); };
       await expect(run(await issue())).rejects.toThrow();

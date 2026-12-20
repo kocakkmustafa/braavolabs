@@ -145,25 +145,32 @@ async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: stri
   const source = await observeMcpTarget(tx, target);
   const [binding] = await tx.$queryRaw<Array<{
     id: string; stamp: string; baseline: "deny" | "require-approval"; restriction: string; ref: string;
-    by: string; grant: string; at: Date; ledger: string;
+    by: string; grant: string; at: Date; ledger: string; operator: string;
   }>>`
     SELECT b.id, b.xmin::text AS stamp, b.baseline, b.restriction, b.provider_account_ref AS ref,
-      b.granted_by AS by, b.grant_ref AS grant, b.granted_at AS at, g.id AS ledger
+      b.granted_by AS by, b.grant_ref AS grant, b.granted_at AS at, g.id AS ledger, o.xmin::text AS operator
     FROM mcp_bindings b
     JOIN mcp_binding_grants g ON g.tenant_id = b.tenant_id AND g.binding_id = b.id AND g.action = 'issue'
-      AND g.operator_id = b.granted_by AND g.grant_ref = b.grant_ref
+      AND g.operator_id = b.granted_by AND g.grant_ref = b.grant_ref AND g.recorded_at = b.granted_at
+      AND g.account_id = b.account_id AND g.agent_id = b.agent_id AND g.installation_id = b.installation_id
+      AND g.tool_name = b.tool_name AND g.source_revision = b.source_revision
+      AND g.provider_account_ref = b.provider_account_ref AND g.baseline = b.baseline
+      AND g.restriction = b.restriction AND b.expires_at <= g.expires_at
     JOIN mcp_issuer_operators o ON o.tenant_id = b.tenant_id AND o.id = b.granted_by AND o.revoked_at IS NULL
     WHERE b.tenant_id = ${tenantId} AND b.account_id = ${accountId}
       AND b.agent_id = ${agentId} AND b.installation_id = ${installationId} AND b.tool_name = ${toolName}
       AND b.source_revision = ${source} AND b.expires_at > clock_timestamp()
-      AND b.granted_at IS NOT NULL`;
+      AND NOT EXISTS (SELECT 1 FROM mcp_binding_grants later WHERE later.tenant_id = b.tenant_id
+        AND later.account_id = b.account_id AND later.agent_id = b.agent_id
+        AND later.installation_id = b.installation_id AND later.tool_name = b.tool_name
+        AND (later.recorded_at, later.id) > (g.recorded_at, g.id))`;
   if (!binding) throw unavailable();
   const grant = { operator: binding.by, grantRef: binding.grant, grantedAt: binding.at.toISOString(), ledgerId: binding.ledger };
   remember?.(binding.ref, grant);
   const { baseline, restriction } = binding;
   const preference = await tx.mcpPreference.findFirst({ where: preferenceKey(target) });
   const authorizationRevision = digest([version, source, binding.id, binding.stamp, binding.ref, baseline, restriction,
-    binding.by, binding.grant, grant.grantedAt, binding.ledger,
+    binding.by, binding.grant, grant.grantedAt, binding.ledger, binding.operator,
     ...(preference ? [preference.revision, preference.mode] : [])]);
   const config: McpRestrictions = {
     agentId, installationId, authorizationRevision, baseline, runnable: [toolName],

@@ -19,7 +19,7 @@ import { issuerTarget } from "../modules/marketplace/authority-target";
 // exact grant or revocation and is unique per tenant in the append-only ledger.
 // Neither is a credential.
 const operator = z.string().regex(/^[a-z0-9][a-z0-9._-]{2,63}$/);
-const grantRef = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{2,79}$/);
+const grantRef = z.string().regex(/^[A-Z0-9][A-Z0-9._:/-]{2,79}$/);
 const mode = z.enum(["deny", "require-approval"]);
 const request = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("inspect"), target: issuerTarget }),
@@ -65,15 +65,19 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
         where: { tenantId, id: command.bindingId },
         select: { accountId: true, agentId: true, installationId: true, toolName: true },
       });
+      if (!prior) throw refuse();
+      const expiresAt = new Date(0);
+      // The ledger stamps database time. The tombstone carries the revocation's provenance.
+      const { recordedAt } = await tx.mcpBindingGrant.create({ data: {
+        tenantId, bindingId: id, previousId: command.bindingId, action: "revoke", ...prior, expiresAt,
+        baseline: "deny", restriction: "deny", operatorId: command.operator, grantRef: command.grantRef,
+      }, select: { recordedAt: true } });
       const result = await tx.mcpBinding.updateMany({
         where: { tenantId, id: command.bindingId },
-        data: { id, expiresAt: new Date(0), baseline: "deny", restriction: "deny" },
+        data: { id, expiresAt, baseline: "deny", restriction: "deny",
+          grantedBy: command.operator, grantRef: command.grantRef, grantedAt: recordedAt },
       });
-      if (!prior || result.count !== 1) throw refuse();
-      await tx.mcpBindingGrant.create({ data: {
-        tenantId, bindingId: id, previousId: command.bindingId, action: "revoke", ...prior,
-        baseline: "deny", restriction: "deny", operatorId: command.operator, grantRef: command.grantRef,
-      }, select: { id: true } });
+      if (result.count !== 1) throw refuse();
       return { id };
     });
   }
@@ -117,20 +121,22 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
     const { sourceRevision, baseline, restriction, previous } = command;
     await designated(tx);
     if (await observeMcpTarget(tx, target) !== sourceRevision) throw refuse();
-    const [{ grantedAt, expiresAt }] = await tx.$queryRaw<{ grantedAt: Date; expiresAt: Date }[]>`
-      SELECT now.t AS "grantedAt", now.t + interval '5 minutes' AS "expiresAt" FROM (SELECT clock_timestamp() AS t) now`;
+    const [{ expiresAt }] = await tx.$queryRaw<{ expiresAt: Date }[]>`
+      SELECT clock_timestamp() + interval '5 minutes' AS "expiresAt"`;
+    const id = randomUUID();
+    // Same transaction, ledger first: a duplicate grantRef anywhere in the tenant
+    // aborts the binding, and the binding carries the ledger's database time.
+    const { recordedAt: grantedAt } = await tx.mcpBindingGrant.create({ data: {
+      bindingId: id, previousId: previous, action: "issue", ...key, sourceRevision, providerAccountRef,
+      baseline, restriction, expiresAt, operatorId: command.operator, grantRef: command.grantRef,
+    }, select: { recordedAt: true } });
     const data = {
-      id: randomUUID(), providerAccountRef, sourceRevision, baseline, restriction, expiresAt,
+      id, providerAccountRef, sourceRevision, baseline, restriction, expiresAt,
       grantedBy: command.operator, grantRef: command.grantRef, grantedAt,
     };
     if (previous === null) await tx.mcpBinding.create({ data: { ...key, ...data }, select: { id: true } });
     else if ((await tx.mcpBinding.updateMany({ where: { ...key, id: previous }, data })).count !== 1) throw refuse();
-    // Same transaction: a duplicate grantRef anywhere in the tenant aborts the binding too.
-    await tx.mcpBindingGrant.create({ data: {
-      bindingId: data.id, previousId: previous, action: "issue", ...key, sourceRevision, providerAccountRef,
-      baseline, restriction, operatorId: command.operator, grantRef: command.grantRef,
-    }, select: { id: true } });
-    return { id: data.id, expiresAt };
+    return { id, expiresAt };
   });
 }
 
