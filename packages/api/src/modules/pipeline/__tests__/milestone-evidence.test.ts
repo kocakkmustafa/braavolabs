@@ -205,6 +205,19 @@ describe("AJS-09 run plan pin and result set", () => {
   });
 });
 
+describe("AJS-09 plans without milestones", () => {
+  it("are not pinned and edits to them are not refused", async () => {
+    const plain = [
+      { name: "a", agentRole: "x", order: 0 },
+      { name: "b", agentRole: "y", order: 1 },
+    ];
+    const { d } = deps({});
+    const spy = vi.spyOn(d, "pinnedPlan");
+    expect(await requireMilestoneEvidence(input({ steps: plain, stepName: "b" }), d, ON)).toEqual({ proceed: true });
+    expect(spy).toHaveBeenCalledWith("run1", "tenant", null);
+  });
+});
+
 describe("AJS-09 verifier script", () => {
   const snapshot = {
     id: "run1",

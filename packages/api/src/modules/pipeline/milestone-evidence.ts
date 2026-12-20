@@ -214,7 +214,9 @@ export async function requireMilestoneEvidence(
     // Pin the whole plan on this run's first gated check; afterwards any edit (a milestone removed, moved or swapped
     // for another step at the same position) closes the later stages, so evidence can never attach to another step.
     const plan = milestonePlanSha256(stored.map((s) => s.def ?? null));
-    const pinned = await deps.pinnedPlan(input.runId, input.tenantId, plan);
+    // A plan without milestones is not pinned (no row, no edit refusal); once pinned, a later removal still compares.
+    const hasMilestone = sorted.some((s) => isMilestoneStep(s.config));
+    const pinned = await deps.pinnedPlan(input.runId, input.tenantId, hasMilestone ? plan : null);
     if (pinned !== null && pinned !== plan) {
       return deny("This pipeline changed while the run was in progress; later stages stay closed. Start a new run instead.");
     }
