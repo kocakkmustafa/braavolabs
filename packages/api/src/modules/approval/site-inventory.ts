@@ -30,6 +30,14 @@ export interface StoredPermission {
   duration: string;
   surface: string;
   expiresAt: Date;
+  // ONY-06 durable inventory, written by claimPermission. Null on legacy rows.
+  companyId?: string | null;
+  agentId?: string | null;
+  toolName?: string | null;
+  origin?: string | null;
+  policyEpoch?: bigint | null;
+  decidedChannel?: string | null;
+  clientId?: string | null;
 }
 
 export interface StoredDecision {
@@ -41,6 +49,8 @@ export interface StoredDecision {
   status: string;
   actionHash: string | null;
   metadata: unknown;
+  decidedChannel?: string | null;
+  decidedClientId?: string | null;
 }
 
 /**
@@ -62,16 +72,51 @@ export type SiteEntry = {
   /** Null for "always": the scope is not bound to one run. */
   runId: string | null;
 } | {
-  // Legacy, tampered or orphaned (decision cascaded away with its run).
+  // Legacy, tampered, or a task row whose decision cascaded away with its run.
   // Still listed so its owner can revoke it by id.
   verified: false;
 });
 
+/** The durable columns, when complete and consistent; null for legacy rows. */
+function durable(row: StoredPermission) {
+  const { companyId, agentId, toolName, origin, policyEpoch, decidedChannel, clientId } = row;
+  if (!companyId || !agentId || toolName !== "browser.read" || !origin || !policyEpoch || policyEpoch <= 0n ||
+      decidedChannel !== row.surface || !clientId ||
+      !permissionAuthority.shape.origin.safeParse(origin).success) return null;
+  return { companyId, agentId, toolName, origin } as const;
+}
+
 /**
- * Pure check. Every binding must agree: owner, decision, the decision's
- * stored action hash and the permission's stored scope hash.
+ * Pure check. While the decision exists every binding must agree: owner,
+ * decision, the decision's stored action hash, the permission's stored scope
+ * hash and (when present) the durable columns. Once the decision is gone an
+ * "always" row is restored from its durable columns alone; a task row is not,
+ * since its run is gone with it.
  */
 export function verifySiteEntry(row: StoredPermission, decision: StoredDecision | undefined): SiteEntry | null {
+  const fromDecision = verifyAgainstDecision(row, decision);
+  if (!fromDecision) return null;
+  const kept = durable(row);
+  const unverified = (): SiteEntry => {
+    const { decisionId, duration, surface, expiresAt } = fromDecision;
+    return { decisionId, duration, surface, expiresAt, verified: false };
+  };
+  if (!kept) {
+    // Only a true legacy row (no durable column at all) falls back to the decision.
+    const touched = [row.companyId, row.agentId, row.toolName, row.origin, row.policyEpoch, row.decidedChannel, row.clientId]
+      .some(value => value !== null && value !== undefined);
+    return touched ? unverified() : fromDecision;
+  }
+  if (!decision) {
+    return row.duration === "always" ? { ...fromDecision, verified: true, ...kept, runId: null } : fromDecision;
+  }
+  if (!fromDecision.verified || fromDecision.origin !== kept.origin || fromDecision.companyId !== kept.companyId ||
+      fromDecision.agentId !== kept.agentId || fromDecision.toolName !== kept.toolName ||
+      decision.decidedChannel !== row.decidedChannel || decision.decidedClientId !== row.clientId) return unverified();
+  return fromDecision;
+}
+
+function verifyAgainstDecision(row: StoredPermission, decision: StoredDecision | undefined): SiteEntry | null {
   const duration = DURATIONS.find(value => value === row.duration);
   const surface = SURFACES.find(value => value === row.surface);
   // Phone can never hold a standing permission. Such a row is never listed as usable.
@@ -117,16 +162,19 @@ export async function listSitePermissions(tx: Tx, input: unknown, cursor: unknow
     orderBy: { decisionId: "asc" },
     take: SITE_INVENTORY_LIMIT + 1,
     select: { decisionId: true, tenantId: true, userId: true, scopeHash: true, duration: true,
-      surface: true, expiresAt: true },
+      surface: true, expiresAt: true, companyId: true, agentId: true, toolName: true, origin: true,
+      policyEpoch: true, decidedChannel: true, clientId: true },
   });
   const truncated = rows.length > SITE_INVENTORY_LIMIT;
   if (truncated) rows.length = SITE_INVENTORY_LIMIT;
   const next = truncated ? rows[rows.length - 1].decisionId : null;
   if (rows.length === 0) return { entries: [], truncated, next };
   const decisions = await tx.approval.findMany({
-    where: { tenantId, decidedBy: userId, id: { in: rows.map(r => r.decisionId) } },
+    // No decidedBy filter: a decision that exists but disagrees must fail
+    // verification, not look deleted (verifyAgainstDecision checks decidedBy).
+    where: { tenantId, id: { in: rows.map(r => r.decisionId) } },
     select: { id: true, tenantId: true, runId: true, consumedAt: true, decidedBy: true, status: true,
-      actionHash: true, metadata: true },
+      actionHash: true, metadata: true, decidedChannel: true, decidedClientId: true },
   });
   const byId = new Map(decisions.map(d => [d.id, d]));
   return { entries: rows.flatMap(row => verifySiteEntry(row, byId.get(row.decisionId)) ?? []), truncated, next };
