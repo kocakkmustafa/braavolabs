@@ -7,7 +7,7 @@ import { join as joinPath, relative } from "node:path";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { errorHandler } from "../../../middleware/error";
+import { AppError, errorHandler } from "../../../middleware/error";
 import { runWithTenant } from "../../../lib/tenant-context";
 
 const key = randomBytes(32).toString("hex");
@@ -30,6 +30,7 @@ vi.mock("../access", () => ({
   },
 }));
 
+const { authMiddleware } = await import("../../../middleware/auth");
 const host = await import("../knowledge-selection-host");
 const { createKnowledgeSelection } = await import("../knowledge-selection");
 
@@ -46,7 +47,11 @@ let server: Server;
 let base: string;
 beforeAll(async () => {
   const app = express();
-  app.use(express.json({ limit: "1mb" }), (req, res, next) => router(req, res, next), errorHandler);
+  // Stand-in for memoryRouter, mounted right after the bridge in index.ts:
+  // authenticate every request, then 404 for an unknown path.
+  const fallback = express.Router();
+  fallback.use(authMiddleware, (_req, _res, next) => next(new AppError(404, "Not found")));
+  app.use(express.json({ limit: "1mb" }), (req, res, next) => router(req, res, next), fallback, errorHandler);
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -132,10 +137,16 @@ describe("relayed desktop picker contract", () => {
     vi.stubEnv("KNOWLEDGE_SELECTION", "false");
     const anonymous = await fetch(`${base}/knowledge/selections/grants`, { method: "POST" });
     const unknown = await fetch(`${base}/knowledge/unknown`, { method: "POST" });
-    expect(anonymous.status).toBe(unknown.status);
+    expect([anonymous.status, unknown.status]).toEqual([401, 401]);
     expect(anonymous.headers.get("cache-control")).toBe(unknown.headers.get("cache-control"));
-    expect((await call("POST", "/knowledge/selections/grants", { companyId: "co-A", content: DOC })).status).toBe(404);
-    expect(db.user.findFirst).not.toHaveBeenCalled();
+    // Authenticated: both are the fallback's 404, the bridge never ran.
+    const signedIn = await call("POST", "/knowledge/selections/grants", { companyId: "co-A", content: DOC });
+    const signedUnknown = await call("POST", "/knowledge/unknown", {});
+    expect([signedIn.status, signedUnknown.status]).toEqual([404, 404]);
+    expect(signedIn.headers.get("cache-control")).toBe(signedUnknown.headers.get("cache-control"));
+    // ON: the bridge itself answers with its no-store header.
+    vi.stubEnv("KNOWLEDGE_SELECTION", "true");
+    expect((await call("POST", "/knowledge/selections/grants", { companyId: "co-Z", content: DOC })).headers.get("cache-control")).toBe("private, no-store");
   });
 });
 

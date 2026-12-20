@@ -29,7 +29,8 @@ Server side: `knowledge-selection.ts` (registry), `knowledge-selection-router.ts
   usual codes: `401` without a valid session, `400` for malformed JSON, `413`
   for a body over 1 MB.
 - While `KNOWLEDGE_SELECTION` is off these paths answer exactly like an
-  unknown `/api/v1/memory` path (the bridge leaves before authentication).
+  unknown `/api/v1/memory` path: `401` without a session, `404` with one (the
+  bridge leaves before authentication and memoryRouter answers).
 - Trust boundary: the server cannot tell a real file from typed text. A
   selection proves only "this text, sent by this member, while the membership
   held". No consumer may treat a citation as proof that a company file exists;
@@ -49,7 +50,7 @@ returned: UTF-8 text, `.txt` or `.md`, at most 65536 bytes, no NUL.
 2. `text = await doc.read()`. If `null`, stop: show "file not available".
 3. `POST /grants` `{ "companyId": "<id>", "content": text }` →
    `201 { "grant": "<43 chars>" }`. `content` must be non-blank and contain
-   no NUL. The grant is single use and expires in 60 seconds. At most 4
+   no NUL; it is only checked here, the selection pins the text sent in step 4. The grant is single use and expires in 60 seconds. At most 4
    pending grants per user (2048 per process).
 4. `POST /` `{ "companyId": "<id>", "grant": "<grant>", "content": text }` →
    `201 { "documentId": "<uuid>" }`. Keep `documentId` with `doc` in memory
