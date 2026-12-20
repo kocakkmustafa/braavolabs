@@ -275,11 +275,20 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
 
     it("a sibling that COMPLETED while this worker waited: NOT run again — no new row; reported lateCompleted with the finished row's own output, memory key and cost (the runner restores it or stands down)", async () => {
       process.env.EXACT_ACTION_APPROVAL = "true";
-      PARK_WAIT.maxMs = 2000;
+      PARK_WAIT.maxMs = 30_000; // ends as soon as the sibling completes below; bounded only so a bug cannot hang the file
       const runId = await seedRun(db, seed, "RUNNING");
       const sibling = await siblingRowRunning(runId);
+      // CI-FLAKY: a fixed 150 ms sleep let a loaded runner complete the sibling BEFORE the worker's first poll, so it saw a COMPLETED row
+      // with no wait (the D-4 re-run case) and ran the loop. Wait until the worker has really polled twice (so it has waited), then complete.
+      const { prisma: appPrisma } = await import("../../lib/db");
+      const delegate = appPrisma.runStep as unknown as { findMany: (...a: unknown[]) => unknown };
+      const realFindMany = delegate.findMany;
+      let pollCount = 0;
+      delegate.findMany = function (this: unknown, ...a: unknown[]) { pollCount++; return realFindMany.apply(this, a); };
       const resuming = stepIdx1(runId); // polls: the sibling is RUNNING, i.e. the original worker is racing
-      await new Promise((res) => setTimeout(res, 150));
+      try {
+        await vi.waitFor(() => expect(pollCount).toBeGreaterThanOrEqual(2), { timeout: 30_000, interval: 10 });
+      } finally { delegate.findMany = realFindMany; }
       await db.runStep.update({ where: { id: sibling.id, ...tenantRun(runId) }, data: { status: "COMPLETED", completedAt: new Date(), output: { content: "sibling done" } as never, costUsd: 0.3 } });
       const r = await resuming;
       expect(loopMock).not.toHaveBeenCalled();
@@ -413,11 +422,21 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       const { runId, ap } = await pausedThenClaimedByDeadWorker();
       await killAfterClaim(runId, ap, "job-1#0");
       loopMock.mockReset();
+      // CI-FLAKY: the winner's loop used to take a fixed 100 ms; on a loaded runner the loser could start its claim AFTER the winner had
+      // finished (no live claim and no paused row left), run fresh and call the loop a second time. Hold the winner's loop until the
+      // loser has stood down, so the two deliveries really overlap.
+      let releaseLoop!: () => void;
+      const loopGate = new Promise<void>((res) => { releaseLoop = res; });
       loopMock.mockImplementation(async () => {
-        await new Promise((res) => setTimeout(res, 100));
+        await loopGate;
         return { finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 };
       });
-      const [a, b] = await Promise.all([stepAs(runId, "job-1#1", 1), stepAs(runId, "job-2#1", 1)]);
+      const pa = stepAs(runId, "job-1#1", 1);
+      const pb = stepAs(runId, "job-2#1", 1);
+      const standDown = (p: typeof pa) => p.then((r) => (r.status === "INTERRUPTED" ? r : new Promise<never>(() => {})));
+      await Promise.race([standDown(pa), standDown(pb)]);
+      releaseLoop();
+      const [a, b] = await Promise.all([pa, pb]);
       expect(loopMock).toHaveBeenCalledTimes(1);
       expect([a.status, b.status].sort()).toEqual(["COMPLETED", "INTERRUPTED"]);
       expect(await stepRows(runId)).toHaveLength(1);

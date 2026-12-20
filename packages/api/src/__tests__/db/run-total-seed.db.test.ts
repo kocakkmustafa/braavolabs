@@ -95,7 +95,7 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
     await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES, cost) as never } });
     throw new ApprovalPauseInterrupt(runId, [approvalId], cost);
   };
-  const waitFor = async <T>(fn: () => Promise<T | null | undefined | false>, what: string, ms = 5000): Promise<T> => {
+  const waitFor = async <T>(fn: () => Promise<T | null | undefined | false>, what: string, ms = 20_000): Promise<T> => {
     const t0 = Date.now();
     for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error(`timeout: ${what}`); await sleep(25); }
   };
