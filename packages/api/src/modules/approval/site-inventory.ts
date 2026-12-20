@@ -49,6 +49,8 @@ export interface StoredDecision {
   status: string;
   actionHash: string | null;
   metadata: unknown;
+  decidedChannel?: string | null;
+  decidedClientId?: string | null;
 }
 
 /**
@@ -95,15 +97,22 @@ export function verifySiteEntry(row: StoredPermission, decision: StoredDecision 
   const fromDecision = verifyAgainstDecision(row, decision);
   if (!fromDecision) return null;
   const kept = durable(row);
-  if (!kept) return fromDecision;
+  const unverified = (): SiteEntry => {
+    const { decisionId, duration, surface, expiresAt } = fromDecision;
+    return { decisionId, duration, surface, expiresAt, verified: false };
+  };
+  if (!kept) {
+    // Only a true legacy row (no durable column at all) falls back to the decision.
+    const touched = [row.companyId, row.agentId, row.toolName, row.origin, row.policyEpoch, row.decidedChannel, row.clientId]
+      .some(value => value !== null && value !== undefined);
+    return touched ? unverified() : fromDecision;
+  }
   if (!decision) {
     return row.duration === "always" ? { ...fromDecision, verified: true, ...kept, runId: null } : fromDecision;
   }
   if (!fromDecision.verified || fromDecision.origin !== kept.origin || fromDecision.companyId !== kept.companyId ||
-      fromDecision.agentId !== kept.agentId || fromDecision.toolName !== kept.toolName) {
-    const { decisionId, duration, surface, expiresAt } = fromDecision;
-    return { decisionId, duration, surface, expiresAt, verified: false };
-  }
+      fromDecision.agentId !== kept.agentId || fromDecision.toolName !== kept.toolName ||
+      decision.decidedChannel !== row.decidedChannel || decision.decidedClientId !== row.clientId) return unverified();
   return fromDecision;
 }
 
@@ -161,9 +170,11 @@ export async function listSitePermissions(tx: Tx, input: unknown, cursor: unknow
   const next = truncated ? rows[rows.length - 1].decisionId : null;
   if (rows.length === 0) return { entries: [], truncated, next };
   const decisions = await tx.approval.findMany({
-    where: { tenantId, decidedBy: userId, id: { in: rows.map(r => r.decisionId) } },
+    // No decidedBy filter: a decision that exists but disagrees must fail
+    // verification, not look deleted (verifyAgainstDecision checks decidedBy).
+    where: { tenantId, id: { in: rows.map(r => r.decisionId) } },
     select: { id: true, tenantId: true, runId: true, consumedAt: true, decidedBy: true, status: true,
-      actionHash: true, metadata: true },
+      actionHash: true, metadata: true, decidedChannel: true, decidedClientId: true },
   });
   const byId = new Map(decisions.map(d => [d.id, d]));
   return { entries: rows.flatMap(row => verifySiteEntry(row, byId.get(row.decisionId)) ?? []), truncated, next };

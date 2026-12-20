@@ -7,6 +7,7 @@
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { fresh, signatureSchema, uuidSchema, verifyStatement } from "../run/executor-contract";
+import { executorContractEnabled } from "../run/executor-dispatch";
 
 type Tx = Prisma.TransactionClient;
 
@@ -42,14 +43,21 @@ export function decisionClientStatement(
 export async function verifyDecisionClient(tx: Tx, actor: { tenantId: string; userId: string },
   approval: { id: string; actionHash: string | null }, decision: "APPROVED" | "REJECTED",
   input: unknown, nowMs: number): Promise<{ channel: "desktop" | "cli"; clientId: string } | null> {
+  // Same gate as enrollment: while the executor contract is off, no
+  // credential may stamp a decision.
+  if (!executorContractEnabled()) return null;
   const parsed = decisionClientSchema.safeParse(input);
   if (!parsed.success || !fresh(parsed.data.issuedAtMs, nowMs)) return null;
   const p = parsed.data;
+  // The owner must still meet the enrollment eligibility (verified email,
+  // ADMIN or OWNER): a demoted user's computer no longer stamps.
   const [row] = await tx.$queryRaw<Array<{ public_key: string }>>`
-    SELECT public_key FROM executor_credentials
-    WHERE computer_id = ${p.computerId}::uuid AND key_id = ${p.keyId} AND tenant_id = ${actor.tenantId}
-      AND user_id = ${actor.userId} AND revoked_at IS NULL
-    FOR SHARE`;
+    SELECT e.public_key FROM executor_credentials e
+    JOIN users u ON u.id = e.user_id AND u.tenant_id = e.tenant_id
+    WHERE e.computer_id = ${p.computerId}::uuid AND e.key_id = ${p.keyId} AND e.tenant_id = ${actor.tenantId}
+      AND e.user_id = ${actor.userId} AND e.revoked_at IS NULL
+      AND u.email_verified_at IS NOT NULL AND u.role IN ('ADMIN','OWNER')
+    FOR SHARE OF e, u`;
   if (!row || !await verifyStatement(row.public_key, p.signature,
     decisionClientStatement(actor, approval, decision, p))) return null;
   return { channel: p.channel, clientId: p.computerId };

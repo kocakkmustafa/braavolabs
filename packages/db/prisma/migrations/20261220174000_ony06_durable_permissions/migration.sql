@@ -95,8 +95,11 @@ ALTER TABLE scoped_permissions
 -- The inventory reads by (tenant_id, user_id), a prefix of the existing
 -- scoped_permissions_tenant_id_user_id_scope_hash_idx: no new index.
 
+-- NOT VALID: no scan of approvals under the lock; both columns are new and NULL.
 ALTER TABLE approvals
-  ADD COLUMN decided_channel TEXT CHECK (decided_channel IS NULL OR decided_channel IN ('desktop','cli','phone')),
+  ADD COLUMN decided_channel TEXT,
   ADD COLUMN decided_client_id TEXT,
+  ADD CONSTRAINT approvals_decided_channel_check
+    CHECK (decided_channel IS NULL OR decided_channel IN ('desktop','cli','phone')) NOT VALID,
   ADD CONSTRAINT approvals_decided_client_check CHECK ((decided_channel IS NULL) = (decided_client_id IS NULL)) NOT VALID;
 COMMIT;

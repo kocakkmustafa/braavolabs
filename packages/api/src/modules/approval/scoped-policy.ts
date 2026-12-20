@@ -112,17 +112,21 @@ export async function observePermissionRole(tx: Tx, target: {
  * input (users, members, companies, agents, MCP bindings, grants and
  * preferences). Use it as `policyRevision`; never accept one from a caller.
  */
-export async function currentPolicyRevision(tx: Tx) {
-  const [row] = await tx.$queryRaw<Array<{ epoch: string | null }>>`
-    SELECT permission_policy_epoch()::text AS epoch`;
-  return row?.epoch ?? null;
+export async function currentPolicyRevision(tx: Tx, tenantId?: string) {
+  const [row] = await tx.$queryRaw<Array<{ epoch: string | null; tenant: string | null }>>`
+    SELECT permission_policy_epoch()::text AS epoch, current_tenant_id() AS tenant`;
+  // Only the bound tenant's epoch; never another tenant's (owner role has no RLS).
+  if (!row?.tenant || (tenantId !== undefined && row.tenant !== tenantId)) return null;
+  return row.epoch ?? null;
 }
 
+// Lock order matches the writers: authority rows first, then the epoch row
+// (their AFTER triggers bump it), so a check and an admin change never deadlock.
 async function current(tx: Tx, a: Authority) {
   const { tenantId, userId, role } = a;
-  const epoch = await currentPolicyRevision(tx);
+  if (await observePermissionRole(tx, a) !== a.authorizationRevision) return false;
+  const epoch = await currentPolicyRevision(tx, tenantId);
   return epoch !== null && epoch === a.policyRevision &&
-    await observePermissionRole(tx, a) === a.authorizationRevision &&
     !!await tx.user.findFirst({ where: { tenantId, id: userId, role }, select: { id: true } });
 }
 

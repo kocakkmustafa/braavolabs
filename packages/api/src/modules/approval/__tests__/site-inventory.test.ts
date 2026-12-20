@@ -65,10 +65,15 @@ describe("site inventory", () => {
       decisionId: "d1", duration: "always", surface: "desktop", expiresAt: new Date(expiresAt), verified: true,
       origin: "https://example.org", toolName: "browser.read", companyId: "c1", agentId: "a1", runId: null,
     });
-    // While the decision exists, both records must agree.
-    expect(verifySiteEntry(row, always.decision)).toMatchObject({ verified: true, runId: null });
-    expect(verifySiteEntry({ ...row, origin: "https://other.example" }, always.decision)).toMatchObject({ verified: false });
-    expect(verifySiteEntry({ ...row, agentId: "a2" }, always.decision)).toMatchObject({ verified: false });
+    // While the decision exists, both records must agree (channel and client too).
+    const stamped = { ...always.decision, decidedChannel: "desktop", decidedClientId: "computer-1" };
+    expect(verifySiteEntry(row, stamped)).toMatchObject({ verified: true, runId: null });
+    expect(verifySiteEntry(row, always.decision)).toMatchObject({ verified: false });
+    expect(verifySiteEntry(row, { ...stamped, decidedClientId: "computer-2" })).toMatchObject({ verified: false });
+    expect(verifySiteEntry({ ...row, origin: "https://other.example" }, stamped)).toMatchObject({ verified: false });
+    expect(verifySiteEntry({ ...row, agentId: "a2" }, stamped)).toMatchObject({ verified: false });
+    // Partial durable columns never fall back to "verified" through the decision.
+    expect(verifySiteEntry({ ...row, policyEpoch: null }, stamped)).toMatchObject({ verified: false });
     // Incomplete or inconsistent durable columns behave as legacy rows.
     for (const patch of [{ policyEpoch: null }, { decidedChannel: "cli" }, { clientId: null }, { origin: "http://example.org" },
       { origin: "https://*.example.org" }, { toolName: "browser.write" }]) {

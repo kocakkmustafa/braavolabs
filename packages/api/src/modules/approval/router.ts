@@ -411,9 +411,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       }
       if (expiresAt <= decidedAt) throw new AppError(409, "Approval expired");
       // A supplied proof must verify: never fall back to an unstamped decision.
-      const stamp = client === undefined ? null : await verifyDecisionClient(tx, req.auth!,
-        { id: approval.id, actionHash: approval.actionHash ?? null }, decision, client, decidedAt.getTime());
-      if (client !== undefined && !stamp) throw new AppError(409, "Decision client not verified");
+      const supplied = client !== undefined && client !== null;
+      const stamp = supplied ? await verifyDecisionClient(tx, req.auth!,
+        { id: approval.id, actionHash: approval.actionHash ?? null }, decision, client, decidedAt.getTime()) : null;
+      if (supplied && !stamp) throw new AppError(409, "Decision client not verified");
 
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({

@@ -60,7 +60,8 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
     seed = await seedTenant(db, "ony06");
     userId = randomUUID();
     agentId = randomUUID();
-    await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
+    await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN",
+      emailVerifiedAt: new Date() } });
     await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId, role: "MEMBER" } });
     await db.agent.create({ data: { id: agentId, companyId: seed.companyId, name: "Reader", role: "reader", systemPrompt: "Read" } });
     const { approvalRouter } = await import("../../modules/approval/router");
@@ -130,9 +131,13 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
     const read = (id: string) => db.approval.findUniqueOrThrow({ where: { id },
       select: { status: true, decidedChannel: true, decidedClientId: true } });
 
-    // Proof for another approval, a stale proof, a foreign key and a forged channel all fail closed.
+    // While the executor contract is off nothing can stamp.
     const a = await pending();
     const b = await pending();
+    expect(await call(a.id, await proof(a))).toBe(409);
+    const flags = ["RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT"];
+    for (const flag of flags) process.env[flag] = "true";
+    // Proof for another approval, a stale proof, a foreign key and a forged channel all fail closed.
     expect(await call(a.id, await proof(b))).toBe(409);
     expect(await call(a.id, await proof(a, { issuedAtMs: Date.now() - 120_000 }))).toBe(409);
     const signed = await proof(a);
@@ -148,11 +153,16 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
     expect(await call(c.id, undefined)).toBe(200);
     expect(await read(c.id)).toEqual({ status: "APPROVED", decidedChannel: null, decidedClientId: null });
 
-    // A revoked computer can no longer stamp.
+    // A demoted owner's computer and a revoked computer can no longer stamp.
+    await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
+    const e = await pending();
+    expect(await call(e.id, await proof(e))).toBe(409);
+    await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
     await db.executorCredential.update({ where: { computerId }, data: { revokedAt: new Date() } });
     const d = await pending();
     expect(await call(d.id, await proof(d))).toBe(409);
     expect(await read(d.id)).toMatchObject({ status: "PENDING", decidedChannel: null });
+    for (const flag of flags) delete process.env[flag];
   });
 
   it("keeps an always permission listed after its run is deleted and ends it on a policy change", async () => {
@@ -190,7 +200,15 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
     const elsewhere = await scopeFor(other);
     expect(await transact(tx => checkPermission(tx, elsewhere, id))).toBe(true);
 
-    // Any authority change moves the epoch and ends the permission.
+    // The epoch alone ends it: another user's membership leaves this user's
+    // role revision unchanged but moves the tenant epoch.
+    const otherUser = randomUUID();
+    await db.user.create({ data: { id: otherUser, tenantId: seed.tenantId, email: otherUser + "@example.invalid" } });
+    expect(await transact(tx => checkPermission(tx, elsewhere, id))).toBe(true);
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: otherUser } });
+    expect((await scopeFor(other)).authorizationRevision).toBe(elsewhere.authorizationRevision);
+    expect(await transact(tx => checkPermission(tx, elsewhere, id))).toBe(false);
+    // And any change to the user's own authority as well.
     await db.agent.update({ where: { id: agentId }, data: { tools: ["changed"] } });
     expect(await transact(tx => checkPermission(tx, elsewhere, id))).toBe(false);
     const refreshed = await scopeFor(other);
