@@ -3,6 +3,7 @@ import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { revokeKnowledgeCompany } from "../memory/knowledge-selection-hooks";
 import { logger } from "../../lib/logger";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
@@ -443,6 +444,8 @@ companyRouter.delete("/:id", requirePermission("company:delete"), async (req, re
       data: { status: "ARCHIVED" },
     });
     if (result.count === 0) throw new AppError(404, "Company not found");
+    // BRA-532: an archived company ends every document selection pinned to it.
+    revokeKnowledgeCompany(req.auth!.tenantId, req.params.id);
 
     await prisma.activityLog.create({
       data: {
