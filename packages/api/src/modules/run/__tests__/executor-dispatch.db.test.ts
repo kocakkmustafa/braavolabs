@@ -142,7 +142,6 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       expect(await x.reportAssignment(actor, await reportBody(b, cb, parallel, 1))).toBe(true);
       expect(await x.dispatchEffect(actor, parallel)).toBeNull();
       expect(await x.readDispatch(actor, parallel)).toBeNull();
-      expect(await x.reportAssignment(actor, await reportBody(b, cb, parallel, 2, "end"))).toBe(true);
 
       // Settlement only by the assigned computer, key and connection over the server effect hash.
       const d = { effectId: effect.effectId, assignmentId, effectHash: effect.effectHash };
@@ -157,8 +156,17 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
         effectHash: effect.effectHash, assignmentId, computerId: ca.computerId, runId, stepId });
       expect(await x.settleEffect(actor, await settleBody(a, ca, d, "failed"))).toBeNull();
       expect(await x.readSettlement(actor, effect.effectId)).toEqual(settled);
-      expect((await db.executionAssignment.findFirst({ where: { id: assignmentId } }))!.ended).toBe(true);
-      expect(await x.reportAssignment(actor, await reportBody(a, ca, assignmentId, 2))).toBe(false);
+
+      // Positive control: once settled, the live parallel attempt gets its own effect,
+      // and its settlement ends its still-live assignment.
+      const effectP = (await x.dispatchEffect(actor, parallel))!;
+      expect(effectP.effectHash).not.toBe(effect.effectHash);
+      const live = async (id: string) => !(await db.executionAssignment.findFirst({ where: { id } }))!.ended;
+      expect(await live(parallel)).toBe(true);
+      const dp = { effectId: effectP.effectId, assignmentId: parallel, effectHash: effectP.effectHash };
+      expect(await x.settleEffect(actor, await settleBody(b, cb, dp, "failed"))).toMatchObject({ status: "settled", outcome: "failed" });
+      expect(await live(parallel)).toBe(false);
+      expect(await x.reportAssignment(actor, await reportBody(b, cb, parallel, 2))).toBe(false);
 
       // Revocation ends the live assignment; the unsettled effect stays unknown and is never redispatched.
       const retry = new Date(attempt.getTime() + 10);

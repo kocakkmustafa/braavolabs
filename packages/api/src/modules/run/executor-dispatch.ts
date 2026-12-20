@@ -140,20 +140,28 @@ export async function dispatchEffect(actor: Actor, assignmentId: string) {
   if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success) return null;
   const { tenantId, userId } = actor;
   return guarded(tenantId, async tx => {
+    // Lock order matches revoke, report and the run/step triggers: key, then
+    // run/step/session (current), then the assignment row last.
+    const seen = await tx.executionAssignment.findFirst({ where: { id: assignmentId, tenantId, userId, ended: false },
+      select: { computerId: true } });
+    if (!seen) return null;
+    const credential = await tx.executorCredential.findFirst({ where: {
+      computerId: seen.computerId, tenantId, userId, revokedAt: null,
+    }, select: { keyId: true } });
+    if (!credential || !await lockedKey(tx, actor, seen.computerId, credential.keyId)) return null;
+    const pre = await tx.executionAssignment.findFirst({ where: { id: assignmentId, tenantId, userId, ended: false } });
+    if (!pre || !await current(tx, { ...actor, runId: pre.runId, stepId: pre.stepId, attempt: pre.attempt,
+      sessionId: pre.sessionId, revision: Number(pre.revision) })) return null;
     const [a] = await tx.$queryRaw<{ id: string; run_id: string; step_id: string; attempt: Date; session_id: string;
       revision: bigint; computer_id: string }[]>`
       SELECT id, run_id, step_id, attempt, session_id, revision, computer_id FROM execution_assignments
       WHERE id = ${assignmentId}::uuid AND tenant_id = ${tenantId} AND user_id = ${userId}
+        AND computer_id = ${seen.computerId}::uuid AND revision = ${pre.revision}
         AND NOT ended AND sequence > 0 AND expires_at > clock_timestamp()
       FOR UPDATE`;
     if (!a) return null;
-    const credential = await tx.executorCredential.findFirst({ where: {
-      computerId: a.computer_id, tenantId, userId, revokedAt: null,
-    }, select: { keyId: true } });
-    if (!credential || !await lockedKey(tx, actor, a.computer_id, credential.keyId)) return null;
     const binding: AttemptBinding = { ...actor, runId: a.run_id, stepId: a.step_id, attempt: a.attempt,
       sessionId: a.session_id, revision: Number(a.revision) };
-    if (!await current(tx, binding)) return null;
     if (await tx.executionEffect.findFirst({ where: { tenantId, settledAt: null,
       assignment: { tenantId, runId: a.run_id, stepId: a.step_id } }, select: { id: true } })) return null;
     const step = await tx.runStep.findFirst({ where: { id: a.step_id, runId: a.run_id, run: { tenantId } },

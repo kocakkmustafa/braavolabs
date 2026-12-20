@@ -72,6 +72,11 @@ MOB-05, OTO-06, EK2-04) must bind their own grant to `effectId` and
 
 - Enrollment authority is the owner session plus key possession. An
   independent provisioning issuer or fresh step-up is still missing.
+- An effect that stays unknown (for example after its computer is revoked)
+  blocks further dispatch for that step. Resolution needs a person or a future
+  owner-signed abandon record; none exists.
+- `computer_id` and `public_key` are globally unique, so a failed enrollment
+  can reveal that a random UUID or key is enrolled in another tenant.
 - Deleting the user cascades credentials and, through steps, effects.
 - Revocation scans `execution_assignments` by computer without an index.
 - No HTTP route, desktop or CLI daemon client, or worker integration.
