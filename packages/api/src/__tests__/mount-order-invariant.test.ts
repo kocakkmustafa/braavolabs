@@ -77,7 +77,8 @@ describe("index.ts mount order", () => {
     // 49 → 50: BRA-240 PR-B added `/inbox` (inboxRouter, tenant-wide waiting counts).
     // 50 → 52: BRA-235 bounded JSON parser and device pairing router.
     // 52 → 53: BRA-053 Slack customer OAuth.
-    expect(mounts().length).toBe(53);
+    // 53 → 54: BRA-532 knowledge selection bridge at `/memory` (before memoryRouter, 404 while KNOWLEDGE_SELECTION is off).
+    expect(mounts().length).toBe(54);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {

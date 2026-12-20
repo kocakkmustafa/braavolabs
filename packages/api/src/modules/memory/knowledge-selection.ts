@@ -214,6 +214,32 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
         dropped++;
       }
     }
+    if (own && !own.size) selections.delete(userKey(auth));
+    return dropped;
+  }
+
+  // Company hook: drop every grant and selection pinned to one company of one
+  // tenant (archive, deletion), whoever holds them.
+  function revokeCompany(tenantId: string, companyId: string) {
+    sweep();
+    let dropped = 0;
+    for (const [token, g] of grants) {
+      if (g.actor.tenantId === tenantId && g.actor.companyId === companyId) {
+        grants.delete(token);
+        dropped++;
+      }
+    }
+    for (const [key, own] of selections) {
+      if (JSON.parse(key)[0] !== tenantId) continue;
+      for (const [documentId, s] of own) {
+        if (s.companyId === companyId) {
+          s.binding.revoke();
+          own.delete(documentId);
+          dropped++;
+        }
+      }
+      if (!own.size) selections.delete(key);
+    }
     return dropped;
   }
 
@@ -239,7 +265,14 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
     if (!knowledgeSelectionEnabled()) sweep();
   }
 
-  return { issueGrant, select, answer, revoke, revokeMember, list, purge };
+  // Periodic sweep for the host timer: expiry, closed sources, failed probes,
+  // and the emergency stop when the flag was turned off without traffic.
+  function tick() {
+    sweep();
+    return { grants: grants.size, selections: [...selections.values()].reduce((n, own) => n + own.size, 0) };
+  }
+
+  return { issueGrant, select, answer, revoke, revokeMember, revokeCompany, list, purge, tick };
 }
 
 export type KnowledgeSelection = ReturnType<typeof createKnowledgeSelection>;

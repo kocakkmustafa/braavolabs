@@ -31,6 +31,7 @@ import { jobsRouter } from "./modules/jobs/router";
 import { handoffRouter } from "./modules/run/handoff.router";
 import { approvalRouter } from "./modules/approval/router";
 import { memoryRouter } from "./modules/memory/router";
+import { knowledgeSelectionHttpRouter, startKnowledgeSelectionSweep } from "./modules/memory/knowledge-selection-host";
 import { draftRouter } from "./modules/draft/router";
 import { dashboardRouter } from "./modules/dashboard/router";
 import { inboxRouter } from "./modules/inbox/router";
@@ -288,6 +289,8 @@ api.use("/jobs", jobsRouter);
 // takeover" surface for the CLI/panel.
 api.use("/handoffs", handoffRouter);
 api.use("/approvals", approvalRouter);
+// BRA-532 (SOH-11): trusted document selection bridge, 404 while KNOWLEDGE_SELECTION is off.
+api.use("/memory", knowledgeSelectionHttpRouter());
 api.use("/memory", memoryRouter);
 api.use("/drafts", draftRouter);
 api.use("/dashboard", dashboardRouter);
@@ -349,6 +352,7 @@ if (authority && process.env.PAIRING_PASSWORD_SESSIONS === "true") {
   pairing.use(pairingRateLimit({ keyPrefix: "rl:pairing", windowMs: 60_000, maxRequests: 60, identify: req => req.ip }));
   pairing.use(pairingRouter(devicePairing, authority.transaction));
 }
+let stopKnowledgeSelectionSweep: (() => void) | undefined;
 const server = app.listen(env.API_PORT, env.API_HOST, () => {
   logger.info(`Braavolabs API running on ${env.API_HOST}:${env.API_PORT}`);
 
@@ -394,6 +398,9 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   // Initialize the external-automation poller (30s tick) — mirrors connected
   // n8n/Make/Zapier executions into ExternalRun for the unified dashboard.
   initExternalPoller();
+
+  // BRA-532 (SOH-11): destroys selection state when KNOWLEDGE_SELECTION is turned off without traffic.
+  stopKnowledgeSelectionSweep = startKnowledgeSelectionSweep();
 
   // Seed Braavolabs Bench suites on every boot — idempotent upsert
   // so the suites table tracks code changes without a manual step.
@@ -456,6 +463,7 @@ process.on("SIGTERM", async () => {
   await stopJobAlerts();
   stopIapReverifySweeper();
   stopExternalPoller();
+  stopKnowledgeSelectionSweep?.();
 
   // Drain BullMQ workers first: stop taking jobs and let in-flight runs finish
   // (bounded; stragglers are re-queued by BullMQ's stall check) BEFORE Redis
