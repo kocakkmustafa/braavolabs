@@ -8,18 +8,23 @@
 //
 // This sweep closes an open tenant-key hold once it is older than the grace
 // window by settling it at its own maximum: the pre-call worst case the
-// gateway already approved. Settling at the maximum never under-counts (the
+// gateway already approved, and adds the same amount to the run and step cost
+// (budgets treat settled holds as inside those costs; the failed turn never
+// wrote its cost). Settling at the maximum never under-counts (the
 // provider cannot have charged more than the bound, else the overrun path
 // halts the tenant), never raises an overrun, and is recorded distinctly
 // (`model.hold.settled-worst-case`) so a later dashboard can tell it from a
-// receipt-backed settlement. Platform holds cannot exist under the policy and
+// receipt-backed settlement. A hold whose answer came from another model or
+// provider (`model.hold.identity-mismatch`) is never auto-settled: its real
+// cost may exceed the bound, so it stays open for review. Platform holds cannot exist under the policy and
 // are left untouched.
-import type { Prisma, SpendHold } from "@prisma/client";
+import { Prisma, type SpendHold } from "@prisma/client";
 import { prisma, tenantTx } from "./db";
 import { logger } from "./logger";
 import { runWithTenant, runWithoutTenant } from "./tenant-context";
 import { spendStore } from "./spend-store";
 import { resolveHold } from "../modules/spend-cap/reservation";
+import { HOLD_IDENTITY_MISMATCH } from "./provider-reservation";
 
 type Tx = Prisma.TransactionClient;
 
@@ -51,7 +56,13 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
     }));
     let settled = 0;
     let skipped = 0;
+    // A hold answered by another model or provider may cost more than its bound: never auto-settle it.
+    const flagged = holds.length === 0 ? new Set<string>() : new Set((await tenantTx(tx => tx.activityLog.findMany({
+      where: { tenantId, action: HOLD_IDENTITY_MISMATCH, resource: "run", resourceId: { in: [...new Set(holds.map(h => h.runId))] } },
+      select: { details: true },
+    }))).map(e => String((e.details as { callId?: unknown } | null)?.callId ?? "")));
     for (const hold of holds) {
+      if (flagged.has(hold.callId)) { skipped++; continue; }
       const call = Object.freeze({ tenantId, callId: hold.callId, binding: hold.binding });
       const store = spendStore({
         target: () => null,
@@ -61,6 +72,16 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
           if (!staleTenantHold(row, opts.now ?? Date.now(), graceMs) || change.state !== "settled" || change.actual !== row.maximum) {
             return false;
           }
+          // Budgets count settled holds as already inside run/step costs (outside ledger: legacy = max(run, step) - settled).
+          // The failed turn never wrote its cost, so add the settled amount there too, else it would vanish from budgets.
+          const usd = new Prisma.Decimal(row.maximum.toString()).div(1_000_000);
+          const own = { pipeline: { company: { tenantId } } };
+          const step = await tx.runStep.findFirst({ where: { id: row.stepId, runId: row.runId, run: own }, select: { costUsd: true } });
+          const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true } });
+          if (!step || !run) return false;
+          await tx.runStep.updateMany({ where: { id: row.stepId, runId: row.runId, run: own },
+            data: { costUsd: (step.costUsd ?? new Prisma.Decimal(0)).add(usd) } });
+          await tx.run.updateMany({ where: { id: row.runId, ...own }, data: { costUsd: (run.costUsd ?? new Prisma.Decimal(0)).add(usd) } });
           await tx.activityLog.create({ data: {
             tenantId, actor: "system", resource: "run", resourceId: row.runId, action: "model.hold.settled-worst-case",
             details: { callId: row.callId, runStepId: row.stepId, maximumMicros: row.maximum.toString(),

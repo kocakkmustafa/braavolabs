@@ -45,6 +45,16 @@ describe("MAL-01: no customer task budget (runBudgetUsd = +Infinity)", () => {
     expect(run.mock.calls[1][0].budgetUsd).toBe(Infinity);
     expect(r.modeDetail).toMatchObject({ escalated: true, escalation: "low_confidence" });
   });
+  it("the agent's budgetUsdCap bounds the first leg too when there is no task budget", async () => {
+    const run = mk(() => res({ model: "claude-haiku-5-5" }));
+    await runStepWithModelMode({ agent: { model: STRONG, tools: ["t1"], modelMode: "CASCADE", modelModeConfig: { budgetUsdCap: 0.5 } },
+      companyConfig: {}, loopParams: { ...params, budgetUsd: Infinity }, runLoop: run, runBudgetUsd: Infinity, priorSpentUsd: 0.2 });
+    expect(run.mock.calls[0][0].budgetUsd).toBeCloseTo(0.3);
+    const cmp = mk((p) => res({ model: p.model }));
+    await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: "COMPARE", modelModeConfig: { compareModels: ["m-a", "m-b"], budgetUsdCap: 0.9 } },
+      companyConfig: {}, loopParams: { ...params, toolNames: [], budgetUsd: Infinity }, runLoop: cmp, runBudgetUsd: Infinity });
+    expect(cmp.mock.calls[0][0].budgetUsd).toBe(0.9);
+  });
   it("a customer cap (budgetUsdCap) still stops escalation", async () => {
     const run = mk((p) => p.model === STRONG ? res({ model: STRONG }) : res({ model: "claude-haiku-5-5", finalContent: BAD, totalCostUsd: 0.6 }));
     const r = await runStepWithModelMode({ agent: { model: STRONG, tools: ["t1"], modelMode: "CASCADE", modelModeConfig: { budgetUsdCap: 0.5 } },

@@ -8,6 +8,9 @@ import { tenantTx } from "./db";
 import { spendStore, type Admission } from "./spend-store";
 import { samePricedModel, validBound, type CallBound } from "../modules/spend-cap/route-policy";
 
+/** Activity marker: the provider answered a call with another provider or model than approved. */
+export const HOLD_IDENTITY_MISMATCH = "model.hold.identity-mismatch";
+
 export class SpendBlocked extends Error {
   constructor(readonly reason: string) { super("Provider spend blocked: " + reason); }
 }
@@ -138,6 +141,8 @@ export async function reservedProviderCall(
   const { provider, model, source, turn } = request;
   if (!Number.isSafeInteger(turn) || turn < 0) throw new SpendBlocked("invalid turn");
   if (source === "trial") throw new SpendBlocked("trial unsupported");
+  // Founder spending policy: the platform key is OFF here too, not only in the production authority.
+  if (source !== "byok-default" && source !== "byok-fallback") throw new SpendBlocked("platform-off");
   // Same logical attempt on redelivery cannot spend again. The separate
   // binding also detects changed model, credential route or request.
   const callId = attemptId(tenantId, runId, stepId, turn);
@@ -237,10 +242,18 @@ export async function reservedProviderCall(
     }
     throw err;
   }
-  if (result.provider !== provider) throw new SpendBlocked("provider mismatch");
   // A provider may answer an alias with its dated snapshot; that is the same billed model (MAL-01 gap 9).
-  if (!samePricedModel(model, result.model) || (result.reportedModel !== undefined && !samePricedModel(model, result.reportedModel))) {
-    throw new SpendBlocked("model mismatch");
+  const mismatch = result.provider !== provider ? "provider mismatch"
+    : !samePricedModel(model, result.model) || (result.reportedModel !== undefined && !samePricedModel(model, result.reportedModel))
+      ? "model mismatch" : null;
+  if (mismatch) {
+    // Answered by something other than the approved model: its real cost may exceed the hold.
+    // Mark the hold so the worst-case settlement sweep never closes it; it stays open for review.
+    await runWithTenant(tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
+      tenantId, actor: "system", resource: "run", resourceId: runId, action: HOLD_IDENTITY_MISMATCH,
+      details: { callId, runStepId: stepId, reason: mismatch },
+    } }))).catch(() => undefined);
+    throw new SpendBlocked(mismatch);
   }
   const { state, proof } = await reconcileProviderCall(attempt, providerAuthority);
   if (proof.kind !== "final" || (state !== "settled" && state !== "duplicate" && state !== "overrun")) throw new SpendBlocked(state);

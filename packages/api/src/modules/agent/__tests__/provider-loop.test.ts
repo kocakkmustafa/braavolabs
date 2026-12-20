@@ -642,11 +642,14 @@ describe("unified loop — tenant-less system key is OFF (MAL-01, founder spendi
   it.each([["absent", ""], ["present", "sk-ant-synthetic-system-key"]])(
     "refuses a tenant-less loop before any provider call when the system key is %s",
     async (_label, key) => {
+      const previous = envMock.ANTHROPIC_API_KEY;
       envMock.ANTHROPIC_API_KEY = key;
+      try {
       await expect(
         runAgentLoop({ systemPrompt: "sys", userMessage: "go", toolNames: [] }),
       ).rejects.toMatchObject({ name: "Error", reason: "platform-off" });
       expect(chatCompletionMock).not.toHaveBeenCalled();
+      } finally { envMock.ANTHROPIC_API_KEY = previous; }
     },
   );
   it("an override without a key still throws the historical 'not initialized' error", async () => {

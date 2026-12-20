@@ -144,17 +144,26 @@ is closed in code, B is a second net only.
   run budget and job `maxUsd`); neither set = +Infinity. Malformed = 0
   (refuse). Paid-tool spend keeps its own rule (unset run budget refuses paid
   tools). The reservation accepts `remaining = +Infinity`; CASCADE drops the
-  5 % floor when there is no budget.
+  5 % floor when there is no budget, and the agent's `budgetUsdCap` bounds the
+  first CASCADE / COMPARE leg in that case. `reservedProviderCall` itself now
+  refuses any non-tenant source (`platform-off`).
 - **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (only
   with the cap flag) settles an open tenant-key hold older than 24 h at its
   own maximum, the pre-call worst case the gateway approved, recorded as
-  `model.hold.settled-worst-case` plus the usual `model.spend`. It never
-  under-counts, never overruns, is idempotent and runs per tenant context.
-  No provider readback (policy point 6: no key or content upload).
+  `model.hold.settled-worst-case` plus the usual `model.spend`, and adds the
+  same amount to the run and step cost (budgets treat settled holds as inside
+  those costs; the failed turn never wrote its cost). A hold answered by
+  another provider or model (`model.hold.identity-mismatch`, written when the
+  identity check fails after send) is never auto-settled: its real cost may
+  exceed the bound, so it stays open at its worst case for review. Idempotent,
+  per tenant context. No provider readback (policy point 6).
 - **Alias vs dated id after send**: `samePricedModel` accepts the requested
   id or its `-YYYYMMDD` / `-YYYY-MM-DD` snapshot when it resolves to the same
   price entry (or an exact entry with the same price, no tier override).
-  Siblings and unpriced snapshots stay a mismatch.
+  Siblings and unpriced snapshots stay a mismatch: another vendor's dated id
+  (e.g. OpenAI `gpt-4o-2024-08-06`) is unpriced in our table, so such a call
+  fails after send and its hold stays open and flagged until the price table
+  gets the exact dated entry (maintenance, see Worst-case pre-call price).
 - **Web search on platform keys is OFF** (founder decision 2026-12-20
   15:58): `getSearchProvider` refuses (503) whatever TAVILY / SERPER / BRAVE
   keys the environment holds, so `web_research_deep` fails clearly and a
@@ -189,6 +198,16 @@ is closed in code, B is a second net only.
    output may exceed max tokens (overrun halt).
 7. **Bench** (`/bench`, operator-only) dials env-keyed overrides with no
    source: refused under the cap flag, unchanged with it off. It is not a
-   call on behalf of a customer.
+   call on behalf of a customer. The local CLI mode (`LLM_PROVIDER=local`,
+   development only) runs before the tenant-less refusal and on the server's
+   own CLI account; it is not a production route.
+9. **Run-initiated research / compare budgets**: outside a run only tenant
+   and company budgets are checked; a run or project budget of the run that
+   started a research session is not visible there (moot while web search on
+   platform keys is off; needs run-less holds).
+10. **Period read cost**: the outside ledger reads all period run ids and
+   sums holds per 5,000-id chunk on every metered turn; a very large tenant
+   (≈100k runs/month) pays ≈80 aggregate queries per turn. Correct and fail
+   closed on timeout; a materialized period total would remove it.
 8. **Provider-side budget on platform keys** (enforcement B): a provider
    account step for the founder or release owner.

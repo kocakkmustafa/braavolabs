@@ -121,15 +121,16 @@ describe.skipIf(!hasTestDb)("MAL-01 remaining gaps (founder spending policy)", (
       await expect(free.ungoverned({ source: "byok-default", tenant: false })).rejects.toThrow(/governed run/);
       expect(dispatch).not.toHaveBeenCalled();
     } finally { await free.dispose(); }
-    for (const budget of [{ tenantBudgetUsd: 50 }, { companyBudgetUsd: 50 }]) {
-      const capped = await setup(budget);
-      try {
-        dispatch.mockReset().mockImplementation(reply());
-        await expect(capped.ungoverned({ source: "byok-default" })).rejects.toThrow(/governed run/);
-        expect(dispatch).not.toHaveBeenCalled();
-      } finally { await capped.dispose(); }
-    }
-    vi.unstubAllEnvs();
+    try {
+      for (const budget of [{ tenantBudgetUsd: 50 }, { companyBudgetUsd: 50 }]) {
+        const capped = await setup(budget);
+        try {
+          dispatch.mockReset().mockImplementation(reply());
+          await expect(capped.ungoverned({ source: "byok-default" })).rejects.toThrow(/governed run/);
+          expect(dispatch).not.toHaveBeenCalled();
+        } finally { await capped.dispose(); }
+      }
+    } finally { vi.unstubAllEnvs(); }
   }, 30000);
 
   it("keeps ungoverned customer-key calls unchanged with the cap flag off", async () => {
@@ -152,13 +153,18 @@ describe.skipIf(!hasTestDb)("MAL-01 remaining gaps (founder spending policy)", (
       await f.governedOverride({ source: "byok-default" });
       expect(anthropicCreate).toHaveBeenCalledTimes(1);
       expect((await f.holds())[0]).toMatchObject({ state: "settled", model: "claude-haiku-5-5" });
-    } finally { await f.dispose(); }
-    // A sibling model is still a mismatch: refused after send, hold kept open at its worst case.
+    } catch (err) { vi.unstubAllEnvs(); throw err; } finally { await f.dispose(); }
+    // A sibling model is still a mismatch: refused after send, hold kept open, marked, and never auto-settled.
     const g = await setup({ provider: "ANTHROPIC", model: "claude-haiku-5-5" });
     try {
       anthropicCreate.mockReset().mockImplementation(async () => ({ model: "claude-sonnet-5-5", content: [{ type: "text", text: "x" }],
         stop_reason: "end_turn", usage: { input_tokens: 30, output_tokens: 10 } }));
-      await expect(g.governedOverride({ source: "byok-default" })).rejects.toThrow(/spend blocked/i);
+      await expect(g.governedOverride({ source: "byok-default" })).rejects.toThrow(/model mismatch/i);
+      const [open] = await g.holds();
+      expect(open).toMatchObject({ state: "open", actual: null });
+      expect((await g.events("model.hold.identity-mismatch"))[0].details).toMatchObject({ callId: open.callId, reason: "model mismatch" });
+      const { settleTenantHolds, HOLD_SETTLEMENT_GRACE_MS } = await import("../../lib/hold-settlement");
+      expect(await settleTenantHolds(g.tenantId, { now: Date.now() + HOLD_SETTLEMENT_GRACE_MS + 60_000 })).toEqual({ settled: 0, skipped: 1 });
       expect((await g.holds())[0]).toMatchObject({ state: "open", actual: null });
     } finally { vi.unstubAllEnvs(); await g.dispose(); }
   }, 30000);
@@ -171,17 +177,23 @@ describe.skipIf(!hasTestDb)("MAL-01 remaining gaps (founder spending policy)", (
       await expect(f.governedOverride({ source: "byok-default" })).rejects.toThrow();
       const [open] = await f.holds();
       expect(open).toMatchObject({ state: "open", actual: null });
-      const { settleTenantHolds, runHoldSettlement, HOLD_SETTLEMENT_GRACE_MS } = await import("../../lib/hold-settlement");
+      const { settleTenantHolds, HOLD_SETTLEMENT_GRACE_MS } = await import("../../lib/hold-settlement");
       // Within the grace window: untouched.
       expect(await settleTenantHolds(f.tenantId)).toEqual({ settled: 0, skipped: 0 });
       expect((await f.holds())[0].state).toBe("open");
       const later = Date.now() + HOLD_SETTLEMENT_GRACE_MS + 60_000;
-      // The cron entry walks every tenant in its own context.
-      const tick = await runHoldSettlement({ now: later });
-      expect(tick.errors).toBe(0);
-      expect(tick.settled).toBeGreaterThanOrEqual(1);
+      const costs = () => Promise.all([f.db.run.findUnique({ where: { id: f.runId }, select: { costUsd: true } }),
+        f.db.runStep.findFirst({ where: { runId: f.runId }, select: { costUsd: true } })]);
+      const [runBefore, stepBefore] = await costs();
+      // Only this tenant (the cron entry walks every tenant; a shared test DB runs other files in parallel).
+      expect(await settleTenantHolds(f.tenantId, { now: later })).toEqual({ settled: 1, skipped: 0 });
       const [closed] = await f.holds();
       expect(closed).toMatchObject({ state: "settled", actual: open.maximum });
+      // The settled amount is also inside the run and step cost, so budgets count it exactly once.
+      const [runAfter, stepAfter] = await costs();
+      const add = Number(open.maximum) / 1e6;
+      expect(Number(runAfter?.costUsd ?? 0) - Number(runBefore?.costUsd ?? 0)).toBeCloseTo(add, 6);
+      expect(Number(stepAfter?.costUsd ?? 0) - Number(stepBefore?.costUsd ?? 0)).toBeCloseTo(add, 6);
       const [event] = await f.events("model.hold.settled-worst-case");
       expect(event.details).toMatchObject({ callId: open.callId, maximumMicros: open.maximum.toString() });
       expect(await f.events("model.spend")).toHaveLength(1);
