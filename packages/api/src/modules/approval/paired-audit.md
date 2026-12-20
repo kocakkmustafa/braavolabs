@@ -100,36 +100,34 @@ The last digest per occupied day commits to its count, all prior links and
 the previous occupied day's final digest. Genesis uses 64 zeroes. Empty days
 produce no events. The current day is provisional. No job mutates a checkpoint.
 
-## Stop authority (BRA-408, contract only, OFF)
+## Stop authority (BRA-408, OFF)
 
 device-pairing/stop-authority.ts defines the only accepted Stop source: an
 ES256 `braavo.signed-stop` v1 envelope from the enrolled phone key, signing the
 exact array [protocol, 1, "ES256", tenant, user, device, key, origin session,
-run, relay session, nonce, expiresAtMs]. The server derives every expected
-field from authenticated state, never the envelope. A signed approval or
-rejection (`braavo.signed-approval`) never verifies as Stop and a Stop never
-verifies as a decision (tests cover both). A signed decision stays bound to the
-authenticated origin session and separate phone session by deviceProof and
-decisionReceipt, unchanged.
+run, relay session, nonce, expiresAtMs]. A signed approval or rejection
+(`braavo.signed-approval`) never verifies as Stop and a Stop never verifies as
+a decision. A signed decision stays bound to the authenticated origin session
+and separate phone session by deviceProof and commit_signed_paired_decision,
+unchanged. No signed decision grants Stop, guest access or a second reviewer.
 
-stopReceipt() returns a strict `braavo.stop-audit` receipt (decision STOPPED)
-only after StopAuthority.claimOnce commits one row. The relay Stop is published
-by the caller only after a receipt exists; a missing receipt is neither
-permission to retry nor to skip the record. Legacy relay kill is unchanged and
-emergency Stop must never be blocked on this reader or on the chain.
+device-pairing/stop-claim.ts (PAIRED_PHONE_STOP, OFF, unmounted) runs on the
+pairing executor. Tenant, user and phone session come from authentication;
+origin session, run, relay session, device, key and public key come from a
+server-created paired delivery that phone already received. Only nonce and
+expiry come from the envelope, and expiry is bounded to 120 s. After the
+signature verifies it calls commit_signed_paired_stop, which rechecks under
+lock: both live pairing sessions, enrolled unrevoked credential, membership,
+active company, verified ADMIN/OWNER, the run owning that relay session through
+that delivery and not finished. One Stop per relay session and per nonce; a
+replay returns no receipt. The insert projects a strict `braavo.stop-audit`
+receipt (decision STOPPED, approvalRef = Stop event alias, actionRef = (run,
+relay)) into paired_audit.receipts, and link_receipt chains it in the same
+per-actor company stream as decisions. read_paired_stop_link reads it back
+under the same authority as read_paired_link; a mismatch throws so the
+transaction rolls back.
 
-The Stop receipt has exactly the decision-receipt field set so braavo.daily.v1
-hashes it unchanged: scope.approvalRef is the alias of the Stop event
-(kind 'stop') and scope.actionRef the alias of (run, relay session).
-verifyPairedChain accepts either receipt kind in one stream, in order, and
-rejects any relabelling between them.
-
-Missing for CODE T (needs the shared schema owner): a paired_audit stop table
-that is immutable, unique per (tenant, relay session) and per nonce; a
-projection into paired_audit.receipts with the shape above (the link trigger
-already chains it); a SECURITY DEFINER claim function that locks the run,
-relay session, both live pairing sessions, membership and active key, and
-rejects an ended run or already stopped relay; grants for the pairing role; and
-the executor adapter implementing StopAuthority.claimOnce. No relay route,
-endpoint, backfill or CSV change here. Host-side confirmation that the stop
-took effect is a separate device and live proof (H/L).
+It records who asked. It never cancels, retires or resumes a run, and the
+legacy relay kill neither waits for nor depends on it. Missing: the mobile
+signer and route that submit the envelope, and host-side confirmation that the
+stop took effect (H/L).

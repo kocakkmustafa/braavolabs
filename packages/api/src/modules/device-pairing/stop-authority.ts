@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { scopeSchema, type Binding, type Scope } from "./contract";
 import { deviceProof } from "./proof";
@@ -27,6 +26,9 @@ const envelope = z.strictObject({
   signature: z.string().regex(/^[A-Za-z0-9_-]{85}[AQgw]$/),
 });
 export type Stop = Readonly<z.infer<typeof payload>>;
+// The phone picks nonce and expiry; the claim stores the nonce once and the
+// database rechecks the same bound. Everything else is server-derived.
+export const stopTtlMs = 120_000;
 
 function encode(s: Stop): string {
   return JSON.stringify([stopProtocol, version, algorithm, s.tenantId, s.userId, s.deviceId, s.keyId,
@@ -46,7 +48,7 @@ export async function verifyStopSignature(
     const parsed = envelope.safeParse(value);
     if (!parsed.success || !timestamp.safeParse(nowMs).success) return null;
     const { payload: stop, signature } = parsed.data;
-    if (stop.expiresAtMs <= nowMs) return null;
+    if (stop.expiresAtMs <= nowMs || stop.expiresAtMs > nowMs + stopTtlMs) return null;
     const text = encode(stop);
     if (stopSigningInput(expected) !== text) return null;
     const alg = key.algorithm;
@@ -61,51 +63,46 @@ export async function verifyStopSignature(
 }
 
 const ref = z.string().regex(/^[0-9a-f]{32}$/);
-const subjects = z.strictObject({
-  actorRef: ref, deviceRef: ref, sessionRef: ref, phoneSessionRef: ref,
-  // Same field set as the decision receipt so braavo.daily.v1 hashes it
-  // unchanged: approvalRef names this Stop event, actionRef the relay session.
-  scope: z.strictObject({ tenantRef: ref, runRef: ref, approvalRef: ref, actionRef: ref }),
-});
-export const stopReceiptV1 = subjects.extend({
-  receiptRef: ref,
-  decidedAtMs: timestamp,
+// Same field set as the decision receipt so braavo.daily.v1 hashes it
+// unchanged: approvalRef names this Stop event, actionRef (run, relay session).
+export const stopReceiptV1 = z.strictObject({
   protocol: z.literal("braavo.stop-audit"),
   version: z.literal(1),
+  receiptRef: ref,
+  actorRef: ref, deviceRef: ref, sessionRef: ref, phoneSessionRef: ref,
   decision: z.literal("STOPPED"),
+  decidedAtMs: timestamp,
+  scope: z.strictObject({ tenantRef: ref, runRef: ref, approvalRef: ref, actionRef: ref }),
 }).refine(r => r.sessionRef !== r.phoneSessionRef);
+export type StopReceipt = z.infer<typeof stopReceiptV1>;
 
-// Backend-owned, authorized server context only. Never from the envelope.
+// Backend-owned, authorized server context only. Never from the envelope,
+// except the phone-chosen nonce and bounded expiry inside `expected`.
 export interface StopAuthority {
   origin: Scope;
   phone: Scope;
   expected: Stop;
-  references: z.infer<typeof subjects>;
   activeKey(origin: Scope, binding: Binding, phone: Scope): Promise<PublicKey | null>;
   // Recheck both live sessions, membership, that the run owns this relay
   // session and has not ended, active key and nonce under lock. Claim once and
   // append the immutable chain event in the same transaction. Return only the
-  // newly committed row, never a replay or preflight.
+  // newly committed row and its stored projection, never a replay.
   claimOnce(verified: Stop, phone: Scope, key: PublicKey): Promise<{
     status: "committed";
     stop: Stop;
     phoneSessionId: string;
-    references: z.infer<typeof subjects>;
-    receiptRef: string;
-    decidedAtMs: number;
+    receipt: unknown;
   } | null>;
 }
 
 // A missing receipt is not permission to retry, publish a kill or skip the
-// chain. The caller publishes the relay Stop only after this returns a receipt.
-export async function stopReceipt(authority: StopAuthority, input: unknown, now = Date.now) {
+// chain. Legacy relay kill is unchanged and never waits on this.
+export async function stopReceipt(authority: StopAuthority, input: unknown, now = Date.now): Promise<StopReceipt | null> {
   try {
     const origin = Object.freeze(scopeSchema.parse(authority.origin));
     const phone = Object.freeze(scopeSchema.parse(authority.phone));
     if (origin.tenantId !== phone.tenantId || origin.userId !== phone.userId ||
         origin.sessionId === phone.sessionId) return null;
-    const refs = subjects.parse(authority.references);
-    if (refs.sessionRef === refs.phoneSessionRef) return null;
     const expected = Object.freeze({ ...authority.expected });
     const text = stopSigningInput(expected);
     if (!text) return null;
@@ -118,13 +115,9 @@ export async function stopReceipt(authority: StopAuthority, input: unknown, now 
     if (!key || !verified || stopSigningInput(verified) !== text) return null;
     const row = await authority.claimOnce(verified, phone, key);
     if (row?.status !== "committed" || row.phoneSessionId !== phone.sessionId ||
-        stopSigningInput(row.stop) !== text || row.decidedAtMs >= verified.expiresAtMs) return null;
-    const stored = subjects.parse(row.references);
-    if (!isDeepStrictEqual(stored, refs)) return null;
-    return stopReceiptV1.parse({
-      protocol: "braavo.stop-audit", version: 1, decision: "STOPPED",
-      receiptRef: row.receiptRef, decidedAtMs: row.decidedAtMs, ...stored,
-    });
+        stopSigningInput(row.stop) !== text) return null;
+    const receipt = stopReceiptV1.parse(row.receipt);
+    return receipt.decidedAtMs < verified.expiresAtMs ? receipt : null;
   } catch {
     return null;
   }

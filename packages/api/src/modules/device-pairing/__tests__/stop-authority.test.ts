@@ -13,11 +13,12 @@ const stop: Stop = {
   nonce: "s".repeat(32), expiresAtMs: NOW + 120000,
 };
 const r = receipts.approved;
-const references = {
-  actorRef: r.actorRef, deviceRef: r.deviceRef, sessionRef: r.sessionRef, phoneSessionRef: r.phoneSessionRef,
-  scope: r.scope,
-};
 const receiptRef = "e".repeat(32);
+const stored = {
+  protocol: "braavo.stop-audit", version: 1, receiptRef, decision: "STOPPED", decidedAtMs: NOW,
+  actorRef: r.actorRef, deviceRef: r.deviceRef, sessionRef: r.sessionRef, phoneSessionRef: r.phoneSessionRef,
+  scope: { ...r.scope, approvalRef: "f".repeat(32) },
+};
 
 let pair: CryptoKeyPair;
 let other: CryptoKeyPair;
@@ -35,11 +36,11 @@ beforeAll(async () => {
 
 function authority(over: Partial<StopAuthority> = {}, claims: unknown[] = []): StopAuthority {
   return {
-    origin, phone, expected: stop, references,
+    origin, phone, expected: stop,
     activeKey: async (_s, b) => (b.deviceId === "phone2" && b.keyId === "key2" ? pair.publicKey : null),
     claimOnce: async v => {
       claims.push(v);
-      return { status: "committed", stop: v, phoneSessionId: phone.sessionId, references, receiptRef, decidedAtMs: NOW };
+      return { status: "committed", stop: v, phoneSessionId: phone.sessionId, receipt: stored };
     },
     ...over,
   };
@@ -78,25 +79,29 @@ it("rejects unbound, forged, expired, unenrolled and cross-scope stops without c
     null, "stop",
   ]) expect(await run(a, bad)).toBeNull();
   expect(await run(authority({ activeKey: async () => null }, claims), good)).toBeNull();
+  // Phone-chosen expiry beyond the bounded Stop lifetime, even when matched and signed.
+  const long = { ...stop, expiresAtMs: NOW + 120001 };
+  expect(await run(authority({ expected: long }, claims), await sign(long))).toBeNull();
   expect(await run(authority({ origin: { ...origin, userId: "user2" } }, claims), good)).toBeNull();
   expect(await run(authority({ phone: { ...phone, sessionId: origin.sessionId } }, claims), good)).toBeNull();
-  expect(await run(authority({ references: { ...references, phoneSessionRef: references.sessionRef } }, claims), good)).toBeNull();
   expect(claims).toHaveLength(0);
 });
 
 it("fails closed when the atomic claim does not commit the exact event", async () => {
   const good = await sign(stop);
-  const commit = (v: Stop, over: object = {}) => ({
-    status: "committed" as const, stop: v, phoneSessionId: phone.sessionId, references, receiptRef, decidedAtMs: NOW, ...over,
+  const commit = (v: Stop, over: object = {}, receipt: object = {}) => ({
+    status: "committed" as const, stop: v, phoneSessionId: phone.sessionId, receipt: { ...stored, ...receipt }, ...over,
   });
   for (const claimOnce of [
     async () => null,
     async (v: Stop) => commit(v, { status: "replay" }),
     async (v: Stop) => commit({ ...v, runId: "run2" }),
     async (v: Stop) => commit(v, { phoneSessionId: "mobile2" }),
-    async (v: Stop) => commit(v, { decidedAtMs: stop.expiresAtMs }),
-    async (v: Stop) => commit(v, { references: { ...references, actorRef: "f".repeat(32) } }),
-    async (v: Stop) => commit(v, { receiptRef: "bad" }),
+    async (v: Stop) => commit(v, {}, { decidedAtMs: stop.expiresAtMs }),
+    async (v: Stop) => commit(v, {}, { phoneSessionRef: stored.sessionRef }),
+    async (v: Stop) => commit(v, {}, { receiptRef: "bad" }),
+    async (v: Stop) => commit(v, {}, { protocol: "braavo.decision-audit" }),
+    async (v: Stop) => commit(v, {}, { decision: "APPROVED" }),
     async () => { throw new Error("db"); },
   ]) expect(await run(authority({ claimOnce: claimOnce as never }), good)).toBeNull();
 });

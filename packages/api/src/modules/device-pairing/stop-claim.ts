@@ -1,0 +1,72 @@
+import type { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { currentTenantId } from "../../lib/tenant-context";
+import { grantClockIn } from "../approval/grant-clock";
+import { pairedLink } from "../approval/paired-chain";
+import type { Scope } from "./contract";
+import { stopReceipt, type Stop } from "./stop-authority";
+
+type Tx = Prisma.TransactionClient;
+
+// BRA-408. OFF and unmounted. Runs only on the isolated pairing executor
+// (aicos_pairing) inside its tenant transaction. Records who asked for Stop;
+// it never cancels, retires or resumes a run and never gates the legacy kill.
+export function stopAuditEnabled() {
+  return process.env.PAIRED_PHONE_STOP === "true";
+}
+
+const envelopeHead = z.object({
+  payload: z.object({ nonce: z.string(), expiresAtMs: z.number() }),
+});
+
+// The run and relay session come from a server-created paired delivery the
+// authenticated phone already received, never from the envelope or body.
+export async function commitPairedStop(tx: Tx, phone: Scope, approvalId: string, envelope: unknown) {
+  if (!stopAuditEnabled() || phone.tenantId !== currentTenantId()) return null;
+  const head = envelopeHead.safeParse(envelope);
+  if (!head.success) return null;
+  const [b] = await tx.$queryRaw<{
+    ownerSessionId: string; runId: string; relaySessionId: string; publicKey: string; deviceId: string; keyId: string;
+  }[]>`
+    SELECT b.owner_session_id AS "ownerSessionId", b.run_id AS "runId", b.relay_session_id AS "relaySessionId",
+      b.public_key AS "publicKey", q.device_id AS "deviceId", q.key_id AS "keyId"
+    FROM paired_approvals b
+    JOIN paired_outbox q ON q.approval_id = b.approval_id AND q.tenant_id = b.tenant_id
+    JOIN device_credentials d ON d.public_key = b.public_key AND d.device_id = q.device_id AND d.key_id = q.key_id
+    WHERE b.approval_id = ${approvalId} AND b.tenant_id = ${phone.tenantId}
+      AND b.recipient_user_id = ${phone.userId} AND b.phone_session_id = ${phone.sessionId}
+      AND d.revoked_at IS NULL AND d.enrolled_at IS NOT NULL`;
+  if (!b) return null;
+  const origin = { tenantId: phone.tenantId, userId: phone.userId, sessionId: b.ownerSessionId };
+  const expected: Stop = {
+    ...origin, deviceId: b.deviceId, keyId: b.keyId, runId: b.runId, relaySessionId: b.relaySessionId,
+    nonce: head.data.payload.nonce, expiresAtMs: head.data.payload.expiresAtMs,
+  };
+  const key = await crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(b.publicKey, "hex")),
+    { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const now = (await grantClockIn(tx)).getTime();
+  let link: z.infer<typeof pairedLink> | null = null;
+  let claimedId: string | null = null;
+  const receipt = await stopReceipt({
+    origin, phone, expected,
+    activeKey: async (scope, binding) =>
+      scope.sessionId === b.ownerSessionId && binding.deviceId === b.deviceId && binding.keyId === b.keyId ? key : null,
+    claimOnce: async verified => {
+      const [claimed] = await tx.$queryRaw<{ id: string | null }[]>`
+        SELECT public.commit_signed_paired_stop(${phone.tenantId},${phone.userId},${verified.sessionId},${phone.sessionId},
+          ${b.publicKey},${verified.deviceId},${verified.keyId},${verified.runId},${verified.relaySessionId},
+          ${verified.nonce},${BigInt(verified.expiresAtMs)})::text AS id`;
+      if (!claimed?.id) return null;
+      claimedId = claimed.id;
+      const [read] = await tx.$queryRaw<{ value: unknown }[]>`
+        SELECT public.read_paired_stop_link(${phone.tenantId},${claimed.id}::uuid,${phone.userId}) AS value`;
+      link = pairedLink.parse(read?.value);
+      if (link.receipt.receiptRef !== claimed.id.replace(/-/g, "")) return null;
+      return { status: "committed", stop: verified, phoneSessionId: phone.sessionId, receipt: link.receipt };
+    },
+  }, envelope, () => now);
+  // A committed row whose readback does not match must not survive: throw so
+  // the caller's transaction rolls the Stop row and its chain link back.
+  if (claimedId && !(receipt && link)) throw new Error("Paired Stop audit mismatch");
+  return receipt && link ? { receipt, link } : null;
+}
