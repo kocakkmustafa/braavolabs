@@ -164,6 +164,13 @@ describe.skipIf(!hasTestDb)("AJS-03 PATCH /pipelines/:id/budget", () => {
       expect((await patch(admin, tenantId, { monthlyBudgetUsd: null })).status).toBe(200);
       expect((await db.pipeline.findUniqueOrThrow({ where: { id: pipelineId } })).config).toEqual({ webhookTemplate: { id: "keep" } });
       expect(await read()).toEqual({ project: null, agent: null });
+      // Concurrent setters: each answer is 200 or 409, and value and latest record still agree.
+      const answers = await Promise.all([1, 2, 3, 4, 5].map(v => patch(admin, tenantId, { monthlyBudgetUsd: v })));
+      for (const a of answers) expect([200, 409]).toContain(a.status);
+      expect(answers.some(a => a.status === 200)).toBe(true);
+      const final = await read();
+      expect(final?.project).not.toBeNull();
+      expect([1, 2, 3, 4, 5].map(v => BigInt(v) * 1_000_000n)).toContain(final!.project);
     } finally {
       server.close();
       vi.unstubAllEnvs();
@@ -250,6 +257,29 @@ describe.skipIf(!hasTestDb)("AJS-03 budget alert delivery (separate from the sen
       // No admin left: nobody to deliver to, and nothing is sent.
       await f.drain(send, new Date(Date.now() + 3_600_000));
       expect(send).not.toHaveBeenCalled();
+    } finally { await f.dispose(); }
+  }, 30000);
+
+  it("delivers only the first crossing of a scope and month, says warn vs limit, and honours risk preferences", async () => {
+    const f = await setup();
+    try {
+      const details = (f.alert.details ?? {}) as Record<string, string>;
+      // Same threshold crossed again later in the same month: not delivered again.
+      await f.db.activityLog.create({ data: { tenantId: f.tenantId, actor: "system", resource: "run", resourceId: f.runId,
+        action: "budget.project.warn", details: { ...details, callId: "c2" } } });
+      const limit = await f.db.activityLog.create({ data: { tenantId: f.tenantId, actor: "system", resource: "run",
+        resourceId: f.runId, action: "budget.project.exhausted", details: { ...details, callId: "c3" } } });
+      await f.db.notificationPref.create({ data: { userId: f.owner, risks: false } });
+      const levels: string[] = [];
+      const send = vi.fn(async (userId: string, _r: string, _v: unknown, level?: string) => {
+        expect(userId).toBe(f.admin);
+        levels.push(level ?? "");
+        return true;
+      });
+      expect(await f.drain(send as never)).toMatchObject({ alerts: 2, duplicates: 1, accepted: 2 });
+      expect(levels.sort()).toEqual(["limit", "warn"]);
+      const delivered = new Set((await f.deliveries()).map(r => r.resourceId));
+      expect(delivered).toEqual(new Set([f.alert.id, limit.id]));
     } finally { await f.dispose(); }
   }, 30000);
 

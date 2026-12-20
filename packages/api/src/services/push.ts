@@ -261,7 +261,7 @@ export async function sendJobAlert(userId: string, runId: string, valid: (tx: im
 // already committed (the send); this is the delivery attempt. True only when
 // the push service accepted exactly one ticket. A ticket is not a handset
 // receipt. `valid` rechecks the recipient under the delivery lock.
-export async function sendBudgetAlert(userId: string, runId: string, valid: (tx: import("@prisma/client").Prisma.TransactionClient) => Promise<boolean>): Promise<boolean> {
+export async function sendBudgetAlert(userId: string, runId: string, valid: (tx: import("@prisma/client").Prisma.TransactionClient) => Promise<boolean>, level: "warn" | "limit" = "limit"): Promise<boolean> {
   const link = deepLinkDataFor({ kind: "run", id: runId });
   if (link.dropped.length) return false;
   const devices = await devicesForUserKind(userId, "risk");
@@ -273,7 +273,9 @@ export async function sendBudgetAlert(userId: string, runId: string, valid: (tx:
     const response = await fetch(EXPO_ENDPOINT, {
       method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify([{ to: live.pushToken, sound: "default", title: "Braavolabs",
-        body: live.locale?.startsWith("tr") ? "Bir bütçe sınırına ulaşıldı." : "A budget limit was reached.",
+        body: level === "warn"
+          ? (live.locale?.startsWith("tr") ? "Bir bütçe sınırının %80'ine ulaşıldı." : "A budget reached 80% of its limit.")
+          : (live.locale?.startsWith("tr") ? "Bir bütçe sınırına ulaşıldı." : "A budget limit was reached."),
         data: link.data, priority: "high", channelId: "risks" }]), signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) return [];

@@ -672,28 +672,33 @@ pipelineRouter.patch("/:id/budget", requirePermission("billing:budget"), async (
     const value = parseBudget(body.monthlyBudgetUsd);
     if (value === false) throw new AppError(400, "monthlyBudgetUsd must be null or a number between 0 and 1000000 with at most 2 decimals");
     const auth = req.auth!;
-    const saved = await tenantTx(async (tx) => {
-      const existing = await tx.pipeline.findFirst({
-        where: { id: req.params.id, company: memberCompany(auth) },
-        select: { id: true, config: true, updatedAt: true },
+    // Same optimistic pattern as the company budget: READ COMMITTED, retry on a concurrent write.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const saved = await tenantTx(async (tx) => {
+        const existing = await tx.pipeline.findFirst({
+          where: { id: req.params.id, company: memberCompany(auth) },
+          select: { id: true, config: true, updatedAt: true },
+        });
+        if (!existing) throw new AppError(404, "Pipeline not found");
+        const base = existing.config && typeof existing.config === "object" && !Array.isArray(existing.config)
+          ? { ...(existing.config as Record<string, unknown>) } : {};
+        if (value === null) delete base[PROJECT_BUDGET_KEY]; else base[PROJECT_BUDGET_KEY] = value;
+        const result = await tx.pipeline.updateMany({
+          where: { id: existing.id, updatedAt: existing.updatedAt, company: memberCompany(auth) },
+          data: { config: base as Prisma.InputJsonValue },
+        });
+        if (result.count !== 1) return false;
+        await tx.activityLog.create({ data: {
+          tenantId: auth.tenantId, actor: auth.userId, action: PROJECT_BUDGET_ACTION,
+          resource: "pipeline", resourceId: existing.id, details: { [PROJECT_BUDGET_KEY]: value },
+        } });
+        return true;
       });
-      if (!existing) throw new AppError(404, "Pipeline not found");
-      const base = existing.config && typeof existing.config === "object" && !Array.isArray(existing.config)
-        ? { ...(existing.config as Record<string, unknown>) } : {};
-      if (value === null) delete base[PROJECT_BUDGET_KEY]; else base[PROJECT_BUDGET_KEY] = value;
-      const result = await tx.pipeline.updateMany({
-        where: { id: existing.id, updatedAt: existing.updatedAt, company: memberCompany(auth) },
-        data: { config: base as Prisma.InputJsonValue },
-      });
-      if (result.count !== 1) return false;
-      await tx.activityLog.create({ data: {
-        tenantId: auth.tenantId, actor: auth.userId, action: PROJECT_BUDGET_ACTION,
-        resource: "pipeline", resourceId: existing.id, details: { [PROJECT_BUDGET_KEY]: value },
-      } });
-      return true;
-    }, { isolationLevel: "RepeatableRead" });
-    if (!saved) throw new AppError(409, "Pipeline was modified concurrently; retry");
-    res.json({ success: true, monthlyBudgetUsd: value });
+      if (!saved) continue;
+      res.json({ success: true, monthlyBudgetUsd: value });
+      return;
+    }
+    throw new AppError(409, "Pipeline was modified concurrently; retry");
   } catch (err) { next(err); }
 });
 
