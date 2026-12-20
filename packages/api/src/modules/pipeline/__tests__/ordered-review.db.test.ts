@@ -106,6 +106,14 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
     await db.runStep.createMany({ data: [0, 1].map(i => ({ runId: ahead.runId, stepIndex: i, name: "check" + i,
       reasoning: "x", status: i === 0 ? "COMPLETED" as const : "RUNNING" as const })) });
     await expect(act(owner, ahead)).rejects.toThrow();
+    const done = await setup([first], owner, 2, 1);
+    await db.runStep.createMany({ data: [0, 1].map(i => ({ runId: done.runId, stepIndex: i, name: "check" + i,
+      reasoning: "x", status: "COMPLETED" as const })) });
+    await expect(act(owner, done)).rejects.toThrow();
+    const beyond = await setup([first], owner, 3, 1);
+    await db.runStep.createMany({ data: [0, 2].map(i => ({ runId: beyond.runId, stepIndex: i, name: "check" + i,
+      reasoning: "x", status: "COMPLETED" as const })) });
+    await expect(act(owner, beyond)).rejects.toThrow();
     const stray = await setup([first], owner, 2, 1);
     await db.runStep.createMany({ data: [0, 7].map(i => ({ runId: stray.runId, stepIndex: i, name: "s", reasoning: "x",
       status: "COMPLETED" as const })) });
@@ -134,6 +142,16 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
       await expect(act(first, await sign({ ...unsigned, ...delta }, k(first)))).rejects.toThrow();
       await expect(act(first, { ...vote, ...delta })).rejects.toThrow();
     }
+    // The reviewer's own valid key, but the signed payload names another position,
+    // challenge, step, run, plan hash or decision: rejected by the signature binding.
+    for (const delta of [{ position: 1 }, { challenge: randomUUID() }, { stepIndex: 1 }, { runId: later.runId },
+      { actionHash: "0".repeat(64) }, { decision: "REJECTED" }]) {
+      await expect(act(first, { ...unsigned, envelope: (await sign({ ...unsigned, ...delta }, k(first))).envelope }))
+        .rejects.toThrow();
+    }
+    const flipped = vote.envelope.signature as string;
+    await expect(act(first, { ...vote, envelope: { ...vote.envelope,
+      signature: (flipped[0] === "A" ? "B" : "A") + flipped.slice(1) } })).rejects.toThrow();
     // A revoked key, or a lapsed phone session, cannot sign.
     await db.deviceCredential.updateMany({ where: { publicKey: k(first).publicKey }, data: { revokedAt: new Date() } });
     await expect(act(first, vote)).rejects.toThrow();
@@ -155,8 +173,11 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
     const nextUnsigned = { ...unsigned, position: 1, challenge: successes[0].value.challenge };
     const next = await sign(nextUnsigned, k(second));
     await expect(act(first, vote)).rejects.toThrow();
-    // The first reviewer's signature cannot be replayed for the next position.
+    // Signatures cannot be replayed: another user's envelope, or the next reviewer's own
+    // key over the spent challenge, both fail the binding for the live position.
     await expect(act(second, { ...nextUnsigned, envelope: vote.envelope })).rejects.toThrow();
+    await expect(act(second, { ...nextUnsigned, envelope: (await sign({ ...nextUnsigned, challenge: unsigned.challenge },
+      k(second))).envelope })).rejects.toThrow();
     await db.user.updateMany({ where: { tenantId, id: first }, data: { role: "MEMBER" } });
     await expect(act(second, next)).rejects.toThrow();
     await db.user.updateMany({ where: { tenantId, id: first }, data: { role: "ADMIN" } });

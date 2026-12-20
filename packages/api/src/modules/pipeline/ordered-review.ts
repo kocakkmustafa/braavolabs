@@ -35,7 +35,7 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
   const { companyId, runId, stepIndex, planVersion, actionHash } = cmd;
   const key = { tenantId, runId, stepIndex };
   // Serialize selection, decisions, edits and cancellation at the run.
-  const [run] = await tx.$queryRaw<Array<{ owner: string; steps: unknown; deadline: Date }>>`
+  const [run] = await tx.$queryRaw<Array<{ owner: string; steps: unknown; deadline: Date | null }>>`
     SELECT r.owner_user_id AS owner, p.steps, r.deadline FROM runs r
     JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
     WHERE r.id = ${runId} AND r.tenant_id = ${tenantId} AND c.tenant_id = ${tenantId}
@@ -57,13 +57,12 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
   if (!step || new Set(sorted.map(s => s.order)).size !== sorted.length) deny();
   // Trusted cursor: resume_cursor alone is not proof. Every earlier step must
   // have completed, and this and every later step must not have run or be running.
-  const history = await tx.$queryRaw<Array<{ stepIndex: number; status: string }>>`
-    SELECT s.step_index AS "stepIndex", s.status::text AS status FROM run_steps s
-    JOIN runs r ON r.id = s.run_id WHERE s.run_id = ${runId} AND r.tenant_id = ${tenantId}`;
+  const history = await tx.runStep.findMany({ where: { runId, run: { tenantId } },
+    select: { stepIndex: true, status: true } });
+  if (history.some(h => h.status === "RUNNING")) deny();
   for (let i = 0; i < sorted.length; i++) {
-    const rows = history.filter(h => h.stepIndex === i);
-    const progressed = rows.some(h => h.status === "COMPLETED" || h.status === "RUNNING");
-    if (i < stepIndex ? !rows.some(h => h.status === "COMPLETED") : progressed) deny();
+    const done = history.some(h => h.stepIndex === i && h.status === "COMPLETED");
+    if (i < stepIndex ? !done : done) deny();
   }
   if (history.some(h => h.stepIndex < 0 || h.stepIndex >= sorted.length)) deny();
   const { orderedApprovers } = z.object({ orderedApprovers: z.array(id).min(1).max(32) }).parse(step.config);
@@ -101,7 +100,7 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
     if (!row || orderedApprovers[row.position] !== userId ||
         !Array.isArray(row.decisions) || row.decisions.length !== row.position) deny();
     const signer = await verifyOrderedSigner(tx, { tenantId, userId, runId, stepIndex, position: row.position,
-      challenge: row.challenge, actionHash, expiresAt: run.deadline, decision: cmd.decision }, cmd.envelope, clock.now);
+      challenge: row.challenge, actionHash, expiresAt: run.deadline ?? new Date(0), decision: cmd.decision }, cmd.envelope, clock.now);
     if (!signer) deny();
     position = row.position + 1;
     closed = cmd.decision === "REJECTED" || position === orderedApprovers.length;

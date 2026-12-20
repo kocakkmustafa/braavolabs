@@ -93,6 +93,14 @@ describe("EKP-08 rerun keeps ordered review with STEP_APPROVAL_GATE OFF", () => 
     await rerun();
     expect(m.executeStep.mock.calls[0][1].config).toBeUndefined();
   });
+  it("pipelines without ordered review keep the loose gate-OFF match (no 409 on unresolved identity)", async () => {
+    vi.stubEnv("STEP_APPROVAL_GATE", "false");
+    seed("Başka", 1, [SAFE, { ...RISKY, agentRole: "reviewer" }]);
+    const { err } = await rerun();
+    expect(err).toBeUndefined();
+    expect(m.executeStep.mock.calls[0][1]).toMatchObject({ agentRole: "reviewer" });
+    expect(m.executeStep.mock.calls[0][1].config).toBeUndefined();
+  });
   it("pipelines without ordered review keep the unchanged gate-OFF behaviour", async () => {
     vi.stubEnv("STEP_APPROVAL_GATE", "false");
     seed("Gönder", 1, [SAFE, RISKY]);
