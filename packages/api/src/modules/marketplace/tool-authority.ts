@@ -110,9 +110,29 @@ export async function toolPreference(actor: Actor, params: unknown, write: boole
   } : params), tenantId, accountId };
   const key = preferenceKey(target);
   return tenantTx(async tx => {
-    const user = await tx.user.findFirst({ where: { id: accountId, tenantId, role: { in: ["ADMIN", "OWNER"] } }, select: { id: true } });
-    if (!user) throw unavailable();
-    const current = await restrictionSnapshot(tx, target);
+    // ENT-01 organization authority, read from the database in this serializable
+    // transaction, never from the token or body: a current tenant ADMIN/OWNER who
+    // is also an OWNER member of the target ACTIVE company. A demotion that races
+    // a change orders as change-then-demotion; the demotion moves the source
+    // revision (user, member and company row versions), so no earlier
+    // authorizationRevision is accepted after it. Members cannot clear a saved
+    // restriction; it stays a floor (restrictive only) until an authority acts.
+    const authority = await tx.companyMember.findFirst({
+      where: {
+        tenantId, userId: accountId, companyId: target.companyId, role: "OWNER",
+        user: { tenantId, role: { in: ["ADMIN", "OWNER"] } },
+        company: { tenantId, status: "ACTIVE" },
+      },
+      select: { id: true },
+    });
+    if (!authority) throw unavailable();
+    // The trusted grant this change is made under: a designated, unrevoked
+    // issuer operator and its exact ledger entry (ONY-14). restrictionSnapshot
+    // already refuses without one; the check below is defensive.
+    const seen: { grant?: McpGrantProvenance } = {};
+    const current = await restrictionSnapshot(tx, target, (_ref, grant) => Object.assign(seen, { grant }));
+    const { grant } = seen;
+    if (!grant) throw unavailable();
     const install = await tx.tenantConnector.findFirstOrThrow({
       where: { tenantId, id: target.installationId }, select: { connector: { select: { authMethod: true } } },
     });
@@ -126,7 +146,9 @@ export async function toolPreference(actor: Actor, params: unknown, write: boole
       });
       await tx.activityLog.create({ data: {
         tenantId, actor: accountId, resource: "agent", resourceId: target.agentId, action: "marketplace.tool-preference",
-        details: { installationId: target.installationId, toolName: target.toolName, mode: change.mode },
+        details: { installationId: target.installationId, toolName: target.toolName, mode: change.mode,
+          companyId: target.companyId, organizationAuthority: authority.id,
+          grant: { operator: grant.operator, grantRef: grant.grantRef, ledgerId: grant.ledgerId } },
       } });
     }
     const saved = await tx.mcpPreference.findFirst({ where: key });
