@@ -78,7 +78,8 @@ describe("index.ts mount order", () => {
     // 50 → 52: BRA-235 bounded JSON parser and device pairing router.
     // 52 → 53: BRA-053 Slack customer OAuth.
     // 53 → 54: BRA-532 knowledge selection bridge at `/memory` (before memoryRouter, 404 while KNOWLEDGE_SELECTION is off).
-    expect(mounts().length).toBe(54);
+    // 54 → 55: BRA-428 G21 executor transport `/executor/v1` (404 while EXECUTOR_CONTRACT is off).
+    expect(mounts().length).toBe(55);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {

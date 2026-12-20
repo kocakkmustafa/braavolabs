@@ -25,7 +25,7 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
     const { changeWorkSession, joinWorkSession, readWorkSession } = await import("../../../lib/work-session");
     const { runWithTenant } = await import("../../../lib/tenant-context");
     const { tenantTx } = await import("../../../lib/db");
-    const { statement } = await import("../executor-contract");
+    const { statement, computerIdFor } = await import("../executor-contract");
     const x = await import("../executor-dispatch");
     const { reserveComputer, reportComputer, computerLocation } = await import("../execution-assignment");
     const h = await import("../scheduled-host");
@@ -65,7 +65,7 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       const binding = async () => ({ ...actor, runId, stepId, attempt, ...(await sessionNow()) });
 
       const k = await keypair();
-      const c = { computerId: randomUUID(), keyId: "desk", connectionId: randomUUID() };
+      const c = { computerId: computerIdFor(actor, k.publicKey), keyId: "desk", connectionId: randomUUID() };
       const signed = async <T extends object>(make: (b: T & { issuedAtMs: number }) => string, body: T) => {
         const b = { ...body, issuedAtMs: Date.now() };
         return { ...b, signature: await k.sign(make(b)) };
@@ -156,14 +156,15 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
 
       // Revocation: a later attempt on the revoked computer is reported as revoked, never online,
-      // and its dispatched effect stays unknown.
+      // and is never success. MOB-04 one-effect-per-step: this step already
+      // settled succeeded, so the later attempt gets no new effect.
       const third = new Date(retry.getTime() + 7);
       await db.runStep.update({ where: { id: stepId }, data: { startedAt: third } });
       const b2 = { ...(await binding()), attempt: third };
       const a3 = (await x.claimAssignment(actor, b2, await signed(b => statement.claim(b2, b), c)))!;
       expect(await x.reportAssignment(actor, await signed(b => statement.report(actor, b),
         { ...c, assignmentId: a3, sequence: 1, event: "running" }))).toBe(true);
-      expect(await x.dispatchEffect(actor, a3)).toBeTruthy();
+      expect(await x.dispatchEffect(actor, a3)).toBeNull();
       expect(await x.revokeExecutor(actor, c.computerId)).toBe("revoked");
       expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "revoked" });
       expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(false);
@@ -184,7 +185,7 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       } });
       expect(await runWithTenant(tenantId, () => tenantTx(tx => readWorkSession(tx, actor, sched.id)))).toBeFalsy();
       const k2 = await keypair();
-      const c2 = { computerId: randomUUID(), keyId: "desk-2", connectionId: randomUUID() };
+      const c2 = { computerId: computerIdFor(actor, k2.publicKey), keyId: "desk-2", connectionId: randomUUID() };
       const e2body = { computerId: c2.computerId, keyId: c2.keyId, publicKey: k2.publicKey, issuedAtMs: Date.now() };
       expect(await x.enrollExecutor(actor, { ...e2body, signature: await k2.sign(statement.enroll(actor, e2body)) })).toBeTruthy();
       const sb = { ...actor, runId: sched.id, stepId: schedStep, attempt: schedAt, sessionId, revision: (await sessionNow()).revision };
