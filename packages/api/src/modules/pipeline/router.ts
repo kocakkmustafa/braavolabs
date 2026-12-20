@@ -14,6 +14,7 @@ import { scheduleQueue } from "../../lib/queue";
 import * as cron from "node-cron";
 import { claimQuota } from "../billing/metering";
 import { parseJobBudget } from "../run/job-budget";
+import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook";
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
@@ -493,6 +494,8 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
     if (!parsedBudget.ok) {
       throw new AppError(400, `Invalid budget: ${parsedBudget.error}`);
     }
+    // EK1-08: a playbook replays only as captured and never above its inherited cap (fail closed, before the quota claim).
+    const jobBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
 
     // ── Atomic quota claim (ISS-010) ────────────────────────────────────
     // Single SQL statement claims one run from the meter or refuses if over
@@ -520,7 +523,7 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
       // BRA-P1-06-N2: varsayılan owner = koşuyu başlatan kullanıcı.
       ownerUserId: req.auth!.userId,
       ...paired?.data,
-      ...(parsedBudget.budget ? { jobBudget: parsedBudget.budget as Prisma.InputJsonValue } : {}),
+      ...(jobBudget ? { jobBudget: jobBudget as Prisma.InputJsonValue } : {}),
     };
 
     const priorClaim = sessionId || paired ? undefined : await admit();
@@ -668,6 +671,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
 
     const patchData = updatePipelineSchema.parse(req.body);
     assertNoReservedStepNames(patchData.steps); // BRA-111b
+    assertPlaybookEdit(pipeline.config, patchData); // EK1-08: a playbook stays MANUAL and frozen
 
     // D4 — revision history. When the patch changes `steps`, snapshot the
     // PREVIOUS steps into activity_log so the edit is reversible. No new table:
@@ -795,6 +799,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
     }
 
     const body = restoreRevisionSchema.parse(req.body);
+    assertPlaybookEdit(pipeline.config, { steps: body }); // EK1-08: a playbook's steps are frozen
 
     const logs = await prisma.activityLog.findMany({
       where: {
