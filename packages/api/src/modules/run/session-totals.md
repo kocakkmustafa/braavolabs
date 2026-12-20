@@ -19,8 +19,10 @@ repeatable-read transaction as the membership and coverage:
 3. every settled hold of the session has exactly one `model.spend` posting
    (system actor, same run, same step, same amount) in the #731 ledger, and
    no posting points at a call the session does not have;
-4. each member run's recorded cost equals its settled receipts exactly (a
-   lower cost means a lost or extra posting: `mismatch`);
+4. each member run's recorded cost (run total or step sum, whichever is
+   higher, as in coverage) equals its settled receipts exactly; a lower one
+   is a recording gap (the runner documents run totals that lag after a
+   takeover or step rerun): `unknown` / `not-covered`;
 5. no call was closed by the worst-case sweep (`model.hold.settled-worst-case`,
    no receipt within the grace period): that is a budget-safe estimate, so the
    result is `unknown` with `reason: "estimated"`.
@@ -70,6 +72,9 @@ Conflicting evidence is `status: "mismatch"`. Neither ever carries an amount.
   change (requested in the coordinator notes, `EK1-04-schema-request.md`).
   A run's own job chat (`/runs/:id/chat`) replies are agent turns of that run
   and are inside its receipts and this total.
+- Totals-only matching per run: a settled amount never written to the run or
+  step cost, offset by an equal unheld cost that was written, would still
+  match. Per-call matching of recorded cost is not possible from stored rows.
 - Clients (mobile, desktop, CLI) do not display `totals` yet.
 - Local-model calls leave no record by policy and are not part of any total.
 - No provider-side readback: the total is our settled receipts, matched with

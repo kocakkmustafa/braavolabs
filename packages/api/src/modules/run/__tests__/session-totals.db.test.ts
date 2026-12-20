@@ -74,8 +74,8 @@ describe.skipIf(!hasTestDb)("work-session totals", () => {
       // The late result is still open: never counted, never zero.
       expect(await totals()).toMatchObject({ status: "unknown", reason: "not-covered" });
       await settle(runB.id, stepB.id, b1.callId, 250n, [25, 2]);
-      // Recorded run cost below its receipts (a lost or extra posting): mismatch, never a sum.
-      expect(await totals()).toMatchObject({ status: "mismatch", totalMicroUsd: null });
+      // Recorded cost below the receipts (a recording gap): no total, never a sum.
+      expect(await totals()).toMatchObject({ status: "unknown", reason: "not-covered", totalMicroUsd: null });
       await db.run.update({ where: { id: runA.id }, data: { costUsd: "0.001" } });
       await db.run.update({ where: { id: runB.id }, data: { costUsd: "0.00025" } });
       const matched = { version: "work-session-totals.v1", status: "matched", final: true, totalMicroUsd: "1250", calls: 3,

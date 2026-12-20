@@ -21,8 +21,8 @@ const ledger: LedgerRow[] = [
 ];
 const coverage = { listedRuns: 2, pending: 0, listedSettledMicroUsd: "2500", listedRunsCovered: true };
 const states: RunState[] = [
-  { id: "run-a", status: "COMPLETED", costUsd: "0.002", rerunnableSteps: 0 },
-  { id: "run-b", status: "CANCELLED", costUsd: "0.0005", rerunnableSteps: 0 },
+  { id: "run-a", status: "COMPLETED", costUsd: "0.002", stepCostUsd: "0.002", rerunnableSteps: 0 },
+  { id: "run-b", status: "CANCELLED", costUsd: "0.0003", stepCostUsd: "0.0005", rerunnableSteps: 0 },
 ];
 const base = { closed: true, runIds: runs, coverage, holds, runs: states, ledger };
 
@@ -63,8 +63,11 @@ describe("matchSessionTotals (EK1-04)", () => {
   });
 
   it("requires each recorded run cost to equal its settled receipts", () => {
-    const low = states.map(r => r.id === "run-b" ? { ...r, costUsd: null } : r);
-    expect(matchSessionTotals({ ...base, runs: low })).toMatchObject({ status: "mismatch" });
+    // Run total lagging (takeover, step rerun) but the step sum matches: still matched.
+    expect(matchSessionTotals({ ...base, runs: states.map(r => r.id === "run-b" ? { ...r, costUsd: null } : r) }))
+      .toMatchObject({ status: "matched", totalMicroUsd: "2500" });
+    const low = states.map(r => r.id === "run-b" ? { ...r, costUsd: null, stepCostUsd: "0.0004" } : r);
+    expect(matchSessionTotals({ ...base, runs: low })).toMatchObject({ status: "unknown", reason: "not-covered", totalMicroUsd: null });
     expect(matchSessionTotals({ ...base, runs: states.slice(0, 1) })).toMatchObject({ status: "unknown", reason: "unreadable" });
     expect(matchSessionTotals({ ...base, runs: [states[0], states[0]] })).toMatchObject({ status: "unknown", reason: "unreadable" });
     expect(matchSessionTotals({ ...base, runs: states.map(r => ({ ...r, costUsd: "x" })) })).toMatchObject({ reason: "unreadable" });
@@ -112,7 +115,7 @@ describe("matchSessionTotals (EK1-04)", () => {
   it("matches a covered session whose only attempts were no-charge", () => {
     const none = holds.filter(h => h.state === "cancelled");
     expect(matchSessionTotals({ ...base, holds: none, ledger: [], coverage: { ...coverage, listedSettledMicroUsd: "0" },
-      runs: states.map(r => ({ ...r, costUsd: "0" })) }))
+      runs: states.map(r => ({ ...r, costUsd: "0", stepCostUsd: null })) }))
       .toEqual({ version: "work-session-totals.v1", status: "matched", final: true, totalMicroUsd: "0", calls: 0, tokens: { inputTokens: 0, outputTokens: 0 } });
   });
 });

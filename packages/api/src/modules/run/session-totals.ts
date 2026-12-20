@@ -21,7 +21,7 @@ const RERUNNABLE_STEP = ["FAILED", "ROLLED_BACK"] as const;
 
 export type Hold = { runId: string; callId: string; stepId: string; state: string; actual: bigint | null };
 export type LedgerRow = { resourceId: string; action: string; details: unknown };
-export type RunState = { id: string; status: string; costUsd: unknown; rerunnableSteps: number };
+export type RunState = { id: string; status: string; costUsd: unknown; stepCostUsd: unknown; rerunnableSteps: number };
 export type CoverageGate = { listedRuns: number; pending: number; listedSettledMicroUsd: string; listedRunsCovered: boolean } | null;
 type Reason = "open" | "not-covered" | "estimated" | "unreadable";
 
@@ -82,16 +82,19 @@ export function matchSessionTotals(input: {
     calls.set(hold.callId, { ...hold, actual: hold.actual });
     perRun.set(hold.runId, (perRun.get(hold.runId) ?? 0n) + hold.actual);
   }
-  // The recorded run cost must equal its settled receipts: coverage alone
-  // only proves it is not higher (a lower cost means a lost or extra posting).
+  // The recorded cost (run total or step sum, whichever is higher: the same
+  // rule as coverage) must equal the settled receipts. Coverage only proves it
+  // is not higher; a lower one is a recording gap (the runner documents run
+  // totals that lag after a takeover or step rerun), so no total, no conflict.
   let final = true;
   const listed = new Set<string>();
   for (const run of runs) {
     const settled = perRun.get(run.id);
-    const cost = micros(run.costUsd);
-    if (settled === undefined || cost === null || listed.has(run.id)) return unknown("unreadable");
+    const total = micros(run.costUsd);
+    const steps = micros(run.stepCostUsd);
+    if (settled === undefined || total === null || steps === null || listed.has(run.id)) return unknown("unreadable");
     listed.add(run.id);
-    if (cost !== settled) return MISMATCH;
+    if ((total > steps ? total : steps) !== settled) return unknown("not-covered");
     if (!FINAL_RUN.has(run.status) || run.rerunnableSteps !== 0) final = false;
   }
   const posted = new Set<string>();
@@ -166,8 +169,11 @@ export async function readSessionLedger(tx: Tx, tenantId: string, runIds: readon
   const steps = await tx.runStep.groupBy({
     by: ["runId"], where: { runId: { in: ids }, status: { in: [...RERUNNABLE_STEP] }, run: own }, _count: { _all: true },
   });
+  const sums = await tx.runStep.groupBy({ by: ["runId"], where: { runId: { in: ids }, run: own }, _sum: { costUsd: true } });
   const rerunnable = new Map(steps.map(s => [s.runId, s._count._all]));
-  const runs: RunState[] = rows.map(r => ({ id: r.id, status: r.status, costUsd: r.costUsd, rerunnableSteps: rerunnable.get(r.id) ?? 0 }));
+  const stepCost = new Map(sums.map(s => [s.runId, s._sum.costUsd]));
+  const runs: RunState[] = rows.map(r => ({ id: r.id, status: r.status, costUsd: r.costUsd,
+    stepCostUsd: stepCost.get(r.id) ?? null, rerunnableSteps: rerunnable.get(r.id) ?? 0 }));
   const entries = await tx.activityLog.findMany({
     where: { tenantId, actor: "system", resource: "run", resourceId: { in: ids }, action: { in: [SPEND, TOKENS, WORST_CASE] } },
     select: { resourceId: true, action: true, details: true },
