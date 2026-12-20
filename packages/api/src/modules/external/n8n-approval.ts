@@ -62,21 +62,31 @@ export async function matchesN8n(row: Row, actor: { userId: string; tenantId: st
 const permits = new WeakMap<object, { conn: Connection; review: z.infer<typeof controlReview> }>();
 export async function claimN8nPermit(row: Row, actor: { userId: string; tenantId: string },
   companyId: string, conn: Connection, review: z.infer<typeof controlReview>) {
-  const { prisma } = await import("../../lib/db");
+  const { prisma, tenantTx } = await import("../../lib/db");
   const { memberCompany } = await import("../../lib/company-scope");
+  const { grantClockIn } = await import("../approval/grant-clock");
   if (!await matchesN8n(row, actor, companyId, conn, review)) throw new Error("Control changed");
-  const now = new Date();
-  const claimed = await prisma.approval.updateMany({
-    where: {
-      id: row.id, runId: row.runId, tenantId: actor.tenantId, status: "APPROVED", type: "EXTERNAL_CONTROL",
-      decidedBy: actor.userId, user: { tenantId: actor.tenantId, role: { in: ["ADMIN", "OWNER"] } },
-      metadata: { equals: row.metadata as import("@prisma/client").Prisma.InputJsonObject },
-      consumedAt: null, expiresAt: { gt: now },
-      run: { status: "RUNNING", pipeline: { company: { ...memberCompany(actor), id: companyId } } },
-    },
-    data: { consumedAt: now },
+  // Timeout is decided by the database clock, never this host's clock.
+  // Re-read it after the write: a decision that expired before the commit
+  // rolls back unconsumed and is refused, with no provider call.
+  await tenantTx(async tx => {
+    const now = await grantClockIn(tx);
+    const where = { id: row.id, runId: row.runId, tenantId: actor.tenantId, status: "APPROVED" as const,
+      type: "EXTERNAL_CONTROL" as const, decidedBy: actor.userId };
+    const claimed = await tx.approval.updateMany({
+      where: {
+        ...where, user: { tenantId: actor.tenantId, role: { in: ["ADMIN", "OWNER"] } },
+        metadata: { equals: row.metadata as import("@prisma/client").Prisma.InputJsonObject },
+        consumedAt: null, expiresAt: { gt: now },
+        run: { status: "RUNNING", pipeline: { company: { ...memberCompany(actor), id: companyId } } },
+      },
+      data: { consumedAt: now },
+    });
+    if (claimed.count !== 1) throw new Error("Control no longer available");
+    const after = await grantClockIn(tx);
+    const held = await tx.approval.findFirst({ where: { ...where, consumedAt: now }, select: { expiresAt: true } });
+    if (!held?.expiresAt || held.expiresAt <= after) throw new Error("Approval expired");
   });
-  if (claimed.count !== 1) throw new Error("Control no longer available");
   // Never use the pre-claim connection snapshot after an async spend.
   // A changed row burns this decision without dispatch.
   const fresh = await prisma.externalConnection.findFirst({
