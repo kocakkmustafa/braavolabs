@@ -88,6 +88,7 @@ import { initApprovalExpiryCron, stopApprovalExpiryCron } from "./modules/approv
 import { initJobAlerts, stopJobAlerts } from "./modules/inbox/job-alert";
 import { initPendingSweeper, stopPendingSweeper } from "./modules/run/pending-sweeper";
 import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
+import { initHoldSettlement, stopHoldSettlement } from "./lib/hold-settlement";
 
 // Import tool registry to trigger tool registration on startup
 import "./modules/agent/registry";
@@ -397,6 +398,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   initPendingSweeper();
   initJobAlerts();
   initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
+  initHoldSettlement(); // MAL-01: no-op unless PROVIDER_SPEND_CAP=true; closes stale open holds at their worst case
 
   // Initialize the external-automation poller (30s tick) — mirrors connected
   // n8n/Make/Zapier executions into ExternalRun for the unified dashboard.
@@ -465,6 +467,7 @@ process.on("SIGTERM", async () => {
   stopPendingSweeper();
   await stopJobAlerts();
   stopIapReverifySweeper();
+  stopHoldSettlement();
   stopExternalPoller();
   stopKnowledgeSelectionSweep?.();
 

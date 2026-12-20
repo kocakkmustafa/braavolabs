@@ -202,6 +202,8 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
   it("resume after APPROVED: SAME row (no second row), loop seeded from the checkpoint + a guidance note that says APPROVED, completes with cost = paused leg + new leg", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");
+    // MAL-01: an explicit customer task budget (no budget = no platform-imposed allowance).
+    await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1 } });
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
     const [paused] = await stepRows(runId);

@@ -11,7 +11,7 @@ vi.mock('../../../lib/logger',()=>({logger:{debug:vi.fn(),info:vi.fn(),warn:vi.f
 vi.mock('../../../services/provider-chain',()=>({listTenantProviderLinks:m.links}));
 vi.mock('../../agent/claude',()=>({runAgentLoop:m.run}));vi.mock('../cascade.service',()=>({runTenantCascade:vi.fn()}));
 import{researchRouter}from'../research.router';import{errorHandler}from'../../../middleware/error';import{currentTenantContext}from'../../../lib/tenant-context';
-import{startResearch}from'../research.service';
+import{startResearch,setSearchProviderForTests,TavilyProvider}from'../research.service';
 const reply=JSON.parse(readFileSync(join(__dirname,'../../../services/__tests__/fixtures/recorded-synthesis-nil.json'),'utf8')).reply as string;
 const tenant='malformed-synthetic-tenant';let server:http.Server;let base:string;
 beforeAll(async()=>{const app=express();app.use(express.json());app.use('/api/v1/research',researchRouter);app.use(errorHandler);server=http.createServer(app);await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));base=`http://127.0.0.1:${(server.address()as AddressInfo).port}`;});
@@ -59,7 +59,7 @@ it.each([{label:'plain text',reply:'Ordinary plain-text synthesis',status:'plain
 it.each([true,false])('malformed optional augmentation preserves base findings and completion (distill done=%s)',async done=>{
  const previousProvider=process.env.WEB_RESEARCH_PROVIDER;const previousKey=process.env.TAVILY_API_KEY;
  const baseFindings={summary:'Valid base research answer',claims:[{claim:'Base claim',citations:[]}]};
- process.env.WEB_RESEARCH_PROVIDER='tavily';process.env.TAVILY_API_KEY='synthetic-search-key';
+ process.env.WEB_RESEARCH_PROVIDER='tavily';process.env.TAVILY_API_KEY='synthetic-search-key';setSearchProviderForTests(new TavilyProvider('synthetic-search-key'));
  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:true,json:async()=>({results:[]})}));
  m.run.mockImplementation(async config=>{
   if(config.aiConfigOverride)return{finalContent:'Paid candidate answer',totalCostUsd:0.07};
@@ -75,7 +75,7 @@ it.each([true,false])('malformed optional augmentation preserves base findings a
   expect(m.row.costUsd).toBeCloseTo(done?0.12:0.13,10);expect(m.run).toHaveBeenCalledTimes(done?3:4);
   expect(fetch).toHaveBeenCalledTimes(1);
  }finally{
-  vi.unstubAllGlobals();if(previousProvider===undefined)delete process.env.WEB_RESEARCH_PROVIDER;else process.env.WEB_RESEARCH_PROVIDER=previousProvider;
+  vi.unstubAllGlobals();setSearchProviderForTests(null);if(previousProvider===undefined)delete process.env.WEB_RESEARCH_PROVIDER;else process.env.WEB_RESEARCH_PROVIDER=previousProvider;
   if(previousKey===undefined)delete process.env.TAVILY_API_KEY;else process.env.TAVILY_API_KEY=previousKey;
  }
 });

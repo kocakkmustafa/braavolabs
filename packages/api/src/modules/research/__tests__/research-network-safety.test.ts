@@ -47,7 +47,7 @@ vi.mock("../../../lib/ssrf", () => ({
   SsrfError: ssrfMock.SsrfError,
 }));
 
-import { startResearch } from "../research.service";
+import { startResearch, setSearchProviderForTests, TavilyProvider } from "../research.service";
 
 const originalResearchProvider = process.env.WEB_RESEARCH_PROVIDER;
 const originalTavilyKey = process.env.TAVILY_API_KEY;
@@ -128,6 +128,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   process.env.WEB_RESEARCH_PROVIDER = "tavily";
   process.env.TAVILY_API_KEY = "hermetic-search-key";
+  // MAL-01: platform search keys are OFF; tests drive the loop through the test-only seam.
+  setSearchProviderForTests(new TavilyProvider("hermetic-search-key"));
   sessionMock.create.mockResolvedValue({ id: "research-network-session" });
   sessionMock.findUnique.mockResolvedValue(persistedSession());
   sessionMock.update.mockImplementation(async ({ data }: { data: unknown }) => data);
@@ -145,6 +147,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setSearchProviderForTests(null);
   vi.unstubAllGlobals();
   if (originalResearchProvider === undefined) delete process.env.WEB_RESEARCH_PROVIDER;
   else process.env.WEB_RESEARCH_PROVIDER = originalResearchProvider;

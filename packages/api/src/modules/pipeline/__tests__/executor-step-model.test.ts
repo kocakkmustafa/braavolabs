@@ -87,6 +87,29 @@ describe("executor → RunStep.output provider/model", () => {
   });
 });
 
+describe("executor → loop allowance (MAL-01 founder spending policy)", () => {
+  it("passes the customer's run budget as the loop allowance", async () => {
+    runAgentLoopMock.mockResolvedValue(loopResult({}));
+    await executeStep("run-1", STEP_DEF, 0, {});
+    expect(runAgentLoopMock.mock.calls[0][0].budgetUsd).toBe(1);
+  });
+  it("passes no platform-imposed allowance (+Infinity) when the customer set no task budget", async () => {
+    runFindUnique.mockResolvedValue({ ...FULL_RUN, budgetUsd: null });
+    runAgentLoopMock.mockResolvedValue(loopResult({}));
+    const r = await executeStep("run-1", STEP_DEF, 0, {});
+    expect(r.status).toBe("COMPLETED");
+    expect(runAgentLoopMock.mock.calls[0][0].budgetUsd).toBe(Infinity);
+  });
+  it("tags the takeover override with the tenant link source", async () => {
+    handoffFindFirst.mockImplementation(async (q: any) => q?.where?.status === "CLAIMED"
+      ? { id: "hl-1", stepIndex: 0, status: "CLAIMED", fromProvider: "ANTHROPIC", contextSummary: "x", checkpoint: { messages: [], turn: 0 } }
+      : null);
+    runAgentLoopMock.mockResolvedValue(loopResult({}));
+    await executeStep("run-1", STEP_DEF, 0, {});
+    expect(runAgentLoopMock.mock.calls[0][0]).toMatchObject({ overrideSource: "byok-default" });
+  });
+});
+
 const completedData = () => runStepUpdate.mock.calls.find((c) => c[0]?.data?.status === "COMPLETED")![0].data;
 
 describe("executor → RunStep.modelMode/modeDetail (BRA-P0-06a-2)", () => {
