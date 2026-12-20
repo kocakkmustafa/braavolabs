@@ -34,7 +34,7 @@ The snapshot revision is unchanged (mobile and desktop check its formula).
 The streamed `run-receipts` frame is sent only when that revision rises, so
 an open stream usually keeps the coverage of a live run (`null` / `false`) and
 rarely shows the finished coverage; the run detail read is always fresh and
-is the place to read it. Because outside and covered are reported only for a
+is the place to read it. The counters (`unpricedCalls`, `toolCharges`) in an open stream can also lag for the same reason. Because outside and covered are reported only for a
 finished run with no running step, a stale frame can show `null` / `false`
 but not a false `covered: true` (except a late cost on a step that no longer
 reads RUNNING, which totals-only matching cannot see).

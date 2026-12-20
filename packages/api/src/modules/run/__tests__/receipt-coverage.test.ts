@@ -84,8 +84,8 @@ describe("work session coverage", () => {
     const next = sessionChanges();
     expect(next(view)).toEqual(view);
     expect(next({ ...view })).toBeUndefined();
-    const settled = { ...view, coverage: { settledMicroUsd: "5" } };
+    const settled = { ...view, coverage: { listedSettledMicroUsd: "5" } };
     expect(next(settled)).toEqual(settled);
-    expect(next({ ...view, revision: 2, coverage: { settledMicroUsd: "9" } })).toBeUndefined();
+    expect(next({ ...view, revision: 2, coverage: { listedSettledMicroUsd: "9" } })).toBeUndefined();
   });
 });

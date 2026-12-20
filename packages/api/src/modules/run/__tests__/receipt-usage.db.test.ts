@@ -117,6 +117,10 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
         await db.activityLog.create({ data: { tenantId: other.tenantId, actor: "system", resource: "run", resourceId: runId,
           action: "model.cost.unknown", details: { inputTokens: 1, outputTokens: 1 } } });
         expect((await read()).coverage).toMatchObject({ unpricedCalls: 1 });
+        // Only the system writes these ledger rows; anything else is not counted.
+        await db.activityLog.create({ data: { tenantId, actor: "user", resource: "run", resourceId: runId,
+          action: "model.cost.unknown", details: { inputTokens: 1, outputTokens: 1 } } });
+        expect((await read()).coverage).toMatchObject({ unpricedCalls: 1 });
       } finally {
         await dropTenants(db, [other.tenantId]);
       }
