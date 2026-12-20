@@ -14,8 +14,14 @@
   {
     "file": "packages/api/src/modules/approval/scoped-policy.ts",
     "kind": "queryRaw",
-    "count": 2,
-    "reason": "Tenant transaction only. Lock current role revisions and the exact unrevoked permission through use. Bound values only."
+    "count": 3,
+    "reason": "Tenant transaction only. Lock current role revisions, the tenant policy epoch (definer read) and the exact unrevoked permission through use. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/approval/decision-client.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Decide transaction only. Share-lock the deciding user's unrevoked executor credential while the decision commits. Bound values only."
   },
   {
     "file": "packages/api/src/scripts/mcp-issuer.ts",
