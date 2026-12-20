@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(13);
+SELECT plan(14);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -35,25 +35,25 @@ SELECT is(
 -- Default is one tenant_rls policy. BRA-359 tenants and BRA-437 device pairing
 -- instead have exact per-command policy sets pinned below.
 SELECT is((SELECT count(*)::int FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
-             AND c.relkind = 'r' AND c.relrowsecurity AND c.relname NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'slack_installations')
+             AND c.relkind = 'r' AND c.relrowsecurity AND c.relname NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations')
              AND (SELECT count(*) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname) <> 1),
           0, 'every standard RLS table has exactly one policy');
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'slack_installations')
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations')
              AND (policyname <> 'tenant_rls' OR cmd <> 'ALL' OR roles <> ARRAY['public']::name[])),
           0, 'every standard policy is tenant_rls FOR ALL TO PUBLIC');
 
 -- Every policy compares against current_tenant_id().
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'slack_installations')
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations')
              AND (qual IS NULL OR qual NOT LIKE '%current_tenant_id()%')),
           0, 'every standard policy has a USING expression keyed on current_tenant_id()');
 
 -- An explicit WITH CHECK exists only where it was written on purpose, and it is
 -- keyed on the tenant as well (elsewhere WITH CHECK defaults to USING).
 SELECT is((SELECT array_agg(tablename::text ORDER BY tablename) FROM pg_policies
-            WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'slack_installations') AND with_check IS NOT NULL),
+            WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations') AND with_check IS NOT NULL),
           ARRAY['google_purchase_aliases', 'push_sessions'],
           'only the two documented standard tables carry an explicit WITH CHECK');
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'slack_installations')
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations')
              AND with_check IS NOT NULL AND with_check NOT LIKE '%current_tenant_id()%'),
           0, 'an explicit WITH CHECK is keyed on current_tenant_id()');
 
@@ -65,6 +65,17 @@ SELECT is((SELECT array_agg(policyname::text || ':' || cmd || ':' || roles::text
     'binding_read:SELECT:{public}:(tenant_id = current_tenant_id()):-',
     $p$binding_replace:UPDATE:{public}:((CURRENT_USER = 'aicos_mcp_issuer'::name) AND (SESSION_USER = CURRENT_USER) AND (tenant_id = current_tenant_id())):-$p$
   ], 'MCP binding writes require an isolated issuer login and bound tenant');
+
+-- ONY-14. Operators have no write policy at all (owner-designated only). The
+-- grant ledger is append-only and written by the isolated issuer login.
+SELECT is((SELECT array_agg(tablename::text || ':' || policyname::text || ':' || cmd || ':' || roles::text || ':' ||
+    coalesce(qual, '-') || ':' || coalesce(with_check, '-') ORDER BY tablename, policyname)
+  FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('mcp_issuer_operators', 'mcp_binding_grants')),
+  ARRAY[
+    'mcp_binding_grants:grant_read:SELECT:{public}:(tenant_id = current_tenant_id()):-',
+    $p$mcp_binding_grants:grant_record:INSERT:{public}:-:((CURRENT_USER = 'aicos_mcp_issuer'::name) AND (SESSION_USER = CURRENT_USER) AND (tenant_id = current_tenant_id()))$p$,
+    'mcp_issuer_operators:operator_read:SELECT:{public}:(tenant_id = current_tenant_id()):-'
+  ], 'MCP operators are owner-designated and the grant ledger is issuer append-only');
 
 -- BRA-053. Only signed webhook routing needs the additional SELECT
 -- scope. Writes remain tenant-bound, including the implicit WITH CHECK.
