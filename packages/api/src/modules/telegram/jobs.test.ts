@@ -77,15 +77,41 @@ function fixture() {
     if (actor.userId !== "u" || actor.tenantId !== "t" || actor.sessionId !== "s") return 401;
     return (await post("/start", body)).status;
   });
+  // Synthetic authority transaction: records order and the owner lock query.
+  const log: string[] = [];
+  const owners = { rows: [{ id: "u" }] as { id: string }[] };
+  const clock = { now: () => new Date() };
+  const lockArgs: unknown[][] = [];
+  const tx = {
+    $queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
+      const text = sql.join("?");
+      if (text.includes("clock_timestamp()")) return [{ now: clock.now() }];
+      if (text.includes("company_members") && text.includes("FOR SHARE OF m,u")) {
+        log.push("lock"); lockArgs.push(values); return owners.rows;
+      }
+      throw new Error("unexpected query");
+    }),
+  };
   const source = {
-    async take(tenant: string, key: string) {
+    transaction: vi.fn(async <T,>(work: (t: never) => Promise<T>) => {
+      log.push("begin");
+      try { const result = await work(tx as never); log.push("commit"); return result; }
+      catch (error) { log.push("rollback"); throw error; }
+    }) as unknown as TelegramJobAuthority["transaction"],
+    take: vi.fn(async (t: unknown, tenant: string, key: string) => {
+      if (t !== tx) throw new Error("take outside the authority transaction");
+      log.push("take");
       if (tenant !== owner.phone.tenantId) return null;
       if (receipts.has(key)) return null;
       receipts.set(key, structuredClone({ event, owner, consent }));
       return receipts.get(key);
-    }, start,
+    }),
+    start: vi.fn<TelegramJobAuthority["start"]>(async (actor, body) => {
+      log.push("start");
+      try { return await start(actor, body); } finally { log.push("started"); }
+    }),
   };
-  return { event, owner, consent, receipts, source,
+  return { event, owner, consent, receipts, source, log, owners, clock, lockArgs,
     run: () => runWithTenant("t", () => createTelegramJob(source, "one")) };
 }
 
@@ -103,6 +129,58 @@ it("creates one owned run via jobs/start under concurrent delivery, preserving t
   });
   expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith("r");
   expect(mocks.provider).not.toHaveBeenCalled();
+});
+
+it("holds the company OWNER membership lock from consumption until jobs/start answered", async () => {
+  const f = fixture();
+  expect(await f.run()).toBe(true);
+  expect(f.log).toEqual(["begin", "take", "lock", "start", "started", "commit"]);
+  expect(f.lockArgs).toEqual([["c", "t"]]);
+});
+
+it.each([
+  ["another owner", [{ id: "other" }]], ["no owner", []], ["ambiguous owners", [{ id: "u" }, { id: "u" }]],
+] as const)("refuses %s before dispatch but keeps the consumed evidence", async (_name, rows) => {
+  const f = fixture();
+  f.owners.rows = [...rows];
+  expect(await f.run()).toBe(false);
+  expect(f.source.start).not.toHaveBeenCalled();
+  expect(f.log.at(-1)).toBe("commit");
+  expect(f.receipts.get("one").consent).toEqual(f.consent);
+  expect(await f.run()).toBe(false);
+  expect(mocks.create).not.toHaveBeenCalled();
+});
+
+it("uses the database clock, not the host clock", async () => {
+  const late = fixture();
+  late.clock.now = () => new Date(Date.now() + 60_000);
+  expect(await late.run()).toBe(false);
+  const early = fixture();
+  early.clock.now = () => new Date(Date.now() - 5_000);
+  expect(await early.run()).toBe(false);
+  expect(late.source.start).not.toHaveBeenCalled();
+  expect(early.source.start).not.toHaveBeenCalled();
+});
+
+it("commits consumption on an ambiguous start failure and never replays it", async () => {
+  const f = fixture();
+  f.source.start.mockRejectedValueOnce(new Error("socket hang up"));
+  expect(await f.run()).toBe(false);
+  expect(f.log.at(-1)).toBe("commit");
+  expect(f.receipts.has("one")).toBe(true);
+  expect(await f.run()).toBe(false);
+  expect(f.source.start).toHaveBeenCalledTimes(1);
+});
+
+it("fails closed when the authority transaction or take throws", async () => {
+  const f = fixture();
+  f.source.take.mockRejectedValueOnce(new Error("lock timeout"));
+  expect(await f.run()).toBe(false);
+  expect(f.log).toEqual(["begin", "rollback"]);
+  const g = fixture();
+  (g.source as { transaction: unknown }).transaction = async () => { throw new Error("pool"); };
+  expect(await g.run()).toBe(false);
+  expect(g.source.start).not.toHaveBeenCalled();
 });
 
 it.each([
