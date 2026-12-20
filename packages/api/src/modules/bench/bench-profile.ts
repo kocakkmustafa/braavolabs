@@ -40,3 +40,15 @@ export function recordedProfile(scores: unknown, maxScore: number) {
       first?.reasoningEffort && tasks.every((t) => t?.reasoningEffort === first.reasoningEffort) ? first.reasoningEffort : null,
   };
 }
+
+const judgedTask = z.object({ judgeProvider: z.string().min(1), judgeModel: z.string().min(1) });
+
+/** GOZ-10: the judge every task records, or null when any task lacks one or
+ * tasks disagree (older rows carry no judge and stay unattributed). */
+export function recordedJudge(scores: unknown): string | null {
+  if (!Array.isArray(scores) || !scores.length) return null;
+  const parsed = z.array(judgedTask).safeParse(scores);
+  if (!parsed.success) return null;
+  const keys = new Set(parsed.data.map((t) => JSON.stringify([t.judgeProvider, t.judgeModel])));
+  return keys.size === 1 ? [...keys][0] : null;
+}

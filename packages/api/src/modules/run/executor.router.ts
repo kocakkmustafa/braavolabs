@@ -1,0 +1,96 @@
+import { Router, type Request, type Response, type NextFunction } from "express";
+import { z } from "zod";
+import { authMiddleware } from "../../middleware/auth";
+import { rateLimit } from "../../middleware/rateLimit";
+import { uuidSchema, type Actor } from "./executor-contract";
+import {
+  abandonEffect, claimAssignment, enrollExecutor, executorContractEnabled, readAssignedWork, readSettlement,
+  reportAssignment, revokeExecutor, settleEffect,
+} from "./executor-dispatch";
+import { computerOffers } from "./executor-worker";
+
+// BRA-428 G21 executor transport, mounted at /api/v1/executor/v1. Every
+// request carries the owner's access token (req.auth); every executor
+// statement is additionally ES256 signed by the enrolled computer key.
+// Tenant and user always come from req.auth, attempt bindings from server
+// state, never from a body. 404 while EXECUTOR_CONTRACT (and its
+// prerequisites) are off. Refusals are one generic 409 so a caller learns
+// nothing about other tenants, computers or keys.
+const actorOf = (req: Request): Actor => ({ tenantId: req.auth!.tenantId, userId: req.auth!.userId });
+const refused = (res: Response) => res.status(409).json({ error: "refused" });
+const noStore = (_req: Request, res: Response, next: NextFunction) => { res.set("Cache-Control", "private, no-store"); next(); };
+const offerQuery = z.strictObject({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() });
+const claimBody = z.object({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), stepId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) })
+  .passthrough();
+
+type Handler = (req: Request, res: Response) => Promise<unknown>;
+const wrap = (h: Handler) => (req: Request, res: Response, next: NextFunction) => { h(req, res).catch(next); };
+
+export function executorRouter() {
+  const r = Router();
+  r.use((_req, res, next) => (executorContractEnabled() ? next() : res.sendStatus(404)));
+  r.use(authMiddleware, noStore, rateLimit({ keyPrefix: "rl:executor", windowMs: 60_000, maxRequests: 600,
+    identify: req => req.auth?.userId ?? req.ip ?? "anonymous" }));
+
+  r.post("/enroll", wrap(async (req, res) => {
+    const out = await enrollExecutor(actorOf(req), req.body);
+    return out ? res.status(201).json(out) : refused(res);
+  }));
+
+  r.delete("/computers/:computerId", wrap(async (req, res) => {
+    const out = await revokeExecutor(actorOf(req), String(req.params.computerId));
+    if (out === "revoked") return res.json({ status: out });
+    if (out === "conflict") return res.status(503).set("Retry-After", "1").json({ status: out });
+    return refused(res);
+  }));
+
+  // Claimable attempts with the exact values the computer must sign.
+  r.get("/offers", wrap(async (req, res) => {
+    const q = offerQuery.safeParse(req.query);
+    if (!q.success) return refused(res);
+    const offers = await computerOffers(actorOf(req), q.data.runId);
+    return res.json({ offers: offers.map(o => ({ ...o, attempt: o.attempt.toISOString() })) });
+  }));
+
+  // Body: { runId, stepId } plus the signed claim fields. The binding that
+  // is verified is the server's current one for that step, never the body's.
+  r.post("/claims", wrap(async (req, res) => {
+    const parsed = claimBody.safeParse(req.body);
+    if (!parsed.success) return refused(res);
+    const { runId, stepId, ...signed } = parsed.data;
+    const actor = actorOf(req);
+    const offer = (await computerOffers(actor, runId)).find(o => o.stepId === stepId);
+    if (!offer) return refused(res);
+    const assignmentId = await claimAssignment(actor, { ...actor, ...offer }, signed);
+    return assignmentId ? res.status(201).json({ assignmentId }) : refused(res);
+  }));
+
+  r.post("/reports", wrap(async (req, res) => (await reportAssignment(actorOf(req), req.body)
+    ? res.json({ ok: true }) : refused(res))));
+
+  // The dispatched effect for the assigned computer, once the server has
+  // dispatched it. 204 until then.
+  r.get("/assignments/:assignmentId/effect", wrap(async (req, res) => {
+    const computerId = String(req.query.computerId ?? "");
+    if (!uuidSchema.safeParse(computerId).success) return refused(res);
+    const work = await readAssignedWork(actorOf(req), String(req.params.assignmentId), computerId);
+    return work ? res.json(work) : res.sendStatus(204);
+  }));
+
+  r.post("/settlements", wrap(async (req, res) => {
+    const out = await settleEffect(actorOf(req), req.body);
+    return out ? res.json(out) : refused(res);
+  }));
+
+  r.get("/effects/:effectId", wrap(async (req, res) => {
+    const out = await readSettlement(actorOf(req), String(req.params.effectId));
+    return out ? res.json(out) : res.sendStatus(404);
+  }));
+
+  r.post("/effects/:effectId/abandon", wrap(async (req, res) => {
+    const out = await abandonEffect(actorOf(req), String(req.params.effectId), req.body);
+    return out ? res.json(out) : refused(res);
+  }));
+
+  return r;
+}

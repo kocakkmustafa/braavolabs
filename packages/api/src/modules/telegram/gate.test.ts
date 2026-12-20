@@ -34,6 +34,7 @@ async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS",
     publicKey, companyId: "c", pipelineId: "p", localActionId: "act", runId: "run", actionHash: computeActionHash(action), claimedAt: new Date(2),
     expiresAt: new Date(now + 90000), surface: "cli", relaySessionId: "r", revokedAt: null };
   let used = false;
+  const state: { current: unknown } = { current: undefined };
   const tx = {
     time: now, live: true, delay: 0, committed: false,
     pairedApproval: { findFirst: async () => binding },
@@ -60,6 +61,10 @@ async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS",
       used = true;
       return { event, owner };
     },
+    async current(t, bindingId) {
+      if (t !== (tx as never) || bindingId !== owner.bindingId) return null;
+      return (state.current === undefined ? structuredClone(owner) : state.current) as never;
+    },
   };
   async function sign(decision: "APPROVED" | "REJECTED", changes = {}) {
     const payload = { ...phone, sessionId: "owner", ...details, runId: "run", approvalId,
@@ -69,7 +74,7 @@ async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS",
     return { confirmed: true, decision, envelope: { protocol: "braavo.signed-approval", version: 1,
       algorithm: "ES256", payload, signature: Buffer.from(bytes).toString("base64url") } };
   }
-  return { event, owner, tx, sign, source, run: (choice?: unknown) =>
+  return { event, owner, tx, sign, source, state, run: (choice?: unknown) =>
     runWithTenant("t", () => telegramGate(source, "one", choice)) };
 }
 
@@ -121,6 +126,54 @@ it.each(["message", "missing", "unconfirmed", "nonce", "opposite", "expired", "i
 
 it("rejects signed decisions beyond the phone review byte limit", async () => {
   const f = await fixture("APPROVED", "界".repeat(5500));
+  expect(await f.run(await f.sign("APPROVED"))).toBeNull();
+  expect(f.tx.committed).toBe(false);
+});
+
+const later = new Date(now + 40000);
+it.each([
+  ["revoked", { revokedAt: new Date(now) }], ["relinked", { bindingId: "new" }], ["sender", { senderId: "7" }],
+  ["chat", { chatId: "7" }], ["bot", { botId: "7" }], ["reverified", { verifiedAt: new Date(3) }],
+  ["extended", { expiresAt: later }], ["user", { phone: { ...phone, userId: "other" } }],
+  ["session", { phone: { ...phone, sessionId: "other" } }], ["tenant", { phone: { ...phone, tenantId: "other" } }],
+  ["extra", { username: "u" }], ["nested", { phone: { ...phone, deviceId: "d" } }],
+] as const)("rolls back a signed decision when the channel owner is no longer current: %s", async (_, patch) => {
+  for (const decision of ["APPROVED", "REJECTED"] as const) {
+    const f = await fixture(decision);
+    f.state.current = { ...structuredClone(f.owner), ...patch };
+    expect(await f.run(await f.sign(decision))).toBeNull();
+    expect(f.tx.committed).toBe(false);
+  }
+});
+it.each(["missing", "throws", "status"])("fails closed when the current owner lookup is %s", async scenario => {
+  const f = await fixture(scenario === "status" ? "STATUS" : "APPROVED");
+  if (scenario === "missing" || scenario === "status") f.state.current = null;
+  if (scenario === "throws") f.source.current = async () => { throw new Error("offline"); };
+  expect(await f.run(scenario === "status" ? undefined : await f.sign("APPROVED"))).toBeNull();
+  expect(f.tx.committed).toBe(false);
+});
+it("rechecks the current owner inside the decision transaction after the signed write", async () => {
+  const f = await fixture("APPROVED");
+  const seen: boolean[] = [];
+  f.source.current = async (tx, bindingId) => {
+    seen.push((tx as unknown as typeof f.tx).committed);
+    return { ...structuredClone(f.owner), bindingId };
+  };
+  expect(await f.run(await f.sign("APPROVED"))).toEqual({ status: "APPROVED" });
+  expect(seen).toEqual([true]);
+});
+it("rechecks the current owner on the status path", async () => {
+  const f = await fixture();
+  let calls = 0;
+  const current = f.source.current;
+  f.source.current = async (tx, bindingId) => { calls++; return current(tx, bindingId); };
+  expect(await f.run()).toEqual({ status: "PENDING" });
+  expect(calls).toBe(1);
+});
+it("rolls back when the grant expires while the owner is rechecked", async () => {
+  const f = await fixture("APPROVED");
+  const current = f.source.current;
+  f.source.current = async (tx, bindingId) => { f.tx.time += 90000; return current(tx, bindingId); };
   expect(await f.run(await f.sign("APPROVED"))).toBeNull();
   expect(f.tx.committed).toBe(false);
 });

@@ -319,14 +319,16 @@ test("the workflow: manual only, main only, production environment, one run at a
   assert.doesNotMatch(workflow, /^\s+(push|pull_request|pull_request_target|schedule|workflow_run):/m);
   assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
   assert.match(workflow, /environment: production/);
-  assert.match(workflow, /concurrency:\n  group: ops-restore-drill\n  cancel-in-progress: false/);
+  assert.match(workflow, /concurrency:\n  group: ops-production-db-change\n  cancel-in-progress: false/);
   assert.match(workflow, /approved_sha:/);
   assert.match(workflow, /\[\[ "\$GITHUB_SHA" == "\$APPROVED_SHA" \]\]/);
   // Inputs reach the shell through env only, never interpolated into the script body.
   const runBody = workflow.split("        run: |\n")[1];
   assert.ok(runBody && !/\$\{\{/.test(runBody), "no ${{ }} expression inside the run script");
-  assert.match(workflow, /'timeout -k 60 1500 bash -s -- '"\$DRILL_MODE" < scripts\/restore-drill-remote\.sh/, "the whole remote run is time-boxed; the mode is a validated argument");
-  assert.match(workflow, /\[\[ "\$DRILL_MODE" =~ \^\(check\|full\)\$ \]\]/, "the mode is validated before it reaches the shell command");
+  assert.match(workflow, /'timeout -k 60 2100 bash -s -- '"\$DRILL_MODE" < "\$payload_file"/, "the whole remote run is time-boxed; the mode is a validated argument");
+  assert.match(workflow, /cat scripts\/restore-drill-remote\.sh\n/, "the payload ends with the checked-out script");
+  assert.match(workflow, /if \[\[ "\$DRILL_MODE" == rehearse \]\]; then\n/, "SQL assignments precede the script only in rehearse mode");
+  assert.match(workflow, /\[\[ "\$DRILL_MODE" =~ \^\(check\|full\|rehearse\)\$ \]\]/, "the mode is validated before it reaches the shell command");
   assert.match(workflow, /mode:\n(?:.*\n)*?        default: check\n/, "check is the default mode");
   assert.match(workflow, /-o ServerAliveInterval=15 -o ServerAliveCountMax=4/, "a dead SSH session is noticed");
   assert.match(workflow, /ref: \$\{\{ github\.sha \}\}/, "checkout names the dispatched commit");
@@ -495,7 +497,7 @@ test("an unknown mode is NOT RUN before anything else happens", () => {
 });
 
 test("the workflow accepts only the result that belongs to the mode (full: PASS, check: PRECHECK-PASS)", () => {
-  assert.match(workflow, /DRILL_MODE" == full \]\]; then\s+grep -Eqx 'result: PASS'/);
+  assert.match(workflow, /DRILL_MODE" == full \|\| "\$DRILL_MODE" == rehearse \]\]; then\s+grep -Eqx 'result: PASS'/);
   assert.match(workflow, /else\s+grep -Eqx 'result: PRECHECK-PASS'/);
   assert.doesNotMatch(workflow, /PASS\|PRECHECK-PASS/);
 });

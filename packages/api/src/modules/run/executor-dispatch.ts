@@ -1,10 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, type webcrypto } from "node:crypto";
 import type { Prisma } from "@prisma/client";
+import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import {
-  claimSchema, effectHash, enrollSchema, fresh, reportSchema, settleSchema, statement, uuidSchema, verifyStatement,
-  type Actor, type AttemptBinding,
+  abandonedResultHash, abandonSchema, claimSchema, computerIdFor, effectHash, enrollSchema, fresh, reportSchema,
+  settleSchema, statement, uuidSchema, verifyStatement, dispatchProofTtlMs, dispatchStatement, stepDigest,
+  type Actor, type AttemptBinding, type DispatchClaims,
 } from "./executor-contract";
 import { current, enabled as assignmentsEnabled, reportIn, reserveIn, scoped } from "./execution-assignment";
 
@@ -43,6 +45,15 @@ async function lockedKey(tx: Tx, a: Actor, computerId: string, keyId: string) {
   return row?.public_key ?? null;
 }
 
+// Same owner eligibility as device pairing: verified email, ADMIN or OWNER,
+// share-locked for the rest of the transaction.
+async function eligibleOwner(tx: Tx, a: Actor) {
+  const [owner] = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM users WHERE id = ${a.userId} AND tenant_id = ${a.tenantId}
+      AND email_verified_at IS NOT NULL AND role IN ('ADMIN','OWNER') FOR SHARE`;
+  return Boolean(owner);
+}
+
 // Lost races and duplicates fail closed as null. A null is never success
 // and never permission to dispatch again; settle and report may be resent
 // safely because both are once-only in the database.
@@ -61,12 +72,10 @@ export async function enrollExecutor(actor: Actor, body: unknown, now = Date.now
   const parsed = enrollSchema.safeParse(body);
   if (!parsed.success || !fresh(parsed.data.issuedAtMs, now)) return null;
   const b = parsed.data;
+  if (b.computerId !== computerIdFor(actor, b.publicKey)) return null;
   if (!await verifyStatement(b.publicKey, b.signature, statement.enroll(actor, b))) return null;
   return guarded(actor.tenantId, async tx => {
-    const [owner] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM users WHERE id = ${actor.userId} AND tenant_id = ${actor.tenantId}
-        AND email_verified_at IS NOT NULL AND role IN ('ADMIN','OWNER') FOR SHARE`;
-    if (!owner) return null;
+    if (!await eligibleOwner(tx, actor)) return null;
     await tx.executorCredential.create({ data: {
       computerId: b.computerId, keyId: b.keyId, publicKey: b.publicKey, tenantId: actor.tenantId, userId: actor.userId,
     } });
@@ -131,6 +140,38 @@ export async function reportAssignment(actor: Actor, body: unknown, now = Date.n
   })) === true;
 }
 
+// One effect per step. A retry, resume or recovery opens a new run_steps
+// row, and a pipeline edit can move a step to another position, so the
+// block does not key on the row or the position:
+// the rule keys on run and step name (computer steps must have unique names
+// in their pipeline, enforced by executeStep and the offers):
+// - while an effect of that step is unknown, it is not dispatched again;
+// - once an effect of that step succeeded (also a late success), it is never
+//   dispatched again; the worker adopts the earlier success instead.
+// Failed and owner-abandoned effects do not block. Residual: renaming a step
+// lifts its block, and two attempts live at the same instant are not
+// serialized here (the runner opens a new row only after the previous one
+// stopped running).
+async function priorIn(tx: Tx, actor: Actor, runId: string, name: string) {
+  const { tenantId } = actor;
+  const unknown = await tx.executionEffect.findFirst({ where: { tenantId, settledAt: null,
+    assignment: { tenantId, runId, step: { runId, name } } }, select: { id: true } });
+  const done = await tx.executionEffect.findFirst({ where: { tenantId, outcome: "succeeded",
+    assignment: { tenantId, runId, step: { runId, name } } }, orderBy: { settledAt: "asc" }, select: { id: true } });
+  const succeeded = done ? await readIn(tx, actor, { id: done.id }) : null;
+  return { unknown: Boolean(unknown), succeeded: succeeded?.status === "settled" ? succeeded : null };
+}
+
+// Earlier effects that decide a step's attempt (worker side).
+export async function stepPrior(actor: Actor, runId: string, stepId: string) {
+  if (!executorContractEnabled()) return null;
+  return guarded(actor.tenantId, async tx => {
+    const step = await tx.runStep.findFirst({ where: { id: stepId, runId, run: { tenantId: actor.tenantId } },
+      select: { name: true } });
+    return step ? priorIn(tx, actor, runId, step.name) : null;
+  });
+}
+
 // Exact effect dispatcher. Server side only, after the executor has
 // acknowledged the live assignment. One effect per assignment, and none
 // while an earlier attempt of the same step is still unsettled: unknown is
@@ -162,11 +203,11 @@ export async function dispatchEffect(actor: Actor, assignmentId: string) {
     if (!a) return null;
     const binding: AttemptBinding = { ...actor, runId: a.run_id, stepId: a.step_id, attempt: a.attempt,
       sessionId: a.session_id, revision: Number(a.revision) };
-    if (await tx.executionEffect.findFirst({ where: { tenantId, settledAt: null,
-      assignment: { tenantId, runId: a.run_id, stepId: a.step_id } }, select: { id: true } })) return null;
     const step = await tx.runStep.findFirst({ where: { id: a.step_id, runId: a.run_id, run: { tenantId } },
       select: { stepIndex: true, name: true, input: true } });
     if (!step) return null;
+    const prior = await priorIn(tx, actor, a.run_id, step.name);
+    if (prior.unknown || prior.succeeded) return null;
     const hash = effectHash(binding, step);
     const effect = await tx.executionEffect.create({ data: { tenantId, assignmentId: a.id, effectHash: hash },
       select: { id: true } });
@@ -215,6 +256,9 @@ async function readIn(tx: Tx, actor: Actor, by: { id: string } | { assignmentId:
     dispatchedAt: e.dispatchedAt.toISOString() };
   // Unsettled is unknown, never success, failure or permission to retry.
   if (!e.settledAt || !e.outcome || !e.resultHash) return { status: "unknown" as const, ...base };
+  // The owner gave up waiting: whether the effect happened stays unknown.
+  // Never success, never a failure report from the computer.
+  if (e.resultHash === abandonedResultHash) return { status: "abandoned" as const, ...base, settledAt: e.settledAt.toISOString() };
   return { status: "settled" as const, ...base, outcome: e.outcome as "succeeded" | "failed",
     resultHash: e.resultHash, settledAt: e.settledAt.toISOString() };
 }
@@ -229,4 +273,92 @@ export async function readSettlement(actor: Actor, effectId: string) {
 export async function readDispatch(actor: Actor, assignmentId: string) {
   if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success) return null;
   return guarded(actor.tenantId, tx => readIn(tx, actor, { assignmentId }));
+}
+
+// Platform dispatch key: P-256 PKCS#8 (base64url) in EXECUTOR_DISPATCH_KEY
+// with its id in EXECUTOR_DISPATCH_KID, provisioned by the operator. Absent
+// or invalid means no proof is issued, and executors refuse to arm.
+const kidSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/);
+let signer: { raw: string; kid: string; key: Promise<webcrypto.CryptoKey | null> } | undefined;
+function dispatchSigner() {
+  const raw = process.env.EXECUTOR_DISPATCH_KEY ?? "";
+  const kid = process.env.EXECUTOR_DISPATCH_KID ?? "";
+  if (!raw || !kidSchema.safeParse(kid).success) return null;
+  if (signer?.raw !== raw || signer.kid !== kid) {
+    signer = { raw, kid, key: crypto.subtle.importKey("pkcs8", new Uint8Array(Buffer.from(raw, "base64url")),
+      { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]).catch(() => null) };
+  }
+  return signer;
+}
+
+async function dispatchProof(actor: Actor, work: Omit<DispatchClaims, "kid" | "stepDigest" | "issuedAtMs" | "expiresAtMs">,
+  step: { stepIndex: number; name: string; input: unknown }) {
+  const s = dispatchSigner();
+  const key = s && await s.key;
+  if (!s || !key) return undefined;
+  const issuedAtMs = Date.now();
+  const claims: DispatchClaims = { ...work, kid: s.kid, stepDigest: stepDigest(step), issuedAtMs,
+    expiresAtMs: issuedAtMs + dispatchProofTtlMs };
+  const signature = Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key,
+    new TextEncoder().encode(dispatchStatement(actor, claims)))).toString("base64url");
+  return { alg: "ES256" as const, kid: s.kid, stepDigest: claims.stepDigest, issuedAtMs, expiresAtMs: claims.expiresAtMs,
+    signature };
+}
+
+// Work for the assigned computer: the dispatched effect with the exact
+// server step snapshot it is bound to, only while it is still unknown, the
+// computer still holds the assignment and the step is still that attempt
+// (a step's input only changes together with a new attempt, which ends the
+// assignment). With a dispatch key configured it carries a platform proof
+// (executor-contract.md, "Dispatch proof"); the executor sends nothing back
+// but its signed settlement.
+export async function readAssignedWork(actor: Actor, assignmentId: string, computerId: string) {
+  if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success ||
+      !uuidSchema.safeParse(computerId).success) return null;
+  const work = await guarded(actor.tenantId, async tx => {
+    const live = await tx.executionAssignment.findFirst({ where: { id: assignmentId, tenantId: actor.tenantId,
+      userId: actor.userId, computerId, ended: false }, select: { id: true } });
+    if (!live) return null;
+    const e = await readIn(tx, actor, { assignmentId });
+    if (!e || e.status !== "unknown") return null;
+    const step = await tx.runStep.findFirst({ where: { id: e.stepId, runId: e.runId, status: "RUNNING",
+      startedAt: new Date(e.attempt), run: { tenantId: actor.tenantId } },
+    select: { stepIndex: true, name: true, input: true } });
+    return step ? { ...e, step } : null;
+  });
+  if (!work) return null;
+  const { effectId, effectHash: hash, runId, stepId, attempt, sessionId } = work;
+  const proof = await dispatchProof(actor, { computerId, assignmentId, effectId, effectHash: hash, runId, stepId,
+    attempt, sessionId }, work.step);
+  return proof ? { ...work, proof } : work;
+}
+
+// Owner abandon of an effect left unknown, for example after its computer
+// was revoked or its step timed out. Only the owner of the effect with the
+// enrollment eligibility, naming the exact effect hash, and only once the
+// computer can no longer report it live: its assignment has ended or its
+// credential is revoked. Recorded once, in place of a settlement; a late
+// settlement then loses. Readback says "abandoned", never success, and the
+// step may be dispatched again. The original effect may still have
+// happened: the owner accepts that by abandoning it.
+export async function abandonEffect(actor: Actor, effectId: string, body: unknown) {
+  if (!executorContractEnabled() || !uuidSchema.safeParse(effectId).success) return null;
+  const parsed = abandonSchema.safeParse(body);
+  if (!parsed.success) return null;
+  return guarded(actor.tenantId, async tx => {
+    if (!await eligibleOwner(tx, actor)) return null;
+    const effect = await tx.executionEffect.findFirst({ where: {
+      id: effectId, tenantId: actor.tenantId, settledAt: null, effectHash: parsed.data.effectHash,
+      assignment: { tenantId: actor.tenantId, userId: actor.userId },
+    }, select: { id: true, assignment: { select: { ended: true, computerId: true } } } });
+    if (!effect) return null;
+    if (!effect.assignment.ended && await tx.executorCredential.findFirst({ where: {
+      computerId: effect.assignment.computerId, tenantId: actor.tenantId, revokedAt: null,
+    }, select: { computerId: true } })) return null;
+    const done = await tx.executionEffect.updateMany({ where: { id: effect.id, tenantId: actor.tenantId, settledAt: null },
+      data: { settledAt: new Date(), outcome: "failed", resultHash: abandonedResultHash } });
+    if (done.count !== 1) return null;
+    await audit(tx, actor, "abandon", effect.id);
+    return readIn(tx, actor, { id: effect.id });
+  });
 }

@@ -22,7 +22,7 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
     const { changeWorkSession, joinWorkSession, readWorkSession } = await import("../../../lib/work-session");
     const { runWithTenant } = await import("../../../lib/tenant-context");
     const { tenantTx } = await import("../../../lib/db");
-    const { statement, effectHash } = await import("../executor-contract");
+    const { statement, effectHash, computerIdFor, abandonedResultHash } = await import("../executor-contract");
     const x = await import("../executor-dispatch");
     const db = makeClient();
     const { tenantId, companyId, pipelineId } = await seedTenant(db, "executor");
@@ -56,8 +56,10 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
 
       const a = await keypair();
       const b = await keypair();
-      const ca = { computerId: randomUUID(), keyId: "desk-a", connectionId: randomUUID() };
-      const cb = { computerId: randomUUID(), keyId: "cli-b", connectionId: randomUUID() };
+      // The computer id is derived from tenant, user and key, never chosen.
+      const ca = { computerId: computerIdFor(actor, a.publicKey), keyId: "desk-a", connectionId: randomUUID() };
+      const cb = { computerId: computerIdFor(actor, b.publicKey), keyId: "cli-b", connectionId: randomUUID() };
+      expect(ca.computerId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
       const enrollBody = async (k: typeof a, c: typeof ca, who = actor, issuedAtMs = Date.now()) => {
         const body = { computerId: c.computerId, keyId: c.keyId, publicKey: k.publicKey, issuedAtMs };
         return { ...body, signature: await k.sign(statement.enroll(who, body)) };
@@ -85,8 +87,13 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       // Validly signed but stale, a foreign-tenant actor, an ineligible member, an uppercase id.
       expect(await x.enrollExecutor(actor, await enrollBody(a, ca, actor, Date.now() - 60_000))).toBeNull();
       const foreign = { tenantId: other.tenantId, userId };
-      expect(await x.enrollExecutor(foreign, await enrollBody(a, ca, foreign))).toBeNull();
-      expect(await x.enrollExecutor(stranger, await enrollBody(a, ca, stranger))).toBeNull();
+      expect(await x.enrollExecutor(foreign, await enrollBody(a, { ...ca, computerId: computerIdFor(foreign, a.publicKey) },
+        foreign))).toBeNull();
+      expect(await x.enrollExecutor(stranger, await enrollBody(a, { ...ca, computerId: computerIdFor(stranger, a.publicKey) },
+        stranger))).toBeNull();
+      // A chosen (non-derived) id is refused before anything is looked up, so a
+      // failed enrollment says nothing about ids enrolled in other tenants.
+      expect(await x.enrollExecutor(actor, await enrollBody(a, { ...ca, computerId: randomUUID() }))).toBeNull();
       const upper = { ...ca, computerId: ca.computerId.toUpperCase() };
       expect(await x.enrollExecutor(actor, await enrollBody(a, upper))).toBeNull();
       expect(await x.enrollExecutor(actor, await enrollBody(a, ca))).toEqual({ computerId: ca.computerId, keyId: ca.keyId });
@@ -132,6 +139,13 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       expect(await x.readDispatch(stranger, assignmentId)).toBeNull();
       expect(await x.readSettlement(actor, effect.effectId)).toMatchObject({ status: "unknown", effectHash: effect.effectHash });
       expect(await x.readSettlement(stranger, effect.effectId)).toBeNull();
+      // The assigned computer reads its work with the exact server snapshot; nobody else does.
+      expect(await x.readAssignedWork(actor, assignmentId, ca.computerId)).toMatchObject({ status: "unknown",
+        effectId: effect.effectId, effectHash: effect.effectHash, step: { stepIndex: 0, name: "write", input } });
+      expect(await x.readAssignedWork(actor, assignmentId, cb.computerId)).toBeNull();
+      expect(await x.readAssignedWork(stranger, assignmentId, ca.computerId)).toBeNull();
+      // The live computer still holds it: the owner cannot abandon it yet.
+      expect(await x.abandonEffect(actor, effect.effectId, { effectHash: effect.effectHash })).toBeNull();
 
       // While this effect is unknown, a new attempt of the same step on another live computer gets no effect.
       const early = new Date(attempt.getTime() + 5);
@@ -151,11 +165,19 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       expect(await x.settleEffect(actor, await settleBody(a, ca, { ...d, effectHash: "b".repeat(64) }))).toBeNull();
       const signedFailed = await settleBody(a, ca, d, "failed");
       expect(await x.settleEffect(actor, { ...signedFailed, outcome: "succeeded" })).toBeNull();
-      const settled = await x.settleEffect(actor, await settleBody(a, ca, d));
-      expect(settled).toMatchObject({ status: "settled", outcome: "succeeded", resultHash: "a".repeat(64),
+      // The reserved abandon hash can never come from a computer.
+      const reserved = { ...ca, effectId: d.effectId, outcome: "failed", resultHash: abandonedResultHash, issuedAtMs: Date.now() };
+      expect(await x.settleEffect(actor, { ...reserved, signature: await a.sign(statement.settle(actor, { ...reserved, ...d })) }))
+        .toBeNull();
+      // Settled as failed: a failed effect does not block its step position
+      // (a succeeded one does, for good; see executor-worker.db.test.ts).
+      const settled = await x.settleEffect(actor, await settleBody(a, ca, d, "failed"));
+      expect(settled).toMatchObject({ status: "settled", outcome: "failed", resultHash: "a".repeat(64),
         effectHash: effect.effectHash, assignmentId, computerId: ca.computerId, runId, stepId });
-      expect(await x.settleEffect(actor, await settleBody(a, ca, d, "failed"))).toBeNull();
+      expect(await x.settleEffect(actor, await settleBody(a, ca, d))).toBeNull();
       expect(await x.readSettlement(actor, effect.effectId)).toEqual(settled);
+      expect(await x.readAssignedWork(actor, assignmentId, ca.computerId)).toBeNull();
+      expect(await x.abandonEffect(actor, effect.effectId, { effectHash: effect.effectHash })).toBeNull();
 
       // Positive control: once settled, the live parallel attempt gets its own effect,
       // and its settlement ends its still-live assignment.
@@ -195,9 +217,30 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       expect(await x.claimAssignment(actor, after, await claimBody(a, ca, after))).toBeNull();
       expect(await x.enrollExecutor(actor, await enrollBody(a, ca))).toBeNull();
 
+      // Owner abandon: only the eligible owner, naming the exact effect hash,
+      // once the computer can no longer report it (revoked here). Recorded
+      // once; a late settlement loses; readback is "abandoned", never success.
+      const abandon = { effectHash: effect2.effectHash };
+      expect(await x.abandonEffect(stranger, effect2.effectId, abandon)).toBeNull();
+      expect(await x.abandonEffect(actor, effect2.effectId, { effectHash: "c".repeat(64) })).toBeNull();
+      expect(await x.abandonEffect(actor, effect2.effectId, { ...abandon, extra: 1 })).toBeNull();
+      const gaveUp = await x.abandonEffect(actor, effect2.effectId, abandon);
+      expect(gaveUp).toMatchObject({ status: "abandoned", effectId: effect2.effectId, effectHash: effect2.effectHash });
+      expect(gaveUp).not.toHaveProperty("outcome");
+      expect(await x.abandonEffect(actor, effect2.effectId, abandon)).toBeNull();
+      expect(await x.readSettlement(actor, effect2.effectId)).toEqual(gaveUp);
+      // Positive control: the step can be dispatched again on a live computer.
+      const third = (await x.claimAssignment(actor, after, await claimBody(b, cb, after)))!;
+      expect(third).toBeTruthy();
+      expect(await x.reportAssignment(actor, await reportBody(b, cb, third, 1))).toBe(true);
+      expect(await x.dispatchEffect(actor, third)).toMatchObject({ assignmentId: third, computerId: cb.computerId });
+
       // A closed session invalidates claims even for a live key.
       await db.$transaction(tx => changeWorkSession(tx, actor, companyId, sessionId));
-      expect(await x.claimAssignment(actor, after, await claimBody(b, cb, after))).toBeNull();
+      const closedAt = new Date(last.getTime() + 1);
+      await db.runStep.update({ where: { id: stepId }, data: { startedAt: closedAt } });
+      const closed = { ...binding, attempt: closedAt, revision: binding.revision };
+      expect(await x.claimAssignment(actor, closed, await claimBody(b, cb, closed))).toBeNull();
       expect(await x.readSettlement(actor, randomUUID())).toBeNull();
       expect(await x.dispatchEffect(actor, "not-a-uuid")).toBeNull();
     } finally {

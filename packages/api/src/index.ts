@@ -30,6 +30,7 @@ import { clientErrorMetrics } from "./middleware/clientErrorMetrics";
 import { companyRouter } from "./modules/company/router";
 import { pipelineRouter } from "./modules/pipeline/router";
 import { runRouter } from "./modules/run/router";
+import { executorRouter } from "./modules/run/executor.router";
 import { jobsRouter } from "./modules/jobs/router";
 import { handoffRouter } from "./modules/run/handoff.router";
 import { approvalRouter } from "./modules/approval/router";
@@ -86,6 +87,7 @@ import { initOutreachWorker } from "./modules/outreach/sequence-runner";
 import { initConsolidationCron, stopConsolidationCron } from "./modules/memory/consolidation-cron";
 import { initApprovalExpiryCron, stopApprovalExpiryCron } from "./modules/approval/expiry-cron";
 import { initJobAlerts, stopJobAlerts } from "./modules/inbox/job-alert";
+import { initBudgetAlertDelivery, stopBudgetAlertDelivery } from "./modules/spend-cap/alert-delivery";
 import { initPendingSweeper, stopPendingSweeper } from "./modules/run/pending-sweeper";
 import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
 import { initHoldSettlement, stopHoldSettlement } from "./lib/hold-settlement";
@@ -287,6 +289,8 @@ api.use("/devices", deviceRouter);
 api.use("/companies", companyRouter);
 api.use("/pipelines", pipelineRouter);
 api.use("/runs", runRouter);
+// BRA-428 G21: desktop/CLI executor transport (owner token + enrolled key). 404 while EXECUTOR_CONTRACT is off.
+api.use("/executor/v1", executorRouter());
 api.use("/jobs", jobsRouter);
 // Tenant-wide handoff ledger list (E3/T5) — the per-run history lives under
 // /runs/:id/handoffs on runRouter; this is the cross-run "what's waiting for a
@@ -397,6 +401,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   // PENDING koşuyu yeniden kuyruğa alır (≤24 sa) ya da FAILED yapar (>24 sa).
   initPendingSweeper();
   initJobAlerts();
+  initBudgetAlertDelivery(); // AJS-03: no-op unless BUDGET_ALERT_DELIVERY=true
   initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
   initHoldSettlement(); // MAL-01: no-op unless PROVIDER_SPEND_CAP=true; closes stale open holds at their worst case
 
@@ -466,6 +471,7 @@ process.on("SIGTERM", async () => {
   stopApprovalExpiryCron();
   stopPendingSweeper();
   await stopJobAlerts();
+  await stopBudgetAlertDelivery();
   stopIapReverifySweeper();
   stopHoldSettlement();
   stopExternalPoller();

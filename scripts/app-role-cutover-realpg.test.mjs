@@ -1,0 +1,339 @@
+// BRA-174 step 2 (EKP-01): .github/workflows/ops-app-role-cutover.yml + scripts/app-role-cutover-remote.sh.
+//  1. Workflow contract (static) and the public-log filter.
+//  2. The remote script against a REAL throw-away PostgreSQL. Host plumbing is faked under a temp root
+//     (CUTOVER_HERMETIC_ROOT): sudo, docker and flock are shims; `docker compose up ... api` (re)starts a fake "API" that
+//     holds one TCP connection to PostgreSQL with the user and password it reads from RUNTIME_DATABASE_URL in the .env
+//     (else the owner). aicos_app must authenticate with scram-sha-256 over TCP, so the API only connects if the
+//     password the script generated really is the role's password. The server logs every statement (log_statement=all)
+//     and the test proves the password reaches neither stdout nor the server log.
+// Skipped without PostgreSQL server binaries or as root; REQUIRE_REAL_PG=1 (CI) turns a skip into a failure.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test, { after, before } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p) => readFileSync(join(ROOT, p), "utf8");
+const WORKFLOW = read(".github/workflows/ops-app-role-cutover.yml");
+const SCRIPT = read("scripts/app-role-cutover-remote.sh");
+const SETUP_SQL = read("packages/db/scripts/app-role-setup.sql");
+const VERIFY_SQL = read("packages/db/scripts/app-role-verify.sql");
+const EXPECTED = read("packages/db/scripts/app-role-verify.expected-nologin.txt");
+const MIGRATION = read("packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql");
+const ROLLBACK = read("scripts/tenants-delete-policy-rollback.sql");
+const FUNCTION_SQL = read("packages/db/prisma/migrations/20260616000000_tenant_rls/migration.sql").match(/CREATE OR REPLACE FUNCTION current_tenant_id\(\)[\s\S]*?\$\$;/)?.[0];
+const FILTER = WORKFLOW.match(/grep -E '(\^\([^']*\$)' "\$raw_out"/)?.[1];
+const RELEASE = "a".repeat(40);
+
+test("workflow: dispatch only, approved_sha, modes check|apply|rollback, main only, production, shared concurrency", () => {
+  assert.match(WORKFLOW, /^on:\n  workflow_dispatch:\n/m);
+  assert.doesNotMatch(WORKFLOW, /^\s+(push|pull_request|pull_request_target|schedule|workflow_run|release):/m);
+  assert.match(WORKFLOW, /approved_sha:\n\s+description:[^\n]*\n\s+required: true\n\s+type: string/);
+  assert.match(WORKFLOW, /default: check\n\s+type: choice\n\s+options:\n\s+- check\n\s+- apply\n\s+- rollback\n/);
+  assert.match(WORKFLOW, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(WORKFLOW, /environment: production/);
+  assert.match(WORKFLOW, /permissions:\n  contents: read\n/);
+  assert.match(WORKFLOW, /concurrency:\n  group: ops-production-db-change\n  cancel-in-progress: false/);
+  assert.match(WORKFLOW, /\[\[ "\$GITHUB_SHA" == "\$APPROVED_SHA" \]\]/);
+  const runBody = WORKFLOW.split("        run: |\n")[1];
+  assert.ok(runBody && !/\$\{\{/.test(runBody));
+  for (const u of [...WORKFLOW.matchAll(/^\s+uses: (\S+)/gm)].map((m) => m[1])) assert.match(u, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+  const secrets = [...new Set([...WORKFLOW.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(secrets, ["LIGHTSAIL_HOST", "LIGHTSAIL_KNOWN_HOSTS", "LIGHTSAIL_SSH_KEY", "LIGHTSAIL_USER"]);
+  assert.equal([...WORKFLOW.matchAll(/^\s+ssh "\$\{ssh_args\[@\]\}"/gm)].length, 1);
+  assert.doesNotMatch(WORKFLOW, /CUTOVER_HERMETIC_ROOT/, "the workflow never sets the test root");
+  assert.doesNotMatch(WORKFLOW, /PASSWORD|RUNTIME_DATABASE_URL=/, "no secret value is built on the runner");
+});
+
+test("script: the password is generated on the host and only ever written to the role and the .env", () => {
+  assert.match(SCRIPT, /PW="\$\(od -An -N24 -tx1 \/dev\/urandom/);
+  const uses = SCRIPT.split("\n").filter((l) => /\$PW|\$\{PW\}/.test(l));
+  assert.ok(uses.every((l) => /PW=""|ALTER ROLE aicos_app WITH LOGIN PASSWORD '\$PW'|aicos_app:%s@postgres[^\n]*"\$PW"|\[\[ "\$PW" =~/.test(l)), uses.join("\n"));
+  assert.doesNotMatch(SCRIPT, /emit [a-z_]+ "\$PW"|echo[^\n]*\$PW/);
+  assert.match(SCRIPT, /SET log_statement = 'none'; SET log_min_error_statement = 'panic';/);
+});
+
+// ---- real PostgreSQL -------------------------------------------------------------------------------------------------
+const which = (name) => spawnSync("/bin/sh", ["-c", "command -v " + name], { encoding: "utf8" }).stdout.trim();
+function findPgBin() {
+  const need = ["initdb", "pg_ctl", "psql"];
+  const dirs = [];
+  const onPath = which("initdb");
+  if (onPath) dirs.push(dirname(onPath));
+  for (const base of ["/usr/lib/postgresql", "/opt/homebrew/opt", "/usr/local/opt"]) {
+    if (!existsSync(base)) continue;
+    for (const d of readdirSync(base).sort().reverse()) if (/^postgresql(@?\d+)?$/.test(d) || /^\d+$/.test(d)) dirs.push(join(base, d, "bin"));
+  }
+  return dirs.find((d) => need.every((n) => existsSync(join(d, n)))) ?? null;
+}
+const PGBIN = findPgBin();
+const skipReason = process.getuid?.() === 0 ? "running as root (initdb refuses)" : !PGBIN ? "no PostgreSQL server binaries found" : "";
+const SKIP = skipReason ? { skip: skipReason } : {};
+if (skipReason) console.log("# app-role-cutover real-PG tests skipped: " + skipReason);
+if (skipReason && process.env.REQUIRE_REAL_PG === "1") {
+  test("real PG tests are required here (REQUIRE_REAL_PG=1)", () => assert.fail("cannot run: " + skipReason));
+}
+
+let tmp, pgdata, port, binDir, root, sock, envFile;
+const pg = (bin) => join(PGBIN, bin);
+function sql(query, db = "aicos_prod") {
+  const r = spawnSync(pg("psql"), ["-h", sock, "-p", String(port), "-U", "aicos", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-d", db, "-c", query], { encoding: "utf8" });
+  assert.equal(r.status, 0, "psql failed: " + query.slice(0, 100) + " " + r.stderr);
+  return r.stdout.trim();
+}
+const freePort = () => new Promise((res, rej) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); s.on("error", rej); });
+const sh = (file, body) => { writeFileSync(join(binDir, file), body); chmodSync(join(binDir, file), 0o755); };
+const ENV_BASE = "POSTGRES_PASSWORD=owner-secret\nOTHER_SETTING=keep-me\n";
+const apiUser = () => sql("SELECT coalesce(string_agg(DISTINCT usename, ','), '') FROM pg_stat_activity WHERE client_addr IS NOT NULL AND application_name = 'fake-api'");
+
+before(async () => {
+  if (skipReason) return;
+  tmp = mkdtempSync(join(tmpdir(), "braavo-cutover-"));
+  pgdata = join(tmp, "pgdata"); sock = join(tmp, "s"); mkdirSync(sock);
+  port = await freePort();
+  let r = spawnSync(pg("initdb"), ["-D", pgdata, "-U", "aicos", "--auth=trust", "-E", "UTF8"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  // aicos_app must prove its password over TCP; everything else trusts (local test cluster).
+  writeFileSync(join(pgdata, "pg_hba.conf"), "local all all trust\nhost all aicos_app 127.0.0.1/32 scram-sha-256\nhost all all 127.0.0.1/32 trust\n");
+  r = spawnSync(pg("pg_ctl"), ["-D", pgdata, "-o", `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=${sock} -c log_statement=all`, "-l", join(tmp, "pg.log"), "-w", "start"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  sql("CREATE DATABASE aicos_prod", "postgres");
+  sql(FUNCTION_SQL);
+  sql(`CREATE TABLE tenants (id text PRIMARY KEY, name text);
+       CREATE TABLE users (id text PRIMARY KEY, tenant_id text REFERENCES tenants(id));
+       CREATE TABLE runs (id text PRIMARY KEY, tenant_id text);
+       CREATE TABLE approvals (id text PRIMARY KEY, run_id text);
+       CREATE TABLE notes (id serial PRIMARY KEY, body text);
+       CREATE TABLE _prisma_migrations (migration_name text, finished_at timestamptz, rolled_back_at timestamptz);
+       INSERT INTO tenants VALUES ('t1', 'a'), ('t2', 'b');`);
+  r = spawnSync(pg("psql"), ["-h", sock, "-p", String(port), "-U", "aicos", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "aicos_prod", "-1", "-f", "-"], { input: SETUP_SQL, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+
+  root = join(tmp, "root");
+  for (const d of ["app", `releases/${RELEASE}/input/ENV`]) mkdirSync(join(root, d), { recursive: true });
+  envFile = join(root, "app/.env");
+  writeFileSync(envFile, ENV_BASE);
+  writeFileSync(join(root, "releases/previous-good.json"), `{"release":"${RELEASE}","previousRelease":"${"b".repeat(40)}"}\n`);
+  writeFileSync(join(root, `releases/${RELEASE}/input/ENV/compose.prod.yaml`), "services:\n  api:\n    environment:\n      DATABASE_URL: ${RUNTIME_DATABASE_URL:-postgresql://aicos:x@postgres:5432/aicos_prod}\n");
+  writeFileSync(join(root, `releases/${RELEASE}/compose.digest-override.yaml`), "services: {}\n");
+
+  binDir = join(tmp, "bin"); mkdirSync(binDir);
+  const configFiles = `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml,${root}/releases/${RELEASE}/compose.digest-override.yaml`;
+  sh("sudo", `#!/bin/bash
+[ "$1" = "-n" ] && shift
+case "$1" in
+  chown) exit 0 ;;
+  chmod) [ "\${2#--reference=}" != "$2" ] && { chmod 600 "$4"; exit $?; }; exec "$@" ;;
+  flock) [ -e "$FAKE_ROOT/lock-busy" ] && exit 1; [ "$3" = -o ] || exit 97; shift 4; exec "$@" ;;
+  timeout) shift 4; exec "$@" ;;
+esac
+exec "$@"
+`);
+  sh("docker", `#!/bin/bash
+start_api() {  # (re)start the fake API: one TCP connection as the user in RUNTIME_DATABASE_URL (with its password), else owner
+  [ -f "$FAKE_ROOT/api.pid" ] && kill "$(cat "$FAKE_ROOT/api.pid")" 2>/dev/null; sleep 0.5
+  url="$(grep -E '^RUNTIME_DATABASE_URL=' "$1" | tail -n 1 | cut -d= -f2-)"
+  if [ -n "$url" ]; then user=aicos_app; pass="$(printf '%s' "$url" | sed -E 's#^postgresql://aicos_app:([0-9a-f]+)@.*#\\1#')"; else user=aicos; pass=; fi
+  # an IDLE pooled connection, like Prisma's: psql waits on a fifo kept open by sleep; killing psql closes the socket
+  fifo="$FAKE_ROOT/api.fifo.$$"; mkfifo "$fifo"
+  sleep 900 > "$fifo" 2>/dev/null </dev/null &
+  echo $! >> "$FAKE_ROOT/sleep.pids"
+  PGPASSWORD="$pass" PGAPPNAME=fake-api nohup "$FAKE_PGBIN/psql" -h 127.0.0.1 -p "$FAKE_PGPORT" -U "$user" -d aicos_prod -X -q < "$fifo" >/dev/null 2>&1 &
+  echo $! > "$FAKE_ROOT/api.pid"; sleep 1
+}
+case "$1" in
+  info) exit 0 ;;
+  logs) cat "$FAKE_ROOT/api.log" 2>/dev/null; exit 0 ;;
+  inspect)
+    f="$3"
+    case "$f" in
+      *State.Running*) echo true ;;
+      *State.Health.Status*) if [ -e "$FAKE_ROOT/unhealthy" ]; then echo unhealthy; else echo healthy; fi ;;
+      *compose.project.config_files*) echo "${configFiles}" ;;
+      *compose.project*) echo env ;;
+      *compose.service*) echo api ;;
+      *Networks*) echo "127.0.0.1 " ;;
+    esac; exit 0 ;;
+  compose)
+    envf=""; while [ $# -gt 0 ]; do [ "$1" = "--env-file" ] && envf="$2"; shift; done
+    start_api "$envf"; exit 0 ;;
+  exec)
+    shift; opts=""
+    while [ "$1" != "aicos-postgres" ] && [ "$1" != "aicos-backup" ]; do
+      if [ "$1" = "-e" ]; then shift; case "$1" in PGOPTIONS=*) opts="\${1#PGOPTIONS=}" ;; esac; fi
+      shift
+    done
+    if [ "$1" = "aicos-backup" ]; then
+      shift
+      if [ "$1" = stat ]; then cat "$FAKE_ROOT/dump-mtime" 2>/dev/null || date -u +%s; else echo /backups/aicos_prod_20261221-010000.sql.gz; fi
+      exit 0
+    fi
+    shift; shift
+    PGOPTIONS="$opts" PGDATABASE= exec "$FAKE_PGBIN/psql" -h "$FAKE_SOCK" -p "$FAKE_PGPORT" "$@" ;;
+esac
+exit 98
+`);
+  // the API starts on the owner connection, as in production today
+  spawnSync(join(binDir, "docker"), ["compose", "--env-file", envFile, "up"], { env: fakeEnv(), encoding: "utf8" });
+});
+after(() => {
+  if (skipReason || !tmp) return;
+  try { spawnSync("kill", [readFileSync(join(root, "api.pid"), "utf8").trim()]); } catch { /* none */ }
+  try { for (const p of readFileSync(join(root, "sleep.pids"), "utf8").split("\n").filter(Boolean)) spawnSync("kill", [p]); } catch { /* none */ }
+  spawnSync(pg("pg_ctl"), ["-D", pgdata, "-m", "immediate", "-w", "stop"], { encoding: "utf8" });
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+function fakeEnv() {
+  return { PATH: `${binDir}:/usr/bin:/bin`, HOME: tmp, FAKE_PGBIN: PGBIN, FAKE_PGPORT: String(port), FAKE_SOCK: sock, FAKE_ROOT: root, CUTOVER_HERMETIC_ROOT: root };
+}
+const b64 = (s) => Buffer.from(s).toString("base64");
+function run(mode) {
+  const r = spawnSync("bash", ["-s", "--", mode], {
+    input: `VERIFY_SQL_B64=${b64(VERIFY_SQL)}\nEXPECTED_B64=${b64(EXPECTED)}\n` + SCRIPT, encoding: "utf8", timeout: 120_000, env: fakeEnv(),
+  });
+  const lines = r.stdout.split("\n").filter(Boolean);
+  const kept = spawnSync("grep", ["-E", FILTER], { input: r.stdout, encoding: "utf8" }).stdout;
+  if (process.env.CUTOVER_DEBUG_FILE) appendFileSync(process.env.CUTOVER_DEBUG_FILE, `--- ${mode} ---\n${r.stdout}${r.stderr}`);
+  assert.equal(kept, r.stdout, "every printed line passes the public filter:\n" + r.stdout);
+  return { ...r, lines, get: (k) => lines.find((l) => l.startsWith(k + "="))?.slice(k.length + 1) };
+}
+const role = () => sql("SELECT rolcanlogin || '/' || (rolpassword IS NOT NULL) FROM pg_authid WHERE rolname = 'aicos_app'", "postgres");
+const envPassword = () => (readFileSync(envFile, "utf8").match(/^RUNTIME_DATABASE_URL=postgresql:\/\/aicos_app:([0-9a-f]+)@postgres:5432\/aicos_prod\?schema=public&connection_limit=20&pool_timeout=15$/m) ?? [])[1];
+
+test("real PG: apply is refused before BRA-359 is live, nothing written", SKIP, () => {
+  const r = run("apply");
+  assert.equal(r.status, 10, r.stdout);
+  assert.equal(r.get("before_state"), "before");
+  assert.equal(r.get("not_run_reason"), "bra-359-not-live");
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+});
+
+test("real PG: check -> apply -> check -> rollback; password never printed or logged; API really authenticates", SKIP, () => {
+  sql(MIGRATION.replace("SET LOCAL lock_timeout = '5s';", ""));
+  let r = run("check");
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(r.get("result"), "PRECHECK-PASS");
+  assert.equal(r.get("before_state"), "before");
+  assert.equal(r.get("before_api_conn_owner"), "1");
+  assert.equal(apiUser(), "aicos");
+
+  r = run("apply");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.get("result"), "PASS");
+  assert.equal(r.get("after_api_conn_app"), "1");
+  assert.equal(r.get("after_api_conn_owner"), "0");
+  assert.equal(r.get("after_app_role_login"), "true");
+  assert.equal(r.get("api_log_errors_since_switch"), "0");
+  const pw = envPassword();
+  assert.match(pw ?? "", /^[0-9a-f]{48}$/, "RUNTIME_DATABASE_URL written with the pool settings");
+  assert.ok(readFileSync(envFile, "utf8").startsWith(ENV_BASE), "the other .env lines are kept");
+  assert.equal(apiUser(), "aicos_app", "the API authenticated with the generated password (scram over TCP)");
+  assert.equal(role(), "true/true");
+  assert.ok(!r.stdout.includes(pw) && !r.stderr.includes(pw), "password not in the output");
+  assert.ok(!readFileSync(join(tmp, "pg.log"), "utf8").includes(pw), "password not in the server log (log_statement=all)");
+  const copies = readdirSync(join(root, "app")).filter((f) => f.startsWith(".env.before-bra174-"));
+  assert.equal(copies.length, 1);
+  assert.equal(readFileSync(join(root, "app", copies[0]), "utf8"), ENV_BASE, "the saved copy holds no new secret");
+
+  r = run("check");
+  assert.equal(r.get("result"), "PRECHECK-PASS");
+  assert.equal(r.get("before_state"), "applied");
+  assert.equal(r.get("api_log_errors_30m"), "0");
+
+  r = run("apply");
+  assert.equal(r.status, 10);
+  assert.equal(r.get("not_run_reason"), "state-not-before");
+
+  r = run("rollback");
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(r.get("result"), "PASS");
+  assert.equal(r.get("after_api_conn_owner"), "1");
+  assert.equal(r.get("after_api_conn_app"), "0");
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  assert.equal(apiUser(), "aicos");
+});
+
+test("real PG: an unhealthy API after the switch is rolled back in the same run", SKIP, () => {
+  writeFileSync(join(root, "unhealthy"), "");
+  try {
+    const r = run("apply");
+    assert.equal(r.status, 20, r.stdout);
+    assert.equal(r.get("apply_failed_step"), "api-not-healthy");
+    assert.equal(r.get("rolled_env_restored"), "true");
+    assert.equal(r.get("rolled_role_nologin"), "true");
+  } finally { rmSync(join(root, "unhealthy")); }
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  assert.equal(apiUser(), "aicos");
+});
+
+test("real PG: 42501 lines after the switch roll it back", SKIP, () => {
+  writeFileSync(join(root, "api.log"), '{"level":"error","code":"42501","msg":"permission denied for table x"}\n');
+  try {
+    const r = run("apply");
+    assert.equal(r.status, 20, r.stdout);
+    assert.equal(r.get("api_log_errors_since_switch"), "1");
+    assert.equal(r.get("apply_failed_step"), "api-log-errors");
+    assert.equal(r.get("auto_rolled_back"), "true");
+  } finally { rmSync(join(root, "api.log")); }
+  assert.equal(role(), "false/false");
+  assert.equal(apiUser(), "aicos");
+});
+
+test("real PG: busy deploy lock, stale dump, BRA-359 rolled back each stop before any write", SKIP, () => {
+  const copiesBefore = readdirSync(join(root, "app")).filter((f) => f.startsWith(".env.before-bra174-")).length;
+  writeFileSync(join(root, "lock-busy"), "");
+  let r = run("apply");
+  rmSync(join(root, "lock-busy"));
+  assert.equal(r.get("not_run_reason"), "deploy-lock-busy");
+  writeFileSync(join(root, "dump-mtime"), String(Math.floor(Date.now() / 1000) - 13 * 3600));
+  r = run("apply");
+  rmSync(join(root, "dump-mtime"));
+  assert.equal(r.get("not_run_reason"), "dump-not-fresh");
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  assert.equal(readdirSync(join(root, "app")).filter((f) => f.startsWith(".env.before-bra174-")).length, copiesBefore, "no new copy");
+  sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
+  r = run("apply");
+  assert.equal(r.get("not_run_reason"), "bra-359-not-live");
+});
+
+test("real PG: a SEPARATE_WORKER host is refused (this tool switches the api only)", SKIP, () => {
+  appendFileSync(envFile, "SEPARATE_WORKER=true\n");
+  try {
+    const r = run("check");
+    assert.equal(r.status, 10);
+    assert.equal(r.get("not_run_reason"), "separate-worker-unsupported");
+  } finally { writeFileSync(envFile, ENV_BASE); }
+});
+
+test("real PG: SIGTERM after the role change (outer timeout) still rolls back to the owner connection", SKIP, async () => {
+  sql(MIGRATION.replace("SET LOCAL lock_timeout = '5s';", ""));
+  writeFileSync(join(root, "unhealthy"), ""); // keeps the run in the health wait after the switch
+  const { spawn } = await import("node:child_process");
+  const child = spawn("bash", ["-s", "--", "apply"], { env: fakeEnv(), stdio: ["pipe", "pipe", "pipe"] });
+  let out = ""; child.stdout.on("data", (d) => (out += d));
+  child.stdin.end(`VERIFY_SQL_B64=${b64(VERIFY_SQL)}\nEXPECTED_B64=${b64(EXPECTED)}\n` + SCRIPT);
+  const t0 = Date.now();
+  while (!out.includes("env_written=true") && Date.now() - t0 < 60_000) await new Promise((r) => setTimeout(r, 200));
+  assert.ok(out.includes("env_written=true"), out);
+  rmSync(join(root, "unhealthy"));
+  child.kill("SIGTERM");
+  const code = await new Promise((r) => child.on("close", r));
+  assert.equal(code, 66, out);
+  assert.match(out, /apply_failed_step=signal\n/);
+  assert.match(out, /auto_rolled_back=true\n/);
+  assert.match(out, /result=FAIL\n/);
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  assert.equal(apiUser(), "aicos");
+  assert.equal(readdirSync(join(root, "app")).filter((f) => f.includes(".bra174.")).length, 0, "no temp .env left");
+  sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
+});

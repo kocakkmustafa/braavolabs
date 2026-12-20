@@ -929,7 +929,8 @@ export async function executeTool(
       data: {
         runId: context.runId,
         tenantId: context.tenantId, // SEC-BRA-05
-        ...(n8n ? { id: approvalId, expiresAt: new Date(Date.now() + 5 * 60_000) } : {}),
+        // OTO-02: the n8n window starts and ends on the database clock.
+        ...(n8n ? { id: approvalId, expiresAt: new Date((await grantClock()).getTime() + 5 * 60_000) } : {}),
         type: "EXTERNAL_CONTROL",
         description: description.slice(0, 2000),
         // BRA-UX-API-01c: riskLevel registry meta'sından; TRIGGER geri alınamaz, PAUSE/RESUME birbirinin tersi.
