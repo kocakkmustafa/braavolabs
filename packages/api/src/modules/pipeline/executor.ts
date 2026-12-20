@@ -22,6 +22,7 @@ import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marke
 import type { ToolDefinition } from "../agent/registry";
 import { requireToolNames, storedToolNames } from "./stored-tools";
 import { requireStepApproval } from "./step-approval";
+import { requireMilestoneEvidence } from "./milestone-evidence";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { modelAllowanceMicros, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
@@ -471,6 +472,27 @@ export async function executeStep(
         ? `Step "${stepLabel}" needs an agent matching "${agentRole}", but this workspace has: ${available}. Edit the step or rename an agent to match.`
         : `Step "${stepLabel}" needs an agent matching "${agentRole}", but this workspace has no agents yet. Add agents to the workspace, then re-run.`,
     );
+  }
+
+  // AJS-09 (MILESTONE_EVIDENCE_GATE, default OFF): a later stage never starts while an earlier milestone step lacks
+  // independent evidence bound to its current result. Checked before the approval gate, so no approval is asked for a
+  // stage that cannot run. The stored pipeline decides which steps are milestones, never the caller's stepDef.
+  const milestone = await requireMilestoneEvidence({
+    tenantId: run.pipeline.company.tenantId,
+    companyId: run.pipeline.companyId,
+    runId,
+    ownerUserId: run.ownerUserId ?? null,
+    planVersion: run.planVersion,
+    steps: run.pipeline.steps,
+    stepIndex,
+    stepName: stepDef.name,
+  });
+  if (!milestone.proceed) {
+    await prisma.activityLog.create({ data: {
+      tenantId: run.pipeline.company.tenantId, actor: "system", action: "run.milestone_evidence_missing",
+      resource: "run", resourceId: runId, details: { stepIndex, stepName: stepLabel },
+    } }).catch((logErr) => logger.warn({ runId, stepIndex, err: logErr }, "milestone gate activity log failed (non-fatal)"));
+    return { stepId: "", status: "FAILED", reasoning: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
   }
 
   // BRA-P0-03d: adım-düzeyi onay kapısı (STEP_APPROVAL_GATE, varsayılan KAPALI).
