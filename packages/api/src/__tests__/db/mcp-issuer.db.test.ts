@@ -151,6 +151,10 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
       redis.disconnect();
       await db.connector.deleteMany({ where: { slug } });
       await dropTenants(db, [tenantId]);
+      // Tenant deletion cascades through the ledger and its operators.
+      expect(await db.mcpBindingGrant.count({ where: { tenantId } })).toBe(0);
+      expect(await db.mcpIssuerOperator.count({ where: { tenantId } })).toBe(0);
+      expect(await db.tenant.count({ where: { id: tenantId } })).toBe(0);
       await db.$disconnect();
     }
   }, 30000);
