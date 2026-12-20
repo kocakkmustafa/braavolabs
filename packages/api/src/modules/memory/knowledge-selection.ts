@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
@@ -33,7 +34,7 @@ const MAX_PENDING_GRANTS_PER_USER = 4;
 
 const id = z.string().min(1).max(128);
 const selectInput = z.object({ companyId: id, grant: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();
-const answerInput = z.object({ companyId: id, documentId: z.string().uuid(), query: z.string().min(1).max(256) }).strict();
+const answerInput = z.object({ companyId: id, documentId: z.string().uuid(), query: z.string().max(256).refine(q => q.trim().length > 0) }).strict();
 const revokeInput = z.object({ documentId: z.string().uuid() }).strict();
 
 export const knowledgeSelectionEnabled = () => process.env.KNOWLEDGE_SELECTION === "true";
@@ -55,7 +56,7 @@ const sameText = (a: string, b: string) => {
 type Grant = { actor: Actor; source: DocumentSource; version: string; expiresAt: number };
 type Selection = {
   companyId: string; binding: Binding; version: string; expiresAt: number;
-  signal: AbortSignal; probe: { reads: number; failed: boolean };
+  signal: AbortSignal; probe: { failed: boolean };
 };
 
 export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () => number } = {}) {
@@ -66,6 +67,10 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
   // Turning the flag off is an emergency stop: every grant and selection is
   // destroyed, so turning it on again revives nothing. Closed sources and
   // dead bindings leave the registry instead of holding the cap.
+  // Marks reads made on behalf of one answer call, so concurrent calls cannot
+  // make a self-revoked binding look alive.
+  const answerCall = new AsyncLocalStorage<{ read: boolean }>();
+
   function sweep() {
     const t = now();
     const off = !knowledgeSelectionEnabled();
@@ -118,12 +123,13 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
     if (!version || version !== grant.version) return null;
     // Observe the reader so a binding that revoked itself (content change,
     // reader failure, closed source) is detected and removed from the cap.
-    const probe = { reads: 0, failed: false };
+    const probe = { failed: false };
     let pinnedDigest: string | null = null;
     const observed: DocumentSource = {
       signal: grant.source.signal,
       async read() {
-        probe.reads++;
+        const call = answerCall.getStore();
+        if (call) call.read = true;
         const text = await grant.source.read().catch(() => null);
         const digest = typeof text === "string" ? createHash("sha256").update(text).digest("hex") : null;
         pinnedDigest ??= digest;
@@ -163,13 +169,14 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
     // A call outside the actor's tenant context is refused without touching
     // the selection (HTTP always runs inside it; see authMiddleware).
     if (currentTenantId() !== auth.tenantId) return null;
-    const reads = selection.probe.reads;
-    const result = await selection.binding.answer({ ...auth, companyId }, query);
-    if (result) return result;
+    const call = { read: false };
+    const result = await answerCall.run(call, () => selection.binding.answer({ ...auth, companyId }, query));
+    // The flag may have been turned off while the answer was pending.
+    if (result && knowledgeSelectionEnabled()) return result;
     // A miss and a revocation look the same to the caller. Drop the selection
     // when authority no longer holds, or when the binding did not even read
     // (it revoked itself), so a later answer cannot revive it.
-    if (!knowledgeSelectionEnabled() || selection.probe.failed || selection.probe.reads === reads ||
+    if (!knowledgeSelectionEnabled() || selection.probe.failed || !call.read ||
         await membershipVersion({ ...auth, companyId }) !== selection.version) {
       selection.binding.revoke();
       own.delete(documentId);
@@ -226,7 +233,13 @@ export function createKnowledgeSelection({ now = () => Date.now() }: { now?: () 
     return live;
   }
 
-  return { issueGrant, select, answer, revoke, revokeMember, list };
+  // Emergency stop hook for callers that refuse before reaching the registry
+  // (the router gate): destroys everything while the flag is off.
+  function purge() {
+    if (!knowledgeSelectionEnabled()) sweep();
+  }
+
+  return { issueGrant, select, answer, revoke, revokeMember, list, purge };
 }
 
 export type KnowledgeSelection = ReturnType<typeof createKnowledgeSelection>;

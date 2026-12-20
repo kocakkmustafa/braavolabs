@@ -19,7 +19,9 @@ export function knowledgeSelectionRouter(selection: KnowledgeSelection, now = ()
   const notFound = () => new AppError(404, "Not found");
   const gate = (_req: Request, res: Response, next: NextFunction) => {
     res.set("Cache-Control", "private, no-store");
-    next(knowledgeSelectionEnabled() ? undefined : notFound());
+    if (knowledgeSelectionEnabled()) return next();
+    selection.purge();
+    next(notFound());
   };
   const shared = rateLimit({
     windowMs: WINDOW_MS, maxRequests: MAX_REQUESTS, keyPrefix: "rl:memory:knowledge-selection",

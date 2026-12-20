@@ -55,6 +55,7 @@ beforeEach(() => {
   join();
   selection = createKnowledgeSelection();
   router = knowledgeSelectionRouter(selection);
+  db.user.findFirst.mockClear();
   db.user.findFirst.mockResolvedValue({ id: own.userId, tenantId: own.tenantId, role: "MEMBER" });
 });
 
@@ -76,6 +77,16 @@ describe("knowledge selection bridge", () => {
     expect(off.status).toBe(404);
     expect(db.user.findFirst).not.toHaveBeenCalled();
     vi.stubEnv("KNOWLEDGE_SELECTION", "true");
+    // An HTTP request while OFF purges the registry even if nothing else runs.
+    const run = <T>(fn: () => Promise<T>) => runWithTenant(own.tenantId, fn);
+    const g = (await grant())!;
+    const { documentId } = (await run(() => selection.select(own, { companyId: "co-A", grant: g })))!;
+    const pending = (await grant())!;
+    vi.stubEnv("KNOWLEDGE_SELECTION", "false");
+    expect((await fetch(`${base}/knowledge/selections`, { method: "POST" })).status).toBe(404);
+    vi.stubEnv("KNOWLEDGE_SELECTION", "true");
+    expect(await run(() => selection.answer(own, { companyId: "co-A", documentId, query: "fact" }))).toBeNull();
+    expect(await run(() => selection.select(own, { companyId: "co-A", grant: pending }))).toBeNull();
     expect((await fetch(`${base}/knowledge/selections`, { method: "POST" })).status).toBe(401);
   });
 
@@ -106,6 +117,8 @@ describe("knowledge selection bridge", () => {
     // Content change: the binding revokes itself and the registry drops it.
     docs[0].read.mockResolvedValue("edited");
     expect(await run(() => selection.answer(own, { companyId: "co-A", documentId: ids[0], query: "fact" }))).toBeNull();
+    // A blank query is refused without touching the selection.
+    expect(await run(() => selection.answer(own, { companyId: "co-A", documentId: ids[2], query: "  " }))).toBeNull();
     // A plain miss keeps the selection.
     expect(await run(() => selection.answer(own, { companyId: "co-A", documentId: ids[2], query: "absent" }))).toBeNull();
     // Closed source: swept.
