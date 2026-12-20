@@ -68,6 +68,9 @@ describe.skipIf(!hasTestDb)("EK2-03 ordered verdict", () => {
       process.env.MCP_AUTHORITY_READ = "true";
       await expect(read()).rejects.toMatchObject({ statusCode: 404 });
       process.env.ORDERED_RULES_READ = "true";
+      delete process.env.MCP_AUTHORITY_READ;
+      await expect(read()).rejects.toMatchObject({ statusCode: 404 });
+      process.env.MCP_AUTHORITY_READ = "true";
 
       const first = await read();
       expect(first).toEqual({ version: "ordered-verdict.v1", ...target,
@@ -112,7 +115,7 @@ describe.skipIf(!hasTestDb)("EK2-03 ordered verdict", () => {
       const other = await seedTenant(db, "ek203b");
       try {
         await expect(runWithTenant(other.tenantId, () =>
-          readOrderedVerdict({ tenantId: other.tenantId, userId: accountId }, params))).rejects.toBeTruthy();
+          readOrderedVerdict({ tenantId: other.tenantId, userId: accountId }, params))).rejects.toMatchObject({ statusCode: 404 });
       } finally { await dropTenants(db, [other.tenantId]); }
 
       // Malformed query is refused before any read.

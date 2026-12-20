@@ -65,7 +65,11 @@ export async function readOrderedVerdict(actor: { tenantId: string; userId: stri
   return tenantTx(tx => orderedVerdictIn(tx, { ...parsed.data, tenantId, accountId }), { isolationLevel: "RepeatableRead" })
     .catch(error => {
       // A concurrent policy change: the client must read again, never reuse.
-      if (error?.code === "P2034" || error?.code === "40001") throw new AppError(409, "Refresh tool authority");
+      // Prisma wraps a raw-query conflict as P2010 with the SQLSTATE in meta.code.
+      if (error?.code === "P2034" ||
+          (error?.code === "P2010" && (error.meta?.code === "40001" || error.meta?.code === "40P01"))) {
+        throw new AppError(409, "Refresh tool authority");
+      }
       throw error;
     });
 }
