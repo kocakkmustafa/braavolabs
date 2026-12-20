@@ -128,6 +128,11 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
   if (opts.forceDirectReason) return direct({ fallback: opts.forceDirectReason });
   if (effective.mode === "DIRECT") return direct({});
 
+  // MAL-01: with no customer task budget (+Infinity) the first leg would run uncapped; the agent's own
+  // budgetUsdCap still bounds it (a finite run budget keeps the previous first-leg behaviour).
+  const firstLeg: Partial<ModeLoopParams> = !Number.isFinite(loopParams.budgetUsd ?? Infinity) && config.budgetUsdCap !== undefined
+    ? { budgetUsd: Math.max(0, config.budgetUsdCap - Math.max(0, opts.priorSpentUsd ?? 0)) } : {};
+
   if (effective.mode === "CASCADE") return runCascade();
   return runCompare();
 
@@ -139,7 +144,8 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     const capLeft = config.budgetUsdCap !== undefined ? config.budgetUsdCap - spent : Infinity;
     // Döngü bütçeyi tur SONUNDA denetler: çok küçük kalanla başlayan deneme yine de en az bir tam tur
     // harcar (kural #8: >%20 aşım). Bu yüzden koşu bütçesinin %5'inin altı "yetersiz" sayılır.
-    const floor = runBudgetUsd * MIN_ATTEMPT_BUDGET_FRACTION;
+    // No customer task budget (+Infinity, MAL-01): no fraction floor.
+    const floor = Number.isFinite(runBudgetUsd) ? runBudgetUsd * MIN_ATTEMPT_BUDGET_FRACTION : 0;
     if (capLeft <= 0 || capLeft < floor) return { usd: capLeft, reason: "budget_cap" };
     if (remaining <= 0 || remaining < floor) return { usd: remaining, reason: "budget" };
     return { usd: Math.min(remaining, capLeft) };
@@ -149,7 +155,7 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     const cheapModel = config.cheapModel ?? deriveCheapModel(agent.model);
     if (!cheapModel) return direct({ fallback: "no_cheap_model" });
     const threshold = config.confidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
-    const cheap = await runLoop({ ...loopParams, model: cheapModel });
+    const cheap = await runLoop({ ...loopParams, ...firstLeg, model: cheapModel });
     const confidence = confidenceOf(cheap);
     const cheapAttempt = {
       role: "cheap",
@@ -245,7 +251,7 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
         }
         budget = allow.usd;
       }
-      const run = await runLoop({ ...toolless, toolNames: [], model, ...(budget !== undefined ? { budgetUsd: budget } : {}) });
+      const run = await runLoop({ ...toolless, toolNames: [], model, ...(budget !== undefined ? { budgetUsd: budget } : firstLeg) });
       ranAny = true;
       spent += run.totalCostUsd;
       candidates.push({

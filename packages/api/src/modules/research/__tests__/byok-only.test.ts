@@ -29,7 +29,7 @@ vi.mock("../../../services/multi-model", () => ({
   compareAcrossModels: vi.fn(),
 }));
 
-import { startResearch } from "../research.service";
+import { startResearch, setSearchProviderForTests, TavilyProvider } from "../research.service";
 
 const originalResearchProvider = process.env.WEB_RESEARCH_PROVIDER;
 const originalTavilyKey = process.env.TAVILY_API_KEY;
@@ -56,6 +56,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   process.env.WEB_RESEARCH_PROVIDER = "tavily";
   process.env.TAVILY_API_KEY = "test-search-key";
+  // MAL-01: platform search keys are OFF; tests drive the loop through the test-only seam.
+  setSearchProviderForTests(new TavilyProvider("test-search-key"));
   process.env.ANTHROPIC_API_KEY = "shared-system-key-must-not-be-used";
 
   researchSessionMock.create.mockResolvedValue({ id: "research-session-1" });
@@ -67,6 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setSearchProviderForTests(null);
   vi.unstubAllGlobals();
   if (originalResearchProvider === undefined) delete process.env.WEB_RESEARCH_PROVIDER;
   else process.env.WEB_RESEARCH_PROVIDER = originalResearchProvider;

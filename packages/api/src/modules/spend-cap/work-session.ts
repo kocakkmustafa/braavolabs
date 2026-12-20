@@ -87,20 +87,25 @@ export function projectWorkSession(
 
 // The anchor belongs to one immutable session. A null read clears cached
 // data without resetting ordering, even across a temporary loss of access.
-export function sessionChanges() {
+// Reads are serialized by the caller, so at an unchanged membership revision a
+// changed body (a late settlement, new coverage) is newer and replaces the old.
+export function sessionChanges<V extends NonNullable<ReturnType<typeof projectWorkSession>>>() {
   let highest = -1;
   let cleared = false;
   let identity: string | undefined;
-  return (view: ReturnType<typeof projectWorkSession>) => {
+  let shown: string | undefined;
+  return (view: V | null) => {
     if (!view || (identity !== undefined && view.sessionId !== identity)) {
       if (cleared) return undefined;
       cleared = true;
       return null;
     }
-    if (view.revision < highest || (view.revision === highest && !cleared)) return undefined;
+    const body = JSON.stringify(view);
+    if (view.revision < highest || (view.revision === highest && !cleared && body === shown)) return undefined;
     identity = view.sessionId;
     highest = view.revision;
     cleared = false;
+    shown = body;
     return view;
   };
 }

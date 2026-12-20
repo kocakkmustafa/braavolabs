@@ -146,7 +146,9 @@ describe("selected cascade execution", () => {
     expect(m.run).toHaveBeenCalledOnce(); const call = m.run.mock.calls[0][0];
     expect(call).toMatchObject({userMessage: payload.prompt, toolNames: [], maxTurns: 1, maxTokens: 1024, rejectToolCalls: true,
       aiConfigOverride: {provider: "OPENAI", model: "gpt-4o"}});
-    expect(call).not.toHaveProperty("reasoningEffort"); expect(call).not.toHaveProperty("tenantId");
+    expect(call).not.toHaveProperty("reasoningEffort");
+    // MAL-01: the override carries its tenant link's source and tenant so the cap meters the customer's own key.
+    expect(call).toMatchObject({overrideSource: "byok-fallback", tenantId: expect.any(String)});
     expect(await call.aiConfigOverride.getApiKey()).toBe("synthetic-key-never-sent");
     expect(m.compare).not.toHaveBeenCalled(); expect(m.research).not.toHaveBeenCalled();
   });

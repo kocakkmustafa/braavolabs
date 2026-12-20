@@ -50,7 +50,7 @@ export interface SearchProvider {
 
 // ── Tavily (default) ────────────────────────────────────────
 
-class TavilyProvider implements SearchProvider {
+export class TavilyProvider implements SearchProvider {
   constructor(private apiKey: string) {}
   async search(query: string, opts?: { count?: number }): Promise<SearchHit[]> {
     const res = await fetch("https://api.tavily.com/search", {
@@ -119,15 +119,31 @@ export function assertSearchProviderConfigured(): void {
   getSearchProvider();
 }
 
+/**
+ * Founder decision 2026-12-20 15:58 (MAL-01): web search APIs on platform keys
+ * are OFF, like paid model calls. TAVILY / SERPER / BRAVE keys held by the
+ * platform are never used for a tenant's research, whatever the environment
+ * says; no flag turns this back on. The provider classes stay for a future
+ * customer-key route (the tenant's own search key), which does not exist yet.
+ */
+export const PLATFORM_SEARCH_OFF_MESSAGE =
+  "Web search on platform keys is off (spending policy). A customer search key route is not available yet.";
+
+let testSearchProvider: SearchProvider | null = null;
+
+/**
+ * Test seam only: lets hermetic tests drive the research loop with a synthetic
+ * search provider. Refused outside NODE_ENV=test, so production can never turn
+ * a platform search key back on through it.
+ */
+export function setSearchProviderForTests(provider: SearchProvider | null): void {
+  if (process.env.NODE_ENV !== "test") throw new Error("setSearchProviderForTests is test-only");
+  testSearchProvider = provider;
+}
+
 function getSearchProvider(): SearchProvider {
-  const which = process.env.WEB_RESEARCH_PROVIDER ?? "tavily";
-  if (which === "tavily" && process.env.TAVILY_API_KEY) return new TavilyProvider(process.env.TAVILY_API_KEY);
-  if (which === "serper" && process.env.SERPER_API_KEY) return new SerperProvider(process.env.SERPER_API_KEY);
-  if (which === "brave" && process.env.BRAVE_SEARCH_API_KEY) return new BraveProvider(process.env.BRAVE_SEARCH_API_KEY);
-  throw new AppError(
-    503,
-    "No web-research search provider configured. Set WEB_RESEARCH_PROVIDER + the matching API key.",
-  );
+  if (testSearchProvider && process.env.NODE_ENV === "test") return testSearchProvider;
+  throw new AppError(503, PLATFORM_SEARCH_OFF_MESSAGE);
 }
 
 // ── Robots.txt cache ────────────────────────────────────────

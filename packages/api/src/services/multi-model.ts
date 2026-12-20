@@ -395,6 +395,9 @@ export async function compareAcrossModels(
         // T5/D-010: force the REAL provider×model this candidate claims —
         // skips tenant resolution, trial and local-CLI mode.
         aiConfigOverride: link.config,
+        // MAL-01: the tenant link's own source and tenant (customer's key under the cap).
+        overrideSource: link.source,
+        tenantId,
         ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
       });
       return {
@@ -473,6 +476,8 @@ export async function compareAcrossModels(
             maxTokens: maxTokensPerCandidate,
             budgetUsd: roundBudget,
             aiConfigOverride: perModelCandidates[idx].link.config,
+            overrideSource: perModelCandidates[idx].link.source,
+            tenantId,
             ...(perModelCandidates[idx].reasoningEffort !== undefined
               ? {reasoningEffort: perModelCandidates[idx].reasoningEffort} : {}),
           });
