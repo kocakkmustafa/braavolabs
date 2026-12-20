@@ -11,6 +11,9 @@
  * pipeline-schedules queue then has two consumers — safe, because BullMQ hands
  * each job to exactly one worker and ticks are de-duplicated by claimTickSlot.
  */
+// BRA-504: bind the process-wide fetch to the egress rule source (pass-through unless EGRESS_RULES_ENFORCE=true).
+import { installEgressGuard } from "./lib/egress-guard";
+installEgressGuard();
 // Sentry + OpenTelemetry must initialise before the other imports, as in index.ts.
 import { initSentry, captureException } from "./lib/sentry";
 initSentry();

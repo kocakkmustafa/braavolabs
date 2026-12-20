@@ -30,8 +30,10 @@ export interface DialingAuthority extends ProviderAuthority {
 /** A permit must be used promptly; a stale approval is re-taken, not sent. */
 export const PERMIT_TTL_MS = 120_000;
 const JOURNAL_LIMIT = 10_000;
-/** Runs read for period coverage; more fails closed. */
-const RUN_READ_CAP = 5_000;
+/** Run ids read per page for period coverage (also the bind-parameter chunk). */
+const RUN_PAGE = 5_000;
+/** Company rows read for a tenant-wide budget check; more counts as "budget set". */
+const COMPANY_READ_CAP = 1_000;
 
 type Sent = { binding: string; model: string; outside: Admission["outside"];
   usage?: { inputTokens: number; outputTokens: number } | "incomplete" | "no-wire" };
@@ -85,21 +87,33 @@ async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string;
   if (tools.length === SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) throw new Error("Incomplete tool ledger");
   const filters = { tenant: {}, company: { companyId }, project: { projectId }, agent: { agentId }, run: { runId }, job: { runId } };
   // Runs created this period: their settled holds are already inside run/step costs.
-  const periodRuns = await tx.run.findMany({
-    where: { pipeline: { company: { tenantId } }, createdAt: { gte: start } }, select: { id: true }, take: RUN_READ_CAP + 1,
-  });
-  if (periodRuns.length > RUN_READ_CAP) throw new Error("Too many runs to cover");
-  const periodRunIds = periodRuns.map(r => r.id);
+  // Read in pages (no fixed ceiling): the id list also feeds the chunked hold sums below.
+  const periodRunIds: string[] = [];
+  for (let cursor: string | undefined; ;) {
+    const page = await tx.run.findMany({
+      where: { pipeline: { company: { tenantId } }, createdAt: { gte: start } }, select: { id: true },
+      orderBy: { id: "asc" }, take: RUN_PAGE, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    for (const r of page) periodRunIds.push(r.id);
+    if (page.length < RUN_PAGE) break;
+    cursor = page[page.length - 1].id;
+  }
+  const chunks: string[][] = [];
+  for (let i = 0; i < periodRunIds.length; i += RUN_PAGE) chunks.push(periodRunIds.slice(i, i + RUN_PAGE));
   const result: Record<string, { limit: bigint | null; spent: bigint; open: bigint }> = {};
   for (const scope of ["tenant", "company", "project", "agent", "run", "job"] as const) {
     const lifetime = scope === "run" || scope === "job";
     // Same population as the run/step sums below: lifetime for run/job, runs created
     // this period otherwise. A late settlement of an older run is added by the
     // spend store's own posted sum, never subtracted from this period's legacy cost.
-    const posted = await tx.spendHold.aggregate({
-      where: { tenantId, ...filters[scope], state: "settled", ...(lifetime ? {} : { runId: { in: periodRunIds } }) },
-      _sum: { actual: true },
-    });
+    let covered = 0n;
+    for (const ids of lifetime ? [null] : chunks) {
+      const posted = await tx.spendHold.aggregate({
+        where: { tenantId, ...filters[scope], state: "settled", ...(ids ? { runId: { in: ids } } : {}) },
+        _sum: { actual: true },
+      });
+      covered += posted._sum.actual ?? 0n;
+    }
     const runFilter = {
       pipeline: { company: { tenantId }, ...(scope === "company" ? { companyId } : {}) },
       ...(scope === "project" ? { pipelineId: projectId } : {}),
@@ -110,7 +124,6 @@ async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string;
     const steps = toMicros((await tx.runStep.aggregate({
       where: { run: runFilter, ...(scope === "agent" ? { agentId } : {}) }, _sum: { costUsd: true },
     }))._sum.costUsd) ?? 0n;
-    const covered = posted._sum.actual ?? 0n;
     const legacy = max(runs, steps) - covered;
     const spent = max(legacy, lifetime ? BigInt(recorded.micros) : 0n);
     result[scope] = { limit: scope === "project" ? projectBudget : null, spent, open: 0n };
@@ -143,6 +156,21 @@ export async function customerBudgetSet(tx: Tx, scope: { tenantId: string; runId
   const project = (run.pipeline.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
   return !job.ok || job.budget?.maxUsd != null || run.budgetUsd !== null || tenant.monthlyBudgetUsd !== null ||
     company != null || project != null;
+}
+
+/**
+ * True when any tenant-wide customer budget is set: the tenant's monthly
+ * budget or any company's monthly budget. Used where no run exists to hold
+ * against (research, compare, cascade outside a pipeline step): such a call
+ * cannot be counted against a budget yet, so it proceeds only when none is
+ * set. Unreadable or too many rows count as set (fail closed).
+ */
+export async function tenantBudgetSet(tx: Tx, tenantId: string): Promise<boolean> {
+  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
+  if (!tenant || tenant.monthlyBudgetUsd !== null) return true;
+  const companies = await tx.company.findMany({ where: { tenantId }, select: { config: true }, take: COMPANY_READ_CAP + 1 });
+  if (companies.length > COMPANY_READ_CAP) return true;
+  return companies.some(c => (c.config as Record<string, unknown> | null)?.monthlyBudgetUsd != null);
 }
 
 /**

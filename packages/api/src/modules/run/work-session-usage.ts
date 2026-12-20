@@ -2,6 +2,7 @@ import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { readWorkSession } from "../../lib/work-session";
 import { projectWorkSession } from "../spend-cap/work-session";
+import { readRunCoverage, sessionCoverage, SESSION_COVERAGE_RUN_CAP } from "./receipt-coverage";
 
 // Every refresh, including Redis callbacks, resolves the authenticated
 // actor again. Never trust a session id or membership list from the client.
@@ -24,7 +25,22 @@ export async function readWorkSessionUsage(actor: { tenantId: string; userId: st
           agentId: true, model: true, state: true, actual: true },
         orderBy: { callId: "asc" },
       });
-      return projectWorkSession(tenantId, runId, membership, runs, rows);
+      const view = projectWorkSession(tenantId, runId, membership, runs, rows);
+      if (!view) return null;
+      // MAL-03: coverage of each listed member run, settled-only. Membership
+      // itself stays unproven (complete: false), so this never becomes a total.
+      // Any unreadable run, or too many runs, leaves coverage null, never the view.
+      const covered = [];
+      if (view.jobs.length <= SESSION_COVERAGE_RUN_CAP) {
+        for (const job of view.jobs) {
+          const own = rows.filter(row => row.runId === job.runId);
+          const settledMicros = own.reduce((sum, row) => row.state === "settled" && row.actual !== null ? sum + row.actual : sum, 0n);
+          const coverage = await readRunCoverage(tx, tenantId, job.runId, { heldCalls: own.length, pending: job.pending, settledMicros });
+          if (!coverage) break;
+          covered.push({ ...coverage, settledMicros });
+        }
+      }
+      return { ...view, coverage: covered.length === view.jobs.length ? sessionCoverage(view.closed, covered) : null };
     }, { isolationLevel: "RepeatableRead" }));
   } catch {
     return null;

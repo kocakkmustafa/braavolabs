@@ -24,7 +24,7 @@ import { requireToolNames, storedToolNames } from "./stored-tools";
 import { requireStepApproval } from "./step-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
-import { stepAllowanceMicros, type GroupBudget } from "./loop-budget";
+import { modelAllowanceMicros, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
 import { createPaidSpend, loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
 import {
   buildApprovalPauseMarker,
@@ -773,7 +773,8 @@ export async function executeStep(
       companyConfig: run.pipeline.company.config,
       runLoop: (p) => runAgentLoop(p),
       // Keep the original run limit for the minimum escalation threshold.
-      runBudgetUsd: Number(run.budgetUsd ?? 1),
+      // MAL-01: the customer's task budget; +Infinity when none is set (no platform-imposed allowance).
+      runBudgetUsd: modelAllowanceMicros(run.budgetUsd, (run as { jobBudget?: unknown }).jobBudget) / 1_000_000,
       // a resumed step's paused leg(s) already spent part of it: the CASCADE strong attempt gets only what is left (0 otherwise)
       priorSpentUsd: priorCostUsd + replayUsd(),
       ...(takeover ? { forceDirectReason: "takeover" } : {}),
@@ -787,7 +788,10 @@ export async function executeStep(
         tenantId: run.pipeline.company.tenantId,
         ...(extraTools ? { extraTools } : {}),
         ...(takeover
-          ? { aiConfigOverride: takeover.aiConfig, resumeMessages: takeover.resumeMessages }
+          ? { aiConfigOverride: takeover.aiConfig, resumeMessages: takeover.resumeMessages,
+              // MAL-01: resolveTakeoverConfig only returns the tenant's own BYOK link or the tenant's keyless
+              // local endpoint (never a system or trial key), so the takeover leg is metered as the customer's key.
+              overrideSource: "byok-default" as const }
           : {}),
         ...(resumed ? { resumeMessages: resumed.resumeMessages } : {}),
         govContext: {

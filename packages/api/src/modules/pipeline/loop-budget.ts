@@ -1,5 +1,26 @@
 import { RISK_STOP_DESCRIPTIONS } from "@ai-company-os/core";
 import { resolveSpendLimit, usdToMicros } from "../approval/paid-spend";
+import { parseJobBudget } from "../run/job-budget";
+
+/**
+ * MAL-01 (founder spending policy 2026-12-20): the model-spend allowance of a
+ * run is the customer's own task budget, the lower of Run.budgetUsd and the
+ * job budget's maxUsd. When the customer set neither there is no
+ * platform-imposed allowance (+Infinity): paid calls on platform keys are
+ * refused outright elsewhere, and the customer's own key is theirs to meter.
+ * An unreadable or malformed budget is 0 (refuse), never unlimited.
+ * Paid-tool spend keeps its own rule (an unset run budget refuses paid tools).
+ */
+export function modelAllowanceMicros(runBudgetUsd: unknown, jobBudget: unknown): number {
+  if (runBudgetUsd === null || runBudgetUsd === undefined) {
+    const parsed = parseJobBudget(jobBudget);
+    if (!parsed.ok) return 0;
+    const maxUsd = parsed.budget?.maxUsd;
+    if (maxUsd === undefined || maxUsd === null) return Infinity;
+    return usdToMicros(maxUsd) ?? 0;
+  }
+  return resolveSpendLimit(runBudgetUsd, jobBudget).limitMicros ?? 0;
+}
 
 export interface GroupBudget {
   spentUsd: number;
@@ -18,14 +39,15 @@ export function stepAllowanceMicros(
   rowId: string,
   priorUsd: number,
 ): number {
-  const { limitMicros } = resolveSpendLimit(run.budgetUsd ?? 1, run.jobBudget);
+  const limitMicros = modelAllowanceMicros(run.budgetUsd, run.jobBudget);
   const stored = usdToMicros(Number(run.costUsd ?? 0));
   const spent = usdToMicros(group?.spentUsd ?? 0);
   const counted = usdToMicros(group?.counted.get(rowId) ?? 0);
   const prior = usdToMicros(priorUsd);
   const size = group?.activeSteps ?? 1;
-  if (limitMicros === null || stored === null || spent === null || counted === null || prior === null ||
+  if (!(limitMicros >= 0) || stored === null || spent === null || counted === null || prior === null ||
       !Number.isSafeInteger(size) || size < 1) return 0;
+  if (limitMicros === Infinity) return Infinity;
   const share = Math.floor((limitMicros - Math.max(stored, spent)) / size);
   return Math.max(0, share - Math.max(0, prior - counted));
 }

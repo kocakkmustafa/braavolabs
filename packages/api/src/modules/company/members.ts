@@ -23,6 +23,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
+import { revokeKnowledgeMember } from "../memory/knowledge-selection-hooks";
 
 const ROLES = ["OWNER", "MEMBER"] as const;
 const addSchema = z.object({ userId: z.string().min(1), role: z.enum(ROLES).default("MEMBER") }).strict();
@@ -121,9 +122,12 @@ companyMembersRouter.patch("/:userId", requirePermission("billing:budget"), asyn
           data: { tenantId, actor: req.auth!.userId, action: "company.member.role_update", resource: "company", resourceId: companyId, details: { userId, from: m.role, to: body.role } },
         });
       }
-      return { userId, role: body.role, createdAt: m.createdAt, user: m.user };
+      return { userId, role: body.role, createdAt: m.createdAt, user: m.user, changed: m.role !== body.role };
     });
-    res.json(toPublic(out));
+    // BRA-532: a changed role (demotion included) ends this member's document selections.
+    if (out.changed) revokeKnowledgeMember({ tenantId, userId }, companyId);
+    const { changed: _changed, ...updated } = out;
+    res.json(toPublic(updated));
   } catch (err) { next(err); }
 });
 
@@ -142,6 +146,8 @@ companyMembersRouter.delete("/:userId", requirePermission("billing:budget"), asy
         data: { tenantId, actor: req.auth!.userId, action: "company.member.remove", resource: "company", resourceId: companyId, details: { userId, role: m.role } },
       });
     });
+    // BRA-532: after commit, the removed member's document selections end.
+    revokeKnowledgeMember({ tenantId, userId }, companyId);
     res.json({ success: true });
   } catch (err) { next(err); }
 });
