@@ -58,6 +58,12 @@ revision to decide whether `match` is current; the run detail read is.
   apart from a recording error.
 - Cost recorded without a hold and with sub-micro precision can round
   differently per step and per run (±1 micro).
+- The manager's own cost is one run-level number, not split per call: a
+  manager cost written too low that exactly offsets a lost worker row write
+  cannot be told apart (two errors cancelling; one alone shows `differs`).
+- Manager rows are recognised with the pipeline's current type and manager
+  agent, not the values at run time; changing them after a run can turn a
+  matched finished run into `differs`.
 - Same stream staleness as coverage: an open stream sends a frame only when
   the receipt revision rises, so it rarely shows the finished match; the run
   detail read is fresh.

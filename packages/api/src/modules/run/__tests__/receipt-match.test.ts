@@ -95,6 +95,19 @@ describe("run receipt match (GOZ-04)", () => {
     });
   });
 
+  it("does not let the manager unit absorb a worker's lost cost write", () => {
+    // The worker's receipt is paid but its row recorded nothing; the run total still holds it.
+    const steps = [step("m", "mgr", null, "manager:dispatch", 0), step("w", "wrk", null)];
+    const charges = [paid("c1", "m", "mgr", 12n), paid("c2", "w", "wrk", 30n)];
+    expect(matchReceipts(charges, steps, done("0.000042", hierarchical))).toMatchObject({
+      status: "differs",
+      agents: [
+        { agentId: "mgr", recordedMicroUsd: "42", outsideMicroUsd: "30", matched: false },
+        { agentId: "wrk", recordedMicroUsd: "0", shortMicroUsd: "30", matched: false },
+      ],
+    });
+  });
+
   it("never nets steps over the run against cost on a step with no agent", () => {
     // Steps record 7, run 5; the 2 on the agentless step must not cancel the gap.
     const result = matchReceipts([paid("c1", "s1", "a", 5n)], [step("s1", "a", "0.000005"), step("x", null, "0.000002")], done("0.000005"));
