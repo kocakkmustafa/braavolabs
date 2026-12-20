@@ -16,23 +16,35 @@ snapshot revision formula is unchanged.
 
 | Field | Meaning |
 |---|---|
-| `status` | `pending` (run not finished, a step still RUNNING or a hold open: nothing compared), `matched`, `differs`, `conflict` (a settled receipt's step is gone or now names another agent: not attributable) |
-| `settledMicroUsd` | sum of settled receipts (same as `settled.totalMicroUsd`) |
+| `status` | `pending` (run not finished, a step still RUNNING or a hold open: nothing compared), `matched`, `differs`, `conflict` (a settled receipt's step is gone or now names another agent: not attributable; wins over `pending`) |
+| `settledMicroUsd` | sum of settled receipts (`"0"` when none; `settled.totalMicroUsd` is then absent because `settled` is null) |
 | `runRecordedMicroUsd` | the run's recorded cost; `null` unless compared |
-| `unassignedMicroUsd` | recorded cost on no agent: run cost beyond its steps (when no single manager row owns it), plus cost on steps with no agent. Negative when the steps record more than the run |
+| `unassignedMicroUsd` | recorded cost on no agent: run cost beyond its steps (when no manager unit owns it), plus cost on steps with no agent |
+| `stepsOverRunMicroUsd` | how much more the steps record than the run (`0` normally). Kept apart from `unassignedMicroUsd` so the two never cancel out |
 | `agents[]` | per agent (sorted by id): `settledMicroUsd`, `recordedMicroUsd`, `outsideMicroUsd` (recorded beyond receipts, summed per step), `shortMicroUsd` (receipts beyond recorded, summed per step), `matched` |
 
-`matched` for the run means every agent matched and nothing is unassigned.
-Per-step differences are summed, never netted: an agent with a shortfall on
-one step and an excess on another shows both.
+`matched` for the run means every agent matched, nothing is unassigned and
+the steps do not record more than the run. Per-step differences are summed,
+never netted: an agent with a shortfall on one step and an excess on another
+shows both.
 
 Hierarchical runs: the manager's own calls are recorded on the run only, not
-on its `manager:dispatch` row (`pipeline/manager-close.ts`). Run cost beyond
-the steps is therefore given to that row when there is exactly one; otherwise
-it stays unassigned.
+on its `manager:dispatch` row (`pipeline/manager-close.ts`), and a retry opens
+a new dispatch row for the same manager. The manager's dispatch rows,
+recognised structurally (`isManagerDispatchRow`: HIERARCHICAL pipeline,
+step index 0, the pipeline's manager agent; never by name alone), form one
+unit that owns any positive run cost beyond the steps.
 
-`null` means it could not be read (a malformed recorded cost, more than 1000
-steps); the receipts and coverage are still shown.
+`null` means a recorded cost was malformed or the run has more than 1000
+steps; the receipts and coverage are still shown. A database error while
+reading it fails the whole snapshot to `unknown`, as for coverage (a failed
+statement aborts the repeatable-read transaction).
+
+Revision: the snapshot revision counts receipts only. `match` (like
+`coverage`) can change at an unchanged revision (the run finishing, a step
+leaving RUNNING, a recorded cost written). Clients must not treat a changed
+`match` or `coverage` at the same revision as tampering, and must not use the
+revision to decide whether `match` is current; the run detail read is.
 
 ## Not covered (remaining)
 
@@ -41,7 +53,11 @@ steps); the receipts and coverage are still shown.
   per-model record to match against.
 - Expected `outside` (not an error): paid tools, unpriced tenant-key calls
   and other recorded cost that never went through a hold show up as outside
-  on their step. Coverage (`receipt-coverage.md`) explains them.
+  on their step, so such a run is `differs` without being wrong. Coverage
+  (`receipt-coverage.md`) explains them; `status` alone does not tell them
+  apart from a recording error.
+- Cost recorded without a hold and with sub-micro precision can round
+  differently per step and per run (±1 micro).
 - Same stream staleness as coverage: an open stream sends a frame only when
   the receipt revision rises, so it rarely shows the finished match; the run
   detail read is fresh.

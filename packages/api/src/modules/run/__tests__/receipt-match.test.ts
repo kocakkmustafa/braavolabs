@@ -15,7 +15,9 @@ const paid = (callId: string, stepId: string, agentId: string, actual: bigint | 
   state,
   actual,
 });
-const done = (costUsd: unknown) => ({ costUsd, finished: true });
+const sequential = { pipelineType: "SEQUENTIAL", managerAgentId: null };
+const hierarchical = { pipelineType: "HIERARCHICAL", managerAgentId: "mgr" };
+const done = (costUsd: unknown, pipeline = sequential) => ({ costUsd, finished: true, pipeline });
 
 describe("run receipt match (GOZ-04)", () => {
   it("matches settled receipts to recorded cost per step and agent", () => {
@@ -33,6 +35,7 @@ describe("run receipt match (GOZ-04)", () => {
       settledMicroUsd: "70",
       runRecordedMicroUsd: "70",
       unassignedMicroUsd: "0",
+      stepsOverRunMicroUsd: "0",
       agents: [
         { agentId: "a", settledMicroUsd: "57", recordedMicroUsd: "57", outsideMicroUsd: "0", shortMicroUsd: "0", matched: true },
         { agentId: "b", settledMicroUsd: "13", recordedMicroUsd: "13", outsideMicroUsd: "0", shortMicroUsd: "0", matched: true },
@@ -57,25 +60,45 @@ describe("run receipt match (GOZ-04)", () => {
     ]);
   });
 
-  it("gives a hierarchical manager's run-only cost to its dispatch row only", () => {
+  it("gives a hierarchical manager's run-only cost to its dispatch rows only", () => {
     const steps = [step("m", "mgr", null, "manager:dispatch", 0), step("w", "wrk", "0.00003")];
     const charges = [paid("c1", "m", "mgr", 12n), paid("c2", "w", "wrk", 30n)];
-    expect(matchReceipts(charges, steps, done("0.000042"))).toMatchObject({ status: "matched", unassignedMicroUsd: "0" });
-    // Without a manager row the same run-only cost is unassigned, never matched.
-    const flat = [step("m", "mgr", null, "work", 0), step("w", "wrk", "0.00003")];
-    expect(matchReceipts(charges, flat, done("0.000042"))).toMatchObject({
-      status: "differs",
-      unassignedMicroUsd: "12",
-      agents: [
-        { agentId: "mgr", shortMicroUsd: "12", matched: false },
-        { agentId: "wrk", matched: true },
-      ],
+    expect(matchReceipts(charges, steps, done("0.000042", hierarchical))).toMatchObject({ status: "matched", unassignedMicroUsd: "0" });
+    // A retry opens a second dispatch row for the same manager: still one unit.
+    const retried = [...steps, step("m2", "mgr", null, "manager:dispatch", 0)];
+    const again = [...charges, paid("c3", "m2", "mgr", 8n)];
+    expect(matchReceipts(again, retried, done("0.00005", hierarchical))).toMatchObject({
+      status: "matched",
+      agents: [{ agentId: "mgr", settledMicroUsd: "20", recordedMicroUsd: "20" }, { agentId: "wrk" }],
     });
+    // The name alone is not enough: a sequential run, or a row of another agent, owns no run-only cost.
+    for (const [rows, pipeline] of [
+      [steps, sequential],
+      [steps, { pipelineType: "HIERARCHICAL", managerAgentId: "other" }],
+      [[step("m", "mgr", null, "manager:dispatch", 1), steps[1]], hierarchical],
+    ] as const) {
+      expect(matchReceipts(charges, rows, done("0.000042", pipeline))).toMatchObject({
+        status: "differs",
+        unassignedMicroUsd: "12",
+        agents: [
+          { agentId: "mgr", shortMicroUsd: "12", matched: false },
+          { agentId: "wrk", matched: true },
+        ],
+      });
+    }
     // Steps recording more than the run: the records disagree.
     expect(matchReceipts([paid("c2", "w", "wrk", 30n)], [step("w", "wrk", "0.00003")], done("0.00002"))).toMatchObject({
       status: "differs",
-      unassignedMicroUsd: "-10",
+      unassignedMicroUsd: "0",
+      stepsOverRunMicroUsd: "10",
+      agents: [{ agentId: "wrk", matched: true }],
     });
+  });
+
+  it("never nets steps over the run against cost on a step with no agent", () => {
+    // Steps record 7, run 5; the 2 on the agentless step must not cancel the gap.
+    const result = matchReceipts([paid("c1", "s1", "a", 5n)], [step("s1", "a", "0.000005"), step("x", null, "0.000002")], done("0.000005"));
+    expect(result).toMatchObject({ status: "differs", unassignedMicroUsd: "2", stepsOverRunMicroUsd: "2" });
   });
 
   it("shows recorded cost outside receipts, including on steps with no agent", () => {
@@ -93,9 +116,12 @@ describe("run receipt match (GOZ-04)", () => {
       status: "pending",
       runRecordedMicroUsd: null,
       unassignedMicroUsd: null,
+      stepsOverRunMicroUsd: null,
       agents: [{ agentId: "a", settledMicroUsd: "5", recordedMicroUsd: null, matched: false }],
     };
-    expect(matchReceipts([paid("c1", "s1", "a", 5n)], steps, { costUsd: "0.0001", finished: false })).toMatchObject(pending);
+    expect(matchReceipts([paid("c1", "s1", "a", 5n)], steps, { costUsd: "0.0001", finished: false, pipeline: sequential })).toMatchObject(
+      pending,
+    );
     expect(matchReceipts([paid("c1", "s1", "a", 5n), paid("c2", "s1", "a", null, "open")], steps, done("0.0001"))).toMatchObject(pending);
   });
 
@@ -106,6 +132,10 @@ describe("run receipt match (GOZ-04)", () => {
       runRecordedMicroUsd: null,
     });
     expect(matchReceipts([paid("c1", "gone", "a", 5n)], steps, done("0.000005"))).toMatchObject({ status: "conflict" });
+    // A conflict wins over an open hold: attribution is broken whatever the run's state.
+    expect(matchReceipts([paid("c1", "s1", "b", 5n), paid("c2", "s1", "a", null, "open")], steps, done("0.000005"))).toMatchObject({
+      status: "conflict",
+    });
   });
 
   it("is unreadable rather than wrong on malformed recorded cost", () => {

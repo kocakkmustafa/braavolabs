@@ -20,6 +20,8 @@ describe.skipIf(!hasTestDb)("run receipt match", () => {
       const agent = (name: string) => db.agent.create({ data: { companyId, name, role: "test", systemPrompt: "" } });
       const manager = await agent("manager");
       const worker = await agent("worker");
+      // A real hierarchical pipeline: the manager row is recognised structurally, not by its name.
+      await db.pipeline.update({ where: { id: pipelineId }, data: { pipelineType: "HIERARCHICAL", managerAgentId: manager.id } });
       const claimAt = new Date();
       const row = (agentId: string, name: string, stepIndex: number) =>
         db.runStep.create({
@@ -86,6 +88,7 @@ describe.skipIf(!hasTestDb)("run receipt match", () => {
         settledMicroUsd: "47",
         runRecordedMicroUsd: "47",
         unassignedMicroUsd: "0",
+        stepsOverRunMicroUsd: "0",
         agents: byId([
           { agentId: manager.id, settledMicroUsd: "12", recordedMicroUsd: "12", outsideMicroUsd: "0", shortMicroUsd: "0", matched: true },
           { agentId: worker.id, settledMicroUsd: "35", recordedMicroUsd: "35", outsideMicroUsd: "0", shortMicroUsd: "0", matched: true },
@@ -118,6 +121,17 @@ describe.skipIf(!hasTestDb)("run receipt match", () => {
       await db.runStep.update({ where: { id: work.id }, data: { agentId: worker.id } });
       expect((await read()).match).toMatchObject({ status: "matched" });
 
+      // The reader itself is tenant-scoped: another tenant gets nothing, even with this run's holds in hand.
+      const { readRunMatch } = await import("../receipt-match");
+      const { tenantTx } = await import("../../../lib/db");
+      const { runWithTenant } = await import("../../../lib/tenant-context");
+      const other = await seedTenant(db, "receipt-match-other");
+      try {
+        const holds = await db.spendHold.findMany({ where: { tenantId, runId } });
+        expect(await runWithTenant(other.tenantId, () => tenantTx((tx) => readRunMatch(tx, other.tenantId, runId, holds)))).toBeNull();
+      } finally {
+        await dropTenants(db, [other.tenantId]);
+      }
       // Another tenant never sees the run, its receipts or its match.
       expect(await readReceiptUsage(randomUUID(), runId)).toMatchObject({ status: "unknown", settled: null });
       expect(await readReceiptUsage(randomUUID(), runId)).not.toHaveProperty("match");
