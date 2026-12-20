@@ -13,6 +13,7 @@ describe.skipIf(!hasTestDb)("n8n run authority", () => {
     await dropTenants(db, tenants);
     await db.$disconnect();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   it("binds the run initiator, run, step, connection and its version together", async () => {
@@ -20,7 +21,7 @@ describe.skipIf(!hasTestDb)("n8n run authority", () => {
     vi.stubGlobal("fetch", fetch);
     const { currentN8nAuthority } = await import("../../modules/external/n8n-authority");
     const { pinN8n, matchesN8n } = await import("../../modules/external/n8n-approval");
-    const { runWithTenant } = await import("../../lib/tenant-context");
+    const { runWithTenant, runWithoutTenant } = await import("../../lib/tenant-context");
 
     const seed = await seedTenant(db, "n8n-auth");
     tenants.push(seed.tenantId);
@@ -67,6 +68,8 @@ describe.skipIf(!hasTestDb)("n8n run authority", () => {
     expect(first?.userId).toBe(userId);
     expect(first?.revision).toMatch(/^[a-f0-9]{64}$/);
     expect(await read()).toEqual(first);
+    // The agent tool runs in the pipeline worker, outside any request tenant scope.
+    expect(await runWithoutTenant("worker:pipeline-runs", () => currentN8nAuthority(scope))).toEqual(first);
     expect((await read({ action: "RESUME" }))?.userId).toBe(userId);
 
     // The run waits for this approval: same authority.
@@ -94,13 +97,15 @@ describe.skipIf(!hasTestDb)("n8n run authority", () => {
     expect(await read()).toBeNull();
     await db.run.update({ where: { id: runId }, data: { ownerUserId: userId } });
 
-    // User demoted, then restored: the user version moved, the old review is gone.
+    // User demoted: no authority while demoted (re-checked at every step).
     await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
     expect(await read()).toBeNull();
     await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
     const afterUser = await read();
-    expect(afterUser?.userId).toBe(userId);
-    expect(afterUser?.revision).not.toBe(first?.revision);
+    expect(afterUser).toEqual(first);
+    // A password-reset style write to the user row does not burn the review.
+    await db.user.update({ where: { id: userId }, data: { resetTokenHash: "synthetic", resetTokenExpiresAt: new Date() } });
+    expect(await read()).toEqual(first);
 
     // Membership removed and re-added is a new membership.
     await db.companyMember.deleteMany({ where: { tenantId, companyId, userId } });
@@ -109,12 +114,12 @@ describe.skipIf(!hasTestDb)("n8n run authority", () => {
     const afterMember = await read();
     expect(afterMember?.revision).not.toBe(afterUser?.revision);
 
-    // Company paused.
+    // Company paused: no authority while paused.
     await db.company.update({ where: { id: companyId }, data: { status: "PAUSED" } });
     expect(await read()).toBeNull();
     await db.company.update({ where: { id: companyId }, data: { status: "ACTIVE" } });
     const afterCompany = await read();
-    expect(afterCompany?.revision).not.toBe(afterMember?.revision);
+    expect(afterCompany).toEqual(afterMember);
 
     // Connection disabled then re-enabled (ABA), moved company, or polled: new version every time.
     await db.externalConnection.update({ where: { id: conn.id }, data: { enabled: false } });
@@ -128,7 +133,9 @@ describe.skipIf(!hasTestDb)("n8n run authority", () => {
     await db.externalConnection.update({ where: { id: conn.id }, data: { companyId: otherCompany.id } });
     expect(await read()).toBeNull();
     await db.externalConnection.update({ where: { id: conn.id }, data: { companyId: null } });
-    expect((await read())?.userId).toBe(userId);
+    const tenantWide = await read();
+    expect(tenantWide?.userId).toBe(userId);
+    expect(tenantWide?.revision).not.toBe(afterPoll?.revision);
     await db.externalConnection.update({ where: { id: conn.id }, data: { platform: "MAKE" } });
     expect(await read()).toBeNull();
     await db.externalConnection.update({ where: { id: conn.id }, data: { platform: "N8N", companyId } });
@@ -144,6 +151,28 @@ describe.skipIf(!hasTestDb)("n8n run authority", () => {
     expect(await match(peer)).toBe(false);
     await db.externalConnection.update({ where: { id: conn.id }, data: { cursor: "next" } });
     expect(await match(userId, await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } }))).toBe(false);
+
+    // TRIGGER never gets a pin; a paused or pending run has none either.
+    expect(await runWithTenant(tenantId, () => pinN8n(fresh, { ...scope, action: "TRIGGER" }))).toBeNull();
+    for (const status of ["PAUSED", "PENDING"] as const) {
+      await db.run.update({ where: { id: runId }, data: { status } });
+      expect(await read()).toBeNull();
+    }
+    await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+    expect((await read())?.userId).toBe(userId);
+
+    // An initiator who was never ADMIN/OWNER, or whose user row is erased, has none.
+    const member = randomUUID();
+    await db.user.create({ data: { id: member, tenantId, role: "MEMBER", email: member + "@example.invalid" } });
+    await db.companyMember.create({ data: { tenantId, companyId, userId: member } });
+    expect(await read(await startRun(member))).toBeNull();
+    const erased = randomUUID();
+    await db.user.create({ data: { id: erased, tenantId, role: "ADMIN", email: erased + "@example.invalid" } });
+    await db.companyMember.create({ data: { tenantId, companyId, userId: erased } });
+    const erasedRun = await startRun(erased);
+    expect((await read(erasedRun))?.userId).toBe(erased);
+    await db.user.delete({ where: { id: erased } });
+    expect(await read(erasedRun)).toBeNull();
 
     // A finished run has no authority.
     await db.run.update({ where: { id: runId }, data: { status: "COMPLETED" } });

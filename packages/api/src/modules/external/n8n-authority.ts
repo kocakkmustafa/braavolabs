@@ -1,21 +1,29 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
+import { logger } from "../../lib/logger";
+import { runWithTenant } from "../../lib/tenant-context";
 
 // The only issuer of n8n run authority. Preferences, request fields and model
 // arguments never reach it. One RepeatableRead snapshot checks together:
 //   user:       the trigger-recorded, immutable manual initiator of the run
 //               (mcp_run_actors), still the run owner, still tenant ADMIN/OWNER
-//               and still a member of the run's ACTIVE company (user, member
-//               and company versions are bound, so a demote/restore burns);
+//               and still a member of the run's ACTIVE company;
 //   run:        manual, live (RUNNING or WAITING_APPROVAL), in that company,
 //               with the pinned step belonging to it and to an agent of it;
 //   connection: the same enabled N8N row in tenant or company scope;
-//   settings:   the connection's version (updatedAt, which every write,
-//               including a poll or a disable/re-enable, moves forward).
-// Any change in any of these yields a different revision or null, so a
-// pending review burns instead of dispatching. PAUSE/RESUME only.
-// Flag N8N_RUN_AUTHORITY stays OFF until the activation review.
+//   settings:   the connection's version (updatedAt, which every write moves
+//               forward, so a disable/re-enable ABA burns).
+// These gates are re-checked at pin, decide and claim, so a role demote and
+// restore between two checks cannot grant more than either check. The
+// revision binds the scope, the membership row (a re-added membership burns)
+// and the connection version. It does not bind user or company timestamps: an
+// unauthenticated password-reset request must not be able to burn reviews.
+// Known cost: every poll also moves the connection version and burns a pending
+// review until a poll-independent configuration version exists (schema).
+// Activation needs MCP_RUN_AUTHORITY ON when the run starts: only then is the
+// initiator recorded. PAUSE/RESUME only. N8N_RUN_AUTHORITY stays OFF until the
+// activation review.
 export interface ControlScope {
   tenantId: string;
   companyId: string;
@@ -39,7 +47,9 @@ export async function currentN8nAuthority(scope: ControlScope): Promise<{
   if (![tenantId, companyId, runId, runStepId, connectionId].every(v => id.safeParse(v).success) ||
       !["PAUSE", "RESUME"].includes(action)) return null;
   try {
-    return await tenantTx(async tx => {
+    // Bind the tenant explicitly: the worker runs outside a request scope and
+    // mcp_run_actors is tenant-RLS only.
+    return await runWithTenant(tenantId, () => tenantTx(async tx => {
       const run = await tx.run.findFirst({
         where: {
           id: runId, tenantId, trigger: "manual", status: { in: ["RUNNING", "WAITING_APPROVAL"] },
@@ -56,11 +66,11 @@ export async function currentN8nAuthority(scope: ControlScope): Promise<{
       });
       const user = await tx.user.findFirst({
         where: { id: userId, tenantId, role: { in: ["ADMIN", "OWNER"] } },
-        select: { role: true, updatedAt: true },
+        select: { role: true },
       });
       const member = await tx.companyMember.findFirst({
         where: { tenantId, companyId, userId, company: { tenantId, status: "ACTIVE" } },
-        select: { id: true, role: true, company: { select: { status: true, updatedAt: true } } },
+        select: { id: true },
       });
       const conn = await tx.externalConnection.findFirst({
         where: { id: connectionId, tenantId, platform: "N8N", enabled: true, OR: [{ companyId: null }, { companyId }] },
@@ -71,14 +81,14 @@ export async function currentN8nAuthority(scope: ControlScope): Promise<{
       });
       if (!step?.agentId || !user || !member || !conn) return null;
       const revision = createHash("sha256").update(JSON.stringify([
-        version, tenantId, companyId, runId, runStepId, step.agentId, userId, user.role, user.updatedAt.toISOString(),
-        member.id, member.role, member.company.status, member.company.updatedAt.toISOString(),
+        version, tenantId, companyId, runId, runStepId, step.agentId, userId, user.role, member.id,
         conn.id, conn.companyId, conn.label, conn.baseUrl, conn.encryptedCredentials, conn.pollIntervalSec,
         conn.updatedAt.toISOString(),
       ])).digest("hex");
       return { userId, revision };
-    }, { isolationLevel: "RepeatableRead" });
-  } catch {
+    }, { isolationLevel: "RepeatableRead" }));
+  } catch (err) {
+    logger.warn({ runId, err: (err as Error)?.name }, "n8n run authority unavailable");
     return null;
   }
 }
