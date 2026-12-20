@@ -152,6 +152,7 @@ model MediaAsset {
 }
 
 model User {
+  executorCredentials ExecutorCredential[]
   scopedPermissions ScopedPermission[]
   workSessions WorkSession[]
   mcpRunActors McpRunActor[]
@@ -2944,6 +2945,7 @@ model ExecutionAssignment {
   expiresAt    DateTime @map("expires_at") @db.Timestamptz(3)
   ended        Boolean  @default(false)
   step         RunStep  @relation(fields: [stepId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  effect       ExecutionEffect?
 
   @@unique([stepId, attempt])
   @@map("execution_assignments")
@@ -2983,4 +2985,35 @@ model JobAlert {
   @@index([tenantId, dueAt])
   @@index([runId])
   @@map("job_alerts")
+}
+
+// BRA-428 G21 executor identity. Proof-of-possession enrollment by the
+// authenticated owner; revocation is permanent. See modules/run/executor-contract.md.
+model ExecutorCredential {
+  computerId String    @id @map("computer_id") @db.Uuid
+  tenantId   String    @map("tenant_id")
+  userId     String    @map("user_id")
+  keyId      String    @map("key_id")
+  publicKey  String    @unique @map("public_key")
+  enrolledAt DateTime  @default(dbgenerated("clock_timestamp()")) @map("enrolled_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tenantId, userId, keyId])
+  @@map("executor_credentials")
+}
+
+// One exact effect per assignment, settled at most once.
+model ExecutionEffect {
+  id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String              @map("tenant_id")
+  assignmentId String              @unique @map("assignment_id") @db.Uuid
+  effectHash   String              @map("effect_hash")
+  dispatchedAt DateTime            @default(dbgenerated("clock_timestamp()")) @map("dispatched_at") @db.Timestamptz(3)
+  settledAt    DateTime?           @map("settled_at") @db.Timestamptz(3)
+  outcome      String?
+  resultHash   String?             @map("result_hash")
+  assignment   ExecutionAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("execution_effects")
 }
