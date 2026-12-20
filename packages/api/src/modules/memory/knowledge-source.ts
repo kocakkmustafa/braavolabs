@@ -9,6 +9,11 @@ type DocumentSource = { signal: AbortSignal; read(): Promise<string | null> };
 // Private session capability, never deserialize either argument from an HTTP
 // body. The issuer must supply authenticated scope and a trusted live reader.
 // No durable index, memory promotion, provider or agent access.
+//
+// BRA-533 (EK1-02): the only consumer is the trusted selector
+// (knowledge-selection.ts, host-issued grant + authenticated bridge). Every
+// answer is a cited extract; there is no uncited text path. The import census
+// in __tests__/private-answer-boundary.test.ts keeps it that way.
 export async function bindKnowledgeDocument(
   { tenantId, userId, companyId }: Actor, { signal, read }: DocumentSource,
 ) {
@@ -62,9 +67,5 @@ export async function bindKnowledgeDocument(
     if (index < 0) return null;
     return { text: lines[index], citation: { documentId, line: index + 1 } };
   }
-  async function retrieve(actor: Actor, query: string) {
-    const result = await answer(actor, query);
-    return active() && result ? result.text : null;
-  }
-  return { documentId, answer, retrieve, revoke };
+  return { documentId, answer, revoke };
 }

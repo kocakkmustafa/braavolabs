@@ -9,7 +9,7 @@
  * not exercised here; tests set `req.body` to a Buffer directly, mirroring
  * what that middleware produces.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import crypto from "crypto";
 import type { Router } from "express";
 
@@ -496,5 +496,111 @@ describe("POST /hooks/:companySlug/:event", () => {
       headers: { "x-webhook-signature": signature, "x-webhook-timestamp": timestamp },
     });
     expect(res.statusCode).toBe(200);
+  });
+
+  // ─── OTO-09: trigger origin gate (TRIGGER_ORIGIN_GATE) ───────────────
+  describe("OTO-09 trigger origin gate", () => {
+    const pipe = (id: string, config: unknown) => ({ id, companyId: COMPANY.id, trigger: "WEBHOOK", enabled: true, config });
+    const gateAudit = () => activityLogCreate.mock.calls.map((c) => c[0].data).find((d) => d.action === "webhook.origin_gate");
+
+    afterEach(() => { delete process.env.TRIGGER_ORIGIN_GATE; });
+
+    it("flag OFF: every enabled WEBHOOK pipeline runs (legacy), no gate audit", async () => {
+      pipelineFindMany.mockResolvedValue([pipe("p-undeclared", {}), pipe("p-mail", { webhookSource: "email" })]);
+      runCreate.mockResolvedValueOnce({ id: "r1" }).mockResolvedValueOnce({ id: "r2" });
+      const { res } = await invoke(handler, validReq());
+      expect(res.body.triggeredRuns).toEqual(["r1", "r2"]);
+      expect(gateAudit()).toBeUndefined();
+    });
+
+    it("flag ON: only the pipeline that declared the event runs; undeclared, other-event and email are refused", async () => {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      pipelineFindMany.mockResolvedValue([
+        pipe("p-bound", { webhookEvents: ["order.created"] }),
+        pipe("p-tpl", { webhookTemplate: { templateId: "github-push-custom", provider: "GitHub", eventType: "order.created" } }),
+        pipe("p-other", { webhookEvents: ["order.paid"] }),
+        pipe("p-undeclared", {}),
+        pipe("p-mail", { webhookSource: "email", webhookEvents: ["order.created"] }),
+      ]);
+      runCreate.mockResolvedValueOnce({ id: "r1" }).mockResolvedValueOnce({ id: "r2" });
+      const { res } = await invoke(handler, validReq());
+      expect(res.statusCode).toBe(200);
+      expect(res.body.triggeredRuns).toEqual(["r1", "r2"]);
+      expect(runCreate).toHaveBeenCalledTimes(2);
+      expect(claimQuotaMock).toHaveBeenCalledTimes(2); // refused pipelines burn no quota
+      // The external sender learns nothing about refused pipelines.
+      expect(JSON.stringify(res.body)).not.toMatch(/p-other|p-undeclared|p-mail|refused/);
+      const audit = gateAudit();
+      expect(audit.tenantId).toBe("tenant-1");
+      expect(audit.details.origin).toMatchObject({ kind: "signed_webhook", scheme: "hmac-sha256", event: "order.created", emailAuthenticated: false });
+      expect(audit.details.refused).toEqual([
+        { pipelineId: "p-other", reason: "event_not_bound" },
+        { pipelineId: "p-undeclared", reason: "event_not_declared" },
+        { pipelineId: "p-mail", reason: "email_origin_unverified" },
+      ]);
+    });
+
+    it("flag ON: a validly signed SendGrid delivery does not authorize an email-sourced run", async () => {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      pipelineFindMany.mockResolvedValue([
+        pipe("p-sg", { webhookTemplate: { templateId: "sendgrid-email-delivered", provider: "SendGrid", eventType: "delivered" } }),
+      ]);
+      const { res } = await invoke(handler, validReq({ params: { companySlug: "acme", event: "delivered" } }));
+      expect(res.statusCode).toBe(200);
+      expect(res.body.triggeredRuns).toEqual([]);
+      expect(runCreate).not.toHaveBeenCalled();
+      expect(claimQuotaMock).not.toHaveBeenCalled();
+      expect(gateAudit().details.refused).toEqual([{ pipelineId: "p-sg", reason: "email_origin_unverified" }]);
+    });
+
+    it("flag ON: Redis down at the replay check → 503, nothing runs", async () => {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      redisSet.mockRejectedValueOnce(new Error("redis down"));
+      pipelineFindMany.mockResolvedValue([pipe("p-bound", { webhookEvents: ["order.created"] })]);
+      const { res } = await invoke(handler, validReq());
+      expect(res.statusCode).toBe(503);
+      expect(pipelineFindMany).not.toHaveBeenCalled();
+      expect(runCreate).not.toHaveBeenCalled();
+      expect(claimQuotaMock).not.toHaveBeenCalled();
+      expect(gateAudit().details).toMatchObject({ refusedAll: "replay_check_unavailable", origin: { emailAuthenticated: false } });
+    });
+
+    it("flag ON: a real catalog template (Shopify orders/create) fires on its route-safe event orders_create", async () => {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      pipelineFindMany.mockResolvedValue([
+        pipe("p-shop", { webhookTemplate: { templateId: "shopify-order-created", provider: "Shopify", eventType: "orders/create" } }),
+      ]);
+      runCreate.mockResolvedValueOnce({ id: "r1" });
+      const { res } = await invoke(handler, validReq({ params: { companySlug: "acme", event: "orders_create" } }));
+      expect(res.body.triggeredRuns).toEqual(["r1"]);
+    });
+
+    it("flag ON: duplicate delivery is still short-circuited before the gate", async () => {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      redisSet.mockResolvedValueOnce(null);
+      const { res } = await invoke(handler, validReq());
+      expect(res.body.duplicate).toBe(true);
+      expect(pipelineFindMany).not.toHaveBeenCalled();
+    });
+
+    it("flag ON: an unsigned or wrongly signed delivery is still refused before the gate", async () => {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      const req = validReq();
+      (req.headers as any)["x-webhook-signature"] = sign((req.headers as any)["x-webhook-timestamp"], req.body as Buffer, "other-secret");
+      const { res } = await invoke(handler, req);
+      expect(res.statusCode).toBe(401);
+      expect(pipelineFindMany).not.toHaveBeenCalled();
+    });
+
+    it("flag ON: a failing gate audit write does not fail the delivery", async () => {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      pipelineFindMany.mockResolvedValue([pipe("p-bound", { webhookEvents: ["order.created"] })]);
+      runCreate.mockResolvedValueOnce({ id: "r1" });
+      activityLogCreate.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("db down"));
+      const { res, nextErr } = await invoke(handler, validReq());
+      expect(nextErr).toBeUndefined();
+      expect(res.statusCode).toBe(200);
+      expect(res.body.triggeredRuns).toEqual(["r1"]);
+    });
   });
 });
