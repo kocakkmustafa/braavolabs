@@ -40,14 +40,16 @@ d("AJS-09: milestone evidence gate on real Postgres", () => {
     const runId = await seedRun(db, a, "RUNNING");
     const t0 = Date.now() - 600_000;
     const base = { runId, stepIndex: 0, name: "design", reasoning: "r", input: {} as never };
-    await db.runStep.create({ data: { ...base, status: "COMPLETED", output: { v: "old" }, createdAt: new Date(t0), completedAt: new Date(t0 + 1000) } });
+    await db.runStep.create({
+      data: { ...base, status: "FAILED", output: { v: "old" }, createdAt: new Date(t0), completedAt: new Date(t0 + 1000) },
+    });
     const newest = await db.runStep.create({
       data: { ...base, status: "COMPLETED", output: { v: "new" }, createdAt: new Date(t0 + 60_000), completedAt: new Date(t0 + 61_000) },
     });
     return { runId, newest };
   }
 
-  function check(runId: string, tenantId: string, records: Map<number, unknown>) {
+  function check(runId: string, tenantId: string, records: Map<number, unknown>, plan: unknown[] = steps) {
     const deps = {
       ...gate.defaultMilestoneDeps,
       read: async (path: string) => {
@@ -57,17 +59,34 @@ d("AJS-09: milestone evidence gate on real Postgres", () => {
         throw new Error("ENOENT");
       },
     };
-    const input = { tenantId, companyId: a.companyId, runId, ownerUserId: "owner", planVersion: 1, steps, stepIndex: 1, stepName: "build" };
+    const input = {
+      tenantId,
+      companyId: a.companyId,
+      runId,
+      ownerUserId: "owner",
+      planVersion: 1,
+      steps: plan,
+      stepIndex: 1,
+      stepName: "build",
+    };
     return runWithTenant(tenantId, () => gate.requireMilestoneEvidence(input, deps, ON));
   }
 
   const recordFor = (runId: string, output: unknown, completedAt: Date) => ({
-    tenantId: a.tenantId, companyId: a.companyId, runId, stepIndex: 0, planVersion: 1,
-    outputSha256: gate.milestoneOutputSha256(output), evidenceSha256: "e".repeat(64), verifierId: "reviewer",
-    verdict: "pass", issuedAt: completedAt.getTime() + 1000, expiresAt: Date.now() + 60_000,
+    tenantId: a.tenantId,
+    companyId: a.companyId,
+    runId,
+    stepIndex: 0,
+    planVersion: 1,
+    outputSha256: gate.milestoneOutputSha256(output),
+    evidenceSha256: "e".repeat(64),
+    verifierId: "reviewer",
+    verdict: "pass",
+    issuedAt: completedAt.getTime() + 1000,
+    expiresAt: Date.now() + 60_000,
   });
 
-  it("evidence for the newest result lets the next stage run; evidence for the older result does not", async () => {
+  it("evidence for the newest result lets the next stage run; evidence for the older (failed) result does not", async () => {
     const { runId, newest } = await setup();
     expect(await check(runId, a.tenantId, new Map([[0, recordFor(runId, { v: "new" }, newest.completedAt!)]]))).toEqual({ proceed: true });
     expect((await check(runId, a.tenantId, new Map([[0, recordFor(runId, { v: "old" }, newest.completedAt!)]]))).proceed).toBe(false);
@@ -79,6 +98,37 @@ d("AJS-09: milestone evidence gate on real Postgres", () => {
     const rec = recordFor(runId, { v: "new" }, newest.completedAt!);
     expect(await runWithTenant(b.tenantId, () => gate.defaultMilestoneDeps.latestRow(runId, 0, b.tenantId))).toBeNull();
     expect((await check(runId, b.tenantId, new Map([[0, rec]]))).proceed).toBe(false);
+  });
+
+  it("the first gated check pins the plan in activity_log; an edit afterwards keeps the next stage closed", async () => {
+    const { runId, newest } = await setup();
+    const rec = new Map([[0, recordFor(runId, { v: "new" }, newest.completedAt!)]]);
+    expect(await check(runId, a.tenantId, rec)).toEqual({ proceed: true });
+    const pins = await db.activityLog.findMany({ where: { tenantId: a.tenantId, resourceId: runId, action: "run.milestone_plan_pinned" } });
+    expect(pins).toHaveLength(1);
+    expect(await check(runId, a.tenantId, rec)).toEqual({ proceed: true });
+    const edited = steps.map((s) => (s.name === "design" ? { ...s, config: { milestone: false } } : s));
+    expect((await check(runId, a.tenantId, rec, edited)).proceed).toBe(false);
+    expect(await db.activityLog.count({ where: { tenantId: a.tenantId, resourceId: runId, action: "run.milestone_plan_pinned" } })).toBe(1);
+  });
+
+  it("an older completed result with another output keeps the next stage closed", async () => {
+    const { runId, newest } = await setup();
+    await db.runStep.create({
+      data: {
+        runId,
+        stepIndex: 0,
+        name: "design",
+        reasoning: "r",
+        input: {} as never,
+        status: "COMPLETED",
+        output: { v: "other" },
+        createdAt: new Date(Date.now() - 900_000),
+        completedAt: new Date(Date.now() - 899_000),
+      },
+    });
+    // the newest row is verified, but the runner could hand the older unverified result to the next stage
+    expect((await check(runId, a.tenantId, new Map([[0, recordFor(runId, { v: "new" }, newest.completedAt!)]]))).proceed).toBe(false);
   });
 
   it("a rerun of the milestone that is not finished closes the stage again", async () => {

@@ -82,6 +82,8 @@ export interface MilestoneRow {
   output: unknown;
   completedAt: Date | null;
   agentId: string | null;
+  /** Outputs of EVERY completed row of this position: the runner may hand any of them to the next stage. */
+  completedOutputs: unknown[];
 }
 
 export interface MilestoneGateInput {
@@ -98,24 +100,59 @@ export interface MilestoneGateInput {
 
 export interface MilestoneGateDeps {
   latestRow: (runId: string, stepIndex: number, tenantId: string) => Promise<MilestoneRow | null>;
+  /**
+   * Returns the plan hash pinned for this run (the earliest pin). With `candidate` and no pin yet, pins it first.
+   * Pins live in activity_log (append-only, server-written); no schema change.
+   * The pipeline row is editable while a run lives; the pin keeps a removed or moved milestone from opening a stage.
+   */
+  pinnedPlan: (runId: string, tenantId: string, candidate: string | null) => Promise<string | null>;
   read: (path: string) => Promise<string>;
   now: () => number;
 }
 
 export type MilestoneGateResult = { proceed: true } | { proceed: false; message: string };
 
+const COMPLETED_CAP = 50;
+
 async function latestRunStep(runId: string, stepIndex: number, tenantId: string): Promise<MilestoneRow | null> {
-  return tenantTx((tx) =>
-    tx.runStep.findFirst({
-      where: { runId, stepIndex, run: { pipeline: { company: { tenantId } } } },
+  return tenantTx(async (tx) => {
+    const scope = { runId, stepIndex, run: { pipeline: { company: { tenantId } } } };
+    const latest = await tx.runStep.findFirst({
+      where: scope,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       select: { status: true, output: true, completedAt: true, agentId: true },
-    }),
-  );
+    });
+    if (!latest) return null;
+    const done = await tx.runStep.findMany({ where: { ...scope, status: "COMPLETED" }, select: { output: true }, take: COMPLETED_CAP + 1 });
+    return { ...latest, completedOutputs: done.map((r) => r.output) };
+  });
+}
+
+const PIN_ACTION = "run.milestone_plan_pinned";
+
+async function pinnedRunPlan(runId: string, tenantId: string, candidate: string | null): Promise<string | null> {
+  return tenantTx(async (tx) => {
+    const where = { tenantId, resource: "run", resourceId: runId, action: PIN_ACTION };
+    const read = async () => {
+      const row = await tx.activityLog.findFirst({ where, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { details: true } });
+      const hash = (row?.details as { planSha256?: unknown } | null)?.planSha256;
+      return row ? (typeof hash === "string" ? hash : "unreadable") : null;
+    };
+    const pinned = await read();
+    if (pinned !== null || candidate === null) return pinned;
+    await tx.activityLog.create({ data: { ...where, actor: "system", details: { planSha256: candidate } } });
+    return read();
+  });
+}
+
+/** Hash of the whole stored plan in runner order: any edit while the run lives changes it. */
+export function milestonePlanSha256(sorted: unknown[]): string {
+  return createHash("sha256").update("milestone-plan.v1\n").update(canonicalize(sorted)).digest("hex");
 }
 
 export const defaultMilestoneDeps: MilestoneGateDeps = {
   latestRow: latestRunStep,
+  pinnedPlan: pinnedRunPlan,
   read: (path) => readFile(path, "utf8"),
   now: () => Date.now(),
 };
@@ -127,6 +164,7 @@ export async function readMilestoneEvidence(
   deps: Pick<MilestoneGateDeps, "read" | "now">,
 ) {
   if (row.status !== "COMPLETED" || !row.completedAt) return null;
+  if (row.completedOutputs.length === 0 || row.completedOutputs.length > COMPLETED_CAP) return null;
   const { tenantId, companyId, runId, planVersion, ownerUserId, milestoneIndex } = scope;
   try {
     const raw = await deps.read(`${MILESTONE_DIR}/${milestoneKey(tenantId, companyId, runId, milestoneIndex)}.json`);
@@ -139,6 +177,8 @@ export async function readMilestoneEvidence(
       r.stepIndex !== milestoneIndex ||
       r.planVersion !== planVersion ||
       r.outputSha256 !== milestoneOutputSha256(row.output) ||
+      // Another completed result of this position (an older run of it) the runner could pass on must be the same output.
+      row.completedOutputs.some((o) => milestoneOutputSha256(o) !== r.outputSha256) ||
       r.verifierId === ownerUserId ||
       r.verifierId === row.agentId ||
       r.issuedAt < row.completedAt.getTime() ||
@@ -161,20 +201,37 @@ export async function requireMilestoneEvidence(
   if (!isMilestoneEvidenceGateEnabled(env)) return { proceed: true };
   const deny = (message: string): MilestoneGateResult => ({ proceed: false, message });
   if (!Array.isArray(input.steps)) return deny("Milestone check could not read this pipeline; nothing was run.");
-  const sorted = (input.steps as Array<{ name?: unknown; order?: unknown; config?: unknown } | null>)
-    .map((s, idx) => ({ name: s?.name, config: s?.config, order: typeof s?.order === "number" ? s.order : idx }))
+  const stored = (input.steps as Array<Record<string, unknown> | null>)
+    .map((s, idx) => ({ def: s, order: typeof s?.order === "number" ? s.order : idx }))
     .sort((a, b) => a.order - b.order);
+  const sorted = stored.map(({ def, order }) => ({ name: def?.name, config: def?.config, order }));
   const current = sorted[input.stepIndex];
   // The stored definition decides; a caller's step that does not sit at this position is refused.
   if (!current || current.name !== input.stepName) {
     return deny("Milestone check could not place this step in its pipeline; nothing was run.");
   }
+  try {
+    // Pin the whole plan on this run's first gated check; afterwards any edit (a milestone removed, moved or swapped
+    // for another step at the same position) closes the later stages, so evidence can never attach to another step.
+    const plan = milestonePlanSha256(stored.map((s) => s.def ?? null));
+    const pinned = await deps.pinnedPlan(input.runId, input.tenantId, plan);
+    if (pinned !== null && pinned !== plan) {
+      return deny("This pipeline changed while the run was in progress; later stages stay closed. Start a new run instead.");
+    }
+  } catch {
+    return deny("Milestone check could not read this run's plan; nothing was run.");
+  }
   for (let i = 0; i < sorted.length; i++) {
     const s = sorted[i]!;
     if (s.order >= current.order || !isMilestoneStep(s.config)) continue;
     const label = typeof s.name === "string" ? s.name : `step ${i + 1}`;
-    const row = await deps.latestRow(input.runId, i, input.tenantId);
-    const proof = row && (await readMilestoneEvidence({ ...input, milestoneIndex: i }, row, deps));
+    let proof = null;
+    try {
+      const row = await deps.latestRow(input.runId, i, input.tenantId);
+      proof = row && (await readMilestoneEvidence({ ...input, milestoneIndex: i }, row, deps));
+    } catch {
+      proof = null;
+    }
     if (!proof) {
       return deny(
         `Milestone "${label}" has no independent evidence for its current result; later stages wait until a separate verifier confirms it.`,

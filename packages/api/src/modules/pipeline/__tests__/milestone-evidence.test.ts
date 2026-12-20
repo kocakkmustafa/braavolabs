@@ -15,6 +15,7 @@ import {
   isMilestoneStep,
   milestoneKey,
   milestoneOutputSha256,
+  milestonePlanSha256,
   requireMilestoneEvidence,
   type MilestoneGateDeps,
   type MilestoneRow,
@@ -55,12 +56,13 @@ const good = {
   issuedAt: now - 1000,
   expiresAt: now + 60_000,
 };
-const row: MilestoneRow = { status: "COMPLETED", output, completedAt, agentId: "agent1" };
+const row: MilestoneRow = { status: "COMPLETED", output, completedAt, agentId: "agent1", completedOutputs: [output] };
 
-function deps(records: Record<number, unknown>, rows: Record<number, MilestoneRow | null> = { 0: row, 2: row }) {
+function deps(records: Record<number, unknown>, rows: Record<number, MilestoneRow | null> = { 0: row, 2: row }, pin: string | null = null) {
   const paths: string[] = [];
   const d: MilestoneGateDeps = {
     latestRow: async (_run, index) => rows[index] ?? null,
+    pinnedPlan: async (_run, _tenant, candidate) => pin ?? candidate,
     read: async (path) => {
       paths.push(path);
       const hit = Object.entries(records).find(
@@ -165,6 +167,44 @@ describe("AJS-09 milestone evidence gate", () => {
   });
 });
 
+describe("AJS-09 run plan pin and result set", () => {
+  it("an edited plan (milestone removed) keeps later stages closed for the pinned run", async () => {
+    const pinned = milestonePlanSha256([...steps].sort((a, b) => a.order - b.order));
+    const edited = steps.map((s) => (s.name === "plan" ? { ...s, config: { milestone: false } } : s));
+    // the first gated check pins the plan as it stood
+    const { d } = deps({ 0: good }, undefined, pinned);
+    expect(await requireMilestoneEvidence(input(), d, ON)).toEqual({ proceed: true });
+    const r = await requireMilestoneEvidence(input({ steps: edited }), d, ON);
+    expect(r).toEqual({ proceed: false, message: expect.stringContaining("changed while the run") });
+  });
+
+  it("pins with the current plan on the first check and fails closed when the pin cannot be read", async () => {
+    const { d } = deps({ 0: good });
+    const spy = vi.spyOn(d, "pinnedPlan");
+    expect((await requireMilestoneEvidence(input(), d, ON)).proceed).toBe(true);
+    expect(spy).toHaveBeenCalledWith("run1", "tenant", milestonePlanSha256([...steps].sort((a, b) => a.order - b.order)));
+    d.pinnedPlan = async () => {
+      throw new Error("db down");
+    };
+    expect((await requireMilestoneEvidence(input(), d, ON)).proceed).toBe(false);
+  });
+
+  it("another completed result of the milestone with a different output keeps the stage closed", async () => {
+    const two = { ...row, completedOutputs: [output, { summary: "older, unverified" }] };
+    expect((await requireMilestoneEvidence(input(), deps({ 0: good }, { 0: two }).d, ON)).proceed).toBe(false);
+    const same = { ...row, completedOutputs: [output, { ...output }] };
+    expect((await requireMilestoneEvidence(input(), deps({ 0: good }, { 0: same }).d, ON)).proceed).toBe(true);
+  });
+
+  it("a row read failure fails closed instead of throwing", async () => {
+    const { d } = deps({ 0: good });
+    d.latestRow = async () => {
+      throw new Error("db down");
+    };
+    expect((await requireMilestoneEvidence(input(), d, ON)).proceed).toBe(false);
+  });
+});
+
 describe("AJS-09 verifier script", () => {
   const snapshot = {
     id: "run1",
@@ -209,6 +249,7 @@ describe("AJS-09 verifier script", () => {
     expect(file).toBe(`${milestoneKey("tenant", "company", "run1", 0)}.json`);
     const d: MilestoneGateDeps = {
       latestRow: async () => row,
+      pinnedPlan: async (_r, _t, c) => c,
       read: (p) => readFile(p.replace(MILESTONE_DIR, out), "utf8"),
       now: () => now + 1000,
     };
