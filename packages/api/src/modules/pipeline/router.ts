@@ -31,6 +31,7 @@ import { assertNoReservedStepNames } from "./reserved-step-names";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { requirePermission } from "../../middleware/require-permission";
 import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, parseBudget } from "../spend-cap/scope-limits";
+import { checkRunCostConsent, quoteRunCost, runCostConsentEnabled, RunCostQuoteError, type RunCostQuote } from "../spend-cap/run-cost-quote";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
 const naturalLanguageBuilderLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "rl:pipeline:nl" });
@@ -499,6 +500,21 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
     // EK1-08: a playbook replays only as captured and never above its inherited cap (fail closed, before the quota claim).
     const jobBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
 
+    // MAL-02: with RUN_COST_CONSENT on, the request must echo the current
+    // pre-run cost quote (POST /:id/cost-quote) as consent. Checked before the
+    // quota claim and before any Run exists; a stale or missing consent gets
+    // the fresh quote back so the client can show it again.
+    let costConsent: { quoteId: string; upperBoundUsd: string | null; status: RunCostQuote["status"] } | null = null;
+    if (runCostConsentEnabled()) {
+      const quote = runQuote(req, pipeline, jobBudget);
+      const verdict = checkRunCostConsent(quote, req.body?.costConsent);
+      if (!verdict.ok) {
+        throw new AppError(verdict.code === "cost-consent-invalid" ? 400 : 409,
+          "Confirm the run's cost limit before starting.", { quote }, verdict.code);
+      }
+      costConsent = { quoteId: quote.quoteId, upperBoundUsd: quote.upperBoundUsd, status: quote.status };
+    }
+
     // ── Atomic quota claim (ISS-010) ────────────────────────────────────
     // Single SQL statement claims one run from the meter or refuses if over
     // limit. Closes the read-then-write TOCTOU window that previously let
@@ -555,7 +571,8 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
         action: "run.start",
         resource: "run",
         resourceId: runId,
-        details: { pipelineId: pipeline.id, quotaClaimedValue: claim.value, quotaLimit: claim.limit },
+        details: { pipelineId: pipeline.id, quotaClaimedValue: claim.value, quotaLimit: claim.limit,
+          ...(costConsent ? { costConsent } : {}) },
       },
     });
     const { run, claim } = paired || sessionId || process.env.MCP_RUN_AUTHORITY === "true"
@@ -583,6 +600,41 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
     res.status(201).json({ ...run, jobId });
   } catch (err) { next(err); }
 };
+/** MAL-02: the quote for this caller, pipeline revision and job budget. */
+function runQuote(req: import("express").Request, pipeline: { id: string; updatedAt: Date },
+  jobBudget: Awaited<ReturnType<typeof playbookReplayBudget>>): RunCostQuote {
+  try {
+    return quoteRunCost({
+      tenantId: req.auth!.tenantId, userId: req.auth!.userId, pipelineId: pipeline.id,
+      pipelineUpdatedAt: pipeline.updatedAt, jobBudget: jobBudget ?? null,
+      spendCapOn: process.env.PROVIDER_SPEND_CAP === "true",
+    });
+  } catch (err) {
+    if (err instanceof RunCostQuoteError) throw new AppError(400, `Invalid budget: ${err.message}`);
+    throw err;
+  }
+}
+
+// POST /api/v1/pipelines/:id/cost-quote — MAL-02 pre-run cost quote. Read
+// only: no quota claim, no Run, no provider call. Takes the same optional
+// `budget` the run request will carry, applies the same playbook replay
+// rules, and returns the upper limit (null when none exists, never zero).
+pipelineRouter.post("/:id/cost-quote", async (req, res, next) => {
+  try {
+    const pipeline = await prisma.pipeline.findUnique({
+      where: { id: req.params.id as string, company: memberCompany(req.auth!) },
+      include: { company: true },
+    });
+    if (!pipeline || !pipeline.company || pipeline.company.tenantId !== req.auth!.tenantId) {
+      throw new AppError(404, "Pipeline not found");
+    }
+    const parsedBudget = parseJobBudget(req.body?.budget);
+    if (!parsedBudget.ok) throw new AppError(400, `Invalid budget: ${parsedBudget.error}`);
+    const jobBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
+    res.json({ quote: runQuote(req, pipeline, jobBudget), consentRequired: runCostConsentEnabled() });
+  } catch (err) { next(err); }
+});
+
 pipelineRouter.post("/:id/run", runTriggerLimiter, startPipeline(false));
 pipelineRouter.post("/:id/paired-review", runTriggerLimiter, startPipeline(true));
 

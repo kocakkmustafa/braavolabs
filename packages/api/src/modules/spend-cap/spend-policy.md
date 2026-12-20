@@ -177,6 +177,43 @@ is closed in code, B is a second net only.
 - **5,000-run read cap**: period runs are read in pages of 5,000 and the
   settled-hold sums run per chunk (bind-parameter limit), with no ceiling.
 
+## Pre-run quote and consent (MAL-02, `run-cost-quote.ts`)
+
+Flag `RUN_COST_CONSENT` (OFF by default). Before a manual run the client asks
+`POST /api/v1/pipelines/:id/cost-quote` with the same optional `budget` it
+will send to `/run`; the playbook replay rules apply to both. The quote states:
+
+| status | when | upperBoundUsd |
+|---|---|---|
+| verified | a task budget (job `maxUsd`) is set and `PROVIDER_SPEND_CAP=true` | the budget, 6 decimals |
+| unverified | a task budget is set but the cap flag is off (checked only between steps) | null |
+| unbounded | no task budget | null |
+
+Null is "no upper limit known" and is never shown or counted as zero; an
+explicit zero budget is a verified `0.000000`, a different quote. The bound
+is the task budget alone: tenant, company, project and agent monthly budgets
+only tighten it, so the stated figure stays an upper limit while they move.
+Under the cap flag every metered provider call takes a worst-case hold
+against the run's job scope before sending (spend store), so provider spend
+cannot pass it except through a provider overrun, which halts the tenant
+fence (see Production authority). Local endpoints are not provider spend.
+
+With the flag on, `POST /:id/run` and `POST /:id/paired-review` need
+`costConsent: { quoteId, upperBoundUsd }` echoing the current quote exactly.
+Missing consent: 409 `cost-consent-required`; a quote that changed (budget,
+person, pipeline edit, cap flag): 409 `cost-consent-stale`; malformed: 400
+`cost-consent-invalid`. Each refusal carries the fresh quote in
+`details.quote` and happens before the quota claim and before any Run. The
+quote id is a SHA-256 over version, tenant, user, pipeline, pipeline
+`updatedAt`, status and amounts: stateless, so the same person may reuse it
+for the same unchanged facts. The approved bound is written into the
+`run.start` activity record (`details.costConsent`).
+
+Not covered yet: runs started without a person (webhook, schedule, plan
+cards via `jobs/start.ts`, marketplace) and mobile/desktop/CLI screens that
+show the quote and send consent; the advisory per-run estimate beside the
+bound stays the existing `GET /:id/cost-estimate`.
+
 ## Remaining gaps (recorded, not done here)
 
 1. **Hierarchical loops** (manager / worker) still run with the loop's
