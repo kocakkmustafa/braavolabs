@@ -14,6 +14,8 @@ import { transitionRun } from "../run/transition";
 import { AppError } from "../../middleware/error";
 import { getGovernanceConfig, getRiskSummary } from "./engine";
 import { DEFAULT_GOVERNANCE_CONFIG, RISK_STOP_DESCRIPTIONS } from "@ai-company-os/core";
+import { z } from "zod";
+import { engageScopeStop, readActiveLatches, releaseScopeStop, resolveScope, scopeStopEnabled, type StopScope } from "./scope-stop";
 
 export const governanceRouter = Router();
 governanceRouter.use(authMiddleware);
@@ -91,6 +93,69 @@ governanceRouter.post("/hard-stop/:runId", requirePermission("governance:hard-st
     });
 
     res.json({ success: true, status: "FAILED", stopType: "hard_stop" });
+  } catch (err) { next(err); }
+});
+
+// ─── BRA-230 / ONY-05: global Stop and agent locks (OFF unless GOVERNANCE_SCOPE_STOP) ───
+// Distinct from /runs/:id/stop and /hard-stop/:runId: these cancel every stoppable run in scope AND leave a latch
+// that refuses later runs in scope until released. Tenant ADMIN (governance:hard-stop); company and agent scopes
+// also need membership of that company. See scope-stop.md.
+const reasonField = z.string().trim().min(1).max(500).optional();
+const scopeBody = z.discriminatedUnion("scope", [
+  z.strictObject({ scope: z.literal("tenant"), reason: reasonField }),
+  z.strictObject({ scope: z.literal("company"), id: z.string().min(1).max(64), reason: reasonField }),
+  z.strictObject({ scope: z.literal("agent"), id: z.string().min(1).max(64), reason: reasonField }),
+]);
+function parseScope(body: unknown): { scope: StopScope; reason: string | null } {
+  const parsed = scopeBody.safeParse(body ?? {});
+  if (!parsed.success) throw new AppError(400, "Invalid stop scope");
+  const b = parsed.data;
+  const scope: StopScope = b.scope === "tenant" ? { kind: "tenant" } : b.scope === "company" ? { kind: "company", companyId: b.id } : { kind: "agent", agentId: b.id };
+  return { scope, reason: b.reason ?? null };
+}
+function scopeStopGate(_req: unknown, _res: unknown, next: (err?: unknown) => void): void {
+  if (!scopeStopEnabled()) return next(new AppError(404, "Not found"));
+  next();
+}
+async function resolveOr404(actor: { tenantId: string; userId: string }, scope: StopScope) {
+  const target = await resolveScope(actor, scope);
+  if (!target) throw new AppError(404, scope.kind === "agent" ? "Agent not found" : "Company not found");
+  return target;
+}
+
+// POST /api/v1/governance/scope-stop — engage a global Stop (tenant/company) or an agent lock, then fan out.
+governanceRouter.post("/scope-stop", scopeStopGate, requirePermission("governance:hard-stop"), async (req, res, next) => {
+  try {
+    const { scope, reason } = parseScope(req.body);
+    const target = await resolveOr404(req.auth!, scope);
+    const result = await engageScopeStop(req.auth!, scope, target.companyId, reason);
+    res.json({ success: result.failed.length === 0, scope: scope.kind, ...result });
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/governance/scope-stop/release — release the latch of one scope. Runs already cancelled stay cancelled.
+// Not flag-gated: a latch engaged before the flag was turned off must stay releasable.
+governanceRouter.post("/scope-stop/release", requirePermission("governance:hard-stop"), async (req, res, next) => {
+  try {
+    const { scope } = parseScope(req.body);
+    await resolveOr404(req.auth!, scope);
+    const released = await releaseScopeStop(req.auth!, scope);
+    res.json({ success: true, scope: scope.kind, released });
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/governance/scope-stop — active latches the caller may see (tenant latch, own companies and their agents).
+governanceRouter.get("/scope-stop", scopeStopGate, async (req, res, next) => {
+  try {
+    const actor = req.auth!;
+    const companies = await prisma.company.findMany({ where: memberCompany(actor), select: { id: true, agents: { select: { id: true } } } });
+    const companyIds = new Set(companies.map((c) => c.id));
+    const agentIds = new Set(companies.flatMap((c) => c.agents.map((a) => a.id)));
+    const latches = (await readActiveLatches(prisma, actor.tenantId)).filter((l) =>
+      (l.resource === "tenant" && l.resourceId === actor.tenantId) ||
+      (l.resource === "company" && companyIds.has(l.resourceId)) ||
+      (l.resource === "agent" && agentIds.has(l.resourceId)));
+    res.json({ latches: latches.map((l) => ({ id: l.id, scope: l.resource, targetId: l.resourceId, reason: l.reason, engagedBy: l.actor, engagedAt: l.createdAt })) });
   } catch (err) { next(err); }
 });
 
