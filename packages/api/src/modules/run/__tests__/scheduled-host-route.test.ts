@@ -132,7 +132,7 @@ describe("OTO-06 verified executor on GET /runs/:id", () => {
     const settlement = { executorSettlement: { steps: [{ stepId: "s1", attempt: "x", status: "unknown" }], successVerified: false } };
     executorSettlement.mockResolvedValue(settlement);
     const { res } = await invoke({});
-    expect(executorSettlement).toHaveBeenCalledWith(expect.objectContaining({ tenantId: "tenant-1" }), "run-1");
+    expect(executorSettlement).toHaveBeenCalledWith(expect.objectContaining({ tenantId: "tenant-1" }), expect.objectContaining({ id: "run-1", status: "COMPLETED" }));
     expect(res.body.executorSettlement).toEqual(settlement.executorSettlement);
     expect(res.set).toHaveBeenCalledWith("Cache-Control", "private, no-store");
   });

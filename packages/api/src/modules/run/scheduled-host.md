@@ -2,7 +2,9 @@
 
 Read projection over the MOB-04 executor contract (`executor-contract.md`).
 Active only when `RUN_EXECUTION_HOST`, `COMPUTER_ASSIGNMENTS` and
-`EXECUTOR_CONTRACT` are all `true` (all OFF). With the contract off the route
+`EXECUTOR_CONTRACT` are all `true` (all OFF). The host also needs the work
+session read on the route (`RUN_RECEIPT_USAGE` and `WORK_SESSIONS`); without
+it the host is `unknown` / `none`. With the contract off the route
 keeps the earlier `computerLocation` behaviour and adds no field.
 It never claims, dispatches, settles or retries anything.
 
@@ -10,9 +12,10 @@ It never claims, dispatches, settles or retries anything.
 
 `executionHost` is `computer` only when all hold: the viewer owns the run, the
 work session and revision are current, exactly one step is running, its
-assignment is acknowledged, unended and unexpired by the database clock, AND
-the assigned computer has an enrolled, non-revoked executor credential of the
-same tenant and user. Otherwise `unknown`.
+assignment is acknowledged, unended and unexpired, AND it was made by a signed
+contract claim (its `executor.claim` audit record) of a computer with an
+enrolled, non-revoked executor credential of the same tenant and user.
+Otherwise `unknown`.
 
 `executorState` (owner's running attempt only):
 
@@ -21,14 +24,17 @@ same tenant and user. Otherwise `unknown`.
 | `online` | live, acknowledged assignment of an enrolled key (host is `computer`) |
 | `offline` | enrolled key, but not acknowledged, heartbeat expired, ended or session moved |
 | `revoked` | the assigned computer's key was revoked |
-| `unverified` | an assignment exists for a computer that has no executor credential |
-| `none` | no assignment, not running, or another viewer |
+| `unverified` | an assignment without a credential or without a signed claim (bare `reserveComputer` path), or an unreadable state |
+| `none` | no assignment, not running, no session read, or another viewer |
 
 `executorSettlement` appears when at least one effect was dispatched for the
 run (tenant scoped, no computer identity): `steps[]` of
 `{ stepId, attempt, status: unknown | succeeded | failed }` and
-`successVerified`. `successVerified` is true only when no effect of the run is
-`unknown` and every step's latest effect is `succeeded`. Clients must not show
+`successVerified`. It covers dispatched computer effects only (server-only
+steps have none). It is true only when the run is `COMPLETED`, no effect of the
+run is `unknown`, and every step that has an effect has a `succeeded` effect for
+its current attempt. Absent `executorSettlement` means no computer effect was
+dispatched (or the contract is off), not success of a computer step. Clients must not show
 a computer step as succeeded unless `successVerified` is true, whatever the run
 row's own status says. An unreadable settlement is `successVerified: false`.
 

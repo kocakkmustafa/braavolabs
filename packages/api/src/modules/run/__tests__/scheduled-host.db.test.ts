@@ -73,25 +73,30 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
 
       // OFF: no projection at all; the router keeps its earlier behaviour.
       expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toBeNull();
-      expect(await h.executorSettlement(actor, runId)).toBeNull();
+      expect(await h.executorSettlement(actor, await snap())).toBeNull();
       vi.stubEnv("EXECUTOR_CONTRACT", "true");
 
       // Nothing claimed: unknown host, no executor, no settlement.
       expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "none" });
-      expect(await h.executorSettlement(actor, runId)).toBeNull();
+      expect(await h.executorSettlement(actor, await snap())).toBeNull();
 
-      // An unenrolled computer reserved through the bare assignment path is
-      // "live" to computerLocation but is not a verified executor.
-      const rogue = { ...actor, computerId: randomUUID(), connectionId: randomUUID() };
-      const rogueId = (await reserveComputer(await binding(), rogue))!;
-      expect(await reportComputer(rogue, rogueId, 1, "running")).toBe(true);
-      expect(await computerLocation(actor, await snap(), await sessionNow())).toMatchObject({ executionHost: "computer" });
-      expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "unverified" });
-      await db.executionAssignment.deleteMany({ where: { tenantId } });
-
-      // Enrolled executor claims; before acknowledgement it is not reachable.
+      // Enrolled executor.
       expect(await x.enrollExecutor(actor, await signed(b => statement.enroll(actor, b),
         { computerId: c.computerId, keyId: c.keyId, publicKey: k.publicKey }))).toBeTruthy();
+
+      // Assignments made through the bare, unsigned reserveComputer path are
+      // "live" to computerLocation but are not a verified executor, whether the
+      // computer is unenrolled or even an enrolled one.
+      for (const computerId of [randomUUID(), c.computerId]) {
+        const rogue = { ...actor, computerId, connectionId: randomUUID() };
+        const rogueId = (await reserveComputer(await binding(), rogue))!;
+        expect(await reportComputer(rogue, rogueId, 1, "running")).toBe(true);
+        expect(await computerLocation(actor, await snap(), await sessionNow())).toMatchObject({ executionHost: "computer" });
+        expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "unverified" });
+        await db.executionAssignment.deleteMany({ where: { tenantId } });
+      }
+
+      // Signed claim; before acknowledgement it is not reachable.
       const b0 = await binding();
       const assignmentId = (await x.claimAssignment(actor, b0, await signed(b => statement.claim(b0, b), c)))!;
       expect(assignmentId).toBeTruthy();
@@ -104,7 +109,14 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       expect(online).toMatchObject({ executionHost: "computer", executorState: "online",
         executionAssignment: { runId, stepId, sessionId, computer: c.computerId.slice(-12) } });
       // Another tenant member never sees the owner's computer.
-      expect(await h.verifiedHost(viewer, await snap(), await sessionNow())).toMatchObject({ executionHost: "unknown" });
+      expect(await h.verifiedHost(viewer, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "none" });
+      // Without a session read the owner sees nothing either.
+      expect(await h.verifiedHost(actor, await snap(), undefined)).toEqual({ executionHost: "unknown", executorState: "none" });
+      // A revoked key with a still-live assignment (revocation landing between
+      // the two reads) is revoked, never online.
+      await db.executorCredential.update({ where: { computerId: c.computerId }, data: { revokedAt: new Date() } });
+      expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "revoked" });
+      await db.executorCredential.update({ where: { computerId: c.computerId }, data: { revokedAt: null } });
 
       // Effect dispatched, executor goes offline (heartbeat expired): unknown, never success,
       // even if the run row itself is later marked COMPLETED.
@@ -112,7 +124,7 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       expect(effect).toBeTruthy();
       await db.executionAssignment.update({ where: { id: assignmentId }, data: { expiresAt: new Date(Date.now() - 1000) } });
       expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "offline" });
-      expect(await h.executorSettlement(viewer, runId)).toEqual({ executorSettlement: {
+      expect(await h.executorSettlement(viewer, await snap())).toEqual({ executorSettlement: {
         steps: [{ stepId, attempt: attempt.toISOString(), status: "unknown" }], successVerified: false } });
       await db.executionAssignment.update({ where: { id: assignmentId }, data: { expiresAt: new Date(Date.now() + 10_000) } });
 
@@ -120,7 +132,7 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       const settle = (outcome: string) => signed(b => statement.settle(actor, { ...b, assignmentId, effectHash: effect.effectHash }),
         { ...c, effectId: effect.effectId, outcome, resultHash: "a".repeat(64) });
       expect(await x.settleEffect(actor, await settle("failed"))).toMatchObject({ status: "settled", outcome: "failed" });
-      expect((await h.executorSettlement(actor, runId))!.executorSettlement.successVerified).toBe(false);
+      expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(false);
       const retry = new Date(attempt.getTime() + 7);
       await db.runStep.update({ where: { id: stepId }, data: { startedAt: retry } });
       const b1 = { ...(await binding()), attempt: retry };
@@ -128,13 +140,20 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       expect(await x.reportAssignment(actor, await signed(b => statement.report(actor, b),
         { ...c, assignmentId: second, sequence: 1, event: "running" }))).toBe(true);
       const e2 = (await x.dispatchEffect(actor, second))!;
-      expect((await h.executorSettlement(actor, runId))!.executorSettlement.successVerified).toBe(false);
+      expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(false);
       expect(await x.settleEffect(actor, await signed(b => statement.settle(actor, { ...b, assignmentId: second, effectHash: e2.effectHash }),
         { ...c, effectId: e2.effectId, outcome: "succeeded", resultHash: "b".repeat(64) }))).toMatchObject({ outcome: "succeeded" });
-      expect(await h.executorSettlement(actor, runId)).toEqual({ executorSettlement: { steps: [
+      expect(await h.executorSettlement(actor, await snap())).toEqual({ executorSettlement: { steps: [
         { stepId, attempt: attempt.toISOString(), status: "failed" },
         { stepId, attempt: retry.toISOString(), status: "succeeded" },
-      ], successVerified: true } });
+      ], successVerified: false } });
+      // Success is verified only once the run is COMPLETED, and only for the current attempt.
+      await db.run.update({ where: { id: runId }, data: { status: "COMPLETED" } });
+      expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(true);
+      await db.runStep.update({ where: { id: stepId }, data: { startedAt: new Date(retry.getTime() + 3) } });
+      expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(false);
+      await db.runStep.update({ where: { id: stepId }, data: { startedAt: retry } });
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
 
       // Revocation: a later attempt on the revoked computer is reported as revoked, never online,
       // and its dispatched effect stays unknown.
@@ -147,18 +166,18 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       expect(await x.dispatchEffect(actor, a3)).toBeTruthy();
       expect(await x.revokeExecutor(actor, c.computerId)).toBe("revoked");
       expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "revoked" });
-      expect((await h.executorSettlement(actor, runId))!.executorSettlement.successVerified).toBe(false);
+      expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(false);
 
       // Not running (e.g. scheduled run finished): no host claim.
       await db.run.update({ where: { id: runId }, data: { status: "COMPLETED" } });
       expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "none" });
-      expect((await h.executorSettlement(actor, runId))!.executorSettlement.successVerified).toBe(false);
+      expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(false);
 
       // A scheduled run cannot join a work session (link_work_session accepts
       // manual runs only), so no executor can claim it: the server is the only
       // executor and the projection stays unknown, never a computer.
       const sched = await db.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId,
-        pipelineId, trigger: "schedule", status: "RUNNING" } });
+        pipelineId, trigger: "scheduled", status: "RUNNING" } });
       const schedAt = new Date();
       const { id: schedStep } = await db.runStep.create({ data: {
         runId: sched.id, stepIndex: 0, name: "write", reasoning: "test", status: "RUNNING", startedAt: schedAt, input: {},
@@ -172,10 +191,10 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       const cbody = { ...c2, issuedAtMs: Date.now() };
       expect(await x.claimAssignment(actor, sb, { ...cbody, signature: await k2.sign(statement.claim(sb, cbody)) })).toBeNull();
       expect(await h.verifiedHost(actor, await snap(sched.id), null)).toEqual({ executionHost: "unknown", executorState: "none" });
-      expect(await h.executorSettlement(actor, sched.id)).toBeNull();
+      expect(await h.executorSettlement(actor, await snap(sched.id))).toBeNull();
 
       // Tenant isolation: another tenant reads nothing for this run.
-      expect(await h.executorSettlement({ tenantId: randomUUID() }, runId)).toBeNull();
+      expect(await h.executorSettlement({ tenantId: randomUUID() }, await snap())).toBeNull();
     } finally {
       vi.unstubAllEnvs();
       await dropTenants(db, [tenantId]);

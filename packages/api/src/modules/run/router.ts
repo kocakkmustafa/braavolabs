@@ -237,7 +237,7 @@ runRouter.get("/:id", async (req, res, next) => {
       host = (scheduledHostEnabled() ? await verifiedHost(req.auth!, run, session.workSessionUsage)
         : await computerLocation(req.auth!, run, session.workSessionUsage)) ?? { executionHost: "unknown" };
     }
-    const settlement = await executorSettlement(req.auth!, run.id);
+    const settlement = await executorSettlement(req.auth!, run);
     if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
     res.json({ ...run, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) } });
   } catch (err) { next(err); }
