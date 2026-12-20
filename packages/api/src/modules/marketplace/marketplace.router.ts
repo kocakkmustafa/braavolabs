@@ -122,6 +122,15 @@ tenantRouter.get("/tool-authority", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+// EK2-03: ordered rules on the server's current policy epoch (ORDERED_RULES_READ, OFF).
+tenantRouter.get("/tool-authority/ordered", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    const { readOrderedVerdict } = await import("../approval/ordered-verdict");
+    res.json(await readOrderedVerdict(req.auth!, req.query));
+  } catch (error) { next(error); }
+});
+
 for (const method of ["get", "put"] as const) {
   tenantRouter[method]("/tool-preference", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
     try {
