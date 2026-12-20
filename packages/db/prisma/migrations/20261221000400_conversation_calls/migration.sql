@@ -1,4 +1,4 @@
--- Schema batch (EK1-04; also the cascade part of MAL-01 request 2). Additive only.
+-- Schema batch (EK1-04). Additive only. (MAL-01 request 2, run-less holds, is not this.)
 -- Conversation calls (mobile and desktop chat, research cascade) run outside any
 -- run. Each provider attempt is recorded once under a server-issued
 -- conversation, so a conversation total can be matched without double counting.
@@ -35,9 +35,11 @@ CREATE TABLE conversation_calls (
   CONSTRAINT conversation_calls_pkey PRIMARY KEY (tenant_id, call_id),
   CONSTRAINT conversation_calls_tenant_id_fkey FOREIGN KEY (tenant_id)
     REFERENCES tenants(id) ON DELETE CASCADE ON UPDATE NO ACTION,
-  -- Same tenant as the conversation; a conversation with calls is never deleted alone.
+  -- Same tenant as the conversation. Spend records: a conversation and its calls
+  -- go only with the tenant's erasure (no user FK, so a user deletion keeps them;
+  -- owner_user_id is an opaque id, checked against the tenant at insert).
   CONSTRAINT conversation_calls_tenant_id_conversation_id_fkey FOREIGN KEY (tenant_id, conversation_id)
-    REFERENCES conversations(tenant_id, id) ON DELETE NO ACTION ON UPDATE NO ACTION,
+    REFERENCES conversations(tenant_id, id) ON DELETE CASCADE ON UPDATE NO ACTION,
   CHECK ((state = 'open' AND actual_micros IS NULL AND closed_at IS NULL) OR
          (state = 'cancelled' AND actual_micros IS NULL AND closed_at IS NOT NULL) OR
          (state = 'settled' AND actual_micros IS NOT NULL AND closed_at IS NOT NULL))
@@ -52,6 +54,8 @@ SET search_path = pg_catalog AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.closed_at IS NOT NULL THEN RAISE EXCEPTION 'invalid initial conversation'; END IF;
+    PERFORM 1 FROM public.users WHERE id = NEW.owner_user_id AND tenant_id = NEW.tenant_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'unknown conversation owner'; END IF;
     NEW.created_at := clock_timestamp();
     RETURN NEW;
   END IF;
@@ -95,5 +99,5 @@ CREATE TRIGGER conversation_call_transition BEFORE INSERT OR UPDATE ON conversat
 CREATE TRIGGER retain_conversation BEFORE DELETE ON conversations
   FOR EACH ROW EXECUTE FUNCTION retain_ledger_row();
 CREATE TRIGGER retain_conversation_call BEFORE DELETE ON conversation_calls
-  FOR EACH ROW EXECUTE FUNCTION retain_ledger_row();
+  FOR EACH ROW EXECUTE FUNCTION retain_ledger_row('conversations', 'conversation_id');
 COMMIT;

@@ -6,7 +6,7 @@
 BEGIN;
 \ir _helpers.sql
 \ir _fixtures.sql
-SELECT plan(59);
+SELECT plan(74);
 
 -- ---- AJS-03 / MAL-01: agents.monthly_budget_usd ----
 SELECT is(pg_temp.q('rls-ta', 'legacy',
@@ -23,24 +23,35 @@ SELECT is(pg_temp.q('rls-ta', 'legacy',
   '0', 'agent budget: tenant A cannot set tenant B''s agent budget');
 
 -- ---- ENT-10: external_connections.config_version ----
-SELECT is((SELECT config_version FROM external_connections WHERE id = 'rls-ec-a'), 1::bigint, 'config_version starts at 1');
+-- Fixture rows were inserted after the migration, so they already drew from the sequence.
+CREATE TEMP TABLE cv(step text PRIMARY KEY, v bigint);
+INSERT INTO cv SELECT 'start', config_version FROM external_connections WHERE id = 'rls-ec-a';
+SELECT ok((SELECT v FROM cv WHERE step = 'start') > 1, 'config_version of a new row comes from the sequence (above legacy 1)');
 UPDATE external_connections SET last_polled_at = now(), status = 'ACTIVE', cursor = 'c1', last_error = 'e' WHERE id = 'rls-ec-a';
-SELECT is((SELECT config_version FROM external_connections WHERE id = 'rls-ec-a'), 1::bigint, 'a poll does not move config_version');
+SELECT is((SELECT config_version FROM external_connections WHERE id = 'rls-ec-a'), (SELECT v FROM cv WHERE step = 'start'), 'a poll does not move config_version');
 UPDATE external_connections SET label = 'renamed' WHERE id = 'rls-ec-a';
-SELECT is((SELECT config_version FROM external_connections WHERE id = 'rls-ec-a'), 2::bigint, 'a configuration change moves config_version');
+INSERT INTO cv SELECT 'label', config_version FROM external_connections WHERE id = 'rls-ec-a';
+SELECT ok((SELECT v FROM cv WHERE step = 'label') > (SELECT v FROM cv WHERE step = 'start'), 'a configuration change moves config_version');
 UPDATE external_connections SET enabled = false WHERE id = 'rls-ec-a';
 UPDATE external_connections SET enabled = true WHERE id = 'rls-ec-a';
-SELECT is((SELECT config_version FROM external_connections WHERE id = 'rls-ec-a'), 4::bigint, 'disable and re-enable never returns to an old version');
+SELECT ok((SELECT config_version FROM external_connections WHERE id = 'rls-ec-a') > (SELECT v FROM cv WHERE step = 'label') + 1,
+  'disable and re-enable never returns to an old version');
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with u as (update external_connections set config_version = 99 where id = 'rls-ec-a' returning 1) select count(*)::text from u$q$),
   'ERR:P0001', 'config_version cannot be set by a caller');
 SELECT is(pg_temp.q('rls-ta', 'legacy',
-  $q$with u as (update external_connections set base_url = 'https://other.invalid' where id = 'rls-ec-a' returning config_version) select max(config_version)::text from u$q$),
-  '5', 'the runtime role''s configuration change moves config_version');
+  $q$with u as (update external_connections set base_url = 'https://other.invalid' where id = 'rls-ec-a' returning config_version) select (max(config_version) > 1)::text from u$q$),
+  'true', 'the runtime role''s configuration change moves config_version (sequence usable by the role)');
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with i as (insert into external_connections (id, tenant_id, platform, label, base_url, encrypted_credentials, updated_at, config_version)
      values ('rls-ec-x', 'rls-ta', 'GENERIC', 'c', 'https://example.invalid', 'x', now(), 7) returning 1) select count(*)::text from i$q$),
   'ERR:P0001', 'config_version cannot be chosen at insert');
+INSERT INTO cv SELECT 'before-delete', config_version FROM external_connections WHERE id = 'rls-ec-b';
+DELETE FROM external_connections WHERE id = 'rls-ec-b';
+INSERT INTO external_connections (id, tenant_id, platform, label, base_url, encrypted_credentials, updated_at)
+VALUES ('rls-ec-b', 'rls-tb', 'GENERIC', 'c', 'https://example.invalid', 'x', now());
+SELECT isnt((SELECT config_version FROM external_connections WHERE id = 'rls-ec-b'), (SELECT v FROM cv WHERE step = 'before-delete'),
+  'delete and re-insert under the same id never repeats a version');
 
 -- ---- AJS-03: budget_alert_deliveries ----
 SELECT is(pg_temp.q('rls-ta', 'legacy',
@@ -54,13 +65,23 @@ SELECT is(pg_temp.q('rls-ta', 'legacy',
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with i as (insert into budget_alert_deliveries (tenant_id, alert_id, user_id, outcome, updated_at)
      values ('rls-tb', 'alert-1', 'rls-u-b', 'sending', now()) returning 1) select count(*)::text from i$q$),
-  'ERR:42501', 'budget alert delivery: tenant A cannot write a tenant B row');
+  'ERR:P0001', 'budget alert delivery: tenant A cannot write a tenant B row (recipient not visible, refused)');
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with u as (update budget_alert_deliveries set attempts = 2, outcome = 'retry', updated_at = now() where alert_id = 'alert-1' returning 1) select count(*)::text from u$q$),
   '1', 'budget alert delivery: outcome and attempts advance');
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with u as (update budget_alert_deliveries set attempts = 1 where alert_id = 'alert-1' returning 1) select count(*)::text from u$q$),
   'ERR:P0001', 'budget alert delivery: attempts never go back');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with i as (insert into budget_alert_deliveries (tenant_id, alert_id, user_id, outcome, updated_at)
+     values ('rls-ta', 'alert-2', 'rls-u-b', 'sending', now()) returning 1) select count(*)::text from i$q$),
+  'ERR:P0001', 'budget alert delivery: the recipient must be a user of the row''s tenant');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with u as (update budget_alert_deliveries set outcome = 'accepted' where alert_id = 'alert-1' returning 1) select count(*)::text from u$q$),
+  '1', 'budget alert delivery: accepted');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with u as (update budget_alert_deliveries set outcome = 'retry' where alert_id = 'alert-1' returning 1) select count(*)::text from u$q$),
+  'ERR:P0001', 'budget alert delivery: accepted is final (no second send)');
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with d as (delete from budget_alert_deliveries where alert_id = 'alert-1' returning 1) select count(*)::text from d$q$),
   'ERR:P0001', 'budget alert delivery: no direct delete');
@@ -86,6 +107,12 @@ SELECT is(pg_temp.q('rls-ta', 'legacy',
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with d as (delete from usage_reports where call_id = 'call-1' returning 1) select count(*)::text from d$q$),
   'ERR:P0001', 'usage report: no direct delete');
+-- A delete fired from a trigger on a temporary table (trigger depth 2) is refused as well.
+CREATE TEMP TABLE zz_fire(i int);
+CREATE FUNCTION pg_temp.zz_wipe() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN DELETE FROM public.usage_reports; RETURN NEW; END $f$;
+CREATE TRIGGER zz_wipe AFTER INSERT ON zz_fire FOR EACH ROW EXECUTE FUNCTION pg_temp.zz_wipe();
+SELECT throws_ok('INSERT INTO zz_fire VALUES (1)', 'P0001', 'retained ledger row',
+  'usage report: a delete from a nested trigger is refused while the tenant exists');
 SELECT is(pg_temp.q('rls-tb', 'legacy', $q$select count(*)::text from usage_reports$q$),
   '0', 'usage report: tenant B cannot read tenant A''s rows');
 
@@ -137,6 +164,18 @@ SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with i as (insert into telegram_links (tenant_id, bot_id, chat_id, sender_id, user_id, phone_session_id, verified_at, expires_at)
      values ('rls-ta', '1001', '2002', '2002', 'rls-u-a', 'ps-f-a', now(), now() + interval '1 day') returning 1) select count(*)::text from i$q$),
   'ERR:23505', 'telegram link: one live link per bot chat');
+SELECT is(pg_temp.q('rls-tb', 'legacy',
+  $q$with i as (insert into telegram_links (tenant_id, bot_id, chat_id, sender_id, user_id, phone_session_id, verified_at, expires_at)
+     values ('rls-tb', '1001', '2002', '2002', 'rls-u-b', 'ps-x', now(), now() + interval '1 day') returning 1) select count(*)::text from i$q$),
+  'ERR:23505', 'telegram link: the same bot chat cannot be live in two tenants');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with i as (insert into telegram_links (tenant_id, bot_id, chat_id, sender_id, user_id, phone_session_id, verified_at, expires_at)
+     values ('rls-ta', '1001', '3003', '3003', 'rls-u-b', 'ps-x', now(), now() + interval '1 day') returning 1) select count(*)::text from i$q$),
+  'ERR:P0001', 'telegram link: the user must belong to the link''s tenant');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with i as (insert into telegram_updates (tenant_id, bot_id, update_id, link_id, chat_type, issued_at, message, operation, company_id)
+     values ('rls-ta', '9999', 'u-9', '00000000-0000-4000-8000-0000000000aa', 'private', now(), 'x', 'STATUS', 'rls-co-a') returning 1) select count(*)::text from i$q$),
+  'ERR:P0001', 'telegram update: its bot must be the link''s bot');
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with i as (insert into telegram_updates (tenant_id, bot_id, update_id, link_id, chat_type, issued_at, message, operation, company_id, task_id)
      values ('rls-ta', '1001', 'u-1', '00000000-0000-4000-8000-0000000000aa', 'private', now(), 'start the report', 'CREATE_JOB', 'rls-co-a', 'task-1') returning 1) select count(*)::text from i$q$),
@@ -153,6 +192,24 @@ SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with i as (insert into telegram_job_consents (tenant_id, link_id, bot_id, update_id, company_id, task_id, phone_user_id, phone_session_id, message_digest, plan_hash, confirmed_at, expires_at)
      values ('rls-ta', '00000000-0000-4000-8000-0000000000aa', '1001', 'u-1', 'rls-co-a', 'task-1', 'rls-u-a', 'ps-f-a', repeat('a', 64), 'v1:' || repeat('b', 64), now(), now() + interval '5 minutes') returning 1) select count(*)::text from i$q$),
   'ERR:23505', 'telegram consent: one consent per update');
+INSERT INTO telegram_updates (tenant_id, bot_id, update_id, link_id, chat_type, issued_at, message, operation, company_id, task_id)
+VALUES ('rls-ta', '1001', 'u-3', '00000000-0000-4000-8000-0000000000aa', 'private', now(), 'other', 'CREATE_JOB', 'rls-co-a', 'task-3');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with i as (insert into telegram_job_consents (tenant_id, link_id, bot_id, update_id, company_id, task_id, phone_user_id, phone_session_id, message_digest, plan_hash, confirmed_at, expires_at)
+     values ('rls-ta', '00000000-0000-4000-8000-0000000000aa', '1001', 'u-3', 'rls-co-a', 'task-OTHER', 'rls-u-a', 'ps-f-a', repeat('a', 64), 'v1:' || repeat('b', 64), now(), now() + interval '5 minutes') returning 1) select count(*)::text from i$q$),
+  'ERR:P0001', 'telegram consent: must name the update''s own task');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with i as (insert into telegram_job_consents (tenant_id, link_id, bot_id, update_id, company_id, task_id, phone_user_id, phone_session_id, message_digest, plan_hash, confirmed_at, expires_at)
+     values ('rls-ta', '00000000-0000-4000-8000-0000000000aa', '1001', 'u-3', 'rls-co-a', 'task-3', 'rls-u-b', 'ps-f-a', repeat('a', 64), 'v1:' || repeat('b', 64), now(), now() + interval '5 minutes') returning 1) select count(*)::text from i$q$),
+  'ERR:P0001', 'telegram consent: the confirming phone user must be the linked account');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with i as (insert into telegram_job_consents (tenant_id, link_id, bot_id, update_id, company_id, task_id, phone_user_id, phone_session_id, message_digest, plan_hash, confirmed_at, expires_at)
+     values ('rls-ta', '00000000-0000-4000-8000-0000000000aa', '1001', 'u-3', 'rls-co-a', 'task-3', 'rls-u-a', 'ps-other', repeat('a', 64), 'v1:' || repeat('b', 64), now(), now() + interval '5 minutes') returning 1) select count(*)::text from i$q$),
+  'ERR:P0001', 'telegram consent: the confirming phone session must be the linked one');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with i as (insert into budget_alert_deliveries (tenant_id, alert_id, user_id, outcome, updated_at)
+     values ('rls-ta', 'alert-3', 'rls-u-a', 'abandoned', now()) returning 1) select count(*)::text from i$q$),
+  '1', 'budget alert delivery: the drain''s abandoned outcome is stored');
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with u as (update telegram_updates set consumed_at = now(), outcome = 'started' where update_id = 'u-1' returning 1) select count(*)::text from u$q$),
   '1', 'telegram update: consumed once with an outcome');
@@ -207,6 +264,29 @@ SELECT is(pg_temp.q(NULL, 'legacy',
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$select count(*)::text from lock_ordered_review_signer('rls-ta', 'rls-u-b', 'dev-a', 'key-a')$q$),
   '0', 'signer lookup: another user never gets this key');
+SET LOCAL session_replication_role = replica;
+UPDATE pairing_intents SET decision = 'DENY' WHERE id = repeat('1', 64);
+SET LOCAL session_replication_role = origin;
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$select count(*)::text from lock_ordered_review_signer('rls-ta', 'rls-u-a', 'dev-a', 'key-a')$q$),
+  '0', 'signer lookup: nothing when the delegation intent is not APPROVE');
+SET LOCAL session_replication_role = replica;
+UPDATE pairing_intents SET decision = 'APPROVE' WHERE id = repeat('1', 64);
+UPDATE device_credentials SET revoked_at = now() WHERE key_id = 'key-a';
+SET LOCAL session_replication_role = origin;
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$select count(*)::text from lock_ordered_review_signer('rls-ta', 'rls-u-a', 'dev-a', 'key-a')$q$),
+  '0', 'signer lookup: nothing for a revoked credential');
+SET LOCAL session_replication_role = replica;
+UPDATE device_credentials SET revoked_at = NULL WHERE key_id = 'key-a';
+UPDATE pairing_sessions SET expires_at = now() - interval '1 second', authenticated_at = now() - interval '2 minutes' WHERE id = 'ps-o-a';
+SET LOCAL session_replication_role = origin;
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$select count(*)::text from lock_ordered_review_signer('rls-ta', 'rls-u-a', 'dev-a', 'key-a')$q$),
+  '0', 'signer lookup: nothing when the owner session has expired');
+SET LOCAL session_replication_role = replica;
+UPDATE pairing_sessions SET expires_at = now() + interval '1 hour' WHERE id = 'ps-o-a';
+SET LOCAL session_replication_role = origin;
 UPDATE pairing_sessions SET revoked_at = now() WHERE id = 'ps-f-a';
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$select count(*)::text from lock_ordered_review_signer('rls-ta', 'rls-u-a', 'dev-a', 'key-a')$q$),

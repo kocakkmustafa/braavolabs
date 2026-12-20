@@ -1870,7 +1870,8 @@ model ExternalConnection {
   lastError            String?                  @map("last_error") @db.Text
   // Incremental poll cursor (last external execution id / ISO timestamp).
   cursor               String?                  @db.Text
-  // ENT-10: moves only on a configuration change (trigger external_config_version), never on a poll.
+  // ENT-10: drawn from external_connection_config_seq on insert and on every configuration change
+  // (trigger external_config_version), never on a poll. 1 only on legacy rows.
   configVersion        BigInt                   @default(1) @map("config_version")
   createdAt            DateTime                 @default(now()) @map("created_at")
   updatedAt            DateTime                 @updatedAt @map("updated_at")
@@ -3133,7 +3134,7 @@ model ConversationCall {
   createdAt      DateTime     @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(3)
   closedAt       DateTime?    @map("closed_at") @db.Timestamptz(3)
   tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  conversation   Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  conversation   Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction)
 
   @@id([tenantId, callId])
   @@index([tenantId, conversationId])
@@ -3141,7 +3142,7 @@ model ConversationCall {
 }
 
 // AJS-10: Telegram account link. Partial unique index telegram_links_live_chat
-// (tenant_id, bot_id, chat_id) WHERE revoked_at IS NULL lives only in the migration.
+// (bot_id, chat_id) WHERE revoked_at IS NULL (global) lives only in the migration.
 model TelegramLink {
   tenantId       String               @map("tenant_id")
   id             String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid

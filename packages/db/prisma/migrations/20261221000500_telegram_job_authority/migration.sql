@@ -24,8 +24,9 @@ CREATE TABLE telegram_links (
   CHECK (expires_at > verified_at)
 );
 CREATE UNIQUE INDEX telegram_links_tenant_id_id_key ON telegram_links(tenant_id, id);
--- One live link per bot chat. A relink is a new row after the old one is revoked.
-CREATE UNIQUE INDEX telegram_links_live_chat ON telegram_links(tenant_id, bot_id, chat_id) WHERE revoked_at IS NULL;
+-- One live link per bot chat across all tenants, so an incoming update routes
+-- to exactly one tenant. A relink is a new row after the old one is revoked.
+CREATE UNIQUE INDEX telegram_links_live_chat ON telegram_links(bot_id, chat_id) WHERE revoked_at IS NULL;
 CREATE INDEX telegram_links_user_id_idx ON telegram_links(user_id);
 ALTER TABLE telegram_links ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_rls ON telegram_links USING (tenant_id = current_tenant_id());
@@ -33,7 +34,7 @@ CREATE POLICY tenant_rls ON telegram_links USING (tenant_id = current_tenant_id(
 CREATE TABLE telegram_updates (
   tenant_id TEXT NOT NULL,
   bot_id TEXT NOT NULL CHECK (bot_id ~ '^[1-9][0-9]{0,15}$'),
-  update_id TEXT NOT NULL CHECK (update_id ~ '^[A-Za-z0-9_:-]{1,128}$'),
+  update_id TEXT NOT NULL CHECK (update_id ~ '^[A-Za-z0-9_:-]{1,200}$'),
   link_id UUID NOT NULL,
   chat_type TEXT NOT NULL CHECK (chat_type IN ('private','group','supergroup','channel')),
   issued_at TIMESTAMPTZ(3) NOT NULL,
@@ -87,6 +88,38 @@ CREATE INDEX telegram_job_consents_tenant_id_link_id_idx ON telegram_job_consent
 ALTER TABLE telegram_job_consents ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_rls ON telegram_job_consents USING (tenant_id = current_tenant_id());
 
+-- Same-tenant and cross-row bindings, checked under the caller's RLS (a row of
+-- another tenant is invisible, so the check fails closed). Facts never change,
+-- so the bindings hold for the row's lifetime.
+CREATE FUNCTION guard_telegram_binding() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'telegram_links' THEN
+    PERFORM 1 FROM public.users WHERE id = NEW.user_id AND tenant_id = NEW.tenant_id;
+  ELSIF TG_TABLE_NAME = 'telegram_updates' THEN
+    PERFORM 1 FROM public.telegram_links l
+      WHERE l.tenant_id = NEW.tenant_id AND l.id = NEW.link_id AND l.bot_id = NEW.bot_id;
+  ELSE
+    -- The consent names exactly the update's link, company and task, and the
+    -- confirming phone user and session are the linked account's.
+    PERFORM 1 FROM public.telegram_updates u JOIN public.telegram_links l
+        ON l.tenant_id = u.tenant_id AND l.id = u.link_id AND l.bot_id = u.bot_id
+      WHERE u.tenant_id = NEW.tenant_id AND u.bot_id = NEW.bot_id AND u.update_id = NEW.update_id
+        AND u.link_id = NEW.link_id AND u.company_id = NEW.company_id AND u.task_id = NEW.task_id
+        AND l.user_id = NEW.phone_user_id AND l.phone_session_id = NEW.phone_session_id;
+  END IF;
+  IF NOT FOUND THEN RAISE EXCEPTION 'unbound telegram fact'; END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION guard_telegram_binding() FROM PUBLIC;
+CREATE TRIGGER telegram_link_binding BEFORE INSERT ON telegram_links
+  FOR EACH ROW EXECUTE FUNCTION guard_telegram_binding();
+CREATE TRIGGER telegram_update_binding BEFORE INSERT ON telegram_updates
+  FOR EACH ROW EXECUTE FUNCTION guard_telegram_binding();
+CREATE TRIGGER telegram_consent_binding BEFORE INSERT ON telegram_job_consents
+  FOR EACH ROW EXECUTE FUNCTION guard_telegram_binding();
+
 -- Facts never change after insert. Only the named columns move, each once,
 -- from NULL to a value: link revoked_at; update consumed_at then outcome;
 -- consent revoked_at and consumed_at. received_at is database time.
@@ -123,9 +156,9 @@ CREATE TRIGGER telegram_update_fact BEFORE INSERT OR UPDATE ON telegram_updates
 CREATE TRIGGER telegram_consent_fact BEFORE INSERT OR UPDATE ON telegram_job_consents
   FOR EACH ROW EXECUTE FUNCTION guard_telegram_fact('revoked_at', 'consumed_at');
 CREATE TRIGGER retain_telegram_link BEFORE DELETE ON telegram_links
-  FOR EACH ROW EXECUTE FUNCTION retain_ledger_row();
+  FOR EACH ROW EXECUTE FUNCTION retain_ledger_row('users', 'user_id');
 CREATE TRIGGER retain_telegram_update BEFORE DELETE ON telegram_updates
-  FOR EACH ROW EXECUTE FUNCTION retain_ledger_row();
+  FOR EACH ROW EXECUTE FUNCTION retain_ledger_row('telegram_links', 'link_id');
 CREATE TRIGGER retain_telegram_consent BEFORE DELETE ON telegram_job_consents
-  FOR EACH ROW EXECUTE FUNCTION retain_ledger_row();
+  FOR EACH ROW EXECUTE FUNCTION retain_ledger_row('telegram_links', 'link_id');
 COMMIT;

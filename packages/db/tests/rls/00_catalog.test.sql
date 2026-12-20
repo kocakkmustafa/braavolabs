@@ -161,17 +161,18 @@ SELECT is(
      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
       AND p.proname IN ('lock_ordered_review_signer', 'consume_execution_grant', 'retain_ledger_row', 'guard_budget_alert_delivery',
                         'bump_external_config_version', 'guard_usage_report', 'guard_conversation', 'guard_conversation_call',
-                        'guard_telegram_fact')),
-  E'bump_external_config_version:false:search_path=pg_catalog:true\n'
+                        'guard_telegram_fact', 'guard_telegram_binding')),
+  E'bump_external_config_version:true:search_path=pg_catalog:true\n'
   || E'consume_execution_grant:true:search_path=pg_catalog,join_collapse_limit=1,jit=off:true\n'
   || E'guard_budget_alert_delivery:false:search_path=pg_catalog:true\n'
   || E'guard_conversation:false:search_path=pg_catalog:true\n'
   || E'guard_conversation_call:false:search_path=pg_catalog:true\n'
+  || E'guard_telegram_binding:false:search_path=pg_catalog:true\n'
   || E'guard_telegram_fact:false:search_path=pg_catalog:true\n'
   || E'guard_usage_report:false:search_path=pg_catalog:true\n'
   || E'lock_ordered_review_signer:true:search_path=pg_catalog:true\n'
-  || 'retain_ledger_row:false:search_path=pg_catalog:true',
-  'schema batch functions: definers pinned without PUBLIC execute, triggers invoker with a pinned path');
+  || 'retain_ledger_row:true:search_path=pg_catalog:true',
+  'schema batch functions: definers pinned without PUBLIC execute, other triggers invoker with a pinned path');
 SELECT is(
   (SELECT string_agg(c.relname || '.' || t.tgname || '>' || t.tgfoid::regproc::text, ',' ORDER BY c.relname, t.tgname)
      FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
@@ -185,10 +186,13 @@ SELECT is(
   || 'conversations.retain_conversation>retain_ledger_row,'
   || 'external_connections.external_config_version>bump_external_config_version,'
   || 'telegram_job_consents.retain_telegram_consent>retain_ledger_row,'
+  || 'telegram_job_consents.telegram_consent_binding>guard_telegram_binding,'
   || 'telegram_job_consents.telegram_consent_fact>guard_telegram_fact,'
   || 'telegram_links.retain_telegram_link>retain_ledger_row,'
+  || 'telegram_links.telegram_link_binding>guard_telegram_binding,'
   || 'telegram_links.telegram_link_fact>guard_telegram_fact,'
   || 'telegram_updates.retain_telegram_update>retain_ledger_row,'
+  || 'telegram_updates.telegram_update_binding>guard_telegram_binding,'
   || 'telegram_updates.telegram_update_fact>guard_telegram_fact,'
   || 'usage_reports.retain_usage_report>retain_ledger_row,'
   || 'usage_reports.usage_report_immutable>guard_usage_report',
