@@ -162,7 +162,25 @@ export async function toolPreference(actor: Actor, params: unknown, write: boole
 // Who granted the authority. Bound into authorizationRevision, never a grant.
 export type McpGrantProvenance = { operator: string; grantRef: string; grantedAt: string; ledgerId: string };
 
-async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: string, grant: McpGrantProvenance) => void) {
+// EK2-03: the inputs the effective restriction was built from, for the
+// ordered-rules verdict in the same transaction. Never a grant.
+export type RestrictionDetail = {
+  baseline: "deny" | "require-approval";
+  restriction: McpRestrictions["baseline"];
+  preference: { revision: string; mode: string } | null;
+};
+
+export async function orderedRestrictionSource(tx: Tx, target: Target) {
+  const seen: { detail?: RestrictionDetail } = {};
+  const snapshot = await restrictionSnapshot(tx, target, undefined, detail => Object.assign(seen, { detail }));
+  if (!seen.detail) throw unavailable();
+  return { snapshot, detail: seen.detail };
+}
+
+async function restrictionSnapshot(
+  tx: Tx, target: Target, remember?: (ref: string, grant: McpGrantProvenance) => void,
+  inspect?: (detail: RestrictionDetail) => void,
+) {
   const { tenantId, accountId, agentId, installationId, toolName } = target;
   const source = await observeMcpTarget(tx, target);
   const [binding] = await tx.$queryRaw<Array<{
@@ -203,6 +221,8 @@ async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: stri
   const mode = preference?.mode ?? "allow";
   const effective = mandatoryFloor(mandatoryFloor(baseline, restrictionResult),
     mode === "allow" ? "inherit" : mode === "ask" ? "require-approval" : "deny");
+  inspect?.({ baseline, restriction: restrictionResult,
+    preference: preference ? { revision: preference.revision, mode: preference.mode } : null });
   return { version, ...target, authorizationRevision, baseline, effective };
 }
 
