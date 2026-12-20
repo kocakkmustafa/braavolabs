@@ -20,6 +20,12 @@ vi.mock("../../modules/external/n8n-authority", () => ({
   currentN8nAuthority: async (scope: { tenantId: string }) => ({ userId: owners.get(scope.tenantId), revision: "synthetic" }),
 }));
 const owners = new Map<string, string>();
+// Real clock unless a test queues instants (only to land expiry inside the write).
+const clocks: Date[] = [];
+vi.mock("../../modules/approval/grant-clock", async importOriginal => {
+  const real = await importOriginal<typeof import("../../modules/approval/grant-clock")>();
+  return { ...real, grantClockIn: async (tx: never) => clocks.shift() ?? real.grantClockIn(tx) };
+});
 
 bindEnvToTestDb();
 const d = hasTestDb ? describe : describe.skip;
@@ -35,6 +41,7 @@ d("n8n permit timeout and single use (real Postgres)", () => {
   let control: typeof import("../../modules/external/control");
   let runWithTenant: typeof import("../../lib/tenant-context").runWithTenant;
 
+  const insecure = process.env.EXTERNAL_ALLOW_INSECURE_HTTP;
   beforeAll(async () => {
     process.env.EXTERNAL_ALLOW_INSECURE_HTTP = "true";
     db = makeClient();
@@ -60,7 +67,8 @@ d("n8n permit timeout and single use (real Postgres)", () => {
   });
   afterAll(async () => {
     server?.close();
-    delete process.env.EXTERNAL_ALLOW_INSECURE_HTTP;
+    if (insecure === undefined) delete process.env.EXTERNAL_ALLOW_INSECURE_HTTP;
+    else process.env.EXTERNAL_ALLOW_INSECURE_HTTP = insecure;
     await dropTenants(db, [seed.tenantId]);
     await db.$disconnect();
   });
@@ -117,6 +125,40 @@ d("n8n permit timeout and single use (real Postgres)", () => {
     }
     expect(calls).toHaveLength(0);
     expect((await db.approval.findUniqueOrThrow({ where: { id: a.row.id } })).consumedAt).toBeNull();
+  });
+
+  it("rolls back the consuming write in PostgreSQL when expiry passes inside it", async () => {
+    const a = await approved(60_000);
+    calls.length = 0;
+    const { expiresAt } = await db.approval.findUniqueOrThrow({ where: { id: a.row.id } });
+    clocks.push(new Date(expiresAt!.getTime() - 1), new Date(expiresAt!.getTime()));
+    await expect(dispatch(a)).rejects.toThrow("Approval expired");
+    expect(clocks).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+    expect((await db.approval.findUniqueOrThrow({ where: { id: a.row.id } })).consumedAt).toBeNull();
+    // The same decision is still claimable once, so the refusal burned nothing.
+    await dispatch(a);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("opens the n8n window on the database clock even when this host's clock is behind", async () => {
+    const runId = await seedRun(db, seed, "RUNNING", "RUNNING");
+    const { executeTool } = await import("../../modules/agent/tool-executor");
+    const before = await dbNow();
+    vi.useFakeTimers({ toFake: ["Date"], now: before.getTime() - 10 * 60_000 });
+    let r: Awaited<ReturnType<typeof executeTool>>;
+    try {
+      r = await runWithTenant(seed.tenantId, () => executeTool("external_control",
+        { connectionId: connId, action: "PAUSE", targetId: "wf-open" },
+        { tenantId: seed.tenantId, companyId: seed.companyId, runId, runStepId: "step-open" } as never));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(r.status).toBe("PENDING_APPROVAL");
+    const after = await dbNow();
+    const row = await db.approval.findFirstOrThrow({ where: { runId, tenantId: seed.tenantId, type: "EXTERNAL_CONTROL" } });
+    expect(row.expiresAt!.getTime()).toBeGreaterThanOrEqual(before.getTime() + 5 * 60_000);
+    expect(row.expiresAt!.getTime()).toBeLessThanOrEqual(after.getTime() + 5 * 60_000);
   });
 
   it("a direct n8n control without a permit is refused before any call", async () => {

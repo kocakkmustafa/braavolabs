@@ -67,8 +67,9 @@ export async function claimN8nPermit(row: Row, actor: { userId: string; tenantId
   const { grantClockIn } = await import("../approval/grant-clock");
   if (!await matchesN8n(row, actor, companyId, conn, review)) throw new Error("Control changed");
   // Timeout is decided by the database clock, never this host's clock.
-  // Re-read it after the write: a decision that expired before the commit
-  // rolls back unconsumed and is refused, with no provider call.
+  // Re-read it after the write: a decision that expired during the consuming
+  // write rolls back unconsumed and is refused, with no provider call. The
+  // provider request itself still follows the commit (bounded by its timeout).
   await tenantTx(async tx => {
     const now = await grantClockIn(tx);
     const where = { id: row.id, runId: row.runId, tenantId: actor.tenantId, status: "APPROVED" as const,
