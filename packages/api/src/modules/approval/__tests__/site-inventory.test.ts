@@ -56,6 +56,29 @@ describe("site inventory", () => {
     expect(verifySiteEntry({ ...row, surface: "cli" }, decision)).toMatchObject({ verified: false });
   });
 
+  it("restores an always row from durable columns once its decision is gone (ONY-06)", () => {
+    const durable = { companyId: "c1", agentId: "a1", toolName: "browser.read", origin: "https://example.org",
+      policyEpoch: 7n, decidedChannel: "desktop", clientId: "computer-1" };
+    const always = fixture("always");
+    const row = { ...always.row, ...durable };
+    expect(verifySiteEntry(row, undefined)).toEqual({
+      decisionId: "d1", duration: "always", surface: "desktop", expiresAt: new Date(expiresAt), verified: true,
+      origin: "https://example.org", toolName: "browser.read", companyId: "c1", agentId: "a1", runId: null,
+    });
+    // While the decision exists, both records must agree.
+    expect(verifySiteEntry(row, always.decision)).toMatchObject({ verified: true, runId: null });
+    expect(verifySiteEntry({ ...row, origin: "https://other.example" }, always.decision)).toMatchObject({ verified: false });
+    expect(verifySiteEntry({ ...row, agentId: "a2" }, always.decision)).toMatchObject({ verified: false });
+    // Incomplete or inconsistent durable columns behave as legacy rows.
+    for (const patch of [{ policyEpoch: null }, { decidedChannel: "cli" }, { clientId: null }, { origin: "http://example.org" },
+      { origin: "https://*.example.org" }, { toolName: "browser.write" }]) {
+      expect(verifySiteEntry({ ...row, ...patch }, undefined)).toMatchObject({ verified: false });
+    }
+    // A task row is not restored without its run.
+    const task = fixture("task");
+    expect(verifySiteEntry({ ...task.row, ...durable }, undefined)).toMatchObject({ verified: false });
+  });
+
   it("never lists malformed or phone standing rows", () => {
     const { row, decision } = fixture("task");
     expect(verifySiteEntry({ ...row, duration: "once" }, decision)).toBeNull();

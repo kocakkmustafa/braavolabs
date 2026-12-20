@@ -99,3 +99,12 @@ BEGIN
     REVOKE ALL ON TABLE public._prisma_migrations FROM aicos_app;
   END IF;
 END $$;
+
+-- ONY-06: the runtime role reads its tenant's permission policy epoch only through the definer
+-- (the table has a SELECT-only policy; writes are trigger-only).
+DO $$
+BEGIN
+  IF to_regprocedure('public.permission_policy_epoch()') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION public.permission_policy_epoch() TO aicos_app;
+  END IF;
+END $$;

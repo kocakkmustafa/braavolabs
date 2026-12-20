@@ -23,6 +23,7 @@ import { toPublicCompany } from "../company/redact";
 import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay } from "./list-select";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
+import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import {
   type ApprovalArtifact,
@@ -312,6 +313,9 @@ async function cancelRunAfterReject(tx: DecideTx, runId: string, tenantId: strin
 }
 
 const decideSchema = z.object({
+  // ONY-06. Optional proof signed by an enrolled desktop/CLI key of the
+  // deciding user. Only its verified result is stamped (decision-client.ts).
+  client: z.unknown().optional(),
   controlReview: controlReview.optional(),
   decision: z.enum(["APPROVED", "REJECTED"]),
   // CLI/operator rationale is audit-only. Keep it separate from an INPUT
@@ -337,7 +341,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ("envelope" in req.body || "signature" in req.body || "protocol" in req.body || "confirmed" in req.body || "payload" in req.body))) {
       throw new AppError(400, "Use the paired decision protocol");
     }
-    const { decision, note, reason, controlReview: review } = decideSchema.parse(req.body);
+    const { decision, note, reason, controlReview: review, client } = decideSchema.parse(req.body);
     const auditReason = reason?.trim();
 
     const approval = await prisma.approval.findUnique({
@@ -406,6 +410,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         throw new AppError(503, "Approval timing unavailable");
       }
       if (expiresAt <= decidedAt) throw new AppError(409, "Approval expired");
+      // A supplied proof must verify: never fall back to an unstamped decision.
+      const stamp = client === undefined ? null : await verifyDecisionClient(tx, req.auth!,
+        { id: approval.id, actionHash: approval.actionHash ?? null }, decision, client, decidedAt.getTime());
+      if (client !== undefined && !stamp) throw new AppError(409, "Decision client not verified");
 
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
@@ -421,6 +429,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           status: decision,
           decidedBy: req.auth!.userId,
           decidedAt,
+          ...(stamp ? { decidedChannel: stamp.channel, decidedClientId: stamp.clientId } : {}),
         },
       });
 

@@ -30,6 +30,14 @@ export interface StoredPermission {
   duration: string;
   surface: string;
   expiresAt: Date;
+  // ONY-06 durable inventory, written by claimPermission. Null on legacy rows.
+  companyId?: string | null;
+  agentId?: string | null;
+  toolName?: string | null;
+  origin?: string | null;
+  policyEpoch?: bigint | null;
+  decidedChannel?: string | null;
+  clientId?: string | null;
 }
 
 export interface StoredDecision {
@@ -62,16 +70,44 @@ export type SiteEntry = {
   /** Null for "always": the scope is not bound to one run. */
   runId: string | null;
 } | {
-  // Legacy, tampered or orphaned (decision cascaded away with its run).
+  // Legacy, tampered, or a task row whose decision cascaded away with its run.
   // Still listed so its owner can revoke it by id.
   verified: false;
 });
 
+/** The durable columns, when complete and consistent; null for legacy rows. */
+function durable(row: StoredPermission) {
+  const { companyId, agentId, toolName, origin, policyEpoch, decidedChannel, clientId } = row;
+  if (!companyId || !agentId || toolName !== "browser.read" || !origin || !policyEpoch || policyEpoch <= 0n ||
+      decidedChannel !== row.surface || !clientId ||
+      !permissionAuthority.shape.origin.safeParse(origin).success) return null;
+  return { companyId, agentId, toolName, origin } as const;
+}
+
 /**
- * Pure check. Every binding must agree: owner, decision, the decision's
- * stored action hash and the permission's stored scope hash.
+ * Pure check. While the decision exists every binding must agree: owner,
+ * decision, the decision's stored action hash, the permission's stored scope
+ * hash and (when present) the durable columns. Once the decision is gone an
+ * "always" row is restored from its durable columns alone; a task row is not,
+ * since its run is gone with it.
  */
 export function verifySiteEntry(row: StoredPermission, decision: StoredDecision | undefined): SiteEntry | null {
+  const fromDecision = verifyAgainstDecision(row, decision);
+  if (!fromDecision) return null;
+  const kept = durable(row);
+  if (!kept) return fromDecision;
+  if (!decision) {
+    return row.duration === "always" ? { ...fromDecision, verified: true, ...kept, runId: null } : fromDecision;
+  }
+  if (!fromDecision.verified || fromDecision.origin !== kept.origin || fromDecision.companyId !== kept.companyId ||
+      fromDecision.agentId !== kept.agentId || fromDecision.toolName !== kept.toolName) {
+    const { decisionId, duration, surface, expiresAt } = fromDecision;
+    return { decisionId, duration, surface, expiresAt, verified: false };
+  }
+  return fromDecision;
+}
+
+function verifyAgainstDecision(row: StoredPermission, decision: StoredDecision | undefined): SiteEntry | null {
   const duration = DURATIONS.find(value => value === row.duration);
   const surface = SURFACES.find(value => value === row.surface);
   // Phone can never hold a standing permission. Such a row is never listed as usable.
@@ -117,7 +153,8 @@ export async function listSitePermissions(tx: Tx, input: unknown, cursor: unknow
     orderBy: { decisionId: "asc" },
     take: SITE_INVENTORY_LIMIT + 1,
     select: { decisionId: true, tenantId: true, userId: true, scopeHash: true, duration: true,
-      surface: true, expiresAt: true },
+      surface: true, expiresAt: true, companyId: true, agentId: true, toolName: true, origin: true,
+      policyEpoch: true, decidedChannel: true, clientId: true },
   });
   const truncated = rows.length > SITE_INVENTORY_LIMIT;
   if (truncated) rows.length = SITE_INVENTORY_LIMIT;
