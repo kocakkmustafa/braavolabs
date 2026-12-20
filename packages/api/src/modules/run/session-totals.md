@@ -9,7 +9,7 @@ flags (OFF). Synthetic data only.
 
 ## When there is a total
 
-Only when nothing can still change or sit outside it, read in the same
+Only when nothing sits outside it at this snapshot, read in the same
 repeatable-read transaction as the membership and coverage:
 
 1. the session is closed (no run can join it any more);
@@ -19,16 +19,29 @@ repeatable-read transaction as the membership and coverage:
 3. every settled hold of the session has exactly one `model.spend` posting
    (system actor, same run, same step, same amount) in the #731 ledger, and
    no posting points at a call the session does not have;
-4. the summed amount equals the coverage sum read from the same holds.
+4. each member run's recorded cost equals its settled receipts exactly (a
+   lower cost means a lost or extra posting: `mismatch`);
+5. no call was closed by the worst-case sweep (`model.hold.settled-worst-case`,
+   no receipt within the grace period): that is a budget-safe estimate, so the
+   result is `unknown` with `reason: "estimated"`.
 
-Then `status: "matched"`, `totalMicroUsd` (string, micro USD), `calls`
+The summed amount is also checked against the coverage sum; both come from
+the same snapshot, so this is a consistency check, not independent evidence.
+
+Then `status: "matched"`, `final`, `totalMicroUsd` (string, micro USD), `calls`
 (answered calls) and `tokens` (`inputTokens`, `outputTokens`) when every
 answered call has exactly one consistent `model.receipt.tokens` row; else
 `tokens: null` with the total kept.
 
+`final` is true only when every member run is COMPLETED or CANCELLED and no
+step is FAILED or ROLLED_BACK. Otherwise a run retry or step rerun can add
+calls later: the total is then correct for this snapshot and the next read
+(or the open stream, which replaces the frame on a changed body) shows the
+change.
+
 Otherwise `status: "unknown"` with `reason`: `open` (session not closed),
 `not-covered` (a run is live, a hold is open, or something sits outside
-receipts), `unreadable` (coverage or ledger over a read cap or malformed).
+receipts), `estimated` (see 5), `unreadable` (coverage or ledger over a read cap or malformed).
 Conflicting evidence is `status: "mismatch"`. Neither ever carries an amount.
 
 ## Why nothing is counted twice
@@ -40,12 +53,17 @@ Conflicting evidence is `status: "mismatch"`. Neither ever carries an amount.
 - Only settled holds are summed. A late result is counted when it settles,
   never before (an open hold keeps the session `not-covered`). A cancelled
   hold is proven no-charge and adds nothing.
-- The ledger writes one posting per settlement. A repeated identical posting
-  or token row is still counted once; a conflicting repeat is a mismatch.
+- The ledger writes one posting per settlement, so a second `model.spend` for
+  a call is a mismatch (same rule as the run view). A repeated, misplaced or
+  malformed token row drops `tokens` to null and keeps the total; token rows
+  on a no-charge call or an unknown call are a mismatch.
 - A call id appearing twice among the session's holds is a mismatch.
 
 ## Not covered (remaining)
 
+- Inherited from MAL-03 coverage: a late cost written to a step that no
+  longer reads RUNNING is invisible until the run cost changes; when it does,
+  the run-cost equality rule above turns the total into `not-covered`.
 - Conversation calls outside runs: the mobile and desktop chat (POST
   `/research/cascade`) has no conversation identity and writes no per-call
   record, so there is nothing to match. A run-less call ledger needs a schema

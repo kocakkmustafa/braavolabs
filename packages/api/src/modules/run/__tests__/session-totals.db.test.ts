@@ -74,32 +74,44 @@ describe.skipIf(!hasTestDb)("work-session totals", () => {
       // The late result is still open: never counted, never zero.
       expect(await totals()).toMatchObject({ status: "unknown", reason: "not-covered" });
       await settle(runB.id, stepB.id, b1.callId, 250n, [25, 2]);
-      const matched = { version: "work-session-totals.v1", status: "matched", totalMicroUsd: "1250", calls: 3,
+      // Recorded run cost below its receipts (a lost or extra posting): mismatch, never a sum.
+      expect(await totals()).toMatchObject({ status: "mismatch", totalMicroUsd: null });
+      await db.run.update({ where: { id: runA.id }, data: { costUsd: "0.001" } });
+      await db.run.update({ where: { id: runB.id }, data: { costUsd: "0.00025" } });
+      const matched = { version: "work-session-totals.v1", status: "matched", final: true, totalMicroUsd: "1250", calls: 3,
         tokens: { inputTokens: 125, outputTokens: 12 } };
       expect(await totals()).toEqual(matched);
       // The anchor does not matter: every member reads the same total.
       expect((await readWorkSessionUsage(actor, runB.id))?.totals).toEqual(matched);
       // v1 fields unchanged for older clients.
       expect(await readWorkSessionUsage(actor, runA.id)).toMatchObject({ complete: false, totalMicroUsd: null, status: "unknown" });
-
-      // A redelivered identical posting and token row count once.
-      await ledger(runB.id, "model.spend", { callId: b1.callId, runStepId: stepB.id, actualMicros: "250" });
-      await ledger(runB.id, "model.receipt.tokens", { callId: b1.callId, runStepId: stepB.id, inputTokens: 25, outputTokens: 2 });
-      expect(await totals()).toEqual(matched);
+      // Recorded run cost above the receipts is outside them: no total.
+      await db.run.update({ where: { id: runA.id }, data: { costUsd: "0.002" } });
+      expect(await totals()).toMatchObject({ status: "unknown", reason: "not-covered" });
+      await db.run.update({ where: { id: runA.id }, data: { costUsd: "0.001" } });
+      // A failed step can be rerun: still matched, but not final.
+      await db.runStep.update({ where: { id: stepB.id }, data: { status: "FAILED" } });
+      expect(await totals()).toEqual({ ...matched, final: false });
+      await db.runStep.update({ where: { id: stepB.id }, data: { status: "COMPLETED" } });
       // Another tenant's ledger rows on the same run id never enter the total.
       await ledger(runA.id, "model.spend", { callId: a0.callId, runStepId: stepA.id, actualMicros: "999" }, other.tenantId);
+      await ledger(runA.id, "model.hold.settled-worst-case", { callId: a0.callId, runStepId: stepA.id }, other.tenantId);
       expect(await totals()).toEqual(matched);
       // Only the system writes the ledger.
       await db.activityLog.create({ data: { tenantId, actor: userId, resource: "run", resourceId: runA.id, action: "model.spend",
         details: { callId: a0.callId, runStepId: stepA.id, actualMicros: "1" } } });
       expect(await totals()).toEqual(matched);
-      // Recorded run cost above the receipts is outside them: no total.
-      await db.run.update({ where: { id: runA.id }, data: { costUsd: "0.002" } });
-      expect(await totals()).toMatchObject({ status: "unknown", reason: "not-covered" });
-      await db.run.update({ where: { id: runA.id }, data: { costUsd: "0.001" } });
+      // A repeated token row drops the tokens, never doubles them.
+      const repeat = await ledger(runB.id, "model.receipt.tokens", { callId: b1.callId, runStepId: stepB.id, inputTokens: 25, outputTokens: 2 });
+      expect(await totals()).toEqual({ ...matched, tokens: null });
+      await db.activityLog.delete({ where: { id: repeat.id } });
+      // A hold closed by the worst-case sweep is an estimate, not a receipt.
+      const swept = await ledger(runB.id, "model.hold.settled-worst-case", { callId: b1.callId, runStepId: stepB.id });
+      expect(await totals()).toMatchObject({ status: "unknown", reason: "estimated", totalMicroUsd: null });
+      await db.activityLog.delete({ where: { id: swept.id } });
       expect(await totals()).toEqual(matched);
-      // A conflicting posting for a counted call is a mismatch, never a sum.
-      await ledger(runA.id, "model.spend", { callId: a1.callId, runStepId: stepA.id, actualMicros: "601" });
+      // A second posting for a counted call is a mismatch (the ledger writes one per settlement).
+      await ledger(runB.id, "model.spend", { callId: b1.callId, runStepId: stepB.id, actualMicros: "250" });
       expect(await totals()).toMatchObject({ status: "mismatch", totalMicroUsd: null });
 
       // Outsiders read nothing.

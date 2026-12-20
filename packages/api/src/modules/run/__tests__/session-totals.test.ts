@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchSessionTotals, type Hold, type LedgerRow } from "../session-totals";
+import { matchSessionTotals, type Hold, type LedgerRow, type RunState } from "../session-totals";
 
 const runs = ["run-a", "run-b"];
 const holds: Hold[] = [
@@ -20,12 +20,16 @@ const ledger: LedgerRow[] = [
   spend("run-b", "c4", "s2", "500"), tok("run-b", "c4", "s2", 20, 2),
 ];
 const coverage = { listedRuns: 2, pending: 0, listedSettledMicroUsd: "2500", listedRunsCovered: true };
-const base = { closed: true, runIds: runs, coverage, holds, ledger };
+const states: RunState[] = [
+  { id: "run-a", status: "COMPLETED", costUsd: "0.002", rerunnableSteps: 0 },
+  { id: "run-b", status: "CANCELLED", costUsd: "0.0005", rerunnableSteps: 0 },
+];
+const base = { closed: true, runIds: runs, coverage, holds, runs: states, ledger };
 
 describe("matchSessionTotals (EK1-04)", () => {
   it("matches a closed, covered session call by call", () => {
     expect(matchSessionTotals(base)).toEqual({
-      version: "work-session-totals.v1", status: "matched", totalMicroUsd: "2500", calls: 3,
+      version: "work-session-totals.v1", status: "matched", final: true, totalMicroUsd: "2500", calls: 3,
       tokens: { inputTokens: 170, outputTokens: 17 },
     });
   });
@@ -45,11 +49,32 @@ describe("matchSessionTotals (EK1-04)", () => {
     expect(matchSessionTotals({ ...base, holds: late })).toMatchObject({ status: "unknown", reason: "not-covered" });
   });
 
-  it("counts a repeated identical posting or token row once", () => {
-    const repeated = [...ledger, spend("run-a", "c1", "s1", "1200"), tok("run-a", "c1", "s1", 100, 10)];
-    expect(matchSessionTotals({ ...base, ledger: repeated })).toMatchObject({
-      status: "matched", totalMicroUsd: "2500", calls: 3, tokens: { inputTokens: 170, outputTokens: 17 },
-    });
+  it("treats a second posting as a mismatch and a repeated token row as unknown tokens", () => {
+    expect(matchSessionTotals({ ...base, ledger: [...ledger, spend("run-a", "c1", "s1", "1200")] })).toMatchObject({ status: "mismatch" });
+    expect(matchSessionTotals({ ...base, ledger: [...ledger, tok("run-a", "c1", "s1", 100, 10)] }))
+      .toMatchObject({ status: "matched", totalMicroUsd: "2500", tokens: null });
+  });
+
+  it("never shows a worst-case settlement as a matched total", () => {
+    const swept = [...ledger, { resourceId: "run-b", action: "model.hold.settled-worst-case", details: { callId: "c4", runStepId: "s2" } }];
+    expect(matchSessionTotals({ ...base, ledger: swept })).toMatchObject({ status: "unknown", reason: "estimated", totalMicroUsd: null });
+    const stray = [...ledger, { resourceId: "run-b", action: "model.hold.settled-worst-case", details: { callId: "zz", runStepId: "s2" } }];
+    expect(matchSessionTotals({ ...base, ledger: stray })).toMatchObject({ status: "mismatch" });
+  });
+
+  it("requires each recorded run cost to equal its settled receipts", () => {
+    const low = states.map(r => r.id === "run-b" ? { ...r, costUsd: null } : r);
+    expect(matchSessionTotals({ ...base, runs: low })).toMatchObject({ status: "mismatch" });
+    expect(matchSessionTotals({ ...base, runs: states.slice(0, 1) })).toMatchObject({ status: "unknown", reason: "unreadable" });
+    expect(matchSessionTotals({ ...base, runs: [states[0], states[0]] })).toMatchObject({ status: "unknown", reason: "unreadable" });
+    expect(matchSessionTotals({ ...base, runs: states.map(r => ({ ...r, costUsd: "x" })) })).toMatchObject({ reason: "unreadable" });
+  });
+
+  it("is not final while a member run or step can be retried", () => {
+    expect(matchSessionTotals({ ...base, runs: states.map(r => r.id === "run-a" ? { ...r, status: "FAILED" } : r) }))
+      .toMatchObject({ status: "matched", final: false, totalMicroUsd: "2500" });
+    expect(matchSessionTotals({ ...base, runs: states.map(r => r.id === "run-b" ? { ...r, rerunnableSteps: 1 } : r) }))
+      .toMatchObject({ status: "matched", final: false });
   });
 
   it("reports mismatch for conflicting or unplaceable postings", () => {
@@ -78,11 +103,16 @@ describe("matchSessionTotals (EK1-04)", () => {
     expect(matchSessionTotals({ ...base, ledger: missing })).toMatchObject({ status: "matched", totalMicroUsd: "2500", tokens: null });
     expect(matchSessionTotals({ ...base, ledger: [...ledger, tok("run-a", "c1", "s1", 101, 10)] })).toMatchObject({ status: "matched", tokens: null });
     expect(matchSessionTotals({ ...base, ledger: [...ledger, tok("run-x", "zz", "s1", 1, 1)] })).toMatchObject({ status: "mismatch" });
+    expect(matchSessionTotals({ ...base, ledger: [...ledger, tok("run-b", "c3", "s2", 1, 1)] })).toMatchObject({ status: "mismatch" });
+    const misplaced = ledger.map(r => r.action === "model.receipt.tokens" && (r.details as { callId: string }).callId === "c4"
+      ? tok("run-b", "c4", "other", 20, 2) : r);
+    expect(matchSessionTotals({ ...base, ledger: misplaced })).toMatchObject({ status: "matched", tokens: null });
   });
 
   it("matches a covered session whose only attempts were no-charge", () => {
     const none = holds.filter(h => h.state === "cancelled");
-    expect(matchSessionTotals({ ...base, holds: none, ledger: [], coverage: { ...coverage, listedSettledMicroUsd: "0" } }))
-      .toEqual({ version: "work-session-totals.v1", status: "matched", totalMicroUsd: "0", calls: 0, tokens: { inputTokens: 0, outputTokens: 0 } });
+    expect(matchSessionTotals({ ...base, holds: none, ledger: [], coverage: { ...coverage, listedSettledMicroUsd: "0" },
+      runs: states.map(r => ({ ...r, costUsd: "0" })) }))
+      .toEqual({ version: "work-session-totals.v1", status: "matched", final: true, totalMicroUsd: "0", calls: 0, tokens: { inputTokens: 0, outputTokens: 0 } });
   });
 });

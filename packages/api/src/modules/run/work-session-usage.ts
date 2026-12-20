@@ -28,8 +28,8 @@ export async function readWorkSessionUsage(actor: { tenantId: string; userId: st
       });
       const view = projectWorkSession(tenantId, runId, membership, runs, rows);
       if (!view) return null;
-      // MAL-03: coverage of each listed member run, settled-only. Membership
-      // itself stays unproven (complete: false), so this never becomes a total.
+      // MAL-03: coverage of each listed member run, settled-only. The v1
+      // fields keep complete: false; a total is only in `totals` (EK1-04).
       // Any unreadable run, or too many runs, leaves coverage null, never the view.
       const covered = [];
       if (view.jobs.length <= SESSION_COVERAGE_RUN_CAP) {
@@ -46,8 +46,8 @@ export async function readWorkSessionUsage(actor: { tenantId: string; userId: st
       // covered, matched per call against the #731 ledger. The v1 fields above
       // (complete: false, totalMicroUsd: null) are unchanged for older clients.
       const ready = view.closed && !!coverage?.listedRunsCovered && coverage.pending === 0;
-      const { holds, ledger } = ready ? await readSessionLedger(tx, tenantId, runIds) : { holds: [], ledger: null };
-      const totals = matchSessionTotals({ closed: view.closed, runIds, coverage, holds, ledger });
+      const { holds, runs: states, ledger } = ready ? await readSessionLedger(tx, tenantId, runIds) : { holds: [], runs: [], ledger: null };
+      const totals = matchSessionTotals({ closed: view.closed, runIds, coverage, holds, runs: states, ledger });
       return { ...view, coverage, totals };
     }, { isolationLevel: "RepeatableRead" }));
   } catch {
