@@ -389,8 +389,19 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       return { protocol: "braavo.signed-stop", version: 1, algorithm: "ES256", payload,
         signature: await pair.sign(stopSigningInput(payload)!) };
     };
-    const stopAs = (actor: typeof pair.phone.scope, envelope: unknown, tenant = tenantId) =>
-      runWithTenant(tenant, () => transaction(tx => commitPairedStop(tx, actor, id, envelope)));
+    const stopAs = (actor: typeof pair.phone.scope, envelope: unknown, tenant = tenantId, delivery = id) =>
+      runWithTenant(tenant, () => transaction(tx => commitPairedStop(tx, actor, delivery, envelope)));
+    // Direct executor calls reach the SQL rechecks that the TypeScript guards would stop first.
+    const stopSql = (tx: Parameters<Parameters<typeof transaction>[0]>[0], over: Record<string, string | number> = {}) => {
+      const a = { tenant: tenantId, origin: pair.owner.scope.sessionId, phone: pair.phone.scope.sessionId,
+        device: pair.binding.deviceId, run: runId, relay: relaySessionId, nonce: randomUUID().replace(/-/g, ""),
+        deadline: Date.now() + 60_000, ...over };
+      return tx.$queryRaw<{ id: string | null }[]>`SELECT public.commit_signed_paired_stop(${a.tenant},${userId},
+        ${a.origin},${a.phone},${pair.publicKey},${a.device},${pair.binding.keyId},${a.run},${a.relay},${a.nonce},
+        ${BigInt(a.deadline)})::text AS id`;
+    };
+    const sqlStop = (over: Record<string, string | number>) =>
+      runWithTenant(tenantId, () => transaction(tx => stopSql(tx, over)));
     const stopRows = () => db.$queryRaw`SELECT actor_id, owner_session_id, phone_session_id, device_id, key_id,
       run_id, relay_session_id FROM paired_audit.stops WHERE tenant_id = ${tenantId}`;
     const decisionLinks = () => db.$queryRaw<{ stream: string }[]>`SELECT l.stream, l.position, l.digest
@@ -415,6 +426,26 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       expect(await commitPairedStop(tx, pair.phone.scope, id, stop)).toBeTruthy();
       throw new Error("rollback stop");
     }))).rejects.toThrow("rollback stop");
+    await expect(runWithTenant(tenantId, () => transaction(async tx => {
+      expect((await stopSql(tx))[0]?.id).toMatch(/^[0-9a-f-]{36}$/); // control: valid arguments commit
+      throw new Error("rollback stop");
+    }))).rejects.toThrow("rollback stop");
+    expect(await sqlStop({ deadline: Date.now() + 121_000 })).toEqual([{ id: null }]);
+    expect(await sqlStop({ deadline: Date.now() - 1 })).toEqual([{ id: null }]);
+    expect(await sqlStop({ tenant: randomUUID() })).toEqual([{ id: null }]);
+    expect(await sqlStop({ phone: pair.owner.scope.sessionId })).toEqual([{ id: null }]);
+    expect(await sqlStop({ origin: pair.phone.scope.sessionId })).toEqual([{ id: null }]);
+    expect(await sqlStop({ device: randomUUID() })).toEqual([{ id: null }]);
+    expect(await sqlStop({ relay: cliId })).toEqual([{ id: null }]);
+    expect(await sqlStop({ nonce: "short" })).toEqual([{ id: null }]);
+    await db.run.update({ where: { id: runId }, data: { completedAt: new Date(Date.now() - 300_000) } });
+    expect(await sqlStop({})).toEqual([{ id: null }]); // ended long before the Stop
+    await db.run.update({ where: { id: runId }, data: { completedAt: null } });
+    // An invalidated delivery stays invalid for Stop, as for decisions. (The SQL claim
+    // accepts any live delivery of the same run and relay, here `id`.)
+    expect(await db.pairedApproval.updateMany({ where: { tenantId, approvalId: reviewed }, data: { revokedAt: new Date() } }))
+      .toEqual({ count: 1 });
+    expect(await stopAs(pair.phone.scope, await signedStop(), tenantId, reviewed)).toBeNull();
     expect(await stopRows()).toEqual([]);
     const committed = (await stopAs(pair.phone.scope, stop))!;
     expect(committed).toBeTruthy();
@@ -436,7 +467,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect(await decisionLinks()).toEqual(chainBefore);
     expect(await db.run.findUniqueOrThrow({ where: { id: runId }, select: { status: true } }))
       .toEqual({ status: "WAITING_APPROVAL" });
-    await expect(db.$executeRaw`DELETE FROM paired_audit.stops WHERE tenant_id = ${tenantId}`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM paired_audit.stops WHERE tenant_id = ${tenantId}`).rejects.toThrow("Immutable");
+    await expect(db.$executeRaw`UPDATE paired_audit.stops SET run_id = 'x' WHERE tenant_id = ${tenantId}`).rejects.toThrow("Immutable");
     await expect(runWithTenant(tenantId, () => transaction(tx =>
       tx.$queryRaw`SELECT * FROM paired_audit.stops`))).rejects.toThrow();
     const expectExportDenied = await checkAuditExport(request, id, reviewed, peer);

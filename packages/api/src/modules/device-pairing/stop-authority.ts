@@ -84,7 +84,8 @@ export interface StopAuthority {
   expected: Stop;
   activeKey(origin: Scope, binding: Binding, phone: Scope): Promise<PublicKey | null>;
   // Recheck both live sessions, membership, that the run owns this relay
-  // session and has not ended, active key and nonce under lock. Claim once and
+  // session through an unrevoked delivery and ended at most 120 s ago, active
+  // key and nonce under lock. Claim once and
   // append the immutable chain event in the same transaction. Return only the
   // newly committed row and its stored projection, never a replay.
   claimOnce(verified: Stop, phone: Scope, key: PublicKey): Promise<{

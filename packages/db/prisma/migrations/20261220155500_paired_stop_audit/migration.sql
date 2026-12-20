@@ -110,11 +110,12 @@ $$;
 -- field is rechecked here under lock from server rows, never trusted input.
 -- The run must own the relay session through a server-created, claimed paired
 -- delivery queued to this exact device and key, from an approved, claimed
--- delegation. The delivery's own revoked_at is deliberately not required: a
--- host end revokes open deliveries, while Stop authority is rechecked live from
--- sessions, credential, membership, company and run ownership. The run need
--- not still be open: the legacy kill never waits for this record and may end
--- the run first; the 120 s signed expiry bounds how late a Stop is recorded.
+-- delegation, still unrevoked: any invalidation (owner, pipeline, company,
+-- membership or role change, observed host end) is permanent, as for decisions,
+-- even if the change is reverted later. The run need not still be open: the
+-- legacy kill never waits for this record and may end the run first. A Stop is
+-- recorded at most 120 s after the run completed and within its 120 s signed
+-- expiry; the record is unavailable after that, the legacy kill is not.
 -- Record only, no run state change. Single use per (run, relay)
 -- and per tenant nonce. Returns the receipt id or NULL.
 CREATE FUNCTION public.commit_signed_paired_stop(tenant text, recipient text, origin text, phone text,
@@ -136,6 +137,7 @@ BEGIN
   IF deadline <= stamp OR deadline > stamp + interval '120 seconds' THEN RETURN NULL; END IF;
   SELECT b.company_id INTO company FROM public.paired_approvals b
     JOIN public.runs r ON r.id = b.run_id AND r.tenant_id = b.tenant_id AND r.owner_user_id = recipient AND r.workspace_id = b.company_id
+      AND r.pipeline_id = b.pipeline_id
     JOIN public.companies c ON c.id = b.company_id AND c.tenant_id = tenant AND c.status = 'ACTIVE'
     JOIN public.users u ON u.id = recipient AND u.tenant_id = tenant AND u.email_verified_at IS NOT NULL
     JOIN public.company_members m ON m.user_id = recipient AND m.company_id = c.id AND m.tenant_id = tenant
@@ -148,7 +150,9 @@ BEGIN
     WHERE b.tenant_id = tenant AND b.recipient_user_id = recipient AND b.run_id = target_run
       AND b.relay_session_id = relay AND b.owner_session_id = origin AND b.phone_session_id = phone
       AND b.public_key = credential AND d.device_id = device AND d.key_id = key_ref
-      AND b.claimed_at IS NOT NULL AND b.claimed_at <= stamp AND i.decision = 'APPROVE' AND i.claimed_at IS NOT NULL
+      AND b.claimed_at IS NOT NULL AND b.claimed_at <= stamp AND b.revoked_at IS NULL
+      AND (r.completed_at IS NULL OR r.completed_at > stamp - interval '120 seconds')
+      AND i.decision = 'APPROVE' AND i.claimed_at IS NOT NULL
       AND u.role IN ('ADMIN','OWNER') AND d.revoked_at IS NULL AND d.enrolled_at IS NOT NULL AND d.enrolled_at <= stamp
       AND o.revoked_at IS NULL AND f.revoked_at IS NULL AND o.side = 'owner' AND f.side = 'phone'
       AND o.user_id = recipient AND f.user_id = recipient AND o.tenant_id = tenant AND f.tenant_id = tenant

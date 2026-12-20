@@ -15,7 +15,8 @@ export const pairedLink = checkpoint.extend({
   day: z.number().int().nonnegative(),
   count: positive,
   previousDay: hash,
-  // A Stop is a distinct, separately signed event kind in the same stream.
+  // A Stop is a distinct, separately signed event kind. Stops chain in their
+  // own stream (chain-stop-v1); one stream never mixes the two protocols.
   receipt: z.union([receiptV1, stopReceiptV1]),
   head: checkpoint,
 });
@@ -53,7 +54,7 @@ export function verifyPairedChain(input: unknown, trustedHead: unknown): boolean
         link.recordedMs < (prior?.recordedMs ?? 0)) return false;
     const r = link.receipt;
     if (receipts.has(r.receiptRef) || approvals.has(r.scope.approvalRef) ||
-        (prior && (prior.receipt.actorRef !== r.actorRef ||
+        (prior && (prior.receipt.actorRef !== r.actorRef || prior.receipt.protocol !== r.protocol ||
           prior.receipt.scope.tenantRef !== r.scope.tenantRef))) return false;
     const previous = prior?.digest ?? genesis;
     const sameDay = prior?.day === link.day ? prior : undefined;

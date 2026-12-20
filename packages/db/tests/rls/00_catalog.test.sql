@@ -123,9 +123,11 @@ SELECT is(
             (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname)
      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
       AND p.proname IN ('commit_signed_paired_stop', 'read_paired_stop_link'))
-   || E'\n' || (SELECT string_agg(t.tgname, ',' ORDER BY t.tgname) FROM pg_trigger t
+   || E'\n' || (SELECT string_agg(pg_get_triggerdef(t.oid), E'\n' ORDER BY t.tgname) FROM pg_trigger t
       WHERE t.tgrelid = 'paired_audit.stops'::regclass AND NOT t.tgisinternal),
-  E'commit_signed_paired_stop:true:search_path=pg_catalog:true\nread_paired_stop_link:true:search_path=pg_catalog:true\nimmutable,project_stop',
+  E'commit_signed_paired_stop:true:search_path=pg_catalog:true\nread_paired_stop_link:true:search_path=pg_catalog:true\n'
+  || E'CREATE TRIGGER immutable BEFORE DELETE OR UPDATE OR TRUNCATE ON paired_audit.stops FOR EACH STATEMENT EXECUTE FUNCTION paired_audit.immutable()\n'
+  || 'CREATE TRIGGER project_stop AFTER INSERT ON paired_audit.stops FOR EACH ROW EXECUTE FUNCTION paired_audit.project_stop()',
   'Stop authority functions are pinned definers without PUBLIC execute and paired_audit.stops is immutable');
 
 SELECT * FROM finish();

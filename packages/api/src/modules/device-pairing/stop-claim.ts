@@ -35,7 +35,7 @@ export async function commitPairedStop(tx: Tx, phone: Scope, approvalId: string,
     JOIN device_credentials d ON d.public_key = b.public_key AND d.device_id = q.device_id AND d.key_id = q.key_id
     WHERE b.approval_id = ${approvalId} AND b.tenant_id = ${phone.tenantId}
       AND b.recipient_user_id = ${phone.userId} AND b.phone_session_id = ${phone.sessionId}
-      AND d.revoked_at IS NULL AND d.enrolled_at IS NOT NULL`;
+      AND b.revoked_at IS NULL AND d.revoked_at IS NULL AND d.enrolled_at IS NOT NULL`;
   if (!b) return null;
   const origin = { tenantId: phone.tenantId, userId: phone.userId, sessionId: b.ownerSessionId };
   const expected: Stop = {

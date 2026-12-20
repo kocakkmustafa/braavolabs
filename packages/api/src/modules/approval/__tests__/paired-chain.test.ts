@@ -65,17 +65,18 @@ it("rejects edits, extra fields, unsigned stop substitution and stale anchors", 
   expect(verifyPairedChain(reversed.rows, reversed.head)).toBe(false);
 });
 
-it("chains a distinct Stop event in the same stream and rejects a Stop forged from a decision", () => {
-  const { rows, head } = fixture([midnight, midnight + 1, midnight + 2], 2);
-  expect(rows[2]!.receipt).toMatchObject({ protocol: "braavo.stop-audit", decision: "STOPPED" });
+it("chains a Stop in its own stream, rejects a mixed stream and a Stop forged from a decision", () => {
+  const { rows, head } = fixture([midnight], 0);
+  expect(rows[0]!.receipt).toMatchObject({ protocol: "braavo.stop-audit", decision: "STOPPED" });
   expect(verifyPairedChain(rows, head)).toBe(true);
   // A decision relabelled as a Stop, or a Stop relabelled as a decision, breaks the digest or schema.
   // The last edit is schema-valid as a decision receipt, so only the digest rejects it.
   for (const edit of [{ decision: "APPROVED" }, { protocol: "braavo.decision-audit" }, { decision: "REJECTED" },
     { protocol: "braavo.decision-audit", decision: "APPROVED" }]) {
-    expect(verifyPairedChain([rows[0]!, rows[1]!, { ...rows[2]!, receipt: { ...rows[2]!.receipt, ...edit } }], head)).toBe(false);
+    expect(verifyPairedChain([{ ...rows[0]!, receipt: { ...rows[0]!.receipt, ...edit } }], head)).toBe(false);
   }
-  // Dropping or reordering the Stop is a gap.
-  expect(verifyPairedChain([rows[0]!, rows[1]!], head)).toBe(false);
-  expect(verifyPairedChain([rows[0]!, rows[2]!, rows[1]!], head)).toBe(false);
+  // Decisions and Stops never share a stream, even with valid digests.
+  const mixed = fixture([midnight, midnight + 1, midnight + 2], 2);
+  expect(verifyPairedChain(mixed.rows, mixed.head)).toBe(false);
+  expect(verifyPairedChain([], head)).toBe(false);
 });
