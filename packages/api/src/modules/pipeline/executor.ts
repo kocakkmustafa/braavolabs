@@ -41,6 +41,7 @@ import {
 } from "./approval-resume";
 import { runApprovedPausedCalls } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
+import type { ComputerOutcome } from "../run/executor-worker";
 
 /**
  * E3/T6 takeover plan (§2.5): a CLAIMED handoff for THIS run+stepIndex means the
@@ -367,6 +368,28 @@ export interface StepExecutionResult {
  * so completed sends/spends/agent-calls don't repeat) and the cost to SEED so
  * already-incurred spend isn't double-counted.
  */
+// The stored definition at this position (runner order) runs on a computer.
+function storedOnComputer(steps: unknown, stepIndex: number, name: string) {
+  if (!Array.isArray(steps)) return false;
+  const def = (steps as { name?: string; order?: number; config?: Record<string, unknown> }[])
+    .map((s, idx) => ({ ...s, order: s?.order ?? idx })).sort((a, b) => a.order - b.order)[stepIndex];
+  return def?.name === name && def.config?.executionHost === "computer";
+}
+
+// Plain, secret-free step error for a computer step that did not succeed.
+function computerFailure(o: ComputerOutcome): string {
+  switch (o.status) {
+    case "failed": return `Computer ${o.computerId.slice(-12)} settled this step as failed.`;
+    case "unknown": return `Computer ${o.computerId.slice(-12)} did not settle this step in time; its effect is unknown ` +
+      "and the step cannot be dispatched again until it settles or the owner abandons it.";
+    case "unclaimed": return "No enrolled computer claimed this step in time; nothing was dispatched.";
+    case "blocked": return "An earlier computer effect of this step is still unknown; nothing was dispatched. " +
+      "It must settle or the owner must abandon it first.";
+    case "not_running": return "Computer steps run only inside a running run; nothing was dispatched. Retry the run instead.";
+    default: return "Computer execution is not available for this run.";
+  }
+}
+
 export function planResume(
   priorCompleted: Array<{ stepIndex: number; costUsd?: number | null }>,
 ): { skip: Set<number>; seededCost: number } {
@@ -650,6 +673,59 @@ export async function executeStep(
   });
 
   try {
+    // BRA-428 G21: a step configured for a computer never runs here. The
+    // owner's enrolled computer claims this exact attempt, the server
+    // dispatches its one effect and waits for the signed settlement. Fails
+    // closed: OFF, unclaimed, failed or unknown is a FAILED step, and an
+    // unknown effect blocks any re-dispatch until it settles or the owner
+    // abandons it.
+    // Same test as isComputerStep in run/executor-worker.ts, which is only
+    // loaded for such a step. The stored pipeline definition decides too, so
+    // a caller that drops `config` (a rerun) can never run it on the server.
+    if (stepDef.config?.executionHost === "computer" || storedOnComputer(run.pipeline.steps, stepIndex, stepDef.name)) {
+      if (Array.isArray(run.pipeline.steps) &&
+          (run.pipeline.steps as { name?: string }[]).filter(d => d?.name === stepDef.name).length > 1) {
+        throw new Error("Computer steps need a unique name in their pipeline; nothing was dispatched.");
+      }
+      const { runStepOnComputer } = await import("../run/executor-worker");
+      const outcome = run.ownerUserId
+        ? await runStepOnComputer({ tenantId: run.pipeline.company.tenantId, userId: run.ownerUserId, runId,
+          stepId: runStep.id, attempt: claimStartedAt })
+        : { status: "disabled" as const };
+      await costTail?.finish();
+      if (outcome.status === "lost") return lostClaim();
+      if (outcome.status === "interrupted") {
+        // Paused or cancelled while waiting: the step goes back to PENDING like
+        // the model loop's interrupt. A dispatched effect keeps blocking its
+        // step position until it settles or the owner abandons it.
+        const note = "Run left RUNNING while the step waited for its computer.";
+        if (!await finishOwned({ status: "PENDING", reasoning: note, error: null, startedAt: null, completedAt: null,
+          costUsd: priorCostUsd + replayUsd() })) return lostClaim();
+        await prisma.activityLog.create({ data: { tenantId: run.pipeline.company.tenantId, actor: "system",
+          action: "executor.step_interrupted", resource: "run_step", resourceId: runStep.id,
+          details: { runId, effectId: outcome.effectId ?? null } } }).catch(() => undefined);
+        return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null,
+          costUsd: replayUsd() + carriedCostUsd, priorPortionUsd: carriedCostUsd, toolCallIds: [] };
+      }
+      if (outcome.status !== "succeeded") throw new Error(computerFailure(outcome));
+      const executed = { effectId: outcome.effectId, effectHash: outcome.effectHash, resultHash: outcome.resultHash,
+        computer: outcome.computerId.slice(-12) };
+      const reasoning = outcome.adopted
+        ? `An earlier attempt already ran on enrolled computer ${executed.computer} and its signed settlement reports success; not run again.`
+        : `Ran on enrolled computer ${executed.computer}; its signed settlement reports success.`;
+      if (!await finishOwned({
+        status: "COMPLETED", reasoning, output: { executor: executed } as Prisma.InputJsonValue,
+        costUsd: priorCostUsd + replayUsd(), completedAt: new Date(), transcript: Prisma.DbNull,
+      })) return lostClaim();
+      await publishRunEvent(runId, { type: "STEP_COMPLETED", stepId: runStep.id, reasoning, costUsd: replayUsd() });
+      if (stepDef.writeMemoryKey) sharedMemory.set(stepDef.writeMemoryKey, executed);
+      return {
+        stepId: runStep.id, status: "COMPLETED", reasoning, output: executed,
+        costUsd: replayUsd() + carriedCostUsd, priorPortionUsd: carriedCostUsd, toolCallIds: [],
+        memoryKey: stepDef.writeMemoryKey,
+      };
+    }
+
     // Inject shared memory context from previous steps
     const memoryContext: Record<string, unknown> = {};
     if (stepDef.readMemoryKeys && stepDef.readMemoryKeys.length > 0) {
