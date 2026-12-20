@@ -3,10 +3,12 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { canonicalize } from "../approval/exact-action";
+import { verifyOrderedSigner } from "./ordered-review-signer";
 
 // Private evidence only. Caller owns a tenant transaction and must authenticate
-// actor and verify the entire command (including challenge) before entry.
-// No HTTP or phone adapter until a distinct signer can be proven.
+// the actor. Every decision must carry the named reviewer's own ES256 signature
+// (EKP-08); the step cursor is rederived from recorded execution. No HTTP or
+// phone adapter and no execution authority: ordered steps still never run.
 type Tx = Prisma.TransactionClient;
 type Actor = { tenantId: string; userId: string };
 const id = z.string().min(1).max(128);
@@ -17,7 +19,8 @@ const scope = z.strictObject({
 const command = z.discriminatedUnion("kind", [
   scope.extend({ kind: z.literal("select"), reviewers: z.array(id).min(1).max(32) }),
   scope.extend({ kind: z.literal("decide"), position: z.number().int().nonnegative(),
-    challenge: z.string().uuid(), decision: z.enum(["APPROVED", "REJECTED"]) }),
+    challenge: z.string().uuid(), decision: z.enum(["APPROVED", "REJECTED"]),
+    envelope: z.record(z.string(), z.unknown()) }),
 ]);
 const steps = z.array(z.object({ name: id, agentRole: id, config: z.unknown(), order: z.number().int().optional() }).passthrough());
 function deny(): never { throw new Error("Ordered review unavailable"); }
@@ -32,8 +35,8 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
   const { companyId, runId, stepIndex, planVersion, actionHash } = cmd;
   const key = { tenantId, runId, stepIndex };
   // Serialize selection, decisions, edits and cancellation at the run.
-  const [run] = await tx.$queryRaw<Array<{ owner: string; steps: unknown }>>`
-    SELECT r.owner_user_id AS owner, p.steps FROM runs r
+  const [run] = await tx.$queryRaw<Array<{ owner: string; steps: unknown; deadline: Date }>>`
+    SELECT r.owner_user_id AS owner, p.steps, r.deadline FROM runs r
     JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
     WHERE r.id = ${runId} AND r.tenant_id = ${tenantId} AND c.tenant_id = ${tenantId}
       AND c.id = ${companyId} AND r.workspace_id = c.id AND r.plan_version = ${planVersion}
@@ -52,6 +55,17 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
     .sort((a, b) => a.order - b.order);
   const step = sorted[stepIndex];
   if (!step || new Set(sorted.map(s => s.order)).size !== sorted.length) deny();
+  // Trusted cursor: resume_cursor alone is not proof. Every earlier step must
+  // have completed, and this and every later step must not have run or be running.
+  const history = await tx.$queryRaw<Array<{ stepIndex: number; status: string }>>`
+    SELECT s.step_index AS "stepIndex", s.status::text AS status FROM run_steps s
+    JOIN runs r ON r.id = s.run_id WHERE s.run_id = ${runId} AND r.tenant_id = ${tenantId}`;
+  for (let i = 0; i < sorted.length; i++) {
+    const rows = history.filter(h => h.stepIndex === i);
+    const progressed = rows.some(h => h.status === "COMPLETED" || h.status === "RUNNING");
+    if (i < stepIndex ? !rows.some(h => h.status === "COMPLETED") : progressed) deny();
+  }
+  if (history.some(h => h.stepIndex < 0 || h.stepIndex >= sorted.length)) deny();
   const { orderedApprovers } = z.object({ orderedApprovers: z.array(id).min(1).max(32) }).parse(step.config);
   const users = [run.owner, ...orderedApprovers];
   if (new Set(users).size !== users.length) deny();
@@ -86,10 +100,13 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
       position: cmd.position, challenge: cmd.challenge } });
     if (!row || orderedApprovers[row.position] !== userId ||
         !Array.isArray(row.decisions) || row.decisions.length !== row.position) deny();
+    const signer = await verifyOrderedSigner(tx, { tenantId, userId, runId, stepIndex, position: row.position,
+      challenge: row.challenge, actionHash, expiresAt: run.deadline, decision: cmd.decision }, cmd.envelope, clock.now);
+    if (!signer) deny();
     position = row.position + 1;
     closed = cmd.decision === "REJECTED" || position === orderedApprovers.length;
     const receipt = { userId, position: row.position, decision: cmd.decision,
-      challenge: row.challenge, at: clock.now.toISOString() };
+      challenge: row.challenge, at: clock.now.toISOString(), deviceId: signer.deviceId, keyId: signer.keyId };
     const result = await tx.orderedStepReview.updateMany({
       where: { ...key, challenge: row.challenge, position: row.position, closed: false },
       data: { decisions: [...row.decisions, receipt], position, closed, challenge },

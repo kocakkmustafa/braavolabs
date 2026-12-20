@@ -31,6 +31,7 @@ import { assertKeylessLocalBaseUrl } from "../../services/takeover-config";
 import { createHandoff, claimHandoff, HandoffClaimError, cancelOpenHandoffForRun, reopenClaimedHandoff } from "./handoff.service";
 import { hasOpenApproval } from "../approval/exact-action";
 import { isStepApprovalGateEnabled, resolveStepByIdentity, stepRequiresApproval } from "../pipeline/step-approval";
+import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
@@ -1371,7 +1372,10 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     const pipeline = step.run.pipeline;
     const pipelineSteps = pipeline.steps as Array<{ name: string; agentRole: string; order: number; config?: Record<string, unknown> }>;
     let matchingStep: (typeof pipelineSteps)[number] | undefined;
-    if (isStepApprovalGateEnabled()) {
+    // EKP-08: a named ordered review must survive a rerun even with the gate OFF.
+    // Dropping the config would let the step run without its reviewers.
+    const ordered = Array.isArray(pipelineSteps) && pipelineSteps.some(hasOrderedReview);
+    if (isStepApprovalGateEnabled() || ordered) {
       // BRA-P0-03d fail-closed: kapı açıkken adım KESİN kimlikle (runner'ın global indeksi + ad) bulunmalı;
       // gevşek ad/sıra eşleşmesi başka adımın config'iyle kapıyı atlatabilir. Bulunamazsa rerun reddedilir.
       const id = resolveStepByIdentity<(typeof pipelineSteps)[number]>(pipelineSteps, step.stepIndex, step.name);
@@ -1386,7 +1390,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       stepDef.agentRole = matchingStep.agentRole;
       // BRA-P0-03d: config YALNIZ kapı açıkken taşınır (kapalıyken rerun prompt'u eskisiyle birebir aynı:
       // executeStep config'i "Step configuration" olarak prompt'a yazar). Taşınmazsa kapı atlanırdı.
-      if (isStepApprovalGateEnabled() && matchingStep.config !== undefined && matchingStep.config !== null) {
+      if ((isStepApprovalGateEnabled() || hasOrderedReview(matchingStep)) && matchingStep.config !== undefined && matchingStep.config !== null) {
         stepDef.config = matchingStep.config; // false/0/"" dahil: stepRequiresApproval fail-closed gated sayar
       }
     }
