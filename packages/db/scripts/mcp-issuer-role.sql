@@ -15,4 +15,7 @@ GRANT SELECT ON entitlement_events TO aicos_mcp_issuer;
 GRANT SELECT, INSERT, UPDATE (id, provider_account_ref, source_revision, baseline, restriction, expires_at,
   granted_by, grant_ref, granted_at)
   ON mcp_bindings TO aicos_mcp_issuer;
+-- Read the designated operators, append the grant ledger. Never designate.
+GRANT SELECT ON mcp_issuer_operators TO aicos_mcp_issuer;
+GRANT SELECT, INSERT ON mcp_binding_grants TO aicos_mcp_issuer;
 COMMIT;

@@ -14,15 +14,18 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { issuerTarget } from "../modules/marketplace/authority-target";
 
-// Operator provenance. The operator names themselves and the approval record
-// that authorized this exact grant. Neither is a credential. Never reuse a
-// reference across grants; revocation and renewal each need a fresh one.
+// Operator provenance. The operator must be designated for the tenant by the
+// database owner and not revoked. grantRef names the approval record for this
+// exact grant or revocation and is unique per tenant in the append-only ledger.
+// Neither is a credential.
 const operator = z.string().regex(/^[a-z0-9][a-z0-9._-]{2,63}$/);
 const grantRef = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{2,79}$/);
 const mode = z.enum(["deny", "require-approval"]);
 const request = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("inspect"), target: issuerTarget }),
-  z.strictObject({ action: z.literal("revoke"), tenantId: issuerTarget.shape.tenantId, bindingId: z.string().uuid() }),
+  z.strictObject({
+    action: z.literal("revoke"), tenantId: issuerTarget.shape.tenantId, bindingId: z.string().uuid(), operator, grantRef,
+  }),
   z.strictObject({
     action: z.literal("issue"), target: issuerTarget, previous: z.string().uuid().nullable(),
     sourceRevision: z.string().regex(/^[0-9a-f]{64}$/), role: z.string().min(1),
@@ -46,16 +49,31 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
     return fn(tx);
   });
 
+  const designated = async (tx: Prisma.TransactionClient) => {
+    if (command.action === "inspect" || !await tx.mcpIssuerOperator.findFirst({
+      where: { tenantId, id: command.operator, revokedAt: null }, select: { id: true },
+    })) throw refuse();
+  };
+
   // Retain an expired tombstone with a fresh id. An earlier request cannot
   // recreate a revoked grant, even if verification was still in flight.
   if (command.action === "revoke") {
     return scoped(async tx => {
+      await designated(tx);
       const id = randomUUID();
+      const prior = await tx.mcpBinding.findFirst({
+        where: { tenantId, id: command.bindingId },
+        select: { accountId: true, agentId: true, installationId: true, toolName: true },
+      });
       const result = await tx.mcpBinding.updateMany({
         where: { tenantId, id: command.bindingId },
         data: { id, expiresAt: new Date(0), baseline: "deny", restriction: "deny" },
       });
-      if (result.count !== 1) throw refuse();
+      if (!prior || result.count !== 1) throw refuse();
+      await tx.mcpBindingGrant.create({ data: {
+        tenantId, bindingId: id, previousId: command.bindingId, action: "revoke", ...prior,
+        baseline: "deny", restriction: "deny", operatorId: command.operator, grantRef: command.grantRef,
+      }, select: { id: true } });
       return { id };
     });
   }
@@ -72,6 +90,8 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
       return { sourceRevision, role, previous, prior: prior && { grantedBy: prior.grantedBy, grantRef: prior.grantRef, grantedAt: prior.grantedAt } };
     }
     if (command.sourceRevision !== sourceRevision || command.role !== role || command.previous !== previous) throw refuse();
+    // Refuse an undesignated operator before any decryption or provider call.
+    await designated(tx);
     const install = await tx.tenantConnector.findFirstOrThrow({
       where: { tenantId, id: key.installationId },
       select: {
@@ -95,7 +115,7 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
   // installation after proof, then compare-and-swap the exact prior binding.
   return scoped(async tx => {
     const { sourceRevision, baseline, restriction, previous } = command;
-    if (previous !== null && (await tx.mcpBinding.findFirst({ where: { ...key, id: previous }, select: { grantRef: true } }))?.grantRef === command.grantRef) throw refuse();
+    await designated(tx);
     if (await observeMcpTarget(tx, target) !== sourceRevision) throw refuse();
     const [{ grantedAt, expiresAt }] = await tx.$queryRaw<{ grantedAt: Date; expiresAt: Date }[]>`
       SELECT now.t AS "grantedAt", now.t + interval '5 minutes' AS "expiresAt" FROM (SELECT clock_timestamp() AS t) now`;
@@ -105,6 +125,11 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
     };
     if (previous === null) await tx.mcpBinding.create({ data: { ...key, ...data }, select: { id: true } });
     else if ((await tx.mcpBinding.updateMany({ where: { ...key, id: previous }, data })).count !== 1) throw refuse();
+    // Same transaction: a duplicate grantRef anywhere in the tenant aborts the binding too.
+    await tx.mcpBindingGrant.create({ data: {
+      bindingId: data.id, previousId: previous, action: "issue", ...key, sourceRevision, providerAccountRef,
+      baseline, restriction, operatorId: command.operator, grantRef: command.grantRef,
+    }, select: { id: true } });
     return { id: data.id, expiresAt };
   });
 }

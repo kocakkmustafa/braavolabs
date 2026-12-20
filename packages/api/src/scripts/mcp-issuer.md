@@ -14,24 +14,34 @@ files, and an audited operator channel. The issuer can read encrypted installati
 credentials across tenants and write bindings. Restrict egress to the database
 and the two fixed GitHub hosts. Never accept arbitrary forwarded requests.
 
+Operators are designated per tenant by the database owner, never by the issuer
+or the runtime: insert a row into mcp_issuer_operators (tenant_id, id,
+provisioned_by) as the migration owner. Retire an operator by setting
+revoked_at; never delete it. A revoked operator cannot issue or revoke, and
+every live binding it granted stops applying at the next read or dispatch
+recheck. Every issue and revoke appends one row to mcp_binding_grants in the
+same transaction. The issuer cannot change or delete ledger rows.
+
 Run the compiled packages/api/dist/scripts/mcp-issuer.js with Node. Send one
 JSON object on stdin. Capture the result on stdout. Supply ENCRYPTION_KEY to
-inspect or issue. Revoke requires only the dedicated database connection.
+inspect or issue. Revoke requires only the dedicated database connection and a
+designated operator.
 
 1. Inspect with action "inspect" and target containing tenantId, accountId,
    companyId, agentId, installationId and toolName. Check the returned role,
    previous binding id (null initially) and sourceRevision against the intended
    assignment. Confirm the numeric GitHub user id independently.
 2. Issue with action "issue", the same target, role, previous, sourceRevision,
-   githubId, baseline, restriction, operator and grantRef. The operator is
-   the named person or role that approves the grant (lowercase id) and grantRef
-   is the approval record for this exact grant. Both are stored with a
-   database-time grant timestamp and bound into the authorization revision.
-   A renewal must carry a new grantRef. Inspect shows the prior grant's
-   provenance. A binding without provenance never grants anything. Both policy values must be "deny" or
-   "require-approval". Retain the returned id and expiresAt in the operator
+   githubId, baseline, restriction, operator and grantRef. The operator is the
+   designated id for this tenant and grantRef is the approval record for this
+   exact grant, unique per tenant across all grants and revocations. Both are
+   stored on the binding with a database-time timestamp, recorded in the
+   ledger and bound into the authorization revision. Inspect shows the prior
+   grant's provenance. A binding applies only with a current operator and its
+   exact ledger entry. Both policy values must be "deny" or "require-approval". Retain the returned id and expiresAt in the operator
    record. Each renewal needs fresh inspection, authorization and proof.
-3. Revoke with action "revoke", tenantId and bindingId. This rotates the id and
+3. Revoke with action "revoke", tenantId, bindingId, operator and a fresh
+   grantRef. This records the revocation, rotates the id and
    expires the row. On conflict inspect again and reconcile the actual id.
    Do not retry an old decision against a replacement account.
 
