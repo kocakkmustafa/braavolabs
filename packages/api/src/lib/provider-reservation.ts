@@ -249,10 +249,14 @@ export async function reservedProviderCall(
   if (mismatch) {
     // Answered by something other than the approved model: its real cost may exceed the hold.
     // Mark the hold so the worst-case settlement sweep never closes it; it stays open for review.
-    await runWithTenant(tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
-      tenantId, actor: "system", resource: "run", resourceId: runId, action: HOLD_IDENTITY_MISMATCH,
-      details: { callId, runStepId: stepId, reason: mismatch },
-    } }))).catch(() => undefined);
+    // Retried: a lost marker would let the worst-case sweep close a hold whose real cost may exceed it.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const ok = await runWithTenant(tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
+        tenantId, actor: "system", resource: "run", resourceId: runId, action: HOLD_IDENTITY_MISMATCH,
+        details: { callId, runStepId: stepId, reason: mismatch },
+      } }))).then(() => true, () => false);
+      if (ok) break;
+    }
     throw new SpendBlocked(mismatch);
   }
   const { state, proof } = await reconcileProviderCall(attempt, providerAuthority);

@@ -32,7 +32,8 @@ type Tx = Prisma.TransactionClient;
 export const HOLD_SETTLEMENT_GRACE_MS = 24 * 60 * 60 * 1000;
 export const HOLD_SETTLEMENT_INTERVAL_MS = 60 * 60 * 1000;
 const TENANT_PAGE = 500;
-const HOLDS_PER_TENANT = 200;
+const HOLDS_PER_PAGE = 200;
+const MAX_HOLDS_PER_TICK = 5_000;
 
 export type HoldSettlementResult = { tenants: number; settled: number; skipped: number; errors: number };
 
@@ -50,50 +51,59 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
   const graceMs = opts.graceMs ?? HOLD_SETTLEMENT_GRACE_MS;
   const cutoff = new Date(now - graceMs);
   return runWithTenant(tenantId, async () => {
-    const holds = await tenantTx(tx => tx.spendHold.findMany({
-      where: { tenantId, state: "open", keySource: "tenant", payer: "tenant", createdAt: { lte: cutoff } },
-      orderBy: { createdAt: "asc" }, take: HOLDS_PER_TENANT,
-    }));
     let settled = 0;
     let skipped = 0;
-    // A hold answered by another model or provider may cost more than its bound: never auto-settle it.
-    const flagged = holds.length === 0 ? new Set<string>() : new Set((await tenantTx(tx => tx.activityLog.findMany({
-      where: { tenantId, action: HOLD_IDENTITY_MISMATCH, resource: "run", resourceId: { in: [...new Set(holds.map(h => h.runId))] } },
-      select: { details: true },
-    }))).map(e => String((e.details as { callId?: unknown } | null)?.callId ?? "")));
-    for (const hold of holds) {
-      if (flagged.has(hold.callId)) { skipped++; continue; }
-      const call = Object.freeze({ tenantId, callId: hold.callId, binding: hold.binding });
-      const store = spendStore({
-        target: () => null,
-        admit: async () => null,
-        // Re-check the row under the tenant fence: only a still-open, still-stale tenant hold settles.
-        async reconcile(tx: Tx, _call, row, change) {
-          if (!staleTenantHold(row, opts.now ?? Date.now(), graceMs) || change.state !== "settled" || change.actual !== row.maximum) {
-            return false;
-          }
-          // Budgets count settled holds as already inside run/step costs (outside ledger: legacy = max(run, step) - settled).
-          // The failed turn never wrote its cost, so add the settled amount there too, else it would vanish from budgets.
-          const usd = new Prisma.Decimal(row.maximum.toString()).div(1_000_000);
-          const own = { pipeline: { company: { tenantId } } };
-          const step = await tx.runStep.findFirst({ where: { id: row.stepId, runId: row.runId, run: own }, select: { costUsd: true } });
-          const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true } });
-          if (!step || !run) return false;
-          await tx.runStep.updateMany({ where: { id: row.stepId, runId: row.runId, run: own },
-            data: { costUsd: (step.costUsd ?? new Prisma.Decimal(0)).add(usd) } });
-          await tx.run.updateMany({ where: { id: row.runId, ...own }, data: { costUsd: (run.costUsd ?? new Prisma.Decimal(0)).add(usd) } });
-          await tx.activityLog.create({ data: {
-            tenantId, actor: "system", resource: "run", resourceId: row.runId, action: "model.hold.settled-worst-case",
-            details: { callId: row.callId, runStepId: row.stepId, maximumMicros: row.maximum.toString(),
-              openedAt: row.createdAt.toISOString(), reason: "no-receipt-within-grace" },
-          } });
-          return { verified: true as const, outside: null };
-        },
-      });
-      const state = await resolveHold(store, call, { tenantId, callId: hold.callId, binding: hold.binding, outside: null,
-        kind: "final", actual: hold.maximum } as Parameters<typeof resolveHold>[2]);
-      if (state === "settled") settled++;
-      else skipped++;
+    // Page through every stale hold (a permanently skipped one must not starve newer ones), bounded per tick.
+    for (let cursor: { tenantId: string; callId: string } | undefined, seen = 0; seen < MAX_HOLDS_PER_TICK;) {
+      const holds = await tenantTx(tx => tx.spendHold.findMany({
+        where: { tenantId, state: "open", keySource: "tenant", payer: "tenant", createdAt: { lte: cutoff } },
+        orderBy: [{ createdAt: "asc" }, { callId: "asc" }], take: HOLDS_PER_PAGE,
+        ...(cursor ? { cursor: { tenantId_callId: cursor }, skip: 1 } : {}),
+      }));
+      if (holds.length === 0) break;
+      seen += holds.length;
+      cursor = { tenantId, callId: holds[holds.length - 1].callId };
+      // A hold answered by another model or provider may cost more than its bound: never auto-settle it.
+      const flagged = holds.length === 0 ? new Set<string>() : new Set((await tenantTx(tx => tx.activityLog.findMany({
+        where: { tenantId, action: HOLD_IDENTITY_MISMATCH, resource: "run", resourceId: { in: [...new Set(holds.map(h => h.runId))] } },
+        select: { details: true },
+      }))).map(e => String((e.details as { callId?: unknown } | null)?.callId ?? "")));
+      for (const hold of holds) {
+        if (flagged.has(hold.callId)) { skipped++; continue; }
+        const call = Object.freeze({ tenantId, callId: hold.callId, binding: hold.binding });
+        const store = spendStore({
+          target: () => null,
+          admit: async () => null,
+          // Re-check the row under the tenant fence: only a still-open, still-stale tenant hold settles.
+          async reconcile(tx: Tx, _call, row, change) {
+            if (!staleTenantHold(row, opts.now ?? Date.now(), graceMs) || change.state !== "settled" || change.actual !== row.maximum) {
+              return false;
+            }
+            // Budgets count settled holds as already inside run/step costs (outside ledger: legacy = max(run, step) - settled).
+            // The failed turn never wrote its cost, so add the settled amount there too, else it would vanish from budgets.
+            const usd = new Prisma.Decimal(row.maximum.toString()).div(1_000_000);
+            const own = { pipeline: { company: { tenantId } } };
+            const step = await tx.runStep.findFirst({ where: { id: row.stepId, runId: row.runId, run: own }, select: { costUsd: true } });
+            const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true } });
+            if (!step || !run) return false;
+            // Atomic increment (a concurrent cost write cannot drop it); a NULL cost is set instead (NULL + x is NULL).
+            await tx.runStep.updateMany({ where: { id: row.stepId, runId: row.runId, run: own },
+              data: { costUsd: step.costUsd === null ? usd : { increment: usd } } });
+            await tx.run.updateMany({ where: { id: row.runId, ...own }, data: { costUsd: run.costUsd === null ? usd : { increment: usd } } });
+            await tx.activityLog.create({ data: {
+              tenantId, actor: "system", resource: "run", resourceId: row.runId, action: "model.hold.settled-worst-case",
+              details: { callId: row.callId, runStepId: row.stepId, maximumMicros: row.maximum.toString(),
+                openedAt: row.createdAt.toISOString(), reason: "no-receipt-within-grace" },
+            } });
+            return { verified: true as const, outside: null };
+          },
+        });
+        const state = await resolveHold(store, call, { tenantId, callId: hold.callId, binding: hold.binding, outside: null,
+          kind: "final", actual: hold.maximum } as Parameters<typeof resolveHold>[2]);
+        if (state === "settled") settled++;
+        else skipped++;
+      }
+      if (holds.length < HOLDS_PER_PAGE) break;
     }
     return { settled, skipped };
   });

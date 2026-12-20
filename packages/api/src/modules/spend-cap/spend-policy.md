@@ -155,8 +155,12 @@ is closed in code, B is a second net only.
   those costs; the failed turn never wrote its cost). A hold answered by
   another provider or model (`model.hold.identity-mismatch`, written when the
   identity check fails after send) is never auto-settled: its real cost may
-  exceed the bound, so it stays open at its worst case for review. Idempotent,
-  per tenant context. No provider readback (policy point 6).
+  exceed the bound, so it stays open at its worst case for review (the marker
+  write is retried three times; if all fail, the sweep can still close it at
+  its worst case). Pages through all stale holds (5,000 per tenant per tick).
+  A run/step cost that would overflow `Decimal(10,6)` makes that settlement
+  fail and the hold stays open (fail closed). Idempotent, per tenant context.
+  No provider readback (policy point 6).
 - **Alias vs dated id after send**: `samePricedModel` accepts the requested
   id or its `-YYYYMMDD` / `-YYYY-MM-DD` snapshot when it resolves to the same
   price entry (or an exact entry with the same price, no tier override).
