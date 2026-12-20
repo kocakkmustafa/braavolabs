@@ -6,6 +6,7 @@ import { reserve, resolveHold, type Call } from "../modules/spend-cap/reservatio
 import { currentTenantContext, runWithTenant } from "./tenant-context";
 import { tenantTx } from "./db";
 import { spendStore, type Admission } from "./spend-store";
+import { validBound, type CallBound } from "../modules/spend-cap/route-policy";
 
 export class SpendBlocked extends Error {
   constructor(readonly reason: string) { super("Provider spend blocked: " + reason); }
@@ -14,6 +15,8 @@ export class SpendBlocked extends Error {
 export type Attempt = Readonly<Call & {
   runId: string; stepId: string; companyId: string; provider: string; model: string;
   source: ProviderChainSource | undefined;
+  /** Size metadata for the worst-case price. Never content or credentials. */
+  bound?: CallBound;
 }>;
 type Permit = Readonly<Attempt & { maximum: bigint; expiresAt: number }>;
 type Terminal = Call & { outside: Admission["outside"] } & (
@@ -123,7 +126,8 @@ export async function resumedTurnBase(scope: {
 export async function reservedProviderCall(
   scope: { tenantId: string; runId: string; runStepId: string; companyId: string;
     claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker" },
-  request: { provider: string; model: string; source?: ProviderChainSource; remaining: number; turn: number; payload: unknown[] },
+  request: { provider: string; model: string; source?: ProviderChainSource; remaining: number; turn: number; payload: unknown[];
+    bound?: CallBound },
   beforeSend?: () => Promise<void>,
 ) {
   const { tenantId, runId, runStepId: stepId, companyId, claimStartedAt, providerAuthority } = scope;
@@ -135,8 +139,13 @@ export async function reservedProviderCall(
   // binding also detects changed model, credential route or request.
   const callId = attemptId(tenantId, runId, stepId, turn);
   const payload = JSON.parse(JSON.stringify(request.payload)) as unknown[];
-  const binding = digest([callId, companyId, claimStartedAt.getTime(), provider, model, source, payload]);
-  const attempt = Object.freeze({ tenantId, runId, stepId, companyId, provider, model, source, binding, callId });
+  if (request.bound !== undefined && !validBound(request.bound)) throw new SpendBlocked("invalid bound");
+  const bound = request.bound === undefined ? undefined : Object.freeze({ ...request.bound });
+  // The size bound behind the worst-case price is part of the request identity.
+  const binding = digest([callId, companyId, claimStartedAt.getTime(), provider, model, source, payload,
+    ...(bound ? [[bound.inputBytes, bound.messageCount, bound.maxOutputTokens]] : [])]);
+  const attempt = Object.freeze({ tenantId, runId, stepId, companyId, provider, model, source, binding, callId,
+    ...(bound ? { bound } : {}) });
   let permit: Permit | undefined;
   const store = spendStore({
     target: () => runId,

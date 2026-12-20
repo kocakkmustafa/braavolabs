@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import {
+  PLATFORM_SPEND_POLICY, PlatformSpendOff, WORST_CASE_FACTOR, assertNotPlatformRoute, capAllows, listPrice,
+  measureCall, platformRouteAllows, routeOf, settledMicros, validBound, worstCaseMicros,
+} from "./route-policy";
+
+describe("platform cap (founder spending policy 2026-12-20)", () => {
+  it("is a frozen constant of 0 per month and per task", () => {
+    expect(PLATFORM_SPEND_POLICY).toEqual({ version: "platform-spend.v1", monthlyCapMicros: 0n, taskCapMicros: 0n });
+    expect(Object.isFrozen(PLATFORM_SPEND_POLICY)).toBe(true);
+    expect(() => { (PLATFORM_SPEND_POLICY as { monthlyCapMicros: bigint }).monthlyCapMicros = 1n; }).toThrow();
+  });
+
+  it("0 means OFF, never unlimited", () => {
+    for (const worst of [1n, 1_000n, 10n ** 18n]) {
+      expect(capAllows(0n, 0n, worst)).toBe(false);
+      expect(platformRouteAllows(worst)).toBe(false);
+    }
+    expect(platformRouteAllows(1n, 0n, 0n)).toBe(false);
+  });
+
+  it("has no null, negative or malformed escape", () => {
+    expect(capAllows(-1n, 0n, 1n)).toBe(false);
+    expect(capAllows(null as unknown as bigint, 0n, 1n)).toBe(false);
+    expect(capAllows(undefined as unknown as bigint, 0n, 1n)).toBe(false);
+    expect(capAllows(Number.POSITIVE_INFINITY as unknown as bigint, 0n, 1n)).toBe(false);
+    expect(capAllows(10n, -5n, 1n)).toBe(false);
+    expect(capAllows(10n, 0n, 0n)).toBe(false);
+    // A positive cap still bounds the whole worst case.
+    expect(capAllows(10n, 4n, 6n)).toBe(true);
+    expect(capAllows(10n, 4n, 7n)).toBe(false);
+  });
+
+  it("classifies routes from server facts and fails closed to platform", () => {
+    expect(routeOf("system", "ANTHROPIC")).toBe("platform");
+    expect(routeOf("trial", "GROQ")).toBe("platform");
+    expect(routeOf(undefined, "ANTHROPIC")).toBe("platform");
+    expect(routeOf("anything", "OPENAI")).toBe("platform");
+    expect(routeOf("byok-default", "ANTHROPIC")).toBe("tenant-key");
+    expect(routeOf("byok-fallback", "DEEPSEEK")).toBe("tenant-key");
+    expect(routeOf("byok-default", "OLLAMA")).toBe("local");
+    expect(routeOf("byok-default", "LMSTUDIO")).toBe("local");
+    expect(routeOf("byok-default", "CUSTOM")).toBe("local");
+    expect(routeOf("subscription", "ANTHROPIC")).toBe("subscription");
+    expect(() => assertNotPlatformRoute("platform")).toThrow(PlatformSpendOff);
+    expect(() => assertNotPlatformRoute("tenant-key")).not.toThrow();
+  });
+});
+
+describe("worst-case pre-call price", () => {
+  const bound = { inputBytes: 10_000, messageCount: 2, maxOutputTokens: 1_000 };
+
+  it("bounds input by bytes plus framing and output by max tokens at twice the list price", () => {
+    // claude-sonnet-5-5: $2 / $10 per 1M → worst $4 / $20 per 1M.
+    // input tokens ≤ 10000 + 2·64 + 1024 = 11152 → 11152·4 = 44608 µ$; output 1000·20 = 20000 µ$.
+    expect(worstCaseMicros("claude-sonnet-5-5", bound)).toBe(64_608n);
+    expect(WORST_CASE_FACTOR).toBe(2n);
+  });
+
+  it("uses the higher Haiku 5.5 tier", () => {
+    // $0.50 / $2.50 ×2 → $1 / $5: 11152 + 5000.
+    expect(worstCaseMicros("claude-haiku-5-5", bound)).toBe(16_152n);
+  });
+
+  it("rounds fractional micros up", () => {
+    // gemini-1.5-flash $0.075 ×2 = $0.15 per 1M: one token costs 0.15 µ$ → 1 µ$.
+    expect(worstCaseMicros("gemini-1.5-flash", { inputBytes: 0, messageCount: 0, maxOutputTokens: 1 })).toBeGreaterThan(0n);
+  });
+
+  it("accepts a dated snapshot of an exact entry, never a family prefix", () => {
+    expect(listPrice("claude-sonnet-4-20250514")).toEqual(listPrice("claude-sonnet-4"));
+    expect(listPrice("DeepSeek-Chat")).toEqual(listPrice("deepseek-chat"));
+    expect(listPrice("o1-pro")).toBeNull();
+    expect(listPrice("gpt-4o-mini-realtime")).toBeNull();
+    expect(listPrice("claude-opus-9")).toBeNull();
+    expect(worstCaseMicros("unknown-model", bound)).toBeNull();
+    expect(worstCaseMicros("", bound)).toBeNull();
+  });
+
+  it("refuses a malformed bound", () => {
+    expect(validBound({ inputBytes: -1, messageCount: 0, maxOutputTokens: 1 })).toBe(false);
+    expect(validBound({ inputBytes: 1, messageCount: 0, maxOutputTokens: 0 })).toBe(false);
+    expect(validBound({ inputBytes: 1.5, messageCount: 0, maxOutputTokens: 1 })).toBe(false);
+    expect(worstCaseMicros("claude-sonnet-5-5", { inputBytes: 1, messageCount: 0 } as never)).toBeNull();
+  });
+
+  it("measures sizes only", () => {
+    const measured = measureCall({ system: "ş", messages: [{ role: "user", content: "hi" }], maxOutputTokens: 50 });
+    expect(Object.keys(measured).sort()).toEqual(["inputBytes", "maxOutputTokens", "messageCount"]);
+    expect(measured.inputBytes).toBe(Buffer.byteLength(JSON.stringify(["ş", [{ role: "user", content: "hi" }], null])));
+    expect(Object.isFrozen(measured)).toBe(true);
+  });
+
+  it("settles at the list price and reports unknown as null, never zero", () => {
+    // deepseek-chat $0.27 / $1.1: 1000 in → 270 µ$, 100 out → 110 µ$.
+    expect(settledMicros("deepseek-chat", 1000, 100)).toBe(380n);
+    expect(settledMicros("unknown-model", 1000, 100)).toBeNull();
+    expect(settledMicros("deepseek-chat", -1, 0)).toBeNull();
+    expect(settledMicros("deepseek-chat", 0, 0)).toBe(0n);
+  });
+});
