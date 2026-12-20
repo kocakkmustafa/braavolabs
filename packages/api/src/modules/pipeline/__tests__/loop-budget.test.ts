@@ -7,6 +7,7 @@ import {
   type LoopEvent,
   type LoopSnapshot,
   stepAllowanceMicros,
+  modelAllowanceMicros,
 } from "../loop-budget";
 
 describe("BRA-358 step allowance", () => {
@@ -28,6 +29,34 @@ describe("BRA-358 step allowance", () => {
       expect(stepAllowanceMicros({ ...run, jobBudget: { maxUsd } }, group, "step", 0)).toBe(0);
     }
     expect(stepAllowanceMicros(run, { ...group, activeSteps: 0 }, "step", 0)).toBe(0);
+  });
+});
+
+describe("MAL-01 model allowance (founder spending policy: no platform-imposed allowance)", () => {
+  const group = { spentUsd: 5, counted: new Map<string, number>(), activeSteps: 3 };
+
+  it("is unlimited when the customer set no run or job budget (was a $1 default)", () => {
+    expect(modelAllowanceMicros(null, null)).toBe(Infinity);
+    expect(modelAllowanceMicros(undefined, undefined)).toBe(Infinity);
+    expect(modelAllowanceMicros(null, { maxSteps: 3 })).toBe(Infinity);
+    expect(stepAllowanceMicros({ budgetUsd: null, jobBudget: null, costUsd: 12 }, group, "step", 0)).toBe(Infinity);
+  });
+
+  it("uses the customer's job budget alone, or the lower of run and job budgets", () => {
+    expect(modelAllowanceMicros(null, { maxUsd: 0.25 })).toBe(250_000);
+    expect(modelAllowanceMicros(2, { maxUsd: 0.25 })).toBe(250_000);
+    expect(modelAllowanceMicros("0.5", null)).toBe(500_000);
+    expect(stepAllowanceMicros({ budgetUsd: null, jobBudget: { maxUsd: 8 }, costUsd: 2 }, group, "step", 0)).toBe(1_000_000);
+  });
+
+  it("never turns a malformed or unreadable budget into unlimited", () => {
+    expect(modelAllowanceMicros(null, { maxUsd: "bad" })).toBe(0);
+    expect(modelAllowanceMicros(null, "garbage")).toBe(0);
+    expect(modelAllowanceMicros("bad", null)).toBe(0);
+    expect(modelAllowanceMicros(-1, null)).toBe(0);
+    expect(modelAllowanceMicros(0, null)).toBe(0);
+    expect(stepAllowanceMicros({ budgetUsd: null, jobBudget: "garbage", costUsd: 0 }, group, "step", 0)).toBe(0);
+    expect(stepAllowanceMicros({ budgetUsd: null, jobBudget: null, costUsd: "x" }, group, "step", 0)).toBe(0);
   });
 });
 

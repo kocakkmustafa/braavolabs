@@ -638,12 +638,21 @@ describe("runAgentLoop — aiConfigOverride skips tenant resolution", () => {
 
 // ── System-path guard parity ──
 
-describe("unified loop — system Anthropic fallback guard", () => {
-  it("throws the historical 'not initialized' error when no system key exists", async () => {
-    envMock.ANTHROPIC_API_KEY = "";
-
+describe("unified loop — tenant-less system key is OFF (MAL-01, founder spending policy)", () => {
+  it.each([["absent", ""], ["present", "sk-ant-synthetic-system-key"]])(
+    "refuses a tenant-less loop before any provider call when the system key is %s",
+    async (_label, key) => {
+      envMock.ANTHROPIC_API_KEY = key;
+      await expect(
+        runAgentLoop({ systemPrompt: "sys", userMessage: "go", toolNames: [] }),
+      ).rejects.toMatchObject({ name: "Error", reason: "platform-off" });
+      expect(chatCompletionMock).not.toHaveBeenCalled();
+    },
+  );
+  it("an override without a key still throws the historical 'not initialized' error", async () => {
     await expect(
-      runAgentLoop({ systemPrompt: "sys", userMessage: "go", toolNames: [] }),
+      runAgentLoop({ systemPrompt: "sys", userMessage: "go", toolNames: [],
+        aiConfigOverride: { provider: "ANTHROPIC", model: "claude-sonnet-5-5", apiKey: "" } }),
     ).rejects.toThrow(/Anthropic API client not initialized/);
     expect(chatCompletionMock).not.toHaveBeenCalled();
   });
@@ -733,7 +742,6 @@ describe("implicit zero-capability requests", () => {
     {mode: "override", governed: true, emptyMap: true},
     {mode: "tenant", governed: false, emptyMap: true},
     {mode: "tenant", governed: true, emptyMap: false},
-    {mode: "system", governed: false, emptyMap: false},
     {mode: "direct", governed: false, emptyMap: true},
   ])("rejects unsolicited calls for $mode with governed=$governed / emptyMap=$emptyMap", async ({mode, governed, emptyMap}) => {
     chatCompletionMock.mockReset().mockResolvedValue(unsolicited());

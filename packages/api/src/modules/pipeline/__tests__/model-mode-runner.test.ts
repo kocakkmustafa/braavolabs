@@ -36,6 +36,24 @@ describe("DIRECT", () => {
   });
 });
 
+describe("MAL-01: no customer task budget (runBudgetUsd = +Infinity)", () => {
+  it("CASCADE still escalates (no fraction floor) and hands the strong leg an unlimited allowance", async () => {
+    const run = mk((p) => p.model === STRONG ? res({ model: STRONG }) : res({ model: "claude-haiku-5-5", finalContent: BAD }));
+    const r = await runStepWithModelMode({ agent: { model: STRONG, tools: ["t1"], modelMode: "CASCADE" }, companyConfig: {},
+      loopParams: { ...params, budgetUsd: Infinity }, runLoop: run, runBudgetUsd: Infinity });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][0].budgetUsd).toBe(Infinity);
+    expect(r.modeDetail).toMatchObject({ escalated: true, escalation: "low_confidence" });
+  });
+  it("a customer cap (budgetUsdCap) still stops escalation", async () => {
+    const run = mk((p) => p.model === STRONG ? res({ model: STRONG }) : res({ model: "claude-haiku-5-5", finalContent: BAD, totalCostUsd: 0.6 }));
+    const r = await runStepWithModelMode({ agent: { model: STRONG, tools: ["t1"], modelMode: "CASCADE", modelModeConfig: { budgetUsdCap: 0.5 } },
+      companyConfig: {}, loopParams: { ...params, budgetUsd: Infinity }, runLoop: run, runBudgetUsd: Infinity });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(r.modeDetail).toMatchObject({ escalated: false });
+  });
+});
+
 describe("deriveCheapModel", () => {
   it("aynı sağlayıcıdan kesin daha ucuz model", () => {
     expect(deriveCheapModel(STRONG)).toBe("claude-haiku-5-5");

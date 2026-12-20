@@ -6,7 +6,7 @@ import { reserve, resolveHold, type Call } from "../modules/spend-cap/reservatio
 import { currentTenantContext, runWithTenant } from "./tenant-context";
 import { tenantTx } from "./db";
 import { spendStore, type Admission } from "./spend-store";
-import { validBound, type CallBound } from "../modules/spend-cap/route-policy";
+import { samePricedModel, validBound, type CallBound } from "../modules/spend-cap/route-policy";
 
 export class SpendBlocked extends Error {
   constructor(readonly reason: string) { super("Provider spend blocked: " + reason); }
@@ -162,8 +162,9 @@ export async function reservedProviderCall(
       permit = Object.freeze({ ...attempt, maximum: a.maximum, expiresAt: a.expiresAt });
       if (!a || a.runId !== runId || a.stepId !== stepId || a.companyId !== companyId ||
           a.claimAt.getTime() !== claimStartedAt.getTime() || a.model !== model) return null;
-      if (!Number.isFinite(request.remaining) || request.remaining < 0 ||
-          (a.maximum !== null && a.maximum > BigInt(Math.floor(request.remaining * 1e6)))) return null;
+      // remaining = +Infinity: the customer set no task budget (no platform-imposed allowance on their own key).
+      if (Number.isNaN(request.remaining) || request.remaining < 0 || (request.remaining !== Infinity &&
+          (!Number.isFinite(request.remaining) || (a.maximum !== null && a.maximum > BigInt(Math.floor(request.remaining * 1e6)))))) return null;
       // Recheck under the spend fence, including between checkpoint read
       // and dispatch. A timeout cannot be bypassed by advancing the turn.
       if (!await settledPrefix(tx, { ...a, tenantId }, turn)) return null;
@@ -237,7 +238,8 @@ export async function reservedProviderCall(
     throw err;
   }
   if (result.provider !== provider) throw new SpendBlocked("provider mismatch");
-  if (result.model !== model || (result.reportedModel !== undefined && result.reportedModel !== model)) {
+  // A provider may answer an alias with its dated snapshot; that is the same billed model (MAL-01 gap 9).
+  if (!samePricedModel(model, result.model) || (result.reportedModel !== undefined && !samePricedModel(model, result.reportedModel))) {
     throw new SpendBlocked("model mismatch");
   }
   const { state, proof } = await reconcileProviderCall(attempt, providerAuthority);

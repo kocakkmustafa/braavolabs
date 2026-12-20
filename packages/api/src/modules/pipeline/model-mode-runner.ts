@@ -139,7 +139,8 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     const capLeft = config.budgetUsdCap !== undefined ? config.budgetUsdCap - spent : Infinity;
     // Döngü bütçeyi tur SONUNDA denetler: çok küçük kalanla başlayan deneme yine de en az bir tam tur
     // harcar (kural #8: >%20 aşım). Bu yüzden koşu bütçesinin %5'inin altı "yetersiz" sayılır.
-    const floor = runBudgetUsd * MIN_ATTEMPT_BUDGET_FRACTION;
+    // No customer task budget (+Infinity, MAL-01): no fraction floor.
+    const floor = Number.isFinite(runBudgetUsd) ? runBudgetUsd * MIN_ATTEMPT_BUDGET_FRACTION : 0;
     if (capLeft <= 0 || capLeft < floor) return { usd: capLeft, reason: "budget_cap" };
     if (remaining <= 0 || remaining < floor) return { usd: remaining, reason: "budget" };
     return { usd: Math.min(remaining, capLeft) };

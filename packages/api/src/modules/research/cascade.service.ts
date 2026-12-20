@@ -220,7 +220,7 @@ export async function runTenantCascade(
   prompt: string,
   opts: TenantCascadeOptions = {},
 ): Promise<TenantCascadeResult> {
-  return runCascadeWithLinks(prompt, await listTenantProviderLinks(tenantId), opts);
+  return runCascadeWithLinks(tenantId, prompt, await listTenantProviderLinks(tenantId), opts);
 }
 
 export interface TenantSelectedCascadeResult extends TenantCascadeResult {
@@ -256,11 +256,12 @@ export async function runTenantSelectedCascade(
     }
     throw new AppError(400, "Model selection is unavailable or unsupported for this tenant");
   }
-  const result = await runCascadeWithLinks(prompt, selected, opts, accepted);
+  const result = await runCascadeWithLinks(tenantId, prompt, selected, opts, accepted);
   return {...result, selection: accepted};
 }
 
 async function runCascadeWithLinks(
+  tenantId: string,
   prompt: string,
   links: ProviderChainLink[],
   opts: TenantCascadeOptions,
@@ -309,6 +310,9 @@ async function runCascadeWithLinks(
       maxTokens,
       // T5/D-010: force the REAL provider×model this rung claims.
       aiConfigOverride: link.config,
+      // MAL-01: the tenant link's own source and tenant, so the cap classifies it as the customer's key.
+      overrideSource: link.source,
+      tenantId,
       ...(selection ? {rejectToolCalls: true} : {}),
       ...(selection?.reasoningEffort !== undefined ? {reasoningEffort: selection.reasoningEffort} : {}),
     });

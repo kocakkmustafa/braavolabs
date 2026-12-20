@@ -1,0 +1,124 @@
+// MAL-01 gap 7: settle provider holds that an ambiguous failure left open.
+//
+// A timeout, 5xx or lost response after the request reached the wire may
+// have been charged on the customer's own key. We hold no usage-readback API
+// for tenant keys (policy point 6: no mandatory key or content upload), so
+// such a hold stays open at its worst case. Left alone it would count against
+// the customer's budgets for ever and never appear as settled spend.
+//
+// This sweep closes an open tenant-key hold once it is older than the grace
+// window by settling it at its own maximum: the pre-call worst case the
+// gateway already approved. Settling at the maximum never under-counts (the
+// provider cannot have charged more than the bound, else the overrun path
+// halts the tenant), never raises an overrun, and is recorded distinctly
+// (`model.hold.settled-worst-case`) so a later dashboard can tell it from a
+// receipt-backed settlement. Platform holds cannot exist under the policy and
+// are left untouched.
+import type { Prisma, SpendHold } from "@prisma/client";
+import { prisma, tenantTx } from "./db";
+import { logger } from "./logger";
+import { runWithTenant, runWithoutTenant } from "./tenant-context";
+import { spendStore } from "./spend-store";
+import { resolveHold } from "../modules/spend-cap/reservation";
+
+type Tx = Prisma.TransactionClient;
+
+/** A live call is bounded by a 120 s permit plus the transport's timeouts; a day is far past any of them. */
+export const HOLD_SETTLEMENT_GRACE_MS = 24 * 60 * 60 * 1000;
+export const HOLD_SETTLEMENT_INTERVAL_MS = 60 * 60 * 1000;
+const TENANT_PAGE = 500;
+const HOLDS_PER_TENANT = 200;
+
+export type HoldSettlementResult = { tenants: number; settled: number; skipped: number; errors: number };
+
+/** True when this open hold may be closed at its worst case now. */
+export function staleTenantHold(row: Pick<SpendHold, "state" | "keySource" | "payer" | "createdAt" | "actual" | "closedAt">,
+    now: number, graceMs = HOLD_SETTLEMENT_GRACE_MS): boolean {
+  return row.state === "open" && row.actual === null && row.closedAt === null &&
+    row.keySource === "tenant" && row.payer === "tenant" &&
+    row.createdAt instanceof Date && now - row.createdAt.getTime() >= graceMs;
+}
+
+/** Settle one tenant's stale open holds. Runs inside that tenant's context. */
+export async function settleTenantHolds(tenantId: string, opts: { now?: number; graceMs?: number } = {}) {
+  const now = opts.now ?? Date.now();
+  const graceMs = opts.graceMs ?? HOLD_SETTLEMENT_GRACE_MS;
+  const cutoff = new Date(now - graceMs);
+  return runWithTenant(tenantId, async () => {
+    const holds = await tenantTx(tx => tx.spendHold.findMany({
+      where: { tenantId, state: "open", keySource: "tenant", payer: "tenant", createdAt: { lte: cutoff } },
+      orderBy: { createdAt: "asc" }, take: HOLDS_PER_TENANT,
+    }));
+    let settled = 0;
+    let skipped = 0;
+    for (const hold of holds) {
+      const call = Object.freeze({ tenantId, callId: hold.callId, binding: hold.binding });
+      const store = spendStore({
+        target: () => null,
+        admit: async () => null,
+        // Re-check the row under the tenant fence: only a still-open, still-stale tenant hold settles.
+        async reconcile(tx: Tx, _call, row, change) {
+          if (!staleTenantHold(row, opts.now ?? Date.now(), graceMs) || change.state !== "settled" || change.actual !== row.maximum) {
+            return false;
+          }
+          await tx.activityLog.create({ data: {
+            tenantId, actor: "system", resource: "run", resourceId: row.runId, action: "model.hold.settled-worst-case",
+            details: { callId: row.callId, runStepId: row.stepId, maximumMicros: row.maximum.toString(),
+              openedAt: row.createdAt.toISOString(), reason: "no-receipt-within-grace" },
+          } });
+          return { verified: true as const, outside: null };
+        },
+      });
+      const state = await resolveHold(store, call, { tenantId, callId: hold.callId, binding: hold.binding, outside: null,
+        kind: "final", actual: hold.maximum } as Parameters<typeof resolveHold>[2]);
+      if (state === "settled") settled++;
+      else skipped++;
+    }
+    return { settled, skipped };
+  });
+}
+
+/** Cron entry: every tenant, one tenant context at a time (spend_holds is tenant-scoped by RLS). */
+export function runHoldSettlement(opts: { now?: number; graceMs?: number } = {}): Promise<HoldSettlementResult> {
+  return runWithoutTenant("cron:hold-settlement", async () => {
+    const result: HoldSettlementResult = { tenants: 0, settled: 0, skipped: 0, errors: 0 };
+    for (let cursor: string | undefined; ;) {
+      const page = await prisma.tenant.findMany({
+        select: { id: true }, orderBy: { id: "asc" }, take: TENANT_PAGE,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      for (const { id } of page) {
+        result.tenants++;
+        try {
+          const r = await settleTenantHolds(id, opts);
+          result.settled += r.settled;
+          result.skipped += r.skipped;
+        } catch (err) {
+          result.errors++;
+          logger.error({ err, tenantId: id }, "hold settlement: tenant failed, continuing");
+        }
+      }
+      if (page.length < TENANT_PAGE) break;
+      cursor = page[page.length - 1].id;
+    }
+    if (result.settled || result.errors) logger.info(result, "hold settlement tick");
+    return result;
+  });
+}
+
+let timer: NodeJS.Timeout | null = null;
+
+/** Off unless PROVIDER_SPEND_CAP=true (holds exist only under the cap). */
+export function initHoldSettlement(): void {
+  if (timer || process.env.PROVIDER_SPEND_CAP !== "true") return;
+  timer = setInterval(() => {
+    runHoldSettlement().catch((err) => logger.error({ err }, "hold settlement tick failed"));
+  }, HOLD_SETTLEMENT_INTERVAL_MS);
+  timer.unref();
+  logger.info("Hold settlement initialized (1 h tick, 24 h grace, worst-case settlement)");
+}
+
+export function stopHoldSettlement(): void {
+  if (timer) clearInterval(timer);
+  timer = null;
+}

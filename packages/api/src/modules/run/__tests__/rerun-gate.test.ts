@@ -56,10 +56,10 @@ async function rerun() {
 const SAFE = { name: "Gönder", agentRole: "operator", order: 0, config: { planned: true, risk: "low", needsApproval: false } };
 const RISKY = { name: "Gönder", agentRole: "operator", order: 1, config: { planned: true, risk: "high", needsApproval: true } };
 
-function seed(stepName: string, stepIndex: number, steps: unknown[], runStatus = "RUNNING") {
+function seed(stepName: string, stepIndex: number, steps: unknown[], runStatus = "RUNNING", budgetUsd: number | null = null) {
   m.stepFindUnique.mockResolvedValue({
     id: "rs-1", runId: "run-1", name: stepName, stepIndex, status: "FAILED", input: {}, completedAt: new Date(),
-    run: { status: runStatus, pipeline: { steps, company: { tenantId: "t-1" } } },
+    run: { status: runStatus, budgetUsd, pipeline: { steps, company: { tenantId: "t-1" } } },
   });
 }
 
@@ -75,7 +75,8 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("rerun × STEP_APPROVAL_GATE", () => {
   it("BRA-358: exhausted rerun leaves the handoff and the failed row untouched", async () => {
-    seed("Gönder", 0, [SAFE]);
+    // A customer task budget of $1 already spent (MAL-01: no budget = no platform-imposed allowance).
+    seed("Gönder", 0, [SAFE], "RUNNING", 1);
     m.seedCost.mockResolvedValue({ totalUsd: 1, counted: new Map() });
     m.handoffFindFirst.mockResolvedValue({ status: "OPEN" });
     const { err } = await rerun();

@@ -119,48 +119,73 @@ Not code. A spending limit on each platform provider account is a provider
 account setting for the founder or release owner. Because the platform route
 is closed in code, B is a second net only.
 
+## Closed on 2026-12-20 (second pass)
+
+- **Tenant-less fallback** (`runAgentLoop` with no tenant and no override):
+  refused with `SpendBlocked("platform-off")` before any provider call,
+  whatever the flags. No production caller used it; the loop test that did
+  now asserts the refusal (key present and absent). Bench and other explicit
+  callers pass `aiConfigOverride`.
+- **Override paths bound to the route policy.** `runAgentLoop` takes
+  `overrideSource` (the tenant link's own source). Takeover passes
+  `byok-default` (its resolver only returns the tenant's BYOK link or keyless
+  local endpoint); research cascade and compare candidates/debate pass
+  `link.source` and the tenant id. A governed override is metered exactly
+  like a chain link (worst-case hold, single send, settled receipt); an
+  override without a source stays refused as platform.
+- **Customer-key calls outside a run** (research, compare, cascade) under
+  `PROVIDER_SPEND_CAP=true`: the customer's own key only, one wire request
+  (single-send token, no retries), and only while no tenant or company budget
+  is set (`tenantBudgetSet`, fail closed). There is no run to hold against;
+  run-less holds are a schema request (below). Flag off: unchanged.
+- **No platform-imposed allowance.** `modelAllowanceMicros` replaces
+  `Run.budgetUsd ?? 1` in the sequential executor, its step share and the
+  manual rerun gate: the allowance is the customer's task budget (lower of
+  run budget and job `maxUsd`); neither set = +Infinity. Malformed = 0
+  (refuse). Paid-tool spend keeps its own rule (unset run budget refuses paid
+  tools). The reservation accepts `remaining = +Infinity`; CASCADE drops the
+  5 % floor when there is no budget.
+- **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (only
+  with the cap flag) settles an open tenant-key hold older than 24 h at its
+  own maximum, the pre-call worst case the gateway approved, recorded as
+  `model.hold.settled-worst-case` plus the usual `model.spend`. It never
+  under-counts, never overruns, is idempotent and runs per tenant context.
+  No provider readback (policy point 6: no key or content upload).
+- **Alias vs dated id after send**: `samePricedModel` accepts the requested
+  id or its `-YYYYMMDD` / `-YYYY-MM-DD` snapshot when it resolves to the same
+  price entry (or an exact entry with the same price, no tier override).
+  Siblings and unpriced snapshots stay a mismatch.
+- **5,000-run read cap**: period runs are read in pages of 5,000 and the
+  settled-hold sums run per chunk (bind-parameter limit), with no ceiling.
+
 ## Remaining gaps (recorded, not done here)
 
-1. **Tenant-less fallback in `runAgentLoop`** (no tenantId, no override) still
-   dials the system Anthropic key. No production customer path reaches it
-   (executor, hierarchical runner, multi-model, research and cascade all pass a
-   tenant or a tenant link override; bench `/run` is operator-only), but about
-   twenty loop tests use it. Closing it needs those tests moved to an override.
-2. **Web research search APIs** (Tavily / Serper / Brave) run on platform env
+1. **Web research search APIs** (Tavily / Serper / Brave) run on platform env
    keys for tenant research sessions. They are not model calls; whether they
-   fall under the policy is a founder question.
-3. **Run budget default**: the executor passes `Run.budgetUsd ?? 1` as the loop
-   allowance, a pre-existing per-step limit even when the customer set no task
-   budget. Policy-wise this should become "no limit when unset"; changing it
-   touches executor semantics beyond this item.
-4. **Agent budget storage**: no column or config holds an agent budget, so the
-   agent scope limit is always null. Needs a schema field (shared schema owner).
-5. **Media and voice** (`media.service.ts`) use the tenant's own keys (no
-   platform key) but are not metered against customer budgets; with
-   `PROVIDER_SPEND_CAP=true` they stay refused (409).
-6. **Server persistence for client-side reports**: `MetadataLedger` is the
-   executor-side reference; a server route storing `UsageReport`s per callId
-   needs a table (schema request) and the MAL-04 phone flow.
-7. **Ambiguous failures keep the hold open.** A timeout, 5xx or lost
-   response after the request left may have been charged; the hold stays open
-   at its worst case and counts against customer budgets until a later
-   readback (no provider readback API is used for tenant keys). A provider
-   usage-readback job is future work.
-8. **Flag-on regressions (all fail closed):** a governed error does not fail
-   over to the next link or downgrade to prompt tools; a step mixing priced and
+   fall under the policy is a founder question (asked by the coordinator).
+2. **Hierarchical loops** (manager / worker) still run with the loop's
+   built-in `budgetUsd = 1.0` default per loop; the job budget governs
+   delegations. Threading `modelAllowanceMicros` there is the same change as
+   the executor's.
+3. **Agent budget storage**: no column holds an agent budget, so the agent
+   scope limit is always null. Schema request filed.
+4. **Run-less holds**: `spend_holds` requires run/step/agent ids, so research
+   / compare / cascade calls outside a run cannot be held against a customer
+   budget; they stop when one is set. Schema request filed.
+5. **Server store for client UsageReports**: `MetadataLedger` is the
+   executor-side reference; a per-callId table (metadata only) and the MAL-04
+   phone flow are needed. Schema request filed.
+6. **Media and voice** (`media.service.ts`) use the tenant's own keys but are
+   not metered; with `PROVIDER_SPEND_CAP=true` they stay refused (409).
+7. **Flag-on regressions (fail closed)**: a governed error does not fail over
+   to the next link or downgrade to prompt tools; a step mixing priced and
    unpriced/local turns breaks the settled-prefix check on resume; CASCADE and
    compare legs reuse turn-0 call ids in one step; RUN_LOOP_BUDGET counts only
    priced turns; image content would break the byte bound (text only today);
-   Gemini thinking tokens are outside `candidatesTokenCount` (an overrun then
-   halts the tenant fence). The run/step `costUsd` of an unpriced call still
-   holds the loop's fail-expensive estimate, while its activity record says
-   unknown. Deepseek-reasoner output may exceed max tokens (same overrun halt).
-9. **Model identity after send**: the #714 check refuses a result whose
-   `model` differs from the requested id. If a provider answers an alias with a
-   dated id, the call fails after sending and its hold stays open. Needs an
-   alias-aware comparison (unchanged here to keep the #714 contract).
-10. **Scale threshold**: the outside ledger reads at most 5,000 runs created
-    this month per tenant; above that the tenant-key call fails closed.
-11. **Override paths** (`aiConfigOverride` takeover, cascade, multi-model
-   candidates) carry no chain source; under the cap they fail closed as
-   platform. They need the link's source threaded through to be metered.
+   Gemini thinking tokens are outside `candidatesTokenCount`; Deepseek-reasoner
+   output may exceed max tokens (overrun halt).
+8. **Bench** (`/bench`, operator-only) dials env-keyed overrides with no
+   source: refused under the cap flag, unchanged with it off. It is not a
+   call on behalf of a customer.
+9. **Provider-side budget on platform keys** (enforcement B): a provider
+   account step for the founder or release owner.
