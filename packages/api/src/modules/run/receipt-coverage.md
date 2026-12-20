@@ -17,7 +17,7 @@ read in the same repeatable-read transaction as the holds.
 | `unpricedCalls` | answered tenant-key calls with no known price (`model.cost.unknown`, MAL-01). Counted as calls, never as cost |
 | `unpricedTokens` | their reported tokens; `null` if any call's usage was incomplete |
 | `toolCharges` | paid-tool reservations on the run |
-| `outsideMicroUsd` | recorded run/step cost beyond settled receipts, or paid-tool spend, whichever is higher (MAL-01 outside-ledger rule). `null` until the run is finished (COMPLETED, FAILED, CANCELLED) with every hold closed: an open hold may have a fail-expensive estimate inside the run cost, and a live run can record cost without a new receipt revision |
+| `outsideMicroUsd` | recorded run/step cost beyond settled receipts, or paid-tool spend, whichever is higher (MAL-01 outside-ledger rule). `null` until the run is finished (COMPLETED, FAILED, CANCELLED), no step is still RUNNING (a stop leaves in-flight turns that can record cost later) and every hold is closed: an open hold may have a fail-expensive estimate inside the run cost, and a live run can record cost without a new receipt revision |
 | `covered` | true only for a finished run with nothing outside: no open hold, no unpriced call, no tool charge, outside = 0 |
 
 `null` coverage means it could not be read (read cap, malformed ledger); the
@@ -31,10 +31,13 @@ unpriced call that answered twice was used twice and is counted twice (one
 ledger row per answered turn).
 
 The snapshot revision is unchanged (mobile and desktop check its formula).
-The streamed `run-receipts` frame therefore carries coverage as of its receipt
-revision; the run detail read is always fresh. Because outside and covered are
-reported only for finished runs, a stale frame can show `null` / `false` but
-never a false `covered: true`.
+The streamed `run-receipts` frame is sent only when that revision rises, so
+an open stream usually keeps the coverage of a live run (`null` / `false`) and
+rarely shows the finished coverage; the run detail read is always fresh and
+is the place to read it. Because outside and covered are reported only for a
+finished run with no running step, a stale frame can show `null` / `false`
+but not a false `covered: true` (except a late cost on a step that no longer
+reads RUNNING, which totals-only matching cannot see).
 
 ## Session: `workSessionUsage.coverage` (`work-session-coverage.v1`)
 

@@ -91,7 +91,10 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       await reprice(zero.id, first.callId, "0");
       await reprice(paid.id, second.callId, "73");
       expect(await read()).toMatchObject({ revision: 6 });
-      // MAL-03 coverage: settled receipts cover the recorded cost; anything else is shown as outside.
+      // MAL-03 coverage: a stopped run whose step still runs is not settled yet.
+      expect((await read()).coverage).toMatchObject({ outsideMicroUsd: null, covered: false });
+      await db.runStep.update({ where: { id: step.id }, data: { status: "FAILED" } });
+      // Settled receipts cover the recorded cost; anything else is shown as outside.
       expect((await read()).coverage).toEqual({ version: "run-receipt-coverage.v1", heldCalls: 3, pending: 0,
         unpricedCalls: 0, unpricedTokens: { inputTokens: 0, outputTokens: 0 }, toolCharges: 0,
         outsideMicroUsd: "0", covered: true });
@@ -103,7 +106,7 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       // A retry left open: its estimate may sit in the run cost, so the gap is unknown, not counted.
       const again = new Date(retry.getTime() + 1);
       await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
-      await db.runStep.update({ where: { id: step.id }, data: { startedAt: again } });
+      await db.runStep.update({ where: { id: step.id }, data: { startedAt: again, status: "RUNNING" } });
       const third = await open(again);
       expect(await read()).toMatchObject({ revision: 7, pending: 1, settled: { totalMicroUsd: "73" },
         coverage: { pending: 1, outsideMicroUsd: null, covered: false } });

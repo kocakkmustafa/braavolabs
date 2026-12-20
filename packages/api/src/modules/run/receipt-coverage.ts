@@ -103,7 +103,10 @@ export async function readRunCoverage(tx: Tx, tenantId: string, runId: string, h
   const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { costUsd: true, status: true } });
   if (!run) return null;
   const steps = await tx.runStep.aggregate({ where: { runId, run: { pipeline: { company: { tenantId } } } }, _sum: { costUsd: true } });
-  const coverage = classifyCoverage(held, entries, { run: run.costUsd, steps: steps._sum.costUsd, terminal: TERMINAL.has(run.status) }, { tenantId, runId });
+  // A stopped run can leave a step RUNNING whose in-flight turn still records
+  // cost afterwards, so the run is settled only when no step is running.
+  const running = await tx.runStep.count({ where: { runId, status: "RUNNING", run: { pipeline: { company: { tenantId } } } } });
+  const coverage = classifyCoverage(held, entries, { run: run.costUsd, steps: steps._sum.costUsd, terminal: TERMINAL.has(run.status) && running === 0 }, { tenantId, runId });
   return coverage;
 }
 
