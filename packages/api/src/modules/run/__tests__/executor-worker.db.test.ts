@@ -1,0 +1,249 @@
+/**
+ * BRA-428 G21 worker integration on real Postgres: a pipeline step configured
+ * for a computer runs through the real executeStep, which waits for the
+ * owner's enrolled computer to claim and acknowledge the attempt, dispatches
+ * exactly one effect through dispatchEffect and completes only on the
+ * computer's signed settlement. The "computer" below is a test daemon that
+ * uses the same contract functions the HTTP route calls. No model is called.
+ */
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PrismaClient } from "@prisma/client";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
+
+vi.mock("../../../lib/redis", () => ({ redis: {} }));
+vi.mock("../../../lib/runEvents", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../lib/runEvents")>(), publishRunEvent: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
+const loopMock = vi.hoisted(() => vi.fn());
+vi.mock("../../agent/claude", async importOriginal => ({
+  ...await importOriginal<typeof import("../../agent/claude")>(), runAgentLoop: (...a: unknown[]) => loopMock(...a),
+}));
+bindEnvToTestDb();
+
+async function keypair() {
+  const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", k.publicKey)).toString("hex");
+  const sign = async (input: string) => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
+    k.privateKey, new TextEncoder().encode(input))).toString("base64url");
+  return { publicKey, sign };
+}
+const until = async <T>(f: () => Promise<T | null | undefined | false>, ms = 4000): Promise<T> => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await f();
+    if (v) return v;
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise(r => setTimeout(r, 20));
+  }
+};
+
+const STEP = { name: "write", agentRole: "worker", order: 0, config: { executionHost: "computer" } };
+
+describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, () => {
+  let db: PrismaClient;
+  let seed: Seed;
+  let userId: string;
+  let actor: { tenantId: string; userId: string };
+  let sessionId: string;
+  let x: typeof import("../executor-dispatch");
+  let c: typeof import("../executor-contract");
+  let w: typeof import("../executor-worker");
+  let executeStep: typeof import("../../pipeline/executor").executeStep;
+  let runWithTenant: typeof import("../../../lib/tenant-context").runWithTenant;
+  let joinWorkSession: typeof import("../../../lib/work-session").joinWorkSession;
+  let changeWorkSession: typeof import("../../../lib/work-session").changeWorkSession;
+  let key: Awaited<ReturnType<typeof keypair>>;
+  let me: { computerId: string; keyId: string; connectionId: string };
+
+  const newRun = async () => {
+    const run = await db.$transaction(async tx => {
+      await joinWorkSession(tx, actor, seed.companyId, sessionId);
+      return tx.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, ownerUserId: userId,
+        pipelineId: seed.pipelineId, trigger: "manual", status: "PENDING", budgetUsd: 5 } });
+    });
+    await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+    return run.id;
+  };
+  const step = (runId: string, input: unknown) =>
+    runWithTenant(seed.tenantId, () => executeStep(runId, STEP, 0, input));
+  // The computer: take the offer, sign the exact server binding, acknowledge.
+  const claim = async (runId: string) => {
+    const offer = (await until(async () => (await w.computerOffers(actor, runId))[0]))!;
+    const binding = { ...actor, ...offer };
+    const body = { ...me, issuedAtMs: Date.now() };
+    const assignmentId = (await x.claimAssignment(actor, binding, { ...body, signature: await key.sign(c.statement.claim(binding, body)) }))!;
+    expect(assignmentId).toBeTruthy();
+    const report = { ...me, assignmentId, sequence: 1, event: "running", issuedAtMs: Date.now() };
+    expect(await x.reportAssignment(actor, { ...report, signature: await key.sign(c.statement.report(actor, report)) })).toBe(true);
+    return { assignmentId, offer };
+  };
+  const settle = async (work: { effectId: string; assignmentId: string; effectHash: string }, outcome: string, resultHash: string) => {
+    const body = { ...me, effectId: work.effectId, outcome, resultHash, issuedAtMs: Date.now() };
+    return x.settleEffect(actor, { ...body, signature: await key.sign(c.statement.settle(actor, { ...body, ...work })) });
+  };
+
+  beforeAll(async () => {
+    vi.stubEnv("WORK_SESSIONS", "true");
+    vi.stubEnv("RUN_EXECUTION_HOST", "true");
+    vi.stubEnv("COMPUTER_ASSIGNMENTS", "true");
+    vi.stubEnv("EXECUTOR_CONTRACT", "true");
+    vi.stubEnv("EXECUTOR_POLL_MS", "25");
+    db = makeClient();
+    seed = await seedTenant(db, "executor-worker");
+    userId = randomUUID();
+    actor = { tenantId: seed.tenantId, userId };
+    await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: userId + "@example.test", role: "OWNER",
+      emailVerifiedAt: new Date() } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId, role: "OWNER" } });
+    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Worker", role: "worker",
+      systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [STEP] as never } });
+    ({ changeWorkSession, joinWorkSession } = await import("../../../lib/work-session"));
+    ({ runWithTenant } = await import("../../../lib/tenant-context"));
+    ({ executeStep } = await import("../../pipeline/executor"));
+    x = await import("../executor-dispatch");
+    c = await import("../executor-contract");
+    w = await import("../executor-worker");
+    ({ sessionId } = await db.$transaction(tx => changeWorkSession(tx, actor, seed.companyId)));
+    key = await keypair();
+    me = { computerId: c.computerIdFor(actor, key.publicKey), keyId: "desk", connectionId: randomUUID() };
+    const enroll = { computerId: me.computerId, keyId: me.keyId, publicKey: key.publicKey, issuedAtMs: Date.now() };
+    expect(await x.enrollExecutor(actor, { ...enroll, signature: await key.sign(c.statement.enroll(actor, enroll)) }))
+      .toEqual({ computerId: me.computerId, keyId: me.keyId });
+  });
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await dropTenants(db, [seed.tenantId]);
+    await db.$disconnect();
+  });
+  beforeEach(() => {
+    loopMock.mockReset();
+    vi.stubEnv("EXECUTOR_CONTRACT", "true");
+    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "5000");
+    vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "5000");
+  });
+
+  it("dispatches the real step's one effect to the claiming computer and completes on its signed settlement", async () => {
+    const runId = await newRun();
+    const input = { path: "notes.md", text: "hello" };
+    const running = step(runId, input);
+    const { assignmentId, offer } = await claim(runId);
+    // Only this owner sees the offer, and only once: it is now claimed.
+    expect(await w.computerOffers({ ...actor, userId: randomUUID() }, runId)).toEqual([]);
+    expect(await w.computerOffers(actor, runId)).toEqual([]);
+    // Without a dispatch key no proof is issued (executors then refuse to arm).
+    const unsigned = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+    expect(unsigned).not.toHaveProperty("proof");
+    // With a synthetic dispatch key the work carries a platform proof that a
+    // pinned public key verifies over the exact claims and step snapshot.
+    const dk = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from(await crypto.subtle.exportKey("pkcs8", dk.privateKey)).toString("base64url"));
+    vi.stubEnv("EXECUTOR_DISPATCH_KID", "test-1");
+    const work = (await x.readAssignedWork(actor, assignmentId, me.computerId))!;
+    expect(work).toMatchObject({ status: "unknown", runId, stepId: offer.stepId, step: { stepIndex: 0, name: "write", input } });
+    const proof = (work as typeof work & { proof: { kid: string; stepDigest: string; issuedAtMs: number;
+      expiresAtMs: number; signature: string } }).proof;
+    expect(proof).toMatchObject({ alg: "ES256", kid: "test-1", stepDigest: c.stepDigest(work.step) });
+    expect(proof.expiresAtMs - proof.issuedAtMs).toBe(c.dispatchProofTtlMs);
+    const claims = { kid: proof.kid, computerId: me.computerId, assignmentId, effectId: work.effectId, effectHash: work.effectHash,
+      runId, stepId: offer.stepId, attempt: work.attempt, sessionId: work.sessionId, stepDigest: proof.stepDigest,
+      issuedAtMs: proof.issuedAtMs, expiresAtMs: proof.expiresAtMs };
+    const verify = (a: typeof actor, cl: typeof claims) => crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, dk.publicKey,
+      Buffer.from(proof.signature, "base64url"), new TextEncoder().encode(c.dispatchStatement(a, cl)));
+    expect(await verify(actor, claims)).toBe(true);
+    expect(await verify({ ...actor, tenantId: randomUUID() }, claims)).toBe(false);
+    expect(await verify(actor, { ...claims, effectHash: "0".repeat(64) })).toBe(false);
+    // An invalid configured key issues no proof rather than failing the read.
+    vi.stubEnv("EXECUTOR_DISPATCH_KEY", "bm90LWEta2V5");
+    expect(await x.readAssignedWork(actor, assignmentId, me.computerId)).not.toHaveProperty("proof");
+    vi.stubEnv("EXECUTOR_DISPATCH_KEY", "");
+    const settled = await settle(work, "succeeded", "d".repeat(64));
+    expect(settled).toMatchObject({ status: "settled", outcome: "succeeded" });
+    const r = await running;
+    expect(loopMock).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ status: "COMPLETED", costUsd: 0,
+      output: { effectId: work.effectId, effectHash: work.effectHash, resultHash: "d".repeat(64) } });
+    const row = (await db.runStep.findFirst({ where: { id: offer.stepId } }))!;
+    expect(row.status).toBe("COMPLETED");
+    expect(row.reasoning).toMatch(/signed settlement reports success/);
+    expect(row.output).toMatchObject({ executor: { effectId: work.effectId, resultHash: "d".repeat(64) } });
+    // Exactly one effect for the attempt; the assignment ended with the settlement.
+    expect(await db.executionEffect.count({ where: { tenantId: seed.tenantId, assignment: { stepId: offer.stepId } } })).toBe(1);
+    expect((await db.executionAssignment.findFirst({ where: { id: assignmentId } }))!.ended).toBe(true);
+  });
+
+  it("a failed settlement fails the step", async () => {
+    const runId = await newRun();
+    const running = step(runId, { n: 1 });
+    const { assignmentId } = await claim(runId);
+    const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+    await settle(work, "failed", "e".repeat(64));
+    const r = await running;
+    expect(r.status).toBe("FAILED");
+    expect(r.reasoning).toMatch(/settled this step as failed/);
+  });
+
+  it("off, unclaimed: fails closed without dispatching or calling a model", async () => {
+    vi.stubEnv("EXECUTOR_CONTRACT", "false");
+    const off = await step(await newRun(), {});
+    expect(off.status).toBe("FAILED");
+    expect(off.reasoning).toMatch(/not available/);
+    vi.stubEnv("EXECUTOR_CONTRACT", "true");
+    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "150");
+    const runId = await newRun();
+    const unclaimed = await step(runId, {});
+    expect(unclaimed.status).toBe("FAILED");
+    expect(unclaimed.reasoning).toMatch(/No enrolled computer claimed/);
+    expect(await db.executionEffect.count({ where: { tenantId: seed.tenantId, assignment: { runId } } })).toBe(0);
+    expect(loopMock).not.toHaveBeenCalled();
+  });
+
+  it("an unsettled effect fails the step as unknown, blocks re-dispatch until the owner abandons it", async () => {
+    vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "300");
+    const runId = await newRun();
+    const input = { k: "v" };
+    const running = step(runId, input);
+    const { assignmentId, offer } = await claim(runId);
+    const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+    const r = await running;
+    expect(r.status).toBe("FAILED");
+    expect(r.reasoning).toMatch(/effect is unknown/);
+    // The FAILED step ended the assignment; the effect stays unknown.
+    expect((await db.executionAssignment.findFirst({ where: { id: assignmentId } }))!.ended).toBe(true);
+    expect(await x.readSettlement(actor, work.effectId)).toMatchObject({ status: "unknown" });
+
+    // A new attempt of the same step is claimed, but nothing is dispatched while the first effect is unknown.
+    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "400");
+    const retried = new Date(Date.now() + 1);
+    await db.runStep.update({ where: { id: offer.stepId }, data: { status: "RUNNING", completedAt: null, startedAt: retried } });
+    const blocked = await w.runStepOnComputer({ ...actor, runId, stepId: offer.stepId, attempt: retried },
+      { claimMs: 400, settleMs: 400, pollMs: 25 });
+    expect(blocked).toEqual({ status: "unclaimed" });
+
+    // Owner abandons the unknown effect; the step can be dispatched again.
+    expect(await x.abandonEffect(actor, work.effectId, { effectHash: work.effectHash })).toMatchObject({ status: "abandoned" });
+    const again = new Date(retried.getTime() + 1);
+    await db.runStep.update({ where: { id: offer.stepId }, data: { startedAt: again } });
+    const target = { ...actor, runId, stepId: offer.stepId, attempt: again };
+    const second = w.runStepOnComputer(target, { claimMs: 4000, settleMs: 4000, pollMs: 25 });
+    const { assignmentId: next } = await claim(runId);
+    const work2 = await until(() => x.readAssignedWork(actor, next, me.computerId));
+    expect(work2.effectHash).not.toBe(work.effectHash);
+    await settle(work2, "succeeded", "f".repeat(64));
+    expect(await second).toMatchObject({ status: "succeeded", resultHash: "f".repeat(64) });
+  });
+
+  it("stops waiting when the attempt is no longer the worker's", async () => {
+    const runId = await newRun();
+    const running = step(runId, {});
+    const { assignmentId, offer } = await claim(runId);
+    await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+    await db.run.update({ where: { id: runId }, data: { status: "CANCELLED" } });
+    const r = await running;
+    expect(r.lostOwnership).toBe(true);
+    expect((await db.runStep.findFirst({ where: { id: offer.stepId } }))!.status).toBe("RUNNING");
+  });
+});

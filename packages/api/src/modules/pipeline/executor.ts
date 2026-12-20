@@ -41,6 +41,7 @@ import {
 } from "./approval-resume";
 import { runApprovedPausedCalls } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
+import type { ComputerOutcome } from "../run/executor-worker";
 
 /**
  * E3/T6 takeover plan (§2.5): a CLAIMED handoff for THIS run+stepIndex means the
@@ -367,6 +368,17 @@ export interface StepExecutionResult {
  * so completed sends/spends/agent-calls don't repeat) and the cost to SEED so
  * already-incurred spend isn't double-counted.
  */
+// Plain, secret-free step error for a computer step that did not succeed.
+function computerFailure(o: ComputerOutcome): string {
+  switch (o.status) {
+    case "failed": return `Computer ${o.computerId.slice(-12)} settled this step as failed.`;
+    case "unknown": return `Computer ${o.computerId.slice(-12)} did not settle this step in time; its effect is unknown ` +
+      "and the step cannot be dispatched again until it settles or the owner abandons it.";
+    case "unclaimed": return "No enrolled computer claimed this step in time; nothing was dispatched.";
+    default: return "Computer execution is not available for this run.";
+  }
+}
+
 export function planResume(
   priorCompleted: Array<{ stepIndex: number; costUsd?: number | null }>,
 ): { skip: Set<number>; seededCost: number } {
@@ -650,6 +662,39 @@ export async function executeStep(
   });
 
   try {
+    // BRA-428 G21: a step configured for a computer never runs here. The
+    // owner's enrolled computer claims this exact attempt, the server
+    // dispatches its one effect and waits for the signed settlement. Fails
+    // closed: OFF, unclaimed, failed or unknown is a FAILED step, and an
+    // unknown effect blocks any re-dispatch until it settles or the owner
+    // abandons it.
+    // Same test as isComputerStep in run/executor-worker.ts, which is only
+    // loaded for such a step.
+    if (stepDef.config?.executionHost === "computer") {
+      const { runStepOnComputer } = await import("../run/executor-worker");
+      const outcome = run.ownerUserId
+        ? await runStepOnComputer({ tenantId: run.pipeline.company.tenantId, userId: run.ownerUserId, runId,
+          stepId: runStep.id, attempt: claimStartedAt })
+        : { status: "disabled" as const };
+      await costTail?.finish();
+      if (outcome.status === "lost") return lostClaim();
+      if (outcome.status !== "succeeded") throw new Error(computerFailure(outcome));
+      const executed = { effectId: outcome.effectId, effectHash: outcome.effectHash, resultHash: outcome.resultHash,
+        computer: outcome.computerId.slice(-12) };
+      const reasoning = `Ran on enrolled computer ${executed.computer}; its signed settlement reports success.`;
+      if (!await finishOwned({
+        status: "COMPLETED", reasoning, output: { executor: executed } as Prisma.InputJsonValue,
+        costUsd: priorCostUsd + replayUsd(), completedAt: new Date(), transcript: Prisma.DbNull,
+      })) return lostClaim();
+      await publishRunEvent(runId, { type: "STEP_COMPLETED", stepId: runStep.id, reasoning, costUsd: replayUsd() });
+      if (stepDef.writeMemoryKey) sharedMemory.set(stepDef.writeMemoryKey, executed);
+      return {
+        stepId: runStep.id, status: "COMPLETED", reasoning, output: executed,
+        costUsd: replayUsd() + carriedCostUsd, priorPortionUsd: carriedCostUsd, toolCallIds: [],
+        memoryKey: stepDef.writeMemoryKey,
+      };
+    }
+
     // Inject shared memory context from previous steps
     const memoryContext: Record<string, unknown> = {};
     if (stepDef.readMemoryKeys && stepDef.readMemoryKeys.length > 0) {
