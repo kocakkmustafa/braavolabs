@@ -171,6 +171,16 @@ webhookRouter.post(
       } catch {
         // OTO-09: with the origin gate on, an unchecked replay is refused (provider retries later).
         if (gate) {
+          await prisma.activityLog.create({
+            data: {
+              tenantId: company.tenantId,
+              actor: "webhook",
+              action: "webhook.origin_gate",
+              resource: "company",
+              resourceId: company.id,
+              details: { origin: originEvidence(event, ts), refusedAll: "replay_check_unavailable" },
+            },
+          }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
           res.status(503).json({ error: "Webhook replay check unavailable" });
           return;
         }
@@ -323,7 +333,7 @@ webhookRouter.post(
             action: "webhook.origin_gate",
             resource: "company",
             resourceId: company.id,
-            details: { origin: { ...originEvidence(event, ts) }, triggeredRuns: runs, refused } as any,
+            details: { origin: originEvidence(event, ts), triggeredRuns: runs, refused },
           },
         }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
         if (refused.length > 0) logger.info({ companySlug, event, refused }, "Webhook origin gate refused pipelines");

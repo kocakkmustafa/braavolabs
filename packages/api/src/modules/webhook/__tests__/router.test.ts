@@ -561,6 +561,26 @@ describe("POST /hooks/:companySlug/:event", () => {
       expect(res.statusCode).toBe(503);
       expect(pipelineFindMany).not.toHaveBeenCalled();
       expect(runCreate).not.toHaveBeenCalled();
+      expect(claimQuotaMock).not.toHaveBeenCalled();
+      expect(gateAudit().details).toMatchObject({ refusedAll: "replay_check_unavailable", origin: { emailAuthenticated: false } });
+    });
+
+    it("flag ON: a real catalog template (Shopify orders/create) fires on its route-safe event orders_create", async () => {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      pipelineFindMany.mockResolvedValue([
+        pipe("p-shop", { webhookTemplate: { templateId: "shopify-order-created", provider: "Shopify", eventType: "orders/create" } }),
+      ]);
+      runCreate.mockResolvedValueOnce({ id: "r1" });
+      const { res } = await invoke(handler, validReq({ params: { companySlug: "acme", event: "orders_create" } }));
+      expect(res.body.triggeredRuns).toEqual(["r1"]);
+    });
+
+    it("flag ON: duplicate delivery is still short-circuited before the gate", async () => {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      redisSet.mockResolvedValueOnce(null);
+      const { res } = await invoke(handler, validReq());
+      expect(res.body.duplicate).toBe(true);
+      expect(pipelineFindMany).not.toHaveBeenCalled();
     });
 
     it("flag ON: an unsigned or wrongly signed delivery is still refused before the gate", async () => {

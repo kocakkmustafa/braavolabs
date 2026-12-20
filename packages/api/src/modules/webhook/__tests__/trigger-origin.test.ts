@@ -1,6 +1,6 @@
 /** OTO-09 (BRA-518) — pure decision rules of the trigger origin gate. */
 import { describe, it, expect, afterEach } from "vitest";
-import { decideTrigger, originEvidence, triggerOriginGateEnabled } from "../trigger-origin";
+import { canonicalEvent, decideTrigger, originEvidence, triggerOriginGateEnabled } from "../trigger-origin";
 
 describe("decideTrigger", () => {
   it("allows only declared events (template eventType or webhookEvents)", () => {
@@ -23,6 +23,28 @@ describe("decideTrigger", () => {
     }
     // Unknown template id: the stored provider still counts, case-insensitively.
     expect(decideTrigger({ webhookTemplate: { templateId: "custom", provider: "SENDGRID", eventType: "x" } }, "x")).toEqual({ allow: false, reason: "email_origin_unverified" });
+  });
+
+  it("a tampered templateId does not launder a stored email provider", () => {
+    expect(decideTrigger({ webhookTemplate: { templateId: "github-push", provider: "SendGrid", eventType: "push" } }, "push")).toEqual({ allow: false, reason: "email_origin_unverified" });
+  });
+
+  it("refuses email-capable channels (Intercom conversation, HubSpot ticket, Zapier catch hook)", () => {
+    for (const id of ["intercom-conversation-started", "hubspot-ticket-created", "zapier-catch-hook"]) {
+      expect(decideTrigger({ webhookTemplate: { templateId: id, eventType: "x" }, webhookEvents: ["x"] }, "x")).toEqual({ allow: false, reason: "email_origin_unverified" });
+    }
+  });
+
+  it("catalog eventTypes the route cannot carry are matched in canonical form", () => {
+    expect(canonicalEvent("orders/create")).toBe("orders_create");
+    expect(canonicalEvent("jira:issue_created")).toBe("jira_issue_created");
+    expect(canonicalEvent("deal.propertyChange")).toBe("deal.propertychange");
+    const shopify = { webhookTemplate: { templateId: "shopify-order-created", provider: "Shopify", eventType: "orders/create" } };
+    expect(decideTrigger(shopify, "orders_create")).toEqual({ allow: true, source: "signed_webhook" });
+    // The catalog eventType counts even if the stored copy was edited.
+    expect(decideTrigger({ webhookTemplate: { ...shopify.webhookTemplate, eventType: "other" } }, "orders_create").allow).toBe(true);
+    expect(decideTrigger(shopify, "orders_paid")).toEqual({ allow: false, reason: "event_not_bound" });
+    expect(decideTrigger({ webhookTemplate: { templateId: "jira-issue-created-x", provider: "Jira", eventType: "jira:issue_created" } }, "jira_issue_created").allow).toBe(true);
   });
 
   it("origin evidence never claims email authentication", () => {
