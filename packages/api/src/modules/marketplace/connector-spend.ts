@@ -59,14 +59,14 @@ export function ungovernedConnectorRefusal(env: NodeJS.ProcessEnv = process.env)
   return null;
 }
 
-/** The cost a connector reported for one call, clamped to [0, ceiling]; 0 when it reported none or an unusable value. */
+/** The cost a connector reported for one call, clamped to [0, 100] as the runtime always did (Infinity → 100); 0 for none or NaN. */
 export function reportedConnectorCostUsd(meta: Record<string, unknown> | undefined): number {
   const c = meta?.costUsd;
-  return typeof c === "number" && Number.isFinite(c) ? Math.max(0, Math.min(MCP_COST_CEILING_USD, c)) : 0;
+  return typeof c === "number" && !Number.isNaN(c) ? Math.max(0, Math.min(MCP_COST_CEILING_USD, c)) : 0;
 }
 
 /** Did the connector report a cost at all (a number, even zero)? A priced call without one keeps its estimate counted. */
 export function connectorReportedCost(meta: Record<string, unknown> | undefined): boolean {
   const c = meta?.costUsd;
-  return typeof c === "number" && Number.isFinite(c) && c >= 0;
+  return typeof c === "number" && !Number.isNaN(c) && c >= 0;
 }

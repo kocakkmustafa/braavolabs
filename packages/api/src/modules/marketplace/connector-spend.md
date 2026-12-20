@@ -27,14 +27,21 @@ it has spent so far. Every later call is refused until an admin sets a cap, whic
 ## Public API and webhook work
 
 Runs started by hand (`POST /pipelines/:id/run`), by `POST /jobs/start` or by a signed webhook all claim one run from the quota
-before a run row exists, and the executor never reads the run's origin: the spend limit (`loadSpendBudget`) and every paid-call
-refusal are the same for all of them (`ent-06-parity.db.test.ts` P3). A webhook run carries no task budget of its own (the webhook
-body has no budget contract); company and project budgets apply as for any run.
+before a run row exists, and the executor never reads the run's origin: the paid-call spend limit (`loadSpendBudget`: run budget
+and job budget) and every paid-call refusal are the same for all of them (`ent-06-parity.db.test.ts` P3, runs created directly in
+the database, not through the routes). Model calls are governed separately by MAL-01's provider authority, also origin-blind.
+Today no route writes `runs.budget_usd`, so every paid call (built-in or connector) is refused with "no budget" on every origin:
+equal and fail closed. Paid calls become usable once a run budget source exists (AJS-03 / MAL-04).
 
 ## Known gaps
 
-- The pinned dispatch path (`MCP_RUN_AUTHORITY`) does not pass the offered price into the connector, so a cap changed between
-  offer and dispatch is not detected there (the paid reservation still holds the offered estimate).
+- Priced means "has a cap". A connector without a cap that charges money is governed only after its first reported cost
+  (calls already in flight at that moment pass); one that never reports a cost is never detected.
+- The per-call estimate is the whole cap (stable approval hashes), so the install cap is not a hard ceiling: the last call can
+  overshoot it by up to one estimate, and parallel calls are limited only by the minute limit (5 per tool name, per profile).
+- A reported cost above the estimate is recorded (`mcp.cost.over_estimate`) but the run budget counts only the estimate.
+- Refusals before the wire after approval (decrypt, OAuth refresh, scope) keep the estimate counted, as for every paid tool.
+- Priced tools are not offered on the pinned MCP path (`MCP_RUN_AUTHORITY`) and are refused there at dispatch; mcpRestrictions
+  "require-approval" agents cannot use them (executor `cannotAsk`). A paid pinned path needs tool-executor work.
 - Plan tier, store-sandbox and provider-key run-time gates apply only to the four built-in paid tools (`paidExternalCall`).
-- The webhook route writes no `run.start` activity row like the manual route does (route owned by KOD-13 at the time).
-- Unpriced cost is recorded but not charged into a run budget (it was not reserved).
+- The webhook route writes no `run.start` activity row like the manual route does (route held by KOD-13 at the time).

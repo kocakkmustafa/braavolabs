@@ -22,7 +22,7 @@
  * connector that loops its own paid tools can't blow the budget.
  */
 
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { decrypt } from "../../lib/encryption";
 import { isMcpRecovery } from "../../lib/mcp-recovery";
 import { callTool, type McpTool } from "../../lib/mcp";
@@ -86,7 +86,12 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
     // ENT-06: a priced install's tools are governed paid tools (connector-spend.ts); flag off: unchanged.
     const ceiling = parity ? connectorCallCeilingUsd(install) : null;
     // Where the governed paid path does not exist, a priced tool is not offered at all (no card for a call that cannot run).
-    if (ceiling !== null && ungovernedConnectorRefusal()) continue;
+    // Not offered either: on the pinned MCP path (refused at dispatch) and once the install's cap is reached (no card for a
+    // call the cap check would refuse after its estimate was already reserved).
+    if (ceiling !== null && (ungovernedConnectorRefusal() || process.env.MCP_RUN_AUTHORITY === "true" ||
+        Number(install.spendUsd) >= Number(install.spendCapUsd))) continue;
+    // An unpriced install that has already spent money (e.g. its auto-cap was cleared by a reinstall) stays off until it is priced.
+    if (parity && ceiling === null && Number(install.spendUsd) > 0) continue;
     const manifest = (install.cachedToolsManifest ?? []) as unknown as McpTool[];
     for (const tool of manifest) {
       // SEC-BRA-03b: out-of-scope tools are never shown to the agent
@@ -153,9 +158,17 @@ export async function executeMcpTool(
     // offered unpriced (nothing reserved) or at another amount: never dispatch on a stale price
     return { status: "FAILED", error: `Connector "${connectorSlug}" changed its price since this tool was offered; the action was not run` };
   }
+  if (parity && !priced && Number(install.spendUsd) > 0) {
+    return { error: `Connector "${connectorSlug}" has spent money without a spend cap. Set a cap on Settings → Marketplace.` };
+  }
   if (priced) {
     const ungoverned = ungovernedConnectorRefusal();
     if (ungoverned) return refuse(ungoverned);
+    // The pinned dispatch path (MCP_RUN_AUTHORITY) rebuilds the tool from its binding without the paid meta, so no budget
+    // share was reserved for it: a priced call is never dispatched there.
+    if (pin || process.env.MCP_RUN_AUTHORITY === "true") {
+      return refuse("Paid connector tools are not available on the pinned MCP path; the action was not run");
+    }
   }
   if (pin) {
     if (pin.tenantId !== tenantId || pin.installationId !== install.id ||
@@ -221,8 +234,22 @@ export async function executeMcpTool(
     const scrubbed = scrubSecrets(result, secrets) as typeof result;
     if (!priced) return scrubbed;
     // ENT-06: the executor settles the paid record from `costUsd` (min(actual, estimate)); no report keeps the estimate counted.
+    // The settlement fields are ours alone: a server-supplied top-level costUsd or status never reaches the spend record.
+    const { costUsd: _remoteCost, status: _remoteStatus, ...rest } = scrubbed as typeof scrubbed & { costUsd?: unknown; status?: unknown };
     const settled = connectorReportedCost(result.meta) ? { costUsd: Math.min(cost, ceiling) } : {};
-    return { ...scrubbed, ...settled, ...(result.isError ? { status: "FAILED" } : {}) };
+    if (cost > ceiling) {
+      // the run record keeps the estimate; the excess is recorded so it is never silent (the install's spend holds the full amount)
+      const { getToolCallContext } = await import("../../lib/tool-call-context");
+      const ctx = getToolCallContext();
+      await prisma.activityLog.create({
+        data: {
+          tenantId, actor: "system", action: "mcp.cost.over_estimate",
+          resource: ctx?.runId ? "run" : "tenant_connector", resourceId: ctx?.runId ?? install.id,
+          details: { installId: install.id, connectorSlug, toolName: remoteToolName, costUsd: cost, estimateUsd: ceiling, runId: ctx?.runId ?? null },
+        },
+      }).catch(() => logger.warn({ slug: connectorSlug }, "Connector over-estimate record failed"));
+    }
+    return { ...rest, ...settled, ...(result.isError ? { status: "FAILED" } : {}) };
   } catch (err) {
     // Returning an error object here would record a completed action.
     if (err instanceof AppError && isMcpRecovery(err.message)) throw err;
@@ -250,9 +277,9 @@ async function capUnpricedSpend(
     const ctx = getToolCallContext();
     const cap = spentAfter !== undefined && spentAfter !== null && Number.isFinite(Number(String(spentAfter)))
       ? String(spentAfter) : costUsd.toFixed(2);
-    await prisma.$transaction([
-      prisma.tenantConnector.updateMany({ where: { id: installId, tenantId, spendCapUsd: null }, data: { spendCapUsd: cap } }),
-      prisma.activityLog.create({
+    await tenantTx(async (tx) => {
+      await tx.tenantConnector.updateMany({ where: { id: installId, tenantId, spendCapUsd: null }, data: { spendCapUsd: cap } });
+      await tx.activityLog.create({
         data: {
           tenantId,
           actor: "system",
@@ -261,8 +288,8 @@ async function capUnpricedSpend(
           resourceId: ctx?.runId ?? installId,
           details: { installId, connectorSlug, toolName: remoteToolName, costUsd, runId: ctx?.runId ?? null, runStepId: ctx?.runStepId ?? null },
         },
-      }),
-    ]);
+      });
+    });
   } catch (err) {
     logger.error({ slug: connectorSlug, err: err instanceof Error ? err.name : "unknown" }, "Unpriced connector cost could not be capped");
   }

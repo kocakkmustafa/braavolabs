@@ -253,15 +253,11 @@ d("ENT-06: budget and approval parity for MCP and public API work", () => {
     const rows = await rowsOf(r.runId, "mcp.cost.unpriced");
     expect(rows).toHaveLength(1);
     expect(rows[0].details).toMatchObject({ installId: freeInstallId, costUsd: 1.25, runId: r.runId });
-    // capped now = priced: the stale offer is refused, and a fresh offer takes the paid path (cap reached → refused)
+    // capped now = priced with its cap reached: the stale offer is refused before the wire, a fresh listing no longer offers it
     const stale = await executeTool(free, {}, ctxOf(r, tools, undefined));
     expect(JSON.stringify(stale.output ?? stale.error)).toMatch(/changed its price/);
     expect(wire.calls).toHaveLength(1);
-    const fresh = await toolsMap();
-    const r2 = await newRun();
-    const { spend } = await shareOf(r2);
-    const again = await executeTool(free, {}, ctxOf(r2, fresh, spend));
-    expect(again.status).toBe("PENDING_APPROVAL");
+    expect((await toolsMap()).has(free)).toBe(false);
     expect(wire.calls).toHaveLength(1);
   });
 });
