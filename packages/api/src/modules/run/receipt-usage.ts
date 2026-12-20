@@ -71,16 +71,16 @@ export async function readReceiptUsage(tenantId: string, runId: string) {
         Number.isSafeInteger(inputTokens) && Number.isSafeInteger(outputTokens)
         ? { inputTokens, outputTokens } : null;
       // MAL-03: what the receipts do not cover (unpriced calls, paid tools,
-      // recorded cost outside holds). Unreadable coverage hides the snapshot.
+      // recorded cost outside holds). Unreadable coverage is null; the
+      // receipts themselves stay shown. It is read at this revision only.
       const settledMicros = rows.reduce((sum, row) => row.state === "settled" && row.actual !== null ? sum + row.actual : sum, 0n);
-      const read = await readRunCoverage(tx, tenantId, runId, { heldCalls: rows.length, pending, settledMicros });
-      if (!read) return unknown;
+      const coverage = await readRunCoverage(tx, tenantId, runId, { heldCalls: rows.length, pending, settledMicros });
       // DB triggers prohibit deletion, reopening and edits after closure.
-      // One revision per insert and one per close, including zero-cost calls,
-      // plus one per append-only coverage entry (unpriced call, tool charge).
-      const revision = rows.length * 2 - pending + read.entries;
+      // One revision per insert and one per close, including zero-cost calls.
+      // Clients check this formula; coverage never changes it.
+      const revision = rows.length * 2 - pending;
       return { ...base, status: "partial", revision, pending, cancelled,
-        settled: settled ? { ...settled, tokens } : null, coverage: read.coverage } as const;
+        settled: settled ? { ...settled, tokens } : null, coverage } as const;
     }, { isolationLevel: "RepeatableRead" }));
   } catch {
     return unknown;

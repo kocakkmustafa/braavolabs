@@ -98,14 +98,14 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
       await db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
         action: "model.cost.unknown", details: { runStepId: step.id, provider: "OPENAI", model: "unpriced", inputTokens: 11, outputTokens: 4 } } });
       await db.run.update({ where: { id: runId }, data: { costUsd: "0.000173" } });
-      expect(await read()).toMatchObject({ revision: 7, settled: { totalMicroUsd: "73" }, coverage: {
+      expect(await read()).toMatchObject({ revision: 6, settled: { totalMicroUsd: "73" }, coverage: {
         unpricedCalls: 1, unpricedTokens: { inputTokens: 11, outputTokens: 4 }, outsideMicroUsd: "100", covered: false } });
       // A retry left open: its estimate may sit in the run cost, so the gap is unknown, not counted.
       const again = new Date(retry.getTime() + 1);
       await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
       await db.runStep.update({ where: { id: step.id }, data: { startedAt: again } });
       const third = await open(again);
-      expect(await read()).toMatchObject({ revision: 8, pending: 1, settled: { totalMicroUsd: "73" },
+      expect(await read()).toMatchObject({ revision: 7, pending: 1, settled: { totalMicroUsd: "73" },
         coverage: { pending: 1, outsideMicroUsd: null, covered: false } });
       await close(third.callId, null);
       // Another tenant's ledger never leaks into coverage.
@@ -298,14 +298,15 @@ describe.skipIf(!hasTestDb)("authorized work-session usage", () => {
       expect(frames()[3].revision).toBeGreaterThan(frames()[2].revision);
       expect(frames()[3].jobs.find((j: { runId: string }) => j.runId === other.id).settled.totalMicroUsd).toBe("37");
       expect(frames()[3].totalMicroUsd).toBeNull();
-      expect(frames()[3].coverage).toEqual({ version: "work-session-coverage.v1", runs: 2, settledMicroUsd: "37",
-        heldCalls: 1, pending: 0, unpricedCalls: 0, toolCharges: 0, outsideMicroUsd: "0", covered: true });
+      // Live member runs: the gap stays null and nothing claims coverage.
+      expect(frames()[3].coverage).toEqual({ version: "work-session-coverage.v1", listedRuns: 2, listedSettledMicroUsd: "37",
+        heldCalls: 1, pending: 0, unpricedCalls: 0, toolCharges: 0, outsideMicroUsd: null, listedRunsCovered: false });
       // Same membership revision, new coverage: the stream replaces the session frame.
       await db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: other.id,
         action: "model.cost.unknown", details: { runStepId: step.id, inputTokens: null, outputTokens: null } } });
       tick(4);
       await vi.waitFor(() => expect(frames()).toHaveLength(5));
-      expect(frames()[4]).toMatchObject({ revision: frames()[3].revision, coverage: { unpricedCalls: 1, covered: false } });
+      expect(frames()[4]).toMatchObject({ revision: frames()[3].revision, coverage: { unpricedCalls: 1, listedRunsCovered: false } });
       res.write.mockReturnValueOnce(false);
       tick(5);
       // Live events first await a membership query. Revoke only after the

@@ -9,46 +9,51 @@ const unpriced = (id: string, inputTokens: unknown, outputTokens: unknown) =>
 describe("run receipt coverage", () => {
   it("is covered only when recorded cost equals settled receipts and nothing sits outside", () => {
     const held = { heldCalls: 2, pending: 0, settledMicros: 73n };
-    expect(classifyCoverage(held, [], { run: "0.000073", steps: "0.000073" }, scope)).toEqual({
+    expect(classifyCoverage(held, [], { run: "0.000073", steps: "0.000073", terminal: true }, scope)).toEqual({
       version: "run-receipt-coverage.v1", heldCalls: 2, pending: 0, unpricedCalls: 0,
       unpricedTokens: { inputTokens: 0, outputTokens: 0 }, toolCharges: 0, outsideMicroUsd: "0", covered: true,
     });
     // Recorded cost beyond the receipts is outside coverage, never silently dropped.
-    expect(classifyCoverage(held, [], { run: "0.000100", steps: null }, scope))
+    expect(classifyCoverage(held, [], { run: "0.000100", steps: null, terminal: true }, scope))
       .toMatchObject({ outsideMicroUsd: "27", covered: false });
     // The higher of run and step sums is the recorded cost (MAL-01 outside-ledger rule).
-    expect(classifyCoverage(held, [], { run: "0.000073", steps: "0.000080" }, scope))
+    expect(classifyCoverage(held, [], { run: "0.000073", steps: "0.000080", terminal: true }, scope))
       .toMatchObject({ outsideMicroUsd: "7", covered: false });
+  });
+
+  it("never reports a gap or coverage for a live run, so a stale frame cannot read as covered", () => {
+    expect(classifyCoverage({ heldCalls: 2, pending: 0, settledMicros: 73n }, [],
+      { run: "0.000073", steps: "0.000073", terminal: false }, scope)).toMatchObject({ outsideMicroUsd: null, covered: false });
   });
 
   it("leaves the gap unknown while any hold is open, so a retry's estimate is never counted", () => {
     const view = classifyCoverage({ heldCalls: 3, pending: 1, settledMicros: 73n }, [],
-      { run: "0.010073", steps: null }, scope);
+      { run: "0.010073", steps: null, terminal: true }, scope);
     expect(view).toMatchObject({ pending: 1, outsideMicroUsd: null, covered: false });
   });
 
   it("counts every answered unpriced call with tokens, never as a cost", () => {
     const held = { heldCalls: 0, pending: 0, settledMicros: 0n };
-    const both = classifyCoverage(held, [unpriced("a", 10, 5), unpriced("b", 3, 1)], { run: null, steps: null }, scope);
+    const both = classifyCoverage(held, [unpriced("a", 10, 5), unpriced("b", 3, 1)], { run: null, steps: null, terminal: true }, scope);
     expect(both).toMatchObject({ unpricedCalls: 2, unpricedTokens: { inputTokens: 13, outputTokens: 6 },
       outsideMicroUsd: "0", covered: false });
-    const lost = classifyCoverage(held, [unpriced("a", 10, 5), unpriced("b", null, null)], { run: null, steps: null }, scope);
+    const lost = classifyCoverage(held, [unpriced("a", 10, 5), unpriced("b", null, null)], { run: null, steps: null, terminal: true }, scope);
     expect(lost).toMatchObject({ unpricedCalls: 2, unpricedTokens: null, covered: false });
   });
 
   it("counts paid tool charges as outside receipts", () => {
     const tool = { id: "x", action: "tool.spend", details: { estimatedMicros: 500 } };
     expect(classifyCoverage({ heldCalls: 1, pending: 0, settledMicros: 73n }, [tool],
-      { run: "0.000073", steps: null }, scope)).toMatchObject({ toolCharges: 1, outsideMicroUsd: "500", covered: false });
+      { run: "0.000073", steps: null, terminal: true }, scope)).toMatchObject({ toolCharges: 1, outsideMicroUsd: "500", covered: false });
   });
 
   it("refuses malformed input instead of guessing", () => {
     const ok = { heldCalls: 1, pending: 0, settledMicros: 0n };
-    expect(classifyCoverage({ ...ok, pending: 2 }, [], { run: null, steps: null }, scope)).toBeNull();
-    expect(classifyCoverage(ok, [{ id: "z", action: "model.spend", details: {} }], { run: null, steps: null }, scope)).toBeNull();
-    expect(classifyCoverage(ok, [], { run: "-1", steps: null }, scope)).toMatchObject({ outsideMicroUsd: null, covered: false });
+    expect(classifyCoverage({ ...ok, pending: 2 }, [], { run: null, steps: null, terminal: true }, scope)).toBeNull();
+    expect(classifyCoverage(ok, [{ id: "z", action: "model.spend", details: {} }], { run: null, steps: null, terminal: true }, scope)).toBeNull();
+    expect(classifyCoverage(ok, [], { run: "-1", steps: null, terminal: true }, scope)).toMatchObject({ outsideMicroUsd: null, covered: false });
     const broken = { id: "x", action: "tool.spend", details: { estimatedMicros: -1 } };
-    expect(classifyCoverage(ok, [broken], { run: null, steps: null }, scope)).toMatchObject({ outsideMicroUsd: null, covered: false });
+    expect(classifyCoverage(ok, [broken], { run: null, steps: null, terminal: true }, scope)).toMatchObject({ outsideMicroUsd: null, covered: false });
   });
 });
 
@@ -61,13 +66,14 @@ describe("work session coverage", () => {
 
   it("sums settled receipts of listed runs and is covered only when closed and every run is covered", () => {
     expect(sessionCoverage(true, [run(), run({ settledMicros: 5n })])).toMatchObject({
-      version: "work-session-coverage.v1", runs: 2, settledMicroUsd: "15", heldCalls: 2, outsideMicroUsd: "0", covered: true,
+      version: "work-session-coverage.v1", listedRuns: 2, listedSettledMicroUsd: "15", heldCalls: 2, outsideMicroUsd: "0",
+      listedRunsCovered: true,
     });
-    expect(sessionCoverage(false, [run()]).covered).toBe(false);
-    expect(sessionCoverage(true, []).covered).toBe(false);
+    expect(sessionCoverage(false, [run()]).listedRunsCovered).toBe(false);
+    expect(sessionCoverage(true, []).listedRunsCovered).toBe(false);
     expect(sessionCoverage(true, [run(), run({ pending: 1, outsideMicroUsd: null, covered: false })]))
-      .toMatchObject({ pending: 1, outsideMicroUsd: null, covered: false, settledMicroUsd: "20" });
-    expect(sessionCoverage(true, [run({ unpricedCalls: 1, covered: false })])).toMatchObject({ unpricedCalls: 1, covered: false });
+      .toMatchObject({ pending: 1, outsideMicroUsd: null, listedRunsCovered: false, listedSettledMicroUsd: "20" });
+    expect(sessionCoverage(true, [run({ unpricedCalls: 1, covered: false })])).toMatchObject({ unpricedCalls: 1, listedRunsCovered: false });
   });
 
   it("replaces a changed session body at an unchanged membership revision, but not a repeat", () => {

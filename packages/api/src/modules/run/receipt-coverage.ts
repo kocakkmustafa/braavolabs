@@ -7,6 +7,8 @@ import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../approval/paid
 // counted as a call with its reported tokens, never as a cost.
 export const UNPRICED_ACTION = "model.cost.unknown";
 const COVERAGE_READ_CAP = 1000;
+export const SESSION_COVERAGE_RUN_CAP = 50;
+const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
 type Tx = Prisma.TransactionClient;
 export type Held = { heldCalls: number; pending: number; settledMicros: bigint };
@@ -33,7 +35,7 @@ const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) &
 export function classifyCoverage(
   held: Held,
   entries: readonly { id: string; action: string; details: unknown }[],
-  recorded: { run: unknown; steps: unknown },
+  recorded: { run: unknown; steps: unknown; terminal: boolean },
   scope: { tenantId: string; runId: string },
 ): RunCoverage | null {
   const { heldCalls, pending, settledMicros } = held;
@@ -62,10 +64,14 @@ export function classifyCoverage(
   const run = micros(recorded.run);
   const steps = micros(recorded.steps);
   let outside: bigint | null = null;
-  // An open hold may have a fail-expensive estimate inside the run cost, so the
-  // gap is unknown until every hold is closed. Same rule as MAL-01's outside
-  // ledger: recorded run/step cost beyond settled receipts, or paid tools.
-  if (pending === 0 && run !== null && steps !== null && toolSpend.micros !== Number.MAX_SAFE_INTEGER) {
+  // An open hold may have a fail-expensive estimate inside the run cost, and a
+  // live run can still record cost without a new receipt revision (a streamed
+  // frame is not refreshed then). So the gap is known only for a finished run
+  // with every hold closed; before that it is null, never a stale zero. Same
+  // rule as MAL-01's outside ledger: run/step cost beyond settled receipts, or
+  // paid tools, whichever is higher. Totals only: a settled amount missing from
+  // the run cost could mask an equal cost outside holds (recorded gap).
+  if (recorded.terminal && pending === 0 && run !== null && steps !== null && toolSpend.micros !== Number.MAX_SAFE_INTEGER) {
     const legacy = (run > steps ? run : steps) - settledMicros;
     const tool = BigInt(toolSpend.micros);
     outside = legacy > tool ? legacy : tool;
@@ -85,27 +91,27 @@ export function classifyCoverage(
   };
 }
 
-/**
- * Coverage of one run, read inside the caller's transaction. Null when
- * unreadable. `entries` counts the append-only rows read, for revisions.
- */
-export async function readRunCoverage(tx: Tx, tenantId: string, runId: string, held: Held):
-    Promise<{ coverage: RunCoverage; entries: number } | null> {
+/** Coverage of one run, read inside the caller's transaction. Null when unreadable or over the read cap. */
+export async function readRunCoverage(tx: Tx, tenantId: string, runId: string, held: Held): Promise<RunCoverage | null> {
   const entries = await tx.activityLog.findMany({
-    where: { tenantId, resource: "run", resourceId: runId,
+    where: { tenantId, actor: "system", resource: "run", resourceId: runId,
       action: { in: [UNPRICED_ACTION, SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
     select: { id: true, action: true, details: true }, orderBy: { id: "asc" }, take: COVERAGE_READ_CAP + 1,
   });
   if (entries.length > COVERAGE_READ_CAP ||
       entries.filter(e => e.action !== UNPRICED_ACTION).length >= SPEND_READ_CAP) return null;
-  const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { costUsd: true } });
+  const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { costUsd: true, status: true } });
   if (!run) return null;
   const steps = await tx.runStep.aggregate({ where: { runId, run: { pipeline: { company: { tenantId } } } }, _sum: { costUsd: true } });
-  const coverage = classifyCoverage(held, entries, { run: run.costUsd, steps: steps._sum.costUsd }, { tenantId, runId });
-  return coverage && { coverage, entries: entries.length };
+  const coverage = classifyCoverage(held, entries, { run: run.costUsd, steps: steps._sum.costUsd, terminal: TERMINAL.has(run.status) }, { tenantId, runId });
+  return coverage;
 }
 
-/** Session coverage over the listed member runs only; membership completeness stays unproven. */
+/**
+ * Coverage over the listed member runs only. Membership completeness stays
+ * unproven (`complete: false`), so every field is named for listed runs and
+ * none of it is a session total.
+ */
 export function sessionCoverage(closed: boolean, runs: readonly (RunCoverage & { settledMicros: bigint })[]) {
   let settled = 0n;
   let outside: bigint | null = 0n;
@@ -123,13 +129,13 @@ export function sessionCoverage(closed: boolean, runs: readonly (RunCoverage & {
   }
   return {
     version: "work-session-coverage.v1",
-    runs: runs.length,
-    settledMicroUsd: settled.toString(),
+    listedRuns: runs.length,
+    listedSettledMicroUsd: settled.toString(),
     heldCalls,
     pending,
     unpricedCalls,
     toolCharges,
     outsideMicroUsd: outside === null ? null : outside.toString(),
-    covered: closed && runs.length > 0 && runs.every(run => run.covered),
+    listedRunsCovered: closed && runs.length > 0 && runs.every(run => run.covered),
   } as const;
 }
