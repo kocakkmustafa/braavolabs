@@ -9,7 +9,7 @@ name: Ops Restore Drill (production host)
 # FIRST RUN: mode `check` (preconditions only, nothing is created); `full` only after that came back clean.
 # RUN ONLY WITH Braavolabs Orchestration's approval FOR THE EXACT COMMIT: the dispatcher must type
 # that commit's SHA into `approved_sha`; a run on any other commit stops before touching the server.
-# What the remote script does and refuses to do (UTC window 01:00-05:00, free disk >= 3 x live DB +
+# What the remote script does and refuses to do (any hour since 2026-12-21, free disk >= 3 x live DB +
 # dump, free memory >= 400 MB, live postgres container memory <= 60 %, no pg_dump running, no kernel OOM
 # kill in 24 h, dump <= 36 h old, one run at a time, fixed throw-away database name, never drops a database
 # it did not create, a watchdog that drops the throw-away database if memory or disk run low DURING the
