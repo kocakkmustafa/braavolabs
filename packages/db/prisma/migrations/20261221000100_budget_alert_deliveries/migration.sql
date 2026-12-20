@@ -32,7 +32,7 @@ CREATE TABLE budget_alert_deliveries (
   tenant_id TEXT NOT NULL,
   alert_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  attempts BIGINT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   outcome TEXT NOT NULL CHECK (outcome IN ('sending','accepted','obsolete','retry','no-device','abandoned')),
   due_at TIMESTAMPTZ(3),
   updated_at TIMESTAMPTZ(3) NOT NULL,

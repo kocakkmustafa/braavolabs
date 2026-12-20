@@ -3069,7 +3069,7 @@ model BudgetAlertDelivery {
   tenantId  String    @map("tenant_id")
   alertId   String    @map("alert_id")
   userId    String    @map("user_id")
-  attempts  Int       @default(0)
+  attempts  BigInt    @default(0)
   outcome   String
   dueAt     DateTime? @map("due_at") @db.Timestamptz(3)
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -3129,8 +3129,8 @@ model ConversationCall {
   model          String
   state          String
   actualMicros   BigInt?      @map("actual_micros")
-  inputTokens    Int?         @map("input_tokens")
-  outputTokens   Int?         @map("output_tokens")
+  inputTokens    BigInt?      @map("input_tokens")
+  outputTokens   BigInt?      @map("output_tokens")
   createdAt      DateTime     @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(3)
   closedAt       DateTime?    @map("closed_at") @db.Timestamptz(3)
   tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
