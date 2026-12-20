@@ -1,6 +1,8 @@
 import { readWorkSession } from "../../lib/work-session";
 import type { Actor, AttemptBinding } from "./executor-contract";
-import { dispatchEffect, executorContractEnabled, readSettlement } from "./executor-dispatch";
+import {
+  dispatchEffect, executorContractEnabled, readDispatch, readSettlement, stepPositionBlocked,
+} from "./executor-dispatch";
 import { scoped } from "./execution-assignment";
 
 // BRA-428 G21 worker side. A pipeline step whose definition says
@@ -20,7 +22,12 @@ export type ComputerOutcome =
   | { status: "unknown"; effectId: string; effectHash: string; computerId: string }
   // Nothing was dispatched: no computer claimed and acknowledged in time.
   | { status: "unclaimed" | "disabled" }
-  // The attempt is no longer this worker's (run stopped, step replaced).
+  // Claimed and acknowledged, but this step position already has an effect
+  // that is unknown or succeeded: nothing was dispatched.
+  | { status: "blocked" }
+  // The run left RUNNING (pause, cancel) while the step row is still this attempt.
+  | { status: "interrupted"; effectId?: string }
+  // The attempt is no longer this worker's (step replaced or finished).
   | { status: "lost"; effectId?: string };
 
 const bounded = (name: string, fallback: number, max: number) => {
@@ -28,19 +35,22 @@ const bounded = (name: string, fallback: number, max: number) => {
   return Number.isInteger(v) && v > 0 && v <= max ? v : fallback;
 };
 export const waits = () => ({
-  claimMs: bounded("EXECUTOR_CLAIM_WAIT_MS", 120_000, 3_600_000),
-  settleMs: bounded("EXECUTOR_SETTLE_WAIT_MS", 600_000, 86_400_000),
+  claimMs: bounded("EXECUTOR_CLAIM_WAIT_MS", 120_000, 240_000),
+  settleMs: bounded("EXECUTOR_SETTLE_WAIT_MS", 600_000, 600_000),
   pollMs: bounded("EXECUTOR_POLL_MS", 1_000, 60_000),
 });
 
 type Target = Actor & { runId: string; stepId: string; attempt: Date };
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
-// The step row is still this worker's claim and still running.
-async function stillOwned(t: Target) {
-  return Boolean(await scoped(t.tenantId, tx => tx.runStep.findFirst({ where: { id: t.stepId, runId: t.runId,
-    status: "RUNNING", startedAt: t.attempt, run: { tenantId: t.tenantId, ownerUserId: t.userId, status: "RUNNING" } },
-  select: { id: true } })));
+// "owned": the step row is still this attempt and the run is RUNNING;
+// "interrupted": still this attempt but the run left RUNNING; else "lost".
+async function ownership(t: Target): Promise<"owned" | "interrupted" | "lost"> {
+  const row = await scoped(t.tenantId, tx => tx.runStep.findFirst({ where: { id: t.stepId, runId: t.runId,
+    status: "RUNNING", startedAt: t.attempt, run: { tenantId: t.tenantId, ownerUserId: t.userId } },
+  select: { run: { select: { status: true } } } }));
+  if (!row) return "lost";
+  return row.run.status === "RUNNING" ? "owned" : "interrupted";
 }
 
 // An acknowledged live assignment of exactly this attempt, if any.
@@ -51,33 +61,47 @@ async function acknowledged(t: Target) {
   }, select: { id: true } }));
 }
 
+// A transient database error while waiting is retried until the deadline;
+// it never turns an unknown effect into a plain step failure.
+async function attempt<T>(f: () => Promise<T>): Promise<T | undefined> {
+  try { return await f(); } catch { return undefined; }
+}
+
 export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: number) => Promise<void> = sleep):
 Promise<ComputerOutcome> {
   if (!executorContractEnabled()) return { status: "disabled" };
   const claimBy = Date.now() + opts.claimMs;
   let effect: { effectId: string; effectHash: string; computerId: string } | null = null;
+  let claimed = false;
   while (!effect) {
-    if (!await stillOwned(t)) return { status: "lost" };
-    const a = await acknowledged(t);
+    const own = await attempt(() => ownership(t));
+    if (own === "lost" || own === "interrupted") return { status: own };
+    const a = own ? await attempt(() => acknowledged(t)) : undefined;
     if (a) {
-      const d = await dispatchEffect(t, a.id);
-      if (d) effect = { effectId: d.effectId, effectHash: d.effectHash, computerId: d.computerId };
+      // A lost dispatch reply is recovered by reading back, never by dispatching again.
+      const d = await attempt(() => dispatchEffect(t, a.id)) ?? await attempt(() => readDispatch(t, a.id));
+      if (d && "effectId" in d && d.assignmentId === a.id) {
+        effect = { effectId: d.effectId, effectHash: d.effectHash, computerId: d.computerId };
+      } else claimed = true;
     }
     if (!effect) {
-      if (Date.now() >= claimBy) return { status: "unclaimed" };
+      if (Date.now() >= claimBy) {
+        return { status: claimed && await attempt(() => stepPositionBlocked(t, t.runId, t.stepId)) ? "blocked" : "unclaimed" };
+      }
       await wait(opts.pollMs);
     }
   }
   const settleBy = Date.now() + opts.settleMs;
   for (;;) {
-    const r = await readSettlement(t, effect.effectId);
+    const r = await attempt(() => readSettlement(t, effect.effectId));
     if (r?.status === "settled") {
       return { status: r.outcome, effectId: r.effectId, effectHash: r.effectHash, resultHash: r.resultHash,
         computerId: r.computerId };
     }
     if (r?.status === "abandoned") return { status: "unknown", ...effect };
     // A late settlement still lands on the effect; this attempt stops waiting.
-    if (!await stillOwned(t)) return { status: "lost", effectId: effect.effectId };
+    const own = await attempt(() => ownership(t));
+    if (own === "lost" || own === "interrupted") return { status: own, effectId: effect.effectId };
     if (Date.now() >= settleBy) return { status: "unknown", ...effect };
     await wait(opts.pollMs);
   }
@@ -93,7 +117,7 @@ export async function computerOffers(actor: Actor, runId?: string): Promise<Omit
   select: { id: true, pipeline: { select: { steps: true } },
     steps: { where: { status: "RUNNING", completedAt: null },
       select: { id: true, stepIndex: true, name: true, startedAt: true } } },
-  orderBy: { createdAt: "asc" }, take: 20 }));
+  orderBy: { createdAt: "desc" }, take: 20 }));
   const out: Omit<AttemptBinding, "tenantId" | "userId">[] = [];
   for (const run of runs) {
     const defs = Array.isArray(run.pipeline?.steps)

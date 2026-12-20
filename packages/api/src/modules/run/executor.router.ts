@@ -29,7 +29,7 @@ const wrap = (h: Handler) => (req: Request, res: Response, next: NextFunction) =
 export function executorRouter() {
   const r = Router();
   r.use((_req, res, next) => (executorContractEnabled() ? next() : res.sendStatus(404)));
-  r.use(authMiddleware, noStore, rateLimit({ keyPrefix: "rl:executor", windowMs: 60_000, maxRequests: 240,
+  r.use(authMiddleware, noStore, rateLimit({ keyPrefix: "rl:executor", windowMs: 60_000, maxRequests: 600,
     identify: req => req.auth?.userId ?? req.ip ?? "anonymous" }));
 
   r.post("/enroll", wrap(async (req, res) => {

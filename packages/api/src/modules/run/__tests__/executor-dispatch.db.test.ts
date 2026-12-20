@@ -169,10 +169,12 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       const reserved = { ...ca, effectId: d.effectId, outcome: "failed", resultHash: abandonedResultHash, issuedAtMs: Date.now() };
       expect(await x.settleEffect(actor, { ...reserved, signature: await a.sign(statement.settle(actor, { ...reserved, ...d })) }))
         .toBeNull();
-      const settled = await x.settleEffect(actor, await settleBody(a, ca, d));
-      expect(settled).toMatchObject({ status: "settled", outcome: "succeeded", resultHash: "a".repeat(64),
+      // Settled as failed: a failed effect does not block its step position
+      // (a succeeded one does, for good; see executor-worker.db.test.ts).
+      const settled = await x.settleEffect(actor, await settleBody(a, ca, d, "failed"));
+      expect(settled).toMatchObject({ status: "settled", outcome: "failed", resultHash: "a".repeat(64),
         effectHash: effect.effectHash, assignmentId, computerId: ca.computerId, runId, stepId });
-      expect(await x.settleEffect(actor, await settleBody(a, ca, d, "failed"))).toBeNull();
+      expect(await x.settleEffect(actor, await settleBody(a, ca, d))).toBeNull();
       expect(await x.readSettlement(actor, effect.effectId)).toEqual(settled);
       expect(await x.readAssignedWork(actor, assignmentId, ca.computerId)).toBeNull();
       expect(await x.abandonEffect(actor, effect.effectId, { effectHash: effect.effectHash })).toBeNull();

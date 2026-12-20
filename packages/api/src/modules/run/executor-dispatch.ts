@@ -140,6 +140,29 @@ export async function reportAssignment(actor: Actor, body: unknown, now = Date.n
   })) === true;
 }
 
+// One effect per step position. Every attempt of a step in a run (a retry,
+// a resume or a recovery opens a new run_steps row at the same position) is
+// blocked while an earlier effect of that position is unknown, and for good
+// once one succeeded (a late success is never run again). Failed and
+// owner-abandoned effects do not block. Residual: two attempts of the same
+// position live at the same instant are not serialized here (the runner
+// opens a new row only after the previous one stopped running).
+async function positionBlocked(tx: Tx, tenantId: string, runId: string, step: { stepIndex: number; name: string }) {
+  return Boolean(await tx.executionEffect.findFirst({ where: { tenantId,
+    assignment: { tenantId, runId, step: { runId, stepIndex: step.stepIndex, name: step.name } },
+    OR: [{ settledAt: null }, { outcome: "succeeded" }] }, select: { id: true } }));
+}
+
+// Whether a step's position is blocked by an earlier effect (worker reason text).
+export async function stepPositionBlocked(actor: Actor, runId: string, stepId: string) {
+  if (!executorContractEnabled()) return false;
+  return (await guarded(actor.tenantId, async tx => {
+    const step = await tx.runStep.findFirst({ where: { id: stepId, runId, run: { tenantId: actor.tenantId } },
+      select: { stepIndex: true, name: true } });
+    return step ? positionBlocked(tx, actor.tenantId, runId, step) : false;
+  })) === true;
+}
+
 // Exact effect dispatcher. Server side only, after the executor has
 // acknowledged the live assignment. One effect per assignment, and none
 // while an earlier attempt of the same step is still unsettled: unknown is
@@ -171,11 +194,9 @@ export async function dispatchEffect(actor: Actor, assignmentId: string) {
     if (!a) return null;
     const binding: AttemptBinding = { ...actor, runId: a.run_id, stepId: a.step_id, attempt: a.attempt,
       sessionId: a.session_id, revision: Number(a.revision) };
-    if (await tx.executionEffect.findFirst({ where: { tenantId, settledAt: null,
-      assignment: { tenantId, runId: a.run_id, stepId: a.step_id } }, select: { id: true } })) return null;
     const step = await tx.runStep.findFirst({ where: { id: a.step_id, runId: a.run_id, run: { tenantId } },
       select: { stepIndex: true, name: true, input: true } });
-    if (!step) return null;
+    if (!step || await positionBlocked(tx, tenantId, a.run_id, step)) return null;
     const hash = effectHash(binding, step);
     const effect = await tx.executionEffect.create({ data: { tenantId, assignmentId: a.id, effectHash: hash },
       select: { id: true } });

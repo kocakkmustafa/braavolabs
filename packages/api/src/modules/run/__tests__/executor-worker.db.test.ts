@@ -201,12 +201,12 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     expect(loopMock).not.toHaveBeenCalled();
   });
 
-  it("an unsettled effect fails the step as unknown, blocks re-dispatch until the owner abandons it", async () => {
-    vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "300");
+  it("an unsettled effect fails the step as unknown and blocks every later attempt of that position until abandoned", async () => {
+    vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "800");
     const runId = await newRun();
     const input = { k: "v" };
     const running = step(runId, input);
-    const { assignmentId, offer } = await claim(runId);
+    const { assignmentId } = await claim(runId);
     const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
     const r = await running;
     expect(r.status).toBe("FAILED");
@@ -215,35 +215,76 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     expect((await db.executionAssignment.findFirst({ where: { id: assignmentId } }))!.ended).toBe(true);
     expect(await x.readSettlement(actor, work.effectId)).toMatchObject({ status: "unknown" });
 
-    // A new attempt of the same step is claimed, but nothing is dispatched while the first effect is unknown.
-    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "400");
-    const retried = new Date(Date.now() + 1);
-    await db.runStep.update({ where: { id: offer.stepId }, data: { status: "RUNNING", completedAt: null, startedAt: retried } });
-    const blocked = await w.runStepOnComputer({ ...actor, runId, stepId: offer.stepId, attempt: retried },
-      { claimMs: 400, settleMs: 400, pollMs: 25 });
-    expect(blocked).toEqual({ status: "unclaimed" });
+    // A retry opens a NEW row at the same position (real executeStep path): it is
+    // claimed and acknowledged, but nothing is dispatched while the effect is unknown.
+    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "500");
+    const retry = step(runId, input);
+    const { assignmentId: blockedAssignment, offer: retryOffer } = await claim(runId);
+    const blocked = await retry;
+    expect(retryOffer.stepId).not.toBe(r.stepId);
+    expect(blocked.status).toBe("FAILED");
+    expect(blocked.reasoning).toMatch(/earlier effect of this step is still unknown or already succeeded/);
+    expect(await x.readDispatch(actor, blockedAssignment)).toBeNull();
 
-    // Owner abandons the unknown effect; the step can be dispatched again.
+    // Owner abandons the unknown effect; the next attempt is dispatched and completes.
     expect(await x.abandonEffect(actor, work.effectId, { effectHash: work.effectHash })).toMatchObject({ status: "abandoned" });
-    const again = new Date(retried.getTime() + 1);
-    await db.runStep.update({ where: { id: offer.stepId }, data: { startedAt: again } });
-    const target = { ...actor, runId, stepId: offer.stepId, attempt: again };
-    const second = w.runStepOnComputer(target, { claimMs: 4000, settleMs: 4000, pollMs: 25 });
+    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "5000");
+    vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "5000");
+    const again = step(runId, input);
     const { assignmentId: next } = await claim(runId);
     const work2 = await until(() => x.readAssignedWork(actor, next, me.computerId));
     expect(work2.effectHash).not.toBe(work.effectHash);
     await settle(work2, "succeeded", "f".repeat(64));
-    expect(await second).toMatchObject({ status: "succeeded", resultHash: "f".repeat(64) });
+    expect(await again).toMatchObject({ status: "COMPLETED" });
+
+    // Once that position succeeded, no later attempt is ever dispatched again.
+    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "500");
+    const third = step(runId, input);
+    await claim(runId);
+    expect(await third).toMatchObject({ status: "FAILED" });
   });
 
-  it("stops waiting when the attempt is no longer the worker's", async () => {
+  it("a late success after the step gave up still blocks a retry and cannot be abandoned", async () => {
+    vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "600");
+    const runId = await newRun();
+    const running = step(runId, {});
+    const { assignmentId } = await claim(runId);
+    const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+    expect((await running).status).toBe("FAILED");
+    expect(await settle(work, "succeeded", "1".repeat(64))).toMatchObject({ status: "settled", outcome: "succeeded" });
+    expect(await x.abandonEffect(actor, work.effectId, { effectHash: work.effectHash })).toBeNull();
+    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "500");
+    const retry = step(runId, {});
+    await claim(runId);
+    expect((await retry).reasoning).toMatch(/already succeeded/);
+  });
+
+  it("the stored definition decides: a caller that drops config never runs the step on the server", async () => {
+    vi.stubEnv("EXECUTOR_CONTRACT", "false");
+    const runId = await newRun();
+    const { config: _dropped, ...bare } = STEP;
+    const r = await runWithTenant(seed.tenantId, () => executeStep(runId, bare, 0, {}));
+    expect(r.status).toBe("FAILED");
+    expect(r.reasoning).toMatch(/not available/);
+    expect(loopMock).not.toHaveBeenCalled();
+  });
+
+  it("pause or cancel while waiting parks the step PENDING; a replaced attempt is a lost claim", async () => {
     const runId = await newRun();
     const running = step(runId, {});
     const { assignmentId, offer } = await claim(runId);
     await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
     await db.run.update({ where: { id: runId }, data: { status: "CANCELLED" } });
     const r = await running;
-    expect(r.lostOwnership).toBe(true);
-    expect((await db.runStep.findFirst({ where: { id: offer.stepId } }))!.status).toBe("RUNNING");
+    expect(r.status).toBe("INTERRUPTED");
+    const row = (await db.runStep.findFirst({ where: { id: offer.stepId } }))!;
+    expect(row.status).toBe("PENDING");
+    expect(row.reasoning).toMatch(/left RUNNING/);
+
+    const run2 = await newRun();
+    const running2 = step(run2, {});
+    const { offer: o2 } = await claim(run2);
+    await db.runStep.update({ where: { id: o2.stepId }, data: { startedAt: new Date(Date.now() + 5) } });
+    expect((await running2).lostOwnership).toBe(true);
   });
 });

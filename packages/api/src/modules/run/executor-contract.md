@@ -45,8 +45,8 @@ Base `/api/v1/executor/v1`. Every request carries the owner's access token
 (`Authorization: Bearer`). 404 while the contract is off (before
 authentication). Refusals are one generic `409 {"error":"refused"}`; nothing
 distinguishes "no such computer", "other tenant", "bad signature" or "lost
-race". All responses are `Cache-Control: private, no-store`. Rate limit 240
-per minute per user.
+race". All responses are `Cache-Control: private, no-store`. Rate limit 600
+per minute per user, shared by all of that user's computers.
 
 | Method and path | Body / query | Answer |
 |---|---|---|
@@ -54,7 +54,7 @@ per minute per user.
 | `DELETE /computers/:computerId` | none | `200 {status:"revoked"}`, `503` + `Retry-After: 1` on `conflict` (call again), else 409 |
 | `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state |
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
-| `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 at most every 15 s or the lease lapses |
+| `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 about every 5 s. The lease is 15 s; a lapsed lease is never renewed and the attempt cannot be claimed again |
 | `GET /assignments/:id/effect?computerId=` | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live |
 | `POST /settlements` | signed `settle` body | `200` settlement readback |
 | `GET /effects/:effectId` | none | `200` readback, `404` |
@@ -148,14 +148,24 @@ usual, then `runStepOnComputer` (`executor-worker.ts`):
    settlement, polling every `EXECUTOR_POLL_MS` (default 1 s);
 3. `succeeded`: the step is COMPLETED with output
    `{executor:{effectId, effectHash, resultHash, computer}}` (the last 12
-   characters of the computer id), cost 0; `failed`, `unclaimed`, `unknown`
-   or contract off: the step is FAILED with a plain reason; run cancelled or
-   attempt replaced: the claim is lost and nothing is written.
+   characters of the computer id), no model cost; `failed`, `unclaimed`,
+   `blocked`, `unknown` or contract off: the step is FAILED with a plain
+   reason; run paused or cancelled while waiting: the step goes back to
+   PENDING (INTERRUPTED, audit `executor.step_interrupted`); attempt replaced:
+   the claim is lost and nothing is written. Transient database errors while
+   waiting are retried until the deadline. Waits are capped at 4 min (claim)
+   and 10 min (settle) so the run heartbeat never goes stale.
 
-The FAILED step ends the assignment (trigger). An unknown effect then blocks
-every later dispatch of that step until it settles late or the owner
-abandons it. Offers use the same step order as the runner and require the
-stored step name to match the definition.
+Whether a step runs on a computer is decided by the passed definition OR the
+stored pipeline definition at that position (runner order, same name), so a
+caller that drops `config` (for example a rerun) can never run it on the
+server. Offers use the same order and name match.
+
+**One effect per step position.** A retry, resume or recovery opens a new
+`run_steps` row at the same position. Dispatch is refused for every attempt
+of a position while an earlier effect there is unknown, and for good once one
+succeeded (also a late success after the step gave up). Failed and abandoned
+effects do not block. The worker reports `blocked` with a plain reason.
 
 ## Owner abandon
 
@@ -183,8 +193,10 @@ happened: abandoning accepts that, and the step may be dispatched again.
 The exact effect hash is
 `sha256(JSON[ "braavo.execution-effect", 1, tenant, user, run, step, attempt, session, revision, stepIndex, name, sha256(canonical(input)) ])`
 from the server step snapshot at dispatch. Opaque to consumers: compare it,
-never recompute it. Every executor operation share-locks the active credential
-row in the same repeatable-read tenant transaction.
+never recompute it. Enroll, claim, report, dispatch and settle share-lock the
+active credential row in the same repeatable-read tenant transaction; revoke
+runs at read committed and writes it; abandon and the reads take no
+credential lock.
 
 ## What this is not
 
@@ -207,6 +219,14 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
   requested from the schema writer (side notes, MOB-04-schema-request.md).
 - `public_key` is still globally unique: a key holder can learn that the same
   key is enrolled elsewhere (needs the private key).
-- Deleting the user cascades credentials and, through steps, effects.
+- Deleting the user, run or step cascades credentials, assignments and
+  effects: the evidence goes, and with it the position block.
+- Two attempts of the same step position live at the same instant are not
+  serialized against each other (the runner opens a new row only after the
+  previous one stopped running).
+- The work snapshot is the step row's current input; it is the dispatched
+  input because a step's input only changes together with a new attempt,
+  which ends the assignment. The dispatch proof's `stepDigest` is computed at
+  read time, not stored at dispatch.
 - Tool-level effects inside a step are not individually dispatched.
 - No device, live or usability evidence.
