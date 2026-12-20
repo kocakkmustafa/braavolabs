@@ -10,6 +10,13 @@ datasource db {
 // ─── TENANT & AUTH ──────────────────────────────────────
 
 model Tenant {
+  budgetAlertDeliveries BudgetAlertDelivery[]
+  usageReports UsageReport[]
+  conversations Conversation[]
+  conversationCalls ConversationCall[]
+  telegramLinks TelegramLink[]
+  telegramUpdates TelegramUpdate[]
+  telegramJobConsents TelegramJobConsent[]
   mcpIssuerOperators McpIssuerOperator[]
   mcpBindingGrants McpBindingGrant[]
   jobAlerts JobAlert[]
@@ -153,6 +160,8 @@ model MediaAsset {
 }
 
 model User {
+  budgetAlertDeliveries BudgetAlertDelivery[]
+  telegramLinks TelegramLink[]
   executorCredentials ExecutorCredential[]
   scopedPermissions ScopedPermission[]
   workSessions WorkSession[]
@@ -508,6 +517,9 @@ model Agent {
   // modelModeConfig: { cheapModel?, compareModels?, confidenceThreshold?, budgetUsdCap? }.
   modelMode       ModelMode? @map("model_mode")
   modelModeConfig Json?      @map("model_mode_config")
+  // AJS-03 / MAL-01: monthly budget on the customer's own spend. NULL = not set; 0 = paid calls OFF.
+  // CHECK (>= 0) in migration 20261221000000_agent_budget.
+  monthlyBudgetUsd Decimal?  @map("monthly_budget_usd") @db.Decimal(12, 2)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
@@ -1858,6 +1870,8 @@ model ExternalConnection {
   lastError            String?                  @map("last_error") @db.Text
   // Incremental poll cursor (last external execution id / ISO timestamp).
   cursor               String?                  @db.Text
+  // ENT-10: moves only on a configuration change (trigger external_config_version), never on a poll.
+  configVersion        BigInt                   @default(1) @map("config_version")
   createdAt            DateTime                 @default(now()) @map("created_at")
   updatedAt            DateTime                 @updatedAt @map("updated_at")
 
@@ -3040,6 +3054,174 @@ model ExecutionEffect {
   outcome      String?
   resultHash   String?             @map("result_hash")
   assignment   ExecutionAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  grantConsumption ExecutionGrantConsumption?
 
   @@map("execution_effects")
+}
+
+// ---- Shared schema batch 2026-12-21 (migrations 20261221000100..0800) ----
+// Ledger tables below keep their rows until a parent (tenant or user) is erased
+// (trigger retain_ledger_row); transitions are enforced by triggers in the migrations.
+
+// AJS-03: one delivery per (budget alert, recipient).
+model BudgetAlertDelivery {
+  tenantId  String    @map("tenant_id")
+  alertId   String    @map("alert_id")
+  userId    String    @map("user_id")
+  attempts  Int       @default(0)
+  outcome   String
+  dueAt     DateTime? @map("due_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, alertId, userId])
+  @@index([tenantId, outcome, dueAt])
+  @@map("budget_alert_deliveries")
+}
+
+// MAL-01: client-reported usage (executor holds the key). Immutable after insert.
+model UsageReport {
+  tenantId     String   @map("tenant_id")
+  callId       String   @map("call_id")
+  binding      String
+  companyId    String   @map("company_id")
+  projectId    String?  @map("project_id")
+  agentId      String?  @map("agent_id")
+  runId        String?  @map("run_id")
+  route        String
+  provider     String
+  model        String
+  inputTokens  BigInt?  @map("input_tokens")
+  outputTokens BigInt?  @map("output_tokens")
+  costMicros   BigInt?  @map("cost_micros")
+  reportedAt   DateTime @map("reported_at") @db.Timestamptz(3)
+  receivedAt   DateTime @default(dbgenerated("clock_timestamp()")) @map("received_at") @db.Timestamptz(3)
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, callId])
+  @@index([tenantId, companyId, receivedAt])
+  @@map("usage_reports")
+}
+
+// EK1-04: server-issued conversation; closes once.
+model Conversation {
+  id          String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String             @map("tenant_id")
+  ownerUserId String             @map("owner_user_id")
+  createdAt   DateTime           @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(3)
+  closedAt    DateTime?          @map("closed_at") @db.Timestamptz(3)
+  tenant      Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  calls       ConversationCall[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, ownerUserId])
+  @@map("conversations")
+}
+
+// EK1-04: one row per provider attempt; open -> settled | cancelled, once.
+model ConversationCall {
+  tenantId       String       @map("tenant_id")
+  callId         String       @map("call_id")
+  conversationId String       @map("conversation_id") @db.Uuid
+  provider       String
+  model          String
+  state          String
+  actualMicros   BigInt?      @map("actual_micros")
+  inputTokens    Int?         @map("input_tokens")
+  outputTokens   Int?         @map("output_tokens")
+  createdAt      DateTime     @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(3)
+  closedAt       DateTime?    @map("closed_at") @db.Timestamptz(3)
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  conversation   Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([tenantId, callId])
+  @@index([tenantId, conversationId])
+  @@map("conversation_calls")
+}
+
+// AJS-10: Telegram account link. Partial unique index telegram_links_live_chat
+// (tenant_id, bot_id, chat_id) WHERE revoked_at IS NULL lives only in the migration.
+model TelegramLink {
+  tenantId       String               @map("tenant_id")
+  id             String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  botId          String               @map("bot_id")
+  chatId         String               @map("chat_id")
+  senderId       String               @map("sender_id")
+  userId         String               @map("user_id")
+  phoneSessionId String               @map("phone_session_id")
+  verifiedAt     DateTime             @map("verified_at") @db.Timestamptz(3)
+  expiresAt      DateTime             @map("expires_at") @db.Timestamptz(3)
+  revokedAt      DateTime?            @map("revoked_at") @db.Timestamptz(3)
+  tenant         Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user           User                 @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  updates        TelegramUpdate[]
+  consents       TelegramJobConsent[]
+
+  @@unique([tenantId, id])
+  @@index([userId])
+  @@map("telegram_links")
+}
+
+// AJS-10: verified private update; consumed_at then outcome are set once.
+model TelegramUpdate {
+  tenantId   String              @map("tenant_id")
+  botId      String              @map("bot_id")
+  updateId   String              @map("update_id")
+  linkId     String              @map("link_id") @db.Uuid
+  chatType   String              @map("chat_type")
+  issuedAt   DateTime            @map("issued_at") @db.Timestamptz(3)
+  receivedAt DateTime            @default(dbgenerated("clock_timestamp()")) @map("received_at") @db.Timestamptz(3)
+  message    String
+  operation  String
+  companyId  String              @map("company_id")
+  taskId     String?             @map("task_id")
+  approvalId String?             @map("approval_id")
+  consumedAt DateTime?           @map("consumed_at") @db.Timestamptz(3)
+  outcome    String?
+  tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  link       TelegramLink        @relation(fields: [tenantId, linkId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction)
+  consent    TelegramJobConsent?
+
+  @@id([tenantId, botId, updateId])
+  @@index([tenantId, linkId])
+  @@map("telegram_updates")
+}
+
+// AJS-10: independent one-job phone consent; revoked_at and consumed_at set once.
+model TelegramJobConsent {
+  tenantId       String         @map("tenant_id")
+  id             String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  linkId         String         @map("link_id") @db.Uuid
+  botId          String         @map("bot_id")
+  updateId       String         @map("update_id")
+  companyId      String         @map("company_id")
+  taskId         String         @map("task_id")
+  phoneUserId    String         @map("phone_user_id")
+  phoneSessionId String         @map("phone_session_id")
+  messageDigest  String         @map("message_digest")
+  planHash       String         @map("plan_hash")
+  confirmedAt    DateTime       @map("confirmed_at") @db.Timestamptz(3)
+  expiresAt      DateTime       @map("expires_at") @db.Timestamptz(3)
+  revokedAt      DateTime?      @map("revoked_at") @db.Timestamptz(3)
+  consumedAt     DateTime?      @map("consumed_at") @db.Timestamptz(3)
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  link           TelegramLink   @relation(fields: [tenantId, linkId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction)
+  update         TelegramUpdate @relation(fields: [tenantId, botId, updateId], references: [tenantId, botId, updateId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tenantId, botId, updateId])
+  @@index([tenantId, linkId])
+  @@map("telegram_job_consents")
+}
+
+// MOB-02: once-only consumption key per executor effect. Written only by the
+// definer consume_execution_grant; RLS denies every non-owner role.
+model ExecutionGrantConsumption {
+  effectId   String          @id @map("effect_id") @db.Uuid
+  tenantId   String          @map("tenant_id")
+  approvalId String          @unique @map("approval_id")
+  consumedAt DateTime        @default(dbgenerated("clock_timestamp()")) @map("consumed_at") @db.Timestamptz(3)
+  effect     ExecutionEffect @relation(fields: [effectId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("execution_grant_consumptions")
 }

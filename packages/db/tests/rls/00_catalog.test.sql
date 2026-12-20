@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(17);
+SELECT plan(20);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -151,6 +151,58 @@ SELECT is(
   E'bump_permission_epoch:true:search_path=pg_catalog:true\npermission_policy_epoch:true:search_path=pg_catalog:true\n'
   || 'agents,companies,company_members,mcp_binding_grants,mcp_bindings,mcp_preferences,users',
   'policy epoch definers are pinned without PUBLIC execute and bump on every authority input');
+
+-- Schema batch 2026-12-21: the two definers are pinned, SECURITY DEFINER and
+-- not executable by PUBLIC; every new trigger function is an invoker with a
+-- pinned path; the effect consumption key is closed to every non-owner role.
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname)
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('lock_ordered_review_signer', 'consume_execution_grant', 'retain_ledger_row', 'guard_budget_alert_delivery',
+                        'bump_external_config_version', 'guard_usage_report', 'guard_conversation', 'guard_conversation_call',
+                        'guard_telegram_fact')),
+  E'bump_external_config_version:false:search_path=pg_catalog:true\n'
+  || E'consume_execution_grant:true:search_path=pg_catalog,join_collapse_limit=1,jit=off:true\n'
+  || E'guard_budget_alert_delivery:false:search_path=pg_catalog:true\n'
+  || E'guard_conversation:false:search_path=pg_catalog:true\n'
+  || E'guard_conversation_call:false:search_path=pg_catalog:true\n'
+  || E'guard_telegram_fact:false:search_path=pg_catalog:true\n'
+  || E'guard_usage_report:false:search_path=pg_catalog:true\n'
+  || E'lock_ordered_review_signer:true:search_path=pg_catalog:true\n'
+  || 'retain_ledger_row:false:search_path=pg_catalog:true',
+  'schema batch functions: definers pinned without PUBLIC execute, triggers invoker with a pinned path');
+SELECT is(
+  (SELECT string_agg(c.relname || '.' || t.tgname || '>' || t.tgfoid::regproc::text, ',' ORDER BY c.relname, t.tgname)
+     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    WHERE NOT t.tgisinternal AND c.relname IN ('budget_alert_deliveries', 'usage_reports', 'conversations', 'conversation_calls',
+          'telegram_links', 'telegram_updates', 'telegram_job_consents', 'external_connections')),
+  'budget_alert_deliveries.budget_alert_delivery_transition>guard_budget_alert_delivery,'
+  || 'budget_alert_deliveries.retain_budget_alert_delivery>retain_ledger_row,'
+  || 'conversation_calls.conversation_call_transition>guard_conversation_call,'
+  || 'conversation_calls.retain_conversation_call>retain_ledger_row,'
+  || 'conversations.conversation_transition>guard_conversation,'
+  || 'conversations.retain_conversation>retain_ledger_row,'
+  || 'external_connections.external_config_version>bump_external_config_version,'
+  || 'telegram_job_consents.retain_telegram_consent>retain_ledger_row,'
+  || 'telegram_job_consents.telegram_consent_fact>guard_telegram_fact,'
+  || 'telegram_links.retain_telegram_link>retain_ledger_row,'
+  || 'telegram_links.telegram_link_fact>guard_telegram_fact,'
+  || 'telegram_updates.retain_telegram_update>retain_ledger_row,'
+  || 'telegram_updates.telegram_update_fact>guard_telegram_fact,'
+  || 'usage_reports.retain_usage_report>retain_ledger_row,'
+  || 'usage_reports.usage_report_immutable>guard_usage_report',
+  'schema batch tables carry their transition and retention triggers');
+SELECT is(
+  (SELECT string_agg(policyname || ':' || cmd || ':' || qual, E'\n') FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'execution_grant_consumptions')
+   || E'\n' || (SELECT count(*)::text FROM pg_class WHERE relname IN ('budget_alert_deliveries', 'usage_reports', 'conversations',
+       'conversation_calls', 'telegram_links', 'telegram_updates', 'telegram_job_consents', 'execution_grant_consumptions')
+       AND relnamespace = 'public'::regnamespace AND relrowsecurity)
+   || E'\n' || (SELECT indexdef FROM pg_indexes WHERE indexname = 'execution_assignments_live_computer'),
+  E'tenant_rls:ALL:((tenant_id = current_tenant_id()) AND false)\n8\n'
+  || 'CREATE INDEX execution_assignments_live_computer ON public.execution_assignments USING btree (tenant_id, computer_id) WHERE (NOT ended)',
+  'schema batch: consumption key closed, every new table under RLS, live-computer index present');
 
 SELECT * FROM finish();
 ROLLBACK;
