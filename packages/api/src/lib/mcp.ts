@@ -91,7 +91,12 @@ async function callMcp<T>(
     // exact server-owned egress rule. Credential-free discovery stays on the
     // SSRF guard below and is outside the rule source.
     const authority = guarded || process.env.MCP_RUN_AUTHORITY === "true";
-    res = authority && (invoking || Object.keys(auth).length > 0 || hasQuery)
+    const secret = Object.keys(auth).length > 0 || hasQuery;
+    // Keep the actionable cleartext refusal: never let a credential go over http.
+    if (authority && secret && !baseUrl.startsWith("https://")) {
+      throw new SsrfError("HTTPS is required for this destination");
+    }
+    res = authority && (invoking || secret)
       ? await egressFetch("mcp", baseUrl, init)
       : await safeExternalFetch(baseUrl, init, {
           // Credentials must never travel in cleartext: HTTPS is mandatory

@@ -23,23 +23,24 @@ export interface EgressRule {
   readonly providerProof: "none";
 }
 
-function rule(spec: Omit<EgressRule, "host" | "port">): EgressRule {
+/** Validates one rule. Exported only so the load-time checks are testable. */
+export function defineEgressRule(spec: Omit<EgressRule, "host" | "port">): EgressRule {
   const url = new URL(spec.url);
   // Canonical, credential-free HTTPS only, so an exact string match is the
   // whole decision and the socket target equals the rule.
   if (url.href !== spec.url || url.protocol !== "https:" || url.username || url.password ||
-      url.search || url.hash || url.port !== "" || spec.purposes.length === 0) {
+      /[?#]/.test(spec.url) || url.port !== "" || spec.purposes.length === 0) {
     throw new Error(`Invalid egress rule ${spec.id}`);
   }
   return Object.freeze({ ...spec, purposes: Object.freeze([...spec.purposes]), host: url.hostname, port: 443 });
 }
 
 const RULES: readonly EgressRule[] = Object.freeze([
-  rule({
+  defineEgressRule({
     id: "github.identity", provider: "github", url: "https://api.github.com/user",
     method: "GET", purposes: ["identity"], providerProof: "none",
   }),
-  rule({
+  defineEgressRule({
     id: "github.mcp", provider: "github", url: "https://api.githubcopilot.com/mcp/",
     method: "POST", purposes: ["probe", "mcp"], providerProof: "none",
   }),

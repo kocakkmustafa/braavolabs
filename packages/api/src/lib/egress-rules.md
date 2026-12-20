@@ -21,9 +21,17 @@ policy built from the rule, resolves DNS afresh on every call, rejects any
 unsafe answer, pins the socket to the validated address on a fresh socket and
 never follows a redirect.
 
+Side effect, intended: in authority mode no credential-bearing connector other
+than a rule destination can be discovered, installed with a live probe or
+refreshed. Cleartext `http://` with credentials keeps the "HTTPS is required"
+refusal before DNS.
+
 ## Outside the rule source (unchanged, recorded)
 
-- Credential-free MCP discovery: SSRF guard only, no secret leaves.
+- MCP discovery without an auth header or query string: SSRF guard only (fresh
+  validation, same-origin redirects). The rule source does not cover a secret
+  placed in the URL path by a connector publisher; such a URL is treated as
+  credential-free.
 - Legacy mode with `MCP_RUN_AUTHORITY` off: SSRF guard only.
 - OAuth token refresh and upstream revoke (`oauth-refresh.ts`,
   `connector-lifecycle.ts`): SSRF guard and same-site check. OAuth2 installs
