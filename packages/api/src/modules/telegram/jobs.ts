@@ -26,6 +26,7 @@ const record = z.strictObject({
 });
 
 type Tx = Prisma.TransactionClient;
+export const START_WAIT_MS = 20_000;
 type Request = { message: string; workspaceId: string; planHash: string; idempotencyKey: string };
 
 // Test adapters only. take runs inside transaction: it must scope lookup by
@@ -61,24 +62,32 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
           c.phone.sessionId !== actor.sessionId || c.updateId !== updateId ||
           c.companyId !== e.companyId || c.taskId !== e.taskId) return false;
 
-      const now = (await grantClockIn(tx)).getTime();
-      if (owner.verifiedAt > e.issuedAt || e.issuedAt > c.confirmedAt || c.confirmedAt.getTime() > now ||
-          now - e.issuedAt.getTime() >= 60_000 || now >= owner.expiresAt.getTime() ||
-          now >= c.expiresAt.getTime()) return false;
-
       // FOR SHARE on the sole OWNER membership and its user until this
       // transaction ends, after jobs/start answered: removal, demotion or user
       // deletion waits for creation to finish.
       if (await currentOwner(tx, tenantId, e.companyId) !== actor.userId) return false;
 
+      // Read the clock after the lock wait, so a delayed lock cannot start an expired consent.
+      const now = (await grantClockIn(tx)).getTime();
+      if (owner.verifiedAt > e.issuedAt || e.issuedAt > c.confirmedAt || c.confirmedAt.getTime() > now ||
+          now - e.issuedAt.getTime() >= 60_000 || now >= owner.expiresAt.getTime() ||
+          now >= c.expiresAt.getTime()) return false;
+
       const key = createHash("sha256").update(JSON.stringify([e.botId, updateId])).digest("hex");
+      let timer: NodeJS.Timeout | undefined;
       try {
-        return await source.start(actor, {
+        // Answer before the interactive transaction timeout (DB_TX_TIMEOUT_MS, 30 s by
+        // default) so the consumption still commits. A late answer is ambiguous:
+        // evidence is kept, the hold ends and the idempotency key absorbs any retry.
+        const late = new Promise<number>(resolve => { timer = setTimeout(resolve, START_WAIT_MS, 0); });
+        return await Promise.race([source.start(actor, {
           message: e.message, workspaceId: e.companyId, planHash: c.planHash, idempotencyKey: "telegram:" + key,
-        }) === 201;
+        }), late]) === 201;
       } catch {
         // Ambiguous outcome: keep the consumed evidence; the idempotency key absorbs any retry.
         return false;
+      } finally {
+        clearTimeout(timer);
       }
     });
   } catch {

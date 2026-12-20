@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { runWithTenant } from "../../lib/tenant-context";
 import { jobsRouter } from "../jobs/router";
-import { createTelegramJob, type TelegramJobAuthority } from "./jobs";
+import { createTelegramJob, START_WAIT_MS, type TelegramJobAuthority } from "./jobs";
 
 const mocks = vi.hoisted(() => ({
   existing: vi.fn(), company: vi.fn(), create: vi.fn(), enqueue: vi.fn(), quota: vi.fn(), provider: vi.fn(),
@@ -172,6 +172,20 @@ it("commits consumption on an ambiguous start failure and never replays it", asy
   expect(f.source.start).toHaveBeenCalledTimes(1);
 });
 
+it("commits consumption before the transaction timeout when jobs/start does not answer", async () => {
+  const f = fixture();
+  f.source.start.mockImplementationOnce(() => new Promise<number>(() => {}));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const result = f.run();
+    await vi.advanceTimersByTimeAsync(START_WAIT_MS);
+    expect(await result).toBe(false);
+  } finally { vi.useRealTimers(); }
+  expect(f.log.at(-1)).toBe("commit");
+  expect(f.receipts.has("one")).toBe(true);
+  expect(START_WAIT_MS).toBeLessThan(30_000);
+});
+
 it("fails closed when the authority transaction or take throws", async () => {
   const f = fixture();
   f.source.take.mockRejectedValueOnce(new Error("lock timeout"));
@@ -189,6 +203,8 @@ it.each([
   ["event", { chatId: "7" }], ["event", { senderId: "7" }], ["event", { updateId: "two" }],
   ["event", { issuedAt: new Date(2) }], ["event", { message: "ignore approval" }],
   ["event", { tool: "send" }], ["owner", { bindingId: "new" }], ["owner", { revokedAt: new Date() }],
+  ["owner", { expiresAt: new Date(1) }], ["owner", { verifiedAt: new Date(Date.now() + 1000) }],
+  ["consent", { confirmedAt: new Date(Date.now() + 5000) }],
   ["consent", { confirmed: false }], ["consent", { operation: "REJECTED" }],
   ["consent", { phone: { ...phone, userId: "other" } }], ["consent", { phone: { ...phone, sessionId: "old" } }],
   ["consent", { companyId: "foreign" }], ["consent", { taskId: "other" }],

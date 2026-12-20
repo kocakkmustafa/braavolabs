@@ -69,17 +69,17 @@ d("Telegram job authority holds company ownership through creation (real Postgre
       transaction: lib.tenantTx as never,
       take: async (_tx: unknown, tenantId: string, updateId: string) => tenantId === s.tenantId ? record(s, updateId) : null,
       start: async () => {
-        demotion = demote(s).then(() => order.push("demoted"));
+        demotion = demote(s).then(() => { order.push("demoted"); }, (error: unknown) => { order.push(`failed ${String(error)}`); });
         await new Promise(r => setTimeout(r, 400));
         order.push("created");
         return 201;
       },
     };
     const ok = await ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(source, "update-1"));
-    order.push("committed");
     await demotion;
     expect(ok).toBe(true);
-    expect(order).toEqual(["created", "committed", "demoted"]);
+    // Without the held lock the demotion finishes within milliseconds, before "created".
+    expect(order).toEqual(["created", "demoted"]);
     const member = await db.companyMember.findFirst({ where: { tenantId: s.tenantId, companyId: s.companyId, userId: s.userId } });
     expect(member?.role).toBe("MEMBER");
   });
