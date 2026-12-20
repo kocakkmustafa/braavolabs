@@ -14,6 +14,7 @@
  */
 
 import { requireMediaAccess } from "./media-access";
+import { mediaGenerateOperation, requireVerifiedCaller } from "./caller-identity";
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
@@ -171,7 +172,8 @@ mediaRouter.post("/preview", async (req, res, next) => {
 
 // ─── POST /generate ─────────────────────────────────────────────────────────
 
-mediaRouter.post("/generate", async (req, res, next) => {
+// EK1-06: model access only for a verified calling installation (caller-identity.md).
+mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), async (req, res, next) => {
   try {
     if ((req.body as { kind?: unknown } | null | undefined)?.kind === "video") {
       throw new AppError(400, VIDEO_NOT_AVAILABLE_MESSAGE);
