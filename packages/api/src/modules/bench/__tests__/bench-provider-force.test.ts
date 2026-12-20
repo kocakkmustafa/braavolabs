@@ -6,9 +6,8 @@
  * `opts.provider`. Covered here:
  *   • candidate + judge calls carry aiConfigOverride (provider really forced),
  *   • env key resolution order: BENCH_<PROVIDER>_KEY > system key,
- *   • cloud combination without any key → SKIP + report (no error, no
- *     phantom BenchRun row, zero tokens spent),
- *   • missing judge (ANTHROPIC) key → SKIP before burning candidate tokens,
+ *   • GOZ-10 spending policy: a cloud candidate or judge (platform/env key)
+ *     → SKIP before any call, audit row PLATFORM_SPEND_OFF,
  *   • local providers run keyless (never key-skipped),
  *   • BenchRun row records the ACTUALLY-used model + per-task toolUseMode.
  */
@@ -41,6 +40,7 @@ vi.mock("../../../lib/db", () => ({
     benchRun: {
       create: (...a: unknown[]) => benchRunCreate(...a),
       findFirst: (...a: unknown[]) => benchRunFindFirst(...a),
+      findMany: async () => [],
     },
   },
 }));
@@ -82,11 +82,29 @@ function loopResult(partial: Record<string, unknown> = {}) {
     totalCostUsd: 0.01,
     totalToolCalls: 0,
     toolUseMode: "native",
-    provider: "GROQ",
-    model: "llama-3.3-70b-versatile",
+    provider: "OLLAMA",
+    model: "qwen2.5:7b",
     ...partial,
   };
 }
+
+function judgeResult(partial: Record<string, unknown> = {}) {
+  return loopResult({
+    finalContent: '{"score": 8, "notes": "solid"}',
+    totalCostUsd: 0.002,
+    provider: "LMSTUDIO",
+    model: "judge-local",
+    ...partial,
+  });
+}
+
+// GOZ-10: local candidate + local judge — the only route the spending policy admits.
+const LOCAL = {
+  suiteSlug: "agent-reasoning",
+  provider: "OLLAMA" as const,
+  model: "qwen2.5:7b",
+  judge: { provider: "LMSTUDIO" as const, model: "judge-local" },
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -99,15 +117,10 @@ beforeEach(() => {
   benchSuiteFindUnique.mockResolvedValue(SUITE);
   benchRunCreate.mockResolvedValue({ id: "run-1" });
   benchRunFindFirst.mockResolvedValue(null);
-  // Default: candidate answer, then judge verdict — alternating per task.
+  // Default: candidate answer (OLLAMA), then judge verdict (LMSTUDIO) — alternating per task.
   runAgentLoopMock.mockImplementation(async (cfg: { aiConfigOverride?: { provider: string } }) =>
-    cfg.aiConfigOverride?.provider === "ANTHROPIC"
-      ? loopResult({
-          finalContent: '{"score": 8, "notes": "solid"}',
-          totalCostUsd: 0.002,
-          provider: "ANTHROPIC",
-          model: "claude-sonnet-4-5-20250929",
-        })
+    cfg.aiConfigOverride?.provider === "LMSTUDIO"
+      ? judgeResult()
       : loopResult(),
   );
 });
@@ -157,82 +170,62 @@ describe("resolveBenchProviderConfig — env key resolution", () => {
   });
 });
 
-// ── Skip path: no key → report, no error, no phantom row ──
+// ── GOZ-10 spending policy: cloud routes refused before any call ──
 
-describe("runBenchSuite — skip without keys", () => {
-  it("skips a cloud combination with no key: reports, spends nothing, writes only a SKIPPED audit row", async () => {
-    const result = await runBenchSuite({
-      suiteSlug: "agent-reasoning",
-      provider: "GROQ",
-      model: "llama-3.3-70b-versatile",
-    });
-
+describe("runBenchSuite — platform spend OFF (founder policy 2026-12-20)", () => {
+  it("refuses a cloud candidate even with a key present: no call, SKIPPED audit row", async () => {
+    process.env.BENCH_GROQ_KEY = "gsk-bench";
+    const result = await runBenchSuite({ suiteSlug: "agent-reasoning", provider: "GROQ", model: "llama-3.3-70b-versatile" });
     expect(result).toEqual({
-      skipped: true,
-      provider: "GROQ",
-      model: "llama-3.3-70b-versatile",
-      reason: expect.stringContaining("BENCH_GROQ_KEY"),
+      skipped: true, provider: "GROQ", model: "llama-3.3-70b-versatile",
+      reason: expect.stringContaining("platform keys"),
     });
     expect(runAgentLoopMock).not.toHaveBeenCalled();
     expect(benchRunCreate).toHaveBeenCalledExactlyOnceWith({
       data: expect.objectContaining({
         suiteId: "suite-1", provider: "GROQ", scoresByTask: [], scoreNormalised: 0,
-        costUsd: 0, status: "SKIPPED", errorCode: "NO_CANDIDATE_KEY",
-        durationMs: expect.any(Number),
+        costUsd: 0, status: "SKIPPED", errorCode: "PLATFORM_SPEND_OFF", durationMs: expect.any(Number),
       }),
     });
   });
 
-  it("skips when the judge (ANTHROPIC) key is missing — BEFORE burning candidate tokens", async () => {
-    process.env.BENCH_GROQ_KEY = "gsk-bench";
-    envMock.ANTHROPIC_API_KEY = undefined;
-
-    const result = await runBenchSuite({
-      suiteSlug: "agent-reasoning",
-      provider: "GROQ",
-      model: "llama-3.3-70b-versatile",
-    });
-
-    expect(result).toMatchObject({
-      skipped: true,
-      reason: expect.stringContaining("judge"),
-    });
+  it("refuses a local candidate judged by a cloud judge BEFORE burning candidate tokens", async () => {
+    const result = await runBenchSuite({ ...LOCAL, judge: { provider: "ANTHROPIC", model: "claude-sonnet-5-5" } });
+    expect(result).toMatchObject({ skipped: true });
     expect(runAgentLoopMock).not.toHaveBeenCalled();
-    expect(benchRunCreate).toHaveBeenCalledExactlyOnceWith({
-      data: expect.objectContaining({ status: "SKIPPED", errorCode: "NO_JUDGE_KEY", scoreNormalised: 0 }),
-    });
+    expect(benchRunCreate.mock.calls[0][0].data).toMatchObject({ status: "SKIPPED", errorCode: "PLATFORM_SPEND_OFF" });
+  });
+
+  it("refuses an explicit effort the exact endpoint cannot apply, before any call", async () => {
+    const result = await runBenchSuite({ ...LOCAL, reasoningEffort: "high" });
+    expect(result).toMatchObject({ skipped: true, reason: expect.stringContaining("reasoning effort") });
+    expect(runAgentLoopMock).not.toHaveBeenCalled();
+    expect(benchRunCreate.mock.calls[0][0].data).toMatchObject({ status: "SKIPPED", errorCode: "UNSUPPORTED_EFFORT" });
+  });
+
+  it("rejects an out-of-range cost cap before anything runs", async () => {
+    await expect(runBenchSuite({ ...LOCAL, maxCostUsd: 2 })).rejects.toThrow("cost cap");
+    await expect(runBenchSuite({ ...LOCAL, maxCostUsd: Number.NaN })).rejects.toThrow("cost cap");
+    expect(runAgentLoopMock).not.toHaveBeenCalled();
+    expect(benchRunCreate).not.toHaveBeenCalled();
   });
 });
 
 // ── Forced provider: aiConfigOverride really reaches the loop ──
 
 describe("runBenchSuite — provider×model genuinely forced (D-010)", () => {
-  it("passes aiConfigOverride to candidate calls and pins the judge to Anthropic", async () => {
-    process.env.BENCH_GROQ_KEY = "gsk-bench";
-
-    const result = await runBenchSuite({
-      suiteSlug: "agent-reasoning",
-      provider: "GROQ",
-      model: "llama-3.3-70b-versatile",
-    });
+  it("passes aiConfigOverride to candidate and judge calls", async () => {
+    const result = await runBenchSuite(LOCAL);
 
     // 2 tasks × (candidate + judge) = 4 loop calls
     expect(runAgentLoopMock).toHaveBeenCalledTimes(4);
-
     const candidateCall = runAgentLoopMock.mock.calls[0][0];
-    expect(candidateCall.aiConfigOverride).toEqual({
-      provider: "GROQ",
-      model: "llama-3.3-70b-versatile",
-      apiKey: "gsk-bench",
-    });
-    expect(candidateCall.model).toBe("llama-3.3-70b-versatile");
-
+    expect(candidateCall.aiConfigOverride).toEqual({ provider: "OLLAMA", model: "qwen2.5:7b", apiKey: "" });
+    expect(candidateCall.model).toBe("qwen2.5:7b");
+    expect(candidateCall).not.toHaveProperty("reasoningEffort");
     const judgeCall = runAgentLoopMock.mock.calls[1][0];
-    expect(judgeCall.aiConfigOverride).toEqual({
-      provider: "ANTHROPIC",
-      model: "claude-sonnet-5-5",
-      apiKey: "sk-ant-system-key",
-    });
+    expect(judgeCall.aiConfigOverride).toEqual({ provider: "LMSTUDIO", model: "judge-local", apiKey: "" });
+    expect(judgeCall.model).toBe("judge-local");
 
     expect(result.skipped).toBe(false);
     if (!result.skipped) {
@@ -242,28 +235,29 @@ describe("runBenchSuite — provider×model genuinely forced (D-010)", () => {
     }
   });
 
-  it("persists the ACTUALLY-used provider/model and per-task toolUseMode on the BenchRun row", async () => {
-    process.env.BENCH_GROQ_KEY = "gsk-bench";
-    // Loop reports a different actually-used model + a prompt-fallback task.
-    runAgentLoopMock.mockImplementation(async (cfg: { aiConfigOverride?: { provider: string } }) =>
-      cfg.aiConfigOverride?.provider === "ANTHROPIC"
-        ? loopResult({ finalContent: '{"score": 6, "notes": "ok"}', totalCostUsd: 0.002 })
-        : loopResult({ model: "llama-3.3-70b-versatile-actual", toolUseMode: "prompt-fallback" }),
+  it("defaults the judge to the candidate's own local endpoint and model", async () => {
+    runAgentLoopMock.mockImplementation(async (cfg: { systemPrompt: string }) =>
+      cfg.systemPrompt.startsWith("You are an impartial grader") ? judgeResult({ provider: "OLLAMA", model: "qwen2.5:7b" }) : loopResult(),
     );
+    await runBenchSuite({ suiteSlug: "agent-reasoning", provider: "OLLAMA", model: "qwen2.5:7b" });
+    expect(runAgentLoopMock.mock.calls[1][0].aiConfigOverride).toEqual({ provider: "OLLAMA", model: "qwen2.5:7b", apiKey: "" });
+    expect(benchRunCreate.mock.calls[0][0].data.scoresByTask[0]).toMatchObject({ judgeProvider: "OLLAMA", judgeModel: "qwen2.5:7b" });
+  });
 
-    await runBenchSuite({
-      suiteSlug: "agent-reasoning",
-      provider: "GROQ",
-      model: "llama-3.3-70b-versatile",
-    });
-
+  it("persists the ACTUALLY-used provider/model and per-task toolUseMode on the BenchRun row", async () => {
+    runAgentLoopMock.mockImplementation(async (cfg: { aiConfigOverride?: { provider: string } }) =>
+      cfg.aiConfigOverride?.provider === "LMSTUDIO"
+        ? judgeResult({ finalContent: '{"score": 6, "notes": "ok"}' })
+        : loopResult({ model: "qwen2.5:7b-actual", toolUseMode: "prompt-fallback" }),
+    );
+    await runBenchSuite(LOCAL);
     expect(benchRunCreate).toHaveBeenCalledExactlyOnceWith({
       data: expect.objectContaining({
-        provider: "GROQ",
-        model: "llama-3.3-70b-versatile-actual",
+        provider: "OLLAMA",
+        model: "qwen2.5:7b-actual",
         scoresByTask: [
-          expect.objectContaining({ taskId: "t1", score: 6, toolUseMode: "prompt-fallback" }),
-          expect.objectContaining({ taskId: "t2", score: 6, toolUseMode: "prompt-fallback" }),
+          expect.objectContaining({ taskId: "t1", score: 6, toolUseMode: "prompt-fallback", model: "qwen2.5:7b-actual" }),
+          expect.objectContaining({ taskId: "t2", score: 6, toolUseMode: "prompt-fallback", model: "qwen2.5:7b-actual" }),
         ],
       }),
     });
@@ -274,16 +268,11 @@ describe("runBenchSuite — provider×model genuinely forced (D-010)", () => {
 
 describe("runBenchSuite — FAILED audit row", () => {
   it("writes a FAILED row (constant code, no raw error) and rethrows the original error", async () => {
-    process.env.BENCH_GROQ_KEY = "gsk-bench";
     runAgentLoopMock.mockRejectedValue(new Error("boom sk-secret-123 stack"));
-
-    await expect(
-      runBenchSuite({ suiteSlug: "agent-reasoning", provider: "GROQ", model: "m", notes: "n" }),
-    ).rejects.toThrow("boom");
-
+    await expect(runBenchSuite({ ...LOCAL, notes: "n" })).rejects.toThrow("boom");
     expect(benchRunCreate).toHaveBeenCalledExactlyOnceWith({
       data: expect.objectContaining({
-        suiteId: "suite-1", provider: "GROQ", model: "m", scoresByTask: [], scoreNormalised: 0,
+        suiteId: "suite-1", provider: "OLLAMA", model: "qwen2.5:7b", scoresByTask: [], scoreNormalised: 0,
         costUsd: 0, status: "FAILED", errorCode: "RUN_ERROR", notes: "n",
         durationMs: expect.any(Number),
       }),
@@ -292,37 +281,26 @@ describe("runBenchSuite — FAILED audit row", () => {
   });
 
   it("FAILED row carries the cost spent before the failure", async () => {
-    process.env.BENCH_GROQ_KEY = "gsk-bench";
     let n = 0;
     runAgentLoopMock.mockImplementation(async (cfg: { aiConfigOverride?: { provider: string } }) => {
       if (++n > 2) throw new Error("boom");
-      return cfg.aiConfigOverride?.provider === "ANTHROPIC"
-        ? loopResult({ finalContent: '{"score": 6, "notes": "ok"}', totalCostUsd: 0.002 })
-        : loopResult();
+      return cfg.aiConfigOverride?.provider === "LMSTUDIO" ? judgeResult() : loopResult();
     });
-    await expect(
-      runBenchSuite({ suiteSlug: "agent-reasoning", provider: "GROQ", model: "m" }),
-    ).rejects.toThrow("boom");
+    await expect(runBenchSuite(LOCAL)).rejects.toThrow("boom");
     const row = benchRunCreate.mock.calls[0][0].data;
     expect(row.status).toBe("FAILED");
     expect(row.costUsd).toBeCloseTo(0.012, 9);
   });
 
   it("a failing audit-row write never masks the original error", async () => {
-    process.env.BENCH_GROQ_KEY = "gsk-bench";
     runAgentLoopMock.mockRejectedValue(new Error("boom"));
     benchRunCreate.mockRejectedValue(new Error("db down"));
-    await expect(
-      runBenchSuite({ suiteSlug: "agent-reasoning", provider: "GROQ", model: "m" }),
-    ).rejects.toThrow("boom");
+    await expect(runBenchSuite(LOCAL)).rejects.toThrow("boom");
   });
 
   it("writes no row when the suite is unknown", async () => {
-    process.env.BENCH_GROQ_KEY = "gsk-bench";
     benchSuiteFindUnique.mockResolvedValue(null);
-    await expect(
-      runBenchSuite({ suiteSlug: "nope", provider: "GROQ", model: "m" }),
-    ).rejects.toThrow("not found");
+    await expect(runBenchSuite({ ...LOCAL, suiteSlug: "nope" })).rejects.toThrow("not found");
     expect(benchRunCreate).not.toHaveBeenCalled();
   });
 });
@@ -346,7 +324,7 @@ describe("runBenchSuite — non-completed dedup", () => {
     expect(benchRunFindFirst).toHaveBeenCalledExactlyOnceWith({
       where: {
         suiteId: "suite-1", provider: "GROQ", model: "m", status: "SKIPPED",
-        errorCode: "NO_CANDIDATE_KEY",
+        errorCode: "PLATFORM_SPEND_OFF",
         ranAt: { gte: new Date(NOW - BENCH_NONCOMPLETED_DEDUP_WINDOW_MS) },
       },
       select: { id: true },
@@ -355,15 +333,12 @@ describe("runBenchSuite — non-completed dedup", () => {
   });
 
   it("does not write a second costless FAILED row but still rethrows the original error", async () => {
-    process.env.BENCH_GROQ_KEY = "gsk-bench";
     runAgentLoopMock.mockRejectedValue(new Error("boom"));
     benchRunFindFirst.mockResolvedValue({ id: "existing" });
-    await expect(
-      runBenchSuite({ suiteSlug: "agent-reasoning", provider: "GROQ", model: "m" }),
-    ).rejects.toThrow("boom");
+    await expect(runBenchSuite(LOCAL)).rejects.toThrow("boom");
     expect(benchRunFindFirst).toHaveBeenCalledExactlyOnceWith({
       where: {
-        suiteId: "suite-1", provider: "GROQ", model: "m", status: "FAILED",
+        suiteId: "suite-1", provider: "OLLAMA", model: "qwen2.5:7b", status: "FAILED",
         errorCode: "RUN_ERROR",
         ranAt: { gte: new Date(NOW - BENCH_NONCOMPLETED_DEDUP_WINDOW_MS) },
       },
@@ -373,18 +348,13 @@ describe("runBenchSuite — non-completed dedup", () => {
   });
 
   it("a FAILED run that spent money is never deduplicated", async () => {
-    process.env.BENCH_GROQ_KEY = "gsk-bench";
     let n = 0;
     runAgentLoopMock.mockImplementation(async (cfg: { aiConfigOverride?: { provider: string } }) => {
       if (++n > 2) throw new Error("boom");
-      return cfg.aiConfigOverride?.provider === "ANTHROPIC"
-        ? loopResult({ finalContent: '{"score": 6, "notes": "ok"}', totalCostUsd: 0.002 })
-        : loopResult();
+      return cfg.aiConfigOverride?.provider === "LMSTUDIO" ? judgeResult() : loopResult();
     });
     benchRunFindFirst.mockResolvedValue({ id: "existing" });
-    await expect(
-      runBenchSuite({ suiteSlug: "agent-reasoning", provider: "GROQ", model: "m" }),
-    ).rejects.toThrow("boom");
+    await expect(runBenchSuite(LOCAL)).rejects.toThrow("boom");
     expect(benchRunFindFirst).not.toHaveBeenCalled();
     expect(benchRunCreate).toHaveBeenCalledTimes(1);
     expect(benchRunCreate.mock.calls[0][0].data.costUsd).toBeGreaterThan(0);

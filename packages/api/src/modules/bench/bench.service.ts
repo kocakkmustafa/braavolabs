@@ -17,6 +17,13 @@
  * `GROQ_API_KEY`, generic `<PROVIDER>_API_KEY`). A cloud combination
  * without any key is SKIPPED with a report — not an error.
  *
+ * GOZ-10 (founder spending policy 2026-12-20): those environment keys are
+ * platform keys, so a cloud candidate or judge is now refused (SKIPPED,
+ * PLATFORM_SPEND_OFF) before any call; only local endpoints run. Each task
+ * records the executed profile (served provider/model, role, applied effort,
+ * judge), each run is held under an evaluation cost cap, and a completed run
+ * is compared with the previous run of the same recorded profile and judge.
+ *
  * BRA-P1-05-N2: SKIPPED and FAILED combinations leave an audit BenchRun row
  * (status + constant errorCode, scoresByTask [], score 0, cost 0, real
  * duration, no raw error text). The public leaderboard filters them out.
@@ -24,12 +31,21 @@
 
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { AppError } from "../../middleware/error";
 import { runWithoutTenant } from "../../lib/tenant-context";
 import { env } from "../../config/env";
 import { runAgentLoop } from "../agent/claude";
 import { LOCAL_PROVIDERS, type AIClientConfig } from "../../services/ai-client";
+import {
+  assertReasoningEffortSupported,
+  UnsupportedReasoningEffortError,
+  type ReasoningEffort,
+} from "../../services/reasoning-effort";
+import { compareWithHistory, type BenchHistoryComparison } from "./bench-history";
 import { BUILTIN_SUITES, type BenchTask } from "./suites";
 import {
+  BENCH_DEFAULT_MAX_COST_USD,
+  BENCH_MAX_COST_CAP_USD,
   BENCH_ERROR_CODE,
   BENCH_RUN_STATUS,
   type BenchErrorCode,
@@ -66,20 +82,37 @@ async function seedBenchSuitesImpl(): Promise<void> {
 
 export interface RunBenchOptions {
   suiteSlug: string;
-  provider:
-    | "ANTHROPIC" | "OPENAI" | "GOOGLE" | "MISTRAL" | "GROQ" | "OPENROUTER"
-    | "DEEPSEEK" | "KIMI" | "QWEN" | "OLLAMA" | "LMSTUDIO";
+  provider: BenchProviderName;
   model: string;
   notes?: string;
+  /** GOZ-10: agent role the candidate is executed as (stated in its system
+   * prompt and recorded per task). Absent = no role. */
+  role?: string;
+  /** GOZ-10: explicit reasoning effort, sent only where the exact endpoint
+   * supports it (else the run is refused before any call). Absent = provider
+   * default, recorded as unknown (null). */
+  reasoningEffort?: ReasoningEffort;
+  /** GOZ-10: judge model. Absent = the candidate's own local endpoint and
+   * model (recorded per task, so history only compares like judges). */
+  judge?: { provider: BenchProviderName; model: string };
+  /** GOZ-10: evaluation cost cap for this run (candidate + judge, USD). */
+  maxCostUsd?: number;
 }
 
-export type BenchProviderName = RunBenchOptions["provider"];
+export type BenchProviderName =
+  | "ANTHROPIC" | "OPENAI" | "GOOGLE" | "MISTRAL" | "GROQ" | "OPENROUTER"
+  | "DEEPSEEK" | "KIMI" | "QWEN" | "OLLAMA" | "LMSTUDIO";
 
 /** Discriminated result: a combination either ran and persisted a
  * BenchRun row, or was skipped (no key for a cloud provider) — skipping
  * is a report, not an error (plan T5 / D-010). */
 export type RunBenchResult =
-  | { skipped: false; runId: string; score: number; cost: number }
+  | {
+      skipped: false; runId: string; score: number; cost: number;
+      /** GOZ-10: this run against the previous completed run of the same
+       * recorded profile and judge; null when there is none. */
+      history?: BenchHistoryComparison | null;
+    }
   | { skipped: true; provider: BenchProviderName; model: string; reason: string };
 
 interface TaskScore {
@@ -90,11 +123,24 @@ interface TaskScore {
    * Persisted inside scoresByTask so the BenchRun row records what
    * actually happened on the wire. */
   toolUseMode: string | null;
+  /** GOZ-10 executed profile: what actually served this task (loop-reported
+   * provider/model; null when the loop did not report it). */
+  provider: string | null;
+  model: string | null;
+  role?: string;
+  /** Present only when an explicit effort was applied on the wire. */
+  reasoningEffort?: ReasoningEffort;
+  judgeProvider: string | null;
+  judgeModel: string | null;
 }
 
-// Judge stays hard-pinned to Claude Sonnet (see rubric call below) — it
-// needs an Anthropic key even when the CANDIDATE is another provider.
-const JUDGE_MODEL = "claude-sonnet-5-5";
+
+export class BenchCostCapError extends AppError {
+  constructor() {
+    super(409, "Bench evaluation cost cap reached");
+    this.name = "BenchCostCapError";
+  }
+}
 
 /** Bench key resolution (E2/T5 — plan §2.5/A3): bench is tenant-less, so
  * keys come from the environment. `BENCH_<PROVIDER>_KEY` wins (lets ops
@@ -194,36 +240,55 @@ async function recordNonCompletedRun(
 }
 
 export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResult> {
-  // Pre-flight BOTH key resolutions before spending a single token: a
-  // missing judge key would otherwise burn the whole candidate run and
-  // then fail at scoring time.
   const preflightAt = Date.now();
+  const skip = async (errorCode: BenchErrorCode, reason: string): Promise<RunBenchResult> => {
+    logger.warn(
+      { provider: opts.provider, model: opts.model, suite: opts.suiteSlug, errorCode },
+      "Bench combination skipped before any provider call",
+    );
+    await recordNonCompletedRun(opts, opts.model, BENCH_RUN_STATUS.SKIPPED, errorCode, Date.now() - preflightAt);
+    return { skipped: true, provider: opts.provider, model: opts.model, reason };
+  };
+  const cap = opts.maxCostUsd ?? BENCH_DEFAULT_MAX_COST_USD;
+  if (!Number.isFinite(cap) || cap < 0 || cap > BENCH_MAX_COST_CAP_USD) {
+    throw new Error("Invalid bench cost cap");
+  }
+  const judgeTarget = opts.judge ?? { provider: opts.provider, model: opts.model };
+
+  // GOZ-10 — founder spending policy 2026-12-20: paid calls on our (platform)
+  // keys are OFF. Bench is tenant-less, so every cloud key it could use is a
+  // platform/environment key: a cloud candidate OR judge is refused before a
+  // single token is sent, whatever the flags. Local endpoints only.
+  if (!LOCAL_PROVIDERS.has(opts.provider) || !LOCAL_PROVIDERS.has(judgeTarget.provider)) {
+    return skip(
+      BENCH_ERROR_CODE.PLATFORM_SPEND_OFF,
+      "Cloud bench runs would be paid on platform keys, which the spending policy turns off; use a local candidate and judge",
+    );
+  }
+
+  // Pre-flight BOTH config resolutions before spending a single token: a
+  // missing judge would otherwise burn the whole candidate run and then fail
+  // at scoring time. (Local providers are keyless; the key branches stay for
+  // the day a customer-key route exists.)
   const candidateConfig = resolveBenchProviderConfig(opts.provider, opts.model);
   if (!candidateConfig) {
-    const reason =
-      `No API key for ${opts.provider} — set BENCH_${opts.provider}_KEY ` +
-      `(or ${opts.provider}_API_KEY) in the API environment`;
-    logger.warn(
-      { provider: opts.provider, model: opts.model, suite: opts.suiteSlug },
-      "Bench combination skipped — no API key for candidate provider",
+    return skip(
+      BENCH_ERROR_CODE.NO_CANDIDATE_KEY,
+      `No API key for ${opts.provider} — set BENCH_${opts.provider}_KEY (or ${opts.provider}_API_KEY) in the API environment`,
     );
-    await recordNonCompletedRun(
-      opts, opts.model, BENCH_RUN_STATUS.SKIPPED, BENCH_ERROR_CODE.NO_CANDIDATE_KEY, Date.now() - preflightAt,
-    );
-    return { skipped: true, provider: opts.provider, model: opts.model, reason };
   }
-  const judgeConfig = resolveBenchProviderConfig("ANTHROPIC", JUDGE_MODEL);
+  const judgeConfig = resolveBenchProviderConfig(judgeTarget.provider, judgeTarget.model);
   if (!judgeConfig) {
-    const reason =
-      "No Anthropic key for the LLM-as-judge — set BENCH_ANTHROPIC_KEY or ANTHROPIC_API_KEY";
-    logger.warn(
-      { provider: opts.provider, model: opts.model, suite: opts.suiteSlug },
-      "Bench combination skipped — judge (ANTHROPIC) key missing",
+    return skip(BENCH_ERROR_CODE.NO_JUDGE_KEY, `No key for the LLM-as-judge (${judgeTarget.provider})`);
+  }
+  try {
+    assertReasoningEffortSupported(candidateConfig, opts.reasoningEffort);
+  } catch (err) {
+    if (!(err instanceof UnsupportedReasoningEffortError)) throw err;
+    return skip(
+      BENCH_ERROR_CODE.UNSUPPORTED_EFFORT,
+      `Explicit reasoning effort is unavailable for ${opts.provider}/${opts.model} at this endpoint`,
     );
-    await recordNonCompletedRun(
-      opts, opts.model, BENCH_RUN_STATUS.SKIPPED, BENCH_ERROR_CODE.NO_JUDGE_KEY, Date.now() - preflightAt,
-    );
-    return { skipped: true, provider: opts.provider, model: opts.model, reason };
   }
 
   const suite = await prisma.benchSuite.findUnique({ where: { slug: opts.suiteSlug } });
@@ -237,28 +302,32 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
   // resolution / provider echo) — persisted on the BenchRun row so the
   // leaderboard reflects what really ran, not what was merely requested.
   let actualModel = opts.model;
+  // A call that reports no usable cost cannot be held under the cap.
+  const charge = (cost: unknown) => {
+    if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) throw new BenchCostCapError();
+    totalCost += cost;
+    if (totalCost > cap) throw new BenchCostCapError();
+  };
+  const roleLine = opts.role ? ` You are acting as the "${opts.role}" agent role.` : "";
 
   try {
     for (const task of tasks) {
       // 1) Have the candidate model answer the task — FORCED to the
-      //    requested provider×model via aiConfigOverride (D-010 fix: the
-      //    tenant-less runAgentLoop used to land on system Anthropic while
-      //    the BenchRun row claimed opts.provider).
+      //    requested provider×model via aiConfigOverride (D-010).
       const answer = await runAgentLoop({
         systemPrompt:
-          "You are an autonomous AI agent running inside Braavolabs. Answer the user's question precisely. Keep responses focused and under 300 words.",
+          "You are an autonomous AI agent running inside Braavolabs." + roleLine +
+          " Answer the user's question precisely. Keep responses focused and under 300 words.",
         userMessage: task.prompt,
         toolNames: [],
         model: opts.model,
         aiConfigOverride: candidateConfig,
+        ...(opts.reasoningEffort !== undefined ? { reasoningEffort: opts.reasoningEffort } : {}),
       });
-      totalCost += answer.totalCostUsd ?? 0;
+      charge(answer.totalCostUsd);
       if (answer.model) actualModel = answer.model;
 
       // 2) Have a fixed judge model score the answer against the rubric.
-      //    Hard-pinned to Claude Sonnet so the judge stays stable
-      //    across runs and we don't have a "judge improvement bias"
-      //    where a new candidate model also makes a better judge.
       const judge = await runAgentLoop({
         systemPrompt:
           "You are an impartial grader. Score the candidate's answer against the rubric on a 0..10 integer scale. " +
@@ -268,10 +337,10 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
         userMessage:
           `RUBRIC:\n${task.rubric}\n\nCANDIDATE'S ANSWER:\n${answer.finalContent.slice(0, 4000)}`,
         toolNames: [],
-        model: JUDGE_MODEL,
+        model: judgeTarget.model,
         aiConfigOverride: judgeConfig,
       });
-      totalCost += judge.totalCostUsd ?? 0;
+      charge(judge.totalCostUsd);
       let parsed: { score?: number; notes?: string } | null = null;
       try {
         parsed = JSON.parse(judge.finalContent.trim());
@@ -286,18 +355,30 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
         }
       }
       const score = Math.max(0, Math.min(suite.maxScorePerTask, Math.round(Number(parsed?.score ?? 0))));
+      // Executed effort: what the loop bound on the wire; an explicit request
+      // only reaches here after the exact-endpoint check passed.
+      const executedEffort =
+        opts.reasoningEffort !== undefined ? (answer.effectiveReasoningEffort ?? opts.reasoningEffort) : undefined;
       scores.push({
         taskId: task.id,
         score,
         judgeNotes: String(parsed?.notes ?? "").slice(0, 400),
         toolUseMode: answer.toolUseMode ?? null,
+        provider: answer.provider ?? null,
+        model: answer.model ?? null,
+        ...(opts.role ? { role: opts.role } : {}),
+        ...(executedEffort ? { reasoningEffort: executedEffort } : {}),
+        judgeProvider: judge.provider ?? null,
+        judgeModel: judge.model ?? null,
       });
     }
   } catch (err) {
     // Keep the trace (code only — the raw error stays out of the row) and
     // rethrow so callers see the original failure unchanged.
     await recordNonCompletedRun(
-      opts, actualModel, BENCH_RUN_STATUS.FAILED, BENCH_ERROR_CODE.RUN_ERROR, Date.now() - startedAt, totalCost,
+      opts, actualModel, BENCH_RUN_STATUS.FAILED,
+      err instanceof BenchCostCapError ? BENCH_ERROR_CODE.COST_CAP : BENCH_ERROR_CODE.RUN_ERROR,
+      Date.now() - startedAt, totalCost,
     );
     throw err;
   }
@@ -305,22 +386,29 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
   const maxTotal = tasks.length * suite.maxScorePerTask;
   const totalScore = scores.reduce((a, b) => a + b.score, 0);
   const normalised = maxTotal > 0 ? totalScore / maxTotal : 0;
+  const durationMs = Date.now() - startedAt;
 
   const run = await prisma.benchRun.create({
     data: {
       suiteId: suite.id,
-      // Truthful by construction now: aiConfigOverride forced this exact
+      // Truthful by construction: aiConfigOverride forced this exact
       // provider; `model` is the loop-reported actually-used model.
       provider: opts.provider,
       model: actualModel,
-      // Per-task toolUseMode travels inside scoresByTask (Json) — no
+      // Per-task executed profile travels inside scoresByTask (Json) — no
       // schema change needed to persist it on the record.
       scoresByTask: scores as any,
       scoreNormalised: normalised,
       costUsd: totalCost,
-      durationMs: Date.now() - startedAt,
+      durationMs,
       notes: opts.notes,
     },
   });
-  return { skipped: false, runId: run.id, score: normalised, cost: totalCost };
+  // History is advisory: a read failure never loses the completed run.
+  const history = await compareWithHistory({
+    suiteId: suite.id,
+    maxScorePerTask: suite.maxScorePerTask,
+    run: { id: run.id, provider: opts.provider, model: actualModel, scoresByTask: scores, scoreNormalised: normalised, costUsd: totalCost, durationMs },
+  }).catch(() => null);
+  return { skipped: false, runId: run.id, score: normalised, cost: totalCost, history };
 }
