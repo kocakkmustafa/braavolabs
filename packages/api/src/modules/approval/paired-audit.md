@@ -100,8 +100,37 @@ The last digest per occupied day commits to its count, all prior links and
 the previous occupied day's final digest. Genesis uses 64 zeroes. Empty days
 produce no events. The current day is provisional. No job mutates a checkpoint.
 
-Stop is pending a trusted producer. Relay kill has no verified signing device
-and publication does not attest a host stop. Ordinary run cancellation, expiry,
-revocation and signed rejection must never stand in for it. Require a distinct
-verified Stop event bound to actor, device, scope, version and server time
-before extending this contract. Never block emergency Stop on this reader.
+## Stop authority (BRA-408, OFF)
+
+device-pairing/stop-authority.ts defines the only accepted Stop source: an
+ES256 `braavo.signed-stop` v1 envelope from the enrolled phone key, signing the
+exact array [protocol, 1, "ES256", tenant, user, device, key, origin session,
+run, relay session, nonce, expiresAtMs]. A signed approval or rejection
+(`braavo.signed-approval`) never verifies as Stop and a Stop never verifies as
+a decision. A signed decision stays bound to the authenticated origin session
+and separate phone session by deviceProof and commit_signed_paired_decision,
+unchanged. No signed decision grants Stop, guest access or a second reviewer.
+
+device-pairing/stop-claim.ts (PAIRED_PHONE_STOP, OFF, unmounted) runs on the
+pairing executor. Tenant, user and phone session come from authentication;
+origin session, run, relay session, device, key and public key come from a
+server-created paired delivery that phone already received. Only nonce and
+expiry come from the envelope, and expiry is bounded to 120 s. After the
+signature verifies it calls commit_signed_paired_stop, which rechecks under
+lock: both live pairing sessions, enrolled unrevoked credential, membership,
+active company, verified ADMIN/OWNER, the run owning that relay session through
+that delivery and not finished. One Stop per relay session and per nonce; a
+replay returns no receipt. The insert projects a strict `braavo.stop-audit`
+receipt (decision STOPPED, approvalRef = Stop event alias, actionRef = (run,
+relay)) into paired_audit.receipts, and link_receipt chains it in the same
+immutable links table and braavo.daily.v1 digest, in its own per (tenant,
+actor, company) stream `chain-stop-v1`. Decision streams keep `chain-v1`
+unchanged, so read_paired_link and the contiguous decision CSV export are not
+affected. Run and relay rows are KEY SHARE locked so a legacy kill never waits. read_paired_stop_link reads it back
+under the same authority as read_paired_link; a mismatch throws so the
+transaction rolls back.
+
+It records who asked. It never cancels, retires or resumes a run, and the
+legacy relay kill neither waits for nor depends on it. Missing: the mobile
+signer and route that submit the envelope, and host-side confirmation that the
+stop took effect (H/L).
