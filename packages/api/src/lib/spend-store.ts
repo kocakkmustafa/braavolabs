@@ -92,10 +92,10 @@ async function overrunAlerts(tx: Tx, row: SpendHold, outside: Admission["outside
     const base = outside[scope];
     let limit = base.limit;
     if (scope !== "company") {
+      // Same rule as admission: the authorized limit, narrowed by the authority's.
       if (!authorized) continue;
       const source = authorized[scope];
-      if (source === null) continue;
-      if (limit === null || source < limit) limit = source;
+      if (source !== null && (limit === null || source < limit)) limit = source;
     }
     if (scope === "company") {
       if (!company || (cap && !cap.ok)) continue;

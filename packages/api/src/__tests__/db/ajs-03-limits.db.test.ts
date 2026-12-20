@@ -120,8 +120,9 @@ describe.skipIf(!hasTestDb)("AJS-03 authorized project limit in the spend store"
 
 describe.skipIf(!hasTestDb)("AJS-03 PATCH /pipelines/:id/budget", () => {
   it("lets only a company admin set it, writes value and audit together, and binds the spend reader", async () => {
-    const key = randomUUID();
-    vi.stubEnv("JWT_SECRET", key);
+    // config/env is parsed once per file; sign with the secret it read.
+    const { env } = await import("../../config/env");
+    const key = env.JWT_SECRET;
     const { pipelineRouter } = await import("../../modules/pipeline/router");
     const { errorHandler } = await import("../../middleware/error");
     const { authorizedScopeLimits } = await import("../../modules/spend-cap/scope-limits");

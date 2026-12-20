@@ -11,8 +11,9 @@
 // store fails closed instead of guessing.
 //
 // An agent budget has no storage on main (schema request filed), so the agent
-// limit is always "not set" here. A caller-provided agent limit is never
-// trusted.
+// limit is always "not set" here. A limit the provider authority supplies can
+// only narrow the authorized one (the spend store takes the lower), never
+// widen or replace it.
 import type { Prisma } from "@prisma/client";
 import { validateBudgetInput } from "../company/budget";
 
