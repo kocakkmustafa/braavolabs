@@ -193,9 +193,6 @@ test("the HNSW statement is filtered out of the restore stream, a data row that 
 });
 
 const notRun = [
-  ["window", { FX_HOUR: "12" }],
-  ["window", { FX_HOUR: "05" }],
-  ["window", { FX_HOUR: "00" }],
   ["backup-container", { FX_RUNNING: "false" }],
   ["no-dump", { FX_DUMP: "" }],
   ["no-dump", { FX_DUMP: "/backups/../etc/passwd" }],
@@ -227,8 +224,8 @@ for (const [reason, overrides] of notRun) {
   });
 }
 
-test("the exact thresholds pass: disk = 3 x live + dump, memory = 400 MB, dump age = 36 h, hour 01 and 04", () => {
-  for (const o of [{ FX_DISK: String(3 * 500 + 50) }, { FX_MEM: "400" }, { FX_MTIME: String(NOW - 36 * 3600) }, { FX_HOUR: "01" }, { FX_HOUR: "04" }]) {
+test("the exact thresholds pass: disk = 3 x live + dump, memory = 400 MB, dump age = 36 h, and any hour (00, 12, 23: no time window since 2026-12-21)", () => {
+  for (const o of [{ FX_DISK: String(3 * 500 + 50) }, { FX_MEM: "400" }, { FX_MTIME: String(NOW - 36 * 3600) }, { FX_HOUR: "00" }, { FX_HOUR: "12" }, { FX_HOUR: "23" }]) {
     const r = drill(o);
     assert.equal(r.status, 0, JSON.stringify(o) + "\n" + r.stdout);
   }
