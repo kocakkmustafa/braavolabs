@@ -6,7 +6,7 @@ import { verifyPairedChain } from "../paired-chain";
 const stream = "a".repeat(32);
 const zero = "0".repeat(64);
 const midnight = Date.UTC(2027, 1, 1);
-function fixture(times: number[]) {
+function fixture(times: number[], stopAt = -1) {
   let previous = zero;
   let previousDay = zero;
   let lastDay = -1;
@@ -21,12 +21,14 @@ function fixture(times: number[]) {
       count = 0;
     }
     count++;
-    const r = i === 0 ? approved : i === 1 ? rejected : {
+    const stop = { ...approved, protocol: "braavo.stop-audit", decision: "STOPPED", receiptRef: "d".repeat(32),
+      scope: { ...approved.scope, approvalRef: "e".repeat(32), actionRef: "f".repeat(32) } };
+    const r = i === stopAt ? stop : i === 0 ? approved : i === 1 ? rejected : {
       ...approved, receiptRef: "b".repeat(32), scope: { ...approved.scope, approvalRef: "c".repeat(32) },
     };
     const digest = createHash("sha256").update([
       "braavo.daily.v1", stream, position, recordedMs, day, count, previousDay, previous,
-      "braavo.decision-audit", 1, r.receiptRef, r.actorRef, r.deviceRef, r.sessionRef,
+      r.protocol, 1, r.receiptRef, r.actorRef, r.deviceRef, r.sessionRef,
       r.phoneSessionRef, r.decision, r.decidedAtMs, r.scope.tenantRef, r.scope.runRef,
       r.scope.approvalRef, r.scope.actionRef,
     ].join("|")).digest("hex");
@@ -61,4 +63,17 @@ it("rejects edits, extra fields, unsigned stop substitution and stale anchors", 
   expect(verifyPairedChain(fixture([midnight]).rows, head)).toBe(false);
   const reversed = fixture([midnight, midnight - 1]);
   expect(verifyPairedChain(reversed.rows, reversed.head)).toBe(false);
+});
+
+it("chains a distinct Stop event in the same stream and rejects a Stop forged from a decision", () => {
+  const { rows, head } = fixture([midnight, midnight + 1, midnight + 2], 2);
+  expect(rows[2]!.receipt).toMatchObject({ protocol: "braavo.stop-audit", decision: "STOPPED" });
+  expect(verifyPairedChain(rows, head)).toBe(true);
+  // A decision relabelled as a Stop, or a Stop relabelled as a decision, breaks the digest or schema.
+  for (const edit of [{ decision: "APPROVED" }, { protocol: "braavo.decision-audit" }, { decision: "REJECTED" }]) {
+    expect(verifyPairedChain([rows[0]!, rows[1]!, { ...rows[2]!, receipt: { ...rows[2]!.receipt, ...edit } }], head)).toBe(false);
+  }
+  // Dropping or reordering the Stop is a gap.
+  expect(verifyPairedChain([rows[0]!, rows[1]!], head)).toBe(false);
+  expect(verifyPairedChain([rows[0]!, rows[2]!, rows[1]!], head)).toBe(false);
 });

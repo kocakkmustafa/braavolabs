@@ -100,8 +100,36 @@ The last digest per occupied day commits to its count, all prior links and
 the previous occupied day's final digest. Genesis uses 64 zeroes. Empty days
 produce no events. The current day is provisional. No job mutates a checkpoint.
 
-Stop is pending a trusted producer. Relay kill has no verified signing device
-and publication does not attest a host stop. Ordinary run cancellation, expiry,
-revocation and signed rejection must never stand in for it. Require a distinct
-verified Stop event bound to actor, device, scope, version and server time
-before extending this contract. Never block emergency Stop on this reader.
+## Stop authority (BRA-408, contract only, OFF)
+
+device-pairing/stop-authority.ts defines the only accepted Stop source: an
+ES256 `braavo.signed-stop` v1 envelope from the enrolled phone key, signing the
+exact array [protocol, 1, "ES256", tenant, user, device, key, origin session,
+run, relay session, nonce, expiresAtMs]. The server derives every expected
+field from authenticated state, never the envelope. A signed approval or
+rejection (`braavo.signed-approval`) never verifies as Stop and a Stop never
+verifies as a decision (tests cover both). A signed decision stays bound to the
+authenticated origin session and separate phone session by deviceProof and
+decisionReceipt, unchanged.
+
+stopReceipt() returns a strict `braavo.stop-audit` receipt (decision STOPPED)
+only after StopAuthority.claimOnce commits one row. The relay Stop is published
+by the caller only after a receipt exists; a missing receipt is neither
+permission to retry nor to skip the record. Legacy relay kill is unchanged and
+emergency Stop must never be blocked on this reader or on the chain.
+
+The Stop receipt has exactly the decision-receipt field set so braavo.daily.v1
+hashes it unchanged: scope.approvalRef is the alias of the Stop event
+(kind 'stop') and scope.actionRef the alias of (run, relay session).
+verifyPairedChain accepts either receipt kind in one stream, in order, and
+rejects any relabelling between them.
+
+Missing for CODE T (needs the shared schema owner): a paired_audit stop table
+that is immutable, unique per (tenant, relay session) and per nonce; a
+projection into paired_audit.receipts with the shape above (the link trigger
+already chains it); a SECURITY DEFINER claim function that locks the run,
+relay session, both live pairing sessions, membership and active key, and
+rejects an ended run or already stopped relay; grants for the pairing role; and
+the executor adapter implementing StopAuthority.claimOnce. No relay route,
+endpoint, backfill or CSV change here. Host-side confirmation that the stop
+took effect is a separate device and live proof (H/L).

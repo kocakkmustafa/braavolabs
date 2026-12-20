@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { receiptV1 } from "../device-pairing/decision-receipt";
+import { stopReceiptV1 } from "../device-pairing/stop-authority";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const positive = z.number().int().positive().safe();
@@ -14,7 +15,8 @@ export const pairedLink = checkpoint.extend({
   day: z.number().int().nonnegative(),
   count: positive,
   previousDay: hash,
-  receipt: receiptV1,
+  // A Stop is a distinct, separately signed event kind in the same stream.
+  receipt: z.union([receiptV1, stopReceiptV1]),
   head: checkpoint,
 });
 
