@@ -47,7 +47,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       const peer = randomUUID();
       for (const userId of [accountId, peer]) {
         await db.user.create({ data: { id: userId, tenantId, role: "ADMIN", email: userId + "@example.invalid" } });
-        await db.companyMember.create({ data: { tenantId, companyId, userId } });
+        // ENT-01: only the account is an OWNER member (organization authority).
+        await db.companyMember.create({ data: { tenantId, companyId, userId, role: userId === accountId ? "OWNER" : "MEMBER" } });
       }
       const toolName = "mcp_" + slug + "_read";
       const agent = await db.agent.create({ data: { companyId, name: "Agent", role: "research", systemPrompt: "test", tools: [toolName] } });
@@ -242,6 +243,26 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       expect((await preference()).status).toBe(404);
       vi.stubEnv("MCP_TOOL_PREFERENCES", "true");
       expect(await (await preference()).json()).toMatchObject({ mode: null, modes: ["deny", "ask"] });
+      // ENT-01: organization authority is read from the database, never the token.
+      // Each fixture change moves the source revision, so rebind first: the
+      // snapshot stays readable and only the organization check can refuse.
+      const probe = async () => ({ ...params, authorizationRevision: (await snapshot()).authorizationRevision, mode: "deny" });
+      const membership = { companyId_userId: { companyId, userId: accountId } };
+      await db.companyMember.update({ where: membership, data: { role: "MEMBER" } });
+      await rebind({ sourceRevision: await observe() });
+      const asMember = await probe();
+      expect((await preference()).status).toBe(404);
+      expect((await preference(asMember)).status).toBe(404);
+      await db.companyMember.update({ where: membership, data: { role: "OWNER" } });
+      await rebind({ sourceRevision: await observe() });
+      // A revoked issuer operator removes the trusted grant: no change is possible.
+      const operator = { tenantId_id: { tenantId, id: "operator.alpha" } };
+      const beforeRevoke = await probe();
+      await db.mcpIssuerOperator.update({ where: operator, data: { revokedAt: new Date() } });
+      expect((await preference(beforeRevoke)).status).toBe(404);
+      expect((await preference()).status).toBe(404);
+      await db.mcpIssuerOperator.update({ where: operator, data: { revokedAt: null } });
+      expect(await db.mcpPreference.count({ where: { tenantId } })).toBe(0);
       const request = { ...params, authorizationRevision: (await snapshot()).authorizationRevision, mode: "deny" };
       expect((await preference({ ...request, mode: "allow" })).status).toBe(400);
       expect((await preference({ ...request, accountId })).status).toBe(400);
@@ -274,6 +295,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
           const ask = await preference({ ...request, mode: "ask", authorizationRevision: (await snapshot()).authorizationRevision });
           expect(await ask.json()).toMatchObject({ mode: "ask", authority: { effective: "require-approval" } });
           expect(await db.activityLog.count({ where: { tenantId, actor: accountId, action: "marketplace.tool-preference" } })).toBe(2);
+          const audit = await db.activityLog.findMany({ where: { tenantId, actor: accountId, action: "marketplace.tool-preference" } });
+          expect(audit.map(entry => entry.details)).toEqual(expect.arrayContaining([expect.objectContaining({
+            mode: "ask", companyId, grant: { operator: "operator.alpha", grantRef: "CHG-100", ledgerId: ledger.id } })]));
         } else if (change === "subject") {
           await rebind({ providerAccountRef: "c".repeat(64) });
         } else {
