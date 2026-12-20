@@ -600,6 +600,10 @@ export async function safeExternalFetch(
     ...init,
     headers,
   };
+  // prepareRequest may contribute fields; check the method that is really sent.
+  if (ruleBound && !guardedDestinationAllowed(target.url, requestInit.method ?? "GET")) {
+    throw new SsrfError("Destination denied by egress rules");
+  }
   const method = (init.method ?? "GET").toUpperCase();
   for (let redirects = 0; ; redirects += 1) {
     const response = await requestPinned(

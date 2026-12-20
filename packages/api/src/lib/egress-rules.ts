@@ -81,7 +81,7 @@ export function egressRuleFor(purpose: EgressPurpose, target: unknown, method: u
 // path for per-tenant rules exists (separate, see egress-rules.md).
 
 export type ServiceEgressPurpose =
-  | "llm" | "research" | "sso" | "voice" | "media" | "push" | "email" | "billing";
+  | "llm" | "research" | "sso" | "voice" | "media" | "messaging" | "push" | "email" | "billing";
 
 export interface ServiceEgressRule {
   readonly id: string;
@@ -132,6 +132,11 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   // Platform SSO (modules/auth/auth.service.ts GitHub sign-in).
   svc("sso.github.token", "sso", "https://github.com", "/login/oauth/access_token", ["POST"]),
   svc("sso.github.user", "sso", "https://api.github.com", "/user", ["GET"]),
+  // Sign in with Apple keys (jose remote JWKS uses the global fetch) and the
+  // account-deletion token revocation (modules/user/apple-revocation.ts).
+  svc("sso.apple.keys", "sso", "https://appleid.apple.com", "/auth/keys", ["GET"]),
+  svc("sso.apple.token", "sso", "https://appleid.apple.com", "/auth/token", ["POST"]),
+  svc("sso.apple.revoke", "sso", "https://appleid.apple.com", "/auth/revoke", ["POST"]),
   // Voice providers (modules/voice/providers).
   svc("voice.vapi", "voice", "https://api.vapi.ai", "/call", ["POST"]),
   svc("voice.retell", "voice", "https://api.retellai.com", "/create-phone-call", ["POST"]),
@@ -140,6 +145,9 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   svc("media.google-tts", "media", "https://texttospeech.googleapis.com", "/v1/text:synthesize", ["POST"]),
   svc("media.elevenlabs", "media", "https://api.elevenlabs.io", "/v1/text-to-speech", ["POST"]),
   svc("media.runway", "media", "https://api.dev.runwayml.com", "/v1/image_to_video", ["POST"]),
+  // Slack app (modules/slack/provider.ts) and memory embeddings (packages/memory).
+  svc("messaging.slack", "messaging", "https://slack.com", "/api", ["GET", "POST"]),
+  svc("llm.voyage-embeddings", "llm", "https://api.voyageai.com", "/v1/embeddings", ["POST"]),
   // Push and email.
   svc("push.expo", "push", "https://exp.host", "/--/api/v2/push", ["POST"]),
   svc("email.sendgrid", "email", "https://api.sendgrid.com", "/v3/mail/send", ["POST"]),

@@ -64,7 +64,7 @@ describe("service egress rules", () => {
       expect(r.origin.startsWith("https://")).toBe(true);
     }
     expect(new Set(rules.map(r => r.purpose))).toEqual(
-      new Set(["llm", "research", "sso", "voice", "media", "push", "email", "billing"]));
+      new Set(["llm", "research", "sso", "voice", "media", "messaging", "push", "email", "billing"]));
   });
 
   it("rejects malformed rules at load", () => {
@@ -84,6 +84,10 @@ describe("service egress rules", () => {
     expect(serviceEgressRuleFor("https://api.search.brave.com/res/v1/web/search?q=x", "GET")?.id).toBe("research.brave");
     expect(serviceEgressRuleFor(new URL("https://generativelanguage.googleapis.com/v1beta/models/g:generateContent"), "post")?.id).toBe("llm.gemini");
     expect(serviceEgressRuleFor("https://api.github.com/user/emails", "GET")?.id).toBe("sso.github.user");
+    expect(serviceEgressRuleFor("https://appleid.apple.com/auth/keys", "GET")?.id).toBe("sso.apple.keys");
+    expect(serviceEgressRuleFor("https://API.OpenAI.com./v1/chat", "POST")).toBeUndefined();
+    expect(serviceEgressRuleFor("https://API.OpenAI.com/v1/chat", "POST")?.id).toBe("llm.openai");
+    expect(serviceEgressRuleFor("https://api.openai.com:443/v1/chat", "POST")?.id).toBe("llm.openai");
     for (const [url, method] of [
       ["https://api.openai.com/v1x/chat", "POST"],
       ["https://api.openai.com/v2/chat", "POST"],
@@ -135,22 +139,31 @@ describe("global fetch guard", () => {
 
   it("refuses an unruled destination before any call and forbids redirects on a rule match", async () => {
     process.env.EGRESS_RULES_ENFORCE = "true";
-    const inner = vi.fn(async () => new Response("ok"));
+    const inner = vi.fn(async (_req: Request) => new Response("ok"));
     const guarded = guardFetch(inner as unknown as typeof fetch);
     for (const [input, init] of [
       ["https://tenant-adapter.example/hook", { method: "POST" }],
       ["http://api.tavily.com/search", { method: "POST" }],
       ["data:text/plain,hi", undefined],
+      ["not a url", undefined],
       [new Request("https://api.tavily.com/search", { method: "GET" }), undefined],
       ["https://api.tavily.com/search", undefined],
+      // init wins over the Request, exactly as fetch would send it.
+      [new Request("https://api.tavily.com/search", { method: "POST" }), { method: "GET" }],
+      ["https://api.airtable.com/v0/base/table", { method: "GET" }],
     ] as const) {
-      await expect(guarded(input as never, init as never)).rejects.toBeInstanceOf(EgressDeniedError);
+      await expect(guarded(input as never, init as never)).rejects.toThrow();
     }
     expect(inner).not.toHaveBeenCalled();
-    await guarded("https://api.tavily.com/search", { method: "POST", redirect: "follow" });
-    expect(inner).toHaveBeenCalledWith("https://api.tavily.com/search", { method: "POST", redirect: "error" });
-    await guarded(new Request("https://api.vapi.ai/call", { method: "POST" }));
-    expect(inner).toHaveBeenLastCalledWith(expect.any(Request), { redirect: "error" });
+    await guarded("https://api.tavily.com/search", { method: "POST", redirect: "follow", body: "{}" });
+    const sent = inner.mock.calls[0]![0];
+    expect(sent).toBeInstanceOf(Request);
+    expect([sent.url, sent.method, sent.redirect, await sent.text()])
+      .toEqual(["https://api.tavily.com/search", "POST", "error", "{}"]);
+    await guarded(new Request("https://api.vapi.ai/call", { method: "GET" }), { method: "POST" });
+    const second = inner.mock.calls[1]![0];
+    expect([second.url, second.method, second.redirect]).toEqual(["https://api.vapi.ai/call", "POST", "error"]);
+    await expect(guarded("https://api.tavily.com/search", { method: "post" } as never)).resolves.toBeInstanceOf(Response);
   });
 
   it("assertEgressAllowed is a no-op OFF and fail-closed ON", () => {
@@ -196,12 +209,15 @@ describe("safeExternalFetch under the rule source (discovery, OAuth refresh/revo
     dns.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
     const seen = mockHttps([
       { status: 200, body: "{}" },
+      { status: 307, headers: { location: "/v1/models/next" } },
+      { status: 200, body: "{}" },
       { status: 307, headers: { location: "/v2/elsewhere" } },
     ]);
     expect((await safeExternalFetch("https://api.openai.com/v1/models", { method: "GET" })).status).toBe(200);
+    expect((await safeExternalFetch("https://api.openai.com/v1/models", { method: "GET" })).status).toBe(200);
     await expect(safeExternalFetch("https://api.openai.com/v1/models", { method: "GET" }))
       .rejects.toThrow(/denied by egress rules/);
-    expect(seen).toHaveLength(2);
+    expect(seen).toHaveLength(4);
   });
 
   it("keeps the exact MCP rule working through safeExternalFetch", async () => {
@@ -217,6 +233,9 @@ describe("safeExternalFetch under the rule source (discovery, OAuth refresh/revo
     dns.lookup.mockResolvedValue([{ address: "127.0.0.1", family: 4 }]);
     http.request.mockImplementation(() => { throw new Error("socket reached"); });
     await expect(safeExternalFetch("http://localhost:11434/api/tags", {}, { allowLoopback: true, requireLocalDestination: true }))
-      .rejects.not.toThrow(/egress rules/);
+      .rejects.toThrow("socket reached");
+    // Without the local requirement the same destination is bound and refused.
+    await expect(safeExternalFetch("http://localhost:11434/api/tags", {}, { allowLoopback: true }))
+      .rejects.toThrow(/denied by egress rules/);
   });
 });

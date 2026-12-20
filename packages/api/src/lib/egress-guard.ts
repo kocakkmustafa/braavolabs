@@ -9,7 +9,7 @@
 // before a socket opens, and redirects are refused so a rule destination cannot
 // bounce the request elsewhere. safeExternalFetch (lib/ssrf.ts) applies the same
 // check on its own transport. Clients with their own HTTP stack (Anthropic SDK,
-// google-auth-library, jose remote JWKS) stay outside: see egress-rules.md.
+// google-auth-library) stay outside: see egress-rules.md.
 
 import { egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
 
@@ -45,12 +45,18 @@ export function guardFetch(original: FetchFn): FetchFn {
   if (existing) return original;
   const guarded = function (this: unknown, input: Parameters<FetchFn>[0], init?: RequestInit) {
     if (!egressRulesEnforced()) return original.call(this, input, init);
+    // Build the request exactly as fetch would, so the URL and method that are
+    // checked are the ones sent, whatever shape input and init have.
+    let request: Request;
     try {
-      assertEgressAllowed(input, init);
+      request = new Request(input, init);
     } catch (err) {
       return Promise.reject(err);
     }
-    return original.call(this, input, { ...init, redirect: "error" });
+    if (!guardedDestinationAllowed(request.url, request.method)) {
+      return Promise.reject(new EgressDeniedError());
+    }
+    return original.call(this, new Request(request, { redirect: "error" }));
   } as FetchFn;
   Object.defineProperty(guarded, ORIGINAL, { value: original });
   return guarded;

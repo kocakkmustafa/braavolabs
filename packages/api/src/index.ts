@@ -2,7 +2,7 @@
 // patch the http/express modules at load time. Sentry first so unhandled
 // errors during telemetry init are captured too.
 import { createHttpCloser } from "./lib/graceful-shutdown.js";
-// BRA-504: bind the process-wide fetch to the egress rule source (pass-through unless EGRESS_RULES_ENFORCE=true).
+// BRA-504 (runs before Sentry): bind the process-wide fetch to the egress rule source (pass-through unless EGRESS_RULES_ENFORCE=true).
 import { installEgressGuard } from "./lib/egress-guard";
 installEgressGuard();
 import { initSentry, sentryRequestHandler, sentryErrorHandler, captureException } from "./lib/sentry";
