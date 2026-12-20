@@ -153,6 +153,10 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
       digest: preview.digest, decision: "APPROVED", envelope: await sign("APPROVED") };
     // Unknown body fields are rejected outright; authority never comes from the body.
     expect(await invoke("decide", { approvalId: id, confirmation, sessionId: randomUUID() }, p.phoneHandle)).toEqual(denied);
+    // Another live pairing cannot decide the open review, and its producer never runs.
+    const before = calls.length;
+    expect(await invoke("decide", { approvalId: id, confirmation }, q.phoneHandle)).toEqual(denied);
+    expect(calls).toHaveLength(before);
     const receipt = await invoke("decide", { approvalId: id, confirmation }, p.phoneHandle);
     expect(receipt).toMatchObject({ decision: "APPROVED", receiptRef: expect.any(String) });
     expect(await invoke("decide", { approvalId: id, confirmation }, p.phoneHandle)).toEqual(denied);
@@ -164,8 +168,7 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
     expect(JSON.stringify(outcome)).not.toContain("Complete plan");
     expect((await db.run.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("WAITING_APPROVAL");
 
-    // Another origin of the same account cannot decide or read this outcome.
-    expect(await invoke("decide", { approvalId: id, confirmation }, q.phoneHandle)).toEqual(denied);
+    // Another origin of the same account cannot read this outcome.
     expect(await invoke("outcome", { approvalId: id }, q.ownerHandle)).toEqual(denied);
     await runWithTenant(other, async () => {
       expect(await invoke("outcome", { approvalId: id }, p.ownerHandle, { userId, tenantId: other })).toEqual(denied);

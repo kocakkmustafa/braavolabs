@@ -73,12 +73,14 @@ export function artifactReviewTransport(
           const [{ sessionId, deviceId, keyId }] = keys;
           // The review must belong to this exact origin and phone before the
           // producer runs or the run is locked. #638 repeats the check.
-          const refs = review.refs as { sessionRef?: unknown; phoneSessionRef?: unknown } | null;
+          const refs = review.refs as { sessionRef?: unknown; phoneSessionRef?: unknown; deviceRef?: unknown } | null;
           if (typeof refs?.sessionRef !== "string" || typeof refs.phoneSessionRef !== "string" ||
-              await tx.reviewSubject.count({ where: { tenantId, userId, domain: "session", OR: [
-                { subject: sessionId, ref: refs.sessionRef },
-                { subject: device.sessionId, ref: refs.phoneSessionRef },
-              ] } }) !== 2) return null;
+              typeof refs.deviceRef !== "string" ||
+              await tx.reviewSubject.count({ where: { tenantId, userId, OR: [
+                { domain: "session", subject: sessionId, ref: refs.sessionRef },
+                { domain: "session", subject: device.sessionId, ref: refs.phoneSessionRef },
+                { domain: "device", subject: JSON.stringify([userId, deviceId, keyId]), ref: refs.deviceRef },
+              ] } }) !== 3) return null;
           const run = Object.freeze({ tenantId, userId, runId: review.runId, sessionId });
           return {
             origin: { tenantId, userId, sessionId }, phone: { ...device },
