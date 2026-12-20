@@ -46,7 +46,7 @@ if [[ -n "${CUTOVER_HERMETIC_ROOT:-}" ]]; then
   [[ "$CUTOVER_HERMETIC_ROOT" =~ ^/(tmp|private/tmp|private/var/folders|var/folders)/[A-Za-z0-9._/-]+$ ]] || { printf 'result=NOT-RUN\n'; exit 10; }
   APP_ROOT="$CUTOVER_HERMETIC_ROOT"; HEALTH_WAIT_S=10; WATCH_S=1
 else
-  APP_ROOT="/opt/braavolabs"; HEALTH_WAIT_S=240; WATCH_S=60
+  APP_ROOT="/opt/braavolabs"; HEALTH_WAIT_S=180; WATCH_S=60
 fi
 readonly APP_ROOT HEALTH_WAIT_S WATCH_S
 readonly ENV_FILE="$APP_ROOT/app/.env"
@@ -68,7 +68,22 @@ release_lock() { if [[ -n "$LOCK_PID" ]]; then sudo -n kill "$LOCK_PID" >/dev/nu
 finish() { release_lock; if [[ "$RESULT_PRINTED" == 0 ]]; then RESULT_PRINTED=1; emit result "$1"; fi; exit "$2"; }
 not_run() { emit not_run_reason "$1"; finish NOT-RUN 10; }
 fail() { emit fail_reason "$1"; finish FAIL 20; }
-trap 'release_lock; exit 66' HUP INT TERM
+# A signal (the workflow's outer timeout, a cancelled run) after the role change still ends on the owner connection:
+# the handler ignores further signals, runs the rollback, removes a half-written .env temp file, then frees the lock.
+ROLE_CHANGED=0
+ENV_TMP=""
+on_signal() {
+  trap '' HUP INT TERM
+  [[ -n "$ENV_TMP" ]] && sudo -n rm -f -- "$ENV_TMP" </dev/null >/dev/null 2>&1
+  if [[ "$ROLE_CHANGED" == 1 ]]; then
+    emit apply_failed_step "signal"
+    if do_rollback rolled; then emit auto_rolled_back true; else emit auto_rolled_back false; fi
+  fi
+  release_lock
+  if [[ "$RESULT_PRINTED" == 0 ]]; then RESULT_PRINTED=1; emit fail_reason "signal"; emit result FAIL; fi
+  exit 66
+}
+trap on_signal HUP INT TERM
 trap 'release_lock' EXIT
 
 dk() { sudo -n docker "$@" 2>/dev/null </dev/null 3>&-; }
@@ -175,7 +190,8 @@ readonly PRE_SQL="SELECT 'tenants_rls_enabled=' || coalesce((SELECT relrowsecuri
 UNION ALL SELECT 'tenants_delete_policy=' || EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'tenants' AND policyname = 'tenants_delete' AND cmd = 'DELETE')::text
 UNION ALL SELECT 'app_role_hba_rule=' || case when count(*) = 0 or count(*) filter (where error is not null) > 0 then 'unknown' when count(*) filter (where auth_method <> 'reject' and type like 'host%' and user_name && array['aicos_app', 'all'] and database && array['all', current_database()::text, case when current_database() = 'aicos_app' then 'sameuser' else 'all' end]) > 0 then 'yes' when count(*) filter (where type like 'host%' and array_to_string(user_name, ',') ~ '(^|,)[+@]' or type like 'host%' and array_to_string(database, ',') ~ '(^|,)(@|samerole|sameuser|samegroup)') > 0 then 'unknown' else 'no' end FROM pg_hba_file_rules
 UNION ALL SELECT 'database_is_live=' || (current_database() = 'aicos_prod')::text
-UNION ALL SELECT 'session_superuser=' || (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)::text"
+UNION ALL SELECT 'session_superuser=' || (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)::text
+UNION ALL SELECT 'statement_sampling_off=' || (current_setting('log_transaction_sample_rate')::float8 = 0 AND current_setting('log_min_duration_sample')::int = -1 AND current_setting('shared_preload_libraries') !~* 'pgaudit')::text"
 pre="$(run_sql "$PRE_SQL" "$RO_OPTS")" || not_run "pre-query-failed"
 for k in tenants_rls_enabled tenants_delete_policy database_is_live session_superuser; do
   v="$(value_of "$k" "$pre")"; [[ "$v" =~ ^(true|false)$ ]] || not_run "pre-query-malformed"; emit "$k" "$v"
@@ -183,6 +199,9 @@ done
 hba="$(value_of app_role_hba_rule "$pre")"; [[ "$hba" =~ ^(yes|no|unknown)$ ]] || not_run "pre-query-malformed"; emit app_role_hba_rule "$hba"
 [[ "$(value_of database_is_live "$pre")" == true ]] || not_run "wrong-database"
 [[ "$(value_of session_superuser "$pre")" == true ]] || not_run "session-not-owner-superuser"
+# The session-level SETs below cannot stop transaction sampling decided at BEGIN, nor pgaudit: refuse those servers.
+v="$(value_of statement_sampling_off "$pre")"; [[ "$v" =~ ^(true|false)$ ]] || not_run "pre-query-malformed"; emit statement_sampling_off "$v"
+[[ "$v" == true ]] || not_run "statement-sampling-on"
 
 read_verify before; rc=$?; [[ "$rc" == 0 ]] || not_run "verify-failed"
 read_connections before || not_run "connections-unreadable"
@@ -205,10 +224,12 @@ if [[ "$MODE" == check ]]; then
 fi
 
 # ---- writes: hold the deploy lock for the whole run ---------------------------------------------------------------
-sudo -n flock -n "$DEPLOY_LOCK" sleep 1800 </dev/null >/dev/null 2>&1 3>&- &
+# -o: the lock is not handed to `sleep`, so killing the holder frees it at once.
+sudo -n flock -n -o "$DEPLOY_LOCK" sleep 1800 </dev/null >/dev/null 2>&1 3>&- &
 LOCK_PID=$!
 sleep 2
-if ! kill -0 "$LOCK_PID" 2>/dev/null; then LOCK_PID=""; not_run "deploy-lock-busy"; fi
+# The holder runs as root: probe it through sudo (a plain kill -0 would get EPERM). Busy: make sure it is gone.
+if ! sudo -n kill -0 "$LOCK_PID" </dev/null >/dev/null 2>&1; then release_lock; not_run "deploy-lock-busy"; fi
 emit deploy_lock_held true
 
 health_wait() {  # waits for docker health=healthy of a NEW api container; 0 ok
@@ -221,13 +242,14 @@ health_wait() {  # waits for docker health=healthy of a NEW api container; 0 ok
   return 1
 }
 recreate_api() {
-  sudo -n timeout -k 10 300 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" -f "$OVERRIDE_FILE" \
+  sudo -n timeout -k 10 180 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" -f "$OVERRIDE_FILE" \
     up -d --no-deps --force-recreate api </dev/null >/dev/null 2>&1 3>&-
 }
 # Rewrites .env through a 0600 temp file in the same directory (owner and mode copied from .env), then mv: atomic.
 # $1 = add | remove. The secret is only in memory and in the file; never in argv.
 write_env() {
   local mode="$1" content tmp="$ENV_FILE.bra174.$$"
+  ENV_TMP="$tmp"
   content="$(sudo -n cat "$ENV_FILE" 2>/dev/null </dev/null)" || return 1
   [[ -n "$content" ]] || return 1
   content="$(printf '%s\n' "$content" | grep -v -E '^[[:space:]]*(export[[:space:]]+)?RUNTIME_DATABASE_URL[[:space:]]*=' || true)"
@@ -239,7 +261,8 @@ write_env() {
     printf '%s\n' "$content" | sudo -n tee "$tmp" >/dev/null 2>&1 || { sudo -n rm -f -- "$tmp" </dev/null; return 1; }
   fi
   sudo -n chown --reference="$ENV_FILE" -- "$tmp" </dev/null && sudo -n chmod --reference="$ENV_FILE" -- "$tmp" </dev/null \
-    && sudo -n mv -f -- "$tmp" "$ENV_FILE" </dev/null || { sudo -n rm -f -- "$tmp" </dev/null; return 1; }
+    && sudo -n mv -f -- "$tmp" "$ENV_FILE" </dev/null || { sudo -n rm -f -- "$tmp" </dev/null; ENV_TMP=""; return 1; }
+  ENV_TMP=""
 }
 # Statement logging off for this session only, so the password never reaches the server log or pg_stat_statements.
 readonly QUIET="SET log_statement = 'none'; SET log_min_error_statement = 'panic'; SET log_min_duration_statement = -1; SET log_duration = off; SET pg_stat_statements.track = 'none';"
@@ -282,8 +305,12 @@ PW="$(od -An -N24 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
 emit password_generated true
 start_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+ROLE_CHANGED=1   # from here on a signal rolls back (set before the call: it may commit and still return an error)
 if ! run_sql "$QUIET ALTER ROLE aicos_app WITH LOGIN PASSWORD '$PW';" "$RW_OPTS" -1 >/dev/null; then
-  PW=""; emit role_login_set false; fail "alter-role-failed"   # one transaction: nothing changed
+  # Usually nothing changed (one transaction); a client error after COMMIT would leave LOGIN on: always undo it.
+  PW=""; emit role_login_set false
+  if role_nologin; then emit rolled_role_nologin true; else emit rolled_role_nologin false; fi
+  fail "alter-role-failed"
 fi
 emit role_login_set true
 step_failed=""

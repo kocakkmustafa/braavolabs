@@ -319,13 +319,13 @@ test("the workflow: manual only, main only, production environment, one run at a
   assert.doesNotMatch(workflow, /^\s+(push|pull_request|pull_request_target|schedule|workflow_run):/m);
   assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
   assert.match(workflow, /environment: production/);
-  assert.match(workflow, /concurrency:\n  group: ops-restore-drill\n  cancel-in-progress: false/);
+  assert.match(workflow, /concurrency:\n  group: ops-production-db-change\n  cancel-in-progress: false/);
   assert.match(workflow, /approved_sha:/);
   assert.match(workflow, /\[\[ "\$GITHUB_SHA" == "\$APPROVED_SHA" \]\]/);
   // Inputs reach the shell through env only, never interpolated into the script body.
   const runBody = workflow.split("        run: |\n")[1];
   assert.ok(runBody && !/\$\{\{/.test(runBody), "no ${{ }} expression inside the run script");
-  assert.match(workflow, /'timeout -k 60 1500 bash -s -- '"\$DRILL_MODE" < "\$payload_file"/, "the whole remote run is time-boxed; the mode is a validated argument");
+  assert.match(workflow, /'timeout -k 60 2100 bash -s -- '"\$DRILL_MODE" < "\$payload_file"/, "the whole remote run is time-boxed; the mode is a validated argument");
   assert.match(workflow, /cat scripts\/restore-drill-remote\.sh\n/, "the payload ends with the checked-out script");
   assert.match(workflow, /if \[\[ "\$DRILL_MODE" == rehearse \]\]; then\n/, "SQL assignments precede the script only in rehearse mode");
   assert.match(workflow, /\[\[ "\$DRILL_MODE" =~ \^\(check\|full\|rehearse\)\$ \]\]/, "the mode is validated before it reaches the shell command");

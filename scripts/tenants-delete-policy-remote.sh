@@ -75,7 +75,7 @@ UNION ALL SELECT 'tables_rls_forced=' || (SELECT count(*) FROM pg_class WHERE re
 UNION ALL SELECT 'session_superuser=' || (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)::text
 UNION ALL SELECT 'session_owns_tenants=' || coalesce((SELECT c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user) FROM pg_class c WHERE c.oid = to_regclass('public.tenants')), false)::text
 UNION ALL SELECT 'database_is_live=' || (current_database() = 'aicos_prod')::text"
-# Separate statement: the ledger table or its rolled_back_at column may be missing on an old schema.
+# Separate statement. A missing ledger table makes this query fail (the name is resolved at planning), which stops the run.
 readonly LEDGER_SQL="SELECT 'ledger_migration_applied=' || CASE
   WHEN to_regclass('public._prisma_migrations') IS NULL THEN 'absent'
   WHEN EXISTS (SELECT 1 FROM public._prisma_migrations WHERE migration_name = '${MIGRATION_NAME}' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) THEN 'true'
@@ -154,20 +154,35 @@ check_counts() {  # $1 = expected change of tables_rls_enabled (1 or -1); emits 
   return "$ok"
 }
 
+# Undo a write whose readback is wrong, unless a deploy recorded the migration in between (then it is the ledger's).
+auto_rollback() {
+  local ledger
+  ledger="$(run_sql "$LEDGER_SQL" "$RO_OPTS" || true)"
+  if [[ "$ledger" != "ledger_migration_applied=true" ]] && run_sql "$ROLLBACK_SQL" "$RW_OPTS" -1 >/dev/null && readback rolled && [[ "$STATE" == before ]]; then
+    emit auto_rolled_back true
+  else
+    emit auto_rolled_back false
+  fi
+}
+
 if [[ "$MODE" == apply ]]; then
   [[ "$BEFORE_STATE" == before ]] || not_run "state-not-before"
-  if ! run_sql "$MIGRATION_SQL" "$RW_OPTS" -1 >/dev/null; then emit migration_applied false; fail "migration-sql-failed"; fi
+  if ! run_sql "$MIGRATION_SQL" "$RW_OPTS" -1 >/dev/null; then
+    emit migration_applied false
+    # psql failing does not prove nothing was committed (a client or docker error after COMMIT): read the state back.
+    if readback after && [[ "$STATE" != before ]]; then auto_rollback; fi
+    fail "migration-sql-failed"
+  fi
   emit migration_applied true
   if readback after && [[ "$STATE" == applied ]] && check_counts 1; then finish PASS 0; fi
-  # Wrong readback after a committed write: put it back right away.
-  if run_sql "$ROLLBACK_SQL" "$RW_OPTS" -1 >/dev/null && readback rolled && [[ "$STATE" == before ]]; then emit auto_rolled_back true; else emit auto_rolled_back false; fi
+  auto_rollback
   fail "after-readback-differs"
 fi
 
 # rollback
 [[ "$BEFORE_STATE" == applied ]] || not_run "state-not-applied"
 [[ "$(value_of ledger_migration_applied "$BEFORE")" != true ]] || not_run "ledger-records-migration"
-if ! run_sql "$ROLLBACK_SQL" "$RW_OPTS" -1 >/dev/null; then emit rollback_applied false; fail "rollback-sql-failed"; fi
+if ! run_sql "$ROLLBACK_SQL" "$RW_OPTS" -1 >/dev/null; then emit rollback_applied false; readback after || true; fail "rollback-sql-failed"; fi
 emit rollback_applied true
 if readback after && [[ "$STATE" == before ]] && check_counts -1; then finish PASS 0; fi
 fail "after-readback-differs"

@@ -128,7 +128,7 @@ before(async () => {
 case "$1" in
   chown) exit 0 ;;
   chmod) [ "\${2#--reference=}" != "$2" ] && { chmod 600 "$4"; exit $?; }; exec "$@" ;;
-  flock) [ -e "$FAKE_ROOT/lock-busy" ] && exit 1; shift 3; exec "$@" ;;
+  flock) [ -e "$FAKE_ROOT/lock-busy" ] && exit 1; [ "$3" = -o ] || exit 97; shift 4; exec "$@" ;;
   timeout) shift 4; exec "$@" ;;
 esac
 exec "$@"
@@ -312,4 +312,28 @@ test("real PG: a SEPARATE_WORKER host is refused (this tool switches the api onl
     assert.equal(r.status, 10);
     assert.equal(r.get("not_run_reason"), "separate-worker-unsupported");
   } finally { writeFileSync(envFile, ENV_BASE); }
+});
+
+test("real PG: SIGTERM after the role change (outer timeout) still rolls back to the owner connection", SKIP, async () => {
+  sql(MIGRATION.replace("SET LOCAL lock_timeout = '5s';", ""));
+  writeFileSync(join(root, "unhealthy"), ""); // keeps the run in the health wait after the switch
+  const { spawn } = await import("node:child_process");
+  const child = spawn("bash", ["-s", "--", "apply"], { env: fakeEnv(), stdio: ["pipe", "pipe", "pipe"] });
+  let out = ""; child.stdout.on("data", (d) => (out += d));
+  child.stdin.end(`VERIFY_SQL_B64=${b64(VERIFY_SQL)}\nEXPECTED_B64=${b64(EXPECTED)}\n` + SCRIPT);
+  const t0 = Date.now();
+  while (!out.includes("env_written=true") && Date.now() - t0 < 60_000) await new Promise((r) => setTimeout(r, 200));
+  assert.ok(out.includes("env_written=true"), out);
+  rmSync(join(root, "unhealthy"));
+  child.kill("SIGTERM");
+  const code = await new Promise((r) => child.on("close", r));
+  assert.equal(code, 66, out);
+  assert.match(out, /apply_failed_step=signal\n/);
+  assert.match(out, /auto_rolled_back=true\n/);
+  assert.match(out, /result=FAIL\n/);
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  assert.equal(apiUser(), "aicos");
+  assert.equal(readdirSync(join(root, "app")).filter((f) => f.includes(".bra174.")).length, 0, "no temp .env left");
+  sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
 });

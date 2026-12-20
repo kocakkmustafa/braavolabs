@@ -13,7 +13,7 @@ name: Ops Restore Drill (production host)
 # dump, free memory >= 400 MB, live postgres container memory <= 60 %, no pg_dump running, no kernel OOM
 # kill in 24 h, dump <= 36 h old, one run at a time, fixed throw-away database name, never drops a database
 # it did not create, a watchdog that drops the throw-away database if memory or disk run low DURING the
-# restore, whole remote run capped at 25 min, HNSW index not rebuilt):
+# restore, whole remote run capped at 35 min, HNSW index not rebuilt):
 # scripts/restore-drill-remote.sh. Its tests: scripts/restore-drill.test.mjs.
 #
 # No other write, restart or deploy command exists in this file. Secrets are never printed (set +x;
@@ -36,7 +36,7 @@ on:
           - rehearse
 
 concurrency:
-  group: ops-restore-drill
+  group: ops-production-db-change
   cancel-in-progress: false
 
 permissions:
@@ -108,13 +108,13 @@ jobs:
             cat scripts/restore-drill-remote.sh
           } > "$payload_file"
           set +e
-          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 60 1500 bash -s -- '"$DRILL_MODE" < "$payload_file" > "$raw_out" 2>/dev/null
+          ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'timeout -k 60 2100 bash -s -- '"$DRILL_MODE" < "$payload_file" > "$raw_out" 2>/dev/null
           remote_rc=$?
           set -e
           # Filter: only `label: value` lines whose label is on the fixed list below (the labels the script's
           # emit() can write; a test keeps the two lists equal) and whose value is one short plain token
           # reach the public log. Everything else is dropped.
-          grep -E '^(result|not run reason|dump age hours|dump size mb|live db mb|free disk mb|needed disk mb|free memory mb|postgres container mem pct|kernel oom lines 24h|restore seconds|run mode|restore ok|watchdog tripped|hnsw index rebuilt|restored db mb|table count equal|rls table count equal|non-hnsw index count equal|newest migration equal|dump older than live schema|selected tables restored<=live|tenants rows restored|tenants rows live|users rows restored|users rows live|runs rows restored|runs rows live|approvals rows restored|approvals rows live|temp db dropped|fresh dump taken|fresh dump name|fresh dump sha256 prefix|fresh dump offsite|fresh dump size mb|rehearsal state restored|rehearsal apply state|rehearsal rollback state|rehearsal reapply state|rehearsal role setup|rehearsal role is app|rehearsal unbound tenants all|rehearsal unbound users all|rehearsal unbound delete rows|rehearsal foreign delete rows|rehearsal bound users own|rehearsal bound tenants all|rehearsal ledger denied|rehearsal ok): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$drill_out" || true
+          grep -E '^(result|not run reason|dump age hours|dump size mb|live db mb|free disk mb|needed disk mb|free memory mb|postgres container mem pct|kernel oom lines 24h|restore seconds|run mode|restore ok|watchdog tripped|hnsw index rebuilt|restored db mb|table count equal|rls table count equal|non-hnsw index count equal|newest migration equal|dump older than live schema|selected tables restored<=live|tenants rows restored|tenants rows live|users rows restored|users rows live|runs rows restored|runs rows live|approvals rows restored|approvals rows live|temp db dropped|fresh dump taken|fresh dump name|fresh dump sha256 prefix|fresh dump offsite|fresh dump size mb|rehearsal state restored|rehearsal apply state|rehearsal rollback state|rehearsal reapply state|rehearsal role setup|rehearsal role is app|rehearsal unbound tenants all|rehearsal unbound users all|rehearsal unbound delete rows|rehearsal foreign delete rows|rehearsal bound users own|rehearsal bound tenants all|rehearsal ledger denied|rehearsal ok|app role ready|rehearsal role cluster unchanged|rehearsal references set): [A-Za-z0-9._-]{1,40}$' "$raw_out" > "$drill_out" || true
           {
             echo "### Restore drill (remote exit $remote_rc)"
             echo '```'

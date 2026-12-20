@@ -161,7 +161,7 @@ function harness(opts = {}) {
     'case "$*" in',
     '  "sh -c ls -1 /backups/"*) echo /backups/aicos_prod_20261202-030000.sql.gz; exit 0;;',
     // rehearse: the fresh dump (the fixture stands in for it), its hash prefix and the off-site step
-    '  "timeout 600 sh -c set -e; set -o pipefail;"*pg_dump*) echo /backups/aicos_prod_20261221-010000.sql.gz; exit 0;;',
+    '  "timeout 300 sh -c set -e; set -o pipefail;"*pg_dump*) echo /backups/aicos_prod_20261221-010000.sql.gz; exit 0;;',
     '  "sh -c sha256sum "*) echo 0123456789abcdef; exit 0;;',
     '  "sh -c if [ -n "*BACKUP_S3_BUCKET*) echo not-configured; exit 0;;',
     '  "stat -c %s "*) echo $((50 * 1048576)); exit 0;;',
@@ -383,6 +383,10 @@ test("real PG: rehearse: fresh dump restored, BRA-359 applied/rolled back/re-app
   const d = spawnSync(pg("pg_dump"), ["-h", "127.0.0.1", "-p", String(port), "-U", "postgres", "--no-owner", "--no-acl", "-d", "aicos_prod"], { encoding: "utf8", maxBuffer: 64 << 20 });
   assert.equal(d.status, 0, d.stderr);
   liveDumpSql = d.stdout; // the "fresh dump" the rehearsal restores
+  // production has aicos_app already (NOLOGIN, set up by ops-app-role-setup); the rehearsal refuses to create it
+  sql("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aicos_app') THEN CREATE ROLE aicos_app NOLOGIN NOINHERIT; END IF; END $$", "aicos_prod");
+  const roleSnap = () => sql("SELECT rolcanlogin || '/' || rolinherit || '/' || (SELECT count(*) FROM pg_auth_members m WHERE m.member = r.oid) FROM pg_roles r WHERE rolname = 'aicos_app'", "postgres");
+  const roleBefore = roleSnap();
   const b64 = (p) => Buffer.from(read(p)).toString("base64");
   const h = harness({ mode: "rehearse", env: {
     MIGRATION_SQL_B64: b64("packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql"),
@@ -398,10 +402,12 @@ test("real PG: rehearse: fresh dump restored, BRA-359 applied/rolled back/re-app
       "fresh dump offsite: not-configured", "restore ok: yes", "rehearsal state restored: before", "rehearsal apply state: applied", "rehearsal rollback state: before",
       "rehearsal reapply state: applied", "rehearsal role setup: yes", "rehearsal role is app: true", "rehearsal unbound tenants all: true", "rehearsal unbound users all: true",
       "rehearsal unbound delete rows: 0", "rehearsal foreign delete rows: 0", "rehearsal bound users own: true", "rehearsal bound tenants all: true",
-      "rehearsal ledger denied: true", "rehearsal ok: yes", "temp db dropped: yes"]) {
+      "rehearsal ledger denied: true", "rehearsal ok: yes", "temp db dropped: yes", "app role ready: yes",
+      "rehearsal role cluster unchanged: yes", "rehearsal references set: yes"]) {
       assert.ok(out.includes(l), "missing line: " + l + "\n" + r.stdout + h.psqlErr());
     }
     assert.equal(dbExists(), "0");
+    assert.equal(roleSnap(), roleBefore, "the cluster-wide role is unchanged");
     assert.equal(sql("SELECT relrowsecurity || '/' || (SELECT count(*) FROM pg_policies WHERE tablename = 'tenants') || '/' || (SELECT count(*) FROM tenants) FROM pg_class WHERE oid = 'tenants'::regclass", "aicos_prod"), liveBefore, "live tenants untouched");
   } finally { h.cleanup(); }
 });
@@ -414,4 +420,18 @@ test("real PG: rehearse without the SQL payload is NOT RUN before anything is cr
     assert.ok(lines(r).includes("not run reason: payload-missing"), r.stdout);
     assert.equal(dbExists(), "0");
   } finally { h.cleanup(); }
+});
+
+test("real PG: rehearse refuses (NOT RUN) when aicos_app has a membership: the cluster-wide role is never changed", SKIP, () => {
+  sql("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'drill_grp') THEN CREATE ROLE drill_grp NOLOGIN; END IF; END $$; GRANT drill_grp TO aicos_app", "postgres");
+  const read = (p) => Buffer.from(readFileSync(join(ROOT, p), "utf8")).toString("base64");
+  const h = harness({ mode: "rehearse", env: { MIGRATION_SQL_B64: read("packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql"),
+    ROLLBACK_SQL_B64: read("scripts/tenants-delete-policy-rollback.sql"), SETUP_SQL_B64: read("packages/db/scripts/app-role-setup.sql") } });
+  try {
+    const r = h.runSync();
+    assert.equal(r.status, 10, r.stdout);
+    assert.ok(lines(r).includes("not run reason: app-role-not-ready"), r.stdout);
+    assert.equal(sql("SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = 'aicos_app'", "postgres"), "1", "membership untouched");
+    assert.equal(dbExists(), "0");
+  } finally { sql("REVOKE drill_grp FROM aicos_app", "postgres"); h.cleanup(); }
 });
