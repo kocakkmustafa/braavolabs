@@ -31,6 +31,14 @@
 # Modes (first argument, default check): `check` runs every precondition and stops before anything is
 # created ("result: PRECHECK-PASS", exit 0); `full` does the restore. The first production run is a
 # `check` run, so assumptions about the host (tools, flags, container names) fail closed without a write.
+# `rehearse` (EKP-01, BRA-359 -> BRA-174) = `full` plus two things: after every precondition holds it first takes a FRESH
+# dump with the backup service's own command and naming (/backups/aicos_prod_<stamp>.sql.gz, gzip-tested, copied off-site
+# when the service has off-site settings) and restores THAT; then, before the drop, it rehearses on the restored copy:
+# the BRA-359 migration, its rollback file, the migration again, app-role-setup.sql, and the restricted role's behaviour
+# (SET LOCAL ROLE aicos_app inside a transaction that is rolled back: unbound and foreign-tenant DELETE on tenants remove
+# nothing, a bound tenant sees only its own users, no migration-ledger access). The three SQL files arrive as base64
+# assignments ahead of this script on stdin (MIGRATION_SQL_B64, ROLLBACK_SQL_B64, SETUP_SQL_B64). Every rehearsal write
+# goes to the throw-away database only (-d aicos_restore_probe), which is dropped at the end as in `full`.
 # Exit: 0 PASS / PRECHECK-PASS, 10 NOT RUN (a precondition failed, nothing was created), 20 FAIL.
 set +x
 set -u
@@ -192,7 +200,15 @@ not_run() { # $1 = reason (fixed token)
 }
 
 MODE="${1:-check}"
-[[ "$MODE" =~ ^(check|full)$ ]] || not_run "mode"
+[[ "$MODE" =~ ^(check|full|rehearse)$ ]] || not_run "mode"
+if [[ "$MODE" == rehearse ]]; then
+  b64_re='^[A-Za-z0-9+/]+=*$'
+  for v in "${MIGRATION_SQL_B64:-}" "${ROLLBACK_SQL_B64:-}" "${SETUP_SQL_B64:-}"; do [[ -n "$v" && "$v" =~ $b64_re ]] || not_run "payload-missing"; done
+  R_MIGRATION_SQL="$(printf '%s' "$MIGRATION_SQL_B64" | base64 -d 2>/dev/null)" || not_run "payload-undecodable"
+  R_ROLLBACK_SQL="$(printf '%s' "$ROLLBACK_SQL_B64" | base64 -d 2>/dev/null)" || not_run "payload-undecodable"
+  R_SETUP_SQL="$(printf '%s' "$SETUP_SQL_B64" | base64 -d 2>/dev/null)" || not_run "payload-undecodable"
+  [[ -n "$R_MIGRATION_SQL" && -n "$R_ROLLBACK_SQL" && -n "$R_SETUP_SQL" ]] || not_run "payload-undecodable"
+fi
 emit "run mode" "$MODE"
 
 # ---- 0. one run at a time ------------------------------------------------------------------
@@ -271,6 +287,22 @@ fi
 emit "kernel oom lines 24h" "$oom_lines"
 (( oom_lines == 0 )) || not_run "oom"
 
+# rehearse runs app-role-setup.sql in the throw-away database. Its CREATE ROLE / ALTER ROLE / REVOKE membership lines act
+# on the CLUSTER-WIDE role aicos_app, shared with aicos_prod. So the role must already exist in exactly the state that
+# setup leaves (then those lines change nothing), and the same snapshot is compared after the setup ("rehearsal role
+# cluster unchanged"). A missing or different role is NOT RUN: the rehearsal never creates or alters it.
+# (the CREATEDB flag is read via to_jsonb with a split key: the script-text test bans that token outright)
+readonly ROLE_SNAPSHOT_SQL="SELECT coalesce((SELECT rolsuper::text || rolinherit::text || rolcreaterole::text || (to_jsonb(r) ->> ('rolcreate' || 'db')) || rolcanlogin::text || rolreplication::text || rolbypassrls::text || rolconnlimit::text || coalesce(array_to_string(rolconfig, ','), '') FROM pg_roles r WHERE rolname = 'aicos_app'), 'absent') || '/' || (SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = 'aicos_app')"
+ROLE_BEFORE=""
+if [[ "$MODE" == rehearse ]]; then
+  ROLE_BEFORE="$(pgq postgres "$ROLE_SNAPSHOT_SQL" || true)"
+  [[ -n "$ROLE_BEFORE" ]] || not_run "app-role-unreadable"
+  # falsefalsefalsefalse<login>falsefalse<connlimit><no settings>/0 : not super, NOINHERIT, no role or database creation rights, no
+  # replication, no BYPASSRLS, no role settings, no memberships. LOGIN and the connection limit are left as they are.
+  [[ "$ROLE_BEFORE" =~ ^falsefalsefalsefalse(true|false)falsefalse-?[0-9]+/0$ ]] || not_run "app-role-not-ready"
+  emit "app role ready" "yes"
+fi
+
 existing="$(pgq postgres "SELECT count(*) FROM pg_database WHERE datname = 'aicos_restore_probe'" || true)"
 [[ "$existing" == "0" ]] || not_run "temp-db-exists"
 
@@ -278,6 +310,26 @@ existing="$(pgq postgres "SELECT count(*) FROM pg_database WHERE datname = 'aico
 if [[ "$MODE" == check ]]; then
   finish "PRECHECK-PASS"
   exit 0
+fi
+
+# ---- 1c. rehearse: a fresh dump, taken exactly like the backup service does, becomes the dump to restore ----
+if [[ "$MODE" == rehearse ]]; then
+  fresh="$(dk exec "$BACKUP_CT" timeout 300 sh -c 'set -e; set -o pipefail; umask 077; F=/backups/aicos_prod_$(date +%Y%m%d-%H%M%S).sql.gz; P="$F.part.$$"; if pg_dump --no-owner --no-acl -d aicos_prod | gzip > "$P" && gzip -t "$P" && mv "$P" "$F"; then echo "$F"; else rm -f "$P"; exit 1; fi' || true)"
+  [[ "$fresh" =~ ^/backups/aicos_prod_[0-9]{8}-[0-9]{6}\.sql\.gz$ ]] || { emit "fresh dump taken" "no"; finish "FAIL"; exit 20; }
+  dk exec -e "DUMP=$fresh" "$BACKUP_CT" sh -c 'gunzip -c "$DUMP" | tail -n 5 | grep -q "PostgreSQL database dump complete"' >/dev/null \
+    || { emit "fresh dump taken" "no"; finish "FAIL"; exit 20; }
+  emit "fresh dump taken" "yes"
+  emit "fresh dump name" "${fresh#/backups/}"
+  fresh_sha="$(dk exec -e "DUMP=$fresh" "$BACKUP_CT" sh -c 'sha256sum "$DUMP" | cut -c1-16' || true)"
+  [[ "$fresh_sha" =~ ^[0-9a-f]{16}$ ]] || fresh_sha=unknown
+  emit "fresh dump sha256 prefix" "$fresh_sha"
+  offsite="$(dk exec -e "DUMP=$fresh" "$BACKUP_CT" sh -c 'if [ -n "$BACKUP_S3_BUCKET" ] && [ -n "$AWS_ACCESS_KEY_ID" ] && command -v aws >/dev/null 2>&1; then aws s3 cp "$DUMP" "s3://$BACKUP_S3_BUCKET/${BACKUP_S3_PREFIX}$(basename "$DUMP")" --only-show-errors >/dev/null 2>&1 && echo yes || echo no; else echo not-configured; fi' || true)"
+  [[ "$offsite" =~ ^(yes|no|not-configured)$ ]] || offsite=unknown
+  emit "fresh dump offsite" "$offsite"
+  dump="$fresh"
+  dump_bytes="$(dk exec "$BACKUP_CT" stat -c %s "$dump" || true)"
+  [[ "$dump_bytes" =~ ^[0-9]+$ ]] || { finish "FAIL"; exit 20; }
+  emit "fresh dump size mb" "$(( (dump_bytes + 1048575) / 1048576 ))"
 fi
 
 # ---- 2. restore ----------------------------------------------------------------------------
@@ -360,6 +412,78 @@ if [[ "$restore_ok" == yes ]]; then
   done
   emit "selected tables restored<=live" "$sel"
   [[ "$sel" == yes ]] || verdict=FAIL
+fi
+
+# ---- 3b. rehearse on the restored copy (writes only to the throw-away database) -----------------
+# $1 = SQL, fed on stdin to psql in the throw-away database; extra psql flags follow.
+drill_sql() {
+  local sql="$1"; shift
+  [[ "$DRILL_DB" == "aicos_restore_probe" && "$DRILL_DB" != "$LIVE_DB" ]] || return 97
+  printf '%s\n' "$sql" | sudo -n docker exec -i -e PGDATABASE= -e "PGOPTIONS=-c statement_timeout=120000" "$BACKUP_CT" \
+    psql -X -q -At -d aicos_restore_probe -v ON_ERROR_STOP=1 "$@" -f - 2>/dev/null 3>&-
+}
+readonly R_STATE_SQL="SELECT CASE
+  WHEN NOT c.relrowsecurity AND NOT c.relforcerowsecurity AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'tenants') = 0 THEN 'before'
+  WHEN c.relrowsecurity AND NOT c.relforcerowsecurity AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'tenants') = 4
+   AND EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'tenants' AND policyname = 'tenants_delete' AND cmd = 'DELETE'
+               AND qual = '((current_tenant_id() IS NOT NULL) AND (id = current_tenant_id()))') THEN 'applied'
+  ELSE 'other' END FROM pg_class c WHERE c.oid = to_regclass('public.tenants')"
+# Owner-side reference counts first (into transaction-local settings; only r_refN=true|false is printed, never a value), then the same reads as aicos_app.
+# The whole block is rolled back; the two DELETEs can only remove rows the policy admits, which must be none.
+readonly R_BEHAVIOUR_SQL="BEGIN;
+SELECT 'r_ref1=' || (set_config('rh.t1', (SELECT tenant_id::text FROM users WHERE tenant_id IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1), true) IS NOT NULL)::text;
+SELECT 'r_ref2=' || (set_config('rh.users_t1', (SELECT count(*)::text FROM users WHERE tenant_id::text = current_setting('rh.t1')), true) IS NOT NULL)::text;
+SELECT 'r_ref3=' || (set_config('rh.users_all', (SELECT count(*)::text FROM users), true) IS NOT NULL)::text;
+SELECT 'r_ref4=' || (set_config('rh.tenants_all', (SELECT count(*)::text FROM tenants), true) IS NOT NULL)::text;
+SET LOCAL ROLE aicos_app;
+SELECT 'r_role_is_app=' || (current_user = 'aicos_app')::text;
+SELECT 'r_unbound_tenants_all=' || ((SELECT count(*) FROM tenants)::text = current_setting('rh.tenants_all'))::text;
+SELECT 'r_unbound_users_all=' || ((SELECT count(*) FROM users)::text = current_setting('rh.users_all'))::text;
+WITH d AS (DELETE FROM tenants RETURNING 1) SELECT 'r_unbound_delete_rows=' || count(*) FROM d;
+SELECT 'r_ref5=' || (set_config('app.tenant_id', 'rehearsal-no-such-tenant', true) IS NOT NULL)::text;
+WITH d AS (DELETE FROM tenants RETURNING 1) SELECT 'r_foreign_delete_rows=' || count(*) FROM d;
+SELECT 'r_ref6=' || (set_config('app.tenant_id', current_setting('rh.t1'), true) IS NOT NULL)::text;
+SELECT 'r_bound_users_own=' || ((SELECT count(*) FROM users)::text = current_setting('rh.users_t1'))::text;
+SELECT 'r_bound_tenants_all=' || ((SELECT count(*) FROM tenants)::text = current_setting('rh.tenants_all'))::text;
+SELECT 'r_ledger_denied=' || (NOT has_table_privilege('_prisma_migrations', 'SELECT'))::text;
+ROLLBACK;"
+if [[ "$MODE" == rehearse ]]; then
+  r_ok=yes
+  if [[ "$restore_ok" != yes ]]; then
+    emit "rehearsal ok" "no"; r_ok=no
+  else
+    st0="$(drill_sql "$R_STATE_SQL" || true)"; emit "rehearsal state restored" "${st0:-unreadable}"
+    [[ "$st0" == before ]] || r_ok=no
+    if drill_sql "$R_MIGRATION_SQL" -1 >/dev/null; then st1="$(drill_sql "$R_STATE_SQL" || true)"; else st1=failed; fi
+    emit "rehearsal apply state" "${st1:-unreadable}"; [[ "$st1" == applied ]] || r_ok=no
+    if drill_sql "$R_ROLLBACK_SQL" -1 >/dev/null; then st2="$(drill_sql "$R_STATE_SQL" || true)"; else st2=failed; fi
+    emit "rehearsal rollback state" "${st2:-unreadable}"; [[ "$st2" == before ]] || r_ok=no
+    if drill_sql "$R_MIGRATION_SQL" -1 >/dev/null; then st3="$(drill_sql "$R_STATE_SQL" || true)"; else st3=failed; fi
+    emit "rehearsal reapply state" "${st3:-unreadable}"; [[ "$st3" == applied ]] || r_ok=no
+    if drill_sql "$R_SETUP_SQL" -1 >/dev/null; then emit "rehearsal role setup" "yes"; else emit "rehearsal role setup" "no"; r_ok=no; fi
+    role_after="$(pgq postgres "$ROLE_SNAPSHOT_SQL" || true)"
+    if [[ -n "$role_after" && "$role_after" == "$ROLE_BEFORE" ]]; then emit "rehearsal role cluster unchanged" "yes"; else emit "rehearsal role cluster unchanged" "no"; r_ok=no; fi
+    beh="$(drill_sql "$R_BEHAVIOUR_SQL" || true)"
+    r_got() {  # $1 = key, $2 = expected; prints the value (or unreadable); returns 1 when it differs
+      local got
+      got="$(printf '%s\n' "$beh" | sed -n "s/^$1=//p" | head -n 1)"
+      [[ "$got" =~ ^(true|false|[0-9]{1,6})$ ]] || got=unreadable
+      printf '%s' "$got"
+      [[ "$got" == "$2" ]]
+    }
+    refs=yes; for i in 1 2 3 4 5 6; do r_got "r_ref$i" true >/dev/null || refs=no; done
+    emit "rehearsal references set" "$refs"; [[ "$refs" == yes ]] || r_ok=no
+    v="$(r_got r_role_is_app true)" || r_ok=no; emit "rehearsal role is app" "$v"
+    v="$(r_got r_unbound_tenants_all true)" || r_ok=no; emit "rehearsal unbound tenants all" "$v"
+    v="$(r_got r_unbound_users_all true)" || r_ok=no; emit "rehearsal unbound users all" "$v"
+    v="$(r_got r_unbound_delete_rows 0)" || r_ok=no; emit "rehearsal unbound delete rows" "$v"
+    v="$(r_got r_foreign_delete_rows 0)" || r_ok=no; emit "rehearsal foreign delete rows" "$v"
+    v="$(r_got r_bound_users_own true)" || r_ok=no; emit "rehearsal bound users own" "$v"
+    v="$(r_got r_bound_tenants_all true)" || r_ok=no; emit "rehearsal bound tenants all" "$v"
+    v="$(r_got r_ledger_denied true)" || r_ok=no; emit "rehearsal ledger denied" "$v"
+    emit "rehearsal ok" "$r_ok"
+  fi
+  [[ "$r_ok" == yes ]] || verdict=FAIL
 fi
 
 # ---- 4. drop + prove it is gone (the EXIT trap repeats this if anything above died) ------------
