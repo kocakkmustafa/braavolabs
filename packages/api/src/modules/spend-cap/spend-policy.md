@@ -155,37 +155,40 @@ is closed in code, B is a second net only.
   id or its `-YYYYMMDD` / `-YYYY-MM-DD` snapshot when it resolves to the same
   price entry (or an exact entry with the same price, no tier override).
   Siblings and unpriced snapshots stay a mismatch.
+- **Web search on platform keys is OFF** (founder decision 2026-12-20
+  15:58): `getSearchProvider` refuses (503) whatever TAVILY / SERPER / BRAVE
+  keys the environment holds, so `web_research_deep` fails clearly and a
+  research session ends FAILED before any search or model call. The provider
+  classes stay for a future customer search-key route; hermetic tests drive
+  the loop through `setSearchProviderForTests`, refused outside NODE_ENV=test.
 - **5,000-run read cap**: period runs are read in pages of 5,000 and the
   settled-hold sums run per chunk (bind-parameter limit), with no ceiling.
 
 ## Remaining gaps (recorded, not done here)
 
-1. **Web research search APIs** (Tavily / Serper / Brave) run on platform env
-   keys for tenant research sessions. They are not model calls; whether they
-   fall under the policy is a founder question (asked by the coordinator).
-2. **Hierarchical loops** (manager / worker) still run with the loop's
+1. **Hierarchical loops** (manager / worker) still run with the loop's
    built-in `budgetUsd = 1.0` default per loop; the job budget governs
    delegations. Threading `modelAllowanceMicros` there is the same change as
    the executor's.
-3. **Agent budget storage**: no column holds an agent budget, so the agent
+2. **Agent budget storage**: no column holds an agent budget, so the agent
    scope limit is always null. Schema request filed.
-4. **Run-less holds**: `spend_holds` requires run/step/agent ids, so research
+3. **Run-less holds**: `spend_holds` requires run/step/agent ids, so research
    / compare / cascade calls outside a run cannot be held against a customer
    budget; they stop when one is set. Schema request filed.
-5. **Server store for client UsageReports**: `MetadataLedger` is the
+4. **Server store for client UsageReports**: `MetadataLedger` is the
    executor-side reference; a per-callId table (metadata only) and the MAL-04
    phone flow are needed. Schema request filed.
-6. **Media and voice** (`media.service.ts`) use the tenant's own keys but are
+5. **Media and voice** (`media.service.ts`) use the tenant's own keys but are
    not metered; with `PROVIDER_SPEND_CAP=true` they stay refused (409).
-7. **Flag-on regressions (fail closed)**: a governed error does not fail over
+6. **Flag-on regressions (fail closed)**: a governed error does not fail over
    to the next link or downgrade to prompt tools; a step mixing priced and
    unpriced/local turns breaks the settled-prefix check on resume; CASCADE and
    compare legs reuse turn-0 call ids in one step; RUN_LOOP_BUDGET counts only
    priced turns; image content would break the byte bound (text only today);
    Gemini thinking tokens are outside `candidatesTokenCount`; Deepseek-reasoner
    output may exceed max tokens (overrun halt).
-8. **Bench** (`/bench`, operator-only) dials env-keyed overrides with no
+7. **Bench** (`/bench`, operator-only) dials env-keyed overrides with no
    source: refused under the cap flag, unchanged with it off. It is not a
    call on behalf of a customer.
-9. **Provider-side budget on platform keys** (enforcement B): a provider
+8. **Provider-side budget on platform keys** (enforcement B): a provider
    account step for the founder or release owner.
