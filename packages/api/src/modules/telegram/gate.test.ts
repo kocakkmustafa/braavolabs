@@ -136,7 +136,7 @@ it.each([
   ["chat", { chatId: "7" }], ["bot", { botId: "7" }], ["reverified", { verifiedAt: new Date(3) }],
   ["extended", { expiresAt: later }], ["user", { phone: { ...phone, userId: "other" } }],
   ["session", { phone: { ...phone, sessionId: "other" } }], ["tenant", { phone: { ...phone, tenantId: "other" } }],
-  ["extra", { username: "u" }],
+  ["extra", { username: "u" }], ["nested", { phone: { ...phone, deviceId: "d" } }],
 ] as const)("rolls back a signed decision when the channel owner is no longer current: %s", async (_, patch) => {
   for (const decision of ["APPROVED", "REJECTED"] as const) {
     const f = await fixture(decision);
@@ -161,4 +161,19 @@ it("rechecks the current owner inside the decision transaction after the signed 
   };
   expect(await f.run(await f.sign("APPROVED"))).toEqual({ status: "APPROVED" });
   expect(seen).toEqual([true]);
+});
+it("rechecks the current owner on the status path", async () => {
+  const f = await fixture();
+  let calls = 0;
+  const current = f.source.current;
+  f.source.current = async (tx, bindingId) => { calls++; return current(tx, bindingId); };
+  expect(await f.run()).toEqual({ status: "PENDING" });
+  expect(calls).toBe(1);
+});
+it("rolls back when the grant expires while the owner is rechecked", async () => {
+  const f = await fixture("APPROVED");
+  const current = f.source.current;
+  f.source.current = async (tx, bindingId) => { f.tx.time += 90000; return current(tx, bindingId); };
+  expect(await f.run(await f.sign("APPROVED"))).toBeNull();
+  expect(f.tx.committed).toBe(false);
 });

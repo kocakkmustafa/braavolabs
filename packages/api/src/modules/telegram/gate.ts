@@ -29,8 +29,9 @@ type Tx = Prisma.TransactionClient;
 // consume one independently authenticated event for the official bot, resolve
 // the unique current account link and authenticated phone, and lock them through
 // commit. Relinking requires a fresh binding ID. Missing/ambiguous => null.
-// current re-reads the same link inside the transaction (no cache) so a revoke,
-// relink or owner change during verification fails closed and rolls back.
+// current re-reads the same link through tx (no cache, no other connection),
+// READ COMMITTED, and locks it (FOR SHARE or stronger) through commit, so a
+// revoke, relink or owner change during verification fails closed and rolls back.
 export interface TelegramAuthority {
   transaction: AuthorityTransaction;
   take(tx: Tx, updateId: string): Promise<{
@@ -42,8 +43,8 @@ export interface TelegramAuthority {
 
 type Owner = z.infer<typeof ownerSchema>;
 const sameOwner = (a: Owner, b: Owner) => a.bindingId === b.bindingId && a.botId === b.botId &&
-  a.chatId === b.chatId && a.senderId === b.senderId && a.phone.tenantId === b.phone.tenantId &&
-  a.phone.userId === b.phone.userId && a.phone.sessionId === b.phone.sessionId &&
+  a.chatId === b.chatId && a.senderId === b.senderId &&
+  scopeSchema.keyof().options.every(key => a.phone[key] === b.phone[key]) &&
   a.verifiedAt.getTime() === b.verifiedAt.getTime() && a.expiresAt.getTime() === b.expiresAt.getTime();
 
 // No route, transport or production adapter. Only the paired phone supplies
@@ -85,12 +86,12 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
         action: { toolName: action.toolName, amountUsd: action.amountUsd, input: action.input } };
       if (Buffer.byteLength(JSON.stringify(preview)) > 16384) return null;
       if (signed && !await commitPairedDecision(tx, actor, e.approvalId, signed.decision, signed.envelope)) return null;
-      // Expiry during verification must roll back even the signed audit write.
-      if (!await fresh(b.expiresAt)) throw new Error("Expired");
       // The channel owner must still hold the same link at the end. Recipient
       // role, membership and sessions were rechecked by the grant lock above.
       const still = ownerSchema.safeParse(await source.current(tx, link.bindingId));
       if (!still.success || !sameOwner(still.data, link)) throw new Error("Owner changed");
+      // Expiry during verification must roll back even the signed audit write.
+      if (!await fresh(b.expiresAt)) throw new Error("Expired");
       return { status: signed?.decision ?? "PENDING" } as const;
     });
   } catch {
