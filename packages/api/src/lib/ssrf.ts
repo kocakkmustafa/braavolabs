@@ -40,6 +40,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
+import { egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
 
 export interface SsrfGuardOptions {
   /**
@@ -583,6 +584,13 @@ export async function safeExternalFetch(
     ? { ...options, requireHttps: true }
     : options;
 
+  // BRA-504 / ONY-09: under EGRESS_RULES_ENFORCE every external destination
+  // (each redirect hop included) must match the egress rule source. A request
+  // whose resolution must stay local (requireLocalDestination) is not external.
+  const ruleBound = egressRulesEnforced() && options.requireLocalDestination !== true;
+  if (ruleBound && !guardedDestinationAllowed(input, init.method ?? "GET")) {
+    throw new SsrfError("Destination denied by egress rules");
+  }
   let target = await resolveSafeTarget(input, guardOptions, init.signal);
   const prepared = options.prepareRequest ? await options.prepareRequest() : {};
   const headers = new Headers(init.headers);
@@ -592,6 +600,10 @@ export async function safeExternalFetch(
     ...init,
     headers,
   };
+  // prepareRequest may contribute fields; check the method that is really sent.
+  if (ruleBound && !guardedDestinationAllowed(target.url, requestInit.method ?? "GET")) {
+    throw new SsrfError("Destination denied by egress rules");
+  }
   const method = (init.method ?? "GET").toUpperCase();
   for (let redirects = 0; ; redirects += 1) {
     const response = await requestPinned(
@@ -616,6 +628,9 @@ export async function safeExternalFetch(
       nextUrl = new URL(location, target.url);
     } catch {
       throw new SsrfError("Invalid redirect location");
+    }
+    if (ruleBound && !guardedDestinationAllowed(nextUrl, requestInit.method ?? "GET")) {
+      throw new SsrfError("Destination denied by egress rules");
     }
     // Resolve and validate before checking origin so even a rejected redirect
     // target is never treated as an unexamined URL in logs or follow-up code.
