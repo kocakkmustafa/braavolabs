@@ -1,0 +1,210 @@
+/**
+ * BRA-230 / ONY-05 — global Stop and agent locks on a REAL Postgres (owner, and the restricted aicos_app role when
+ * TEST_RUNTIME_DATABASE_URL is set). Real route stacks (flag gate, permission, handler), real tenantTx, real
+ * runGovernanceChecks. Skips unless TEST_DATABASE_URL is set (db-harness.ts).
+ *
+ * Proves: a global Stop (tenant or company) and an agent lock cancel every stoppable run in scope (open approvals
+ * closed), leave runs outside the scope and other tenants untouched, and keep refusing runs in scope at the
+ * governance gate until released, which a single-run Stop never does.
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import type { PrismaClient } from "@prisma/client";
+import type { Router } from "express";
+import { randomUUID } from "node:crypto";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+
+bindEnvToTestDb();
+
+vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../../modules/pipeline/runner", () => ({ enqueueRun: vi.fn() }));
+
+const d = hasTestDb ? describe : describe.skip;
+
+type Handler = (req: unknown, res: unknown, next: (e?: unknown) => void) => Promise<void> | void;
+function routeStack(router: Router, method: string, path: string): Handler[] {
+  const layer = (router as unknown as { stack: Array<{ route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: Handler }> } }> })
+    .stack.find((l) => l.route?.path === path && l.route.methods[method]);
+  if (!layer?.route) throw new Error(`No route ${method} ${path}`);
+  return layer.route.stack.map((s) => s.handle);
+}
+// Runs the whole route stack (flag gate, permission, handler) the way Express does, with the tenant bound.
+async function call(stack: Handler[], req: Record<string, unknown>, tenantId: string) {
+  const { runWithTenant } = await import("../../lib/tenant-context");
+  const res = { statusCode: 200, body: undefined as unknown, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
+  let err: { statusCode?: number; message?: string } | undefined;
+  await runWithTenant(tenantId, async () => {
+    for (const h of stack) {
+      let advanced = false;
+      await h({ body: {}, query: {}, params: {}, ...req }, res, (e?: unknown) => { advanced = !e; if (e) err = e as typeof err; });
+      if (!advanced) break;
+    }
+  });
+  return { status: err?.statusCode ?? res.statusCode, body: res.body as Record<string, unknown>, err };
+}
+
+d("global Stop and agent locks on a real Postgres (BRA-230 / ONY-05)", () => {
+  let db: PrismaClient;
+  let A: Seed; let B: Seed;
+  let admin: string; let member: string; let outsider: string; let adminB: string;
+  let engage: Handler[]; let release: Handler[]; let list: Handler[]; let singleStop: Handler[];
+  let writerAgent: string; let salesAgent: string;
+  let writerPipe: Seed; let salesPipe: Seed; let secondCompany: Seed;
+  let gate: (runId: string, tenantId: string) => Promise<{ allowed: boolean; reason?: string }>;
+
+  const authA = (userId = admin, role = "ADMIN") => ({ tenantId: A.tenantId, userId, role });
+  const status = async (id: string) => (await db.run.findUniqueOrThrow({ where: { id }, select: { status: true } })).status;
+  const pipe = async (base: Seed, agentRole: string | null, companyId = base.companyId): Promise<Seed> => {
+    const p = await db.pipeline.create({ data: { id: randomUUID(), companyId, name: `P-${agentRole}`, trigger: "MANUAL", steps: (agentRole ? [{ name: "s1", agentRole, order: 0 }] : []) as never } });
+    return { ...base, companyId, pipelineId: p.id };
+  };
+  const user = async (tenantId: string, role: "ADMIN" | "MEMBER", companyId: string | null) => {
+    const id = randomUUID();
+    await db.user.create({ data: { id, tenantId, email: `${id}@example.invalid`, role } });
+    if (companyId) await db.companyMember.create({ data: { tenantId, companyId, userId: id, role: "MEMBER" } });
+    return id;
+  };
+
+  beforeAll(async () => {
+    db = makeClient();
+    await db.$connect();
+    A = await seedTenant(db, "ony05a");
+    B = await seedTenant(db, "ony05b");
+    const co2 = await db.company.create({ data: { id: randomUUID(), tenantId: A.tenantId, name: "Co2", slug: `co2-${A.tenantId.slice(0, 8)}`, status: "ACTIVE" } });
+    secondCompany = await pipe(A, null, co2.id);
+    admin = await user(A.tenantId, "ADMIN", A.companyId);
+    await db.companyMember.create({ data: { tenantId: A.tenantId, companyId: co2.id, userId: admin, role: "MEMBER" } });
+    member = await user(A.tenantId, "MEMBER", A.companyId);
+    outsider = await user(A.tenantId, "ADMIN", null);
+    adminB = await user(B.tenantId, "ADMIN", B.companyId);
+    writerAgent = (await db.agent.create({ data: { companyId: A.companyId, name: "Writer", role: "content_creator", systemPrompt: "x" } })).id;
+    salesAgent = (await db.agent.create({ data: { companyId: A.companyId, name: "Seller", role: "sales_agent", systemPrompt: "x" } })).id;
+    writerPipe = await pipe(A, "content_creator");
+    salesPipe = await pipe(A, "sales_agent");
+    const { governanceRouter } = await import("../../modules/governance/router");
+    const { runRouter } = await import("../../modules/run/router");
+    engage = routeStack(governanceRouter as Router, "post", "/scope-stop");
+    release = routeStack(governanceRouter as Router, "post", "/scope-stop/release");
+    list = routeStack(governanceRouter as Router, "get", "/scope-stop");
+    singleStop = routeStack(runRouter as Router, "post", "/:id/stop");
+    const { runGovernanceChecks } = await import("../../modules/governance/engine");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    gate = (runId, tenantId) => runWithTenant(tenantId, () => runGovernanceChecks(runId, tenantId, 0));
+  });
+  beforeEach(() => { process.env.GOVERNANCE_SCOPE_STOP = "true"; });
+  afterEach(async () => {
+    process.env.GOVERNANCE_SCOPE_STOP = "true";
+    // Release whatever a test left engaged, so tests stay independent.
+    for (const body of [{ scope: "tenant" }, { scope: "company", id: A.companyId }, { scope: "company", id: secondCompany.companyId }, { scope: "agent", id: writerAgent }, { scope: "agent", id: salesAgent }]) {
+      await call(release, { auth: authA(), body }, A.tenantId);
+    }
+    delete process.env.GOVERNANCE_SCOPE_STOP;
+  });
+  afterAll(async () => {
+    await dropTenants(db, [A.tenantId, B.tenantId]);
+    await db.$disconnect();
+  });
+
+  it("flag OFF: every scope-stop route is 404 and the gate allows", async () => {
+    delete process.env.GOVERNANCE_SCOPE_STOP;
+    const run = await seedRun(db, A, "RUNNING");
+    for (const stack of [engage, release, list]) {
+      expect((await call(stack, { auth: authA(), body: { scope: "tenant" } }, A.tenantId)).status).toBe(404);
+    }
+    expect((await gate(run, A.tenantId)).allowed).toBe(true);
+    expect(await status(run)).toBe("RUNNING");
+  });
+
+  it("company global Stop: cancels every stoppable run of that company, closes approvals, spares other companies, tenants and ended runs; latch refuses later runs until released", async () => {
+    const running = await seedRun(db, A, "RUNNING");
+    const waiting = await seedRun(db, A, "WAITING_APPROVAL");
+    const approval = await db.approval.create({ data: { id: randomUUID(), runId: waiting, type: "SPEND", status: "PENDING", description: "gate", tenantId: A.tenantId } });
+    const done = await seedRun(db, A, "COMPLETED");
+    const otherCompany = await seedRun(db, secondCompany, "RUNNING");
+    const otherTenant = await seedRun(db, B, "RUNNING");
+
+    const r = await call(engage, { auth: authA(), body: { scope: "company", id: A.companyId, reason: "drill" } }, A.tenantId);
+    expect(r.status).toBe(200);
+    expect(r.body.stopped).toEqual(expect.arrayContaining([running, waiting]));
+    expect(r.body.failed).toEqual([]);
+    expect(await status(running)).toBe("CANCELLED");
+    expect(await status(waiting)).toBe("CANCELLED");
+    expect((await db.approval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe("REJECTED");
+    expect(await status(done)).toBe("COMPLETED");
+    expect(await status(otherCompany)).toBe("RUNNING");
+    expect(await status(otherTenant)).toBe("RUNNING");
+
+    // A run started after the fan-out (in scope) is refused before its next step; out of scope is not.
+    const late = await seedRun(db, A, "RUNNING");
+    expect(await gate(late, A.tenantId)).toMatchObject({ allowed: false, stopType: "hard_stop" });
+    expect((await gate(otherCompany, A.tenantId)).allowed).toBe(true);
+    expect((await gate(otherTenant, B.tenantId)).allowed).toBe(true);
+
+    const listed = await call(list, { auth: authA(member, "MEMBER") }, A.tenantId);
+    expect((listed.body.latches as Array<{ id: string; scope: string }>).map((l) => [l.id, l.scope])).toEqual([[r.body.latchId, "company"]]);
+    expect(((await call(list, { auth: { tenantId: B.tenantId, userId: adminB, role: "ADMIN" } }, B.tenantId)).body.latches as unknown[])).toEqual([]);
+
+    const rel = await call(release, { auth: authA(), body: { scope: "company", id: A.companyId } }, A.tenantId);
+    expect(rel.body.released).toEqual([r.body.latchId]);
+    // A run the latch refused carries the governance hard_stop record and stays stopped (the runner fails it);
+    // release only lets NEW runs in scope start again. Cancelled runs stay cancelled.
+    expect((await gate(late, A.tenantId)).allowed).toBe(false);
+    expect((await gate(await seedRun(db, A, "RUNNING"), A.tenantId)).allowed).toBe(true);
+    expect(await status(running)).toBe("CANCELLED");
+  });
+
+  it("tenant global Stop: every company of the tenant, never another tenant", async () => {
+    const a1 = await seedRun(db, A, "PAUSED");
+    const a2 = await seedRun(db, secondCompany, "RUNNING");
+    const b1 = await seedRun(db, B, "RUNNING");
+    const r = await call(engage, { auth: authA(), body: { scope: "tenant" } }, A.tenantId);
+    expect(r.status).toBe(200);
+    expect(await status(a1)).toBe("CANCELLED");
+    expect(await status(a2)).toBe("CANCELLED");
+    expect(await status(b1)).toBe("RUNNING");
+    expect((await gate(await seedRun(db, secondCompany, "RUNNING"), A.tenantId)).allowed).toBe(false);
+    expect((await gate(b1, B.tenantId)).allowed).toBe(true);
+  });
+
+  it("agent lock: cancels only runs that can reach the agent and keeps refusing them; other agents' runs go on", async () => {
+    const w = await seedRun(db, writerPipe, "RUNNING");
+    const s = await seedRun(db, salesPipe, "RUNNING");
+    const r = await call(engage, { auth: authA(), body: { scope: "agent", id: writerAgent } }, A.tenantId);
+    expect(r.status).toBe(200);
+    expect(r.body.stopped).toEqual([w]);
+    expect(await status(w)).toBe("CANCELLED");
+    expect(await status(s)).toBe("RUNNING");
+    expect(await gate(await seedRun(db, writerPipe, "RUNNING"), A.tenantId)).toMatchObject({ allowed: false, reason: 'Agent "Writer" is locked' });
+    expect((await gate(s, A.tenantId)).allowed).toBe(true);
+  });
+
+  it("single-run Stop is distinct: it cancels one run and leaves no latch", async () => {
+    const one = await seedRun(db, writerPipe, "RUNNING");
+    const stopped = await call(singleStop, { auth: authA(), params: { id: one } }, A.tenantId);
+    expect(stopped.status).toBe(200);
+    expect(await status(one)).toBe("CANCELLED");
+    expect((await gate(await seedRun(db, writerPipe, "RUNNING"), A.tenantId)).allowed).toBe(true);
+    expect(((await call(list, { auth: authA() }, A.tenantId)).body.latches as unknown[])).toEqual([]);
+  });
+
+  it("two engages of one scope are both released by one release; an engage after it stays active", async () => {
+    const e1 = await call(engage, { auth: authA(), body: { scope: "agent", id: salesAgent } }, A.tenantId);
+    const e2 = await call(engage, { auth: authA(), body: { scope: "agent", id: salesAgent } }, A.tenantId);
+    const rel = await call(release, { auth: authA(), body: { scope: "agent", id: salesAgent } }, A.tenantId);
+    expect((rel.body.released as string[]).sort()).toEqual([e1.body.latchId, e2.body.latchId].sort());
+    const e3 = await call(engage, { auth: authA(), body: { scope: "agent", id: salesAgent } }, A.tenantId);
+    expect((await gate(await seedRun(db, salesPipe, "RUNNING"), A.tenantId)).allowed).toBe(false);
+    expect((await call(release, { auth: authA(), body: { scope: "agent", id: salesAgent } }, A.tenantId)).body.released).toEqual([e3.body.latchId]);
+  });
+
+  it("authority: MEMBER is refused, a non-member ADMIN cannot reach a company or agent, another tenant's ids are not found, bad bodies are 400", async () => {
+    expect((await call(engage, { auth: authA(member, "MEMBER"), body: { scope: "tenant" } }, A.tenantId)).status).toBe(403);
+    expect((await call(engage, { auth: authA(outsider), body: { scope: "company", id: A.companyId } }, A.tenantId)).status).toBe(404);
+    expect((await call(engage, { auth: authA(outsider), body: { scope: "agent", id: writerAgent } }, A.tenantId)).status).toBe(404);
+    expect((await call(engage, { auth: { tenantId: B.tenantId, userId: adminB, role: "ADMIN" }, body: { scope: "company", id: A.companyId } }, B.tenantId)).status).toBe(404);
+    expect((await call(release, { auth: { tenantId: B.tenantId, userId: adminB, role: "ADMIN" }, body: { scope: "agent", id: writerAgent } }, B.tenantId)).status).toBe(404);
+    expect((await call(engage, { auth: authA(), body: { scope: "galaxy" } }, A.tenantId)).status).toBe(400);
+    expect((await call(engage, { auth: authA(), body: { scope: "tenant", extra: 1 } }, A.tenantId)).status).toBe(400);
+    const latchRows = await db.activityLog.count({ where: { tenantId: { in: [A.tenantId, B.tenantId] }, action: { in: ["governance.global_stop", "governance.agent_lock"] }, actor: { in: [member, outsider, adminB] } } });
+    expect(latchRows).toBe(0);
+  });
+});

@@ -20,6 +20,7 @@ import {
 } from "../run/job-budget";
 
 import { isManagerDispatchRow, MANAGER_DISPATCH_STEP_NAME } from "../pipeline/reserved-step-names";
+import { checkScopeLatch } from "./scope-stop";
 
 export { MANAGER_DISPATCH_STEP_NAME };
 
@@ -69,6 +70,18 @@ export async function runGovernanceChecks(
 
   const tenantId = run.pipeline.company.tenantId;
   const companyId = run.pipeline.company.id;
+
+  // BRA-230 / ONY-05: an engaged global Stop or agent lock refuses the run before any other check (OFF unless
+  // GOVERNANCE_SCOPE_STOP). Audited and pushed like every governance stop; fails closed on an unreadable ledger.
+  const latch = await checkScopeLatch(run, tenantId, companyId);
+  if (!latch.allowed) {
+    const result: GovernanceCheckResult = {
+      allowed: false, stopType: "hard_stop", reason: latch.reason,
+      details: { scopeStop: latch.latch ? { latchId: latch.latch.id, resource: latch.latch.resource, resourceId: latch.latch.resourceId } : null },
+    };
+    await reportGovernanceStop(tenantId, runId, "hard_stop", result, config);
+    return result;
+  }
 
   // Run each enabled check. The job budget (BRA-P0-08) is checked first and is
   // not part of config.enabledStops: it is a per-run contract, not a tunable
